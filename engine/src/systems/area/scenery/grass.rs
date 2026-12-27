@@ -253,19 +253,10 @@ fn sowing(
     let (content, area) = (streaming.content.clone(), streaming.area.clone());
     let filed = area.sources_by_chunk.clone();
     let pieces = streaming.grass.pieces.clone();
-    let SharedGround {
-        heights,
-        paint,
-        liquid,
-    } = ground.clone();
+    let ground = ground.clone();
     async move {
-        let lids = lids_over(
-            (&content, &area),
-            &filed,
-            (&heights, &paint, &liquid),
-            cell.bounds(),
-        );
-        let laid = area.laid_on(&heights, &paint, &liquid);
-        SownCell::of(GrassGround::of(cell, laid), &pieces[piece as usize], &lids)
+        let lids = lids_over((&content, &area), &filed, &ground, cell.bounds());
+        let laid = GrassGround::of(cell, ground.laid(&area));
+        SownCell::of(laid, &pieces[piece as usize], &lids)
     }
 }

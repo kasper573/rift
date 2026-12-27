@@ -64,6 +64,7 @@ use super::material::MaterialDef;
 use super::prop::{PropDef, PropId, PropLight};
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
+use super::stand::GrownLately;
 use super::terrain::TerrainId;
 use super::{
     Area, AreaLight, LaidFog, LaidModule, PlayedGround, Weather, WeatherDef, Wind, tile_alike,
@@ -255,6 +256,7 @@ pub fn spawn(
         paint: area.paint.clone(),
         liquid: area.liquid.clone(),
         liquid_map: area.liquid_map.clone(),
+        grown: area.grown_lately.clone(),
         terrains: area.terrains.clone(),
         liquids: area.liquids.clone(),
         mirrored: sky,
@@ -814,6 +816,7 @@ impl Restand {
             std::mem::replace(&mut streaming.content, content.clone()),
             self.earlier,
         );
+        streaming.grown = area.grown_lately.clone();
         work::drop_off_thread(replaced);
         take_in_alone(world, streaming, scenery.root);
         streaming.unsettle();
@@ -1097,6 +1100,8 @@ struct Streaming {
     paint: PaintMap,
     liquid: LiquidSurface,
     liquid_map: LiquidMap,
+    /// What the area's stands grow on that ground in the chunks asked about lately.
+    grown: Arc<GrownLately>,
     /// The terrains whose looks the ground reads, by their place in the paint: the area's, and
     /// after them any a stroke lays that it has none of, or an area stood before had.
     terrains: Vec<TerrainId>,
@@ -2567,6 +2572,10 @@ fn lay_changed_ground(
     if changed.is_empty() {
         return;
     }
+    // Work under way goes on reading what grew on the ground it was set out on.
+    let grown = GrownLately::default();
+    grown.take_in(&streaming.grown, streaming.area.size.bounds(), changed);
+    streaming.grown = Arc::new(grown);
     if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
         clipmap.lay(
             streaming

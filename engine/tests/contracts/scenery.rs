@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use bevy::shader::{Shader, ShaderLoader};
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::content::Content;
-use engine::core::ground::{self, Heightfield};
+use engine::core::ground::{self, Heightfield, PaintMap};
 use engine::core::math::Pos;
 use engine::core::render::camera::{self, Lens};
 use engine::core::render::video::{PropDetail, ShadowQuality, VideoPreferences};
@@ -26,7 +26,7 @@ use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::render::{RenderOrigin, View};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
-use engine::systems::area::scenery::{Eyes, Restood, Sight};
+use engine::systems::area::scenery::{Eyes, Restood, ShapedGround, Sight};
 use engine::systems::area::{self, Area, AreaDef, PropDef, scenery};
 use serde_json::json;
 use testkit::{Game, Map, box_footprint, box_glb, path, plain_png};
@@ -736,6 +736,67 @@ fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
         before, from_afar,
         "back where it began, the view draws of the wood what it drew"
     );
+}
+
+/// What a terrain grows follows the paint as strokes lay it: ground painted over loses what grew
+/// there, and ground painted back grows it again.
+#[test]
+fn what_a_terrain_grows_goes_and_comes_as_its_ground_is_painted() {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let green = [0.2, 0.6, 0.2, 1.0];
+    let game = Game::new()
+        .prop_of(
+            "pine",
+            box_glb(Vec3::new(1.0, 4.0, 1.0), "leaf", green),
+            json!({ "footprint": [] }),
+        )
+        .area("field", &Map::open(128, 32), json!([]))
+        .hero("field", 1.0, 1.0)
+        .edit("terrain", testkit::TURF, |turf| {
+            turf["stands"] = json!([{
+                "props": [{ "prop": path("prop", "pine") }],
+                "per_square_meter": 0.1,
+                "seed": 5,
+            }]);
+        });
+    let (mut app, area) = client(game, folder.path());
+    let stood = stand(&mut app, &area);
+    let content = app.world().resource::<Content>().clone();
+    let rock = (area.terrains.iter())
+        .position(|terrain| terrain.path(&content) == path("terrain", testkit::ROCK))
+        .expect("the field has rock to paint") as u8;
+    let mut painted = area.paint.clone();
+    let (columns, rows) = painted.pixels();
+    for (column, row) in (0..rows).flat_map(|row| (0..columns / 2).map(move |at| (at, row))) {
+        painted.set(column, row, rock);
+    }
+    let mut standing_on = |paint: &PaintMap| {
+        scenery::lay_ground(
+            app.world_mut(),
+            stood,
+            ShapedGround {
+                paint,
+                ..ShapedGround::of(&area)
+            },
+        );
+        settle(&mut app, |app| {
+            !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+        });
+        let bounds = area.size.bounds();
+        let laid = area.laid_on(&area.heights, paint, &area.liquid);
+        let grown = (area.stands).props_within(laid, &area.strew_clearing, bounds, bounds);
+        let stands = scenery::arena_props(app.world(), stood) as usize;
+        assert_eq!(
+            stands,
+            grown.len(),
+            "as many pines stand as the paint grows"
+        );
+        stands
+    };
+    let whole = standing_on(&area.paint);
+    let half = standing_on(&painted);
+    assert!(0 < half && half < whole, "{half} pines stand of {whole}");
+    assert_eq!(standing_on(&area.paint), whole);
 }
 
 /// The far field stands all round a sight, whichever way its view turns, but only what the view

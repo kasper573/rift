@@ -63,6 +63,13 @@ impl Resting {
         resting
     }
 
+    /// How far off what comes to stand or rest by itself, wherever that is, may lie over the
+    /// ground.
+    pub(super) fn reach(&self) -> Meters {
+        let snapping = self.snapping.map_or(0.0, |reach| reach.0);
+        Meters(self.strewn.0.max(snapping.min(SceneryChunk::SIDE.0)))
+    }
+
     /// Where props of `area` stand otherwise once the ground in `changed` lies otherwise.
     pub(super) fn on_ground(&self, area: &Area, changed: &[Rect<Meters>]) -> Vec<Rect<Meters>> {
         let mut otherwise = changed.to_vec();

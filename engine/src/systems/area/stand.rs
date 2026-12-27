@@ -7,6 +7,7 @@
 //! far off, which takes few of them, finds those without going over the rest, and what it
 //! works out follows what it takes rather than the ground it looks over.
 
+use std::convert::Infallible;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -872,6 +873,53 @@ impl<'a> Sites<'a> {
         kept
     }
 }
+
+/// What stands grow in the chunks of one ground asked about lately: whoever asks about a stretch of
+/// it (where bodies walk, what shelters it, what stands on it, what lies over it for the covers to
+/// grow round) asks about every chunk around it, and many ask about the same.
+pub struct GrownLately(quick_cache::sync::Cache<SceneryChunk, Arc<[GrownProp]>>);
+
+impl Default for GrownLately {
+    fn default() -> GrownLately {
+        GrownLately(quick_cache::sync::Cache::new(GROWN_CHUNKS_KEPT))
+    }
+}
+
+impl GrownLately {
+    /// What `stands` grow in `chunk` of `ground`, as `laid`, the one ground this is of, lays it,
+    /// clear of the ground `clearing` keeps: grown once for all who ask about it lately.
+    pub fn grown_in(
+        &self,
+        stands: &Stands,
+        laid: LaidGround<'_>,
+        clearing: &StrewClearing,
+        ground: Rect<Meters>,
+        chunk: SceneryChunk,
+    ) -> Arc<[GrownProp]> {
+        if stands.is_empty() {
+            return Arc::default();
+        }
+        let Ok(grown) = self.0.get_or_insert_with(&chunk, || {
+            Ok::<_, Infallible>(stands.shared_props_in(laid, clearing, ground, chunk).into())
+        });
+        grown
+    }
+
+    /// Takes in what `was` holds of the chunks of `ground` that none of `apart` reaches into.
+    pub fn take_in(&self, was: &GrownLately, ground: Rect<Meters>, apart: &[Rect<Meters>]) {
+        for (chunk, grown) in was.0.iter() {
+            let bounds = chunk.bounds(ground);
+            if !apart.iter().any(|apart| apart.intersects(&bounds)) {
+                self.0.insert(chunk, grown);
+            }
+        }
+    }
+}
+
+/// How many chunks what stands grow is kept of, at the most: several times those one hold of the
+/// ground round a body asks about, so that what its walks, its shelter and the holds beside it
+/// share is grown once.
+const GROWN_CHUNKS_KEPT: usize = 512;
 
 /// The paint of the nodes of one ground, as its readers lay it, kept at hand with the ground's
 /// blocks: what the same ground lays alike for every reader of it.

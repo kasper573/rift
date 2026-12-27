@@ -39,6 +39,8 @@ impl Streaming {
             stood,
             // What it stood from, which all else follows.
             area: _,
+            // What grows on the ground as it is told.
+            grown: _,
             // Handed to the world to draw as they come to be.
             terrain: _,
             covers: _,

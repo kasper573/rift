@@ -28,6 +28,7 @@ use super::lids::lids_over;
 use super::made_from::{Held, MadeOtherwise};
 use super::plan::{Detail, KEEP_SHARE, Plan, Seen, Sight};
 use super::props;
+use super::resting::Resting;
 use super::tree::{self, Crowds, SceneryNode, ShownProp, Thinning};
 use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded, held_heights};
 use crate::core::assets;
@@ -64,6 +65,7 @@ use crate::systems::area::carve::CutModel;
 use crate::systems::area::material::{MaterialDef, MaterialId};
 use crate::systems::area::prop::{PropDef, PropId, Scatter};
 use crate::systems::area::sky::{SkyCondition, SkyOver};
+use crate::systems::area::stand::{GrownLately, GrownProp};
 use crate::systems::area::{Area, LaidModule, PropPlacement};
 use crate::systems::build;
 use crate::systems::build::{BuiltKey, BuiltPiece, BuiltShape};
@@ -1972,11 +1974,7 @@ fn expansion(
     let content = streaming.content.clone();
     let area = streaming.area.clone();
     let filed = streaming.instances.made.filed.clone();
-    let (heights, paint, liquid) = (
-        shared.heights.clone(),
-        shared.paint.clone(),
-        shared.liquid.clone(),
-    );
+    let lying = shared.clone();
     let copies = streaming.instances.copies.clone();
     let built = streaming.instances.made.built.clone();
     let cuts = streaming.instances.made.cuts.clone();
@@ -1988,7 +1986,7 @@ fn expansion(
                 Some(chunk) => props_expanded(
                     &area,
                     &filed,
-                    (&heights, &paint, &liquid),
+                    &lying,
                     (ground, chunk),
                     &extents,
                     (&built, &cuts, &leafed),
@@ -1996,7 +1994,7 @@ fn expansion(
                 None => node_expanded(
                     &area,
                     &filed,
-                    (&heights, &paint, &liquid),
+                    &lying,
                     (ground, node),
                     &extents,
                     Thinning::of(node.level, lens, budget.props),
@@ -2005,16 +2003,9 @@ fn expansion(
             },
             Lot::Copies(chunk, detail) => {
                 let ground = Ground {
-                    laid: area.laid_on(&heights, &paint, &liquid),
+                    laid: lying.laid(&area),
                     bounds: ground,
-                    lids: &|stretch| {
-                        lids_over(
-                            (&content, &area),
-                            &filed,
-                            (&heights, &paint, &liquid),
-                            stretch,
-                        )
-                    },
+                    lids: &|stretch| lids_over((&content, &area), &filed, &lying, stretch),
                 };
                 copies_expanded(&ground, &copies, chunk, (lens, detail), anchor)
             }
@@ -2029,6 +2020,8 @@ pub(super) struct SharedGround {
     pub heights: Arc<Heightfield>,
     pub paint: Arc<PaintMap>,
     pub liquid: Arc<LiquidSurface>,
+    pub grown: Arc<GrownLately>,
+    pub resting: Resting,
 }
 
 impl SharedGround {
@@ -2037,17 +2030,34 @@ impl SharedGround {
             heights: Arc::new(streaming.heights.clone()),
             paint: Arc::new(streaming.paint.clone()),
             liquid: Arc::new(streaming.liquid.clone()),
+            grown: streaming.grown.clone(),
+            resting: streaming.resting,
         }
+    }
+
+    /// The ground as it lies under the air of `area`, the area it is of.
+    pub(super) fn laid<'a>(&'a self, area: &'a Area) -> LaidGround<'a> {
+        area.laid_on(&self.heights, &self.paint, &self.liquid)
+    }
+
+    /// The heights and the liquid what stands on the ground rests on.
+    pub(super) fn surfaces(&self) -> (&Heightfield, &LiquidSurface) {
+        (&self.heights, &self.liquid)
+    }
+
+    /// What the stands of `area`, the area it is of, grow in `chunk`.
+    pub(super) fn grown_in(&self, area: &Area, chunk: SceneryChunk) -> Arc<[GrownProp]> {
+        area.grown_on(&self.grown, self.laid(area), chunk)
     }
 }
 
 /// The props standing in `chunk` of `area`'s `ground` as the arena holds them, placed, scattered
-/// and grown by its terrains' stands, each on the ground of `heights` under it, their models as
+/// and grown by its terrains' stands, each on the ground under it as it is `lying`, their models as
 /// large as `extents` says, and what its buildings there build.
 fn props_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    (heights, paint, liquid): (&Heightfield, &PaintMap, &LiquidSurface),
+    lying: &SharedGround,
     (ground, chunk): (Rect<Meters>, SceneryChunk),
     extents: &HashMap<PropId, ModelSize>,
     (built, cuts, leafed): (&BuiltRows, &CutRows, &HashMap<PropId, Arc<str>>),
@@ -2058,17 +2068,7 @@ fn props_expanded(
         .sourced_props_in(chunk)
         .into_iter()
         .map(|(source, placed)| crowds.sourced(source, placed))
-        .chain(
-            area.stands
-                .shared_props_in(
-                    area.laid_on(heights, paint, liquid),
-                    &area.strew_clearing,
-                    ground,
-                    chunk,
-                )
-                .into_iter()
-                .map(|grown| crowds.grown(grown)),
-        )
+        .chain((lying.grown_in(area, chunk).iter()).map(|grown| crowds.grown(grown.clone())))
         .filter(|shown| extents.contains_key(&shown.placed.prop))
         .collect();
     let drawn: Vec<Drawn> = shown
@@ -2081,7 +2081,7 @@ fn props_expanded(
             .zip(&drawn)
             .map(|(shown, drawn)| {
                 prop_record(
-                    area.snap_surfaces.stand((heights, liquid), &shown.placed),
+                    area.snap_surfaces.stand(lying.surfaces(), &shown.placed),
                     (shown, drawn.id()),
                     (anchor, area.housing_of(shown.source)),
                 )
@@ -2106,7 +2106,7 @@ fn props_expanded(
 fn node_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    (heights, paint, liquid): (&Heightfield, &PaintMap, &LiquidSurface),
+    lying: &SharedGround,
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
@@ -2116,7 +2116,7 @@ fn node_expanded(
     let mut shown = tree::node_props(
         area,
         filed,
-        area.laid_on(heights, paint, liquid),
+        lying.laid(area),
         (ground, node),
         extents,
         thinning,
@@ -2125,8 +2125,8 @@ fn node_expanded(
     let stands = |placed: &PropPlacement| match node.ground_spacing() {
         Some(spacing) => area
             .snap_surfaces
-            .stand_from_afar((heights, liquid), placed, spacing),
-        None => area.snap_surfaces.stand((heights, liquid), placed),
+            .stand_from_afar(lying.surfaces(), placed, spacing),
+        None => area.snap_surfaces.stand(lying.surfaces(), placed),
     };
     let drawn: Vec<Drawn> = shown
         .iter()
