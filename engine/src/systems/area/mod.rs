@@ -718,19 +718,19 @@ pub fn residents(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
     })
 }
 
-/// The objects of `area` its scripts make doorways, each with its index among the area's placed
+/// The objects of `area` its scripts make warps, each with its index among the area's placed
 /// modules, worked out from the modules: for the checks that run before the area is built, where
 /// [`warp::warp_objects`] has none yet.
-pub fn doorway_objects(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef)> {
+pub fn warping_objects(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef)> {
     let Some(scripts) = content.try_built::<Scripts>() else {
         return Vec::new();
     };
-    warp::doorways_among(scripts, area, placed(content, area))
+    warp::warps_among(scripts, area, placed(content, area))
         .map(|(index, object, _)| (index, object))
         .collect()
 }
 
-/// The warp whose doorway `at` lies in, among the objects of the shown world.
+/// The warp `at` lies in, among the objects of the shown world.
 pub fn warp_at(world: &mut World, at: Pos<Meters>) -> Option<Entity> {
     world
         .query::<(Entity, &AreaObject)>()
@@ -900,8 +900,8 @@ pub struct Area {
     spawner_index: SpatialIndex,
     /// The populations its scene lays by their thickness, in their order among its modules.
     populations: Vec<ThickPopulation>,
-    /// Its doorways, as its scripts say once the game has loaded.
-    pub doorways: Vec<warp::WarpObject>,
+    /// Its warps, as its scripts say once the game has loaded.
+    pub warps: Vec<warp::WarpObject>,
 }
 
 impl Area {
@@ -2213,7 +2213,7 @@ fn build_all(loading: &mut Loading) {
             area.take_in(before.area, (before.content, &content));
         }
         if let Some(scripts) = content.try_built::<Scripts>() {
-            area.doorways = warp::doorways(scripts, id, &modules);
+            area.warps = warp::warps_of(scripts, id, &modules);
         }
         check_placed(&content, id, &modules, &mut check);
         check_laid(&ground, &area, &modules, &mut check);
@@ -3066,7 +3066,7 @@ fn build_area(
         ground.size.meters().bounds(),
     ));
     Area {
-        doorways: Vec::new(),
+        warps: Vec::new(),
         size: ground.size.meters(),
         max_slope: ground.steepest_walk,
         bodies,
@@ -3607,7 +3607,7 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
 
 /// The area's warps, each with its display name.
 fn named_warps(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef, String)> {
-    doorway_objects(content, area)
+    warping_objects(content, area)
         .into_iter()
         .map(|(index, object)| (index, object, object.display_name(index)))
         .collect()
@@ -3948,12 +3948,12 @@ fn check_footing(
                         .near(nearest_ground(resident.at))
                         .flaw(),
                     );
-                } else if let Some(door) = in_warp(resident.at) {
+                } else if let Some(warp) = in_warp(resident.at) {
                     check.error(
                         site("/at"),
                         "in a warp object",
                         format!(
-                            "{key} {}, {} inside object {door}",
+                            "{key} {}, {} inside object {warp}",
                             resident.at.x, resident.at.y
                         ),
                         "a spot outside every warp object",
@@ -4022,7 +4022,7 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
         };
         let walk = area.walk();
         let modules = placed(content, id);
-        let mut entrances: Vec<(Option<u32>, Rect<Meters>)> = doorway_objects(content, id)
+        let mut entrances: Vec<(Option<u32>, Rect<Meters>)> = warping_objects(content, id)
             .into_iter()
             .map(|(index, object)| (Some(index), object.shape.bounds()))
             .collect();
@@ -4182,7 +4182,7 @@ pub fn standable(content: &Content, place: Place) -> Option<Place> {
     let at =
         area.walk_on(place.storey, false)
             .nearest_where(place.at, area.bodies.spacing(), |at| {
-                !area.doorways.iter().any(|warp| warp.shape.covers(at))
+                !area.warps.iter().any(|warp| warp.shape.covers(at))
             })?;
     Some(Place { at, ..place })
 }
@@ -4209,7 +4209,7 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
     let problem = |rule: &'static str, found: String| {
         let nearest = walk
             .nearest_where(place.at, area.bodies.spacing(), |at| {
-                !area.doorways.iter().any(|warp| warp.shape.covers(at))
+                !area.warps.iter().any(|warp| warp.shape.covers(at))
             })
             .map(describe_point);
         ContentProblem::new(
@@ -4225,7 +4225,7 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
             format!("{key} {}", describe_point(place.at)),
         ));
     }
-    for (index, object) in doorway_objects(content, place.area) {
+    for (index, object) in warping_objects(content, place.area) {
         if object.shape.covers(place.at) {
             return Err(problem(
                 "in a warp object",

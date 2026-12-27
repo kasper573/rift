@@ -742,7 +742,7 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
         harvested, None,
         "what is merely unused needs nobody at once"
     );
-    let doorway = told_of(scene_file(&path("area", "close")), &|scene| {
+    let unseen = told_of(scene_file(&path("area", "close")), &|scene| {
         scene.as_array_mut().expect("a scene").push(json!({
             "type": "place",
             "name": "Cellar door",
@@ -754,9 +754,9 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
         }));
     });
     assert_eq!(
-        doorway.as_deref(),
+        unseen.as_deref(),
         Some("After this change players can't see Cellar door"),
-        "what is worth a look about a door"
+        "what is worth a look about a warp"
     );
 }
 

@@ -1,5 +1,5 @@
-//! What happens in an area and the doors of it: the place that is the whole area, which holds the
-//! area's own behaviour and the sounds heard where no place has any, and the ways into the area
+//! What happens in an area and the warps of it: the place that is the whole area, which holds the
+//! area's own behaviour and the sounds heard where no place has any, and the warps into the area
 //! and out of it, worked out of every file that leads somewhere.
 
 use engine::core::content::{Content, ContentFile, name_of, table_of};
@@ -309,60 +309,60 @@ fn write_place(editor: &mut Editor, bundle: &str, node: &str, place: AreaPlace, 
     });
 }
 
-/// A door between this area and another: the other area, and the node of the door's scene.
+/// A warp between this area and another: the other area, and the node of the warp's scene.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Way {
+pub struct AreaWarp {
     pub area: String,
     pub node: String,
 }
 
-/// The doors of other areas that lead here, each by its area and its node there.
-pub fn ways_in(editor: &Editor, bundle: &str) -> Vec<Way> {
+/// The warps of other areas that lead here, each by its area and its node there.
+pub fn warps_in(editor: &Editor, bundle: &str) -> Vec<AreaWarp> {
     let arrivals = pins::arrivals(editor, bundle);
     let grouped = (arrivals.iter())
         .filter_map(|arrival| scene_kept_in(&arrival.file))
         .any(|scene| table_of(scene) == Some(GroupDef::TABLE));
     let copied = (editor.loaded())
         .filter(|_| grouped)
-        .map(|content| copied_ways_in(&content, bundle))
+        .map(|content| copied_warps_in(&content, bundle))
         .unwrap_or_default();
-    let mut ways: Vec<Way> = (arrivals.into_iter())
+    let mut warps: Vec<AreaWarp> = (arrivals.into_iter())
         .filter_map(|arrival| {
             let area = scene_kept_in(&arrival.file)?;
-            (area != bundle && table_of(area) == Some(AreaDef::TABLE)).then(|| Way {
+            (area != bundle && table_of(area) == Some(AreaDef::TABLE)).then(|| AreaWarp {
                 area: area.to_owned(),
                 node: scene_graph::node_pointer(&arrival.pointer),
             })
         })
         .chain(copied)
         .collect();
-    ways.sort();
-    ways.dedup();
-    ways
+    warps.sort();
+    warps.dedup();
+    warps
 }
 
-/// The copies of saved groups in other areas that bring a door leading here.
-fn copied_ways_in(content: &Content, bundle: &str) -> Vec<Way> {
+/// The copies of saved groups in other areas that bring a warp leading here.
+fn copied_warps_in(content: &Content, bundle: &str) -> Vec<AreaWarp> {
     let others = content
         .ids::<AreaDef>()
         .map(|area| area.path(content))
         .filter(|area| *area != bundle);
     others
         .flat_map(|area| {
-            copied_doors(content, area)
+            copied_warps(content, area)
                 .into_iter()
-                .filter(|door| door.area == bundle)
-                .map(|door| Way {
+                .filter(|warp| warp.area == bundle)
+                .map(|warp| AreaWarp {
                     area: area.to_owned(),
-                    node: door.node,
+                    node: warp.node,
                 })
         })
         .collect()
 }
 
-/// The doors the copies of saved groups bring to the area at `bundle`, each by the area it leads
+/// The warps the copies of saved groups bring to the area at `bundle`, each by the area it leads
 /// to and the node of its copy.
-fn copied_doors(content: &Content, bundle: &str) -> Vec<Way> {
+fn copied_warps(content: &Content, bundle: &str) -> Vec<AreaWarp> {
     let Some(area) = content.by_path::<AreaDef>(bundle) else {
         return Vec::new();
     };
@@ -374,7 +374,7 @@ fn copied_doors(content: &Content, bundle: &str) -> Vec<Way> {
         })
         .flat_map(|(placed, object)| {
             (warps::warp_destinations(&object.behaviour, content).into_iter()).map(|(area, _)| {
-                Way {
+                AreaWarp {
                     area,
                     node: placed.origin.clone(),
                 }
@@ -383,45 +383,49 @@ fn copied_doors(content: &Content, bundle: &str) -> Vec<Way> {
         .collect()
 }
 
-/// The doors here that lead to other areas, each by the area it leads to and its node here.
-pub fn ways_out(snapshot: &AreaSnapshot) -> Vec<Way> {
-    let mut ways = Vec::new();
+/// The warps here that lead to other areas, each by the area it leads to and its node here.
+pub fn warps_out(snapshot: &AreaSnapshot) -> Vec<AreaWarp> {
+    let mut warps = Vec::new();
     nodes::walk(snapshot.nodes(), &mut |pointer, node| {
         let SceneNode::Module(module) = node else {
             return;
         };
         let does = module.behaviour().unwrap_or_default();
         let leads = warps::warp_destinations(&does, snapshot.reader.as_ref());
-        ways.extend(
+        warps.extend(
             (leads.into_iter())
                 .filter(|(area, _)| *area != snapshot.bundle)
-                .map(|(area, _)| Way {
+                .map(|(area, _)| AreaWarp {
                     area,
                     node: pointer.to_owned(),
                 }),
         );
     });
-    let copied = copied_doors(&snapshot.content, &snapshot.bundle);
-    ways.extend(copied.into_iter().filter(|way| way.area != snapshot.bundle));
-    ways.sort();
-    ways.dedup();
-    ways
+    let copied = copied_warps(&snapshot.content, &snapshot.bundle);
+    warps.extend(
+        copied
+            .into_iter()
+            .filter(|warp| warp.area != snapshot.bundle),
+    );
+    warps.sort();
+    warps.dedup();
+    warps
 }
 
-pub(super) fn ways(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
-    let Some(ways) = area_told::ways(editor, bundle) else {
+pub(super) fn warps(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    let Some(warps) = area_told::warps(editor, bundle) else {
         return;
     };
-    let came = rows_of(editor, ui, "Ways in", &ways.inward);
-    let left = rows_of(editor, ui, "Ways out", &ways.outward);
-    if let Some((way, press)) = came {
-        editor.follow(press, |editor| editor.open_row(AreaDef::TABLE, &way.area));
-        nodes::select(editor, &way.area, vec![way.node]);
+    let came = rows_of(editor, ui, "Warps in", &warps.inward);
+    let left = rows_of(editor, ui, "Warps out", &warps.outward);
+    if let Some((warp, press)) = came {
+        editor.follow(press, |editor| editor.open_row(AreaDef::TABLE, &warp.area));
+        nodes::select(editor, &warp.area, vec![warp.node]);
     }
-    if let Some((way, _)) = left {
+    if let Some((warp, _)) = left {
         let bounds = AreaSnapshot::for_bundle(editor, bundle)
-            .and_then(|snapshot| snapshot.module_bounds(&way.node));
-        nodes::select(editor, bundle, vec![way.node]);
+            .and_then(|snapshot| snapshot.module_bounds(&warp.node));
+        nodes::select(editor, bundle, vec![warp.node]);
         if let Some(bounds) = bounds {
             let view = editor.views.area.view_mut(&view_key(bundle));
             view.camera.frame(bounds.inflate(1.0, 1.0));
@@ -429,16 +433,21 @@ pub(super) fn ways(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     }
 }
 
-/// A row for each way, the first under `heading`: the one whose arrow was pressed.
-fn rows_of(editor: &Editor, ui: &mut Ui, heading: &str, ways: &[Way]) -> Option<(Way, LinkPress)> {
+/// A row for each warp, the first under `heading`: the one whose arrow was pressed.
+fn rows_of(
+    editor: &Editor,
+    ui: &mut Ui,
+    heading: &str,
+    warps: &[AreaWarp],
+) -> Option<(AreaWarp, LinkPress)> {
     let project = editor.project.as_ref()?;
     let mut pressed = None;
-    for (index, way) in ways.iter().enumerate() {
+    for (index, warp) in warps.iter().enumerate() {
         form::kv(ui, if index == 0 { heading } else { "" }, |ui| {
-            ui::chip::plain(ui, name_of_thing(project, &way.area));
-            let arrow = controls::tool(ui, Mark::Arrow, "Go to the door", true);
+            ui::chip::plain(ui, name_of_thing(project, &warp.area));
+            let arrow = controls::tool(ui, Mark::Arrow, "Go to the warp", true);
             if let Some(press) = link::pressed(&arrow) {
-                pressed = Some((way.clone(), press));
+                pressed = Some((warp.clone(), press));
             }
         });
     }

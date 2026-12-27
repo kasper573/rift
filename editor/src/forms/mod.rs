@@ -39,7 +39,9 @@ use ui::{controls, face, form, input, menu, panel, sheet, theme};
 use self::followed::FollowedRows;
 use self::lists::AskedFirst;
 pub(crate) use self::lists::ListEdit;
-pub(crate) use self::lists::{EntryAt, OwnEntries, OwnLook, entry_of, sentence_in};
+pub(crate) use self::lists::{
+    EntryAt, EntryPart, IN_LINE_GAP, OwnEntries, OwnLook, REMOVES, entry_of, sentence_in,
+};
 pub(crate) use self::numbered::{NumberedAct, NumberedRow, NumberedTable, Numbers};
 pub(crate) use self::several::{SeveralEdits, SeveralThings, plain_pointer, put_at};
 pub(crate) use self::stacks::{read as read_stacks, said as said_stacks};

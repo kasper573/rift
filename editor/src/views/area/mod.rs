@@ -163,7 +163,7 @@ pub enum AreaAction {
     GoTo(String, Pos<Meters>),
     Unpack(String),
     ChangeForEveryCopy(String),
-    ReturnDoor(String),
+    ReturnWarp(String),
     /// Turns the scatter at this row into the things it strews.
     MakeSeparate(String),
     /// Takes the top storey off the building at this row, with what stands on it.
@@ -200,6 +200,8 @@ pub struct AreaViewState {
     pub catalogue: catalogue::Catalogue,
     /// The ticks of *Show* that are on.
     pub show: HashSet<ShowTick>,
+    /// Whether what is heard at the middle of the stage plays.
+    pub listens: bool,
     /// Where the ground of the area isn't walked, as the list beside *Show* says it.
     pub surveyed: show::Surveyed,
     /// What the readout says under the stage.
@@ -229,7 +231,7 @@ pub struct AreaViewState {
     pub(super) tags: Vec<overlays::NameTag>,
     pub menu: Option<menu::AreaMenuAnchor>,
     /// Whether the next click on the stage picks where leaving a private copy comes back to,
-    /// for the door's card in hand.
+    /// for the warp's card in hand.
     pub picks_back_to: bool,
     /// The piece the engine worked out that is selected, in place of anything placed.
     pub worked: Option<automatic::Worked>,
@@ -2735,7 +2737,7 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
         AreaAction::ChangeForEveryCopy(node) => {
             placement::change_for_every_copy(editor, frame, &node);
         }
-        AreaAction::ReturnDoor(node) => warps::return_door(editor, frame, &node),
+        AreaAction::ReturnWarp(node) => warps::return_warp(editor, frame, &node),
         AreaAction::MakeSeparate(node) => {
             automatic::make_separate(editor, frame, &node);
         }

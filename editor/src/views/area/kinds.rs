@@ -133,7 +133,7 @@ pub enum ReadyCard {
     Sound,
     Fog,
     Trigger,
-    Door,
+    Warp,
     Scatter,
 }
 
@@ -163,7 +163,7 @@ impl ReadyCard {
             ReadyCard::Sound => "Sound",
             ReadyCard::Fog => "Fog",
             ReadyCard::Trigger => "Trigger",
-            ReadyCard::Door => "Door to another area",
+            ReadyCard::Warp => "Warp to another area",
             ReadyCard::Scatter => "Scatter",
         }
     }
@@ -177,7 +177,7 @@ impl ReadyCard {
             ReadyCard::Sound => (phosphor::SPEAKER_HIGH, KindFamily::Sound),
             ReadyCard::Fog => (phosphor::CLOUD, KindFamily::World),
             ReadyCard::Trigger => (phosphor::LIGHTNING, KindFamily::Story),
-            ReadyCard::Door => (phosphor::DOOR, KindFamily::World),
+            ReadyCard::Warp => (phosphor::SPIRAL, KindFamily::World),
             ReadyCard::Scatter => (phosphor::PLANT, KindFamily::World),
         };
         KindIcon::plain(glyph).in_family(family)
@@ -383,7 +383,7 @@ impl PlaceCard {
 }
 
 /// A card of the group tool: a saved group, of which it lays a copy that follows its file; a
-/// group of an area or what was copied, laid as plain things; or a door with its other end.
+/// group of an area or what was copied, laid as plain things; or a warp with its other end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GroupCard {
     /// `outlined` where the group holds one life or one place: a drag then draws that one's
@@ -397,7 +397,7 @@ pub enum GroupCard {
         name: String,
     },
     Copied,
-    Door,
+    Warp,
 }
 
 /// The tool a card belongs to, with what of the game the card lays: what decides the gestures.
@@ -443,7 +443,7 @@ impl Kind {
                     ReadyCard::Sound => Kind::Place(PlaceCard::Sound),
                     ReadyCard::Fog => Kind::Place(PlaceCard::Fog),
                     ReadyCard::Trigger => Kind::Place(PlaceCard::Trigger),
-                    ReadyCard::Door => Kind::Group(GroupCard::Door),
+                    ReadyCard::Warp => Kind::Group(GroupCard::Warp),
                     ReadyCard::Scatter => Kind::Scatter,
                 });
             }
@@ -558,7 +558,7 @@ impl Kind {
             Kind::Scatter => ReadyCard::Scatter.title().to_owned(),
             Kind::Group(GroupCard::Of { name, .. }) => name.clone(),
             Kind::Group(GroupCard::Copied) => Armed::Copied.name(names),
-            Kind::Group(GroupCard::Door) => ReadyCard::Door.title().to_owned(),
+            Kind::Group(GroupCard::Warp) => ReadyCard::Warp.title().to_owned(),
             Kind::Shape => Armed::Shape.name(names),
             _ => self.path(reader).map_or_else(
                 || "a file that no longer loads".to_owned(),
@@ -596,7 +596,7 @@ impl Kind {
                 | Kind::Place(_)
                 | Kind::Scatter
                 | Kind::Building(_)
-                | Kind::Group(GroupCard::Door)
+                | Kind::Group(GroupCard::Warp)
         )
     }
 

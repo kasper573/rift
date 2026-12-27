@@ -35,7 +35,7 @@ const LOOKS: &[(&str, &str, &str)] = &[
     ("show", phosphor::SPARKLE, r#"{"play":{"effect":""}}"#),
     ("place", phosphor::CUBE, "{}"),
     ("send_to", phosphor::MAP_PIN, "{}"),
-    ("enter_instance", phosphor::DOOR_OPEN, "{}"),
+    ("enter_instance", phosphor::SPIRAL, "{}"),
     ("call_out", phosphor::MEGAPHONE, r#"{"text":""}"#),
     ("give_experience", phosphor::STAR, "{}"),
     ("damage", phosphor::SWORD, "{}"),

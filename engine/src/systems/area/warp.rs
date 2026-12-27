@@ -30,18 +30,18 @@ pub struct WarpObject {
     pub to: Place,
 }
 
-/// The doorways of `area` of `content`.
+/// The warps of `area` of `content`.
 pub fn warp_objects(content: &Content, area: AreaId) -> &[WarpObject] {
-    &super::load(content, area).doorways
+    &super::load(content, area).warps
 }
 
-/// The doorways among `modules`, the placed modules of `area`, as `scripts` say.
-pub(super) fn doorways(
+/// The warps among `modules`, the placed modules of `area`, as `scripts` say.
+pub(super) fn warps_of(
     scripts: &Scripts,
     area: AreaId,
     modules: &[super::Flattened],
 ) -> Vec<WarpObject> {
-    doorways_among(scripts, area, modules)
+    warps_among(scripts, area, modules)
         .map(|(_, object, to)| WarpObject {
             name: object.name.clone().unwrap_or_default(),
             shape: object.shape.clone(),
@@ -50,9 +50,9 @@ pub(super) fn doorways(
         .collect()
 }
 
-/// The objects among `modules`, the placed modules of `area`, that `scripts` make doorways: each
+/// The objects among `modules`, the placed modules of `area`, that `scripts` make warps: each
 /// with its index among them and where it takes whoever steps onto it.
-pub(super) fn doorways_among<'a>(
+pub(super) fn warps_among<'a>(
     scripts: &'a Scripts,
     area: AreaId,
     modules: &'a [super::Flattened],
@@ -61,15 +61,15 @@ pub(super) fn doorways_among<'a>(
         Some((
             index,
             object,
-            doorway(scripts, OwnerRow::of_object(area, index))?,
+            warp_by(scripts, OwnerRow::of_object(area, index))?,
         ))
     })
 }
 
-/// Where an object surely takes whoever steps onto it, if it is a doorway: an object whose
+/// Where an object surely takes whoever steps onto it, if it is a warp: an object whose
 /// script may only send someone off after a test or a question (a guard turning people back) is
 /// none.
-pub fn doorway(scripts: &Scripts, object: OwnerRow) -> Option<Place> {
+pub fn warp_by(scripts: &Scripts, object: OwnerRow) -> Option<Place> {
     scripts
         .may_do(object)
         .surely_on::<Entered, Warps>()

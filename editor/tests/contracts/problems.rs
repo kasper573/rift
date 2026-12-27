@@ -32,7 +32,7 @@ fn camp() -> Game {
 }
 
 /// An area is told as one nobody can reach only while nothing in the game takes a player there: a
-/// door is one way, and so is whatever else sends them, into a copy of their party's own too,
+/// warp is one way, and so is whatever else sends them, into a copy of their party's own too,
 /// which they may always leave again.
 #[test]
 fn an_area_is_out_of_reach_only_while_nothing_in_the_game_leads_there() {

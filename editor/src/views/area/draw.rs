@@ -27,7 +27,7 @@ use super::copy_card::{self, NamedPart};
 use super::kinds::{Armed, Drag, Kind};
 use super::nodes::{self, SceneModule};
 use super::pour::Pour;
-use super::warps::{DoorCard, DoorPlan};
+use super::warps::{WarpCard, WarpPlan};
 use super::{AreaFrame, AreaSnapshot, enclose, lay, shapes};
 use crate::app::Editor;
 use crate::doc::SceneDoc;
@@ -207,8 +207,8 @@ pub enum DrawnChange {
     LeaveOut(Pos<Meters>),
     /// Liquid laid on the area's ground, or taken off it, at the points.
     Pour(Pour, Vec<Pos<Meters>>),
-    /// A door with its other end in another area's file.
-    Door(Box<DoorPlan>),
+    /// A warp with its other end in another area's file.
+    Warp(Box<WarpPlan>),
     /// A part of a saved group named in the group's file, for a copy to say something of it.
     NamePart(NamedPart),
 }
@@ -271,8 +271,8 @@ pub struct CardSet {
     pub goes_into: Option<String>,
     /// The place Shift adds a piece to where the drag touches none, by where it is written.
     pub adds_to: Option<String>,
-    /// Where a door leads and what marks it.
-    pub door: DoorCard,
+    /// Where a warp leads and what marks it.
+    pub warp: WarpCard,
 }
 
 impl CardSet {
@@ -765,7 +765,7 @@ pub fn apply(
         return false;
     };
     let mut left_out = Vec::new();
-    let mut door = None;
+    let mut warp = None;
     let mut named = Vec::new();
     let mut scene_changes = Vec::new();
     for change in changes {
@@ -777,11 +777,11 @@ pub fn apply(
                 view.held_strokes
                     .push_back(HeldStroke::pouring(pour, points));
             }
-            DrawnChange::Door(plan) => door = Some(plan),
+            DrawnChange::Warp(plan) => warp = Some(plan),
             other => scene_changes.push(other),
         }
     }
-    if scene_changes.is_empty() && left_out.is_empty() && door.is_none() {
+    if scene_changes.is_empty() && left_out.is_empty() && warp.is_none() {
         return true;
     }
     let mut edit = ContentEdit::new(label);
@@ -801,7 +801,7 @@ pub fn apply(
             return false;
         }
     }
-    if let Some(plan) = door {
+    if let Some(plan) = warp {
         if let Err(why) = plan.write(editor, &mut edit, bundle, folder) {
             editor.warn(why);
             return false;
@@ -829,7 +829,7 @@ pub fn apply(
                     DrawnChange::Remove(pointer) => removed.push(pointer),
                     DrawnChange::LeaveOut(_)
                     | DrawnChange::Pour(..)
-                    | DrawnChange::Door(_)
+                    | DrawnChange::Warp(_)
                     | DrawnChange::NamePart(_) => {}
                 }
             }
@@ -1109,7 +1109,7 @@ fn ghost_outlines(frame: &AreaFrame, changes: &[DrawnChange]) -> Vec<Vec<egui::P
                     module_outlines(frame, &module.module, &mut outlines);
                 }
             }
-            DrawnChange::Door(plan) => {
+            DrawnChange::Warp(plan) => {
                 for module in nodes::modules(std::slice::from_ref(&plan.here)) {
                     module_outlines(frame, &module.module, &mut outlines);
                 }
@@ -1251,7 +1251,7 @@ fn rim_mark(
 }
 
 /// The props the card in hand would stand under the pointer, for the viewport to show each
-/// where it would land: the thing a card lays, what is harvested, the mark of a door, and the
+/// where it would land: the thing a card lays, what is harvested, the mark of a warp, and the
 /// things of a group.
 pub(super) fn ghost_props(
     editor: &Editor,
@@ -1333,7 +1333,7 @@ fn ghost_modules(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Vec<Area
                 module: module.clone(),
             }]),
             DrawnChange::AddNodes(added) => take(&nodes::modules(added)),
-            DrawnChange::Door(plan) => take(&nodes::modules(std::slice::from_ref(&plan.here))),
+            DrawnChange::Warp(plan) => take(&nodes::modules(std::slice::from_ref(&plan.here))),
             _ => {}
         }
     }

@@ -529,26 +529,26 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
         "the copy and the name its part took in the group's file are one undo"
     );
 
-    let door = Armed::Ready(ReadyCard::Door);
+    let warp = Armed::Ready(ReadyCard::Warp);
     let scene_before = support::scene(&editor, &area()).len();
     let files_before = on_disk(&mut editor, &scratch);
     let leads = |set: &mut draw::CardSet| {
-        set.door.leads_to = Some(LeadsTo::NewArea("Cellar".to_owned()));
+        set.warp.leads_to = Some(LeadsTo::NewArea("Cellar".to_owned()));
     };
     assert!(
         !support::lay(
             &mut editor,
             &area(),
-            &door,
+            &warp,
             |_| {},
             &click(spot, at(60.0, 40.0))
         ),
-        "a door that leads nowhere is not laid"
+        "a warp that leads nowhere is not laid"
     );
     assert!(support::lay(
         &mut editor,
         &area(),
-        &door,
+        &warp,
         leads,
         &click(spot, at(60.0, 40.0))
     ));
@@ -557,40 +557,40 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
     assert_eq!(
         support::scene(&editor, &area()).len(),
         scene_before + 1,
-        "this end of the door"
+        "this end of the warp"
     );
     let steps = &editor.project.as_ref().expect("a project").history;
     assert_eq!(
         steps.steps().last().expect("a step").words,
-        "Door to Cellar laid",
-        "the step tells the door by its name"
+        "Warp to Cellar laid",
+        "the step tells the warp by its name"
     );
     assert!(
         !support::scene(&editor, &cellar).is_empty(),
         "the other end, in the area made for it"
     );
     for (from, to) in [(area(), cellar.clone()), (cellar.clone(), area())] {
-        let arrives = support::door_of(&editor, &from)
+        let arrives = support::warp_of(&editor, &from)
             .1
-            .expect("the door says where it leads");
-        let (way_back, _) = support::door_of(&editor, &to);
+            .expect("the warp says where it leads");
+        let (way_back, _) = support::warp_of(&editor, &to);
         assert!(
             way_back
                 .iter()
-                .all(|door| !engine::core::geometry::inside_outline(door, arrives)),
-            "who comes through from {from} stands outside the door back, at {arrives:?}"
+                .all(|warp| !engine::core::geometry::inside_outline(warp, arrives)),
+            "who comes through from {from} stands outside the warp back, at {arrives:?}"
         );
     }
-    let files_with_the_door = on_disk(&mut editor, &scratch);
+    let files_with_the_warp = on_disk(&mut editor, &scratch);
     assert!(
-        support::written_as_the_game_writes_it(&mut editor, "a door to a new area") > 0,
-        "the area made for the door holds files the game writes"
+        support::written_as_the_game_writes_it(&mut editor, "a warp to a new area") > 0,
+        "the area made for the warp holds files the game writes"
     );
     editor.undo();
     assert_eq!(
         differing(&on_disk(&mut editor, &scratch), &files_before),
         Vec::<std::path::PathBuf>::new(),
-        "a door with its other end and the area made for it is one undo"
+        "a warp with its other end and the area made for it is one undo"
     );
     editor.redo();
     editor.views.area.ensure_view(&cellar);
@@ -609,23 +609,23 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
     });
     assert_eq!(support::refused(&mut editor), None);
     assert_eq!(
-        differing(&on_disk(&mut editor, &scratch), &files_with_the_door),
+        differing(&on_disk(&mut editor, &scratch), &files_with_the_warp),
         Vec::<std::path::PathBuf>::new(),
         "and done again it stands as it was laid, both ends and the area"
     );
 
-    let on_the_door = click(spot, at(60.0, 40.0));
+    let on_the_warp = click(spot, at(60.0, 40.0));
     let to_the_attic = |set: &mut draw::CardSet| {
-        set.door.leads_to = Some(LeadsTo::NewArea("Attic".to_owned()));
+        set.warp.leads_to = Some(LeadsTo::NewArea("Attic".to_owned()));
     };
-    support::lay(&mut editor, &area(), &door, to_the_attic, &on_the_door);
-    let why = support::refused(&mut editor).expect("the game refuses a door laid on a door");
+    support::lay(&mut editor, &area(), &warp, to_the_attic, &on_the_warp);
+    let why = support::refused(&mut editor).expect("the game refuses a warp laid on a warp");
     assert!(
         why.contains("overlap"),
         "the loader's reason is told: {why}"
     );
     assert_eq!(
-        differing(&on_disk(&mut editor, &scratch), &files_with_the_door),
+        differing(&on_disk(&mut editor, &scratch), &files_with_the_warp),
         Vec::<std::path::PathBuf>::new(),
         "what the game refuses is taken back, with nothing of it written"
     );
@@ -638,7 +638,7 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
     let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     assert!(
         drawn.rect("Go through").is_some(),
-        "the group a door stands in offers the way through it: {drawn:?}"
+        "the group a warp stands in offers the way through it: {drawn:?}"
     );
 }
 
@@ -1396,16 +1396,16 @@ fn a_gesture_that_brings_a_flaw_is_laid_and_its_flaw_is_warned_of_at_once() {
     }
 }
 
-/// A door is told of as one players can't see until something by it marks it, at both its ends,
+/// A warp is told of as one players can't see until something by it marks it, at both its ends,
 /// and a mark that covers the ground it is entered by is a flaw to look at as soon as it is laid.
 #[test]
-fn a_door_is_warned_of_while_nothing_marks_it_or_its_mark_covers_its_ground() {
+fn a_warp_is_warned_of_while_nothing_marks_it_or_its_mark_covers_its_ground() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let game = town()
         .prop("arch", json!([]))
         .prop("boulder", box_footprint(2.6, 1.6));
     let mut editor = support::open(game, &scratch);
-    let door = Armed::Ready(ReadyCard::Door);
+    let warp = Armed::Ready(ReadyCard::Warp);
     let cellar = path("area", "cellar");
     let click = Gesture::click(DrawShape::Spot, Pos::new(32.0, 32.0));
     for (mark, unseen, covered) in [
@@ -1414,11 +1414,11 @@ fn a_door_is_warned_of_while_nothing_marks_it_or_its_mark_covers_its_ground() {
         (Some("boulder"), false, true),
     ] {
         let set = |set: &mut draw::CardSet| {
-            set.door.leads_to = Some(LeadsTo::NewArea("Cellar".to_owned()));
-            set.door.marked_by = mark.map(|mark| path("prop", mark));
+            set.warp.leads_to = Some(LeadsTo::NewArea("Cellar".to_owned()));
+            set.warp.marked_by = mark.map(|mark| path("prop", mark));
         };
         assert!(
-            support::lay(&mut editor, &area(), &door, set, &click),
+            support::lay(&mut editor, &area(), &warp, set, &click),
             "{mark:?}: {}",
             support::told(&editor)
         );
@@ -1886,7 +1886,7 @@ fn a_storey_taken_off_a_house_goes_with_what_stands_on_it() {
     told(&mut editor, vec![egui::Event::PointerMoved(clear)]);
     let (row, _) = house_of(&editor).expect("the house");
     nodes::select(&mut editor, &area(), vec![row]);
-    let less = support::key(egui::Key::OpenBracket, egui::Modifiers::NONE);
+    let less = support::key(egui::Key::Minus, egui::Modifiers::NONE);
     told(&mut editor, less);
     assert_eq!(support::refused(&mut editor), None);
     assert_eq!(standing(&editor), (1, vec![0, 0]));

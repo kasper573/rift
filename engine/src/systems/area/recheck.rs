@@ -8,8 +8,8 @@ use super::object::ObjectDef;
 use super::prop::PropPlacement;
 use super::scene::scene_file;
 use super::{
-    AreaDef, AreaId, HEIGHT, LIQUID, LIQUID_MAP, LaidModule, PAINT, RAIN, WARMTH, doorway_objects,
-    placed, tile_alike,
+    AreaDef, AreaId, HEIGHT, LIQUID, LIQUID_MAP, LaidModule, PAINT, RAIN, WARMTH, placed,
+    tile_alike, warping_objects,
 };
 use crate::core::content::{
     Content, ContentFile, ContentScope, FileHash, FileHashes, Loading, PartSpec, with_content,
@@ -132,8 +132,8 @@ fn differing(
     ground.extend(tiles_differing(&before.liquid_map, &def.liquid_map, hashes));
     let mut scene = Vec::new();
     if scene_differs {
-        if written(earlier, doorway_objects(earlier, was))
-            != written(content, doorway_objects(content, id))
+        if written(earlier, warping_objects(earlier, was))
+            != written(content, warping_objects(content, id))
         {
             return None;
         }

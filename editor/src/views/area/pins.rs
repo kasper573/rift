@@ -1,4 +1,4 @@
-//! The pins of a stage: where each door of another area arrives here, the game's start, and
+//! The pins of a stage: where each warp of another area arrives here, the game's start, and
 //! the slots characters wait in on the character select screen. None is a placed thing: a pin
 //! is read from the file that says it, and dragging it writes that file.
 
@@ -372,17 +372,17 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut ui::egui::Ui, view_key: &str) 
     match pin {
         PinHit::InitialSpawn | PinHit::Slot(_) => {}
         PinHit::Place { file, pointer } => {
-            let link = ui::controls::button(ui, "Go to that door");
+            let link = ui::controls::button(ui, "Go to that warp");
             if let Some(press) = ui::link::pressed(&link) {
-                editor.follow(press, |editor| go_to_door(editor, &file, &pointer));
+                editor.follow(press, |editor| go_to_warp(editor, &file, &pointer));
             }
         }
     }
 }
 
-/// Opens the scene that holds the door whose arrival is at `pointer` of `file`, with the door
+/// Opens the scene that holds the warp whose arrival is at `pointer` of `file`, with the warp
 /// selected; the page of the file where it is no scene.
-fn go_to_door(editor: &mut Editor, file: &str, pointer: &str) {
+fn go_to_warp(editor: &mut Editor, file: &str, pointer: &str) {
     let Some((table, key)) = content_of(file) else {
         return;
     };
@@ -395,7 +395,7 @@ fn go_to_door(editor: &mut Editor, file: &str, pointer: &str) {
 }
 
 /// Moves the arrival at `pointer` of `file` to `at`, as one step. An arrival dropped inside a
-/// door is refused, since whoever arrived would be sent on at once.
+/// warp is refused, since whoever arrived would be sent on at once.
 pub(crate) fn move_pin(
     editor: &mut Editor,
     frame: &AreaFrame,
@@ -403,19 +403,19 @@ pub(crate) fn move_pin(
     pointer: &str,
     at: Pos<Meters>,
 ) {
-    let in_a_door = frame.doc.modules().any(|module| match module.module {
+    let in_a_warp = frame.doc.modules().any(|module| match module.module {
         AreaModule::Place(place) => {
-            warps::is_door(module.module, frame.reader.as_ref())
+            warps::is_warp(module.module, frame.reader.as_ref())
                 && (place.outlines.iter()).any(|outline| inside_outline(outline, at))
         }
         _ => false,
     });
-    if in_a_door {
+    if in_a_warp {
         editor.warn("They would walk straight back out");
         return;
     }
     let label = format!(
-        "Move where doors lead in {} to {}, {}",
+        "Move where warps lead in {} to {}, {}",
         editor.name_of(&frame.bundle),
         metres(at.x),
         metres(at.y)

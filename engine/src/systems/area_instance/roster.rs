@@ -38,10 +38,10 @@ pub fn register(app: &mut App) {
 pub enum InstanceAsk {
     /// An instance of their own.
     GoAlone(AreaInstanceEntry),
-    /// A call to the party they lead, made at `door` where the entrance is a thing in the world.
+    /// A call to the party they lead, made at `entrance` where that is a thing in the world.
     Gather {
         entry: AreaInstanceEntry,
-        door: Option<InstanceDoor>,
+        entrance: Option<InstanceEntrance>,
     },
     Call(CallRequest),
     Reply(CallReply),
@@ -50,7 +50,7 @@ pub enum InstanceAsk {
 /// Where an entrance stands in the world its script runs in, and how far from it its player may
 /// stand to use it. A leader who walks farther away ends their call.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct InstanceDoor {
+pub struct InstanceEntrance {
     pub at: Pos<Meters>,
     pub reach: Meters,
 }
@@ -59,7 +59,7 @@ pub struct InstanceDoor {
 #[derive(Clone, Debug, PartialEq)]
 pub struct InstanceCall {
     pub entry: AreaInstanceEntry,
-    pub door: Option<InstanceDoor>,
+    pub entrance: Option<InstanceEntrance>,
     pub ends: UnixMillis,
     /// Whether the leader lies fallen, as the worlds last conferred.
     leader_fallen: bool,
@@ -316,7 +316,7 @@ pub fn requests(world: &mut World) {
 pub(crate) fn settle(settling: &mut Settling, content: &Content, by: &AccountId, ask: InstanceAsk) {
     match ask {
         InstanceAsk::GoAlone(entry) => super::go_alone(settling, content, by, entry),
-        InstanceAsk::Gather { entry, door } => gather(settling, content, by, entry, door),
+        InstanceAsk::Gather { entry, entrance } => gather(settling, content, by, entry, entrance),
         InstanceAsk::Call(request) => ask_call(settling, content, by, request),
         InstanceAsk::Reply(reply) => answer(settling, content, by, reply),
     }
@@ -338,7 +338,7 @@ pub(crate) fn keep(settling: &mut Settling, content: &Content) {
         } else if settling.now >= call.ends {
             Some(CallEnd::RanOut)
         } else if !at_entrance(call, at) {
-            Some(CallEnd::LeftDoor)
+            Some(CallEnd::LeftEntrance)
         } else {
             None
         };
@@ -355,7 +355,7 @@ enum CallEnd {
     CalledOff,
     RanOut,
     LostLead,
-    LeftDoor,
+    LeftEntrance,
 }
 
 /// Where a member stands toward their leader.
@@ -375,7 +375,7 @@ fn gather(
     content: &Content,
     by: &AccountId,
     entry: AreaInstanceEntry,
-    door: Option<InstanceDoor>,
+    entrance: Option<InstanceEntrance>,
 ) {
     let leads = settling.society.parties.leads(by);
     let (true, Some(rules)) = (leads, content.built::<GameSettings>().party) else {
@@ -387,7 +387,7 @@ fn gather(
     }
     let call = InstanceCall {
         entry,
-        door,
+        entrance,
         ends: settling.now.after(rules.call_lasts),
         leader_fallen: false,
         members: Vec::new(),
@@ -526,7 +526,7 @@ fn end(settling: &mut Settling, content: &Content, leader: &AccountId, why: Call
         CallEnd::CalledOff => messages.called_off(area, leader_name),
         CallEnd::RanOut => messages.call_ran_out(area),
         CallEnd::LostLead => messages.call_lost_lead(area, leader_name),
-        CallEnd::LeftDoor => messages.call_left_door(leader_name),
+        CallEnd::LeftEntrance => messages.call_left_door(leader_name),
     };
     for member in &call.members {
         settling.society.changed(&member.account);
@@ -649,7 +649,7 @@ fn at_entrance(call: &InstanceCall, at: Option<Standing>) -> bool {
     at.is_some_and(|(world, at)| {
         world == call.entry.asked_in
             && call
-                .door
-                .is_none_or(|door| at.distance(door.at) <= door.reach)
+                .entrance
+                .is_none_or(|entrance| at.distance(entrance.at) <= entrance.reach)
     })
 }

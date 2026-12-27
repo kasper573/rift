@@ -327,8 +327,8 @@ fn warned_of(project: &Project) -> Vec<(LoadError, Weighs)> {
 /// What is wrong in the world the game's files make, which players would run into.
 pub(crate) fn wrong_in_the_world(project: &Project) -> Vec<(LoadError, Weighs)> {
     let flaws = (project.flaws.iter()).map(|flaw| (flaw.clone(), Weighs::Flaw));
-    let doors = (project.hints.iter()).map(|hint| (hint.clone(), Weighs::Hint));
-    flaws.chain(doors).collect()
+    let hints = (project.hints.iter()).map(|hint| (hint.clone(), Weighs::Hint));
+    flaws.chain(hints).collect()
 }
 
 /// What `error` is about: the content or the row of the rules it is in, or its file itself. A hint
@@ -412,7 +412,7 @@ fn finding(
     if weighs == Weighs::Hint {
         let project = editor.project.as_ref()?;
         let said = hinted(project, &thing, errors);
-        if first.problem.rule == problems::DOOR_HINT {
+        if first.problem.rule == problems::WARP_HINT {
             return Some(Finding {
                 alone: Some(said.clone()),
                 ..told(Vec::new(), said, None, first)
@@ -649,7 +649,7 @@ fn hinted(project: &Project, thing: &str, errors: &[LoadError]) -> String {
     let said = placed
         .map(|(said, _)| said)
         .unwrap_or_else(|| match first.rule {
-            problems::DOOR_HINT | "nothing drawn" | "almost a sound" => found,
+            problems::WARP_HINT | "nothing drawn" | "almost a sound" => found,
             "worn by nobody" => "is worn by nobody: no creature, class or item names it".to_owned(),
             "attack without a hit" => format!("has an attack without a hit: {found}"),
             "step without a pace" => format!("has a step without a pace: {found}"),

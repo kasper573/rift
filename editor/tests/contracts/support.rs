@@ -452,9 +452,9 @@ pub fn scene(editor: &Editor, bundle: &str) -> Vec<SceneNode> {
         .map_or_else(Vec::new, |read| read.nodes().to_vec())
 }
 
-/// The door of the area at `bundle`, the one place of it that sends who steps in somewhere: its
+/// The warp of the area at `bundle`, the one place of it that sends who steps in somewhere: its
 /// outlines, and where it sends them.
-pub fn door_of(editor: &Editor, bundle: &str) -> (Vec<Vec<Pos<Meters>>>, Option<Pos<Meters>>) {
+pub fn warp_of(editor: &Editor, bundle: &str) -> (Vec<Vec<Pos<Meters>>>, Option<Pos<Meters>>) {
     let leads = |place: &AreaPlace| {
         let nodes = place.script.iter().flat_map(|script| script.nodes.values());
         let steps = nodes.filter_map(|node| match &node.does {
@@ -476,17 +476,17 @@ pub fn door_of(editor: &Editor, bundle: &str) -> (Vec<Vec<Pos<Meters>>>, Option<
         spots.next()
     };
     let modules = editor::views::area::nodes::modules(&scene(editor, bundle));
-    let doors: Vec<&AreaPlace> = modules
+    let warps: Vec<&AreaPlace> = modules
         .iter()
         .filter_map(|module| match &module.module {
             AreaModule::Place(place) if leads(place).is_some() => Some(place),
             _ => None,
         })
         .collect();
-    let [door] = doors.as_slice() else {
-        panic!("one door in {bundle}, found {}", doors.len());
+    let [warp] = warps.as_slice() else {
+        panic!("one warp in {bundle}, found {}", warps.len());
     };
-    (door.outlines.clone(), leads(door))
+    (warp.outlines.clone(), leads(warp))
 }
 
 /// What the project open in `editor` loads once what it is loading settles.

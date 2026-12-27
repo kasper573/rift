@@ -460,14 +460,20 @@ pub(crate) fn named(ui: &mut Ui, cx: &mut FormCx, table: &str, key: &str) -> Nam
 }
 
 /// Goes on to the next line of a wrapped row where `words` and the `beside` of them don't fit on
-/// this one: a frame is laid out before its width is known, so none wraps by itself.
+/// this one.
 fn wrap_for(ui: &mut Ui, words: &str, beside: f32) {
     let font = face::TextRole::Body.font_id();
     let words = ui
         .painter()
         .layout_no_wrap(words.to_owned(), font, egui::Color32::BLACK);
+    wrap_before(ui, words.size().x + beside);
+}
+
+/// Goes on to the next line of a wrapped row where what comes next, `width` wide, doesn't fit on
+/// this one: a frame is laid out before its width is known, so none wraps by itself.
+pub(crate) fn wrap_before(ui: &mut Ui, width: f32) {
     let begun = ui.cursor().left() > ui.max_rect().left() + 1.0;
-    if begun && ui.available_size_before_wrap().x < words.size().x + beside {
+    if begun && ui.available_size_before_wrap().x < width {
         ui.end_row();
     }
 }
@@ -693,15 +699,15 @@ fn chip(
 }
 
 /// How wide the chip of a thing is that has its `name` whole, with the arrow that `opens` it where
-/// it has one.
-pub(crate) fn thing_width(ui: &Ui, name: &str, opens: bool) -> f32 {
-    let gap = ui.spacing().item_spacing.x;
+/// it has one, `gap` between its parts.
+pub(crate) fn thing_width(ui: &Ui, name: &str, opens: bool, gap: f32) -> f32 {
     let arrow = if opens { gap + ARROW } else { 0.0 };
-    blank_width(ui, name) + PICTURE + gap + arrow
+    blank_width(ui, name, gap) + PICTURE + gap + arrow
 }
 
-/// How wide the chip is that holds nothing and has the `words` for that whole.
-pub(crate) fn blank_width(ui: &Ui, words: &str) -> f32 {
+/// How wide the chip is that holds nothing and has the `words` for that whole, `gap` between its
+/// parts.
+pub(crate) fn blank_width(ui: &Ui, words: &str, gap: f32) -> f32 {
     let words = egui::WidgetText::from(face::body(words)).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),
@@ -709,7 +715,7 @@ pub(crate) fn blank_width(ui: &Ui, words: &str) -> f32 {
         egui::TextStyle::Body,
     );
     let frame = input::frame().total_margin().sum().x;
-    words.size().x + ui.spacing().item_spacing.x + CARET + frame
+    words.size().x + gap + CARET + frame
 }
 
 const PICTURE: f32 = 18.0;

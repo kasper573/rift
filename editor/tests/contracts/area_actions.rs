@@ -6,7 +6,7 @@ use editor::app::Editor;
 use editor::project::RowSelection;
 use editor::shown::{ShownList, ShownListRow};
 use editor::tabs::{EditorPage, TabsClosed};
-use editor::views::area::area_places::{self, Way};
+use editor::views::area::area_places::{self, AreaWarp};
 use editor::views::area::automatic::{self, Worked};
 use editor::views::area::draw::{CardSet, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
@@ -202,13 +202,13 @@ fn the_door_back_lays_a_doors_missing_end_again_beside_where_it_arrives() {
         .whole()
         .prop("arch", json!([]));
     let mut editor = support::open(game, &scratch);
-    let door = Armed::Ready(ReadyCard::Door);
+    let warp = Armed::Ready(ReadyCard::Warp);
     let leads = |set: &mut CardSet| {
-        set.door.leads_to = Some(LeadsTo::Area(path("area", "hall")));
-        set.door.marked_by = Some(path("prop", "arch"));
+        set.warp.leads_to = Some(LeadsTo::Area(path("area", "hall")));
+        set.warp.marked_by = Some(path("prop", "arch"));
     };
     let here = Gesture::click(DrawShape::Spot, Pos::new(8.0, 8.0));
-    assert!(support::lay(&mut editor, &area(), &door, leads, &here));
+    assert!(support::lay(&mut editor, &area(), &warp, leads, &here));
 
     let far = support::shown(&mut editor, &hall);
     nodes::select(&mut editor, &hall, vec!["/0".to_owned()]);
@@ -238,9 +238,9 @@ fn the_door_back_lays_a_doors_missing_end_again_beside_where_it_arrives() {
         .iter()
         .find(|placed| matches!(placed.module, AreaModule::Place(_)))
         .map(|placed| placed.pointer.clone())
-        .expect("the door's place");
+        .expect("the warp's place");
     let snapshot = support::shown(&mut editor, &area());
-    run_action(&mut editor, &snapshot, AreaAction::ReturnDoor(place));
+    run_action(&mut editor, &snapshot, AreaAction::ReturnWarp(place));
     assert_eq!(support::refused(&mut editor), None);
     assert_eq!(marks(&editor, &hall), marked, "marked as this end is");
     assert_eq!(
@@ -248,26 +248,26 @@ fn the_door_back_lays_a_doors_missing_end_again_beside_where_it_arrives() {
         "",
         "the scene shows where it stands"
     );
-    let (this, arrives) = support::door_of(&editor, &area());
-    let (back, returns) = support::door_of(&editor, &hall);
-    let outside = |door: &[Vec<Pos<Meters>>], at: Option<Pos<Meters>>| {
-        let at = at.expect("the door says where it leads");
-        (door.iter()).all(|outline| !engine::core::geometry::inside_outline(outline, at))
+    let (this, arrives) = support::warp_of(&editor, &area());
+    let (back, returns) = support::warp_of(&editor, &hall);
+    let outside = |warp: &[Vec<Pos<Meters>>], at: Option<Pos<Meters>>| {
+        let at = at.expect("the warp says where it leads");
+        (warp.iter()).all(|outline| !engine::core::geometry::inside_outline(outline, at))
     };
     assert!(
         outside(&back, arrives),
-        "who goes through stands outside the door back"
+        "who goes through stands outside the warp back"
     );
     assert!(
         outside(&this, returns),
-        "who comes back stands outside this door"
+        "who comes back stands outside this warp"
     );
 
     editor.undo();
     support::files(&mut editor);
     assert!(
         support::scene(&editor, &hall).is_empty(),
-        "the door back is one undo"
+        "the warp back is one undo"
     );
 }
 
@@ -468,16 +468,16 @@ fn housing() -> Game {
 #[test]
 fn an_arrival_is_called_by_what_its_area_is_called_not_its_path() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let door = json!([{
+    let warp = json!([{
         "type": "place",
-        "name": "door",
+        "name": "warp",
         "outlines": [testkit::box_border([0.0, 0.0, 1.0, 1.0])],
         "script": chain(json!({ "when_entered": { "who": "characters" } }), json!([{ "send_to": {
             "to": { "area": area(), "x": 1.0, "y": 1.0 },
             "who": told("visitor"),
         } }])),
     }]);
-    let game = support::game().area("hall", &testkit::Map::open(4, 4), door);
+    let game = support::game().area("hall", &testkit::Map::open(4, 4), warp);
     let editor = support::open(game, &scratch);
     let shown = HashMap::new();
 
@@ -486,18 +486,18 @@ fn an_arrival_is_called_by_what_its_area_is_called_not_its_path() {
         .filter(|arrival| !arrival.initial_spawn)
         .map(|arrival| arrival.names(&editor, &shown))
         .collect();
-    assert_eq!(names, [("Hall".to_owned(), Some("door".to_owned()))]);
+    assert_eq!(names, [("Hall".to_owned(), Some("warp".to_owned()))]);
 }
 
-/// The ways in and out of an area count the doors that copies of saved groups bring, a copy inside
-/// another too, each going to its copy: a door a copy leaves out is none.
+/// The warps in and out of an area count those that copies of saved groups bring, a copy inside
+/// another too, each going to its copy: a warp a copy leaves out is none.
 #[test]
-fn the_ways_in_and_out_of_an_area_hold_the_doors_its_copies_bring() {
+fn the_warps_in_and_out_of_an_area_hold_those_its_copies_bring() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let door = |to: String| {
+    let warp = |to: String| {
         json!([{
             "type": "place",
-            "name": "door",
+            "name": "warp",
             "outlines": [testkit::box_border([0.0, 0.0, 1.0, 1.0])],
             "script": chain(json!({ "when_entered": { "who": "characters" } }), json!([{ "send_to": {
                 "to": { "area": to, "x": 3.5, "y": 3.5 },
@@ -513,10 +513,10 @@ fn the_ways_in_and_out_of_an_area_hold_the_doors_its_copies_bring() {
         })
     };
     let mut shut = copy("gate", 6.0);
-    shut["own"] = json!({ "door": null });
+    shut["own"] = json!({ "warp": null });
     let game = support::game()
-        .group("gate", door(path("area", "hall")))
-        .group("back", door(area()))
+        .group("gate", warp(path("area", "hall")))
+        .group("back", warp(area()))
         .group("porch", json!([copy("back", 0.0)]))
         .area("hall", &Map::open(8, 8), json!([copy("porch", 1.0)]))
         .area(
@@ -526,13 +526,13 @@ fn the_ways_in_and_out_of_an_area_hold_the_doors_its_copies_bring() {
         );
     let mut editor = support::open(game, &scratch);
     support::shown(&mut editor, &area());
-    let way = |node: &str| Way {
+    let warp = |node: &str| AreaWarp {
         area: path("area", "hall"),
         node: node.to_owned(),
     };
-    assert_eq!(area_places::ways_in(&editor, &area()), [way("/0")]);
+    assert_eq!(area_places::warps_in(&editor, &area()), [warp("/0")]);
     let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area shows");
-    assert_eq!(area_places::ways_out(&snapshot), [way("/1")]);
+    assert_eq!(area_places::warps_out(&snapshot), [warp("/1")]);
 }
 
 /// What a thing, a place or a life does is read on its card in the panel, in one place.
@@ -676,7 +676,7 @@ fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
         let steps = editor.project.as_ref().expect("a project").history.steps();
         steps.last().expect("a step").words.clone()
     };
-    assert_eq!(step(&editor), "wolf living · Round 1 moved to 3");
+    assert_eq!(step(&editor), "pack · Round 1 moved to 3");
 
     let rows = list_shown(&mut window, &mut editor, list).rows;
     let cross = rows[1].marks.remove.expect("a round has its cross");
@@ -691,12 +691,12 @@ fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
         ],
         "what the one gone alone began went with it"
     );
-    assert_eq!(step(&editor), "wolf living · Round 2 removed");
+    assert_eq!(step(&editor), "pack · Round 2 removed");
     window.click(&mut editor, "In order");
     window.click(&mut editor, "At random");
-    assert_eq!(step(&editor), "wolf living · Order → At random");
+    assert_eq!(step(&editor), "pack · Order → At random");
     window.click(&mut editor, "again and again");
-    assert_eq!(step(&editor), "wolf living · Again and again on");
+    assert_eq!(step(&editor), "pack · Again and again on");
 
     let standing = support::scene(&editor, &area());
     let Some(SceneNode::Module(life)) = standing.first() else {

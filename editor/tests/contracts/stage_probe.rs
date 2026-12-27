@@ -347,6 +347,7 @@ fn the_strip_over_a_stage_stands_whole_however_narrow_the_stage_is() {
     let ticks = ShowTick::VARIANTS.iter().copied();
     let view = editor.views.area.view_mut(&view_key(&bundle));
     view.show.extend(ticks);
+    view.listens = true;
     for width in [1400.0, 900.0, 800.0, 720.0] {
         let mut frames = Frames::new(egui::vec2(width, 700.0));
         let mut told = Default::default();

@@ -1,5 +1,5 @@
-//! Doors: a place that sends whoever enters it to a place in another area, with its other end
-//! there. [`DoorStep::script`] is the one place that knows how a door says it.
+//! Warps: a place that sends whoever enters it to a place in another area, with its other end
+//! there. [`WarpStep::script`] is the one place that knows how a warp says it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -27,35 +27,35 @@ use engine::systems::area::{
 use engine::systems::area_instance::steps::EnterInstanceStep;
 use engine::systems::interact::ThingUse;
 
-/// How wide and deep the place of a door is.
-pub const DOOR_PLACE: (Meters, Meters) = (Meters(2.0), Meters(1.0));
+/// How wide and deep the place of a warp is.
+pub const WARP_PLACE: (Meters, Meters) = (Meters(2.0), Meters(1.0));
 
-/// How far outside a door's middle whoever comes through it arrives.
+/// How far outside a warp's middle whoever comes through it arrives.
 const OUTSIDE: f64 = 1.5;
 
-/// Where a door leads: an area of the game, or one made with the door, by its name.
+/// Where a warp leads: an area of the game, or one made with the warp, by its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeadsTo {
     Area(String),
     NewArea(String),
 }
 
-/// What is set on the card of a door: where it leads, what marks it, and where leaving a private
+/// What is set on the card of a warp: where it leads, what marks it, and where leaving a private
 /// copy comes back to.
 #[derive(Clone, Debug, Default)]
-pub struct DoorCard {
+pub struct WarpCard {
     pub leads_to: Option<LeadsTo>,
-    /// The prop that marks each end, by its path: the one most of the game's doors use until one
+    /// The prop that marks each end, by its path: the one most of the game's warps use until one
     /// is chosen.
     pub marked_by: Option<String>,
-    /// Whether nothing marks the door, chosen over the game's own mark.
+    /// Whether nothing marks the warp, chosen over the game's own mark.
     pub unmarked: bool,
     pub back_to: Option<Pos<Meters>>,
 }
 
-impl DoorCard {
-    /// The prop that marks the door, by its path: the one chosen, else the one most of the
-    /// game's doors use.
+impl WarpCard {
+    /// The prop that marks the warp, by its path: the one chosen, else the one most of the
+    /// game's warps use.
     pub fn mark(&self, content: &Content) -> Option<String> {
         if self.unmarked {
             return None;
@@ -64,10 +64,10 @@ impl DoorCard {
     }
 }
 
-/// A door a gesture lays: the group at this end, which a click's ghost shows, and what its other
+/// A warp a gesture lays: the group at this end, which a click's ghost shows, and what its other
 /// end takes.
 #[derive(Clone)]
-pub struct DoorPlan {
+pub struct WarpPlan {
     /// The group laid here, its place not saying yet where it leads.
     pub here: SceneNode,
     leads_to: LeadsTo,
@@ -79,8 +79,8 @@ pub struct DoorPlan {
     here_name: String,
 }
 
-/// What a door does when someone enters its place.
-enum DoorStep {
+/// What a warp does when someone enters its place.
+enum WarpStep {
     /// Sends them to a place.
     SendTo(Place),
     /// Lets them into a private copy of the area of `to`, leaving which comes back to `back`.
@@ -89,8 +89,8 @@ enum DoorStep {
     WayOut,
 }
 
-impl DoorStep {
-    /// What the place of a door does.
+impl WarpStep {
+    /// What the place of a warp does.
     fn script(self, content: &Content) -> Option<Script> {
         let entered = wiring::trigger_of(WhenEntered {
             who: None,
@@ -102,15 +102,15 @@ impl DoorStep {
         let who = Formula::value(&whoever);
         let spot = |place| Destination::Where(Where::Spot(place));
         let mut sends = match self {
-            DoorStep::SendTo(to) => wiring::step_of(SendToStep {
+            WarpStep::SendTo(to) => wiring::step_of(SendToStep {
                 to: spot(to),
                 who: who.into(),
             }),
-            DoorStep::WayOut => wiring::step_of(SendToStep {
+            WarpStep::WayOut => wiring::step_of(SendToStep {
                 to: Destination::WayOut,
                 who: who.into(),
             }),
-            DoorStep::EnterCopy { to, back } => wiring::step_of(EnterInstanceStep {
+            WarpStep::EnterCopy { to, back } => wiring::step_of(EnterInstanceStep {
                 to: Where::Spot(to),
                 return_to: Where::Spot(back),
                 reward: None,
@@ -128,28 +128,28 @@ impl DoorStep {
     }
 }
 
-/// The card of a door to another area: a click lays one with its other end, a drag the same
-/// turned to face where it ends, and Ctrl takes the door under the pointer, never its other end.
-pub fn door(gesture: &Gesture, cx: &DrawCx) -> Laid {
+/// The card of a warp to another area: a click lays one with its other end, a drag the same
+/// turned to face where it ends, and Ctrl takes the warp under the pointer, never its other end.
+pub fn warp(gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = *gesture
         .points
         .first()
         .ok_or_else(|| Refused::because("The gesture names no point"))?;
     if gesture.take_away {
-        return door_at(cx, at)
+        return warp_at(cx, at)
             .map(|(pointer, name)| {
                 Lays::one(DrawnChange::Remove(pointer), format!("takes away {name}")).named(name)
             })
-            .ok_or_else(|| Refused::because("No door stands here to take away"));
+            .ok_or_else(|| Refused::because("No warp stands here to take away"));
     }
     if table_of(cx.bundle) != Some(AreaDef::TABLE) {
-        return Err(Refused::because("A door leads from an area: lay it in one"));
+        return Err(Refused::because("A warp leads from an area: lay it in one"));
     }
     let leads_to =
-        (cx.card.door.leads_to.clone()).ok_or_else(|| Refused::because("Say where it leads"))?;
+        (cx.card.warp.leads_to.clone()).ok_or_else(|| Refused::because("Say where it leads"))?;
     let there = match &leads_to {
         LeadsTo::Area(path) if path == cx.bundle => {
-            return Err(Refused::because("A door leads to another area"));
+            return Err(Refused::because("A warp leads to another area"));
         }
         LeadsTo::Area(path) => cx.names.called(path),
         LeadsTo::NewArea(name) if name.trim().is_empty() => {
@@ -164,28 +164,28 @@ pub fn door(gesture: &Gesture, cx: &DrawCx) -> Laid {
         }
         _ => cx.card.turn,
     };
-    let mark = cx.card.door.mark(cx.content);
+    let mark = cx.card.warp.mark(cx.content);
     let prop = match &mark {
         Some(path) => Some(
             cx.reader
                 .id_of::<PropDef>(path)
-                .ok_or_else(|| Refused::because("What marks the door doesn't load"))?,
+                .ok_or_else(|| Refused::because("What marks the warp doesn't load"))?,
         ),
         None => None,
     };
-    let size = (cx.card.click_lays).unwrap_or(Size::new(DOOR_PLACE.0.0, DOOR_PLACE.1.0));
+    let size = (cx.card.click_lays).unwrap_or(Size::new(WARP_PLACE.0.0, WARP_PLACE.1.0));
     let siblings = nodes::children_in(cx.scene.nodes(), cx.card.goes_into.as_deref().unwrap_or(""))
         .unwrap_or_default();
-    let name = nodes::free_name(&format!("Door to {there}"), siblings);
+    let name = nodes::free_name(&format!("Warp to {there}"), siblings);
     let here = end_group(cx.content, name.clone(), at, turn, size, prop, None);
     let mut lays = Lays::one(
-        DrawnChange::Door(Box::new(DoorPlan {
+        DrawnChange::Warp(Box::new(WarpPlan {
             here,
             leads_to,
             mark,
             at,
             turn,
-            back_to: cx.card.door.back_to,
+            back_to: cx.card.warp.back_to,
             here_name: cx.names.called(cx.bundle),
         })),
         name.clone(),
@@ -197,7 +197,7 @@ pub fn door(gesture: &Gesture, cx: &DrawCx) -> Laid {
     Ok(lays)
 }
 
-impl DoorPlan {
+impl WarpPlan {
     /// Writes both ends into `edit`: this end into the group at `folder` of the area at
     /// `bundle`, the other into the area it leads to, which is made first where it is new.
     pub fn write(
@@ -247,7 +247,7 @@ impl DoorPlan {
                     .ok_or_else(|| format!("{} has no ground to walk on", title_of_file(path)))?
             }
         };
-        let size = Size::new(DOOR_PLACE.0.0, DOOR_PLACE.1.0);
+        let size = Size::new(WARP_PLACE.0.0, WARP_PLACE.1.0);
         let there_at = arrives + Offset::new(0.0, -OUTSIDE);
         let outside = self.at + self.turn.rotate(Offset::new(0.0, OUTSIDE));
         let back = match self.back_to {
@@ -256,13 +256,13 @@ impl DoorPlan {
                 let here = content
                     .by_path::<AreaDef>(bundle)
                     .map(|loaded| area::load(&content, loaded));
-                let door = Rect::new(
+                let warp = Rect::new(
                     self.at - Offset::new(size.width / 2.0, size.width / 2.0),
                     Size::new(size.width, size.width),
                 );
                 here.and_then(|here| {
                     here.walk()
-                        .nearest_where(outside, here.bodies.spacing(), |at| !door.contains(at))
+                        .nearest_where(outside, here.bodies.spacing(), |at| !warp.contains(at))
                 })
                 .unwrap_or(outside)
             }
@@ -272,9 +272,9 @@ impl DoorPlan {
             Place::ground(here_id, back),
         );
         let (here_step, there_step) = if private {
-            (DoorStep::EnterCopy { to, back }, DoorStep::WayOut)
+            (WarpStep::EnterCopy { to, back }, WarpStep::WayOut)
         } else {
-            (DoorStep::SendTo(to), DoorStep::SendTo(back))
+            (WarpStep::SendTo(to), WarpStep::SendTo(back))
         };
         let here_does = here_step.script(&content);
         let prop = match &self.mark {
@@ -306,7 +306,7 @@ impl DoorPlan {
             }
         };
         let there_read = read(&there_path)?;
-        let there_name = nodes::free_name(&format!("Door to {here_name}"), there_read.nodes());
+        let there_name = nodes::free_name(&format!("Warp to {here_name}"), there_read.nodes());
         let there = end_group(
             &content,
             there_name,
@@ -356,7 +356,7 @@ fn middle_of(area: &AreaDef) -> Pos<Meters> {
     )
 }
 
-/// One end of a door: a group named `name` holding its place, `size` across round `at` and
+/// One end of a warp: a group named `name` holding its place, `size` across round `at` and
 /// turned `turn`, which does what `script` says, and its mark where it has one.
 fn end_group(
     content: &Content,
@@ -394,20 +394,20 @@ fn end_group(
     })
 }
 
-/// Whether `module` is a door: a place that sends whoever enters it to a place.
-pub(crate) fn is_door(module: &AreaModule, paths: &impl IdPaths) -> bool {
+/// Whether `module` is a warp: a place that sends whoever enters it to a place.
+pub(crate) fn is_warp(module: &AreaModule, paths: &impl IdPaths) -> bool {
     match module {
         AreaModule::Place(place) => !warp_destinations(&place.behaviour(), paths).is_empty(),
         _ => false,
     }
 }
 
-/// The door round `at`: the group that holds its place, else the place itself, by where it is
+/// The warp round `at`: the group that holds its place, else the place itself, by where it is
 /// written, with what it is called.
-fn door_at(cx: &DrawCx, at: Pos<Meters>) -> Option<(String, String)> {
+fn warp_at(cx: &DrawCx, at: Pos<Meters>) -> Option<(String, String)> {
     let (pointer, place) = cx.modules().find_map(|(pointer, module)| match module {
         AreaModule::Place(place)
-            if is_door(module, cx.reader)
+            if is_warp(module, cx.reader)
                 && place
                     .outlines
                     .iter()
@@ -433,18 +433,18 @@ fn door_at(cx: &DrawCx, at: Pos<Meters>) -> Option<(String, String)> {
             folder.to_owned(),
             nodes::node(cx.scene.nodes(), folder)
                 .and_then(SceneNode::name)
-                .unwrap_or("the door")
+                .unwrap_or("the warp")
                 .to_owned(),
         ),
         None => (
             pointer.to_owned(),
-            place.name.clone().unwrap_or_else(|| "the door".to_owned()),
+            place.name.clone().unwrap_or_else(|| "the warp".to_owned()),
         ),
     })
 }
 
-/// The prop that marks most of the game's doors, by its path: what stands, alone, in a group
-/// with a door's place. The first by path where several mark as many.
+/// The prop that marks most of the game's warps, by its path: what stands, alone, in a group
+/// with a warp's place. The first by path where several mark as many.
 pub(crate) fn usual_mark(content: &Content) -> Option<String> {
     let mut marks: HashMap<&str, usize> = HashMap::new();
     for area in content.table::<AreaDef>().rows() {
@@ -459,11 +459,11 @@ pub(crate) fn usual_mark(content: &Content) -> Option<String> {
                 },
                 SceneNode::Group(_) => None,
             });
-            let door = group.children.iter().any(|child| match child {
-                SceneNode::Module(module) => is_door(module, content),
+            let warp = group.children.iter().any(|child| match child {
+                SceneNode::Module(module) => is_warp(module, content),
                 SceneNode::Group(_) => false,
             });
-            if let (true, Some(thing), None) = (door, things.next(), things.next())
+            if let (true, Some(thing), None) = (warp, things.next(), things.next())
                 && let Some(prop) = thing.prop
             {
                 *marks.entry(prop.path(content)).or_default() += 1;
@@ -508,7 +508,7 @@ pub(crate) fn warp_destinations(
         .collect()
 }
 
-/// Whether the area at `to` has a door that leads to the one at `here`: one that doesn't read is
+/// Whether the area at `to` has a warp that leads to the one at `here`: one that doesn't read is
 /// taken to have it, so nothing is laid into it.
 pub(crate) fn has_way_back(project: &Project, here: &str, to: &str) -> bool {
     let Some(there) = nodes::bundle_in(project, to) else {
@@ -524,10 +524,10 @@ pub(crate) fn has_way_back(project: &Project, here: &str, to: &str) -> bool {
     })
 }
 
-/// Lays the other end of the door at `node` again in the area it leads to, as one step: a door
+/// Lays the other end of the warp at `node` again in the area it leads to, as one step: a warp
 /// marked alike beside where this one arrives, which sends back to just outside this one.
-pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
-    match door_back(editor, frame, node) {
+pub(crate) fn return_warp(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
+    match warp_back(editor, frame, node) {
         Ok(edit) => {
             editor.apply(edit);
         }
@@ -535,15 +535,15 @@ pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str)
     }
 }
 
-fn door_back(editor: &Editor, frame: &AreaSnapshot, node: &str) -> Result<ContentEdit, String> {
+fn warp_back(editor: &Editor, frame: &AreaSnapshot, node: &str) -> Result<ContentEdit, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let content = (project.content.clone()).ok_or("The game doesn't load")?;
     let reader = project.reader();
     let nowhere = "It leads nowhere to come back from";
-    let (place, mark) = door_end(frame, node).ok_or(nowhere)?;
+    let (place, mark) = warp_end(frame, node).ok_or(nowhere)?;
     let mark = match mark {
-        DoorMark::Of(prop) => prop,
-        DoorMark::Unknown => {
+        WarpMark::Of(prop) => prop,
+        WarpMark::Unknown => {
             usual_mark(&content).and_then(|usual| content.by_path::<PropDef>(&usual))
         }
     };
@@ -559,32 +559,32 @@ fn door_back(editor: &Editor, frame: &AreaSnapshot, node: &str) -> Result<Conten
     let here = (content.by_path::<AreaDef>(&frame.bundle))
         .and_then(|here| area::loaded(&content, here))
         .ok_or_else(|| doesnt_read(&frame.bundle))?;
-    let door = ObjectShape::Outlines(place.outlines.clone().into());
+    let sends = ObjectShape::Outlines(place.outlines.clone().into());
     let back = here
         .walk()
         .nearest_where(bounds.center(), here.bodies.spacing(), |at| {
-            !door.covers(at) && !here.doorways.iter().any(|warp| warp.shape.covers(at))
+            !sends.covers(at) && !here.warps.iter().any(|warp| warp.shape.covers(at))
         })
-        .ok_or("No ground to walk on outside the door to come back to")?;
+        .ok_or("No ground to walk on outside the warp to come back to")?;
     let here_name = frame.called(&frame.bundle);
-    let mut edit = ContentEdit::new(format!("Door back to {here_name}"));
+    let mut edit = ContentEdit::new(format!("Add a warp back to {here_name}"));
     let after = project.reader_after(&edit);
     let here_id =
         (after.id_of::<AreaDef>(&frame.bundle)).ok_or_else(|| doesnt_read(&frame.bundle))?;
     let step = if private {
-        DoorStep::WayOut
+        WarpStep::WayOut
     } else {
-        DoorStep::SendTo(Place::ground(here_id, back))
+        WarpStep::SendTo(Place::ground(here_id, back))
     };
     let there_read = (nodes::bundle_in(project, &there_path))
         .ok_or_else(|| doesnt_read(&there_path))?
         .read_among(&reader, &after)?;
     let there = end_group(
         &content,
-        nodes::free_name(&format!("Door to {here_name}"), there_read.nodes()),
+        nodes::free_name(&format!("Warp to {here_name}"), there_read.nodes()),
         arrives + Offset::new(0.0, -OUTSIDE),
         Degrees(0.0),
-        Size::new(DOOR_PLACE.0.0, DOOR_PLACE.1.0),
+        Size::new(WARP_PLACE.0.0, WARP_PLACE.1.0),
         mark,
         step.script(&content),
     );
@@ -594,24 +594,24 @@ fn door_back(editor: &Editor, frame: &AreaSnapshot, node: &str) -> Result<Conten
     Ok(edit)
 }
 
-/// What marks an end of a door.
-enum DoorMark {
+/// What marks an end of a warp.
+enum WarpMark {
     /// What stands with it in its group, if anything does.
     Of(Option<PropId>),
     /// It stands in no group, so nothing tells.
     Unknown,
 }
 
-/// The end of a door at `node`, the door's place or the group that holds it: the place, and what
+/// The end of a warp at `node`, the warp's place or the group that holds it: the place, and what
 /// marks it.
-fn door_end<'a>(frame: &'a AreaSnapshot, node: &str) -> Option<(&'a AreaPlace, DoorMark)> {
+fn warp_end<'a>(frame: &'a AreaSnapshot, node: &str) -> Option<(&'a AreaPlace, WarpMark)> {
     let around = |node: &str| {
         let (group, _) = node.rsplit_once("/children/")?;
         frame.scene_node(group)
     };
     let found = match frame.scene_node(node)? {
-        SceneNode::Module(module) if is_door(module, frame.reader.as_ref()) => {
-            around(node).filter(|group| doors_in(group, frame) == 1)
+        SceneNode::Module(module) if is_warp(module, frame.reader.as_ref()) => {
+            around(node).filter(|group| warps_in(group, frame) == 1)
         }
         _ => None,
     };
@@ -626,12 +626,12 @@ fn door_end<'a>(frame: &'a AreaSnapshot, node: &str) -> Option<(&'a AreaPlace, D
             .collect(),
     };
     let place = held.iter().find_map(|module| match module {
-        AreaModule::Place(place) if is_door(module, frame.reader.as_ref()) => Some(place),
+        AreaModule::Place(place) if is_warp(module, frame.reader.as_ref()) => Some(place),
         _ => None,
     })?;
     let mark = match found {
-        SceneNode::Module(_) => DoorMark::Unknown,
-        SceneNode::Group(_) => DoorMark::Of(held.iter().find_map(|module| match module {
+        SceneNode::Module(_) => WarpMark::Unknown,
+        SceneNode::Group(_) => WarpMark::Of(held.iter().find_map(|module| match module {
             AreaModule::Thing(thing) => thing.prop,
             _ => None,
         })),
@@ -639,13 +639,13 @@ fn door_end<'a>(frame: &'a AreaSnapshot, node: &str) -> Option<(&'a AreaPlace, D
     Some((place, mark))
 }
 
-/// How many doors `group` holds itself: what stands with only one of them is that door's.
-fn doors_in(group: &SceneNode, frame: &AreaSnapshot) -> usize {
-    let door = |child: &&SceneNode| match child {
-        SceneNode::Module(module) => is_door(module, frame.reader.as_ref()),
+/// How many warps `group` holds itself: what stands with only one of them is that warp's.
+fn warps_in(group: &SceneNode, frame: &AreaSnapshot) -> usize {
+    let warp = |child: &&SceneNode| match child {
+        SceneNode::Module(module) => is_warp(module, frame.reader.as_ref()),
         SceneNode::Group(_) => false,
     };
-    group.children().iter().filter(door).count()
+    group.children().iter().filter(warp).count()
 }
 
 /// The names the objects of `placed` go by.

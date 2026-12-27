@@ -171,8 +171,8 @@ fn armed_card(
     if kind.makes_node() {
         goes_into_row(editor, ui, view_key, snapshot);
     }
-    if kind == Kind::Group(GroupCard::Door) {
-        door_rows(editor, ui, view_key, snapshot);
+    if kind == Kind::Group(GroupCard::Warp) {
+        warp_rows(editor, ui, view_key, snapshot);
     }
     next_fields(editor, ui, view_key, snapshot, &kind);
     let brings = kind.brings(&snapshot.content, &snapshot.reader);
@@ -462,9 +462,9 @@ fn goes_into_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &su
     });
 }
 
-/// The fields of a door's card: where it leads, what marks it, and where leaving a private
+/// The fields of a warp's card: where it leads, what marks it, and where leaving a private
 /// copy comes back to.
-fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
+fn warp_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
     let content = &snapshot.content;
     let here = snapshot.bundle.clone();
     let mut areas: Vec<(String, String)> = (content.ids::<AreaDef>())
@@ -478,8 +478,8 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
         .collect();
     areas.sort_by(|a, b| a.1.cmp(&b.1));
     let view = editor.views.area.view_mut(view_key);
-    let door = &mut view.drawing.set.door;
-    let private = match &door.leads_to {
+    let warp = &mut view.drawing.set.warp;
+    let private = match &warp.leads_to {
         Some(LeadsTo::Area(path)) => content
             .by_path::<AreaDef>(path)
             .is_some_and(|area| area.get(content).private.is_some()),
@@ -487,7 +487,7 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
     };
     form::kv(ui, "Leads to", |ui| {
         let id = ui.id().with("leads to");
-        let mut typed = ui::draft::draft_of(ui, id).unwrap_or_else(|| match &door.leads_to {
+        let mut typed = ui::draft::draft_of(ui, id).unwrap_or_else(|| match &warp.leads_to {
             Some(LeadsTo::Area(path)) => (areas.iter().find(|(at, _)| at == path))
                 .map_or_else(String::new, |(_, name)| name.clone()),
             Some(LeadsTo::NewArea(name)) => name.clone(),
@@ -497,7 +497,7 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
             .hint("an area")
             .width(180.0)
             .show(ui);
-        if door.leads_to.is_none()
+        if warp.leads_to.is_none()
             && !field.has_focus()
             && ui.memory(|memory| memory.focused().is_none())
         {
@@ -505,12 +505,12 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
         }
         if field.changed() {
             ui::draft::set_draft(ui, id, &typed);
-            door.leads_to = None;
+            warp.leads_to = None;
         }
         let needle = typed.trim().to_lowercase();
         let popup = egui::Popup::from_response(&field)
             .id(id.with("choices"))
-            .open(field.has_focus() && door.leads_to.is_none())
+            .open(field.has_focus() && warp.leads_to.is_none())
             .close_behavior(egui::PopupCloseBehavior::IgnoreClicks);
         popup.show(|ui| {
             ui.set_min_width(220.0);
@@ -521,7 +521,7 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
                 .collect();
             for (path, name) in &found {
                 if menu::entry(ui, name).clicked() {
-                    door.leads_to = Some(LeadsTo::Area(path.clone()));
+                    warp.leads_to = Some(LeadsTo::Area(path.clone()));
                     ui::draft::clear_draft(ui, id);
                 }
             }
@@ -530,35 +530,35 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
                 ui.label(theme::muted("No other area yet. Type a name to make one."));
             }
             if !new.is_empty() && menu::entry(ui, format!("New area \"{new}\"")).clicked() {
-                door.leads_to = Some(LeadsTo::NewArea(new.to_owned()));
+                warp.leads_to = Some(LeadsTo::NewArea(new.to_owned()));
                 ui::draft::clear_draft(ui, id);
             }
         });
     });
-    let marked_by = match (door.unmarked, &door.marked_by) {
+    let marked_by = match (warp.unmarked, &warp.marked_by) {
         (true, _) => None,
         (false, Some(path)) => Some(path.clone()),
         (false, None) => super::warps::usual_mark(content),
     };
     if let Some(picked) = mark_row(editor, ui, &here, marked_by) {
-        let door = &mut editor.views.area.view_mut(view_key).drawing.set.door;
-        door.unmarked = picked.is_none();
-        door.marked_by = picked;
+        let warp = &mut editor.views.area.view_mut(view_key).drawing.set.warp;
+        warp.unmarked = picked.is_none();
+        warp.marked_by = picked;
     }
     let view = editor.views.area.view_mut(view_key);
-    let door = &mut view.drawing.set.door;
+    let warp = &mut view.drawing.set.warp;
     if private {
         form::kv(ui, "Back to", |ui| {
             ui.horizontal_wrapped(|ui| {
-                match door.back_to {
+                match warp.back_to {
                     Some(at) => {
                         ui.label(format!("{}, {}", forms::metres(at.x), forms::metres(at.y)));
-                        if controls::button(ui, "Just outside this door").clicked() {
-                            door.back_to = None;
+                        if controls::button(ui, "Just outside this warp").clicked() {
+                            warp.back_to = None;
                         }
                     }
                     None => {
-                        ui.label("just outside this door");
+                        ui.label("just outside this warp");
                     }
                 }
                 let picking = view.picks_back_to;
@@ -612,7 +612,7 @@ fn mark_row(
     picked.then(|| (key != NONE).then_some(key))
 }
 
-/// How wide the box of a door's mark is.
+/// How wide the box of a warp's mark is.
 const MARK_WIDTH: f32 = 180.0;
 
 /// The fields the next one laid from the card has, set here before it is laid, with what it
@@ -644,7 +644,7 @@ fn next_fields(
     let mut actions = Vec::new();
     let mut changed = false;
     ui.add_space(6.0);
-    sheet::section(ui, "The next one");
+    sheet::section(ui, "Properties");
     {
         let Editor {
             project,
@@ -732,11 +732,11 @@ fn group_card(
         }
     });
     let mut through = Followups::default();
-    if let Some((door, _)) = super::menu::door_of(snapshot, pointer)
-        && let Some(does) = snapshot.module(&door).and_then(AreaModule::behaviour)
+    if let Some((warp, _)) = super::menu::warp_of(snapshot, pointer)
+        && let Some(does) = snapshot.module(&warp).and_then(AreaModule::behaviour)
         && let Some(project) = editor.project.as_ref()
     {
-        door_extras(ui, project, &snapshot.bundle, &does, &mut through, pointer);
+        warp_extras(ui, project, &snapshot.bundle, &does, &mut through, pointer);
     }
     for action in through.actions {
         super::run_action(editor, snapshot, action);
@@ -1102,10 +1102,8 @@ fn module_inspector(
     let pictured = (page.as_deref())
         .filter(|page| table_of(page) == Some(PropDef::TABLE))
         .and_then(|prop| cx.state.renders.props.thumbnail(prop));
-    if let AreaModule::Life(life) = &*module {
-        let lives = super::shapes::kind_label(module, reader.as_ref(), cx.project);
-        let called = life.name.as_deref().unwrap_or(&lives);
-        sheet::section(ui, &ui::words::clip(called, LONGEST_HEAD));
+    if let AreaModule::Life(_) = &*module {
+        sheet::section(ui, &ui::words::clip(&name, LONGEST_HEAD));
         let area = forms::name_of_thing(cx.project, bundle);
         let within = spot.group.map(|group| format!(" › {group}"));
         let stands = format!("Life in {area}{}", within.unwrap_or_default());
@@ -1152,7 +1150,7 @@ fn module_inspector(
     ui.add_space(4.0);
     let framed = !matches!(module, AreaModule::Life(_) | AreaModule::Group(_));
     if framed {
-        sheet::section(ui, "This one");
+        sheet::section(ui, "Properties");
     }
     let mut fields = |ui: &mut Ui| {
         ui.add_space(4.0);
@@ -1198,7 +1196,7 @@ fn module_inspector(
         changed |= what_it_does(ui, cx, module, &path);
     }
     if let Some(does) = module.behaviour() {
-        door_extras(ui, cx.project, bundle, &does, out, node);
+        warp_extras(ui, cx.project, bundle, &does, out, node);
     }
     match module {
         AreaModule::Group(copy) => {
@@ -1442,11 +1440,15 @@ fn storeys_row(
     let count = building.storeys.len();
     let mut changed = None;
     form::kv(ui, "Storeys", |ui| {
-        let less = controls::tool(ui, Mark::Minus, "Remove the top storey", count > 1)
-            .on_hover_text("with all that stands on it");
+        let less =
+            controls::tool(ui, Mark::Minus, "Remove the top storey", count > 1).on_hover_text(
+                format!("with all that stands on it ({})", EditorKey::Less.name()),
+            );
         ui.label(count.to_string());
-        let more = controls::tool(ui, Mark::Plus, "Add a storey", true)
-            .on_hover_text("with the outline of the one below");
+        let more = controls::tool(ui, Mark::Plus, "Add a storey", true).on_hover_text(format!(
+            "with the outline of the one below ({})",
+            EditorKey::More.name()
+        ));
         if less.clicked() {
             actions.push(super::AreaAction::RemoveTopStorey(node.to_owned()));
         } else if more.clicked() {
@@ -2146,9 +2148,9 @@ pub(super) struct Followups {
     pub named: Vec<copy_card::NamedPart>,
 }
 
-/// What a door of the area at `here` offers beside its fields: going through it, and laying its
-/// other end where the area it leads to has no door back.
-fn door_extras(
+/// What a warp of the area at `here` offers beside its fields: going through it, and laying its
+/// other end where the area it leads to has no warp back.
+fn warp_extras(
     ui: &mut Ui,
     project: &Project,
     here: &str,
@@ -2179,12 +2181,12 @@ fn door_extras(
             }
         }
         if !leads_back
-            && controls::button(ui, "Make the door back")
-                .on_hover_text("Lays the door that leads back here, beside where this one arrives")
+            && controls::button(ui, "Add a warp back")
+                .on_hover_text("Beside where this warp arrives, leading back here")
                 .clicked()
         {
             out.actions
-                .push(super::AreaAction::ReturnDoor(node.to_owned()));
+                .push(super::AreaAction::ReturnWarp(node.to_owned()));
         }
     });
 }

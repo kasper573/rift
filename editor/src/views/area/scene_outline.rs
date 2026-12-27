@@ -245,7 +245,7 @@ enum Alike {
 }
 
 impl Alike {
-    /// None for what never folds: a group, a door, or a module with a name of its own.
+    /// None for what never folds: a group, a warp, or a module with a name of its own.
     fn of(node: &SceneNode) -> Option<Alike> {
         let SceneNode::Module(module) = node else {
             return None;
@@ -277,7 +277,7 @@ impl Alike {
     }
 }
 
-/// Where `node` stands, for what a storey lists: things, lives, copies and doors.
+/// Where `node` stands, for what a storey lists: things, lives, copies and warps.
 fn standing(node: &SceneNode, paths: &FolderReader) -> Option<(Vec<Pos<Meters>>, Storey)> {
     match node {
         SceneNode::Module(module) => match module.as_ref() {
@@ -287,7 +287,7 @@ fn standing(node: &SceneNode, paths: &FolderReader) -> Option<(Vec<Pos<Meters>>,
                 (!points.is_empty()).then_some((points, life.storey))
             }
             AreaModule::Group(copy) => Some((vec![copy.at], Storey::GROUND)),
-            AreaModule::Place(place) if warps::is_door(module, paths) => {
+            AreaModule::Place(place) if warps::is_warp(module, paths) => {
                 let outline = place.outlines.first()?;
                 let count = outline.len() as f64;
                 let middle = Pos::new(
@@ -299,8 +299,8 @@ fn standing(node: &SceneNode, paths: &FolderReader) -> Option<(Vec<Pos<Meters>>,
             _ => None,
         },
         SceneNode::Group(group) => {
-            let door = |child: &&SceneNode| matches!(child, SceneNode::Module(module) if warps::is_door(module, paths));
-            let place = group.children.iter().find(door)?;
+            let warp = |child: &&SceneNode| matches!(child, SceneNode::Module(module) if warps::is_warp(module, paths));
+            let place = group.children.iter().find(warp)?;
             let mark = group.children.iter().find(|child| {
                 matches!(child, SceneNode::Module(module)
                     if matches!(module.as_ref(), AreaModule::Thing(_)))

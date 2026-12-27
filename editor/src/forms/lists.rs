@@ -6,7 +6,7 @@ use engine::core::content::{AssetKind, SchemaMark, locate};
 use engine::core::script::{ComesTo, written_nodes};
 use serde_json::{Map, Value};
 use ui::draft::{self, drafted};
-use ui::egui::{self, Id, Rect, Ui};
+use ui::egui::{self, Align, Id, Layout, Rect, Ui};
 use ui::field::{self, Choice, FieldAct, FieldRow, FieldState};
 use ui::fold::FoldCard;
 use ui::input::InputField;
@@ -121,8 +121,19 @@ type DrawsBeside<'d> = &'d mut dyn FnMut(&mut Ui, &mut FormCx) -> FormChange;
 #[derive(Clone, Copy)]
 pub(crate) struct EntryAt<'p> {
     pub path: &'p str,
-    /// Whether it is the one opened of those that stand straight on the page.
-    pub at_hand: bool,
+    pub part: EntryPart,
+}
+
+/// What of an entry a view draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryPart {
+    Whole,
+    /// What stands in a line with the other entries.
+    InLine,
+    /// What stands under all of them, `at_hand` while the entry is the one pressed last.
+    Under {
+        at_hand: bool,
+    },
 }
 
 /// How a view draws the entries of a list itself, in place of the form of their type.
@@ -135,12 +146,14 @@ pub(crate) struct OwnEntries<'d> {
     pub edited: Option<&'d mut Option<ListEdit>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum OwnLook {
-    /// On a card that folds to a line and is moved by its title.
+    /// On a card that folds to a line.
     Card,
-    /// Straight on the page, opened where it is pressed. The last one can't be taken away.
-    Open,
+    /// Side by side straight on the page, as many in a line as find room, each by the words the
+    /// form's lines hold for it with `beside` as much room beside them. The last one can't be
+    /// taken away.
+    InLine { beside: f32 },
 }
 
 /// The entries of `list`, each of the type `item_of` describes, and the button that adds one.
@@ -192,6 +205,7 @@ pub(super) fn items_as(
     }
     let look = ItemLook::of(cx.root, item);
     let own_look = own.as_ref().map(|own| own.look);
+    let in_line = matches!(own_look, Some(OwnLook::InLine { .. }));
     let ordered = !SchemaMark::Unordered.is_on(list_of);
     let noun = schema::called_itself(item).map(str::to_lowercase);
     let noun = noun.unwrap_or_else(|| noun_at(path));
@@ -226,8 +240,26 @@ pub(super) fn items_as(
                 open,
                 marks,
             } = match (&mut own, &mut table) {
-                (Some(own), _) if own.look == OwnLook::Open => {
-                    open_row(ui, cx, own.draws, entry, &entry_path, &place, &mut changed)
+                (
+                    Some(OwnEntries {
+                        look: OwnLook::InLine { beside },
+                        draws,
+                        ..
+                    }),
+                    _,
+                ) => {
+                    let name = said_of(cx, item, entry, &entry_path);
+                    let width = picker::thing_width(ui, &name, true, IN_LINE_GAP) + *beside;
+                    picker::wrap_before(ui, width);
+                    in_line_entry(
+                        ui,
+                        cx,
+                        &mut **draws,
+                        entry,
+                        &entry_path,
+                        &place,
+                        &mut changed,
+                    )
                 }
                 (Some(own), _) => {
                     let draws: DrawsEntry = &mut *own.draws;
@@ -273,7 +305,7 @@ pub(super) fn items_as(
                 });
             }
             edit = edit.or(did);
-            if table.is_none() {
+            if table.is_none() && !in_line {
                 cx.say_takers(ui, &format!("{path}/{index}"));
             }
         }
@@ -292,6 +324,23 @@ pub(super) fn items_as(
         });
         for index in 0..count {
             cx.say_takers(ui, &format!("{path}/{index}"));
+        }
+    } else if in_line {
+        let line = egui::vec2(ui.available_width(), controls::CONTROL_HEIGHT);
+        let side_by_side = Layout::left_to_right(Align::Min).with_main_wrap(true);
+        ui.allocate_ui_with_layout(line, side_by_side, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+            entries(ui, cx, None);
+        });
+        for (index, entry) in held.iter_mut().enumerate() {
+            let path = format!("{path}/{index}");
+            let at_hand = list_row::marked(ui, id) == Some(index);
+            let part = EntryPart::Under { at_hand };
+            if let Some(own) = &mut own {
+                changed |= (own.draws)(ui, cx, entry, EntryAt { path: &path, part });
+            }
+            error_line(ui, cx, &path);
+            cx.say_takers(ui, &path);
         }
     } else {
         entries(ui, cx, None);
@@ -795,14 +844,6 @@ fn entry_card(
     let mut edit = None;
     let mut asked = None;
     let mut stand = RowMarks::default();
-    let moved_by_title = own.is_some();
-    let title_at = place.id.with(place.index).with("title at");
-    if moved_by_title
-        && place.ordered
-        && let Some(title) = ui.data(|data| data.get_temp(title_at))
-    {
-        controls::carried_by(ui, title, place.id, place.index);
-    }
     let shown = FoldCard {
         id: place.id.with(place.index),
         title: &title,
@@ -819,18 +860,14 @@ fn entry_card(
             if let Some(note) = note {
                 ui.label(face::small_faint(note));
             }
-            edit = if moved_by_title {
-                removal(ui, place, &mut stand)
-            } else {
-                marks(ui, place, &mut stand)
-            }
+            edit = marks(ui, place, &mut stand);
         },
         |ui| {
             error_line(ui, cx, path);
             *changed |= match own {
                 Some(draws) => {
-                    let at_hand = false;
-                    draws(ui, cx, entry, EntryAt { path, at_hand })
+                    let part = EntryPart::Whole;
+                    draws(ui, cx, entry, EntryAt { path, part })
                 }
                 None => entry_fields(ui, cx, item, entry, path),
             };
@@ -838,10 +875,6 @@ fn entry_card(
         },
     );
     edit = edit.or(asked);
-    if moved_by_title {
-        ui.data_mut(|data| data.insert_temp(title_at, shown.head));
-        stand.grip = place.ordered.then_some(shown.head);
-    }
     if shown.turned {
         cx.state.turn(&folds, open);
     }
@@ -926,9 +959,9 @@ fn removal(ui: &mut Ui, place: &RowPlace, stand: &mut RowMarks) -> Option<ListEd
     (remove.clicked()).then_some(ListEdit::Remove(place.index))
 }
 
-/// An entry a view draws straight on the page: at hand once it is pressed, with a cross at its end
-/// unless it is the only one.
-fn open_row(
+/// An entry a view draws in a line with the others: at hand once it is pressed, with a cross at its
+/// end unless it is the only one.
+fn in_line_entry(
     ui: &mut Ui,
     cx: &mut FormCx,
     draws: DrawsEntry,
@@ -939,16 +972,17 @@ fn open_row(
 ) -> EntryShown {
     let mut stand = RowMarks::default();
     let mut edit = None;
-    let shown = ui.horizontal_top(|ui| {
-        let at_hand = list_row::marked(ui, place.id) == Some(place.index);
+    let shown = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = BEFORE_CROSS;
         let removable = place.count > 1;
         let room = ui.available_width() - if removable { REMOVES } else { 0.0 };
-        let size = egui::vec2(room, controls::CONTROL_HEIGHT);
-        ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_width(room);
-            *changed |= draws(ui, cx, entry, EntryAt { path, at_hand });
-            error_line(ui, cx, path);
+        let around = std::mem::replace(&mut cx.in_a_cell, true);
+        ui.scope(|ui| {
+            ui.set_max_width(room.max(0.0));
+            let part = EntryPart::InLine;
+            *changed |= draws(ui, cx, entry, EntryAt { path, part });
         });
+        cx.in_a_cell = around;
         if removable {
             edit = removal(ui, place, &mut stand);
         }
@@ -966,8 +1000,12 @@ fn open_row(
     }
 }
 
-/// The room of the cross at the end of a row a view draws, and before it.
-const REMOVES: f32 = 28.0;
+/// The gap between the parts of an entry a view draws in a line.
+pub(crate) const IN_LINE_GAP: f32 = 4.0;
+/// The gap before the cross at the end of an entry a view draws in a line.
+const BEFORE_CROSS: f32 = 2.0;
+/// The room of that cross and the gap before it.
+pub(crate) const REMOVES: f32 = 16.0 + BEFORE_CROSS;
 
 /// What the keys do to a card, whose title has them: confirming folds it, as pressing it does.
 fn card_keys(ui: &Ui, place: &RowPlace) -> Option<ListEdit> {

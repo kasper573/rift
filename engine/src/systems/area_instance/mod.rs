@@ -59,7 +59,7 @@ pub use roster::{CallReply, CallRequest, InstanceAsk};
 messages! {
     /// What the game says of instanced areas.
     pub struct InstanceMessages {
-        /// What a player is told at a door that would open an instance, while the server runs as
+        /// What a player is told at an entrance that would open an instance, while the server runs as
         /// many as it is set to.
         busy,
         /// What everyone inside an instance of `{area}` is told as its time runs out uncleared.

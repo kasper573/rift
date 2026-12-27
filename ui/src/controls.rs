@@ -20,6 +20,9 @@ pub const CONTROL_HEIGHT: f32 = 26.0;
 pub const ROW_MARGIN: Margin = Margin::symmetric(8, 5);
 pub(crate) const BUTTON_PADDING: Vec2 = Vec2::new(12.0, 4.0);
 pub const RADIUS: f32 = 4.0;
+/// How large the mark of a button is, and the gap between it and the button's words.
+const BUTTON_MARK: f32 = 13.0;
+const MARK_GAP: f32 = 7.0;
 /// The colour of what holds the keyboard's focus.
 pub const FOCUS: Color32 = ink::GOLD;
 pub const SLOT: f32 = 38.0;
@@ -114,6 +117,31 @@ pub fn marked_danger(ui: &mut Ui, mark: Mark, text: impl Into<WidgetText>) -> Re
 pub fn mode(ui: &mut Ui, mark: Mark, text: impl Into<WidgetText>, on: bool) -> Response {
     let look = if on { Look::Primary } else { Look::Bare };
     button_look(ui, text.into(), Marked::Before(mark), look)
+}
+
+/// A button that keeps something going while it is `on`: a full button then, an outlined one else.
+pub fn marked_toggle(
+    ui: &mut Ui,
+    mark: Mark,
+    text: impl Into<WidgetText>,
+    on: &mut bool,
+) -> Response {
+    let look = if *on { Look::Primary } else { Look::Outline };
+    let mut response = button_look(ui, text.into(), Marked::Before(mark), look);
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response
+}
+
+/// How much wider `words` make a button that has a mark.
+pub(crate) fn button_words(ui: &Ui, words: &str) -> f32 {
+    let font = TextRole::Button.font_id();
+    let laid = ui
+        .painter()
+        .layout_no_wrap(words.to_owned(), font, ink::INK);
+    laid.size().x + MARK_GAP
 }
 
 /// A button that is `mark` alone, as tall and wide as every control, called `label` by a screen
@@ -956,15 +984,6 @@ pub fn drag_handle(ui: &mut Ui, list: egui::Id, index: usize) -> Response {
     })
 }
 
-/// Has the row at `index` of the list `list` carried by all of `rect`, which is laid under what is
-/// pressed there.
-pub fn carried_by(ui: &Ui, rect: Rect, list: egui::Id, index: usize) {
-    let grip = ui.interact(rect, list.with(index).with("carried by"), Sense::drag());
-    if grip.drag_started() {
-        drag::carry(ui.ctx(), CarriedRow { list, index });
-    }
-}
-
 /// Where the row carried by its handle through the list `list` would land among `rows`, each
 /// the place it holds in the list and where it is drawn, in the order drawn: a line is drawn
 /// there, and once the row is let go, the place it came from and the place it takes.
@@ -1311,9 +1330,11 @@ fn keyed_button_look(
     }
     job.wrap.max_width = f32::INFINITY;
     let galley = ui.painter().layout_job(job);
+    let alone = galley.is_empty();
     let mark_room = match marked {
         Marked::Not => 0.0,
-        Marked::Before(_) | Marked::After(_) => 20.0,
+        Marked::Before(_) | Marked::After(_) if alone => BUTTON_MARK,
+        Marked::Before(_) | Marked::After(_) => BUTTON_MARK + MARK_GAP,
     };
     let enabled = ui.is_enabled() && !matches!(look, Look::Waiting);
     let cap_ink = if enabled { ink::INK2 } else { ink::INK3 };
@@ -1387,9 +1408,13 @@ fn keyed_button_look(
     let mut text_at = rect.center() - galley.size() / 2.0;
     text_at.x -= cap_room / 2.0;
     let mut text_end = text_at.x + galley.size().x;
-    let mark_at = |x: f32| Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::splat(13.0));
+    let mark_at =
+        |x: f32| Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::splat(BUTTON_MARK));
     match marked {
         Marked::Not => {}
+        Marked::Before(mark) | Marked::After(mark) if alone => {
+            mark.paint(painter, mark_at(text_at.x), text_color);
+        }
         Marked::Before(mark) => {
             text_at.x += mark_room / 2.0;
             text_end += mark_room / 2.0;

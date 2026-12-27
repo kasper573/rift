@@ -413,7 +413,7 @@ pub fn stand(
         None if row.kind == NPC_RUNNER => Interactive::of(content, &procedures),
         None => None,
     };
-    let warp = warp::doorway(&scripts, row);
+    let warp = warp::warp_by(&scripts, row);
     // A warp is seen though nothing stands there, so a player's client knows where stepping
     // takes them somewhere.
     let seen =

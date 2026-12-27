@@ -131,33 +131,18 @@ pub fn turn(module: &mut AreaModule, clockwise: bool) {
     }
 }
 
-/// What a module is, said by its name or by what it names: the name players read of each.
+/// What a module reads as wherever it is listed or told of: the name given to it, else the name
+/// players read of what it is made of.
 pub fn label(module: &AreaModule, paths: &impl IdPaths, names: &impl Naming) -> String {
-    let named = |path: Option<&str>| names.called(path.unwrap_or_default());
     let name = module.name().map(str::to_owned);
-    match module {
-        AreaModule::Life(life) => format!("{} living", life_names(life, paths, names)),
-        AreaModule::Place(_) => match name {
-            Some(name) => format!("Place {name}"),
-            None => kind_label(module, paths, names),
-        },
-        AreaModule::Group(copy) => {
-            let group = named(paths.path_of(copy.based_on));
-            name.unwrap_or_else(|| format!("Copy of {group}"))
-        }
-        module => name.unwrap_or_else(|| kind_label(module, paths, names)),
-    }
+    name.unwrap_or_else(|| kind_label(module, paths, names))
 }
 
-/// What a node reads as wherever it is listed or told of: the name given to it, else the name
-/// players read of what it is made of.
+/// The same of a node: a group of them by its name alone.
 pub(crate) fn node_label(node: &SceneNode, paths: &impl IdPaths, names: &impl Naming) -> String {
-    if let Some(name) = node.name() {
-        return name.to_owned();
-    }
     match node {
-        SceneNode::Group(_) => "Group".to_owned(),
-        SceneNode::Module(module) => kind_label(module, paths, names),
+        SceneNode::Group(group) => (group.name.clone()).unwrap_or_else(|| "Group".to_owned()),
+        SceneNode::Module(module) => label(module, paths, names),
     }
 }
 
@@ -171,7 +156,7 @@ pub(crate) fn kind_label(module: &AreaModule, paths: &impl IdPaths, names: &impl
             None => "Spot to click".to_owned(),
         },
         AreaModule::Life(life) => life_names(life, paths, names),
-        AreaModule::Place(_) if warps::is_door(module, paths) => "Door".to_owned(),
+        AreaModule::Place(_) if warps::is_warp(module, paths) => "Warp".to_owned(),
         AreaModule::Place(place) => what_a_place_is(place).to_owned(),
         AreaModule::Group(copy) => named(paths.path_of(copy.based_on)),
         AreaModule::Wall(run) => named(paths.path_of(run.wall)),

@@ -188,7 +188,7 @@ fn contained(frame: &AreaFrame, rect: Rect<Meters>) -> (Vec<String>, Skipped) {
 
 /// Opens what stands at `node`, as a double click or the confirm key does: a building is gone
 /// inside of, on the storey over `at` where that is known, else its lowest; a copy of a saved
-/// group opens the group's page; a door is gone through; anything else opens the page of the
+/// group opens the group's page; a warp is gone through; anything else opens the page of the
 /// file it is made of.
 pub(super) fn open(
     editor: &mut Editor,
@@ -197,7 +197,7 @@ pub(super) fn open(
     node: &str,
     at: Option<Pos<Meters>>,
 ) {
-    if let Some((_, (area, to))) = super::menu::door_of(frame, node) {
+    if let Some((_, (area, to))) = super::menu::warp_of(frame, node) {
         super::run_action(editor, frame, super::AreaAction::GoTo(area, to));
         return;
     }

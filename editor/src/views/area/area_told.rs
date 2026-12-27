@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 use engine::systems::area::AreaPlace;
 
 use super::area_parts::{self, RulesSoFar};
-use super::area_places::{self, Way};
+use super::area_places::{self, AreaWarp};
 use super::{AreaSnapshot, area_fields, area_start, view_key};
 use crate::app::Editor;
 use crate::project::Project;
@@ -20,28 +20,28 @@ pub(super) struct AreaTold {
     pub untouched: bool,
 }
 
-/// The doors that lead into an area, and those out of it.
-pub(super) struct AreaWays {
-    pub inward: Vec<Way>,
-    pub outward: Vec<Way>,
+/// The warps that lead into an area, and those out of it.
+pub(super) struct AreaWarps {
+    pub inward: Vec<AreaWarp>,
+    pub outward: Vec<AreaWarp>,
 }
 
 #[derive(Default)]
 pub(super) struct KeptTold {
     told: Option<((u64, u64), Arc<AreaTold>)>,
-    ways: Option<(WaysFrom, Arc<AreaWays>)>,
+    warps: Option<(WarpsFrom, Arc<AreaWarps>)>,
 }
 
-/// What the ways of an area are found in. The usages come of a load of their own, and the snapshot
+/// What the warps of an area are found in. The usages come of a load of their own, and the snapshot
 /// may be behind the files.
-struct WaysFrom {
+struct WarpsFrom {
     files: (u64, u64),
     snapshot: Option<u64>,
     usages: Weak<ContentUsages>,
 }
 
-impl WaysFrom {
-    fn same(&self, other: &WaysFrom) -> bool {
+impl WarpsFrom {
+    fn same(&self, other: &WarpsFrom) -> bool {
         (self.files, self.snapshot) == (other.files, other.snapshot)
             && Weak::ptr_eq(&self.usages, &other.usages)
     }
@@ -71,28 +71,28 @@ pub(super) fn told(editor: &mut Editor, bundle: &str) -> Option<Arc<AreaTold>> {
     Some(told)
 }
 
-pub(super) fn ways(editor: &mut Editor, bundle: &str) -> Option<Arc<AreaWays>> {
+pub(super) fn warps(editor: &mut Editor, bundle: &str) -> Option<Arc<AreaWarps>> {
     let snapshot = AreaSnapshot::for_bundle(editor, bundle);
     let project = editor.project.as_ref()?;
-    let from = WaysFrom {
+    let from = WarpsFrom {
         files: as_of(project),
         snapshot: snapshot.as_ref().map(|snapshot| snapshot.made),
         usages: Arc::downgrade(&project.usages),
     };
     editor.views.area.ensure_view(bundle);
     let key = view_key(bundle);
-    let kept = &editor.views.area.view(&key).panel.kept.ways;
-    if let Some((_, ways)) = kept.as_ref().filter(|(of, _)| of.same(&from)) {
-        return Some(ways.clone());
+    let kept = &editor.views.area.view(&key).panel.kept.warps;
+    if let Some((_, warps)) = kept.as_ref().filter(|(of, _)| of.same(&from)) {
+        return Some(warps.clone());
     }
-    let ways = Arc::new(AreaWays {
-        inward: area_places::ways_in(editor, bundle),
+    let warps = Arc::new(AreaWarps {
+        inward: area_places::warps_in(editor, bundle),
         outward: snapshot
             .as_ref()
-            .map(area_places::ways_out)
+            .map(area_places::warps_out)
             .unwrap_or_default(),
     });
     let panel = &mut editor.views.area.view_mut(&key).panel;
-    panel.kept.ways = Some((from, ways.clone()));
-    Some(ways)
+    panel.kept.warps = Some((from, warps.clone()));
+    Some(warps)
 }

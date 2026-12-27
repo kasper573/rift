@@ -21,14 +21,15 @@ use ui::egui::{self, Ui};
 use ui::field::{self, FieldRoom, FieldRow, FieldState};
 use ui::form;
 use ui::input::{InputField, NumberField};
-use ui::{chip, controls, face, sheet, theme};
+use ui::{chip, face, sheet, theme};
 
 use super::draw::box_outline;
 use super::{nodes, shapes};
 use crate::does;
 use crate::does::wiring::{self, Wiring};
 use crate::forms::{
-    self, EntryAt, FormAction, FormChange, FormCx, ListEdit, OwnEntries, OwnLook, Standing,
+    self, EntryAt, EntryPart, FormAction, FormChange, FormCx, ListEdit, OwnEntries, OwnLook,
+    Standing,
 };
 use crate::landing::PagePlace;
 use crate::picker;
@@ -97,27 +98,33 @@ pub(super) fn fields(
 
 /// Who lives by a life without rounds.
 fn who_lives(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> FormChange {
-    ui.label("Who");
-    let alone = life.who.len() == 1;
     // One who stands says when by itself, beside where.
     let by_the_sky = life.at.is_none();
+    let who = field!(Life, who);
+    let listed = format!("{path}{who}");
+    call_shares(cx, &life.who, &listed);
+    let come = Come::of(ui, cx, &life.who, &listed);
+    let beside = match come {
+        Come::Alone | Come::Alike => Beside::Nothing,
+        Come::ByShare => Beside::Share,
+    };
+    let line = ShareLine {
+        beside: &beside,
+        come,
+        by_the_sky,
+    };
     let own = OwnEntries {
-        look: OwnLook::Open,
+        look: beside.look(),
         draws: &mut |ui, cx, entry, at| {
             forms::as_type(ui, cx, entry, at.path, |ui, cx, share| {
-                let beside = if alone {
-                    Beside::Nothing
-                } else {
-                    Beside::Share
-                };
-                a_share(ui, cx, share, at, (beside, by_the_sky))
+                a_share(ui, cx, share, at, &line)
             })
         },
         beside_adder: None,
         edited: None,
     };
-    let who = field!(Life, who);
-    let changed = forms::list_in(ui, cx, life, (path, who), own);
+    let mut changed = forms::list_in(ui, cx, life, (path, who), own);
+    changed |= how_they_come(ui, cx, &mut life.who, &listed, come);
     ui.add_space(4.0);
     changed
 }
@@ -173,7 +180,6 @@ fn a_round(ui: &mut Ui, cx: &mut FormCx, round: &mut LifeRound, path: &str) -> F
         RoundCount::Without(EndlessRound::Endless) => None,
     });
     let at_once = Cell::new(round.at_once);
-    let alone = round.who.len() == 1;
     let how_many = |ui: &mut Ui, cx: &mut FormCx| {
         count_box(
             ui,
@@ -183,22 +189,31 @@ fn a_round(ui: &mut Ui, cx: &mut FormCx, round: &mut LifeRound, path: &str) -> F
             ("endless", ENDLESS),
         )
     };
+    let who = field!(LifeRound, who);
+    let listed = format!("{path}{who}");
+    call_shares(cx, &round.who, &listed);
+    let come = Come::of(ui, cx, &round.who, &listed);
+    let beside = match come {
+        Come::Alone => Beside::HowMany(&how_many),
+        Come::Alike => Beside::Nothing,
+        Come::ByShare => Beside::Share,
+    };
+    let line = ShareLine {
+        beside: &beside,
+        come,
+        by_the_sky: true,
+    };
     let own = OwnEntries {
-        look: OwnLook::Open,
+        look: beside.look(),
         draws: &mut |ui, cx, entry, at| {
             forms::as_type(ui, cx, entry, at.path, |ui, cx, share| {
-                let beside = if alone {
-                    Beside::HowMany(&how_many)
-                } else {
-                    Beside::Share
-                };
-                a_share(ui, cx, share, at, (beside, true))
+                a_share(ui, cx, share, at, &line)
             })
         },
         beside_adder: Some(&mut |ui, cx| {
             let mut changed = count_box(ui, cx, ("At once", &at_once_at), &at_once, ("all", COUNT));
             ui.label(face::small_faint("at once"));
-            if !alone {
+            if come != Come::Alone {
                 changed |= how_many(ui, cx);
                 ui.label(face::small_faint("×"));
             }
@@ -206,7 +221,8 @@ fn a_round(ui: &mut Ui, cx: &mut FormCx, round: &mut LifeRound, path: &str) -> F
         }),
         edited: None,
     };
-    let changed = forms::list_in(ui, cx, round, (path, field!(LifeRound, who)), own);
+    let mut changed = forms::list_in(ui, cx, round, (path, who), own);
+    changed |= how_they_come(ui, cx, &mut round.who, &listed, come);
     round.count = match count.get() {
         Some(count) => RoundCount::Of(count),
         None => RoundCount::Without(EndlessRound::Endless),
@@ -218,6 +234,99 @@ fn a_round(ui: &mut Ui, cx: &mut FormCx, round: &mut LifeRound, path: &str) -> F
     changed
 }
 
+/// Has the form call each of `who`, listed at `path`, by its name.
+fn call_shares(cx: &mut FormCx, who: &[LifeShare], path: &str) {
+    for (index, share) in who.iter().enumerate() {
+        let name = name_of_share(cx.project, share);
+        cx.lines.insert(format!("{path}/{index}"), name);
+    }
+}
+
+fn name_of_share(project: &Project, share: &LifeShare) -> String {
+    let reader = project.reader();
+    let path = match share.what {
+        LifeKind::Npc(npc) => reader.path_of(npc),
+        LifeKind::Prop(prop) => reader.path_of(prop),
+    };
+    path.map_or_else(String::new, |path| forms::name_of_thing(project, path))
+}
+
+/// How often each of those who live by a life or come in a round is the one who comes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Come {
+    /// It is the only one.
+    Alone,
+    Alike,
+    /// As often as its share says.
+    ByShare,
+}
+
+impl Come {
+    fn of(ui: &Ui, cx: &FormCx, who: &[LifeShare], path: &str) -> Come {
+        let [first, others @ ..] = who else {
+            return Come::Alone;
+        };
+        if others.is_empty() {
+            return Come::Alone;
+        }
+        let asked = ui.data(|data| data.get_temp(by_share(cx, path)));
+        let differ = others.iter().any(|other| other.share != first.share);
+        if differ || asked == Some(true) {
+            Come::ByShare
+        } else {
+            Come::Alike
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Come::Alone => "alone",
+            Come::Alike => "equally often",
+            Come::ByShare => "by share",
+        }
+    }
+}
+
+/// Where it is kept that those listed at `path` are to have shares, though none differs yet.
+fn by_share(cx: &FormCx, path: &str) -> egui::Id {
+    egui::Id::new(("by share", cx.row_key.as_deref().unwrap_or_default(), path))
+}
+
+/// What tells whether the several `who`, listed at `path`, come equally often or each by a share.
+fn how_they_come(
+    ui: &mut Ui,
+    cx: &FormCx,
+    who: &mut [LifeShare],
+    path: &str,
+    come: Come,
+) -> FormChange {
+    if come == Come::Alone {
+        return FormChange::default();
+    }
+    let mut now = come;
+    let kinds = [Come::Alike, Come::ByShare];
+    let (_, picked) = field::kind_of(ui, "How often each comes", &kinds, Come::name, &mut now);
+    if !picked {
+        return FormChange::default();
+    }
+    ui.data_mut(|data| data.insert_temp(by_share(cx, path), now == Come::ByShare));
+    if now == Come::ByShare || who.iter().all(|share| share.share == 1) {
+        return FormChange::default();
+    }
+    for share in who {
+        share.share = 1;
+    }
+    FormChange::at(path)
+}
+
+/// How the line of one of those who live by a life or come in a round is drawn.
+struct ShareLine<'d> {
+    beside: &'d Beside<'d>,
+    come: Come,
+    /// Whether they may come and go by the sky.
+    by_the_sky: bool,
+}
+
 /// What stands beside one of those who live by a life or come in a round.
 enum Beside<'d> {
     /// How many come, for the only one of a round.
@@ -227,89 +336,101 @@ enum Beside<'d> {
     Nothing,
 }
 
-/// One of those who live by a life or come in a round: which creature, what stands `beside` it,
-/// and, where they may come and go `by_the_sky`, the sky it is out under.
+impl Beside<'_> {
+    fn look(&self) -> OwnLook {
+        let beside = match self {
+            Beside::HowMany(_) => ENDLESS + forms::IN_LINE_GAP,
+            Beside::Share => SHARE + COUNT + 2.0 * forms::IN_LINE_GAP + forms::REMOVES,
+            Beside::Nothing => forms::REMOVES,
+        };
+        OwnLook::InLine { beside }
+    }
+}
+
+/// The room the word before a share takes.
+const SHARE: f32 = 32.0;
+
+/// One of those who live by a life or come in a round: which creature with what stands beside it, and
+/// the sky it is out under.
 fn a_share(
     ui: &mut Ui,
     cx: &mut FormCx,
     share: &mut LifeShare,
     at: EntryAt,
-    (beside, by_the_sky): (Beside, bool),
+    line: &ShareLine,
 ) -> FormChange {
-    let path = at.path;
-    let mut changed = FormChange::default();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (words, width) = match beside {
-            Beside::HowMany(_) => ("×", ENDLESS),
-            Beside::Share => ("share", COUNT),
-            Beside::Nothing => ("", 0.0),
-        };
-        let words = face::small_faint(words);
-        let taken = match beside {
-            Beside::Nothing => 0.0,
-            _ => width + left_of(ui, words.clone()),
-        };
-        let size = egui::vec2(
-            (ui.available_width() - taken).max(0.0),
-            controls::CONTROL_HEIGHT,
-        );
-        ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_width(size.x);
-            let at = format!("{path}{}", field!(LifeShare, what));
-            let reader = cx.project.reader();
-            let mut key = match share.what {
-                LifeKind::Npc(npc) => reader.path_of(npc),
-                LifeKind::Prop(prop) => reader.path_of(prop),
+    let what = format!("{}{}", at.path, field!(LifeShare, what));
+    match at.part {
+        EntryPart::Whole | EntryPart::InLine => {
+            who_and_how_many(ui, cx, share, (at.path, &what), line.beside)
+        }
+        EntryPart::Under { at_hand } => {
+            forms::error_line(ui, cx, &what);
+            let when = (at.path, field!(LifeShare, when));
+            if share.when.is_none() && !(line.by_the_sky && at_hand) {
+                return FormChange::default();
             }
-            .unwrap_or_default()
-            .to_owned();
-            let tables = [NpcDef::TABLE, PropDef::TABLE];
-            if picker::row_of_either(ui, cx, &tables, &mut key, &at)
-                && let Ok(what) = reader.from_json(&key.into())
-            {
-                share.what = what;
-                changed |= FormChange::at(&at);
-            }
-            forms::error_line(ui, cx, &at);
-        });
-        changed |= match beside {
-            Beside::Nothing => FormChange::default(),
-            Beside::HowMany(how_many) => {
-                ui.label(words);
-                how_many(ui, cx)
-            }
-            Beside::Share => {
-                ui.label(words);
-                let shares = Cell::new(Some(share.share));
-                let of = format!("{path}{}", field!(LifeShare, share));
-                let changed = count_box(ui, cx, ("Share", &of), &shares, ("1", COUNT));
-                share.share = shares.get().unwrap_or(1);
-                changed
-            }
-        };
-    });
-    if share.when.is_some() || by_the_sky && at.at_hand {
-        ui.horizontal_top(|ui| {
-            ui.label(face::small_faint("only when"));
-            ui.vertical(|ui| {
-                let when = (path, field!(LifeShare, when));
-                changed |= forms::control_in(ui, cx, share, when, "always");
-            });
-        });
+            let said = if line.come == Come::Alone {
+                "only when".to_owned()
+            } else {
+                format!("{} only when", name_of_share(cx.project, share))
+            };
+            ui.horizontal_top(|ui| {
+                ui.label(face::small_faint(said));
+                ui.vertical(|ui| forms::control_in(ui, cx, share, when, "always"))
+                    .inner
+            })
+            .inner
+        }
     }
-    changed
 }
 
-/// The room `words` take in a line, with the gap on each side of them.
-fn left_of(ui: &Ui, words: egui::RichText) -> f32 {
-    let galley = egui::WidgetText::from(words).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Body,
-    );
-    galley.size().x + 2.0 * ui.spacing().item_spacing.x
+fn who_and_how_many(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    share: &mut LifeShare,
+    (path, what): (&str, &str),
+    beside: &Beside,
+) -> FormChange {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = forms::IN_LINE_GAP;
+        let mut changed = match beside {
+            Beside::HowMany(how_many) => how_many(ui, cx),
+            Beside::Share | Beside::Nothing => FormChange::default(),
+        };
+        let reader = cx.project.reader();
+        let mut key = match share.what {
+            LifeKind::Npc(npc) => reader.path_of(npc),
+            LifeKind::Prop(prop) => reader.path_of(prop),
+        }
+        .unwrap_or_default()
+        .to_owned();
+        let tables = [NpcDef::TABLE, PropDef::TABLE];
+        let after = match beside {
+            Beside::Share => SHARE + COUNT + 2.0 * forms::IN_LINE_GAP,
+            Beside::HowMany(_) | Beside::Nothing => 0.0,
+        };
+        let room = (ui.available_width() - after).max(0.0);
+        let repicked = ui.scope(|ui| {
+            ui.set_max_width(room);
+            picker::row_of_either(ui, cx, &tables, &mut key, what)
+        });
+        if repicked.inner
+            && let Ok(picked) = reader.from_json(&key.into())
+        {
+            share.what = picked;
+            changed |= FormChange::at(what);
+        }
+        if let Beside::Share = beside {
+            ui.label(face::small_faint("share"));
+            let shares = Cell::new(Some(share.share));
+            let of = format!("{path}{}", field!(LifeShare, share));
+            changed |= count_box(ui, cx, ("Share", &of), &shares, ("1", COUNT));
+            share.share = shares.get().unwrap_or(1);
+        }
+        changed
+    })
+    .inner
 }
 
 /// How wide the box of a count stands.
@@ -360,13 +481,8 @@ fn count_box(
 
 /// A round in a line: *6 × Vault Leech*.
 fn said_round(project: &Project, round: &LifeRound) -> String {
-    let reader = project.reader();
     let who: Vec<String> = (round.who.iter())
-        .filter_map(|share| match share.what {
-            LifeKind::Npc(npc) => reader.path_of(npc),
-            LifeKind::Prop(prop) => reader.path_of(prop),
-        })
-        .map(|path| forms::name_of_thing(project, path))
+        .map(|share| name_of_share(project, share))
         .collect();
     let who = who.join(", ");
     match round.count {
@@ -701,13 +817,7 @@ fn moved(
 fn round_step(project: &Project, was: &LifeRound, now: &LifeRound) -> Option<String> {
     let mut told = Vec::new();
     let reader = project.reader();
-    let named = |share: &LifeShare| {
-        let path = match share.what {
-            LifeKind::Npc(npc) => reader.path_of(npc),
-            LifeKind::Prop(prop) => reader.path_of(prop),
-        };
-        path.map_or_else(String::new, |path| forms::name_of_thing(project, path))
-    };
+    let named = |share: &LifeShare| name_of_share(project, share);
     if reader.to_json(&was.who).ok() != reader.to_json(&now.who).ok() {
         let without = |held: &[LifeShare], others: &[LifeShare]| -> Vec<String> {
             let new = held

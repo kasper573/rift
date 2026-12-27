@@ -531,7 +531,7 @@ pub struct Project {
     /// unseen, which stops nothing.
     pub warnings: Arc<[LoadError]>,
     /// What the editor itself finds worth a look in the game as that load found it, which no
-    /// rule of the game's holds it to: a door players can't see, an area with no way back.
+    /// rule of the game's holds it to: a warp players can't see, an area with no way back.
     pub hints: Arc<[LoadError]>,
     /// The models another program saved that aren't taken in yet: the game plays with them as they
     /// are.
@@ -2317,7 +2317,7 @@ impl Loaded {
             warnings: (purpose == LoadPurpose::Check)
                 .then(|| content.built::<LoadWarnings>().0.as_slice().into()),
             hints: (purpose == LoadPurpose::Check)
-                .then(|| crate::views::area::problems::door_hints(&content).into()),
+                .then(|| crate::views::area::problems::warp_hints(&content).into()),
             unfinished: unfinished_models(&content),
             gaps,
             vouched,

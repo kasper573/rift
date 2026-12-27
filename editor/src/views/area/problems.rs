@@ -98,20 +98,20 @@ pub fn all(editor: &Editor) -> Vec<Problem> {
         .collect()
 }
 
-/// The rule the hints on the doors of an area go by: what `found` tells is the hint in words.
-pub(crate) const DOOR_HINT: &str = "door";
+/// The rule the hints on the warps of an area go by: what `found` tells is the hint in words.
+pub(crate) const WARP_HINT: &str = "warp";
 
-/// What is worth a look about the doors of every area of `content` and stops nothing: a door
-/// players can't see, an arrival a door there sends straight on, an area nothing in the game leads
+/// What is worth a look about the warps of every area of `content` and stops nothing: a warp
+/// players can't see, an arrival a warp there sends straight on, an area nothing in the game leads
 /// to, and one there is no way back from.
-pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
+pub(crate) fn warp_hints(content: &Content) -> Vec<LoadError> {
     let settings = content.try_built::<GameSettings>();
     let start = settings.map(|settings| settings.start.area);
     let select = settings.and_then(|settings| settings.interface.character_select_area);
-    let mut doors: Vec<Door> = Vec::new();
+    let mut warps: Vec<Warp> = Vec::new();
     for (area, def) in content.table::<AreaDef>().iter() {
         let mut marks: Vec<Pos<Meters>> = Vec::new();
-        let mut found: Vec<Door> = Vec::new();
+        let mut found: Vec<Warp> = Vec::new();
         nodes::walk(&def.scene, &mut |pointer, node| {
             let SceneNode::Module(module) = node else {
                 return;
@@ -131,24 +131,24 @@ pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
                 let group = nodes::place_of(pointer)
                     .and_then(|(folder, _)| nodes::node(&def.scene, folder))
                     .and_then(SceneNode::name);
-                found.push(Door {
+                found.push(Warp {
                     area,
                     pointer: pointer.to_owned(),
                     name: (group.map(str::to_owned))
                         .or_else(|| place.name.clone())
-                        .unwrap_or_else(|| "the door".to_owned()),
+                        .unwrap_or_else(|| "the warp".to_owned()),
                     place,
                     leads,
                     marked: false,
                 });
             }
         });
-        for door in &mut found {
+        for warp in &mut found {
             let reach =
-                (door.place.bounds()).map(|bounds| bounds.inflate(BY_THE_DOOR, BY_THE_DOOR));
-            door.marked = reach.is_some_and(|reach| marks.iter().any(|at| reach.contains(*at)));
+                (warp.place.bounds()).map(|bounds| bounds.inflate(BY_THE_WARP, BY_THE_WARP));
+            warp.marked = reach.is_some_and(|reach| marks.iter().any(|at| reach.contains(*at)));
         }
-        doors.append(&mut found);
+        warps.append(&mut found);
     }
     let mut hints = Vec::new();
     let mut hint = |area: AreaId, pointer: &str, said: String| {
@@ -163,28 +163,28 @@ pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
                 column: 0,
                 pointer: pointer.to_owned(),
             },
-            problem: ContentProblem::new(DOOR_HINT, said, String::new()).flaw(),
+            problem: ContentProblem::new(WARP_HINT, said, String::new()).flaw(),
         });
     };
-    for door in &doors {
-        if !door.marked {
+    for warp in &warps {
+        if !warp.marked {
             hint(
-                door.area,
-                &door.pointer,
-                format!("players can't see {}", door.name),
+                warp.area,
+                &warp.pointer,
+                format!("players can't see {}", warp.name),
             );
         }
-        for (to, at) in &door.leads {
-            let sent_on = doors.iter().find(|there| {
+        for (to, at) in &warp.leads {
+            let sent_on = warps.iter().find(|there| {
                 there.area == *to
                     && (there.place.outlines.iter()).any(|outline| inside_outline(outline, *at))
             });
             if let Some(there) = sent_on {
                 let said = format!(
                     "whoever arrives through {} is sent straight on by {}",
-                    door.name, there.name
+                    warp.name, there.name
                 );
-                hint(door.area, &door.pointer, said);
+                hint(warp.area, &warp.pointer, said);
             }
         }
     }
@@ -247,7 +247,7 @@ fn ways(content: &Content) -> Vec<Way> {
 }
 
 /// A place of an area that sends whoever enters it elsewhere.
-struct Door<'a> {
+struct Warp<'a> {
     area: AreaId,
     pointer: String,
     name: String,
@@ -258,8 +258,8 @@ struct Door<'a> {
     marked: bool,
 }
 
-/// How far from a door's place its mark may stand, in metres.
-const BY_THE_DOOR: f64 = 1.0;
+/// How far from a warp's place its mark may stand, in metres.
+const BY_THE_WARP: f64 = 1.0;
 
 /// Opens where the problem is: the bundle's view with its node selected, or the row's own tab.
 pub(crate) fn go_to(editor: &mut Editor, problem: &Problem) {

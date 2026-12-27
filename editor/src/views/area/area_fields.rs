@@ -1,5 +1,5 @@
 //! The area's own panel, shown while nothing is selected and no card is held: what every area
-//! states, the parts it has besides, what happens in it, and the doors into it and out of it. A
+//! states, the parts it has besides, what happens in it, and the warps into it and out of it. A
 //! saved group has none of these.
 
 use std::collections::BTreeSet;
@@ -74,7 +74,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     area_parts::extras(editor, ui, &bundle);
     area_places::whens(editor, ui, &bundle);
     ui.add_space(8.0);
-    area_places::ways(editor, ui, &bundle);
+    area_places::warps(editor, ui, &bundle);
 }
 
 /// The area at `bundle` as its files read now.

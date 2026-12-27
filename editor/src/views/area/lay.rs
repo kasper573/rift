@@ -65,7 +65,7 @@ fn by_its_tool(kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         Kind::Group(GroupCard::Saved { group, outlined }) => {
             copy(*group, *outlined, kind, gesture, cx)
         }
-        Kind::Group(GroupCard::Door) => warps::door(gesture, cx),
+        Kind::Group(GroupCard::Warp) => warps::warp(gesture, cx),
         Kind::Group(card) => plain_group(card, kind, gesture, cx),
         Kind::Liquid(liquid) => self::liquid(*liquid, kind, gesture, cx),
         Kind::Terrain(_) | Kind::Shape => Ok(Lays::of(Vec::new(), String::new())),
@@ -81,7 +81,7 @@ pub fn click_lays(kind: &Kind, cx: &DrawCx) -> Option<Size<Meters>> {
     Some(cx.card.click_lays.unwrap_or(match kind {
         Kind::Wall(_) | Kind::Way(_) => Size::new(CLICK_LENGTH.0, 0.0),
         Kind::Building(building) => house_size(cx, *building),
-        Kind::Group(GroupCard::Door) => Size::new(warps::DOOR_PLACE.0.0, warps::DOOR_PLACE.1.0),
+        Kind::Group(GroupCard::Warp) => Size::new(warps::WARP_PLACE.0.0, warps::WARP_PLACE.1.0),
         _ => Size::new(CLICK_BOX.0, CLICK_BOX.0),
     }))
 }

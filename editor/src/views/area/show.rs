@@ -1,6 +1,6 @@
-//! What *Show* paints over the stage: four ticks, any number of them on, and the lists two of
-//! them stand beside the button: where the ground can't be walked, and what is heard at the
-//! middle of the stage.
+//! What *Show* paints over the stage: three ticks, any number of them on, and beside the button the
+//! list of where the ground can't be walked. And *Listen*, which plays what is heard at the middle
+//! of the stage and lists it.
 
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 use ui::egui::Ui;
 use ui::fitted::FittedRow;
+use ui::glyph::Mark;
 use ui::{controls, face, link, theme};
 
 use super::{AreaFrame, AreaSnapshot};
@@ -24,7 +25,7 @@ use crate::names::title_of_file;
 use crate::project::RowSelection;
 use crate::views::sound::{self, SourcePick};
 
-/// What *Show* can paint over the picture, or play.
+/// What *Show* can paint over the picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, VariantArray)]
 #[serde(rename_all = "snake_case")]
 pub enum ShowTick {
@@ -34,8 +35,6 @@ pub enum ShowTick {
     Heights,
     /// Arrows with the speed of liquids that flow.
     Flow,
-    /// What a player at the middle of the stage hears.
-    Sound,
 }
 
 impl ShowTick {
@@ -44,7 +43,6 @@ impl ShowTick {
             ShowTick::Walk => "Where you can walk",
             ShowTick::Heights => "Heights",
             ShowTick::Flow => "Flow",
-            ShowTick::Sound => "Sound",
         }
     }
 }
@@ -211,7 +209,7 @@ pub fn said(ticks: &[ShowTick]) -> String {
     }
 }
 
-/// The four ticks, in the menu *Show* opens.
+/// The ticks, in the menu *Show* opens.
 pub fn menu(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     ui.set_min_width(280.0);
     for &tick in ShowTick::VARIANTS {
@@ -225,33 +223,41 @@ pub fn menu(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     }
 }
 
-/// What stands beside *Show* while a tick with a list is on: where the ground isn't walked, each
-/// with *Go to*, and each layer heard at the middle of the stage with its share and *Solo*.
-pub fn lists(
+/// What stands beside *Show* while *Where you can walk* is ticked: where the ground isn't walked,
+/// each with *Go to*.
+pub fn unwalked(
     editor: &mut Editor,
     ui: &mut Ui,
     row: &mut FittedRow,
     view_key: &str,
     snapshot: &AreaSnapshot,
 ) {
-    let view = editor.views.area.view(view_key);
-    let (walk, sounds) = (
-        view.show.contains(&ShowTick::Walk),
-        view.show.contains(&ShowTick::Sound),
-    );
-    if walk && snapshot.area_id().is_some() {
-        let work = editor.work.clone();
-        let view = editor.views.area.view_mut(view_key);
-        let surveyed = view.surveyed.of(&work, snapshot, view.camera.target);
-        match surveyed {
-            Some(survey) => walk_list(editor, ui, row, view_key, &survey),
-            None => {
-                ui.spinner();
-                ui.ctx().request_repaint();
-            }
+    let walk = (editor.views.area.view(view_key).show).contains(&ShowTick::Walk);
+    if !walk || snapshot.area_id().is_none() {
+        return;
+    }
+    let work = editor.work.clone();
+    let view = editor.views.area.view_mut(view_key);
+    let surveyed = view.surveyed.of(&work, snapshot, view.camera.target);
+    match surveyed {
+        Some(survey) => walk_list(editor, ui, row, view_key, &survey),
+        None => {
+            ui.spinner();
+            ui.ctx().request_repaint();
         }
     }
-    if sounds {
+}
+
+/// *Listen*, on while what is heard at the middle of the stage plays, and beside it then each layer
+/// heard with its share and *Solo*.
+pub fn listen(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow, view_key: &str) {
+    let view = editor.views.area.view_mut(view_key);
+    let response = row
+        .toggle(ui, Mark::Speaker, "Listen", &mut view.listens)
+        .on_hover_text("Plays what is heard at the middle of the stage");
+    let on = view.listens;
+    super::strip::told(ui, "Listen", &response, on);
+    if on {
         sound_list(editor, ui, row);
     }
 }
@@ -365,11 +371,11 @@ fn sound_list(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow) {
     }
 }
 
-/// Hears the area of `frame` from the middle of the stage while *Sound* is ticked, under the
+/// Hears the area of `frame` from the middle of the stage while *Listen* is on, under the
 /// hour and the weather the stage shows, and no longer once it isn't.
 pub(super) fn hear(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     let view = editor.views.area.view(view_key);
-    let listens = view.show.contains(&ShowTick::Sound);
+    let listens = view.listens;
     let heard_here = (editor.views.sound.listening.as_ref())
         .is_some_and(|listening| listening.area == frame.bundle);
     let Some(area) = frame.area_id().filter(|_| listens) else {

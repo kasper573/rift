@@ -1,10 +1,12 @@
 //! A row of controls that keeps to its room: those that say something of any length share what
 //! the others leave, and the longest of them are cut short first, each whole under the pointer.
 
-use egui::{Align, InnerResponse, Layout, Response, RichText, TextStyle, Ui, Vec2};
+use egui::{
+    Align, InnerResponse, Layout, Response, RichText, TextStyle, Ui, Vec2, WidgetInfo, WidgetType,
+};
 
 use crate::glyph::Mark;
-use crate::menu;
+use crate::{controls, menu};
 
 /// The controls of a row whose words are cut short where the row has no room for them all.
 pub struct FittedRow {
@@ -12,8 +14,10 @@ pub struct FittedRow {
     fit: Fit,
     /// How wide each control with words of any length is with its words whole.
     whole: Vec<f32>,
-    /// How wide they stand together this pass.
+    /// How wide they stand together this pass, with the words of the marked buttons that show theirs.
     taken: f32,
+    /// How wide the words of the marked buttons are together, shown or not.
+    marked: f32,
 }
 
 /// How the controls with words of any length share a row.
@@ -23,6 +27,9 @@ struct Fit {
     widest: f32,
     /// How wide each is with its words whole.
     whole: Vec<f32>,
+    /// Whether the marked buttons stand without their words, which give way before any other's are
+    /// cut.
+    marks_alone: bool,
 }
 
 impl Fit {
@@ -31,6 +38,7 @@ impl Fit {
         let near = |a: f32, b: f32| a == b || (a - b).abs() <= 0.5;
         let mut whole = self.whole.iter().zip(&other.whole);
         near(self.widest, other.widest)
+            && self.marks_alone == other.marks_alone
             && self.whole.len() == other.whole.len()
             && whole.all(|(a, b)| near(*a, *b))
     }
@@ -50,9 +58,11 @@ impl FittedRow {
             fit: known.unwrap_or(Fit {
                 widest: f32::INFINITY,
                 whole: Vec::new(),
+                marks_alone: false,
             }),
             whole: Vec::new(),
             taken: 0.0,
+            marked: 0.0,
         };
         let InnerResponse { inner, response } =
             ui.allocate_ui_with_layout(room.size(), Layout::left_to_right(Align::Center), |ui| {
@@ -60,9 +70,12 @@ impl FittedRow {
                 contents(ui, &mut row)
             });
         let others = response.rect.width() - row.taken;
+        let room = room.width() - others;
+        let marks_alone = row.whole.iter().sum::<f32>() + row.marked > room;
         let fit = Fit {
-            widest: widest_within(&row.whole, room.width() - others),
+            widest: widest_within(&row.whole, room),
             whole: row.whole,
+            marks_alone,
         };
         if !fit.shows_as(&row.fit) {
             ui.data_mut(|data| data.insert_temp(id, fit));
@@ -97,6 +110,41 @@ impl FittedRow {
         let mut shown = button.show(ui, contents);
         shown.response = self.placed(shown.response, cut, said, left_out);
         shown
+    }
+
+    /// A button called `said` that picks a way of working, lit while it is `on`: its `mark` alone where
+    /// the row has no room for all its words.
+    pub fn mode(&mut self, ui: &mut Ui, mark: Mark, said: &str, on: bool) -> Response {
+        let words = self.words_beside(ui, said);
+        let response = controls::mode(ui, mark, words, on);
+        self.called(ui, said, on, response)
+    }
+
+    /// The same of a button that keeps something going while it is `on`.
+    pub fn toggle(&mut self, ui: &mut Ui, mark: Mark, said: &str, on: &mut bool) -> Response {
+        let words = self.words_beside(ui, said);
+        let response = controls::marked_toggle(ui, mark, words, on);
+        self.called(ui, said, *on, response)
+    }
+
+    /// What of `said` shows beside the mark of a button, counted.
+    fn words_beside<'s>(&mut self, ui: &Ui, said: &'s str) -> &'s str {
+        let words = controls::button_words(ui, said);
+        self.marked += words;
+        if self.fit.marks_alone {
+            return "";
+        }
+        self.taken += words;
+        said
+    }
+
+    fn called(&self, ui: &Ui, said: &str, on: bool, response: Response) -> Response {
+        if !self.fit.marks_alone {
+            return response;
+        }
+        response
+            .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), on, said));
+        response.on_hover_text(said)
     }
 
     /// The words `said`, set as `text`.

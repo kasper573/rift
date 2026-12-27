@@ -103,7 +103,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
         .as_ref()
         .and_then(node_of)
         .filter(|node| nodes::is_group(node));
-    let door = (one.as_ref()).and_then(|node| door_of(frame, node));
+    let warp = (one.as_ref()).and_then(|node| warp_of(frame, node));
     egui::Popup::new(
         id,
         ui.ctx().clone(),
@@ -148,7 +148,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
         if let (Some(node), Some(AreaModule::Building(_))) = (&one, module) {
             row(ui, "Go inside", None, MenuAction::GoInside(node.clone()));
         }
-        if let Some((node, to)) = &door {
+        if let Some((node, to)) = &warp {
             let (area, at) = to.clone();
             row(
                 ui,
@@ -161,9 +161,9 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
             if !leads_back {
                 row(
                     ui,
-                    "Make the door back",
+                    "Add a warp back",
                     None,
-                    MenuAction::Area(AreaAction::ReturnDoor(node.clone())),
+                    MenuAction::Area(AreaAction::ReturnWarp(node.clone())),
                 );
             }
         }
@@ -278,9 +278,9 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
     }
 }
 
-/// The door the row at `node` is, or holds as a group: where its place is written, and the area
+/// The warp the row at `node` is, or holds as a group: where its place is written, and the area
 /// and the spot it leads to.
-pub(super) fn door_of(frame: &AreaSnapshot, node: &str) -> Option<(String, (String, Pos<Meters>))> {
+pub(super) fn warp_of(frame: &AreaSnapshot, node: &str) -> Option<(String, (String, Pos<Meters>))> {
     let leads = |pointer: &str| {
         let module = frame.module(pointer)?;
         let to = warps::warp_destinations(&module.behaviour()?, frame.reader.as_ref());

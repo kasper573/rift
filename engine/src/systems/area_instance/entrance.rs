@@ -11,7 +11,7 @@ use ui::egui::{self, Align, Layout, Pos2, Rect, Ui, UiBuilder, Vec2};
 use ui::face::TextRole;
 use ui::{controls, ink, sheet};
 
-use super::roster::{InstanceAsk, InstanceDoor};
+use super::roster::{InstanceAsk, InstanceEntrance};
 use super::{AreaInstanceEntry, InstanceCooldowns, PlayerCount};
 use bevy_egui::EguiPrimaryContextPass;
 
@@ -214,7 +214,7 @@ pub fn requests(world: &mut World) {
                 EntranceAnswer::GoAlone => InstanceAsk::GoAlone(session.entry),
                 EntranceAnswer::Gather => InstanceAsk::Gather {
                     entry: session.entry,
-                    door: session.tether.and_then(|tether| door(world, tether)),
+                    entrance: session.tether.and_then(|tether| entrance(world, tether)),
                 },
             };
             match world.get::<PlayedBy>(player).map(|by| by.client) {
@@ -401,8 +401,8 @@ fn nearby<'a>(
         .collect()
 }
 
-fn door(world: &World, tether: Tether) -> Option<InstanceDoor> {
-    Some(InstanceDoor {
+fn entrance(world: &World, tether: Tether) -> Option<InstanceEntrance> {
+    Some(InstanceEntrance {
         at: movement::position(world, tether.to)?,
         reach: tether.range,
     })

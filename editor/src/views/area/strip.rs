@@ -1,6 +1,6 @@
 //! The strip over the stage, one row: whether a card is held and which, the building the stage
 //! is inside of with its storeys, the hour and weather the picture is seen at, what *Show* paints
-//! over it, and the button that looks straight down.
+//! over it, whether it is listened to, and the button that looks straight down.
 
 use engine::core::units::Storey;
 use engine::systems::area::AreaModule;
@@ -41,21 +41,24 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             from_above(editor, ui, view_key);
             FittedRow::show(ui, "strip", |ui, row| {
                 ui.add_space(8.0);
-                select(editor, ui, view_key);
+                select(editor, ui, row, view_key);
                 card_chip(editor, ui, view_key, &snapshot);
                 inside(editor, ui, row, view_key, &snapshot);
                 ui.separator();
                 seen_at(editor, ui, row, view_key, &snapshot);
                 shown_over(editor, ui, row, view_key, &snapshot);
+                if snapshot.area_id().is_some() {
+                    show::listen(editor, ui, row, view_key);
+                }
             });
         });
     });
 }
 
 /// *Select*: lit while no card is held, and puts the card down.
-fn select(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
+fn select(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow, view_key: &str) {
     let draws = editor.views.area.view(view_key).draws();
-    let response = controls::mode(ui, Mark::Pointer, "Select", !draws);
+    let response = row.mode(ui, Mark::Pointer, "Select", !draws);
     told(ui, "Select", &response, !draws);
     let response = if draws {
         response.on_hover_text(format!("Puts the card down ({})", EditorKey::Cancel.name()))
@@ -165,7 +168,7 @@ fn seen_at(
     }
 }
 
-/// *Show*, naming the ticks that are on, and the lists that stand beside it.
+/// *Show*, naming the ticks that are on, and the list that stands beside it.
 fn shown_over(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -185,7 +188,7 @@ fn shown_over(
     });
     told(ui, "Show", &opened.response, !ticks.is_empty());
     if !height_import::holds(editor, view_key) {
-        show::lists(editor, ui, row, view_key, snapshot);
+        show::unwalked(editor, ui, row, view_key, snapshot);
     }
 }
 

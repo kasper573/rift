@@ -407,7 +407,7 @@ fn pick_place(
     }
 }
 
-/// Where leaving a private copy comes back to, picked for the door's card in hand: the ground
+/// Where leaving a private copy comes back to, picked for the warp's card in hand: the ground
 /// under the pointer, taken by a click.
 fn pick_back_to(
     editor: &mut Editor,
@@ -430,7 +430,7 @@ fn pick_back_to(
     );
     if frame.response.clicked() {
         let view = editor.views.area.view_mut(view_key);
-        view.drawing.set.door.back_to = Some(at);
+        view.drawing.set.warp.back_to = Some(at);
         view.picks_back_to = false;
     }
 }

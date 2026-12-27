@@ -45,7 +45,7 @@ pub enum SceneAction {
     Open(String),
     OpenSavedGroup(String),
     Unpack(String),
-    ReturnDoor(String),
+    ReturnWarp(String),
     MoveTo(Vec<String>),
     Group(Vec<String>),
     Ungroup(Vec<String>),
@@ -367,13 +367,13 @@ impl<'a> SceneSource<'a> {
     }
 
     fn icon_of(&self, node: &SceneNode) -> Option<KindIcon> {
-        let door = |module: &AreaModule| warps::is_door(module, self.snapshot.reader.as_ref());
+        let warp = |module: &AreaModule| warps::is_warp(module, self.snapshot.reader.as_ref());
         let SceneNode::Module(module) = node else {
-            let holds_door = node
+            let holds_warp = node
                 .children()
                 .iter()
-                .any(|child| matches!(child, SceneNode::Module(module) if door(module)));
-            return holds_door.then(|| KindIcon::plain(phosphor::DOOR));
+                .any(|child| matches!(child, SceneNode::Module(module) if warp(module)));
+            return holds_warp.then(|| KindIcon::plain(phosphor::SPIRAL));
         };
         Some(match module.as_ref() {
             AreaModule::Thing(_) => icons::of_table(PropDef::TABLE),
@@ -384,7 +384,7 @@ impl<'a> SceneSource<'a> {
                     _ => NpcDef::TABLE,
                 })
             }
-            module @ AreaModule::Place(_) if door(module) => KindIcon::plain(phosphor::DOOR),
+            module @ AreaModule::Place(_) if warp(module) => KindIcon::plain(phosphor::SPIRAL),
             AreaModule::Place(_) => KindIcon::plain(phosphor::POLYGON),
             AreaModule::Group(_) => icons::of_table(GroupDef::TABLE),
             AreaModule::Building(_) => icons::of_table(BuildingDef::TABLE),
@@ -612,12 +612,12 @@ impl<'a> SceneSource<'a> {
                 _ => None,
             };
             let does = module.and_then(AreaModule::behaviour);
-            let door = does.is_some_and(|does| {
+            let warp = does.is_some_and(|does| {
                 let paths = self.snapshot.reader.as_ref();
                 !warps::warp_destinations(&does, paths).is_empty()
             });
-            if menu::entry_if(ui, door, "Return door…").clicked() {
-                picked = Some(SceneAction::ReturnDoor(id.to_owned()));
+            if menu::entry_if(ui, warp, "Add a warp back").clicked() {
+                picked = Some(SceneAction::ReturnWarp(id.to_owned()));
                 ui.close();
             }
         }

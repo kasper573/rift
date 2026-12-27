@@ -331,8 +331,12 @@ impl EditorKey {
             StoreyDown => press(plain, Key::PageDown),
             TurnClockwise => press(plain, Key::R),
             TurnCounter => press(Modifiers::SHIFT, Key::R),
-            Less => press(plain, Key::OpenBracket),
-            More => press(plain, Key::CloseBracket),
+            Less => press(plain, Key::Minus),
+            // A layout with plus over equals types equals where no shift is held.
+            More => Binding::Press(vec![
+                KeyboardShortcut::new(plain, Key::Plus),
+                KeyboardShortcut::new(plain, Key::Equals),
+            ]),
             FrameSelection => press(plain, Key::F),
             Group => press(command, Key::G),
             Reorder => Binding::Rows(Modifiers::ALT),

@@ -144,9 +144,10 @@ fn longest_name(ui: &Ui, cx: &FormCx, cell: &Cell, rows: &[Value]) -> f32 {
         None => Vec::from_iter(held.as_str()),
     });
     let blank = schema::blank_words(cx.root, field).unwrap_or(field::CHOOSE);
+    let gap = ui.spacing().item_spacing.x;
     keys.map(|key| name_in(cx.project, table.unwrap_or_default(), key))
-        .map(|name| picker::thing_width(ui, &name, !counted))
-        .fold(picker::blank_width(ui, blank), f32::max)
+        .map(|name| picker::thing_width(ui, &name, !counted, gap))
+        .fold(picker::blank_width(ui, blank, gap), f32::max)
 }
 
 /// How wide the title of a column stands.

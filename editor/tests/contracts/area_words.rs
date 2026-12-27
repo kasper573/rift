@@ -170,6 +170,47 @@ fn a_round_says_who_comes_and_the_rounds_how_they_follow_each_other() {
     );
 }
 
+/// Creatures that live by one life stand side by side by their names, as many in a line as find room.
+/// They come equally often until they are told to come by a share, each then having one of its own.
+#[test]
+fn creatures_of_one_life_stand_side_by_side_and_have_shares_once_they_come_by_them() {
+    let one = |name: &str| json!({ "what": path("npc", name) });
+    let scene = json!([{
+        "type": "life",
+        "who": [one("wolf"), one("bat"), one("crow")],
+        "count": 3,
+        "outline": [[2.0, 2.0], [6.0, 2.0], [6.0, 6.0]],
+    }]);
+    let game = ["wolf", "bat", "crow"]
+        .into_iter()
+        .fold(support::game(), |game, name| {
+            game.npc(name, 10.0, json!({}))
+        })
+        .area(support::AREA, &Map::open(8, 8), scene);
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
+    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    let mut frame =
+        |events: Vec<egui::Event>| support::area_frames(&mut frames, &mut editor, &area(), events);
+    frame(Vec::new());
+    let mut drawn = frame(Vec::new());
+    let [wolf, bat] = ["wolf", "bat"].map(|name| drawn.at(name));
+    assert!(
+        wolf.y == bat.y && wolf.x < bat.x,
+        "one beside the other: {drawn:?}"
+    );
+    assert!(drawn.rect("share").is_none(), "none has a share: {drawn:?}");
+    for press in ["equally often", "by share"] {
+        for events in support::click(drawn.at(press)) {
+            frame(events);
+        }
+        frame(Vec::new());
+        drawn = frame(Vec::new());
+    }
+    assert!(drawn.rect("share").is_some(), "each has its own: {drawn:?}");
+}
+
 /// Things of different kinds selected together show what all of them have, and an edit reaches each.
 #[test]
 fn what_different_kinds_share_is_edited_as_one() {

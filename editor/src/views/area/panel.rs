@@ -335,8 +335,8 @@ pub(super) fn act(
             }
         }
         SceneAction::Unpack(id) => placement::unpack(editor, snapshot, &id),
-        SceneAction::ReturnDoor(id) => {
-            super::run_action(editor, snapshot, super::AreaAction::ReturnDoor(id))
+        SceneAction::ReturnWarp(id) => {
+            super::run_action(editor, snapshot, super::AreaAction::ReturnWarp(id))
         }
         SceneAction::MoveTo(ids) => move_to_dialog(editor, snapshot, ids),
         SceneAction::Group(ids) => {

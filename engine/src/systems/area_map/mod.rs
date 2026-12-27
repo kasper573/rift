@@ -989,7 +989,7 @@ const WEDGE_REACH: f32 = 0.62;
 const PERSON: f32 = 4.5;
 const LOOT: f32 = 12.0;
 const DIAMOND: f32 = 5.5;
-const DOOR: Vec2 = Vec2::new(9.0, 10.0);
+const ARCH: Vec2 = Vec2::new(9.0, 10.0);
 const ATTENTION: f32 = 14.0;
 const HOVER_REACH: f32 = 9.0;
 /// How wide the dark edge under each mark is.
@@ -1255,9 +1255,9 @@ fn marked(ui: &mut Ui, world: &mut World, view: &MapView, marks: &[MapMark]) {
             let halo = halo(mark.opacity);
             let said = match kind {
                 MapMarkKind::WayOut => {
-                    ui.painter().add(Shape::closed_line(door(at), halo));
+                    ui.painter().add(Shape::closed_line(arch(at), halo));
                     ui.painter()
-                        .add(Shape::convex_polygon(door(at), fill(ink::LIGHT), edge));
+                        .add(Shape::convex_polygon(arch(at), fill(ink::LIGHT), edge));
                     view.messages().way_out(view.key(), &mark.name)
                 }
                 MapMarkKind::Townsperson => {
@@ -1495,17 +1495,18 @@ fn plus(painter: &egui::Painter, at: Pos2, opacity: f32) {
     Mark::Plus.paint(painter, spot, Color32::WHITE.gamma_multiply(opacity));
 }
 
-fn door(at: Pos2) -> Vec<Pos2> {
-    let half = DOOR.x / 2.0;
-    let arch = (0..=8).map(|step| {
+fn arch(at: Pos2) -> Vec<Pos2> {
+    let half = ARCH.x / 2.0;
+    let round = (0..=8).map(|step| {
         let angle = TAU / 2.0 + TAU / 2.0 * step as f32 / 8.0;
-        at + Vec2::new(0.0, half - DOOR.y / 2.0) + Vec2::angled(angle) * half
+        at + Vec2::new(0.0, half - ARCH.y / 2.0) + Vec2::angled(angle) * half
     });
-    arch.chain([
-        at + Vec2::new(half, DOOR.y / 2.0),
-        at + Vec2::new(-half, DOOR.y / 2.0),
-    ])
-    .collect()
+    round
+        .chain([
+            at + Vec2::new(half, ARCH.y / 2.0),
+            at + Vec2::new(-half, ARCH.y / 2.0),
+        ])
+        .collect()
 }
 
 // Two halves, since egui fills only shapes that bulge outward everywhere.
