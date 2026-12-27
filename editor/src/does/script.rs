@@ -5,11 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use engine::core::content::serial::TypeTag;
-use engine::core::content::{Content, ContentFile, locate};
+use engine::core::content::{Content, ContentFile, FolderReader, locate};
 use engine::core::script::{
-    Ask, Behaviour, Dot, Facts, HandedKind, HandedOn, NEXT, NodeDoes, RoutineDef, RunnerKind,
-    Script, ScriptNode, ScriptOwner, ValueType, Variable, Vocabulary, WrittenNode, dot_at,
-    written_nodes,
+    Ask, Behaviour, Dot, Facts, HandedKind, HandedOn, NEXT, RoutineDef, RunnerKind, Script,
+    ScriptNode, ScriptOwner, ValueType, Variable, Vocabulary, WrittenNode, dot_at, written_nodes,
 };
 use engine::systems::area::AreaModuleKind;
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
@@ -55,6 +54,8 @@ pub(crate) struct PageNode {
     /// The names it reads values by, those among them that no node hands on yet.
     pub read_names: Vec<String>,
     pub hands: Vec<HandedValue>,
+    /// Whether the game can read it: one it can't may hand on more than is told of.
+    reads_whole: bool,
     reaching: OnceLock<Vec<ReachingValue>>,
 }
 
@@ -159,18 +160,11 @@ impl PageScript {
         let project = cx.project;
         let key = cx.row_key.clone().unwrap_or_default();
         let owner = runs_as(cx, path);
-        let placed = cx.placed.clone().filter(|(at, _)| at == path);
+        let thing = cx.thing();
         cx.state.script(project, (&key, path), |project| {
-            let thing = match placed {
-                Some((_, module)) => Some(module),
-                None => project
-                    .laid_json(&key)
-                    .and_then(|laid| laid.pointer(path).cloned()),
-            };
             let table = cx.row_table.as_deref().unwrap_or_default();
-            thing.map_or_else(PageScript::default, |thing| {
-                PageScript::read(project, table, &thing, owner)
-            })
+            let read = |thing: &Value| PageScript::read(project, table, thing, owner);
+            thing.holds(project, path, read).unwrap_or_default()
         })
     }
 
@@ -199,7 +193,7 @@ impl PageScript {
         for (key, node) in written_nodes(script) {
             let whole = reader.from_json::<ScriptNode>(node.value).ok();
             nodes.push(page_node(key, node, whole.as_ref(), owner));
-            read.push(whole);
+            read.push(handing.by(&reader, &node, whole.as_ref()));
         }
         let at = (nodes.iter().enumerate())
             .map(|(index, node)| (node.key.clone(), index))
@@ -211,14 +205,11 @@ impl PageScript {
             known: content.is_some(),
             people: handing.people(),
         };
-        let mut handed: Vec<Vec<HandedOn>> = (read.iter())
-            .map(|node| node.as_ref().map_or_else(Vec::new, |node| handing.by(node)))
-            .collect();
         // What is kept is of the type of the formula it is kept by, which may read what a node
         // before it keeps.
         let mut waiting: Vec<(usize, HandedOn)> = Vec::new();
-        for (index, handed) in handed.iter_mut().enumerate() {
-            for value in std::mem::take(handed) {
+        for (index, handed) in read.into_iter().enumerate() {
+            for value in handed {
                 if let HandedKind::Kept(_) = value.kind {
                     waiting.push((index, value));
                     continue;
@@ -234,8 +225,10 @@ impl PageScript {
             let HandedKind::Kept(formula) = &value.kind else {
                 continue;
             };
-            let tree = reader.to_json(formula).unwrap_or_default();
-            let comes = script.comes(project, *index, &tree);
+            let comes = formula.as_ref().map_or(Comes::Anything, |formula| {
+                let tree = reader.to_json(formula).unwrap_or_default();
+                script.comes(project, *index, &tree)
+            });
             script.nodes[*index].hands.push(HandedValue {
                 here: ValueHere {
                     name: value.name.to_string(),
@@ -263,6 +256,18 @@ impl PageScript {
             }
         }
         Some(values)
+    }
+
+    /// Whether the node at `key` reads one of `names` from no node, though every way there hands
+    /// that on.
+    pub fn waits_for(&self, key: &str, names: &[String]) -> bool {
+        self.node(key).is_some_and(|node| {
+            let mut reaching = self.reaching(node).iter();
+            reaching.any(|known| {
+                let name = &known.here.name;
+                names.contains(name) && node.reads_by(name).is_empty()
+            })
+        })
     }
 
     fn values_of(&self, node: &PageNode) -> Vec<ValueHere> {
@@ -353,14 +358,16 @@ impl PageScript {
 
     /// Whether every way from `trigger` to `node` hands on one of the values `from` tells of.
     fn hands_on(&self, trigger: &PageNode, node: &PageNode, from: &[(String, String)]) -> bool {
-        let for_good = from.iter().any(|(key, value)| {
-            let handed = self.node(key).and_then(|from| from.handed(value));
+        let for_good = from.iter().any(|from| {
+            let handed = self.handed(from);
             handed.is_some_and(|handed| handed.for_good)
         });
         let stopped = |at: &PageNode, wire: &str| {
             let here = from.iter().find(|(key, _)| *key == at.key);
-            let handed = here.and_then(|(_, value)| at.handed(value));
-            handed.is_some_and(|handed| handed.on.is_none_or(|on| dot_at(on) == wire))
+            here.is_some_and(|(_, value)| match at.handed(value) {
+                Some(handed) => handed.on.is_none_or(|on| dot_at(on) == wire),
+                None => at.may_hand(value),
+            })
         };
         for_good
             || !self
@@ -493,26 +500,19 @@ impl PageScript {
     }
 
     /// The nodes that hand on what `node` reads by `name` as its wires now lead there: those that
-    /// did, and beside them whom each trigger that hands on none of it is about. None at all where
-    /// some way there hands nothing on, and as they were where no trigger leads there.
+    /// did, or may once the game can read them, and beside them whom each trigger that hands on none
+    /// of it is about. None at all where some way there hands nothing on, and as they were, but for
+    /// those that are gone, where nothing tells what is handed on or no trigger leads there.
     pub fn followed(&self, node: &PageNode, name: &str) -> Vec<(String, String)> {
-        let of_name = node.reads.iter().filter(|read| read.name == name);
-        let held = |read: &&ReadValue| {
-            let from = self.node(&read.from);
-            from.is_some_and(|from| from.handed(&read.value).is_some())
-        };
-        let mut from: Vec<(String, String)> = of_name
-            .filter(held)
-            .map(|read| (read.from.clone(), read.value.clone()))
-            .collect();
+        let mut from = node.reads_by(name);
+        from.retain(|(key, _)| self.node(key).is_some());
         let triggers = self.begun_by(node);
         if triggers.is_empty() || !self.known {
             return from;
         }
-        let is_someone = |(key, value): &(String, String)| {
-            let handed = self.node(key).and_then(|from| from.handed(value));
-            handed.is_some_and(HandedValue::is_someone)
-        };
+        from.retain(|(key, value)| self.node(key).is_some_and(|from| from.may_hand(value)));
+        let is_someone =
+            |from: &(String, String)| self.handed(from).is_some_and(HandedValue::is_someone);
         let is_person = from.iter().any(is_someone) || self.people.contains(name);
         from.retain(|(key, value)| {
             let source = self.node(key);
@@ -566,8 +566,13 @@ impl PageNode {
             .filter_map(|(at, to)| Some((at, to.as_deref()?)))
     }
 
-    fn handed(&self, value: &str) -> Option<&HandedValue> {
+    pub fn handed(&self, value: &str) -> Option<&HandedValue> {
         self.hands.iter().find(|handed| handed.here.name == value)
+    }
+
+    /// Whether it hands on `value`, or may once the game can read it.
+    fn may_hand(&self, value: &str) -> bool {
+        self.handed(value).is_some() || !self.reads_whole
     }
 
     /// What it calls whom it is about, where it is about anyone.
@@ -646,6 +651,7 @@ fn page_node(
             })
             .collect(),
         hands: Vec::new(),
+        reads_whole: whole.is_some(),
         reaching: OnceLock::new(),
     }
 }
@@ -671,16 +677,28 @@ impl Handing<'_> {
         about.map(|(name, _)| name).collect()
     }
 
-    fn by(&self, node: &ScriptNode) -> Vec<HandedOn> {
+    /// What `node` hands on, `whole` being it where the game can read it.
+    fn by(
+        &self,
+        reader: &FolderReader,
+        node: &WrittenNode,
+        whole: Option<&ScriptNode>,
+    ) -> Vec<HandedOn> {
         let Some(content) = self.content else {
             return Vec::new();
         };
         let known = Vocabulary::get();
         // A trigger of a routine nothing tells the users of tells what it does for the first kind
         // that has it.
-        let kind = self.owner.or_else(|| match &node.does {
-            NodeDoes::Trigger(trigger) => known.trigger_owners(trigger.name()).first().copied(),
-            NodeDoes::Step(step) => known.step_owners(step.name()).first().copied(),
+        let kind = self.owner.or_else(|| {
+            let owners = if node.is_trigger() {
+                known.trigger_owners(node.word)
+            } else if known.step_names().any(|step| step == node.word) {
+                known.step_owners(node.word)
+            } else {
+                &[]
+            };
+            owners.first().copied()
         });
         let owner = ScriptOwner {
             content,
@@ -688,7 +706,11 @@ impl Handing<'_> {
             facts: &self.facts,
             inputs: &self.inputs,
         };
-        node.hands_on(&owner, self.asks.as_ref())
+        let asks = self.asks.as_ref();
+        match whole {
+            Some(whole) => whole.hands_on(&owner, asks),
+            None => node.hands_so_far(reader, &owner, asks),
+        }
     }
 }
 

@@ -28,6 +28,7 @@ use engine::systems::build::Lattice;
 use serde_json::{Value, json};
 use ui::egui;
 
+use crate::page::node;
 use crate::support::{self, Frames, area, key};
 use testkit::{Game, Map, chain, path, script, told};
 
@@ -587,6 +588,16 @@ fn what_is_placed_does_stands_once_on_its_card() {
         assert_eq!(times("Script"), 1, "{node}: {drawn:?}");
         assert_eq!(times(trigger), 1, "{node}: {drawn:?}");
     }
+
+    let told = window.told(&mut editor).thing.expect("the panel's script");
+    let head = node(&told, "when_round_cleared").rect.center_top() + egui::vec2(0.0, 18.0);
+    window.click_at(&mut editor, head, egui::PointerButton::Primary);
+    window.press(&mut editor, egui::Key::Escape, egui::Modifiers::NONE);
+    window.press(&mut editor, egui::Key::Slash, egui::Modifiers::COMMAND);
+    window.type_text(&mut editor, "When a round");
+    let list = window.told(&mut editor).picker.expect("the list of nodes");
+    let offered: Vec<&str> = list.rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(offered, ["When a round begins", "When a round is cleared"]);
 }
 
 /// Draws the page of the area until it stands on what its files hold now.

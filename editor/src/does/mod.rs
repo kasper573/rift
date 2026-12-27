@@ -9,6 +9,7 @@ mod following;
 mod kinds;
 pub mod line;
 mod ranks;
+mod renamed;
 mod routines;
 pub mod row;
 pub(crate) mod run;
@@ -47,6 +48,7 @@ pub(crate) use self::kinds::{
     can_stand, fits_now, heading_at, new_way_to_fight, taken_at, terms_of,
 };
 pub(crate) use self::ranks::RankUsers;
+pub(crate) use self::renamed::follow_input;
 pub(crate) use self::routines::handed;
 pub(crate) use self::script::{
     PageScript, is_node, kinds_in, node_around, node_at, node_of, step_at,
@@ -307,13 +309,13 @@ fn never_lasts(cx: &FormCx, path: &str) -> bool {
 /// What the thing at `path` of a page runs as: for a routine what everything that shares it does,
 /// where that is one kind.
 fn runs_as(cx: &FormCx, path: &str) -> Option<RunnerKind> {
-    let placed = cx.placed.as_ref();
+    let placed = cx.placed();
     // What happens around a part of what is placed is the area's to do.
-    if placed.is_some_and(|(at, _)| path.starts_with(&format!("{at}/"))) {
+    if placed.is_some_and(|placed| path.starts_with(&format!("{}/", placed.at))) {
         return Some(AREA_RUNNER);
     }
-    if let Some((_, module)) = placed.filter(|(at, _)| at == path) {
-        let kind = TypeTag::of_json(module)?;
+    if let Some(module) = placed.filter(|placed| placed.at == path) {
+        let kind = TypeTag::of_json(&module.written)?;
         let of_the_area = [AreaModuleKind::Place, AreaModuleKind::Life];
         let is_area = of_the_area.into_iter().any(|of| kind == of.tag());
         return Some(if is_area { AREA_RUNNER } else { OBJECT_RUNNER });
@@ -513,21 +515,11 @@ fn within_list<'p>(path: &'p str, list: &str) -> Option<(&'p str, &'p str)> {
 fn told_to_row(cx: &FormCx, list: &str, within: &str) -> Option<Vec<ValueHere>> {
     let mut parts = within.split('/');
     let (index, word, field) = (parts.next()?, parts.next()?, parts.next()?);
-    let row = value_at(cx, &format!("{list}{index}"))?;
-    let read: WhileRow = cx.project.reader().from_json(&row).ok()?;
+    let reader = cx.project.reader();
+    let read = |row: &Value| reader.from_json::<WhileRow>(row).ok();
+    let read = cx.holds(&format!("{list}{index}"), read)??;
     let told = (read.name() == word).then(|| read.tells(field))?;
     Some(told.into_iter().filter_map(ValueHere::of).collect())
-}
-
-/// What the thing the form is of holds at `path`, as its files have it.
-fn value_at(cx: &FormCx, path: &str) -> Option<Value> {
-    if let Some((at, module)) = &cx.placed
-        && let Some(within) = path.strip_prefix(at.as_str())
-    {
-        return module.pointer(within).cloned();
-    }
-    let laid = cx.project.laid_json(cx.row_key.as_deref()?)?;
-    laid.pointer(path).cloned()
 }
 
 /// What the thing `value` does, `shape` being what its type says it holds and `path` where it

@@ -1,6 +1,7 @@
 //! The steps that decide what is done, how often and when.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,7 @@ use super::routine::{Handed, RoutineId};
 use super::says::{Says, StepGroup};
 use super::steps::{Dot, HeldWay, NoTrigger, ScriptOwner, StepDef, TriggerDef};
 use super::vocabulary::Vocabulary;
+use super::written::Stated;
 use super::{Run, RunnerKind, ScriptEvent, valid_node_name};
 use crate::core::content::SchemaMark;
 use crate::core::units::Seconds;
@@ -107,6 +109,9 @@ impl StepDef for IfStep {
     }
 }
 
+/// How many ways a node that goes one of them by chance has.
+pub const CHANCE_WAYS: RangeInclusive<usize> = 2..=8;
+
 /// Goes one of its ways, each as likely as its share.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -143,8 +148,9 @@ impl StepDef for OneOfStep {
     }
 
     fn lower(&self, cx: &mut Lowering) -> Entry {
-        if !(2..=8).contains(&self.0.len()) {
-            cx.fault("out of range", "from 2 to 8 ways");
+        if !CHANCE_WAYS.contains(&self.0.len()) {
+            let (least, most) = (CHANCE_WAYS.start(), CHANCE_WAYS.end());
+            cx.fault("out of range", format!("from {least} to {most} ways"));
         }
         if self.0.iter().any(|way| !(1..=1_000).contains(&way.share)) {
             cx.fault("out of range", "a share from 1 to 1,000");
@@ -264,8 +270,20 @@ impl StepDef for KeepStep {
         let for_good = self.for_good.unwrap_or(false);
         vec![HandedOn::kept(
             self.name.clone(),
-            self.value.clone(),
+            Some(self.value.clone()),
             for_good,
+        )]
+    }
+
+    fn hands_so_far(stated: &Stated, _owner: &ScriptOwner) -> Vec<HandedOn> {
+        let Some(name) = stated.read(field_name!(KeepStep, name)) else {
+            return Vec::new();
+        };
+        let for_good = stated.read(field_name!(KeepStep, for_good));
+        vec![HandedOn::kept(
+            name,
+            stated.read(field_name!(KeepStep, value)),
+            for_good.unwrap_or(false),
         )]
     }
 
@@ -297,6 +315,17 @@ impl StepDef for RunStep {
         let mut kept = BTreeMap::new();
         self.kept(owner, &mut Vec::new(), &mut kept);
         kept.into_values().collect()
+    }
+
+    fn hands_so_far(stated: &Stated, owner: &ScriptOwner) -> Vec<HandedOn> {
+        let routine = stated.read(field_name!(RunStep, routine));
+        let part = stated.read(field_name!(RunStep, part));
+        let run = routine.zip(part).map(|(routine, part)| RunStep {
+            routine,
+            part,
+            with: BTreeMap::new(),
+        });
+        run.map_or_else(Vec::new, |run| run.hands_by_fields(owner))
     }
 
     fn lower(&self, cx: &mut Lowering) -> Entry {

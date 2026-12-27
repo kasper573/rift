@@ -1,5 +1,7 @@
 //! What the nodes of a script read, kept to what is handed on as the script is changed.
 
+use std::collections::HashSet;
+
 use engine::core::content::locate::escape;
 use engine::core::content::serial::TypeTag;
 use engine::core::script::{RunnerKind, Vocabulary, WordForm, written_nodes};
@@ -7,7 +9,7 @@ use engine::systems::dialogue::text::ScriptText;
 use engine::systems::messages::tags::TextRun;
 use serde_json::Value;
 
-use super::script::{PageScript, node_at};
+use super::script::{PageNode, PageScript, node_at};
 use super::wiring::Wiring;
 use crate::project::Project;
 
@@ -38,15 +40,23 @@ impl ScriptOf<'_> {
         }
     }
 
-    /// Has the node at `key` of `thing` read what it says now, where it said `before`, and whoever
-    /// reads what it hands on read that by what it is called now, where `was` is the script before.
-    pub fn follow_words(&self, thing: &mut Value, key: &str, (was, before): (&PageScript, &Value)) {
+    /// Has the node at `key` of `thing` read what it says now, where it said `before` and what stands
+    /// at `edited` was typed or picked, and whoever reads what it hands on read that by what it is
+    /// called now, where `was` is the script before.
+    pub fn follow_words(
+        &self,
+        thing: &mut Value,
+        (key, edited): (&str, &str),
+        (was, before): (&PageScript, &Value),
+    ) {
         let script = self.read(thing);
         let (Some(node), Some(old)) = (script.node(key), was.node(key)) else {
             return;
         };
         let now = names_said(thing, key);
         let named = names_in(before);
+        let picked = thing.pointer(edited).filter(|edited| !edited.is_array());
+        let picked = picked.map_or_else(Vec::new, names_in);
         let Some(mut wiring) = Wiring::of(thing) else {
             return;
         };
@@ -57,14 +67,16 @@ impl ScriptOf<'_> {
         }
         for reaching in script.reaching(node) {
             let name = &reaching.here.name;
-            if now.contains(name) && !node.read_names.contains(name) {
+            let is_new = !node.read_names.contains(name);
+            // Told once more, a name whose wire was taken off has one again.
+            let waits = picked.contains(name) && node.reads_by(name).is_empty();
+            if now.contains(name) && (is_new || waits) {
                 wiring.read(key, name, &reaching.from);
             }
         }
-        if old.hands.len() != node.hands.len() {
-            return;
-        }
-        for (old, now) in old.hands.iter().zip(&node.hands) {
+        let renames = old.hands.len() == node.hands.len();
+        let renamed = old.hands.iter().zip(&node.hands).filter(|_| renames);
+        for (old, now) in renamed {
             let (old, now) = (&old.here.name, &now.here.name);
             if old == now {
                 continue;
@@ -81,6 +93,12 @@ impl ScriptOf<'_> {
                     wiring.read(&reader.key, &read.name, &from.collect::<Vec<_>>());
                 }
             }
+        }
+        // What it says may lead on itself, as an answer does, and be gone with its wire.
+        let leads =
+            |node: &PageNode| -> HashSet<String> { node.leads_to().map(str::to_owned).collect() };
+        if leads(old) != leads(node) {
+            self.follow_wires(thing);
         }
     }
 }
@@ -114,7 +132,7 @@ fn written_body<'v>(thing: &'v Value, key: &str) -> Option<&'v Value> {
 }
 
 /// The names `held` reads values by, in its formulas and in the words it says.
-fn names_in(held: &Value) -> Vec<String> {
+pub(super) fn names_in(held: &Value) -> Vec<String> {
     let mut names = Vec::new();
     gather(held, &mut names);
     names
@@ -141,7 +159,8 @@ fn filled_in(text: &str) -> Vec<String> {
     filled.collect()
 }
 
-fn rename_in(held: &mut Value, (old, new): (&str, &str)) {
+/// Has what `held` says read by `new` what it read by `old`.
+pub(super) fn rename_in(held: &mut Value, (old, new): (&str, &str)) {
     let named = names_by(held);
     match held {
         Value::Object(fields) => {

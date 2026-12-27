@@ -9,9 +9,9 @@ use crate::core::content::SchemaMark;
 use crate::core::script::formula::plain_words;
 use crate::core::script::steps::plain_steps;
 use crate::core::script::{
-    Arrow, Expr, Hands, Named, NoTrigger, NumberFormula, RunnerKind, Says, ScriptEvent,
-    ScriptOwner, SpotFormula, StepGroup, TriggerDef, Vocabulary, WhoAll, WholeFormula, WordForm,
-    WordSays,
+    Arrow, Expr, HandedOn, Hands, Named, NoTrigger, NumberFormula, RunnerKind, Says, ScriptEvent,
+    ScriptOwner, SpotFormula, Stated, StepGroup, TriggerDef, Vocabulary, WhoAll, WholeFormula,
+    WordForm, WordSays,
 };
 use crate::systems::area::PropDef;
 use crate::systems::item::ItemId;
@@ -85,6 +85,16 @@ impl TriggerDef for WhenHarvested {
             (false, item) => Ok(ScriptEvent::new(Extracted { item })),
             (true, None) => Ok(ScriptEvent::new(RanOut {})),
             (true, Some(_)) => Err(NoTrigger::Unmeant("item")),
+        }
+    }
+
+    fn hands_so_far(stated: &Stated, _owner: &ScriptOwner) -> Vec<HandedOn> {
+        let emptied = stated.read(field_name!(WhenHarvested, emptied));
+        let [harvester, goods, how_many] = goods("harvester");
+        if emptied.unwrap_or(false) {
+            vec![harvester]
+        } else {
+            vec![harvester, goods, how_many]
         }
     }
 

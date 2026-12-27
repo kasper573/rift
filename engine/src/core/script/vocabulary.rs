@@ -12,11 +12,12 @@ use super::bind::Binder;
 use super::comes_to::Gives;
 use super::event::Run;
 use super::formula::WordDef;
-use super::handed::Hands;
+use super::handed::{HandedOn, Hands};
 use super::kinds::{Kinds, Slot};
 use super::routine::{TAKEN_BY_ALL, Taken};
 use super::says::{Says, StepGroup, WordSays};
 use super::steps::{Dot, RowDef, ScriptOwner, StepDef, TriggerDef};
+use super::written::Stated;
 use super::{
     BoxEnding, DialogueView, EffectDef, EventDef, Expr, FlowKey, GlobalPlayerId, PlaceDef,
     QueryDef, RunnerKind, RunnerSpec, VariableType, WordsDef,
@@ -60,6 +61,7 @@ struct StepFacts {
     owners: &'static [RunnerKind],
     dots: &'static [Dot],
     hands: fn(&ScriptOwner) -> Vec<Hands>,
+    hands_so_far: fn(&Stated, &ScriptOwner) -> Vec<HandedOn>,
 }
 
 struct TriggerFacts {
@@ -67,6 +69,7 @@ struct TriggerFacts {
     owners: &'static [RunnerKind],
     is_of: fn(&ScriptOwner) -> bool,
     hands: fn(&ScriptOwner) -> Vec<Hands>,
+    hands_so_far: fn(&Stated, &ScriptOwner) -> Vec<HandedOn>,
 }
 
 struct RowFacts {
@@ -222,6 +225,7 @@ impl Vocabulary {
             owners: C::owners(),
             dots: C::dots(),
             hands: C::hands,
+            hands_so_far: C::hands_so_far,
         };
         self.step_facts.insert(name, facts);
         self.steps.add::<C>(
@@ -246,6 +250,7 @@ impl Vocabulary {
             owners: C::owners(),
             is_of: C::is_of,
             hands: C::hands,
+            hands_so_far: C::hands_so_far,
         };
         self.trigger_facts.insert(name, facts);
         self.triggers.add::<C>(
@@ -464,6 +469,17 @@ impl Vocabulary {
         (self.step_facts(word).hands)(owner)
     }
 
+    /// What a node of the step written as `word`, which the game can't read yet, hands on there by
+    /// what of it is `stated`.
+    pub(super) fn step_hands_so_far(
+        &self,
+        word: &str,
+        stated: &Stated,
+        owner: &ScriptOwner,
+    ) -> Vec<HandedOn> {
+        (self.step_facts(word).hands_so_far)(stated, owner)
+    }
+
     pub fn trigger_says(&self, word: &str) -> Says {
         self.trigger_facts(word).says
     }
@@ -483,6 +499,16 @@ impl Vocabulary {
     /// What the nodes of the trigger written as `word` hand on in a script of `owner`.
     pub fn trigger_hands(&self, word: &str, owner: &ScriptOwner) -> Vec<Hands> {
         (self.trigger_facts(word).hands)(owner)
+    }
+
+    /// The same of a node of the trigger written as `word`.
+    pub(super) fn trigger_hands_so_far(
+        &self,
+        word: &str,
+        stated: &Stated,
+        owner: &ScriptOwner,
+    ) -> Vec<HandedOn> {
+        (self.trigger_facts(word).hands_so_far)(stated, owner)
     }
 
     pub fn row_says(&self, word: &str) -> Says {

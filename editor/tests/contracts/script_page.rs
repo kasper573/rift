@@ -57,6 +57,14 @@ impl Page {
         self.click(editor, head);
     }
 
+    /// Empties the box at `at`.
+    fn clear_at(&mut self, editor: &mut Editor, at: Pos2) {
+        self.click(editor, at);
+        self.press(editor, Key::A, Modifiers::COMMAND);
+        self.press(editor, Key::Backspace, Modifiers::NONE);
+        self.press(editor, Key::Enter, Modifiers::NONE);
+    }
+
     /// The dot by which the node written with `word` goes on by `way`.
     fn dot(&self, word: &str, way: &str) -> Pos2 {
         let dots = &node(&self.thing, word).dots;
@@ -257,6 +265,43 @@ fn a_new_node_is_about_the_one_a_script_belongs_to_where_nobody_else_is_told() {
 }
 
 #[test]
+fn what_is_read_from_a_node_stays_while_that_is_unfinished() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let given = script(json!({
+        "near": { "when_near": { "within": 4 }, "to": { "next": "mend" } },
+        "mend": {
+            "heal": { "amount": "full", "who": told("guest") },
+            "reads": { "guest": { "near": "approacher" } },
+        },
+    }));
+    let game = support::game().npc("bram", 8.0, json!({ "script": given }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    page.pick_node(&mut editor, "when_near");
+    let within = "/script/nodes/near/when_near/within";
+    let four = page.drawn.at("4");
+    page.clear_at(&mut editor, four);
+    assert_eq!(page.file(&mut editor).pointer(within), None);
+    page.pick_node(&mut editor, "heal");
+    page.press(&mut editor, Key::Slash, Modifiers::COMMAND);
+    page.pick(&mut editor, "Wait");
+    assert_eq!(page.leads(&mut editor, "mend"), json!({ "next": "wait" }));
+    let from_near = [("when_near", "approacher", "guest")];
+    assert_eq!(page.brought("heal"), from_near);
+
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    page.pick_node(&mut editor, "heal");
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    page.press(&mut editor, Key::Slash, Modifiers::COMMAND);
+    page.pick(&mut editor, "When told");
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    page.press(&mut editor, Key::ArrowRight, Modifiers::COMMAND);
+    page.pick(&mut editor, "Damage");
+    let new = &node(&page.thing, "damage").said;
+    assert!(new.starts_with("damage speaker"), "whoever tells it: {new}");
+}
+
+#[test]
 fn a_page_comes_to_the_script_begun_on_it() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(support::game().npc("bram", 8.0, json!({})), &scratch);
@@ -289,6 +334,11 @@ fn a_way_a_node_goes_on_by_is_wired_by_its_dot() {
         page.leads(&mut editor, "take"),
         json!({ "next": "wait", "if_unable": "wait" })
     );
+    let wired = page.file(&mut editor);
+    page.undo_to(&mut editor, &before);
+    editor.redo();
+    page.settle(&mut editor);
+    assert_eq!(page.file(&mut editor), wired);
     page.undo_to(&mut editor, &before);
 
     let unable = page.dot("take", "if_unable");
@@ -302,6 +352,19 @@ fn a_way_a_node_goes_on_by_is_wired_by_its_dot() {
     page.pick_node(&mut editor, "when_talked_to");
     page.dot("take", "if_unable");
     page.undo_to(&mut editor, &before);
+
+    let unable = page.dot("take", "if_unable");
+    page.drag(&mut editor, unable, nothing, Modifiers::NONE);
+    page.type_text(&mut editor, "wait 4");
+    let list = page.picker.as_ref().expect("the list").rows.iter();
+    let there: Vec<_> = list.map(|row| (row.group.as_deref(), &*row.name)).collect();
+    assert_eq!(there, [(Some("In this script"), "wait 4 s")]);
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        page.file(&mut editor),
+        wired,
+        "it leads to the one there is"
+    );
 }
 
 #[test]
@@ -367,6 +430,38 @@ fn a_bent_wire_and_a_tidied_script_are_kept_in_the_file() {
     assert_eq!(tidied["script"]["layout"]["take"]["bends"], Value::Null);
     page.undo_to(&mut editor, &bent);
     page.undo_to(&mut editor, &before);
+
+    let mut wires = page.thing.scripts[0].wires.iter();
+    let value = wires.find(|wire| wire.read_as.is_some());
+    let value = page.uncovered(value.expect("the wire of whom it takes from"));
+    let down = value + egui::vec2(0.0, 80.0);
+    page.drag(&mut editor, value, down, Modifiers::NONE);
+    let bent = page.file(&mut editor);
+    let bends = &bent["script"]["layout"]["take"]["reads"]["player"]["when_talked_to"];
+    assert_eq!(bends.as_array().map(Vec::len), Some(1), "{bent}");
+    page.undo_to(&mut editor, &before);
+}
+
+/// A game merged by hand may lay out a node that is gone and none in its place.
+#[test]
+fn bending_a_wire_places_every_node_that_has_no_place() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut given = chain(
+        json!({ "when_talked_to": {} }),
+        json!([{ "wait": { "seconds": 4 } }]),
+    );
+    given["layout"] = json!({ "when_talked_to": { "at": [0, 0] }, "gone": { "at": [270, 0] } });
+    let game = support::game().npc("bram", 8.0, json!({ "script": given }));
+    let mut editor = support::open_as_is(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    let wire = middle(page.wire("when_talked_to"));
+    let down = wire + egui::vec2(0.0, 80.0);
+    page.drag(&mut editor, wire, down, Modifiers::NONE);
+    let layout = &page.file(&mut editor)["script"]["layout"];
+    let bends = &layout["when_talked_to"]["bends"]["next"];
+    assert_eq!(bends.as_array().map(Vec::len), Some(1), "{layout}");
+    assert!(layout["wait"]["at"].is_array(), "{layout}");
+    assert_eq!(layout["gone"], Value::Null, "{layout}");
 }
 
 #[test]
@@ -450,8 +545,152 @@ fn a_value_is_wired_by_dragging_it_onto_a_field_and_by_typing_its_name() {
     page.type_at(&mut editor, field.center(), "player");
     assert_eq!(page.brought("heal"), from_talk);
     assert_eq!(support::refused(&mut editor), None);
+    let typed = page.file(&mut editor);
+    let mut wires = page.thing.scripts[0].wires.iter();
+    let value = wires.find(|wire| wire.read_as.is_some());
+    let value = page.uncovered(value.expect("the wire of the player"));
+    page.click(&mut editor, value);
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(page.brought("heal"), [], "what it says waits for one");
+    page.pick_node(&mut editor, "heal");
+    let field = page.formula(mend).expect("whom it heals");
+    page.type_at(&mut editor, field.center(), "player");
+    let again = page.file(&mut editor);
+    let (again, typed) = (&again["script"]["nodes"], &typed["script"]["nodes"]);
+    assert_eq!(again, typed, "said again, it is wired again");
+    editor.undo();
+    editor.undo();
     page.undo_to(&mut editor, &before);
     assert_eq!(page.brought("heal"), []);
+}
+
+#[test]
+fn an_input_called_something_else_is_read_and_filled_in_by_its_new_name() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let ends = json!([{ "heal": { "amount": told("size"), "who": told("whom") } }]);
+    let mut part = chain(json!({ "when_run": {} }), ends);
+    part["nodes"]["heal"]["reads"] =
+        json!({ "size": { "when_run": "size" }, "whom": { "when_run": "whom" } });
+    let mends = json!({
+        "asks": { "size": {}, "whom": { "takes": "player_here" } },
+        "script": part,
+    });
+    let runs = json!([{ "run": {
+        "routine": path("routine", "mends"),
+        "part": "when_run",
+        "with": { "size": 5, "whom": told("player") },
+    } }]);
+    let given = script(json!({
+        "sent": { "when_sent": {}, "to": { "next": "wait" } },
+        "wait": { "wait": { "seconds": told("pause") }, "reads": { "pause": { "sent": "secs" } } },
+    }));
+    let secs = json!({ "name": "secs", "takes": "number" });
+    let game = support::game()
+        .routine("mends", mends)
+        .npc(
+            "bram",
+            8.0,
+            json!({ "script": chain(json!({ "when_talked_to": {} }), runs) }),
+        )
+        .row(
+            "command",
+            "rest",
+            json!({ "inputs": [secs], "script": given }),
+        );
+    let mut editor = support::open(game, &scratch);
+
+    let mut page = Page::of(&mut editor, "command", "rest");
+    page.click_on(&mut editor, "Input 1");
+    page.type_in(&mut editor, "/inputs/0/name", "time");
+    assert_eq!(support::refused(&mut editor), None);
+    let command = page.file(&mut editor);
+    assert_eq!(command["inputs"][0]["name"], "time");
+    let reads = &command["script"]["nodes"]["wait"]["reads"];
+    assert_eq!(*reads, json!({ "pause": { "sent": "time" } }));
+
+    let bram = |editor: &mut Editor| Page::of(editor, "npc", "bram").file(editor);
+    let before = bram(&mut editor);
+    let mut page = Page::of(&mut editor, "routine", "mends");
+    let routine = page.file(&mut editor);
+    let size = page.drawn.rect("size").expect("the box of its name");
+    page.type_at(&mut editor, size.center(), "much");
+    assert_eq!(support::refused(&mut editor), None);
+    let renamed = page.file(&mut editor);
+    assert!(renamed["asks"]["much"].is_object(), "{renamed}");
+    let reads = &renamed["script"]["nodes"]["heal"]["reads"]["size"];
+    assert_eq!(*reads, json!({ "when_run": "much" }));
+    let filled = &bram(&mut editor)["script"]["nodes"]["run"]["run"]["with"];
+    assert_eq!(*filled, json!({ "much": 5, "whom": told("player") }));
+    page.undo_to(&mut editor, &routine);
+    assert_eq!(bram(&mut editor), before, "in one step");
+}
+
+#[test]
+fn a_node_goes_one_of_as_many_ways_as_the_game_takes() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let way = |share: u32, to: &str| json!({ "share": share, "to": to });
+    let wait = json!({ "wait": { "seconds": 1 } });
+    let given = script(json!({
+        "talk": { "when_talked_to": {}, "to": { "next": "pick" } },
+        "pick": { "one_of": [way(1, "left"), way(2, "right")] },
+        "left": wait,
+        "right": wait,
+    }));
+    let game = support::game().npc("bram", 8.0, json!({ "script": given }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    let ways = |page: &Page, editor: &mut Editor| {
+        page.file(editor)["script"]["nodes"]["pick"]["one_of"].clone()
+    };
+    let before = page.file(&mut editor);
+    page.click_on(&mut editor, "share");
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(
+        page.file(&mut editor),
+        before,
+        "it goes one of two at least"
+    );
+
+    page.press(&mut editor, Key::ArrowDown, Modifiers::ALT);
+    let moved = json!([way(2, "right"), way(1, "left")]);
+    assert_eq!(ways(&page, &mut editor), moved);
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let held = ways(&page, &mut editor);
+    assert_eq!(held.as_array().map(Vec::len), Some(3), "{held}");
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(ways(&page, &mut editor), moved, "the new one had the keys");
+    for _ in 0..6 {
+        page.click_on(&mut editor, "Way");
+    }
+    let most = page.file(&mut editor);
+    assert_eq!(ways(&page, &mut editor).as_array().map(Vec::len), Some(8));
+    assert_eq!(page.drawn.rect("Way"), None, "the game takes no more");
+    page.click_on(&mut editor, "shares");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(page.file(&mut editor), most);
+    assert_eq!(support::refused(&mut editor), None);
+}
+
+#[test]
+fn any_node_is_given_a_name_and_loses_it_where_it_stands() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (mut editor, mut page) = toll(&scratch);
+    let before = page.file(&mut editor);
+    for (key, word) in [("take", "take"), ("when_talked_to", "when_talked_to")] {
+        page.pick_node(&mut editor, word);
+        page.press(&mut editor, Key::F2, Modifiers::NONE);
+        page.pick(&mut editor, "The toll");
+        assert_eq!(
+            page.file(&mut editor)["script"]["nodes"][key]["name"],
+            "The toll"
+        );
+        assert_eq!(node(&page.thing, word).name.as_deref(), Some("The toll"));
+        let nothing = page.thing.scripts[0].rect.right_bottom() - egui::vec2(40.0, 40.0);
+        page.click(&mut editor, nothing);
+        let named = page.drawn.at("The toll");
+        page.clear_at(&mut editor, named);
+        assert_eq!(page.file(&mut editor), before);
+    }
 }
 
 #[test]
@@ -727,10 +966,7 @@ fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
         page.pick(&mut editor, "what");
         let held = &page.file(&mut editor)["script"]["nodes"][word];
         assert_eq!(held[word][field], told("what"), "{takes}");
-        assert!(
-            held["reads"]["what"].is_object() || table == "routine",
-            "{held}"
-        );
+        assert!(held["reads"]["what"].is_object(), "{held}");
     }
 }
 

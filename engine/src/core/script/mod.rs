@@ -61,7 +61,7 @@ pub use lower::{
 };
 pub use may_do::MayDo;
 pub use node::{Assignment, Exit, Node, RunPart, Target};
-pub use order::{IfStep, NO, YES};
+pub use order::{CHANCE_WAYS, IfStep, NO, YES};
 pub use query::{QueryDef, ScriptQuery};
 pub use reach::{Reach, ReachDef};
 pub use routine::{Ask, Handed, RoutineDef, RoutineId, Takes};
@@ -78,7 +78,7 @@ pub use steps::{
 pub use value::{GlobalPlayerId, PutForward, Value, ValueType};
 pub use vocabulary::{DialogueHost, PeopleHost, PlayerHost, Vocabulary};
 pub use words::{ChoiceLabel, DialogueLine, PlaceDef, PlaceValue, WordsDef};
-pub use written::{WrittenNode, dot_at, drop_stray_layout, read_at, written_nodes};
+pub use written::{Stated, WrittenNode, dot_at, drop_stray_layout, read_at, written_nodes};
 
 use std::fmt;
 

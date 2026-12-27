@@ -45,6 +45,7 @@ use ui::{face, panel, theme, words};
 
 pub use self::rows::show_rows_tab;
 use crate::app::{Editor, PlacePick};
+use crate::does::follow_input;
 use crate::does::run::PlayerPlace;
 use crate::findings;
 use crate::forms::{self, FormAction, FormChange, FormCx, LaidFields, MadeLast, PageTerms};
@@ -553,7 +554,7 @@ fn write_changed(
     (table, key): (&str, &str),
     mut edit: ContentEdit,
     changed: &FormChange,
-    value: Value,
+    mut value: Value,
 ) {
     let label = edit.label.clone();
     let Some(project) = editor.project.as_ref() else {
@@ -563,6 +564,7 @@ fn write_changed(
     if default {
         edit.write_json(key, &registry().own_fields(table, value.clone()));
     } else {
+        follow_input(project, &mut edit, (table, key), &mut value);
         edit.write_laid(project, key, &value);
     }
     let Some(pointer) = &changed.0 else {

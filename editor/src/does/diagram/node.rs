@@ -1,7 +1,7 @@
 //! What a node of a script says on its diagram: what it is and what it holds in its head, and in its
 //! body the condition, the ways or the answers it always shows, and its fields while it is picked.
 
-use engine::core::script::{IF_UNABLE, IfStep, NEXT, WrittenNode};
+use engine::core::script::{CHANCE_WAYS, IF_UNABLE, IfStep, NEXT, WrittenNode};
 use engine::field_name;
 use serde_json::Value;
 use ui::diagram::{
@@ -18,9 +18,10 @@ use super::super::keeps_for_all;
 use super::super::row::{self, Laid, Look, Piece};
 use super::super::script::{PageNode, PageScript, node_at, way_at};
 use super::super::{ranks, shape_of};
-use super::speech::NodeAsk;
+use super::speech::{NodeAsk, TalkAsk};
 use super::{quest_card, speech};
-use crate::forms::{self, FormChange, FormCx};
+use crate::forms::{self, FormChange, FormCx, ListEdit, lists};
+use crate::keymap::EditorKey;
 use crate::schema;
 use crate::shown::{self, ShownScriptDot, ShownScriptNode, ShownScriptValue};
 
@@ -70,6 +71,8 @@ const SPEAKS: f32 = 350.0;
 /// The room round what the head of a node says: its edges, its grip and its dot.
 const ROUND_HEAD: f32 = 52.0;
 const ROUND_BODY: f32 = 90.0;
+/// Between the name of a node and what stands round it.
+const BESIDE_NAME: f32 = 14.0;
 
 impl NodeSaid {
     pub fn of(
@@ -169,6 +172,11 @@ impl NodeSaid {
             each.sum()
         };
         let kind = wide(&self.kind, Face::SmallCapsBold.id(TextRole::Section.size()));
+        let named = self.name.as_deref().or(self.picked.then_some(speech::NAME));
+        let named = named.map_or(0.0, |name| {
+            wide(name, Face::BookBold.id(TextRole::Body.size())) + BESIDE_NAME
+        });
+        let kind = kind + named;
         let head = if self.word == row::BRANCHES_ON {
             kind
         } else {
@@ -241,11 +249,8 @@ impl NodeSaid {
         format!("{}/{}", node_at("", &self.key), self.word)
     }
 
-    /// Draws what the node holds, after what it is: nothing where its body shows that.
+    /// Draws what the node holds, after what it is and its name: nothing where its body shows that.
     pub fn head(&self, ui: &mut Ui) {
-        if let Some(name) = self.name.as_ref().filter(|_| self.word != row::SAYS) {
-            words(ui, face::italic(name));
-        }
         let in_body = self.opened || [row::BRANCHES_ON, row::SAYS].contains(&self.word.as_str());
         if in_body || self.holds.is_empty() {
             return;
@@ -377,9 +382,13 @@ impl NodeBody<'_, '_> {
         let share = schema::property(item, row::SHARE);
         let list = ui.id().with(at);
         let mut changed = FormChange::default();
-        let mut removed = None;
+        // Made of the ways once all are drawn, and whether by a key, which goes with its row.
+        let mut edit = None;
+        let mut keyed = false;
         let mut rows = Vec::new();
         let count = body.as_array().map_or(0, Vec::len);
+        let (takes_off, takes_more) = (count > *CHANCE_WAYS.start(), count < *CHANCE_WAYS.end());
+        let fewest = format!("It goes one of at least {} ways", CHANCE_WAYS.start());
         for index in 0..count {
             let way = format!("/{index}");
             let Some(held) = body.pointer_mut(&format!("{way}/{}", row::SHARE)) else {
@@ -392,7 +401,7 @@ impl NodeBody<'_, '_> {
                 name: &name,
                 ordered: count > 1,
                 copies: false,
-                kept: None,
+                kept: (!takes_off).then_some(&*fewest),
             }
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -411,35 +420,52 @@ impl NodeBody<'_, '_> {
             });
             rows.push((index, shown.rect));
             self.rows.beside(way_at(row::BY_CHANCE, &way), shown.rect);
-            let asked = shown.keys
-                && ui.input(|input| {
-                    ui::keys::DELETE
-                        .iter()
-                        .any(|key| ui::keys::pressed(input, *key))
+            if shown.act == Some(RowAct::Remove) {
+                edit = Some(ListEdit::Remove(index));
+            }
+            if shown.keys {
+                self.hint_way(takes_more, takes_off);
+                let pressed = lists::row_keys(ui, list, index, count);
+                let pressed = pressed.filter(|pressed| match pressed {
+                    ListEdit::Remove(_) => takes_off,
+                    ListEdit::Below(_) => takes_more,
+                    ListEdit::Copy(_) => false,
+                    ListEdit::Move(..) => true,
                 });
-            if shown.act == Some(RowAct::Remove) || asked {
-                removed = Some(index);
+                keyed = pressed.is_some();
+                edit = edit.or(pressed);
             }
         }
-        let Some(ways) = body.as_array_mut() else {
-            return changed;
-        };
         if let Some((from, to)) = controls::dropped_row(ui, list, &rows) {
-            let way = ways.remove(from);
-            ways.insert(to.min(ways.len()), way);
-            changed |= FormChange::at(at);
+            edit = Some(ListEdit::Move(from, to.min(count - 1)));
         }
-        if let Some(removed) = removed {
-            ways.remove(removed);
-            changed |= FormChange::at(at);
+        if takes_more && list_row::adder(ui, true, "Way").clicked() {
+            edit = Some(ListEdit::Below(count.saturating_sub(1)));
         }
-        if list_row::adder(ui, true, "Way").clicked() {
-            let way = row::fresh(row::BY_CHANCE)
-                .and_then(|fresh| fresh.pointer(&format!("/{}/0", row::BY_CHANCE)).cloned());
-            ways.extend(way);
+        if let Some((edit, ways)) = edit.zip(body.as_array_mut()) {
+            let way = format!("/{}/0", row::BY_CHANCE);
+            let fresh = |_: &[Value]| row::fresh(row::BY_CHANCE)?.pointer(&way).cloned();
+            let stands = edit.make(ways, fresh);
+            if let Some(index) = stands.filter(|_| keyed) {
+                list_row::focus(ui, list, index);
+            }
             changed |= FormChange::at(at);
         }
         changed
+    }
+
+    /// Names the keys that work on the way that has the keyboard.
+    fn hint_way(&mut self, takes_more: bool, takes_off: bool) {
+        let keys = [
+            (takes_more, EditorKey::Confirm, "next way"),
+            (true, EditorKey::Reorder, "move it"),
+            (takes_off, EditorKey::Delete, "remove it"),
+        ];
+        let work = keys.into_iter().filter(|(works, ..)| *works);
+        self.asks.push(NodeAsk {
+            node: self.said.key.clone(),
+            asks: TalkAsk::NameKeys(work.map(|(_, key, does)| (key.cap(), does)).collect()),
+        });
     }
 
     /// What is said of a node under what it holds: what a blow comes to, that what is kept is one

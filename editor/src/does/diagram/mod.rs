@@ -207,7 +207,7 @@ fn diagram(
 
     let around = cx.script.replace(script.clone());
     let mut changed = FormChange::default();
-    let mut reworded: Vec<(String, Value)> = Vec::new();
+    let mut reworded: Vec<(String, Value, String)> = Vec::new();
     let mut asks: Vec<NodeAsk> = Vec::new();
     let ScriptView {
         view: drawn,
@@ -246,14 +246,9 @@ fn diagram(
                 let Some(said) = said.iter().find(|said| said.key == *key) else {
                     return;
                 };
-                if said.word == row::SAYS {
-                    let of = (&mut *value, path, key.as_str());
-                    let is_picked =
-                        matches!(&*picked, DiagramPicked::Nodes(picked) if picked.contains(key));
-                    changed |= speech::name(ui, cx, of, is_picked, &mut asks);
-                } else {
-                    said.head(ui);
-                }
+                let of = (&mut *value, path, key.as_str());
+                changed |= speech::name(ui, cx, of, said.picked, &mut asks);
+                said.head(ui);
             }
             DiagramPart::Body(key, rows) => {
                 let Some(said) = said.iter().find(|said| said.key == *key) else {
@@ -276,8 +271,9 @@ fn diagram(
                 if let Some(held) = cx.in_hand.take() {
                     *in_hand = Some(held);
                 }
-                if edited.is_some() {
-                    reworded.push((key.clone(), before));
+                if let Some(at) = &edited.0 {
+                    let at = at.strip_prefix(path).unwrap_or(at).to_owned();
+                    reworded.push((key.clone(), before, at));
                     changed |= edited;
                 }
             }
@@ -307,8 +303,8 @@ fn diagram(
         })
     });
     cx.script = around;
-    for (key, before) in &reworded {
-        of.follow_words(value, key, (&script, before));
+    for (key, before, edited) in &reworded {
+        of.follow_words(value, (key, edited), (&script, before));
     }
     if let Some((node, name, new)) = &renamed {
         following::rename_read(value, node, (name, new));
@@ -379,15 +375,13 @@ fn diagram(
     if free
         && let DiagramPicked::Nodes(picked) = &view.picked
         && let [one] = &picked[..]
-        && said
-            .iter()
-            .any(|said| said.key == *one && said.word == row::SAYS)
+        && said.iter().any(|said| said.key == *one)
         && ui.input_mut(|input| EditorKey::Rename.consume(input))
     {
         let name = speech::name_id(cx, path, one);
         ui.memory_mut(|memory| memory.request_focus(name));
     }
-    let added = listed::show(ui, cx, &of, (&script, &said), view);
+    let added = listed::show(ui, cx, (&of, path), (&script, &said), view);
     let added = added.is_some_and(|picked| acts::add(&of, value, view, (picked, &shown_at)));
     if acted || copied || added {
         wiring::settle(value);

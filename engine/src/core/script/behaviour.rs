@@ -273,16 +273,21 @@ impl ScriptNode {
     ) -> Vec<HandedOn> {
         match &self.does {
             NodeDoes::Step(step) => step.hands_on(owner),
-            NodeDoes::Trigger(trigger) => {
-                let sharer = asks.map(|_| HandedOn::sharer());
-                let asks = asks.into_iter().flatten();
-                let asks =
-                    asks.map(|(name, ask)| HandedOn::input(name.clone(), ask.takes.variable()));
-                let told = trigger.hands_on(owner).into_iter();
-                told.chain(sharer).chain(asks).collect()
-            }
+            NodeDoes::Trigger(trigger) => with_asks(trigger.hands_on(owner), asks),
         }
     }
+}
+
+/// What a trigger that tells `told` hands on where the routine it is of asks for `asks`: what fills
+/// those in too, and the thing that shares the routine.
+pub(super) fn with_asks(
+    told: Vec<HandedOn>,
+    asks: Option<&BTreeMap<String, Ask>>,
+) -> Vec<HandedOn> {
+    let sharer = asks.map(|_| HandedOn::sharer());
+    let asks = asks.into_iter().flatten();
+    let asks = asks.map(|(name, ask)| HandedOn::input(name.clone(), ask.takes.variable()));
+    told.into_iter().chain(sharer).chain(asks).collect()
 }
 
 /// A node is a trigger, which begins the script, or a step of it.

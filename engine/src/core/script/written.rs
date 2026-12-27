@@ -1,13 +1,20 @@
 //! The nodes of a script as its file has them, for whoever shows or counts them while one lacks
 //! what the game can't read it without.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use super::Script;
-use super::behaviour::{LAYOUT, NAME, NODE_FIELDS, NodeKey, READS, TO, Wired, strays_of};
-use super::steps::{self, Dot};
+use super::behaviour::{
+    LAYOUT, NAME, NODE_FIELDS, NodeKey, READS, TO, Wired, strays_of, with_asks,
+};
+use super::handed::HandedOn;
+use super::steps::{self, Dot, ScriptOwner};
 use super::vocabulary::Vocabulary;
+use super::{Ask, Script};
+use crate::core::content::FolderReader;
 use crate::core::content::locate::{escape, unescape};
 
 /// The node at each key of `script`, in the order they are written in.
@@ -148,6 +155,36 @@ impl<'v> WrittenNode<'v> {
         ways.collect()
     }
 
+    /// What the node hands on while the game can't read it, as far as the fields of it that `reader`
+    /// can read tell. In a script of `owner`, and of a routine that asks for `asks`, where it is of
+    /// one.
+    pub fn hands_so_far(
+        &self,
+        reader: &FolderReader,
+        owner: &ScriptOwner,
+        asks: Option<&BTreeMap<String, Ask>>,
+    ) -> Vec<HandedOn> {
+        let stated = Stated {
+            reader,
+            body: self.body,
+        };
+        let known = Vocabulary::get();
+        if self.is_trigger() {
+            return with_asks(known.trigger_hands_so_far(self.word, &stated, owner), asks);
+        }
+        if !known.step_names().any(|step| step == self.word) {
+            return Vec::new();
+        }
+        let dots = known.step_dots(self.word);
+        let has = |on: &str| {
+            let always = |dot: &Dot| matches!(dot, Dot::Always(dot) if *dot == on);
+            dots.iter().any(always) || self.to(on).is_some()
+        };
+        let mut handed = known.step_hands_so_far(self.word, &stated, owner);
+        handed.retain(|handed| handed.on.is_none_or(has));
+        handed
+    }
+
     /// The names it reads values by, those among them that no node hands on yet.
     pub fn read_names(&self) -> impl Iterator<Item = &'v str> + use<'v> {
         let reads = self.node.get(READS).and_then(Value::as_object);
@@ -162,6 +199,18 @@ impl<'v> WrittenNode<'v> {
             let from = from.as_object().into_iter().flatten();
             from.filter_map(|(node, value)| Some((name.as_str(), node.as_str(), value.as_str()?)))
         })
+    }
+}
+
+/// What a node says, each field read by itself: another may lack or hold what the game can't read.
+pub struct Stated<'v> {
+    reader: &'v FolderReader,
+    body: &'v Value,
+}
+
+impl Stated<'_> {
+    pub fn read<T: DeserializeOwned>(&self, field: &str) -> Option<T> {
+        self.reader.from_json(self.body.get(field)?).ok()
     }
 }
 

@@ -44,8 +44,8 @@ impl BasicAttack {
         if cx.row_table.as_deref() != Some(NpcDef::TABLE) {
             return None;
         }
-        let laid = cx.project.laid_json(cx.row_key.as_deref()?)?;
-        let rows = laid.pointer(skills)?.as_array()?;
+        let rows = cx.holds(skills, Value::clone)?;
+        let rows = rows.as_array()?;
         let named = |row: &Value| Some(row.pointer(field!(NpcSkill, skill))?.as_str()?.to_owned());
         let can_be = |row: &Value| {
             let skill = named(row).and_then(|skill| cx.project.read::<SkillDef>(&skill).ok());

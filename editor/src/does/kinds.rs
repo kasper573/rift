@@ -73,11 +73,8 @@ pub(super) fn typed_as(ui: &mut Ui, cx: &FormCx) {
         return;
     };
     // Read input by input: the line stands while a step of the command lacks a value.
-    let laid = cx.project.laid_json(key);
-    let inputs = laid.as_deref().and_then(|laid| {
-        let inputs = laid.get(field_name!(TerminalCommandDef, inputs))?;
-        inputs.as_array()
-    });
+    let inputs = cx.holds(field!(TerminalCommandDef, inputs), Value::clone);
+    let inputs = inputs.as_ref().and_then(Value::as_array);
     let inputs: Vec<String> = (inputs.into_iter().flatten())
         .map(|input| {
             let name = input.get(field_name!(CommandInputDef, name));
@@ -505,11 +502,10 @@ pub(crate) fn taken_at(cx: &FormCx, path: &str) -> Option<Takes> {
     if list != inputs {
         return None;
     }
-    let laid = cx.project.laid_json(cx.row_key.as_deref()?)?;
-    match laid.pointer(&format!("{input}{takes}")) {
-        Some(stated) => cx.project.reader().from_json(stated).ok(),
-        None => Some(Takes::NUMBER),
-    }
+    let reader = cx.project.reader();
+    let stated = |takes: &Value| reader.from_json(takes).ok();
+    let takes = cx.holds(&format!("{input}{takes}"), stated);
+    takes.unwrap_or(Some(Takes::NUMBER))
 }
 
 /// Whether `word` can stand at `path`: an input of a command takes only what a command line can
@@ -526,10 +522,10 @@ pub(crate) fn can_stand(cx: &FormCx, path: &str, word: &str) -> bool {
 /// quest has, and only a creature makes the gesture of a line.
 pub(crate) fn fits_now(cx: &FormCx, path: &str, word: &str) -> bool {
     let pointer = forms::plain_pointer(path);
-    let Some(key) = cx.row_key.as_deref() else {
-        return true;
-    };
-    if cx.row_table.as_deref() == Some(QuestDef::TABLE) && pointer == field!(QuestDef, reveal) {
+    if let Some(key) = cx.row_key.as_deref()
+        && cx.row_table.as_deref() == Some(QuestDef::TABLE)
+        && pointer == field!(QuestDef, reveal)
+    {
         let kind = ChoiceReveal::VARIANTS
             .iter()
             .find(|kind| kind.name() == word);
@@ -542,10 +538,8 @@ pub(crate) fn fits_now(cx: &FormCx, path: &str, word: &str) -> bool {
     let Some(line) = by.filter(|line| line.ends_with(&format!("/{}", row::SAYS))) else {
         return true;
     };
-    let laid = cx.project.laid_json(key);
     let gesture = format!("{line}{}", field!(DialogueStep, gesture));
-    let gesture = laid.as_ref().and_then(|laid| laid.pointer(&gesture));
-    gesture.is_none_or(Value::is_null)
+    cx.holds(&gesture, Value::is_null).unwrap_or(true)
 }
 
 /// A quest's fields in the order its page shows them, the words it hands in with tucked away

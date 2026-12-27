@@ -327,7 +327,7 @@ impl<'v> Wiring<'v> {
 }
 
 /// Has what `held` holds at `old` stand at `new`, in the place it had.
-fn rename_key(held: Option<&mut Value>, (old, new): (&str, &str)) {
+pub(super) fn rename_key(held: Option<&mut Value>, (old, new): (&str, &str)) {
     let Some(held) = held.and_then(Value::as_object_mut) else {
         return;
     };

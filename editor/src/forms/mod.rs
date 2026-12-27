@@ -121,7 +121,7 @@ pub struct FormCx<'a> {
     /// What the line of an entry of a list says of it, by pointer, where a view words it itself.
     pub(crate) lines: HashMap<String, String>,
     /// The module of a scene the form is of, and where it is in the scene's file.
-    pub(crate) placed: Option<(String, Value)>,
+    placed: Option<PlacedModule>,
     /// Whether what the form is of stands in no file yet, so none can name what is made for it.
     pub(crate) unwritten: bool,
     /// The values several things the form is of hold apart, by pointer.
@@ -130,7 +130,57 @@ pub struct FormCx<'a> {
     load_errors: HashMap<String, String>,
 }
 
+/// A module of a scene and where it is in the scene's file.
+#[derive(Clone)]
+pub(crate) struct PlacedModule {
+    pub at: String,
+    pub written: Arc<Value>,
+}
+
+/// The thing a form is of, to be asked what it holds once the form itself is in use.
+#[derive(Clone)]
+pub(crate) struct ThingOfForm {
+    key: Option<String>,
+    placed: Option<PlacedModule>,
+}
+
+impl ThingOfForm {
+    /// What `read` makes of what the thing holds at `path` of its form, as the files have it.
+    pub(crate) fn holds<R>(
+        &self,
+        project: &Project,
+        path: &str,
+        read: impl FnOnce(&Value) -> R,
+    ) -> Option<R> {
+        if let Some(PlacedModule { at, written }) = &self.placed
+            && let Some(within) = path.strip_prefix(at.as_str())
+        {
+            return written.pointer(within).map(read);
+        }
+        let laid = project.laid_json(self.key.as_deref()?)?;
+        laid.pointer(path).map(read)
+    }
+}
+
 impl<'a> FormCx<'a> {
+    pub(crate) fn thing(&self) -> ThingOfForm {
+        ThingOfForm {
+            key: self.row_key.clone(),
+            placed: self.placed.clone(),
+        }
+    }
+
+    /// What `read` makes of what the thing the form is of holds at `path` of it, as the files have
+    /// it.
+    pub(crate) fn holds<R>(&self, path: &str, read: impl FnOnce(&Value) -> R) -> Option<R> {
+        self.thing().holds(self.project, path, read)
+    }
+
+    /// The module of a scene the form is of, where it is one's.
+    pub(crate) fn placed(&self) -> Option<&PlacedModule> {
+        self.placed.as_ref()
+    }
+
     /// Tells that what the row's file holds at `path` was drawn in `rect`.
     pub(crate) fn drawn(&mut self, ui: &Ui, path: &str, rect: egui::Rect) {
         self.state.refusal_drawn(ui, path, rect);
@@ -377,7 +427,10 @@ impl<'a> FormCx<'a> {
     /// Has the form be that of `module`, which stands in a scene, or will, at `path` of the form.
     pub(crate) fn places(&mut self, module: &AreaModule, path: &str) {
         let written = self.project.reader().to_json(module).ok();
-        self.placed = written.map(|written| (path.to_owned(), written));
+        self.placed = written.map(|written| PlacedModule {
+            at: path.to_owned(),
+            written: Arc::new(written),
+        });
     }
 
     /// Whether a probe is told of what the form draws: a page, or the panel of what stands in a

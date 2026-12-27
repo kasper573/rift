@@ -260,10 +260,11 @@ const BESIDE: Vec2 = Vec2::new(40.0, 40.0);
 impl Wiring<'_> {
     /// Has everything the script says nothing of stand as `shown`.
     fn lay(&mut self, shown: &Layout) {
-        if super::wiring::places(self.written()).len() >= shown.nodes.len() {
-            return;
+        let stands = super::wiring::places(self.written());
+        let mut nodes = shown.nodes.iter();
+        if !nodes.all(|(key, _)| stands.contains_key(key.as_str())) {
+            self.lay_over(shown);
         }
-        self.lay_over(shown);
     }
 
     fn lay_over(&mut self, layout: &Layout) {

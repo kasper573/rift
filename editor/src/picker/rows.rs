@@ -16,7 +16,7 @@ use ui::words;
 use super::{
     Chosen, Dragged, PickSource, PickedKey, PickedLists, PickerCandidate, PickerCategory, PickerNew,
 };
-use crate::forms::{FormAction, FormCx, NEW_ENTRY, SeveralThings, name_in, plain_pointer};
+use crate::forms::{FormAction, FormCx, NEW_ENTRY, name_in, plain_pointer};
 use crate::icons::{self, KindIcon};
 use crate::memories::{self, UsedMemories};
 use crate::schema::{self, SchemaKind};
@@ -315,23 +315,20 @@ pub(super) fn named_in_a_file(
         return false;
     }
     let pointer = plain_pointer(path);
-    if let Some((at, module)) = &cx.placed {
+    if let Some(placed) = cx.placed() {
         let shape = &cx.shapes.scene_module;
-        let within = pointer.strip_prefix(at.as_str());
-        return within.is_some_and(|within| stands_where(shape, module, within, takes));
+        let within = pointer.strip_prefix(placed.at.as_str());
+        return within.is_some_and(|within| stands_where(shape, &placed.written, within, takes));
     }
     let Some(table) = cx.row_table.as_deref() else {
         return false;
     };
-    let laid = cx
-        .row_key
-        .as_deref()
-        .and_then(|key| cx.project.laid_json(key));
-    let several = cx.several.as_deref();
-    let Some(fields) = several.map(SeveralThings::shown).or(laid.as_deref()) else {
-        return false;
+    let stands = |fields: &Value| stands_where(cx.shapes.shape_of(table), fields, &pointer, takes);
+    let stands = match cx.several.as_deref() {
+        Some(several) => Some(stands(several.shown())),
+        None => cx.holds("", stands),
     };
-    stands_where(cx.shapes.shape_of(table), fields, &pointer, takes)
+    stands.unwrap_or(false)
 }
 
 /// Whether `pointer` leads into `fields`, of the type `shape`, to a place whose type `takes` it.
@@ -412,7 +409,7 @@ fn can_be_fought(cx: &FormCx, key: &str) -> Option<bool> {
 /// Whether the wall at `path` is one a building is built of.
 fn faces_a_building(cx: &FormCx, path: &str) -> bool {
     let pointer = plain_pointer(path);
-    if cx.placed.is_some() {
+    if cx.placed().is_some() {
         return is_entry_of(&pointer, field!(BuildingStorey, partitions));
     }
     let faces = [
@@ -435,7 +432,7 @@ enum SetInWall {
 /// What the prop at `path` is in a wall of a building: none for one that stands anywhere else.
 fn set_in_a_wall(cx: &FormCx, path: &str) -> Option<SetInWall> {
     let pointer = plain_pointer(path);
-    if cx.placed.is_some() {
+    if cx.placed().is_some() {
         let opening = is_entry_of(&pointer, field!(BuildingStorey, openings));
         return opening.then_some(SetInWall::Opening);
     }

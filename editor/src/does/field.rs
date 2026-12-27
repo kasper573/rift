@@ -17,9 +17,11 @@ use ui::signature::ValueKind;
 use ui::words;
 
 use super::boost::{self, AmountUnit};
-use super::{Held, held, names_here, ranks, row};
+use super::following::names_in;
+use super::{Held, held, names_here, ranks, row, script};
 use crate::expression::{self, Names, Offer, ValueHere, Wrong, kind_of};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
+use crate::keymap::EditorKey;
 use crate::lists;
 use crate::project::Project;
 use crate::relative::{is_relative, number_typed};
@@ -432,6 +434,7 @@ pub(super) fn line(
     let wrong = !value.is_null() && cx.wrong_at(path).is_some();
     let wraps = cx.in_node;
     let mut told = None;
+    let mut left = false;
     let typed = forms::kept_typed(ui, cx, id, &held, path, |ui, draft, refused| {
         let field = ExpressionField {
             id: id.with("box"),
@@ -445,6 +448,7 @@ pub(super) fn line(
             wraps,
         };
         let shown = field.show(ui, draft, &language);
+        left = shown.line.lost_focus();
         remember_offered(ui, id, &shown.offered);
         if shown::probed(ui.ctx()) {
             told = Some(ShownFormula {
@@ -473,7 +477,12 @@ pub(super) fn line(
     }
     let as_its_skill = strong_as_its_skill(ui, cx, &held, path);
     let Some(typed) = as_its_skill.or(typed) else {
-        return FormChange::default();
+        let confirmed = left && ui.input(|input| EditorKey::Confirm.pressed(input));
+        return if confirmed && waits_for_a_node(cx, value, path) {
+            FormChange::at(path)
+        } else {
+            FormChange::default()
+        };
     };
     if typed.trim().is_empty() {
         cx.state.accept(path);
@@ -513,6 +522,13 @@ pub(super) fn line(
             FormChange::default()
         }
     }
+}
+
+/// Whether `value`, which stands at `path`, reads what the ways to its node hand on, from none of the
+/// nodes there.
+fn waits_for_a_node(cx: &FormCx, value: &Value, path: &str) -> bool {
+    let around = script::node_of(path).zip(cx.script.as_ref());
+    around.is_some_and(|((_, key), script)| script.waits_for(&key, &names_in(value)))
 }
 
 /// How the line of a field reads: among the names of its page, counted in what its field is.

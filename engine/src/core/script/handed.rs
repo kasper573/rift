@@ -42,8 +42,8 @@ pub enum HandedKind {
     Said(Vec<&'static str>),
     /// As what was filled in for an input.
     Input(Variable),
-    /// By its name, as whatever the formula gives.
-    Kept(Formula),
+    /// By its name, as whatever the formula gives: none where the node lacks one yet.
+    Kept(Option<Formula>),
 }
 
 #[derive(Clone)]
@@ -122,7 +122,7 @@ impl HandedOn {
 
     /// What a step keeps under `name`: for good, where it is there whether or not the step was
     /// done.
-    pub fn kept(name: String, value: Formula, for_good: bool) -> HandedOn {
+    pub fn kept(name: String, value: Option<Formula>, for_good: bool) -> HandedOn {
         let by = if for_good {
             HandedBy::ForGood
         } else {

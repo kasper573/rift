@@ -1826,7 +1826,7 @@ impl Project {
 
     /// The path now of what the content and the usages in hand know by `known`, as
     /// [`Project::loaded_as`] tells the other way.
-    fn stands_at<'p>(&self, known: &'p str) -> Cow<'p, str> {
+    pub(crate) fn stands_at<'p>(&self, known: &'p str) -> Cow<'p, str> {
         let mut now = Cow::Borrowed(known);
         for (_, step) in &self.moved_since_load {
             if let Some(after) = step.moved(&now) {

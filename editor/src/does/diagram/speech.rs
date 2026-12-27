@@ -156,7 +156,7 @@ pub(super) fn name_id(cx: &FormCx, path: &str, key: &str) -> Id {
     Id::new(("node name", cx.folds_at(&node_at(path, key))))
 }
 
-const NAME: &str = "Name";
+pub(super) const NAME: &str = "Name";
 const CARET: f32 = 4.0;
 
 /// Has the script lead on as the answers of its node at `key` do now, as it `asks`.

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use engine::core::script::{Facts, ScriptOwner, StepGroup, Vocabulary};
+use engine::core::script::{ScriptOwner, StepGroup, Vocabulary};
 
 use strum::VariantArray;
 use ui::diagram::DiagramPicked;
@@ -40,16 +40,17 @@ const THERE: &str = "In this script";
 const WIDTH: f32 = 260.0;
 const TALL: f32 = 380.0;
 
-/// Draws the list while one is asked for: what was picked in it.
+/// Draws the list while one is asked for, of the script of the thing at `path` of the page: what was
+/// picked in it.
 pub(super) fn show(
     ui: &Ui,
     cx: &FormCx,
-    of: &ScriptOf,
+    (of, path): (&ScriptOf, &str),
     (script, said): (&PageScript, &[NodeSaid]),
     view: &mut ScriptView,
 ) -> Option<NodePicked> {
     let adding = view.adding.as_ref()?;
-    let entries = entries(cx, of, (script, said), adding.from.is_some());
+    let entries = entries(cx, (of, path), (script, said), adding.from.is_some());
     let id = ui.id().with("list of nodes");
     let mut open = true;
     let picked = menu::at(
@@ -77,16 +78,13 @@ pub(super) fn show(
 
 fn entries(
     cx: &FormCx,
-    of: &ScriptOf,
+    (of, path): (&ScriptOf, &str),
     (script, said): (&PageScript, &[NodeSaid]),
     wired: bool,
 ) -> Vec<Entry> {
     let known = Vocabulary::get();
-    let laid = cx
-        .row_key
-        .as_deref()
-        .and_then(|key| cx.project.laid_json(key));
-    let facts = laid.map_or_else(Facts::default, |laid| facts_of(of.table, &laid));
+    let facts = cx.holds(path, |thing| facts_of(of.table, thing));
+    let facts = facts.unwrap_or_default();
     let inputs = BTreeMap::new();
     let owner = cx
         .content

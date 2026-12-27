@@ -10,6 +10,7 @@ use super::handed::{HandedOn, Hands};
 use super::kinds::{registered_kind, registered_row};
 use super::lower::{Entry, Facts, Lowering};
 use super::vocabulary::Vocabulary;
+use super::written::Stated;
 use super::{Arrow, Choice, DialogueLine, NEXT, RunnerKind, ScriptEffect, ScriptEvent, Variable};
 use crate::core::content::Content;
 
@@ -69,6 +70,15 @@ pub trait StepDef: dyn_clone::DynClone + Any + Send + Sync {
         Self: Sized,
     {
         Vec::new()
+    }
+
+    /// What a node that the game can't read yet hands on, by what of it is `stated`: what every
+    /// node of its kind does, where its fields tell of no more.
+    fn hands_so_far(_stated: &Stated, owner: &ScriptOwner) -> Vec<HandedOn>
+    where
+        Self: Sized,
+    {
+        always(Self::hands(owner))
     }
 
     /// Whether the node has the dot `dot`, one of those its kind has sometimes.
@@ -147,6 +157,15 @@ pub trait TriggerDef: dyn_clone::DynClone + Any + Send + Sync {
         Self: Sized,
     {
         Vec::new()
+    }
+
+    /// What a node that the game can't read yet hands on, by what of it is `stated`: what every
+    /// node of its kind does, where its fields tell of no more.
+    fn hands_so_far(_stated: &Stated, owner: &ScriptOwner) -> Vec<HandedOn>
+    where
+        Self: Sized,
+    {
+        always(Self::hands(owner))
     }
 
     /// The event the trigger answers for its owner, which has it.
@@ -254,6 +273,14 @@ impl Trigger {
             })
             .collect()
     }
+}
+
+fn always(hands: Vec<Hands>) -> Vec<HandedOn> {
+    let always = hands.into_iter().filter_map(|hands| match hands {
+        Hands::Always(handed) => Some(handed),
+        Hands::Sometimes(_) | Hands::ByFields => None,
+    });
+    always.collect()
 }
 
 /// How an effect fails: the output it takes then, and why that is.
