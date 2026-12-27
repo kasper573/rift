@@ -723,6 +723,11 @@ fn what_was_done_after_a_deletion_that_is_refused_stands_where_it_still_fits() {
         mark(editor);
         editor.undo();
     };
+    let undone_name = |editor: &mut Editor| {
+        wolf(editor);
+        rows::rename(editor, &path("prop", "plank"), "Board").expect("renamed");
+        editor.undo();
+    };
     let cases = [
         (
             &changed as &dyn Fn(&mut Editor),
@@ -735,6 +740,7 @@ fn what_was_done_after_a_deletion_that_is_refused_stands_where_it_still_fits() {
             "“Pup added” and “Chief · Based on Orc → Pup” went back",
         ),
         (&undone, "“Furs · Mark” can't be done again"),
+        (&undone_name, "“Rename Plank to Board” can't be done again"),
     ];
     let mut unfit = Vec::new();
     for (done_since, _) in cases {
@@ -758,6 +764,27 @@ fn what_was_done_after_a_deletion_that_is_refused_stands_where_it_still_fits() {
     }
     let since = "since the game didn't load with “cap deleted”";
     assert_eq!(unfit, cases.map(|(_, unfit)| format!("{unfit} {since}")));
+}
+
+/// What another program saves while a deletion is being judged stands as it saved it, whatever becomes
+/// of the deletion.
+#[test]
+fn what_is_saved_elsewhere_while_a_deletion_is_judged_stands() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(furs(), &scratch);
+    let (cap, wolf) = (path("item", "cap"), path("npc", "wilds/wolf"));
+    let mut grey = (*support::files(&mut editor).json(&wolf).expect("the wolf")).clone();
+    grey["name"] = json!("Grey");
+
+    deletion::delete(&mut editor, vec![cap.clone()]);
+    std::fs::write(scratch.path().join("game").join(&wolf), grey.to_string()).expect("saved");
+    let project = editor.project.as_mut().expect("a project");
+    let taken = project.outside_changes(FolderChange::Files(vec![wolf.clone()]));
+    support::judged(&mut editor);
+
+    assert_eq!(taken, [wolf]);
+    assert_eq!(called(&mut editor, "wilds/wolf"), "Grey");
+    assert!(support::files(&mut editor).contains(&cap), "the cap stays");
 }
 
 /// The game loaded again by hand judges a deletion no load has yet.

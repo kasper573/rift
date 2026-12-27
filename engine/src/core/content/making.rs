@@ -294,7 +294,7 @@ pub(super) struct StandingIn {
     /// What changed since [`StandingIn::settle`] last ran.
     changed: bool,
     /// The files that name a file left out, still to be read without it.
-    naming: HashSet<FileKey>,
+    naming: BTreeSet<FileKey>,
     /// Whether the game is read without a thing something is wrong with, as it is without one
     /// that lacks a value.
     around: bool,
@@ -325,7 +325,7 @@ impl StandingIn {
             pruned: HashSet::new(),
             touched: HashSet::new(),
             changed: false,
-            naming: HashSet::new(),
+            naming: BTreeSet::new(),
             around: false,
         }
     }
@@ -385,6 +385,7 @@ impl StandingIn {
     /// a value, or the game read without it. `told` is what the load found any of them to lack.
     pub fn stand_in(&mut self, mut files: Vec<FileKey>, told: &[LoadError]) {
         files.retain(|file| !self.is_out(file));
+        let files = self.named_first(files);
         self.pin_followers(&files);
         for file in files {
             if !self.as_it_last_was(&file) {
@@ -398,6 +399,36 @@ impl StandingIn {
             self.changed = true;
             self.touched.insert(file);
         }
+    }
+
+    /// `files`, each after those of them it names, since what stands in for a file hangs on what
+    /// stands where it names something. No order answers that for files that name each other, and
+    /// theirs only has to be the same every time, for the same game to load alike.
+    fn named_first(&self, files: Vec<FileKey>) -> Vec<FileKey> {
+        let mut names: BTreeMap<&FileKey, usize> = files.iter().map(|file| (file, 0)).collect();
+        let naming = |file: &FileKey| self.named_by.get(file).into_iter().flatten();
+        for named in &files {
+            for file in naming(named).filter(|file| *file != named) {
+                if let Some(names) = names.get_mut(file) {
+                    *names += 1;
+                }
+            }
+        }
+        let mut next: BTreeSet<(usize, &FileKey)> =
+            names.iter().map(|(file, names)| (*names, *file)).collect();
+        let mut ordered = Vec::with_capacity(files.len());
+        while let Some((_, named)) = next.pop_first() {
+            names.remove(named);
+            ordered.push(named.clone());
+            for file in naming(named) {
+                if let Some((file, left)) = names.get_key_value(file).map(|(f, n)| (*f, *n)) {
+                    next.remove(&(left, file));
+                    next.insert((left - 1, file));
+                    names.insert(file, left - 1);
+                }
+            }
+        }
+        ordered
     }
 
     /// Has `file` read as it was when the game last loaded, where it was whole then and still

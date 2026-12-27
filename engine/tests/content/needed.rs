@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use engine::core::content::{
@@ -383,6 +384,45 @@ fn a_thing_whose_line_lacks_a_value_is_read_without_the_line_while_the_game_is_m
             .expect("the warden");
         assert_eq!(nodes_of(&made, warden), 2, "{case}: who offers it");
     }
+}
+
+/// What is read in the place of things that lack a value hangs on what each of them names, never
+/// on which of them came first: the same game reads alike however often it is loaded.
+#[test]
+fn a_game_that_lacks_values_reads_alike_every_time() {
+    let hunted = |game: Game, second: Value| {
+        game.npc("wolf", 5.0, json!({})).quest(
+            "hunt",
+            json!({
+                "name": "Hunt",
+                "blurb": "Thin them out.",
+                "goals": [
+                    { "defeat": { "npc": path("npc", "cub"), "count": 2 } },
+                    { "defeat": second },
+                ],
+                "hand_over": "Done.",
+            }),
+        )
+    };
+    let whole = hunted(
+        game().npc("cub", 5.0, json!({})),
+        json!({ "npc": path("npc", "wolf"), "count": 1 }),
+    );
+    let earlier = made(&whole, None);
+
+    // With its body gone the cub can't be read as it last was, and the hunt as it last was names it.
+    let lacking = hunted(
+        game().row("npc", "cub", json!({ "name": "Cub" })),
+        json!({ "count": 1 }),
+    );
+    let read: BTreeSet<Option<usize>> = (0..16)
+        .map(|_| {
+            let made = made(&lacking, Some(earlier.clone()));
+            let hunt = made.by_path::<QuestDef>(&path("quest", "hunt"));
+            hunt.map(|hunt| hunt.get(&made).goals.len())
+        })
+        .collect();
+    assert_eq!(read.len(), 1, "the goals read each time: {read:?}");
 }
 
 /// A node half written is a gap of its file as a goal half written is: the game is made without

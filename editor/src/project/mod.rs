@@ -741,6 +741,12 @@ pub struct RefusedEdit {
     usages: Arc<ContentUsages>,
 }
 
+/// What a folder holds, and what names what in it.
+struct NamedFiles {
+    files: ProjectFiles,
+    usages: ContentUsages,
+}
+
 /// What of the steps made after a refused edit doesn't fit the game without it.
 pub(crate) struct UnfitSteps {
     /// Those that went back, the first made first.
@@ -1692,7 +1698,7 @@ impl Project {
         let mut apart = self.files.apart_from(left);
         let mut stand: Vec<_> = refused.history.since(before).into_iter().cloned().collect();
         let mut went_back = Vec::new();
-        let (files, usages) = loop {
+        let mut now = loop {
             while let Some(at) = stand.iter().position(|step| step.touches(&apart)) {
                 let gone = stand.remove(at);
                 apart.extend(gone.files());
@@ -1704,9 +1710,10 @@ impl Project {
                 files.hold_as(file, &refused.files);
             }
             let usages = self.usages.with_those_of(&kept, &refused.usages);
-            let unmet = self.unmet(refused, &kept, (&files, &usages));
+            let now = NamedFiles { files, usages };
+            let unmet = self.unmet(&kept, (&refused.files, &self.files), &now);
             if unmet.is_empty() {
-                break (files, usages);
+                break now;
             }
             apart.extend(unmet);
         };
@@ -1725,10 +1732,13 @@ impl Project {
                 self.history.stand(step.clone());
             }
         }
-        self.usages = Arc::new(usages);
-        let apart = files.apart_from(&refused.files);
+        self.usages = Arc::new(now.usages.clone());
+        let apart = now.files.apart_from(&refused.files);
         let mut undone = refused.history.undone_steps();
-        let fits = undone.iter().take_while(|step| !step.touches(&apart));
+        let mut theirs = refused.files.clone();
+        let fits = undone.iter().take_while(|step| {
+            !step.touches(&apart) && self.fits_again(step, &mut theirs, &mut now)
+        });
         let lost = undone.split_off(fits.count());
         self.history.offer(undone);
         self.hold_loaded();
@@ -1737,27 +1747,44 @@ impl Project {
         UnfitSteps { went_back, lost }
     }
 
-    /// The files among those `kept` as `refused` has them that can't be with the rest as they stand
-    /// here, which `files` hold together and `usages` tell the names of: those that name what isn't
-    /// there, and those that held what others name still.
+    /// Whether `step`, one undone in the folder that held `theirs`, can be made again in the one that
+    /// holds `now`, as a step made there stands here: each is then the folder with it made again.
+    fn fits_again(&self, step: &EditStep, theirs: &mut ProjectFiles, now: &mut NamedFiles) -> bool {
+        let written = step.written();
+        let files = now.files.with(&written);
+        let changed = files.changed_since(&now.files);
+        let reader = self.reader_of(&files);
+        let usages = now.usages.following(&reader, &files, &changed, |_| None);
+        let next = NamedFiles {
+            usages: usages.unwrap_or_else(|| now.usages.clone()),
+            files,
+        };
+        let made = theirs.with(&written);
+        let mut scenes = step.scenes.iter();
+        let fits = scenes.all(|scene| scene_files::ops_among(&scene.ops, reader.scope()).is_some())
+            && (self.unmet(&changed.into_iter().collect(), (&made, &now.files), &next)).is_empty();
+        (*theirs, *now) = (made, next);
+        fits
+    }
+
+    /// The files among those `kept` as `theirs` has them that can't be with the rest as `ours` has
+    /// them, which `now` holds together: those that name what isn't there, and those that held what
+    /// others name still.
     fn unmet(
         &self,
-        refused: &RefusedEdit,
         kept: &BTreeSet<String>,
-        (files, usages): (&ProjectFiles, &ContentUsages),
+        (theirs, ours): (&ProjectFiles, &ProjectFiles),
+        now: &NamedFiles,
     ) -> BTreeSet<String> {
-        let lost = self.gone(&refused.files, files);
-        let taken = self.gone(&self.files, files);
+        let lost = self.gone(theirs, &now.files);
+        let taken = self.gone(ours, &now.files);
         let mut unmet = BTreeSet::new();
-        for (path, places) in usages.content().chain(usages.media()) {
+        for (path, places) in now.usages.content().chain(now.usages.media()) {
             let (lost, taken) = (lost(path), taken(path));
             for place in places {
                 if !kept.contains(&place.file) {
-                    if taken {
-                        let list = rules::list_of(self, path).map(|list| vec![list]);
-                        unmet.extend(list.unwrap_or_else(|| self.files.files_of(path)));
-                    }
-                } else if lost {
+                    unmet.extend(taken.iter().cloned());
+                } else if !lost.is_empty() {
                     unmet.insert(place.file.clone());
                 }
             }
@@ -1765,48 +1792,53 @@ impl Project {
         unmet
     }
 
-    /// Tells whether what is at a path, a thing, a file or a folder, is there among `before` and not
-    /// among `files`.
+    /// Tells the files that hold what is at a path, a thing, a file or a folder, among `before`: none
+    /// where it is there among `files` still, or wasn't.
     fn gone<'f>(
         &self,
         before: &'f ProjectFiles,
         files: &'f ProjectFiles,
-    ) -> impl Fn(&str) -> bool + use<'f> {
-        let rows = |files: &ProjectFiles| -> HashSet<String> {
+    ) -> impl Fn(&str) -> Vec<String> + use<'f> {
+        let rows = |files: &ProjectFiles| -> BTreeMap<String, String> {
             let reader = self.reader_of(files);
             let tables = systems::registry().table_names().into_iter();
             let rows = tables
                 .filter(|table| rules::lists(table))
                 .flat_map(|table| {
+                    let named = reader.scope().files_named(table);
                     let words = reader.scope().paths_named(table).iter();
-                    words.map(move |word| rules::path_of(table, word))
+                    words.filter_map(move |word| {
+                        let listed = named?.listed_at(named?.id_at(word)?)?;
+                        Some((rules::path_of(table, word), listed.file.clone()))
+                    })
                 });
             rows.collect()
         };
         let changed = files.changed_since(before);
         let relisted = changed.iter().any(|file| rules::keeps_rows(file));
-        let rows_gone = relisted.then(|| &rows(before) - &rows(files));
-        let there = |files: &ProjectFiles, path: &str| !files.files_of(path).is_empty();
-        move |path| match rules::row_of(path) {
-            Some(_) => (rows_gone.as_ref()).is_some_and(|gone| gone.contains(path)),
-            None => there(before, path) && !there(files, path),
+        let rows_gone = relisted.then(|| {
+            let mut gone = rows(before);
+            let there = rows(files);
+            gone.retain(|row, _| !there.contains_key(row));
+            gone
+        });
+        move |path| {
+            if rules::row_of(path).is_some() {
+                let list = rows_gone.as_ref().and_then(|gone| gone.get(path));
+                return list.into_iter().cloned().collect();
+            }
+            let held = before.files_of(path);
+            if held.is_empty() || files.files_of(path).is_empty() {
+                return held;
+            }
+            Vec::new()
         }
     }
 
     pub(crate) fn redo(&mut self) -> Option<AppliedStep> {
         let mut step = self.history.redo_step()?.clone();
         let mut applied = AppliedStep::redone(&step);
-        let changes: Vec<FileChange> = step
-            .after
-            .iter()
-            .filter_map(|after| match &after.held {
-                HeldAfter::Bytes(bytes) => Some(FileChange {
-                    file: after.file.clone(),
-                    bytes: bytes.clone(),
-                }),
-                HeldAfter::Hash(_) => None,
-            })
-            .collect();
+        let changes = step.written();
         applied.changed = self.places_apart(&changes);
         let by_itself = self.judge_next(&step.label, Judged::of(step.leaves_out));
         if self
@@ -1894,13 +1926,7 @@ impl Project {
             } else {
                 read.read_among(&standing, &reader).ok()?
             };
-            let ops = match &scene.ops {
-                SceneOps::Held { ops, scope } if scope.same_ids(reader.scope()) => ops.clone(),
-                SceneOps::Held { ops, scope } => {
-                    scene_files::rescoped_ops(ops, scope, reader.scope())?
-                }
-                SceneOps::Kept(ops) => scene_files::ops_journaled(ops, reader.scope())?,
-            };
+            let ops = scene_files::ops_among(&scene.ops, reader.scope())?;
             let mut nodes = read.nodes().to_vec();
             let changes = SceneChanges::made(&mut nodes, ops).ok()?;
             let read = read.with_nodes(nodes);
@@ -2443,6 +2469,8 @@ impl Project {
     /// any more, nor anything before it, and the folder loads again; once that load is in,
     /// [`Project::reloaded_outside`] says how it went.
     pub fn take_outside(&mut self, read: DiskRead) -> Vec<String> {
+        // An edit refused later would put back what the folder held before the change on disk.
+        debug_assert!(self.unverified.is_empty(), "every edit is judged by now");
         self.reading_disk = false;
         let mut taken = BTreeSet::new();
         for change in read.changes {

@@ -14,6 +14,7 @@ use engine::systems::{self};
 
 use super::files::{FileBytes, FileChange, FileStamp, ProjectFiles};
 use super::journal::JournalOp;
+use crate::doc::history::SceneOps;
 use crate::doc::ops::{Held, NodePath, SceneOp, follow_through};
 use crate::doc::{SceneChanges, node_at, pointer_of};
 use crate::views::area::nodes::{SceneBundle, StagedGroup};
@@ -266,13 +267,19 @@ fn put_in(change: &SceneChange) -> Option<serde_json::Value> {
         .ok()
 }
 
+/// The ops of a step of the history with the files they name by their ids among `scope`: none where
+/// one of those isn't there.
+pub(crate) fn ops_among(ops: &SceneOps, scope: &ContentScope) -> Option<Vec<SceneOp>> {
+    match ops {
+        SceneOps::Held { ops, scope: held } if held.same_ids(scope) => Some(ops.clone()),
+        SceneOps::Held { ops, scope: held } => rescoped_ops(ops, held, scope),
+        SceneOps::Kept(ops) => ops_journaled(ops, scope),
+    }
+}
+
 /// `ops`, their ids among the paths of `from`, with their ids among those of `to`: none when a
 /// node names what `to` no longer holds.
-pub(crate) fn rescoped_ops(
-    ops: &[SceneOp],
-    from: &ContentScope,
-    to: &ContentScope,
-) -> Option<Vec<SceneOp>> {
+fn rescoped_ops(ops: &[SceneOp], from: &ContentScope, to: &ContentScope) -> Option<Vec<SceneOp>> {
     let node = |node: &SceneNode| -> Option<SceneNode> {
         let json = with_content(from.clone(), || {
             scene::write_nodes(std::slice::from_ref(node))
@@ -348,7 +355,7 @@ pub(crate) fn journal_ops(ops: &[SceneOp], scope: &ContentScope) -> Option<Vec<J
 
 /// The changes the history file keeps as `ops`, their ids among the paths of `scope`: none
 /// when a node doesn't read among those paths.
-pub(crate) fn ops_journaled(ops: &[JournalOp], scope: &ContentScope) -> Option<Vec<SceneOp>> {
+fn ops_journaled(ops: &[JournalOp], scope: &ContentScope) -> Option<Vec<SceneOp>> {
     let read = |node: &serde_json::Value| -> Option<SceneNode> {
         with_content(scope.clone(), || scene::read_nodes(node))
             .0

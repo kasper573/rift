@@ -121,6 +121,18 @@ impl EditStep {
         (self.after.iter().map(|after| after.file.clone())).chain(scenes)
     }
 
+    /// What the step wrote files whole with, while the session that wrote them lasts.
+    pub(crate) fn written(&self) -> Vec<FileChange> {
+        let written = self.after.iter().filter_map(|after| match &after.held {
+            HeldAfter::Bytes(bytes) => Some(FileChange {
+                file: after.file.clone(),
+                bytes: bytes.clone(),
+            }),
+            HeldAfter::Hash(_) => None,
+        });
+        written.collect()
+    }
+
     /// Whether the step wrote any of `files`.
     pub(crate) fn touches(&self, files: &BTreeSet<String>) -> bool {
         self.after.iter().any(|after| files.contains(&after.file))
