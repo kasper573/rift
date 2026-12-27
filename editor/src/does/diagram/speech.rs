@@ -1,7 +1,7 @@
 //! The body of a node that says a line: the line, the answers to it, each with fields of its own,
 //! and how it is delivered.
 
-use engine::core::script::{ScriptNode, Vocabulary, WrittenNode};
+use engine::core::script::{Vocabulary, WrittenNode};
 use engine::systems::dialogue::steps::{DialogueStep, OfferedAnswer, says_its_lines};
 use engine::{field, field_name};
 use serde_json::Value;
@@ -12,10 +12,10 @@ use ui::glyph::{self, Mark};
 use ui::keys::{CapFace, KeyCap};
 use ui::list_row::{self, ListRow, RowAct, RowMarks};
 use ui::styled_text::{FieldKey, FieldKeyWhen};
-use ui::{controls, face, ink, input, keys, paint, sheet, theme, words};
+use ui::{controls, face, ink, input, keys, paint, sheet, words};
 
 use super::super::line::{self, LineBox, LineHolds, LineLook, LineNames, LineShown};
-use super::super::script::{node_at, node_of};
+use super::super::script::node_of;
 use super::super::wiring::Wiring;
 use super::super::{row, runs_as};
 use super::node::NodeSaid;
@@ -101,63 +101,6 @@ pub(super) fn show(
     }));
     talk.changed
 }
-
-/// Draws the name of the node at `key` of `thing`, which stands at `path` of the page, typed where
-/// it stands. One without a name offers it while it is `picked`, and one that was given a name has
-/// the keyboard again.
-pub(super) fn name(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    (thing, path, key): (&mut Value, &str, &str),
-    picked: bool,
-    asks: &mut Vec<NodeAsk>,
-) -> FormChange {
-    let in_thing = format!("{}{}", node_at("", key), field!(ScriptNode, name));
-    let at = format!("{path}{in_thing}");
-    let id = name_id(cx, path, key);
-    let named = thing.pointer(&in_thing).and_then(Value::as_str);
-    let named = named.unwrap_or_default().to_owned();
-    let had_keys = ui.memory(|memory| memory.has_focus(id));
-    if named.is_empty() && !picked && !had_keys {
-        return FormChange::default();
-    }
-    let typed = forms::boxed(ui, cx, id.with("draft"), &named, &at, |ui, draft| {
-        let font = face::Face::BookBold.id(TextRole::Body.size());
-        let shows = if draft.is_empty() { NAME } else { &**draft };
-        let wide = paint::text_size(ui.ctx(), shows, font.clone()).x + CARET;
-        let edit = egui::TextEdit::singleline(draft)
-            .id(id)
-            .frame(egui::Frame::NONE)
-            .margin(Margin::ZERO)
-            .font(font)
-            .text_color(ink::INK)
-            .hint_text(theme::muted(NAME))
-            .desired_width(wide.min(ui.max_rect().width()));
-        ui.add(edit)
-    });
-    let left = had_keys && !ui.memory(|memory| memory.has_focus(id));
-    if left && ui.input(|input| EditorKey::Confirm.pressed(input)) {
-        asks.push(NodeAsk {
-            node: key.to_owned(),
-            asks: TalkAsk::TakeKeys,
-        });
-    }
-    let Some(typed) = typed else {
-        return FormChange::default();
-    };
-    cx.state.accept(&at);
-    let typed = Some(typed.trim().to_owned()).filter(|typed| !typed.is_empty());
-    forms::put_at(thing, &in_thing, typed.map(Value::String));
-    FormChange::at(&at)
-}
-
-/// What the box of the name of the node at `key` goes by.
-pub(super) fn name_id(cx: &FormCx, path: &str, key: &str) -> Id {
-    Id::new(("node name", cx.folds_at(&node_at(path, key))))
-}
-
-pub(super) const NAME: &str = "Name";
-const CARET: f32 = 4.0;
 
 /// Has the script lead on as the answers of its node at `key` do now, as it `asks`.
 pub(super) fn lead(script: &mut Wiring, key: &str, asks: &TalkAsk) {

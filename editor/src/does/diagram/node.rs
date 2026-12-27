@@ -1,18 +1,18 @@
 //! What a node of a script says on its diagram: what it is and what it holds in its head, and in its
 //! body the condition, the ways or the answers it always shows, and its fields while it is picked.
 
-use engine::core::script::{CHANCE_WAYS, IF_UNABLE, IfStep, NEXT, WrittenNode};
-use engine::field_name;
+use engine::core::script::{CHANCE_WAYS, IF_UNABLE, IfStep, NEXT, ScriptNode, WrittenNode};
+use engine::{field, field_name};
 use serde_json::Value;
 use ui::diagram::{
     DiagramDot, DiagramDotOf, DiagramDotPlace, DiagramDotShows, DiagramEntry, DiagramNode,
     DiagramNodeLook, DiagramRows, DiagramZoom,
 };
-use ui::egui::{self, Pos2, Rect, RichText, Ui};
+use ui::egui::{self, Id, Margin, Pos2, Rect, RichText, Ui};
 use ui::face::{Face, TextRole};
 use ui::field::{self, FieldRoom};
 use ui::list_row::{self, ListRow, RowAct};
-use ui::{controls, face, ink, paint};
+use ui::{controls, face, ink, paint, theme};
 
 use super::super::keeps_for_all;
 use super::super::row::{self, Laid, Look, Piece};
@@ -172,7 +172,7 @@ impl NodeSaid {
             each.sum()
         };
         let kind = wide(&self.kind, Face::SmallCapsBold.id(TextRole::Section.size()));
-        let named = self.name.as_deref().or(self.picked.then_some(speech::NAME));
+        let named = self.name.as_deref().or(self.picked.then_some(NAME));
         let named = named.map_or(0.0, |name| {
             wide(name, Face::BookBold.id(TextRole::Body.size())) + BESIDE_NAME
         });
@@ -311,6 +311,63 @@ impl NodeSaid {
         }
     }
 }
+
+/// Draws the name of the node at `key` of `thing`, which stands at `path` of the page, typed where
+/// it stands. One without a name offers it while it is `picked`, and one that was given a name has
+/// the keyboard again.
+pub(super) fn name(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (thing, path, key): (&mut Value, &str, &str),
+    picked: bool,
+    asks: &mut Vec<NodeAsk>,
+) -> FormChange {
+    let in_thing = format!("{}{}", node_at("", key), field!(ScriptNode, name));
+    let at = format!("{path}{in_thing}");
+    let id = name_id(cx, path, key);
+    let named = thing.pointer(&in_thing).and_then(Value::as_str);
+    let named = named.unwrap_or_default().to_owned();
+    let had_keys = ui.memory(|memory| memory.has_focus(id));
+    if named.is_empty() && !picked && !had_keys {
+        return FormChange::default();
+    }
+    let typed = forms::boxed(ui, cx, id.with("draft"), &named, &at, |ui, draft| {
+        let font = face::Face::BookBold.id(TextRole::Body.size());
+        let shows = if draft.is_empty() { NAME } else { &**draft };
+        let wide = paint::text_size(ui.ctx(), shows, font.clone()).x + CARET;
+        let edit = egui::TextEdit::singleline(draft)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .margin(Margin::ZERO)
+            .font(font)
+            .text_color(ink::INK)
+            .hint_text(theme::muted(NAME))
+            .desired_width(wide.min(ui.max_rect().width()));
+        ui.add(edit)
+    });
+    let left = had_keys && !ui.memory(|memory| memory.has_focus(id));
+    if left && ui.input(|input| EditorKey::Confirm.pressed(input)) {
+        asks.push(NodeAsk {
+            node: key.to_owned(),
+            asks: TalkAsk::TakeKeys,
+        });
+    }
+    let Some(typed) = typed else {
+        return FormChange::default();
+    };
+    cx.state.accept(&at);
+    let typed = Some(typed.trim().to_owned()).filter(|typed| !typed.is_empty());
+    forms::put_at(thing, &in_thing, typed.map(Value::String));
+    FormChange::at(&at)
+}
+
+/// What the box of the name of the node at `key` goes by.
+pub(super) fn name_id(cx: &FormCx, path: &str, key: &str) -> Id {
+    Id::new(("node name", cx.folds_at(&node_at(path, key))))
+}
+
+const NAME: &str = "Name";
+const CARET: f32 = 4.0;
 
 const LEAST_BODY: f32 = 180.0;
 

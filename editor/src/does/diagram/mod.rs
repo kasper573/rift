@@ -247,7 +247,7 @@ fn diagram(
                     return;
                 };
                 let of = (&mut *value, path, key.as_str());
-                changed |= speech::name(ui, cx, of, said.picked, &mut asks);
+                changed |= node::name(ui, cx, of, said.picked, &mut asks);
                 said.head(ui);
             }
             DiagramPart::Body(key, rows) => {
@@ -383,7 +383,7 @@ fn diagram(
         && said.iter().any(|said| said.key == *one)
         && ui.input_mut(|input| EditorKey::Rename.consume(input))
     {
-        let name = speech::name_id(cx, path, one);
+        let name = node::name_id(cx, path, one);
         ui.memory_mut(|memory| memory.request_focus(name));
     }
     let added = listed::show(ui, cx, (&of, path), (&script, &said), view);
