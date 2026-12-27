@@ -179,11 +179,13 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
 /// over in a game world that plays it out for real.
 fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let Some(effect) = content.by_path::<StatusEffectDef>(key) else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let bodies = content.table::<BodyDef>().paths().iter();
@@ -221,11 +223,13 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
 /// in a game world that plays each use out for real.
 fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let Some(skill) = content.by_path::<SkillDef>(key) else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     match editor.views.preview.skill_face {
@@ -263,11 +267,13 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
     }
     let show_equipment = editor.views.preview.show_equipment;
     let Some(dressed) = dressed(&content, table, key, show_equipment) else {
-        not_shown(editor, ui, key);
+        let size = actor_stage_size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let Some(model) = ActorModel::loaded(&content, dressed.appearance.body) else {
-        not_shown(editor, ui, key);
+        let size = actor_stage_size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let stance = stance::of_hands(&content, &dressed.hands);
@@ -285,15 +291,8 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
         .unwrap_or_else(|| {
             StageState::framing_body(dressed.appearance.hitbox(&content).0, model.hovers())
         });
-    let width = ui.available_width();
-    let turntable = view_stage::turntable(
-        editor,
-        ui,
-        &view_key,
-        Vec2::new(width, width * 1.1),
-        &mut state,
-        Pictured::Stage,
-    );
+    let size = actor_stage_size(ui);
+    let turntable = view_stage::turntable(editor, ui, &view_key, size, &mut state, Pictured::Stage);
     editor.views.preview.stages.insert(view_key, state);
     let Some(turntable) = turntable else {
         return;
@@ -314,6 +313,12 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
         vec![standing],
         view_stage::StageLight::default(),
     );
+}
+
+/// How large the stage of an actor is in `ui`.
+fn actor_stage_size(ui: &Ui) -> Vec2 {
+    let width = ui.available_width();
+    Vec2::new(width, width * 1.1)
 }
 
 /// Draws a card finished in `material` on the stage the game shows cards on.

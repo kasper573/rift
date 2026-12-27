@@ -41,7 +41,7 @@ use crate::left_wrong::UnseenActs;
 use crate::lists::ListPanel;
 use crate::messages::{MessageAction, Messages};
 use crate::modal::{CloseThen, ModalDialog};
-use crate::names::{ShownNames, title_of_file};
+use crate::names::title_of_file;
 use crate::naming::Naming;
 use crate::output_log::OutputLog;
 use crate::play::{self, PlayTest};
@@ -399,7 +399,6 @@ pub struct Editor {
     pub frame_rate: bool,
     pub tabs: PageTabs,
     pub lists: ListPanel,
-    pub names: ShownNames,
     pub search: SearchBox,
     pub messages: Messages,
     pub foot: PageFoot,
@@ -482,7 +481,6 @@ impl Editor {
             frame_rate: false,
             tabs: PageTabs::default(),
             lists: ListPanel::default(),
-            names: ShownNames::default(),
             search: SearchBox::default(),
             messages: Messages::default(),
             foot: PageFoot::default(),
@@ -623,7 +621,6 @@ impl Editor {
         }
         self.lock = lock;
         self.watcher = Some(watcher);
-        self.names.forget();
         self.search = SearchBox::default();
         self.lists = ListPanel::default();
         self.selection = RowSelection::default();

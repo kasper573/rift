@@ -3,9 +3,10 @@
 //! once a brace is typed.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use engine::core::content::{ThingRef, references_in, table_of, with_references};
+use engine::core::content::{FolderReader, ThingRef, references_in, table_of, with_references};
+use engine::core::work::OffFrame;
 use engine::systems::registry;
 use serde_json::Value;
 use ui::egui::{Id, Response, Ui};
@@ -29,33 +30,31 @@ pub struct Mentionable {
     pub thing: ThingRef,
 }
 
-/// Every thing a text can name, as the files of one revision call it.
+/// Every thing a text can name, as the files of one state of the game call it.
 #[derive(Default)]
-struct Mentions {
+pub(crate) struct Mentions {
     all: Arc<Vec<Mentionable>>,
     by_label: HashMap<String, usize>,
     by_thing: HashMap<ThingRef, usize>,
 }
 
-/// The things texts can name, worked out again once the files change.
-#[derive(Default)]
-pub(crate) struct KeptMentions(Mutex<Option<(u64, Arc<Mentions>)>>);
-
 /// Every thing a text can name, sorted by label.
 pub fn things(project: &Project) -> Arc<Vec<Mentionable>> {
-    mentions(project).all.clone()
+    project.overview().mentions.all.clone()
 }
 
 /// What players read where a text names `thing`: its path where the game has no such thing.
 pub fn read_as(project: &Project, thing: &ThingRef) -> String {
-    let known = mentions(project);
+    let overview = project.overview();
+    let known = &overview.mentions;
     let at = known.by_thing.get(thing);
     at.map_or_else(|| thing.to_string(), |at| known.all[*at].reads.clone())
 }
 
 /// What `thing` can be named as: its own name, and each form of it that it states.
 pub fn forms(project: &Project, thing: &ThingRef) -> Vec<Mentionable> {
-    let known = mentions(project);
+    let overview = project.overview();
+    let known = &overview.mentions;
     let forms = known.all.iter();
     let forms =
         forms.filter(|form| form.thing.path == thing.path && form.thing.place == thing.place);
@@ -64,7 +63,8 @@ pub fn forms(project: &Project, thing: &ThingRef) -> Vec<Mentionable> {
 
 /// The thing a box shows as `label` between braces.
 pub fn labelled(project: &Project, label: &str) -> Option<ThingRef> {
-    let known = mentions(project);
+    let overview = project.overview();
+    let known = &overview.mentions;
     let at = known.by_label.get(&label.trim().to_lowercase())?;
     Some(known.all[*at].thing.clone())
 }
@@ -78,11 +78,19 @@ pub fn shown(project: &Project, written: &str) -> String {
     with_references(written, |thing| braced_label(project, thing))
 }
 
-/// What a box shows for a text's reference to `thing`: none where the game has no such thing.
+/// What a box shows for a text's reference to `thing`: none where the game has no such thing. One
+/// come by since the things were last gathered goes by its name alone.
 pub(crate) fn braced_label(project: &Project, thing: &ThingRef) -> Option<String> {
-    let known = mentions(project);
-    let at = known.by_thing.get(thing)?;
-    Some(braced(&known.all[*at].label))
+    let overview = project.overview();
+    let known = &overview.mentions;
+    match known.by_thing.get(thing) {
+        Some(at) => Some(braced(&known.all[*at].label)),
+        None if project.overview_is_behind() && rules::is_there(project, &thing.path) => {
+            let read = project.reader().scope().read_text(&thing.written());
+            Some(braced(&read.replace(['{', '}'], "")))
+        }
+        None => None,
+    }
 }
 
 /// `typed`, a text as a box shows it, as a file is to have it where it had `held` before: braces
@@ -91,7 +99,8 @@ pub fn written(project: &Project, typed: &str, held: &str) -> String {
     if !typed.contains('{') {
         return typed.to_owned();
     }
-    let known = mentions(project);
+    let overview = project.overview();
+    let known = &overview.mentions;
     let mut text = String::with_capacity(typed.len());
     let mut rest = typed;
     while let Some(opens) = rest.find('{') {
@@ -154,7 +163,8 @@ pub(crate) fn typed_name(editor: &mut Editor, path: &str) -> String {
 /// label or words begin with it first.
 pub fn ways(project: &Project, begun: &str) -> Vec<Way> {
     let begun = begun.trim_start().to_lowercase();
-    let known = mentions(project);
+    let overview = project.overview();
+    let known = &overview.mentions;
     let mut found: Vec<(bool, &Mentionable)> = Vec::new();
     for thing in known.all.iter() {
         let (label, reads) = (thing.label.to_lowercase(), thing.reads.to_lowercase());
@@ -204,23 +214,9 @@ fn braced(label: &str) -> String {
     format!("{{{label}}}")
 }
 
-fn mentions(project: &Project) -> Arc<Mentions> {
-    let KeptMentions(kept) = &project.mentions;
-    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-    let revision = project.files.revision();
-    match &*kept {
-        Some((of, known)) if *of == revision => known.clone(),
-        _ => {
-            let known = Arc::new(Mentions::of(project));
-            *kept = Some((revision, known.clone()));
-            known
-        }
-    }
-}
-
 impl Mentions {
-    fn of(project: &Project) -> Mentions {
-        let named = project.reader().scope().nameable();
+    pub fn of(reader: &FolderReader, _: &OffFrame) -> Mentions {
+        let named = reader.scope().nameable();
         let wholes: HashMap<&str, &str> = (named.iter())
             .filter(|(thing, _)| *thing == thing.whole())
             .map(|(thing, read)| (thing.path.as_str(), read.as_str()))

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use engine::core::content::Content;
+use engine::core::work::OffFrame;
 use engine::systems::status::effects::{Cleanses, Wards};
 use engine::systems::status::{StatusEffectDef, StatusFilter};
 use ui::words;
@@ -25,7 +26,7 @@ pub(crate) struct KindReach {
 pub(crate) struct KindReaches(HashMap<String, Vec<KindReach>>);
 
 impl KindReaches {
-    pub fn of(content: &Content) -> KindReaches {
+    pub fn of(content: &Content, _: &OffFrame) -> KindReaches {
         let mut filters: Vec<(Doer, StatusFilter)> = Vec::new();
         let taken = who_does(content, |Cleanses(filter): &Cleanses| Some(filter.clone()));
         let kept = who_does(content, |Wards(filter): &Wards| Some(filter.clone()));

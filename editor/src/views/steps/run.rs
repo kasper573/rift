@@ -250,7 +250,7 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
     let ready = editor
         .project
         .as_ref()
-        .is_some_and(|project| !project.loading());
+        .is_some_and(|project| !project.loading() && !project.following());
     let asked = editor.views.steps.take_asked(owner, pass, ready);
     if editor.views.steps.asked_of(owner) {
         ui.ctx().request_repaint();

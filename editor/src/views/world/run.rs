@@ -155,11 +155,13 @@ pub(crate) fn preview(editor: &mut Editor, ui: &mut Ui, key: &str) {
 
 fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let Some(id) = content.by_path::<WeatherDef>(key) else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let weather = id.get(&content);

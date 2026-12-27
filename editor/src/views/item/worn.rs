@@ -27,11 +27,13 @@ pub struct WornView {
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let Some(item) = content.by_path::<ItemDef>(key) else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let Some(Wear::Worn { looks, .. }) = item.get(&content).wear(&content) else {

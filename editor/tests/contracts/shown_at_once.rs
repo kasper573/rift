@@ -822,6 +822,41 @@ fn a_thing_renamed_or_moved_is_so_at_once_and_back_where_it_was_once_a_load_refu
     }
 }
 
+/// Edits made faster than a view can be brought to them never hold it up: what was begun for one is
+/// shown though others were made since, each in its turn, until the last is.
+#[test]
+fn a_run_of_edits_shows_on_the_way_and_ends_on_the_last() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(yard(), &scratch);
+    editor.open_path(&area());
+    let mut window = Window::tall();
+    window.frame(&mut editor, Vec::new());
+    let put = |editor: &mut Editor, x: f64| {
+        assert!(nodes::change_scene(editor, &area(), |scene| {
+            scene.module_mut("/0")?.land(|at| Pos::new(x, at.y));
+            Some("Move the barrel".to_owned())
+        }));
+    };
+    let shown = |editor: &Editor| {
+        let mut props = asked(editor).picture.area.placed_props();
+        props.next().expect("the barrel").at.x
+    };
+    let stood = shown(&editor);
+    let at = |nth: u32| stood + f64::from(nth);
+    put(&mut editor, at(1));
+    window.pass(&mut editor, Vec::new());
+    for nth in 2..7 {
+        put(&mut editor, at(nth));
+        let work = editor.work.clone();
+        support::come(&work, "what was begun", || work.at_rest());
+        window.pass(&mut editor, Vec::new());
+        window.pass(&mut editor, Vec::new());
+        assert_eq!(shown(&editor), at(nth - 1), "though {nth} were made");
+    }
+    window.frame(&mut editor, Vec::new());
+    assert_eq!(shown(&editor), at(6), "the last of them");
+}
+
 /// What the last view drawn asks its stage for.
 fn asked(editor: &Editor) -> &Request {
     editor.views.area.viewports.asked().last().expect("asked")

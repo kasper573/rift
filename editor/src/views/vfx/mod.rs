@@ -53,7 +53,8 @@ pub(crate) fn show_played(editor: &mut Editor, ui: &mut Ui, key: &str) {
         Some((effect, effect.get(&content).clone()))
     });
     let Some((effect, def)) = shown else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let shown = Previewed {
@@ -118,7 +119,8 @@ fn show_shader_played(editor: &mut Editor, ui: &mut Ui, key: &str) {
         Some((shader, shader.get(&content).clone(), effect))
     });
     let Some((shader, def, effect)) = loaded else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     if def.stage.kind() != StageKind::Effect {

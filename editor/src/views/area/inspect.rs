@@ -795,12 +795,11 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
             form,
             shapes: editor_shapes,
             views,
-            names,
             ..
         } = editor;
         let project = project.as_ref().expect("a project");
         let reader = project.reader();
-        let names = names.of(project);
+        let names = project.overview().names.clone();
         let mut cx = FormCx::new(
             project,
             &shapes.scene_module,

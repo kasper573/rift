@@ -226,7 +226,8 @@ pub(super) struct Previewed<'a> {
 
 pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
     let Some(content) = editor.loaded() else {
-        not_shown(editor, ui, shown.key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, shown.key, size);
         return;
     };
     let Previewed {

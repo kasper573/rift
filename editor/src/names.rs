@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use engine::core::content::{ContentFile, SETTINGS_FILE, parent_of, table_of};
+use engine::core::work::OffFrame;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::registry;
 
@@ -9,53 +10,36 @@ use crate::app::Editor;
 use crate::forms::name_of_thing;
 use crate::lists::{self, list_of_kind};
 use crate::moves::file_name;
+use crate::overview::GameState;
 use crate::project::Project;
 use crate::project::files::{FolderIndex, content_of};
 use crate::rows::shown_name;
 use crate::rules;
 use ui::words;
 
-/// The names players read, by the path of the file that carries each, as the game in hand holds
-/// them: gathered again only once it holds others.
-#[derive(Default)]
-pub struct ShownNames {
-    generation: Option<u64>,
-    by_path: Arc<HashMap<String, String>>,
-}
-
-impl ShownNames {
-    pub fn of(&mut self, project: &Project) -> Arc<HashMap<String, String>> {
-        if self.generation != Some(project.generation)
-            && let Some(content) = &project.content
-        {
-            let registry = registry();
-            let reader = project.reader();
-            let kinds = registry.file_types();
-            let whole = kinds
-                .iter()
-                .filter_map(|kind| registry.shown_names(content, kind.table))
-                .flatten();
-            // A thing that lacks a value may be missing from what loaded, though it has a name.
-            let lacking = project.gaps.iter().filter_map(|gap| {
-                let (table, path) = content_of(&gap.file)?;
-                let name =
-                    registry.shown_name(reader.scope(), table, &*project.laid_json(path)?)?;
-                Some((path.to_owned(), name))
-            });
-            let mut by_path = whole
-                .chain(lacking)
-                .filter(|(_, name)| !name.trim().is_empty())
-                .collect();
-            tell_testers_apart(&project.files.index(), &mut by_path);
-            self.by_path = Arc::new(by_path);
-            self.generation = Some(project.generation);
-        }
-        self.by_path.clone()
-    }
-
-    pub fn forget(&mut self) {
-        *self = ShownNames::default();
-    }
+/// The names players read, by the path of the file that carries each, as `game` holds them.
+pub(crate) fn shown_in(game: &GameState, _: &OffFrame) -> HashMap<String, String> {
+    let Some(content) = &game.content else {
+        return HashMap::new();
+    };
+    let (registry, reader) = (registry(), &game.reader);
+    let kinds = registry.file_types();
+    let whole = kinds
+        .iter()
+        .filter_map(|kind| registry.shown_names(content, kind.table))
+        .flatten();
+    // A thing that lacks a value may be missing from what loaded, though it has a name.
+    let lacking = game.found.gaps.iter().filter_map(|gap| {
+        let (table, path) = content_of(&gap.file)?;
+        let name = registry.shown_name(reader.scope(), table, &reader.laid_json(path)?)?;
+        Some((path.to_owned(), name))
+    });
+    let mut by_path = whole
+        .chain(lacking)
+        .filter(|(_, name)| !name.trim().is_empty())
+        .collect();
+    tell_testers_apart(&game.files.index(), &mut by_path);
+    by_path
 }
 
 /// What calls the thing at a path by the name players read, or by its file's for a kind that
@@ -109,17 +93,17 @@ impl Editor {
             let table = table_of(path).filter(|_| project.files.index().is_content(path))?;
             shown_name(project, table, path)
         });
-        let before = |editor: &mut Editor| editor.shown_names().get(path).cloned();
+        let before = |editor: &Editor| editor.shown_names().get(path).cloned();
         named
             .or_else(|| before(self))
             .unwrap_or_else(|| title_of_file(path))
     }
 
-    /// The names of the open game's things by path, as the game in hand holds them.
-    pub(crate) fn shown_names(&mut self) -> Arc<HashMap<String, String>> {
+    /// The names of the open game's things by path, as they were last gathered.
+    pub(crate) fn shown_names(&self) -> Arc<HashMap<String, String>> {
         let project = self.project.as_ref();
         project
-            .map(|project| self.names.of(project))
+            .map(|project| project.overview().names.clone())
             .unwrap_or_default()
     }
 }

@@ -201,7 +201,7 @@ fn stamp_of(
 fn model_hash(project: &Project, content: &Content, prop: PropId) -> Option<String> {
     let model = prop.get(content).model.as_ref()?.path();
     project
-        .files
+        .content_files()
         .stamp_of(&model)
         .map(|stamp| stamp.to_string())
 }

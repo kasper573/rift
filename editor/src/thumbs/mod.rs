@@ -1,4 +1,3 @@
-pub mod areas;
 pub mod effects;
 pub mod props;
 

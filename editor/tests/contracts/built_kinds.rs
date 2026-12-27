@@ -718,7 +718,9 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
     editor.tell_of_load();
     let message = editor.messages.newest().expect("told");
     assert_eq!(message.text, shut, "of the very scene the act was made in");
-    let (problems, warnings) = findings::counts(editor.project.as_ref().expect("a project"));
+    let (problems, warnings) = [findings::problems, findings::warnings]
+        .map(|found| found(&mut editor).len())
+        .into();
     assert_eq!(
         (problems, warnings),
         (0, 1),
@@ -933,6 +935,11 @@ fn a_new_thing_shows_while_the_game_is_read_and_one_that_lacks_something_says_wh
     let mut made = Vec::new();
     for table in ["building", "floor"] {
         let thing = rows::new_file(&mut editor, table, "Trial").expect("made");
+        let drawn = beside(&mut editor, table, &thing);
+        assert!(
+            drawn.0.iter().all(|(text, _)| text.ends_with('…')),
+            "{table}: dark, naming what is waited on, until the game holds it: {drawn:?}"
+        );
         support::followed(&mut editor);
         let drawn = beside(&mut editor, table, &thing);
         assert!(stands(&drawn), "{table}: {drawn:?}");

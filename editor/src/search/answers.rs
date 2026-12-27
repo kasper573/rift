@@ -141,7 +141,7 @@ pub(super) fn all(
     let loaded = editor
         .project
         .as_ref()
-        .map(|project| editor.names.of(project));
+        .map(|project| project.overview().names.clone());
     let Some(project) = &editor.project else {
         return commands.into_iter().collect();
     };

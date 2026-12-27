@@ -8,7 +8,7 @@ use ui::{controls, ends, face, ink, link, menu, panel, theme, words};
 
 use super::{history, region, request_close, start};
 use crate::app::Editor;
-use crate::findings;
+use crate::findings::CountedFindings;
 use crate::keymap::EditorKey;
 use crate::modal::CloseThen;
 use crate::play;
@@ -204,7 +204,7 @@ fn problems(editor: &mut Editor, ui: &mut Ui, told: &EditorTopBar) {
 /// What the bar says of the open game.
 pub(crate) fn told(editor: &Editor) -> Option<EditorTopBar> {
     let project = editor.project.as_ref()?;
-    let (problems, warnings) = findings::counts(project);
+    let CountedFindings { problems, warnings } = project.overview().findings;
     Some(EditorTopBar {
         saved: project.saved(),
         problems,

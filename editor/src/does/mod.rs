@@ -45,7 +45,7 @@ use ui::sheet;
 pub(crate) use self::boost::{AmountUnit, BoostAmount, unit_at};
 pub(crate) use self::diagram::ScriptView;
 pub(crate) use self::kinds::{
-    can_stand, fits_now, heading_at, new_way_to_fight, taken_at, terms_of,
+    FightRoutines, can_stand, fits_now, heading_at, new_way_to_fight, taken_at, terms_of,
 };
 pub(crate) use self::ranks::RankUsers;
 pub(crate) use self::renamed::follow_input;

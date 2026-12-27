@@ -99,7 +99,6 @@ pub struct EditorViews {
     /// The moment the views show, by the clock their effects play by.
     pub now: Option<UnixMillis>,
     pub toggles: stage::StageToggles,
-    pub areas: crate::thumbs::areas::AreaThumbnails,
 }
 
 impl EditorViews {
@@ -143,9 +142,10 @@ pub(crate) fn read_beside<Row: ContentFile>(
     }
 }
 
-/// Says why the view of the thing at `key` shows nothing, though its files read: the game is still
-/// being read with it, or what the thing lacks.
-pub(crate) fn not_shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
+/// Stands in for the view of the thing at `key`, `size` large, which has nothing of it to draw though
+/// its files read: dark while the game is still being brought to them, and else why it shows
+/// nothing.
+pub(crate) fn not_shown(editor: &mut Editor, ui: &mut Ui, key: &str, size: egui::Vec2) {
     let Some(project) = editor.project.as_ref() else {
         return;
     };
@@ -153,8 +153,14 @@ pub(crate) fn not_shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
         (project.reader().laid(key)).and_then(|laid| findings::needs_of(project, key, &laid.gaps));
     let why = if let Some(needs) = needs {
         needs
-    } else if project.loading() {
-        "Still reading it. It shows here in a moment.".to_owned()
+    } else if project.following() || project.loading() {
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let waits = match &project.content {
+            Some(_) => "Taking in the edit…",
+            None => "Loading the game…",
+        };
+        stage::placeholder(&ui.painter_at(rect), rect, waits);
+        return;
     } else if let Some(finding) = findings::of_thing(editor, key) {
         finding.under_its_name()
     } else {
@@ -190,7 +196,6 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     crate::thumbs::effects::sync(editor, world);
     area::viewport::sync(editor, world);
     crate::thumbs::props::sync(editor, world);
-    crate::thumbs::areas::sync(editor, world);
     look::sync(editor, world);
     pace(editor, world);
 }

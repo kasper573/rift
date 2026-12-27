@@ -34,7 +34,7 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use engine::core::content::ErrorPlace::WholeFile;
@@ -69,10 +69,10 @@ use crate::doc::history::{SceneOps, SceneStep};
 use crate::doc::ops::NodeMove;
 use crate::inbox::ChannelInbox;
 use crate::landing::PagePlace;
-use crate::meant::{KindReach, KindReaches};
-use crate::mentions::KeptMentions;
+use crate::meant::KindReach;
 use crate::moves::PathMove;
 use crate::names::title_of_file;
+use crate::overview::{GameOverview, KeptOverview};
 use crate::rules;
 use crate::schema::SchemaShapes;
 use crate::tabs::EditorPage;
@@ -583,8 +583,6 @@ pub struct Project {
     pub usages: Arc<ContentUsages>,
     /// What named what among the files loaded last.
     loaded_usages: Arc<ContentUsages>,
-    /// What reaches the things of the content last asked of by their kinds, and that content.
-    kind_reaches: Mutex<Option<(Content, KindReaches)>>,
     pub unused: Arc<UnusedContent>,
     pub shapes: &'static LazyLock<SchemaShapes>,
     pub read_only: Option<String>,
@@ -603,8 +601,7 @@ pub struct Project {
     /// The paths references name that were moved away on disk, while the folder doesn't load.
     pub moved_outside: Vec<MovedOutside>,
     typed: typed::TypedFiles,
-    /// What texts can name, as the files call it.
-    pub(crate) mentions: KeptMentions,
+    overview: KeptOverview,
     /// The content loaded last, which the next load starts from.
     loaded: Option<Content>,
     /// The files it was loaded from.
@@ -876,7 +873,6 @@ impl Project {
             history: EditHistory::default(),
             usages: Arc::default(),
             loaded_usages: Arc::default(),
-            kind_reaches: Mutex::default(),
             unused: Arc::default(),
             shapes,
             read_only: None,
@@ -889,7 +885,7 @@ impl Project {
             outside_rewrote: 0,
             moved_outside: Vec::new(),
             typed: typed::TypedFiles::default(),
-            mentions: KeptMentions::default(),
+            overview: KeptOverview::default(),
             unverified: VecDeque::new(),
             checked: None,
             refused: VecDeque::new(),
@@ -906,6 +902,7 @@ impl Project {
         };
         project.open_load();
         project.finish_following();
+        project.overview.finish(&project);
         Ok(project)
     }
 
@@ -1177,6 +1174,7 @@ impl Project {
             }
         }
         self.finish_following();
+        self.overview.finish(self);
     }
 
     fn take(&mut self, outcome: Result<Loaded, LoadReport>) {
@@ -2144,15 +2142,17 @@ impl Project {
 
     /// What reaches the thing at `path` by its kind and names it nowhere.
     pub(crate) fn reached_by_kind(&self, path: &str) -> Vec<KindReach> {
-        let Some(content) = &self.content else {
-            return Vec::new();
-        };
-        let mut known = (self.kind_reaches.lock()).unwrap_or_else(PoisonError::into_inner);
-        if !known.as_ref().is_some_and(|(of, _)| of.is(content)) {
-            *known = Some((content.clone(), KindReaches::of(content)));
-        }
-        let reaches = known.as_ref();
-        reaches.map_or_else(Vec::new, |(_, reaches)| reaches.at(path).to_vec())
+        self.overview().reaches.at(path).to_vec()
+    }
+
+    /// What is told of the game as a whole, as it was last worked out.
+    pub(crate) fn overview(&self) -> Arc<GameOverview> {
+        self.overview.told(self)
+    }
+
+    /// Whether the game has come to something since that was worked out.
+    pub(crate) fn overview_is_behind(&self) -> bool {
+        self.overview.is_behind(self)
     }
 
     /// How many places use the thing or the file at `path`: those that name it, and those that

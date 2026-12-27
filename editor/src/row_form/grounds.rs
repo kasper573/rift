@@ -142,11 +142,13 @@ pub struct Walker {
 /// day, dry, soaked or under snow, someone walking there.
 pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        not_shown(editor, ui, key);
+        let size = stage_size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let Some(terrain) = content.by_path::<TerrainDef>(key) else {
-        not_shown(editor, ui, key);
+        let size = stage_size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let GroundPreview { hour, lies, .. } = editor.views.preview.ground;
@@ -161,12 +163,12 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
         TerrainLies::SnowedOn => PicturedAir::Freezing,
         TerrainLies::Dry | TerrainLies::Wet => PicturedAir::Mild,
     };
-    let width = ui.available_width();
+    let size = stage_size(ui);
     let turntable = turntable(
         editor,
         ui,
         view_key.clone(),
-        Vec2::new(width, (width * 0.7).min(420.0)),
+        size,
         looking_down_on(middle, seen),
         Pictured::Terrain(terrain, air),
     );
@@ -225,11 +227,13 @@ fn lying(ui: &mut Ui, lies: &mut TerrainLies, stage: Option<&Area>) -> ShownWay 
 /// lets them.
 pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        not_shown(editor, ui, key);
+        let size = stage_size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let Some(liquid) = content.by_path::<LiquidDef>(key) else {
-        not_shown(editor, ui, key);
+        let size = stage_size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let clarity = liquid.get(&content).clarity;
@@ -245,12 +249,12 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let view_key = format!("preview:{}/{key}", LiquidDef::TABLE);
     let across = PICTURED_SHORE.0 + PICTURED_REACH.0;
     let down = (beds.len() as f64 * PICTURED_BED.0).max(f64::from(engine::core::ground::MIN_SIDE));
-    let width = ui.available_width();
+    let size = stage_size(ui);
     let turntable = turntable(
         editor,
         ui,
         view_key.clone(),
-        Vec2::new(width, (width * 0.7).min(420.0)),
+        size,
         looking_down_on(Pos::new(across / 2.0, down / 2.0), across),
         Pictured::Liquid(liquid),
     );
@@ -521,6 +525,12 @@ fn along(way: &[Pos<Meters>], walked: Meters) -> Option<(Pos<Meters>, Offset<Met
         left -= long;
     }
     None
+}
+
+/// How large the stage of a ground or of something built is in `ui`.
+pub(super) fn stage_size(ui: &Ui) -> Vec2 {
+    let width = ui.available_width();
+    Vec2::new(width, (width * 0.7).min(420.0))
 }
 
 /// The stage `view_key` keeps, `size` large, drawing `pictured`: first seen through `camera`.

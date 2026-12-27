@@ -3,13 +3,14 @@
 //! listed.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use engine::core::card::CardStyleRow;
 use engine::core::content::locate::unescape;
 use engine::core::content::{
-    ContentFile, FileShape, RULES_FILE, Worded, row_pointer, table_of, word_for,
+    ContentFile, FileShape, FolderReader, RULES_FILE, Worded, row_pointer, table_of, word_for,
 };
+use engine::core::work::OffFrame;
 use engine::field;
 use engine::systems::actor::{LookRow, StanceRow};
 use engine::systems::combat::damage_type::DamageTypeDef;
@@ -30,7 +31,7 @@ use crate::make;
 use crate::mentions;
 use crate::moves;
 use crate::names::{in_words, title_of_file};
-use crate::project::{ContentEdit, Project};
+use crate::project::{ContentEdit, Project, ProjectFiles};
 use crate::rows::{free_name, numbered_as, place_for};
 use crate::schema::{self, SchemaShapes};
 use crate::usages::ContentUsage;
@@ -84,6 +85,14 @@ pub enum ListHome {
     New(String),
 }
 
+/// Whether the game holds the thing at `path`, a content file or a row of a list.
+pub(crate) fn is_there(project: &Project, path: &str) -> bool {
+    match row_of(path) {
+        Some((table, word)) => place(project, table, word).is_some(),
+        None => project.files.index().is_content(path),
+    }
+}
+
 /// The path a row is a thing by, whichever list it is in: a word may be a row of several tables.
 pub(crate) fn path_of(table: &str, word: &str) -> String {
     format!("{RULES_FILE}/{table}/{word}")
@@ -111,10 +120,45 @@ pub(crate) fn one(table: &str) -> String {
     registry().one_of(table).replace('_', " ")
 }
 
+/// The words of the rows of each table that go by each name, those whose names others have too.
+#[derive(Default)]
+pub(crate) struct RowsByName(HashMap<&'static str, HashMap<String, Vec<String>>>);
+
+impl RowsByName {
+    pub fn of(reader: &FolderReader, files: &ProjectFiles, _: &OffFrame) -> RowsByName {
+        let tables = registry().file_types().into_iter().map(|ty| ty.table);
+        let tables = tables.filter(|table| lists(table));
+        let by_name = tables.map(|table| {
+            let mut named: HashMap<String, Vec<String>> = HashMap::new();
+            for word in reader.scope().paths_named(table) {
+                let name = name_among_files(reader, files, table, word);
+                named.entry(name).or_default().push(word.clone());
+            }
+            named.retain(|_, words| words.len() > 1);
+            (table, named)
+        });
+        RowsByName(by_name.collect())
+    }
+
+    fn called(&self, table: &str, name: &str) -> &[String] {
+        let named = self.0.get(table).and_then(|named| named.get(name));
+        named.map_or(&[], Vec::as_slice)
+    }
+}
+
 /// What the row of `table` that goes by `word` is called: the name players read, or its word.
 pub(crate) fn name_of(project: &Project, table: &str, word: &str) -> String {
-    let row = row_in(project, table, word);
-    let named = row.and_then(|row| registry().shown_name(project.reader().scope(), table, &row));
+    name_among_files(&project.reader(), &project.files, table, word)
+}
+
+fn name_among_files(
+    reader: &FolderReader,
+    files: &ProjectFiles,
+    table: &str,
+    word: &str,
+) -> String {
+    let row = row_among(reader, files, table, word);
+    let named = row.and_then(|row| registry().shown_name(reader.scope(), table, &row));
     named
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| in_words(word))
@@ -124,9 +168,8 @@ pub(crate) fn name_of(project: &Project, table: &str, word: &str) -> String {
 /// another reads alike, the list it is in or the first of what it states that tells the two apart.
 pub(crate) fn name_among(project: &Project, table: &str, word: &str) -> String {
     let name = name_of(project, table, word);
-    let reader = project.reader();
-    let words = reader.scope().paths_named(table).iter();
-    let alike: Vec<&String> = words
+    let overview = project.overview();
+    let alike: Vec<&String> = (overview.rows.called(table, &name).iter())
         .filter(|other| *other != word && name_of(project, table, other) == name)
         .collect();
     if alike.is_empty() {
@@ -161,8 +204,17 @@ pub(crate) fn name_among(project: &Project, table: &str, word: &str) -> String {
 
 /// The row of `table` that goes by `word`, as its list states it.
 pub(crate) fn row_in(project: &Project, table: &str, word: &str) -> Option<Value> {
-    let place = place(project, table, word)?;
-    let list = project.files.json(&place.file)?;
+    row_among(&project.reader(), &project.files, table, word)
+}
+
+fn row_among(
+    reader: &FolderReader,
+    files: &ProjectFiles,
+    table: &str,
+    word: &str,
+) -> Option<Value> {
+    let place = place_among(reader, table, word)?;
+    let list = files.json(&place.file)?;
     list.pointer(&place.pointer).cloned()
 }
 
@@ -250,7 +302,10 @@ fn doesnt_read(file: &str) -> String {
 /// Where the row of `table` that goes by `word` is listed: nowhere for a type whose things are
 /// files.
 pub(crate) fn place(project: &Project, table: &str, word: &str) -> Option<PagePlace> {
-    let reader = project.reader();
+    place_among(&project.reader(), table, word)
+}
+
+fn place_among(reader: &FolderReader, table: &str, word: &str) -> Option<PagePlace> {
     let named = reader.scope().files_named(table)?;
     let listed = named.listed_at(named.id_at(word)?)?;
     Some(PagePlace {
@@ -266,6 +321,15 @@ pub(crate) fn split<'p>(
     file: &str,
     pointer: &'p str,
 ) -> Option<(String, &'p str)> {
+    split_among(&project.reader(), file, pointer)
+}
+
+/// [`split`], the rows being those `reader` lists.
+pub(crate) fn split_among<'p>(
+    reader: &FolderReader,
+    file: &str,
+    pointer: &'p str,
+) -> Option<(String, &'p str)> {
     if !keeps_rows(file) {
         return None;
     }
@@ -274,7 +338,6 @@ pub(crate) fn split<'p>(
         Some(end) => rest.split_at(end),
         None => (rest, ""),
     };
-    let reader = project.reader();
     let named = reader.scope().files_named(table)?;
     let word = named.row_listed(file, row.parse().ok()?)?;
     Some((path_of(table, word), within))

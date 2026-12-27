@@ -86,7 +86,8 @@ fn play(editor: &mut Editor, ui: &mut Ui, playing: &Playing) {
         Some((content, effect))
     });
     let Some((content, effect)) = found else {
-        not_shown(editor, ui, &playing.effect);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, &playing.effect, size);
         return;
     };
     let def = effect.get(&content);

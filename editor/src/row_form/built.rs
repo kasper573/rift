@@ -10,11 +10,11 @@ use engine::systems::area::prop::PropDef;
 use engine::systems::area::{BUILT_STAGE, BuiltKind, Pictured, SAMPLE_FACE};
 use engine::systems::build::{self, BuildingDef, BuildingPart, FloorDef, Roof, RoofShape, WallDef};
 use engine::systems::way::WayDef;
-use ui::egui::{Ui, Vec2};
+use ui::egui::Ui;
 use ui::field::{self, Choice};
 use ui::{form, sheet, theme};
 
-use super::grounds::{lights, looking_down_on, stand, turntable};
+use super::grounds::{lights, looking_down_on, stage_size, stand, turntable};
 use crate::app::Editor;
 use crate::forms::PageTerms;
 use crate::landing::PagePlace;
@@ -27,7 +27,8 @@ use crate::views::stage;
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let Some(content) = editor.loaded() else {
-        not_shown(editor, ui, key);
+        let size = stage_size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let shown = match table {
@@ -39,7 +40,8 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         return;
     };
     let Some(pictured) = pictured(&content, &shown) else {
-        not_shown(editor, ui, &shown);
+        let size = stage_size(ui);
+        not_shown(editor, ui, &shown, size);
         return;
     };
     lights(editor, ui);
@@ -58,16 +60,9 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         Pictured::Built(BuiltKind::Way(_)) => looking_down_on(middle, 14.0),
         _ => looking_down_on(middle, 11.0),
     };
-    let width = ui.available_width();
     let view_key = format!("preview:{shown}");
-    let turntable = turntable(
-        editor,
-        ui,
-        view_key,
-        Vec2::new(width, (width * 0.7).min(420.0)),
-        camera,
-        pictured,
-    );
+    let size = stage_size(ui);
+    let turntable = turntable(editor, ui, view_key, size, camera, pictured);
     let Some(turntable) = turntable else {
         return;
     };

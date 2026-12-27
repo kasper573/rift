@@ -119,11 +119,13 @@ fn unfit(editor: &mut Editor, ui: &mut Ui, key: &str) {
 fn shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let ctx = ui.ctx().clone();
     let Some(content) = editor.loaded() else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let Some(item) = content.by_path::<ItemDef>(key) else {
-        not_shown(editor, ui, key);
+        let size = crate::stage::size(ui);
+        not_shown(editor, ui, key, size);
         return;
     };
     let Editor { project, form, .. } = &mut *editor;

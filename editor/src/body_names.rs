@@ -182,8 +182,7 @@ fn asked(content: &Content) -> Vec<NameChoice> {
     }
     for (id, body) in content.table::<BodyDef>().iter() {
         for (_, name, _) in body.every_play() {
-            let engines = ENGINE_PLAYS.contains(&name.as_str());
-            if engines && !RESTING_PLAYS.contains(&name.as_str()) {
+            if !is_asked(name) {
                 continue;
             }
             let bodies = by.entry(name).or_default();
@@ -199,11 +198,20 @@ fn asked(content: &Content) -> Vec<NameChoice> {
         .collect()
 }
 
+/// Whether a move or a gesture can ask for `name`, which a body plays.
+fn is_asked(name: &PlayName) -> bool {
+    !ENGINE_PLAYS.contains(&name.as_str()) || RESTING_PLAYS.contains(&name.as_str())
+}
+
 /// The first name a move or a gesture can hold that some body plays.
 pub(crate) fn first_asked(content: &Content) -> Option<String> {
-    let mut asked = asked(content).into_iter();
-    let played = asked.find(|choice| !choice.note.is_empty());
-    played.map(|choice| choice.name)
+    let bodies = content.table::<BodyDef>().iter();
+    let plays = bodies.flat_map(|(_, body)| body.every_play());
+    let names = plays.map(|(_, name, _)| name);
+    names
+        .filter(|name| is_asked(name))
+        .min()
+        .map(|name| name.as_str().to_owned())
 }
 
 fn about(name: &str) -> &'static str {

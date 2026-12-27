@@ -382,15 +382,19 @@ fn a_value_the_rest_of_the_game_asks_of_a_thing_is_marked_needed_where_its_line_
 
     let asked = page.field("/power/0").rect.center();
     page.type_unwaited(&mut editor, asked, "2");
-    let stands = |page: &Page, editor: &Editor| {
-        let problems = findings::counts(editor.project.as_ref().expect("a project")).0;
+    let stands = |page: &Page, editor: &mut Editor| {
+        let problems = findings::problems(editor).len();
         (power(page), page.has_problems, problems)
     };
     let mended = (false, false, 0);
-    assert_eq!(stands(&page, &editor), mended, "before the game has loaded");
+    assert_eq!(
+        stands(&page, &mut editor),
+        mended,
+        "before the game has loaded"
+    );
     whole(&mut editor);
     page.settle(&mut editor);
-    assert_eq!(stands(&page, &editor), mended);
+    assert_eq!(stands(&page, &mut editor), mended);
 
     let files = support::files(&mut editor).clone();
     let mut edit = ContentEdit::new("Take its icon off");
@@ -400,15 +404,15 @@ fn a_value_the_rest_of_the_game_asks_of_a_thing_is_marked_needed_where_its_line_
     .expect("strike is there");
     editor.try_apply(edit).expect("it can wait for one");
     page.run(&mut editor, Vec::new());
-    assert_eq!(stands(&page, &editor), (false, true, 1), "at once");
+    assert_eq!(stands(&page, &mut editor), (false, true, 1), "at once");
     editor.undo();
     page.run(&mut editor, Vec::new());
-    assert_eq!(stands(&page, &editor), mended, "taken back at once");
+    assert_eq!(stands(&page, &mut editor), mended, "taken back at once");
 
     editor.undo();
     support::settled(&mut editor);
     page.settle(&mut editor);
-    assert_eq!(stands(&page, &editor), (true, true, 1));
+    assert_eq!(stands(&page, &mut editor), (true, true, 1));
 }
 
 #[test]

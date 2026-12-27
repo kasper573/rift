@@ -454,8 +454,8 @@ fn begin(editor: &mut Editor, from: PlayFrom, by: PlayedBy) {
 /// buttons and the entries of its menus through [`plays`], and what its keys and commands do.
 pub(crate) fn refused(editor: &Editor) -> Option<&'static str> {
     let project = editor.project.as_ref()?;
-    let (problems, _) = findings::counts(project);
-    (problems > 0).then_some("All problems must be fixed before the game can be played")
+    findings::any_problem(project)
+        .then_some("All problems must be fixed before the game can be played")
 }
 
 /// The button or the entry `draw` draws, which plays the game: it can't be pressed while the game

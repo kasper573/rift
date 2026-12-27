@@ -7,10 +7,11 @@ use engine::core::content::files::{FileShape, default_file};
 use engine::core::content::needed::DEFAULT;
 use engine::core::content::report::{BASED, INVALID_JSON, SAME_IDENTITY};
 use engine::core::content::{
-    AssetKind, ContentProblem, ErrorPlace, LoadError, MISSING_FILE, NEEDED, PartSpec, RULES_FILE,
-    SETTINGS, SETTINGS_FILE, SchemaMark, Weight, name_of, table_of,
+    AssetKind, ContentProblem, ErrorPlace, FolderReader, LoadError, LoadReport, MISSING_FILE,
+    NEEDED, PartSpec, RULES_FILE, SETTINGS, SETTINGS_FILE, SchemaMark, Weight, name_of, table_of,
 };
 use engine::core::script::{Behaviour, WrittenNode};
+use engine::core::work::OffFrame;
 use engine::field;
 use engine::systems::area::scene;
 use engine::systems::{crafting, quest, registry, shop};
@@ -25,6 +26,7 @@ use crate::lists::one_of_kind;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves;
 use crate::names::{self, title_of_file};
+use crate::overview::{FoundInGame, GameState};
 use crate::project::files::content_holding;
 use crate::project::{ContentEdit, Project, UNFINISHED, clip_of, scene_kept_in};
 use crate::reaches::quest_parties;
@@ -32,6 +34,7 @@ use crate::rows::shown_name;
 use crate::rules;
 use crate::schema::{self, SchemaKind};
 use crate::templates;
+use crate::usages::ContentUsages;
 use crate::views::area::problems::{self, Problem};
 use crate::views::area::{nodes, shapes};
 
@@ -111,35 +114,55 @@ impl Finding {
 
 /// Every thing with problems, by name: what a server refuses the game for.
 pub fn problems(editor: &mut Editor) -> Vec<Finding> {
-    let found = editor.project.as_ref().map(problems_weighed);
+    let found = editor
+        .project
+        .as_ref()
+        .map(|project| problems_weighed(&FoundInGame::of(project)));
     findings(editor, found.unwrap_or_default())
 }
 
 /// Every thing the game starts with that is warned of, by name: what is wrong in the world the
 /// game's files make, and what the loader warns of.
 pub fn warnings(editor: &mut Editor) -> Vec<Finding> {
-    let found = editor.project.as_ref().map(warned_of);
+    let found = editor
+        .project
+        .as_ref()
+        .map(|project| warned_of(&FoundInGame::of(project)));
     findings(editor, found.unwrap_or_default())
 }
 
 /// The problems of the thing at `path`, where it has any.
 pub fn of_thing(editor: &mut Editor, path: &str) -> Option<Finding> {
     let project = editor.project.as_ref()?;
-    let mut errors = problems_told(project);
+    let mut errors = problems_told(&FoundInGame::of(project));
     errors.retain(|error| thing_of(project, error, Weighs::Problem) == path);
     finding(editor, path.to_owned(), &errors, Weighs::Problem)
 }
 
 /// How many things have problems, and how many are warned of.
-pub fn counts(project: &Project) -> (usize, usize) {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CountedFindings {
+    pub problems: usize,
+    pub warnings: usize,
+}
+
+pub(crate) fn counted(game: &GameState, _: &OffFrame) -> CountedFindings {
     let things = |found: &[(LoadError, Weighs)]| {
-        let things = (found.iter()).map(|(error, weighs)| thing_of(project, error, *weighs));
+        let things = found.iter();
+        let things =
+            things.map(|(error, weighs)| thing_among(&game.reader, &game.usages, error, *weighs));
         things.collect::<BTreeSet<_>>().len()
     };
-    (
-        things(&problems_weighed(project)),
-        things(&warned_of(project)),
-    )
+    CountedFindings {
+        problems: things(&problems_weighed(&game.found)),
+        warnings: things(&warned_of(&game.found)),
+    }
+}
+
+/// Whether anything of the game has a problem.
+pub(crate) fn any_problem(project: &Project) -> bool {
+    let refused = |report: &LoadReport| !report.errors.is_empty();
+    project.report.as_deref().is_some_and(refused) || !project.gaps.is_empty()
 }
 
 /// What a finding does to the game.
@@ -238,7 +261,7 @@ fn pick_another(editor: &mut Editor, thing: &str, missing: &str) {
         return;
     };
     let index = project.files.index();
-    let listed = problems_told(project)
+    let listed = problems_told(&FoundInGame::of(project))
         .iter()
         .filter(|error| thing_of(project, error, Weighs::Problem) == thing)
         .find_map(|error| table_wanted(error, missing));
@@ -279,7 +302,7 @@ fn pick_another(editor: &mut Editor, thing: &str, missing: &str) {
 pub fn point_to(editor: &mut Editor, thing: &str, missing: &str, to: &str) -> Result<(), String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let mut places: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for error in problems_told(project) {
+    for error in problems_told(&FoundInGame::of(project)) {
         let within = thing_of(project, &error, Weighs::Problem) == thing;
         if within && names_missing(&error).as_deref() == Some(missing) {
             let pointers = places.entry(error.file.clone()).or_default();
@@ -301,48 +324,61 @@ pub fn point_to(editor: &mut Editor, thing: &str, missing: &str, to: &str) -> Re
 }
 
 /// What the game is refused for and what its things lack.
-fn problems_told(project: &Project) -> Vec<LoadError> {
-    let mut found: Vec<LoadError> = Vec::new();
-    let refused = project.report.iter().flat_map(|report| &report.errors);
-    for error in refused.chain(project.gaps.iter()) {
-        if !found.contains(error) {
-            found.push(error.clone());
+fn problems_told(found: &FoundInGame) -> Vec<LoadError> {
+    let mut told: Vec<LoadError> = Vec::new();
+    let refused = found.report.iter().flat_map(|report| &report.errors);
+    for error in refused.chain(found.gaps.iter()) {
+        if !told.contains(error) {
+            told.push(error.clone());
         }
     }
-    found
+    told
 }
 
-fn problems_weighed(project: &Project) -> Vec<(LoadError, Weighs)> {
-    let problems = problems_told(project).into_iter();
+fn problems_weighed(found: &FoundInGame) -> Vec<(LoadError, Weighs)> {
+    let problems = problems_told(found).into_iter();
     problems.map(|error| (error, Weighs::Problem)).collect()
 }
 
 /// What the game starts with that is warned of: what is wrong in the world its files make, then
 /// what the loader warns of.
-fn warned_of(project: &Project) -> Vec<(LoadError, Weighs)> {
-    let mut found = wrong_in_the_world(project);
-    found.extend((project.warnings.iter()).map(|hint| (hint.clone(), Weighs::Hint)));
-    found
+fn warned_of(found: &FoundInGame) -> Vec<(LoadError, Weighs)> {
+    let mut warned = flawed(found);
+    warned.extend((found.warnings.iter()).map(|hint| (hint.clone(), Weighs::Hint)));
+    warned
 }
 
 /// What is wrong in the world the game's files make, which players would run into.
 pub(crate) fn wrong_in_the_world(project: &Project) -> Vec<(LoadError, Weighs)> {
-    let flaws = (project.flaws.iter()).map(|flaw| (flaw.clone(), Weighs::Flaw));
-    let hints = (project.hints.iter()).map(|hint| (hint.clone(), Weighs::Hint));
+    flawed(&FoundInGame::of(project))
+}
+
+fn flawed(found: &FoundInGame) -> Vec<(LoadError, Weighs)> {
+    let flaws = (found.flaws.iter()).map(|flaw| (flaw.clone(), Weighs::Flaw));
+    let hints = (found.hints.iter()).map(|hint| (hint.clone(), Weighs::Hint));
     flaws.chain(hints).collect()
 }
 
 /// What `error` is about: the content or the row of the rules it is in, or its file itself. A hint
 /// about a media file is about the thing that names the file, where one does.
 pub(crate) fn thing_of(project: &Project, error: &LoadError, weighs: Weighs) -> String {
+    thing_among(&project.reader(), &project.usages, error, weighs)
+}
+
+fn thing_among(
+    reader: &FolderReader,
+    usages: &ContentUsages,
+    error: &LoadError,
+    weighs: Weighs,
+) -> String {
     if error.file == RULES_FILE
-        && let Some((row, _)) = rules::split(project, &error.file, error.at.pointer())
+        && let Some((row, _)) = rules::split_among(reader, &error.file, error.at.pointer())
     {
         return row;
     }
     let file = error.file.as_str();
     let named_by = || {
-        let naming = project.usages.of_media(file).first();
+        let naming = usages.of_media(file).first();
         naming.filter(|_| weighs == Weighs::Hint)
     };
     match content_holding(file) {
@@ -1066,7 +1102,7 @@ fn in_words(pointer: &str) -> String {
 
 /// The things that have problems.
 pub(crate) fn with_problems(project: &Project) -> BTreeSet<String> {
-    let problems = problems_told(project);
+    let problems = problems_told(&FoundInGame::of(project));
     let things = (problems.iter()).map(|error| thing_of(project, error, Weighs::Problem));
     things.collect()
 }

@@ -168,7 +168,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
 
 /// The files the look of the effect at `path` comes from, as they stand.
 fn made_from(project: &Project, content: &Content, path: &str) -> Option<Vec<Option<FileStamp>>> {
-    let files: &ProjectFiles = &project.files;
+    let files: &ProjectFiles = project.content_files();
     let def = content.by_path::<VfxDef>(path)?.get(content);
     let shaders = def.layers.iter().filter_map(|layer| layer.shader());
     let shaders = shaders.map(|(shader, _)| fields_file(shader.path(content)));

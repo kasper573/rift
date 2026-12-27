@@ -206,10 +206,14 @@ fn loaded(editor: &Editor) -> Option<(Content, u64)> {
 
 /// The room of a stage as wide as the window allows, dark until its picture is drawn.
 fn room(ui: &mut Ui) -> (egui::Rect, egui::Painter) {
-    let width = ui.available_width().min(SIZE[0]);
-    let size = EVec2::new(width, width * SIZE[1] / SIZE[0]);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(size(ui), egui::Sense::hover());
     (rect, ui.painter_at(rect))
+}
+
+/// How large a stage is in `ui`.
+pub(crate) fn size(ui: &Ui) -> EVec2 {
+    let width = ui.available_width().min(SIZE[0]);
+    EVec2::new(width, width * SIZE[1] / SIZE[0])
 }
 
 /// Draws the stage for `key` from `camera`, and asks for what `stand` puts on it.

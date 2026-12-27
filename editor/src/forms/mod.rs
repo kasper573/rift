@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use engine::core::content::{
     AssetKind, Content, ContentFile, LoadReport, SchemaMark, default_file, fields_file, locate,
-    parent_of, table_of,
+    table_of,
 };
 use engine::core::script::ComesTo;
 use engine::core::stage::card::StagedCard;
@@ -561,20 +561,6 @@ pub(crate) fn room_for(width: f32) -> FieldRoom {
     } else {
         FieldRoom::Narrow
     }
-}
-
-/// How `path` reads from the file `own`: how many folders up from it their paths meet, and the
-/// path from there.
-pub(crate) fn seen_from(own: Option<&str>, path: &str) -> (usize, String) {
-    let here: Vec<&str> = own.map_or(Vec::new(), |own| {
-        parent_of(own)
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .collect()
-    });
-    let there: Vec<&str> = path.split('/').collect();
-    let shared = here.iter().zip(&there).take_while(|(a, b)| a == b).count();
-    (here.len() - shared, there[shared..].join("/"))
 }
 
 #[derive(Default)]

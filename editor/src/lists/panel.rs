@@ -353,7 +353,6 @@ fn rows_of(
         project,
         lists,
         form,
-        names,
         ..
     } = &mut *editor;
     let mut shown = RowsShown {
@@ -364,7 +363,7 @@ fn rows_of(
     let Some(project) = project.as_ref() else {
         return shown;
     };
-    let named = names.of(project);
+    let named = project.overview().names.clone();
     let filter = lists.filter.trim().to_owned();
     let (problems, unused) = (lists.only_with_problems, lists.only_unused);
     let folded = lists.state(list).folded.clone();

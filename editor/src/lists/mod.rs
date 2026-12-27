@@ -700,16 +700,11 @@ fn page_of(project: &Project, list: &EditorList, id: &str) -> Option<EditorPage>
 /// the filter applied.
 pub fn listed(editor: &mut Editor, group: &str) -> Vec<(String, TreeRow)> {
     let list = open_list(editor);
-    let Editor {
-        project,
-        lists,
-        names,
-        ..
-    } = editor;
+    let Editor { project, lists, .. } = editor;
     let Some(project) = project.as_ref() else {
         return Vec::new();
     };
-    let named = names.of(project);
+    let named = project.overview().names.clone();
     lists.state(list);
     let rows = ListRows::new(project, lists, list, named);
     rows.children(group)

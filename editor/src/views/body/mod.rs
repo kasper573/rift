@@ -164,7 +164,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
             ui.set_min_size(ui.available_size());
             shell::region(ui, EditorRegion::Preview, ui.max_rect());
             if built(editor, key).is_none() {
-                not_shown(editor, ui, key);
+                let size = ui.available_size();
+                not_shown(editor, ui, key, size);
                 return;
             }
             let playing = stage::show(editor, ui, key, &row);

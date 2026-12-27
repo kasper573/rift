@@ -842,7 +842,8 @@ impl Window {
         settle(editor, |editor| self.pass(editor, Vec::new()))
     }
 
-    fn pass(&mut self, editor: &mut Editor, events: Vec<egui::Event>) -> Drawn {
+    /// Draws one frame with `events`, whatever is still under way.
+    pub fn pass(&mut self, editor: &mut Editor, events: Vec<egui::Event>) -> Drawn {
         let drawn = self.0.run(events, |ui| {
             editor::shown::begin(ui.ctx(), false, Vec::new());
             editor::shell::show(editor, ui.ctx());

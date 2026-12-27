@@ -7,7 +7,7 @@ use engine::core::content::AssetKind;
 use engine::core::content::load::TableShape;
 use engine::core::content::{self, SchemaMark};
 use engine::core::content::{
-    Content, ContentFile, ContentScope, FileShape, fields_file, locate, with_content,
+    Content, ContentFile, ContentScope, FileShape, fields_file, locate, parent_of, with_content,
 };
 use engine::core::math::Pos;
 use engine::core::script::ComesTo;
@@ -16,6 +16,7 @@ use engine::systems::area::Place;
 use engine::systems::area::character_select;
 use engine::systems::area::{self, AreaDef, AreaModule};
 use engine::systems::registry;
+use imbl::OrdSet;
 use schemars::JsonSchema;
 use serde_json::{Map, Value};
 
@@ -1115,20 +1116,19 @@ impl<'a> Nearby<'a> {
             return words.find(|word| !taken.contains(&word.as_str())).cloned();
         }
         let from = self.from.map(fields_file);
-        self.nearest(
-            self.files
-                .index()
-                .paths_of(table)
-                .filter(|path| Some(fields_file(path)) != from && !taken.contains(path)),
-        )
+        let index = self.files.index();
+        self.nearest(index.content.get(table)?, |path| {
+            Some(fields_file(path)) != from && !taken.contains(&path)
+        })
     }
 
     /// The file of `table` nearest the file written into of those that `fit`.
     pub(crate) fn content_that(&self, table: &str, fit: impl Fn(&str) -> bool) -> Option<String> {
         let from = self.from.map(fields_file);
         let index = self.files.index();
-        let others = index.paths_of(table);
-        self.nearest(others.filter(|path| Some(fields_file(path)) != from && fit(path)))
+        self.nearest(index.content.get(table)?, |path| {
+            Some(fields_file(path)) != from && fit(path)
+        })
     }
 
     /// The first thing a body plays that a move or a gesture can ask it for.
@@ -1138,18 +1138,28 @@ impl<'a> Nearby<'a> {
     /// The media file of `kind` nearest the file written into.
     pub fn media(&self, kind: AssetKind) -> Option<String> {
         let index = self.files.index();
-        let of_kind = index
-            .media
-            .iter()
-            .map(String::as_str)
-            .filter(|path| AssetKind::of(path) == Some(kind));
-        self.nearest(of_kind)
+        self.nearest(&index.media, |path| AssetKind::of(path) == Some(kind))
     }
 
-    fn nearest<'p>(&self, paths: impl Iterator<Item = &'p str>) -> Option<String> {
-        paths
-            .min_by_key(|path| (crate::forms::seen_from(self.from, path).0, *path))
-            .map(str::to_owned)
+    /// The first of `paths` that `fits` in the folder of the file written into, or else in the
+    /// closest folder above it that holds one.
+    fn nearest(&self, paths: &OrdSet<String>, fits: impl Fn(&str) -> bool) -> Option<String> {
+        let mut folder = self.from.map_or("", parent_of);
+        loop {
+            let within = match folder {
+                "" => String::new(),
+                folder => format!("{folder}/"),
+            };
+            let mut held =
+                (paths.range(within.clone()..)).take_while(|path| path.starts_with(&within));
+            if let Some(nearest) = held.find(|path| fits(path)) {
+                return Some(nearest.clone());
+            }
+            if folder.is_empty() {
+                return None;
+            }
+            folder = parent_of(folder);
+        }
     }
 }
 
