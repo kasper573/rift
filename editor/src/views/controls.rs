@@ -190,11 +190,12 @@ fn line(ui: &mut Ui, name: &str, said: &str, open: bool, wrong: bool) -> egui::R
         )
     });
     let painter = ui.painter_at(rect);
-    painter.add(controls::row_marks(
-        rect,
-        response.hovered() || response.has_focus(),
-        open,
-    ));
+    let marks = controls::RowMarked {
+        hovered: response.hovered(),
+        selected: open,
+        focused: response.has_focus(),
+    };
+    painter.add(controls::row_marks(rect, marks));
     let keys = Rect::from_min_max(rect.min + Vec2::new(NAMES + 8.0, 0.0), rect.max);
     if wrong {
         painter.rect_filled(keys, 0.0, ui::ink::wash(theme::BLOCKED, 0.16));

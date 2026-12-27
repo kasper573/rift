@@ -101,11 +101,12 @@ impl ProblemPart {
         line.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, finding.sentence())
         });
-        let marks = controls::row_marks(rect, line.hovered(), false);
-        ui.painter().add(marks);
-        if line.has_focus() {
-            controls::focus_ring(ui.painter(), rect, 4.0);
-        }
+        let marks = controls::RowMarked {
+            hovered: line.hovered(),
+            focused: line.has_focus(),
+            selected: false,
+        };
+        ui.painter().add(controls::row_marks(rect, marks));
         let mut inside = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect.shrink2(egui::vec2(8.0, 0.0)))

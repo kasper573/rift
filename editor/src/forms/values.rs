@@ -470,11 +470,11 @@ pub(crate) fn boxed(
     show: impl FnOnce(&mut Ui, &mut String) -> egui::Response,
 ) -> Option<String> {
     kept_typed(ui, cx, id, held, path, |ui, draft, refused| {
-        let response = show(ui, draft);
+        let boxed = ui.scope(|ui| show(ui, draft));
         if refused {
-            control::refuse(ui, response.rect.expand2(egui::vec2(9.0, 3.0)));
+            control::refuse(ui, boxed.response.rect);
         }
-        response
+        boxed.inner
     })
 }
 

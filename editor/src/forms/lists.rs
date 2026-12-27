@@ -23,6 +23,7 @@ use crate::does::row::BOOSTS;
 use crate::does::{BoostAmount, holds_a_formula};
 use crate::expression;
 use crate::keymap::EditorKey;
+use crate::landing;
 use crate::lists;
 use crate::names::title_of_file;
 use crate::picker::{self, PickedKey, RowSource};
@@ -728,6 +729,7 @@ fn keyed_line(
             let told = ("Kind", &Standing::Set { off: false }, entry_path);
             let kind_shown = field::FieldShown {
                 rect: kind.response.rect,
+                boxed: kind.response.rect,
                 beside: field::Beside::default(),
             };
             let said = picked.map(|picked| titles[picked].clone());
@@ -1389,7 +1391,7 @@ pub(super) fn entries(
                 remove = Some(name.clone());
             }
         });
-        cx.drawn(ui, &at, row.response.rect);
+        cx.drawn(ui, &at, landing::around(row.response.rect));
     }
     if let Some(name) = remove {
         held.remove(&name);
@@ -1471,7 +1473,7 @@ fn by_thing(
             }
         });
         let rect = row.response.rect;
-        cx.drawn(ui, &at, rect);
+        cx.drawn(ui, &at, landing::around(rect));
         told.push(ShownListRow {
             pointer: at,
             said: name_in(cx.project, table, key),
@@ -1658,7 +1660,7 @@ pub(crate) fn entry_of(
         held.remove(name);
         changed = FormChange::at(path);
     }
-    cx.drawn(ui, path, shown.rect);
+    cx.drawn(ui, path, shown.boxed);
     changed
 }
 

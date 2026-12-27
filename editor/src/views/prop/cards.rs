@@ -14,6 +14,7 @@ use super::{OutlineAct, doubt, outline_act};
 use crate::app::Editor;
 use crate::forms::{self, FormChange, FormCx};
 use crate::import::elsewhere;
+use crate::landing;
 use crate::names::title_of_file;
 use crate::project::ContentEdit;
 use crate::row_form;
@@ -277,7 +278,7 @@ fn outline_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
         editor
             .form
             .landing
-            .drawn(ui, key, pointer, shown.response.rect);
+            .drawn(ui, key, pointer, landing::around(shown.response.rect));
         if asks {
             controls::notice(ui, "The outline may not fit this model any more");
         }

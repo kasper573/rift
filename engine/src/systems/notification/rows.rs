@@ -196,8 +196,9 @@ pub(super) fn draw_captions(world: &mut World, gui: &egui::Context, top: f32) ->
     let width = measured
         .iter()
         .map(|(line, _, size)| {
-            let label = label_width(gui, &label_text(world, &line.label, line.replaced));
-            size.x.max(label)
+            let label = label_text(world, line);
+            size.x
+                .max(label.map_or(0.0, |label| label_width(gui, &label)))
         })
         .fold(0.0, f32::max)
         .min(room);
@@ -574,11 +575,13 @@ fn chip_area(
 
 fn caption_row(ui: &mut Ui, world: &World, line: &LabelledLine, size: Vec2) {
     ui.spacing_mut().item_spacing.y = LINE_GAP;
-    ui.label(
-        RichText::new(label_text(world, &line.label, line.replaced))
-            .font(label_font())
-            .color(WHITE.gamma_multiply(0.7)),
-    );
+    if let Some(label) = label_text(world, line) {
+        ui.label(
+            RichText::new(label)
+                .font(label_font())
+                .color(WHITE.gamma_multiply(0.7)),
+        );
+    }
     let clipped = Vec2::new(size.x, size.y.min(CAPTION_LINES_HIGH));
     let (rect, _) = ui.allocate_exact_size(clipped, Sense::hover());
     let mut text_ui = ui.new_child(
@@ -600,14 +603,10 @@ fn milestone_row(ui: &mut Ui, world: &World, line: &LabelledLine, row: TransitPo
     dusk::banner(ui, MILESTONE_RULE, |ui| {
         ui.spacing_mut().item_spacing.y = LINE_GAP;
         let shift = TSTransform::new(row.offset, row.scale);
-        let label = dusk::label(
-            ui,
-            &label_text(world, &line.label, line.replaced),
-            label_font(),
-            WHITE.gamma_multiply(0.85),
-            dusk::TEXT_SHADOW,
-            shift,
-        );
+        let label = label_text(world, line).map(|label| {
+            let ink = WHITE.gamma_multiply(0.85);
+            dusk::label(ui, &label, label_font(), ink, dusk::TEXT_SHADOW, shift)
+        });
         let words = line.text.plain(world.resource::<KeyNames>());
         let words = dusk::label(
             ui,
@@ -617,16 +616,20 @@ fn milestone_row(ui: &mut Ui, world: &World, line: &LabelledLine, row: TransitPo
             dusk::TEXT_SHADOW,
             shift,
         );
-        label.rect.union(words.rect)
+        label.map_or(words.rect, |label| label.rect.union(words.rect))
     })
 }
 
-fn label_text(world: &World, label: &str, replaced: u32) -> String {
-    match replaced {
-        0 => label.to_owned(),
-        replaced => messages::of(world.resource::<Content>())
-            .notification
-            .replaced_header(label, replaced),
+/// What stands over the words of `line`: nothing where the notice has no heading.
+fn label_text(world: &World, line: &LabelledLine) -> Option<String> {
+    let label = &line.label;
+    match line.replaced {
+        0 => Some(label.clone()).filter(|label| !label.is_empty()),
+        replaced => Some(
+            messages::of(world.resource::<Content>())
+                .notification
+                .replaced_header(label, replaced),
+        ),
     }
 }
 

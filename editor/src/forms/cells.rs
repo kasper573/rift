@@ -166,6 +166,9 @@ fn width_of(ui: &Ui, root: &Value, cell: &Cell) -> CellWidth {
             };
         }
     };
+    if schema::step_of(root, field).is_some() {
+        return CellWidth::Fixed(EACH_STEP);
+    }
     let schema = schema::non_null(root, field);
     if schema::stacks_of(root, field).is_some() {
         return CellWidth::Names {
@@ -199,6 +202,8 @@ fn width_of(ui: &Ui, root: &Value, cell: &Cell) -> CellWidth {
 
 const CELL_GAP: f32 = 6.0;
 const NUMBERED: f32 = 62.0;
+/// The numbers of a few steps, a comma between them.
+const EACH_STEP: f32 = 130.0;
 const LEAST_NAME: f32 = 96.0;
 const MOST_NAME: f32 = 280.0;
 const LEAST_TEXT: f32 = 70.0;
@@ -272,17 +277,25 @@ pub(super) fn labelled(
 ) -> FormChange {
     let mut changed = FormChange::default();
     for cell in cells {
-        if let Cell::Field((name, field)) = cell
+        if let Cell::Field(field) = cell
             && cells.len() > 1
         {
-            let label = schema::label(name, field).to_lowercase();
-            ui.add_space(CELL_GAP);
-            controls::on_box_line(ui, |ui| ui.label(face::small_faint(label)));
+            label(ui, cx, *field);
         }
         let cell = std::slice::from_ref(cell);
         changed |= show(ui, cx, (item, cell, room), entry, path);
     }
     changed
+}
+
+/// What the field `name` is called, on the line of its box, before it.
+pub(super) fn label(ui: &mut Ui, cx: &FormCx, (name, field): NamedField) {
+    ui.add_space(CELL_GAP);
+    let label = face::small_faint(schema::label(name, field).to_lowercase());
+    let label = controls::on_box_line(ui, |ui| ui.label(label)).inner;
+    if let Some(said) = super::explanation(cx.root, field) {
+        label.on_hover_text(said);
+    }
 }
 
 /// The control of the field `name` of the row `held`, which has one line for it.

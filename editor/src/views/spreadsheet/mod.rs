@@ -264,37 +264,35 @@ fn pick_columns(ui: &mut Ui, sheet: &SheetShown, view: &mut TableView) {
     }
     let typed = typed.trim().to_lowercase();
     let mut takes_first = entered && !typed.is_empty();
-    egui::ScrollArea::vertical()
-        .max_height(420.0)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            for column in sheet.columns.iter() {
-                if !column.title.to_lowercase().contains(&typed) {
-                    continue;
-                }
-                let mut on = view.columns.contains(&column.id);
-                let ticked = controls::check(ui, &mut on, column.title.as_str());
-                let entered = std::mem::take(&mut takes_first);
-                on ^= entered;
-                let changed = ticked.changed() || entered;
-                if let Some(about) = &column.about {
-                    ticked.on_hover_text(about);
-                }
-                let unit = column.unit_beside(&sheet.columns);
-                if changed && on {
-                    view.columns.push(column.id.clone());
-                    let unit = unit.filter(|unit| !view.columns.contains(&unit.id));
-                    view.columns.extend(unit.map(|unit| unit.id.clone()));
-                } else if changed {
-                    let unit = unit.map(|unit| &unit.id);
-                    view.columns
-                        .retain(|id| *id != column.id && Some(id) != unit);
-                    if let ColumnSource::Formula(formula) = &column.source {
-                        view.formulas.retain(|text| *text != formula.text);
-                    }
+    menu::list(420.0).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        for column in sheet.columns.iter() {
+            if !column.title.to_lowercase().contains(&typed) {
+                continue;
+            }
+            let mut on = view.columns.contains(&column.id);
+            let ticked = controls::check(ui, &mut on, column.title.as_str());
+            let entered = std::mem::take(&mut takes_first);
+            on ^= entered;
+            let changed = ticked.changed() || entered;
+            if let Some(about) = &column.about {
+                ticked.on_hover_text(about);
+            }
+            let unit = column.unit_beside(&sheet.columns);
+            if changed && on {
+                view.columns.push(column.id.clone());
+                let unit = unit.filter(|unit| !view.columns.contains(&unit.id));
+                view.columns.extend(unit.map(|unit| unit.id.clone()));
+            } else if changed {
+                let unit = unit.map(|unit| &unit.id);
+                view.columns
+                    .retain(|id| *id != column.id && Some(id) != unit);
+                if let ColumnSource::Formula(formula) = &column.source {
+                    view.formulas.retain(|text| *text != formula.text);
                 }
             }
-        });
+        }
+    });
 }
 
 fn begin_formula(editor: &mut Editor, table: &str, before: Option<String>) {
@@ -1348,7 +1346,7 @@ fn pick_word(ui: &mut Ui, words: &[(String, String)], held: Option<&str>) -> Cel
     }
     let mut picked = None;
     for (index, (word, called)) in words.iter().enumerate() {
-        let line = egui::Button::selectable(index == lit, face::body(called.as_str()))
+        let line = controls::lit_line(index == lit, face::body(called.as_str()))
             .min_size(Vec2::new(ui.available_width(), 0.0));
         if ui.add(line).clicked() {
             picked = Some(word.clone());

@@ -788,9 +788,7 @@ pub(crate) fn choose(
         told: Vec::new(),
     };
     ui.add_space(2.0);
-    let area = menu::list(LIST_HEIGHT)
-        .auto_shrink([false, true])
-        .id_salt(id.with("list"));
+    let area = menu::list(LIST_HEIGHT).across().id_salt(id.with("list"));
     // What makes a new thing stands over the list, in sight wherever the list is scrolled to.
     let over = usize::from(matches!(list.lines.first(), Some(Line::New)));
     let label = new.as_ref().map(|new| new.label.as_str());

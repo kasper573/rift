@@ -99,7 +99,7 @@ impl StepLine<'_> {
             let since = UnixMillis::from(SystemTime::now()).since(at.into());
             detail.push(words::ago(since.0));
         }
-        let button = egui::Button::selectable(
+        let button = controls::lit_line(
             self.next,
             (
                 mark.text(12.0).color(theme::MUTED),

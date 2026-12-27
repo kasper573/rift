@@ -311,7 +311,7 @@ impl LetterBox<'_> {
         };
         controls::slot_frame(&painter, rect, look);
         if self.marked {
-            controls::focus_ring(&painter, rect.shrink(1.0), 3.0);
+            controls::focus_ring(&painter, rect, 3.0);
         }
         let mark = if holds { Mark::Play } else { Mark::Plus };
         let ink = if holds { theme::ACCENT } else { theme::MUTED };

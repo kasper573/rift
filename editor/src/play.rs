@@ -857,7 +857,7 @@ fn who_to_play_as(editor: &Editor, ui: &mut Ui, all: egui::Id) -> Option<PlayAs>
     let characters = test_characters(editor);
     let mut picked = None;
     sheet::section(ui, "Play as");
-    let first = egui::Button::selectable(current.is_none(), first_class(editor))
+    let first = controls::lit_line(current.is_none(), first_class(editor))
         .right_text(face::small_faint("level 1"));
     let first = plays(editor, ui, |ui| ui.add(first));
     if first.clicked() {
@@ -883,7 +883,7 @@ fn who_to_play_as(editor: &Editor, ui: &mut Ui, all: egui::Id) -> Option<PlayAs>
         let rows = menu::list(MENU_TALLEST);
         rows.show(ui, |ui| {
             for character in last {
-                let row = egui::Button::selectable(
+                let row = controls::lit_line(
                     current.as_ref() == Some(&character.key),
                     title_of_file(&character.key),
                 )

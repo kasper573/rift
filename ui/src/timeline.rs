@@ -341,11 +341,12 @@ impl Timeline<'_> {
             ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, filter));
         }
         let painter = ui.painter_at(rect.expand(2.0));
-        painter.add(controls::row_marks(
-            rect.shrink(1.0),
-            response.hovered() || response.has_focus(),
-            row.open,
-        ));
+        let marks = controls::RowMarked {
+            hovered: response.hovered(),
+            selected: row.open,
+            focused: response.has_focus(),
+        };
+        painter.add(controls::row_marks(rect.shrink(1.0), marks));
         let mark = Rect::from_center_size(
             Pos2::new(rect.left() + 17.0, rect.center().y),
             Vec2::splat(16.0),

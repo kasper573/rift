@@ -16,12 +16,13 @@ pub struct RailEntry<'a> {
 }
 
 /// Draws `entries` down the room left, the last `at_foot` of them at its bottom, and answers each
-/// entry's response in their order.
+/// entry's response in their order. A rail that is `ringed` as a whole has no bar beside the ring.
 pub fn show(
     ui: &mut Ui,
     entries: &[RailEntry],
     lit: Option<usize>,
     at_foot: usize,
+    ringed: bool,
 ) -> Vec<Response> {
     let room = ui.available_rect_before_wrap();
     let above = entries.len().saturating_sub(at_foot);
@@ -39,7 +40,7 @@ pub fn show(
                 Pos2::new(room.left(), top),
                 Vec2::new(room.width(), entry_height),
             );
-            one(ui, rect, entry, lit == Some(index))
+            one(ui, rect, entry, lit == Some(index), ringed)
         })
         .collect()
 }
@@ -48,7 +49,7 @@ const ENTRY: f32 = 60.0;
 const ICON: f32 = 22.0;
 const BAR: f32 = 3.0;
 
-fn one(ui: &mut Ui, rect: Rect, entry: &RailEntry, lit: bool) -> Response {
+fn one(ui: &mut Ui, rect: Rect, entry: &RailEntry, lit: bool, ringed: bool) -> Response {
     let response = ui.interact(rect, ui.id().with(entry.label), Sense::click());
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, lit, entry.label));
@@ -61,7 +62,7 @@ fn one(ui: &mut Ui, rect: Rect, entry: &RailEntry, lit: bool) -> Response {
         Color32::TRANSPARENT
     };
     painter.rect_filled(rect, 0.0, fill);
-    if lit {
+    if lit && !ringed && !response.has_focus() {
         let bar = Rect::from_min_size(rect.min, Vec2::new(BAR, rect.height()));
         painter.rect_filled(bar, 0.0, ink::RUBRIC);
     }
@@ -81,7 +82,7 @@ fn one(ui: &mut Ui, rect: Rect, entry: &RailEntry, lit: bool) -> Response {
         color,
     );
     if response.has_focus() {
-        controls::focus_ring(painter, rect.shrink(2.0), controls::RADIUS);
+        controls::focus_ring(painter, rect, 0.0);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

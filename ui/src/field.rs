@@ -83,6 +83,8 @@ pub struct FieldRow<'a> {
 
 pub struct FieldShown {
     pub rect: Rect,
+    /// The box its value is set in.
+    pub boxed: Rect,
     pub beside: Beside,
 }
 
@@ -101,6 +103,7 @@ impl FieldRow<'_> {
         let above = self.room == FieldRoom::Named && beside_label < LEAST_NAME;
         let labels = if above { 0.0 } else { labels };
         let mut beside = Beside::default();
+        let mut boxed = Rect::NOTHING;
         let shown = ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let room = ui.available_width();
@@ -133,11 +136,11 @@ impl FieldRow<'_> {
                     self.label(ui, labels, CONTROL_HEIGHT);
                 }
                 let faded = matches!(self.state, FieldState::Inherited { .. });
-                ui.allocate_ui_with_layout(
+                let set = ui.allocate_ui_with_layout(
                     Vec2::new(width, CONTROL_HEIGHT),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        ui.set_width(width);
+                        ui.set_max_width(width);
                         ui.set_min_height(CONTROL_HEIGHT);
                         if let Some(instead) = instead {
                             ui.set_height(CONTROL_HEIGHT);
@@ -152,6 +155,7 @@ impl FieldRow<'_> {
                         control(ui);
                     },
                 );
+                boxed = set.response.rect;
                 let left = ui.available_width().max(NARROW_ASIDE);
                 beside = beside_of(ui, self.label, self.state, self.room, left);
             });
@@ -159,6 +163,7 @@ impl FieldRow<'_> {
         });
         FieldShown {
             rect: shown.response.rect,
+            boxed,
             beside,
         }
     }
@@ -426,7 +431,7 @@ fn answer(ui: &mut Ui, name: &str, yes: bool, on: bool) -> Response {
         ink,
     );
     if response.has_focus() {
-        controls::focus_ring(ui.painter(), rect, controls::RADIUS);
+        controls::focus_ring(ui.painter(), rect, corners);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -512,7 +517,7 @@ pub fn dropdown(
                     words.append(&format!("\n{about}"), 0.0, small);
                 }
                 words.wrap.max_width = least.max(ui.available_width()) - 16.0;
-                let row = egui::Button::selectable(picked == Some(index), words)
+                let row = controls::lit_line(picked == Some(index), words)
                     .wrap()
                     .min_size(Vec2::new(ui.available_width(), 0.0));
                 let row = ui.add(row);
@@ -547,12 +552,8 @@ pub fn unset(ui: &mut Ui, name: &str, words: &str, set: &str) -> bool {
 
 /// Rings the box at `rect` as holding what can't be.
 pub fn refuse(ui: &Ui, rect: Rect) {
-    ui.painter().rect_stroke(
-        rect,
-        controls::RADIUS,
-        egui::Stroke::new(1.5, theme::DANGER),
-        egui::StrokeKind::Inside,
-    );
+    let ring = controls::ring(rect, controls::RADIUS, theme::DANGER);
+    ui.painter().add(ring);
 }
 
 fn take_off(ui: &mut Ui, label: &str) -> Response {

@@ -1,4 +1,5 @@
 use engine::systems::area::AreaModuleKind;
+use ui::controls;
 use ui::egui;
 use ui::egui::{Color32, FontId, Rect, Response, RichText, Sense, Ui, Vec2};
 use ui::glyph;
@@ -19,7 +20,7 @@ pub(crate) fn shortcut_button<'a>(
 /// A line of a list to pick from, reading `label` after a kind's icon.
 pub(crate) fn kind_option(ui: &mut Ui, kind: KindIcon, label: &str, selected: bool) -> Response {
     let id = ui.id().with(("kind option", label));
-    let button = egui::Button::selectable(
+    let button = controls::lit_line(
         selected,
         (egui::Atom::custom(id, Vec2::splat(KIND_ICON)), label),
     );

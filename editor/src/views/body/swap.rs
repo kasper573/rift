@@ -4,6 +4,7 @@ use engine::core::content::ContentFile;
 use engine::systems::actor::body::BodyDef;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Id, Ui};
+use ui::input::InputField;
 use ui::{controls, face, form, input, list_row, menu};
 
 use super::page::{standing, told, with_page};
@@ -112,8 +113,8 @@ fn adder(ui: &mut Ui, body: &BodyDef) -> Option<(String, String)> {
 
 fn word(ui: &mut Ui, id: Id, hint: &str, first: bool) -> String {
     let mut typed = draft_of(ui, id).unwrap_or_default();
-    let field = egui::TextEdit::singleline(&mut typed).hint_text(hint);
-    let field = menu::typed_in(ui, |ui| ui.add(field.desired_width(WORD)));
+    let field = InputField::new(&mut typed).hint(hint).width(WORD);
+    let field = menu::typed_in(ui, |ui| field.show(ui));
     if field.changed() {
         set_draft(ui, id, &typed);
     }

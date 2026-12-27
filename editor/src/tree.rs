@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 use ui::chip;
+use ui::controls;
 use ui::drag;
 use ui::egui;
 use ui::ink;
@@ -880,6 +881,9 @@ fn rename_box(ui: &mut Ui, renaming: &mut Renaming, width: f32) -> Option<Rename
             .desired_width(width)
             .margin(egui::Margin::symmetric(2, 0)),
     );
+    if response.has_focus() {
+        controls::focus_ring(ui.painter(), response.rect, 0.0);
+    }
     if !renaming.focused {
         renaming.focused = true;
         response.request_focus();

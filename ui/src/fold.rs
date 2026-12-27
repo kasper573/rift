@@ -5,7 +5,7 @@ use egui::{Id, Label, Rect, Sense, Ui, WidgetInfo, WidgetType};
 use crate::face;
 use crate::field::{Beside, FieldRoom, FieldState, beside_of};
 use crate::glyph::{self, Mark};
-use crate::{controls, ends, panel, theme};
+use crate::{controls, ends, panel, sheet, theme};
 
 pub struct FoldCard<'a> {
     pub id: Id,
@@ -54,6 +54,7 @@ impl FoldCard<'_> {
             turned: false,
             beside: Beside::default(),
         };
+        let mut focused = false;
         let card = panel::tile_across(ui, self.marked, |ui| {
             let line = egui::Vec2::new(ui.available_width(), controls::CONTROL_HEIGHT);
             let (rect, _) = ui.allocate_exact_size(line, Sense::hover());
@@ -79,9 +80,7 @@ impl FoldCard<'_> {
                 },
             );
             shown.beside = aside;
-            if head.has_focus() {
-                controls::focus_ring(ui.painter(), rect.expand(2.0), controls::RADIUS);
-            }
+            focused = head.has_focus();
             shown.head = rect;
             shown.turned = head
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -99,7 +98,42 @@ impl FoldCard<'_> {
             }
         });
         shown.rect = card.response.rect;
+        if focused {
+            controls::focus_ring(ui.painter(), shown.rect, controls::RADIUS);
+        }
         shown
+    }
+
+    /// Shows what the card holds under a heading instead, always open: for a part of what stands on a
+    /// card already, which a box within the box would set apart from the parts beside it.
+    pub fn show_as_section<S: ?Sized>(
+        self,
+        ui: &mut Ui,
+        state: &mut S,
+        tools: impl FnOnce(&mut S, &mut Ui),
+        body: impl FnOnce(&mut S, &mut Ui),
+    ) -> FoldShown {
+        let shown = ui.scope(|ui| {
+            let top = ui.cursor().min;
+            let beside = sheet::section_with(ui, self.title, |ui| {
+                let beside = self.aside(ui);
+                tools(state, ui);
+                if let Some(said) = self.said {
+                    ui.label(face::small_faint(said));
+                }
+                beside
+            });
+            let across = egui::pos2(ui.max_rect().right(), ui.cursor().top());
+            body(state, ui);
+            (Rect::from_min_max(top, across), beside)
+        });
+        let (head, beside) = shown.inner;
+        FoldShown {
+            rect: shown.response.rect,
+            head,
+            turned: false,
+            beside,
+        }
     }
 
     /// The title's line, and whether the sentence stands on it: in a narrow column it goes on a

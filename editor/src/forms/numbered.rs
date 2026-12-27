@@ -6,6 +6,7 @@ use ui::egui::{self, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2};
 use ui::{controls, face, list_row, theme};
 
 use super::{FormChange, FormCx, Standing, error_line, report, values};
+use crate::landing;
 use crate::shown;
 use ui::field::{Beside, FieldAct, FieldRoom, FieldShown, FieldState, INHERITED, beside_of};
 
@@ -370,6 +371,7 @@ impl NumberedTable<'_> {
                     };
                     let shown = FieldShown {
                         rect: place,
+                        boxed: place,
                         beside: Beside::default(),
                     };
                     report(ui, cx, (&row.label, &stands, &at), said, &shown);
@@ -414,6 +416,7 @@ impl NumberedTable<'_> {
                 });
                 let shown = FieldShown {
                     rect: place,
+                    boxed: place,
                     beside: Beside::default(),
                 };
                 report(ui, cx, (&row.label, &stands, &at), said, &shown);
@@ -424,7 +427,8 @@ impl NumberedTable<'_> {
             controls::CONTROL_HEIGHT,
         );
         if !row.worked_out {
-            cx.drawn(ui, &row.at, Rect::from_min_size(top, boxes));
+            let boxes = Rect::from_min_size(top, boxes);
+            cx.drawn(ui, &row.at, landing::around(boxes));
         }
         typed
     }

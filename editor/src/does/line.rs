@@ -10,8 +10,9 @@ use engine::systems::messages::tags::TextRun;
 use strum::VariantArray;
 use ui::egui::{self, Id, TextEdit, Ui};
 use ui::face::{self, Face};
+use ui::glyph::Mark;
 use ui::going_on::{GoingOn, Way, WayListed, Ways, caret_in};
-use ui::{controls, ink, input, words};
+use ui::{controls, ink, input, list_row, theme, words};
 
 use crate::forms::{self, FormCx};
 use crate::shown::{self, ShownTalkLine};
@@ -510,7 +511,7 @@ pub(crate) fn line(
     let box_id = id.with("box");
     let now = |ui: &Ui| ui::draft::draft_of(ui, id).unwrap_or_else(|| shown.clone());
     let text = now(ui);
-    let styled = styles(ui, box_id, &text);
+    let styled = tools(ui, cx, (id, at), &text);
     let named = values_named(cx, at, &text);
     let typed_in = ui.memory(|memory| memory.has_focus(box_id)) && !just_pressed(ui, box_id);
     let mut pauses = Vec::new();
@@ -523,13 +524,13 @@ pub(crate) fn line(
             take_mark(ui, box_id, draft);
         }
         let going_on = GoingOn::begin(ui, box_id);
-        let shown = TextEdit::multiline(draft)
+        let edit = TextEdit::multiline(draft)
             .id(box_id)
             .desired_rows(2)
             .desired_width(f32::INFINITY)
             .lock_focus(going_on.holds_keys())
-            .layouter(&mut layouter)
-            .show(ui);
+            .layouter(&mut layouter);
+        let shown = input::ringed(ui, |ui| edit.show(ui), |shown| &shown.response.response);
         let at_letter = |at: usize| {
             let letter = shown.galley.pos_from_cursor(egui::text::CCursor::new(at));
             letter.translate(shown.galley_pos.to_vec2())
@@ -552,22 +553,18 @@ pub(crate) fn line(
     if let Err(wrong) = &read {
         ui::field::refusal(ui, wrong);
     }
-    let text = now(ui);
-    let paused = match styled {
-        None => pause_at_hand(ui, cx, (id, at), &text),
-        Some(_) => None,
-    };
+    forms::error_line(ui, cx, &pause_path(at));
     if shown::probed(ui.ctx()) {
         shown::talk_line(
             ui.ctx(),
             ShownTalkLine {
                 pointer: at.to_owned(),
-                text,
+                text: now(ui),
                 pauses,
             },
         );
     }
-    let written = Line::typed(&styled.or(paused).or(typed)?).source();
+    let written = Line::typed(&styled.or(typed)?).source();
     cx.state.accept(at);
     (written != source).then_some(written)
 }
@@ -622,9 +619,37 @@ fn mark_in(ui: &Ui, id: Id, marked: Range<usize>) {
     ui.data_mut(|data| data.insert_temp(id.with("marked"), marked));
 }
 
+/// What stands over the box of the line `id` at `path`: how the words marked in it look and sound,
+/// and at the other end the pause where its caret stands. The line once one of them changed it.
+fn tools(ui: &mut Ui, cx: &mut FormCx, (id, path): (Id, &str), text: &str) -> Option<String> {
+    let box_id = id.with("box");
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let styled = styles(ui, box_id, text);
+        if ui.available_size_before_wrap().x < PAUSE_ROOM {
+            ui.end_row();
+        }
+        let left = ui.available_size_before_wrap().x;
+        ui.add_space((left - PAUSE_ROOM).max(0.0));
+        let room = egui::vec2(PAUSE_ROOM, controls::CONTROL_HEIGHT);
+        let at_end = egui::Layout::right_to_left(egui::Align::Center);
+        let paused = ui.allocate_ui_with_layout(room, at_end, |ui| {
+            ui.set_min_width(PAUSE_ROOM);
+            match pause_at(ui, box_id, text) {
+                Some(place) => pause_at_hand(ui, cx, (id, path), text, place),
+                None => pause_adder(ui, box_id, text),
+            }
+        });
+        styled.or(paused.inner)
+    })
+    .inner
+}
+
+/// The room of the pause at the caret, whether one stands there or may be put there.
+const PAUSE_ROOM: f32 = 116.0;
+
 /// The style of each sort that the words marked in the box `id` wear, all of `text` where none are
-/// marked, each to be changed or taken off, and what puts a pause at the caret: the line once one
-/// of them did.
+/// marked, each to be changed or taken off: the line once one of them was.
 fn styles(ui: &mut Ui, id: Id, text: &str) -> Option<String> {
     let mut held = cells(text);
     let marked = marked_in(ui, id).filter(|marked| !marked.is_empty());
@@ -635,52 +660,56 @@ fn styles(ui: &mut Ui, id: Id, text: &str) -> Option<String> {
     };
     let places: Vec<usize> = (0..held.len()).filter(|at| is_marked(&held[*at])).collect();
     let mut picked = None;
-    let mut pauses = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        for sort in Worn::VARIANTS.iter().copied() {
-            let mut worn = places.iter().map(|at| sort.among(&held[*at].fx));
-            let first = worn.next().flatten();
-            let all = first.filter(|_| worn.all(|other| other == first));
-            if let Some(to) = style_box(ui, id, sort, all) {
-                picked = Some((sort, to));
-            }
+    for sort in Worn::VARIANTS.iter().copied() {
+        let mut worn = places.iter().map(|at| sort.among(&held[*at].fx));
+        let first = worn.next().flatten();
+        let all = first.filter(|_| worn.all(|other| other == first));
+        if let Some(to) = style_box(ui, id, sort, all) {
+            picked = Some((sort, to));
         }
-        pauses = controls::button(ui, "Pause").clicked();
-    });
-    if let Some((sort, to)) = picked {
-        for at in &places {
-            let fx = &mut held[*at].fx;
-            fx.retain(|worn| Worn::of(worn) != Some(sort));
-            fx.extend(to);
-            fx.sort_by_key(sort_of);
-        }
-        let text = Line::of(&held).shown();
-        if let (Some(_), Some(first), Some(last)) = (marked, places.first(), places.last()) {
-            let now = cells(&text);
-            mark_in(ui, id, now[*first].at.start..now[*last].at.end);
-        }
-        return Some(text);
     }
-    if pauses {
-        let caret = marked_in(ui, id).map_or(usize::MAX, |marked| marked.end);
-        let at = held.iter().position(|cell| caret < cell.at.end);
-        let at = at.unwrap_or(held.len());
-        held.insert(
-            at,
-            Cell {
-                is: CellIs::Pause(PAUSES_FOR),
-                fx: Vec::new(),
-                at: 0..0,
-            },
-        );
-        let text = Line::of(&held).shown();
-        to_mark(ui, id, &text, at);
-        ui.data_mut(|data| data.insert_temp(pause_asked_id(id), true));
-        return Some(text);
+    let (sort, to) = picked?;
+    for at in &places {
+        let fx = &mut held[*at].fx;
+        fx.retain(|worn| Worn::of(worn) != Some(sort));
+        fx.extend(to);
+        fx.sort_by_key(sort_of);
     }
-    None
+    let text = Line::of(&held).shown();
+    if let (Some(_), Some(first), Some(last)) = (marked, places.first(), places.last()) {
+        let now = cells(&text);
+        mark_in(ui, id, now[*first].at.start..now[*last].at.end);
+    }
+    Some(text)
 }
+
+/// What puts a pause where the caret of the box `id` stands, or at the end of `text` before it has
+/// stood in it: the line once it did.
+fn pause_adder(ui: &mut Ui, id: Id, text: &str) -> Option<String> {
+    let adder = list_row::adder(ui, true, "Pause").on_hover_text("Pause where the caret stands");
+    if !adder.clicked() {
+        return None;
+    }
+    let mut held = cells(text);
+    let caret = marked_in(ui, id).map_or(usize::MAX, |marked| marked.end);
+    let at = held.iter().position(|cell| caret < cell.at.end);
+    let at = at.unwrap_or(held.len());
+    held.insert(
+        at,
+        Cell {
+            is: CellIs::Pause(PAUSES_FOR),
+            fx: Vec::new(),
+            at: 0..0,
+        },
+    );
+    let text = Line::of(&held).shown();
+    to_mark(ui, id, &text, at);
+    ui.data_mut(|data| data.insert_temp(pause_asked_id(id), true));
+    Some(text)
+}
+
+/// How wide the box of a pause's length is.
+const LENGTH: f32 = 60.0;
 
 /// How long a pause is until its length is typed, in seconds.
 const PAUSES_FOR: f32 = 0.5;
@@ -697,40 +726,40 @@ fn to_mark(ui: &Ui, id: Id, text: &str, place: usize) {
     }
 }
 
-/// The box of the styles of one sort, showing `worn`: what is worn once one was picked, none where
-/// that was the one worn already.
+/// The box of the styles of one sort, showing `worn`, or the sort where none is: what is worn once
+/// one was picked, none where that was the one worn already.
 fn style_box(ui: &mut Ui, id: Id, sort: Worn, worn: Option<TextFx>) -> Option<Option<TextFx>> {
     let choices = sort.choices();
     let named = |tag: &str| words::capitalised(tag);
-    let shown = choices.iter().find(|(fx, _)| Some(*fx) == worn);
-    let shown = match shown {
-        Some((_, tag)) => face::body(named(tag)),
-        None => face::small_faint("none"),
+    let styled = |(fx, tag): &(TextFx, &str)| {
+        let color = match fx {
+            TextFx::Ink(of) => of.prose().on(ink::Ground::Paper),
+            _ => ink::INK,
+        };
+        face::body(named(tag)).color(color)
     };
-    ui.label(face::small_faint(sort.title()));
+    let shown = choices.iter().find(|(fx, _)| Some(*fx) == worn);
+    let shown = shown.map_or_else(|| theme::muted(sort.title()), styled);
+    let names = choices.iter().map(|(_, tag)| named(tag));
     let mut picked = None;
     controls::combo(id.with(sort.title()))
         .named(sort.title())
-        .width(STYLE)
-        .truncate()
+        .width(0.0)
+        .fitting(names.chain([sort.title().to_owned()]))
         .selected_text(shown)
         .show_ui(ui, |ui| {
-            for (fx, tag) in &choices {
+            for choice @ (fx, _) in &choices {
                 let on = Some(*fx) == worn;
-                let color = match fx {
-                    TextFx::Ink(of) => of.prose().on(ink::Ground::Paper),
-                    _ => ink::INK,
-                };
-                let title = face::body(named(tag)).color(color);
+                let title = styled(choice);
                 if ui.selectable_label(on, title).clicked() {
                     picked = Some((!on).then_some(*fx));
                 }
             }
-        });
+        })
+        .response
+        .on_hover_text(sort.title());
     picked
 }
-
-const STYLE: f32 = 96.0;
 
 /// Takes the mark beside the caret of the box `id` out of `draft` whole, where the key that
 /// takes a character off would break it.
@@ -755,44 +784,50 @@ fn take_mark(ui: &Ui, id: Id, draft: &mut String) {
     mark_in(ui, id, mark.start..mark.start);
 }
 
-/// The length of the pause the caret stands in, typed over, and what takes the pause off: the
+/// Which of what `text` holds is the pause that the caret of the box `id` stands in.
+fn pause_at(ui: &Ui, id: Id, text: &str) -> Option<usize> {
+    let caret = marked_in(ui, id).filter(Range::is_empty)?.start;
+    let within = |mark: &Cell| mark.at.start < caret && caret < mark.at.end;
+    let is_pause = |cell: &Cell| matches!(cell.is, CellIs::Pause(_)) && within(cell);
+    cells(text).iter().position(is_pause)
+}
+
+fn pause_path(path: &str) -> String {
+    format!("{path}/pause")
+}
+
+/// The length of the pause at `place` of `text`, typed over, and what takes the pause off: the
 /// line once one of them did.
 fn pause_at_hand(
     ui: &mut Ui,
     cx: &mut FormCx,
     (id, path): (Id, &str),
     text: &str,
+    place: usize,
 ) -> Option<String> {
     let box_id = id.with("box");
-    let caret = marked_in(ui, box_id).filter(Range::is_empty)?.start;
     let mut held = cells(text);
-    let within = |mark: &Cell| mark.at.start < caret && caret < mark.at.end;
-    let place = held.iter().position(within)?;
     let CellIs::Pause(seconds) = held[place].is else {
         return None;
     };
-    let path = format!("{path}/pause");
+    let path = pause_path(path);
     let asked = ui
         .data_mut(|data| data.remove_temp::<bool>(pause_asked_id(box_id)))
         .is_some();
-    let mut gone = false;
-    let mut typed = None;
-    ui.horizontal(|ui| {
-        ui.label(face::small_faint("Pause"));
-        ui.scope(|ui| {
-            ui.set_max_width(STYLE);
-            let length = words::figure(seconds);
-            typed = forms::boxed(ui, cx, id.with("pause"), &length, &path, |ui, draft| {
-                let response = input::InputField::new(draft).unit("s").show(ui);
-                if asked {
-                    response.request_focus();
-                }
-                response
-            });
-        });
-        gone = controls::remove(ui, "Remove the pause").clicked();
+    // What takes the whole line off stands right past the end of this row.
+    ui.add_space(12.0);
+    let gone = controls::remove(ui, "Remove the pause").clicked();
+    let length = words::figure(seconds);
+    let typed = forms::boxed(ui, cx, id.with("pause"), &length, &path, |ui, draft| {
+        let field = input::InputField::new(draft).unit("s").width(LENGTH);
+        let response = field.show(ui);
+        if asked {
+            response.request_focus();
+        }
+        response
     });
-    forms::error_line(ui, cx, &path);
+    ui.label(Mark::Pause.text(13.0).color(theme::MUTED))
+        .on_hover_text("How long it pauses here");
     if gone {
         let at = held.remove(place).at.start;
         mark_in(ui, box_id, at..at);

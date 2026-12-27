@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use engine::core::content::name_of;
 use engine::core::gui;
-use engine::systems::probe::{EditorListChip, EditorListShown};
+use engine::systems::probe::{EditorListChip, EditorListShown, EditorRegion};
 use strum::VariantArray;
 use ui::egui::text::LayoutJob;
 use ui::egui::{self, Align, Id, Layout, Ui};
@@ -28,6 +28,7 @@ use crate::naming;
 use crate::row_form;
 use crate::rows;
 use crate::scenes::WindowMenu;
+use crate::shell;
 use crate::shown::{self, ShownSection};
 use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, ThingAction};
@@ -137,7 +138,8 @@ fn title(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
         } else {
             let button = egui::Button::new(titled(list.title, &count))
                 .right_text(Mark::CaretDown.text(11.0).color(ink::INK2))
-                .frame_when_inactive(false);
+                .frame_when_inactive(false)
+                .stroke(egui::Stroke::NONE);
             let response = ui.add(button);
             shown::list_head(ui.ctx(), |head| head.title = response.rect);
             response.widget_info(|| {
@@ -151,7 +153,7 @@ fn title(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
             egui::Popup::menu(&response).show(|ui| {
                 ui.set_min_width(230.0);
                 for other in &others {
-                    let row = egui::Button::selectable(*other == list, other.title)
+                    let row = controls::lit_line(*other == list, other.title)
                         .right_text(words::thousands(other.count(&index)));
                     if ui.add(row).clicked() {
                         picked = Some(*other);
@@ -674,7 +676,8 @@ pub(crate) fn rail(editor: &mut Editor, ui: &mut Ui) -> Vec<ShownSection> {
         })
         .collect();
     let at = lit.and_then(|lit| EditorSection::VARIANTS.iter().position(|one| *one == lit));
-    let drawn = ui::rail::show(ui, &entries, at, 1);
+    let ringed = shell::stopped_at(ui.ctx(), EditorRegion::Rail);
+    let drawn = ui::rail::show(ui, &entries, at, 1, ringed);
     for (section, response) in EditorSection::VARIANTS.iter().zip(&drawn) {
         if response.clicked() {
             press_section(editor, ui.ctx(), *section);

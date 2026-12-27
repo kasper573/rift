@@ -827,6 +827,17 @@ impl Project {
             .or_else(|| self.files.json(&fields_file(path)))
     }
 
+    /// The value at `pointer` of the fields of the content file at `path`, laid as [`Self::laid_json`]
+    /// lays them: there however little else of the file reads.
+    pub(crate) fn laid_value<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        pointer: &str,
+    ) -> Option<T> {
+        let laid = self.laid_json(path)?;
+        self.reader().from_json(laid.pointer(pointer)?).ok()
+    }
+
     /// What reads the files as they stand now: the paths their references are ids among.
     pub fn reader(&self) -> Arc<FolderReader> {
         self.typed.reader(&self.files)

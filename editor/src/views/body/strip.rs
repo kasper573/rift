@@ -466,7 +466,7 @@ fn table(
             for (of, at) in marks_of(marks) {
                 let row = ui.horizontal(|ui| {
                     ui.label(of.icon().text(13.0).color(theme::MUTED));
-                    ui.selectable_label(marked == Some(of), of.word())
+                    ui.add(controls::lit_line(marked == Some(of), of.word()))
                 });
                 if row.inner.clicked() {
                     editor.views.body.views.view_mut(key).strip.marked = Some(of);

@@ -80,6 +80,35 @@ fn a_field_says_the_whole_of_a_label_longer_than_its_column() {
     }
 }
 
+/// The mark that takes a value off stands right after the box it takes it off, however much of the
+/// row the box leaves free.
+#[test]
+fn what_takes_a_value_off_stands_beside_its_box_however_narrow_that_is() {
+    for room in [FieldRoom::Page, FieldRoom::Spread, FieldRoom::Narrow] {
+        let ctx = context();
+        for wide in [40.0, 120.0] {
+            let mut gap = f32::NAN;
+            frame(&ctx, Vec::new(), |ui| {
+                let row = FieldRow {
+                    label: "Voice",
+                    about: None,
+                    state: FieldState::Set { off: true },
+                    refused: None,
+                    width: None,
+                    room,
+                };
+                let mut held = Rect::NOTHING;
+                let shown = row.show(ui, |ui| {
+                    let size = Vec2::new(wide, ui::controls::CONTROL_HEIGHT);
+                    held = ui.allocate_exact_size(size, egui::Sense::click()).0;
+                });
+                gap = shown.beside.mark.expect("a mark").left() - held.right();
+            });
+            assert!((0.0..=16.0).contains(&gap), "{room:?}, {wide} wide: {gap}");
+        }
+    }
+}
+
 /// A row of a list is at hand once it is pressed, on its grip as anywhere else on it: marked, with
 /// the keys its own.
 #[test]

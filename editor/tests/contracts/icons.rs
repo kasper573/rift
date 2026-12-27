@@ -29,6 +29,7 @@ fn a_small_image_or_a_content_file_naming_a_picture_stands_in_for_its_icon() {
             .asset("cap.png", png(16, 16))
             .asset("map.png", png(128, 96))
             .item("cap", json!({ "category": "material" }))
+            .item("hat", json!({ "category": "no such category" }))
             .area("field", &testkit::Map::open(4, 4), json!([])),
     );
     let mut thumbs = Thumbnails::default();
@@ -44,6 +45,11 @@ fn a_small_image_or_a_content_file_naming_a_picture_stands_in_for_its_icon() {
         preview(&testkit::path("item", "cap")).map(|cap| cap.size()),
         Some(egui::vec2(32.0, 32.0)),
         "an item stands in by the picture it names"
+    );
+    assert_eq!(
+        preview(&testkit::path("item", "hat")).map(|hat| hat.size()),
+        Some(egui::vec2(32.0, 32.0)),
+        "an item with a problem elsewhere keeps its picture"
     );
     let field = testkit::path("area", "field");
     assert!(
@@ -61,7 +67,9 @@ fn a_small_image_or_a_content_file_naming_a_picture_stands_in_for_its_icon() {
 /// `game` written to a scratch folder and opened, loaded through.
 fn open(game: Game) -> (tempfile::TempDir, Project) {
     let scratch = tempfile::tempdir().expect("scratch");
-    let project = support::open(game, &scratch).project.expect("a project");
+    let project = support::open_as_is(game, &scratch)
+        .project
+        .expect("a project");
     (scratch, project)
 }
 

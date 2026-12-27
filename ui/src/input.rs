@@ -437,7 +437,7 @@ pub fn clearable_search(ui: &mut Ui, text: &mut String, hint: &str, clear: &str)
 
 /// The input box a field sits in, beside its `unit`: an [`InputField`]'s, or one framing a field
 /// of its own (a search, a line of styled text, a value shown where it can't be typed). A line of
-/// it stands as tall as every control, and focus turns its border, never drawing outside it.
+/// it stands as tall as every control, and focus rings it on its border, never outside it.
 pub fn boxed(ui: &mut Ui, unit: Option<&str>, field: impl FnOnce(&mut Ui) -> Response) -> Response {
     let focused_id = ui.ctx().memory(|m| m.focused());
     let mut framed = frame().begin(ui);
@@ -457,11 +457,25 @@ pub fn boxed(ui: &mut Ui, unit: Option<&str>, field: impl FnOnce(&mut Ui) -> Res
         })
         .inner
     };
+    let framed = framed.end(ui);
     if focused_id == Some(response.id) || response.has_focus() {
-        framed.frame.stroke.color = controls::FOCUS;
+        controls::focus_ring(ui.painter(), framed.rect, controls::RADIUS);
     }
-    framed.end(ui);
     response
+}
+
+/// Draws with `show` a text box that frames itself, the one of what it answers that `typed_in` tells,
+/// and rings it as [`boxed`] rings its field while it has the keyboard.
+pub fn ringed<R>(
+    ui: &mut Ui,
+    show: impl FnOnce(&mut Ui) -> R,
+    typed_in: impl FnOnce(&R) -> &Response,
+) -> R {
+    let framed = ui.scope(show);
+    if typed_in(&framed.inner).has_focus() {
+        controls::focus_ring(ui.painter(), framed.response.rect, controls::RADIUS);
+    }
+    framed.inner
 }
 
 /// A box of text that runs on, two rows tall until it is dragged taller by its corner: what doesn't

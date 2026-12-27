@@ -4,6 +4,7 @@ use ui::dialog;
 use ui::egui;
 use ui::form;
 use ui::input;
+use ui::menu;
 use ui::theme;
 
 use engine::core::content::valid_name;
@@ -199,47 +200,44 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                     dialog.picked = Some(pickable[to].to_owned());
                 }
                 let mut told: Vec<ShownPickerRow> = Vec::new();
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for (key, shown) in &listed {
-                            let kind = match &dialog.then {
-                                PickRowThen::MoveInto { .. } | PickRowThen::MoveNodes { .. } => {
-                                    Mark::Folder.into()
+                menu::list(320.0).across().show(ui, |ui| {
+                    for (key, shown) in &listed {
+                        let kind = match &dialog.then {
+                            PickRowThen::MoveInto { .. } | PickRowThen::MoveNodes { .. } => {
+                                Mark::Folder.into()
+                            }
+                            PickRowThen::UseInstead(_) | PickRowThen::PointTo { .. } => {
+                                match rules::table_of_thing(key) {
+                                    Some(table) => icons::of_table(table),
+                                    None => icons::of_media(key),
                                 }
-                                PickRowThen::UseInstead(_) | PickRowThen::PointTo { .. } => {
-                                    match rules::table_of_thing(key) {
-                                        Some(table) => icons::of_table(table),
-                                        None => icons::of_media(key),
-                                    }
-                                }
-                            };
-                            let picked = dialog.picked.as_deref() == Some(key.as_str());
-                            let response = widgets::kind_option(ui, kind, shown, picked);
-                            told.push(ShownPickerRow {
-                                group: None,
-                                name: shown.clone(),
-                                apart: None,
-                                file: Some(key.clone()),
-                                lit: picked,
-                                rect: response.rect,
-                            });
-                            if picked && step.is_some() {
-                                response.scroll_to_me(None);
                             }
-                            if response.clicked() {
-                                dialog.picked = Some(key.clone());
-                            }
-                            if response.double_clicked() {
-                                dialog.picked = Some(key.clone());
-                                outcome = Some(true);
-                            }
+                        };
+                        let picked = dialog.picked.as_deref() == Some(key.as_str());
+                        let response = widgets::kind_option(ui, kind, shown, picked);
+                        told.push(ShownPickerRow {
+                            group: None,
+                            name: shown.clone(),
+                            apart: None,
+                            file: Some(key.clone()),
+                            lit: picked,
+                            rect: response.rect,
+                        });
+                        if picked && step.is_some() {
+                            response.scroll_to_me(None);
                         }
-                        if listed.is_empty() {
-                            ui.label(theme::muted("nothing matches"));
+                        if response.clicked() {
+                            dialog.picked = Some(key.clone());
                         }
-                    });
+                        if response.double_clicked() {
+                            dialog.picked = Some(key.clone());
+                            outcome = Some(true);
+                        }
+                    }
+                    if listed.is_empty() {
+                        ui.label(theme::muted("nothing matches"));
+                    }
+                });
                 if shown::probed(ui.ctx()) {
                     let in_sight = ui.clip_rect();
                     told.retain(|row| in_sight.intersects(row.rect));

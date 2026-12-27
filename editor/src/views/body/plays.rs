@@ -14,7 +14,7 @@ use engine::systems::actor::stance::{StanceId, StanceRow};
 use serde_json::Value;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, EventFilter, Rect, Sense, Stroke, Ui, Vec2};
-use ui::input;
+use ui::input::{self, InputField};
 use ui::list_row::{self, ListRow, RowAct};
 use ui::{controls, face, form, menu, theme, words};
 
@@ -181,7 +181,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
             "hurt, sit, rest, sleep and {}",
             words::counted(moves, "move")
         );
-        let fold = ui.selectable_label(unfolded, face::small(words));
+        let fold = ui.add(controls::lit_line(unfolded, face::small(words)));
         if fold.clicked() {
             editor.views.body.views.view_mut(key).unfolded = !unfolded;
         }
@@ -591,7 +591,7 @@ fn open_cell(
             let shown = row.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let lit = on_strip.as_ref() == Some(clip);
-                    if ui.selectable_label(lit, clip.as_str()).clicked() {
+                    if ui.add(controls::lit_line(lit, clip.as_str())).clicked() {
                         acts.push(PlayAct::Show(clip.clone()));
                     }
                     if lit {
@@ -762,53 +762,51 @@ fn clip_picker(
     let played: BTreeSet<&ClipName> = body.clips().into_iter().map(|(_, clip)| clip).collect();
     let mut picked = None;
     let mut first = None;
-    egui::ScrollArea::vertical()
-        .max_height(340.0)
-        .show(ui, |ui| {
-            for (used, heading) in [(false, "Nothing plays these"), (true, "Played already")] {
-                let found = clips.iter().filter(|clip| {
-                    played.contains(&clip.name) == used
-                        && !held.contains(&clip.name)
-                        && (typed.is_empty() || clip.name.as_str().to_lowercase().contains(&typed))
-                });
-                let found: Vec<&BodyClip> = found.collect();
-                if found.is_empty() {
-                    continue;
+    menu::list(340.0).show(ui, |ui| {
+        for (used, heading) in [(false, "Nothing plays these"), (true, "Played already")] {
+            let found = clips.iter().filter(|clip| {
+                played.contains(&clip.name) == used
+                    && !held.contains(&clip.name)
+                    && (typed.is_empty() || clip.name.as_str().to_lowercase().contains(&typed))
+            });
+            let found: Vec<&BodyClip> = found.collect();
+            if found.is_empty() {
+                continue;
+            }
+            ui.label(egui::RichText::new(heading).strong());
+            told.groups.push((heading.to_owned(), found.len()));
+            let mut file = None;
+            for clip in found {
+                if file != Some(&clip.file) {
+                    file = Some(&clip.file);
+                    ui.label(face::small_faint(file_apart(clips, clip)));
                 }
-                ui.label(egui::RichText::new(heading).strong());
-                told.groups.push((heading.to_owned(), found.len()));
-                let mut file = None;
-                for clip in found {
-                    if file != Some(&clip.file) {
-                        file = Some(&clip.file);
-                        ui.label(face::small_faint(file_apart(clips, clip)));
-                    }
-                    let lit = first.is_none() && !typed.is_empty();
-                    first.get_or_insert_with(|| clip.name.clone());
-                    let row = ui.selectable_label(lit, clip.name.as_str());
-                    if row.clicked() {
-                        picked = Some(clip.name.clone());
-                    }
-                    let in_sight = row.rect.intersect(ui.clip_rect());
-                    if in_sight.is_positive() {
-                        let name = clip.name.as_str().to_lowercase();
-                        let alike = (clips.iter())
-                            .filter(|other| other.name.as_str().to_lowercase() == name);
-                        told.rows.push(ShownPickerRow {
-                            group: Some(heading.to_owned()),
-                            name: clip.name.to_string(),
-                            apart: (alike.count() > 1).then(|| file_apart(clips, clip)),
-                            file: Some(clip.file.as_str().to_owned()),
-                            lit,
-                            rect: in_sight,
-                        });
-                    }
+                let lit = first.is_none() && !typed.is_empty();
+                first.get_or_insert_with(|| clip.name.clone());
+                let row = ui.add(controls::lit_line(lit, clip.name.as_str()));
+                if row.clicked() {
+                    picked = Some(clip.name.clone());
+                }
+                let in_sight = row.rect.intersect(ui.clip_rect());
+                if in_sight.is_positive() {
+                    let name = clip.name.as_str().to_lowercase();
+                    let alike =
+                        (clips.iter()).filter(|other| other.name.as_str().to_lowercase() == name);
+                    told.rows.push(ShownPickerRow {
+                        group: Some(heading.to_owned()),
+                        name: clip.name.to_string(),
+                        apart: (alike.count() > 1).then(|| file_apart(clips, clip)),
+                        file: Some(clip.file.as_str().to_owned()),
+                        lit,
+                        rect: in_sight,
+                    });
                 }
             }
-            if first.is_none() {
-                form::hint(ui, "None of its files holds a clip of that name.");
-            }
-        });
+        }
+        if first.is_none() {
+            form::hint(ui, "None of its files holds a clip of that name.");
+        }
+    });
     told.rect = ui.min_rect();
     shown::picker(ui.ctx(), told);
     if confirmed {
@@ -852,7 +850,7 @@ fn add_play(ui: &mut Ui, body: &BodyDef) -> Option<PlayName> {
             }
             let mut typed = draft_of(ui, id).unwrap_or_default();
             let field = menu::typed_in(ui, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut typed).hint_text("Its name"))
+                InputField::new(&mut typed).hint("Its name").show(ui)
             });
             if field.changed() {
                 set_draft(ui, id, &typed);

@@ -139,7 +139,7 @@ pub(super) fn row(
         let lit = pressed.hovered() || view.carried == Some(index);
         paint_chip(&painter, *chip, (index, spell), chosen, lit);
         if chosen && focus.has_focus() {
-            controls::focus_ring(&painter, chip.expand(2.0), controls::RADIUS);
+            controls::focus_ring(&painter, *chip, controls::RADIUS);
         }
         if chosen && spells.len() > 1 {
             let cross = cross_of(*chip);

@@ -184,6 +184,7 @@ impl ListRow<'_> {
                 ..EventFilter::default()
             };
             ui.memory_mut(|memory| memory.set_focus_lock_filter(itself.id, filter));
+            controls::focus_ring(ui.painter(), rect, controls::RADIUS);
         }
         itself.has_focus()
     }

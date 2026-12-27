@@ -11,6 +11,7 @@ use engine::core::units::Meters;
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::{Area, AreaDef, AreaModule};
 use engine::systems::region::Whereabouts;
+use ui::controls::CONTROL_HEIGHT;
 use ui::egui::{Align, Label, Layout, TextStyle, TextWrapMode, Ui, WidgetText};
 use ui::input::NumberField;
 use ui::{menu, theme, words};
@@ -21,7 +22,10 @@ use crate::forms;
 use crate::names::Naming;
 
 /// How high the readout stands under the stage.
-pub const HEIGHT: f32 = 24.0;
+pub const HEIGHT: f32 = CONTROL_HEIGHT + 2.0 * MARGIN;
+
+/// How far its boxes keep from the lines over and under it.
+const MARGIN: f32 = 3.0;
 
 /// What the readout says of the stage, as the frame before found it.
 #[derive(Default)]
@@ -100,6 +104,9 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &
     });
 }
 
+/// How tall the list of a shape's corners grows before it scrolls.
+const CORNERS_TALLEST: f32 = 320.0;
+
 /// How far the readout's words keep from its ends.
 const EDGE: f32 = 8.0;
 
@@ -142,30 +149,33 @@ fn selected(
         let said = format!("{} corner{}", corners.len(), words::plural(corners.len()));
         menu::button(ui, said, |ui| {
             ui.set_min_width(200.0);
-            for (nth, corner) in corners.iter().enumerate() {
-                let (mut x, mut y) = (corner.x, corner.y);
-                ui.horizontal(|ui| {
-                    let name = format!("{}", nth + 1);
-                    if lit == Some(nth) {
-                        ui.label(theme::strong(name));
-                    } else {
-                        ui.label(theme::muted(name));
-                    }
-                    if NumberField::of(("corner", nth), [&mut x, &mut y])
-                        .unit("m")
-                        .width(64.0)
-                        .show(ui)
-                    {
-                        let mut moved = module.clone();
-                        if let Some(point) =
-                            corners_mut(&mut moved, piece).and_then(|held| held.get_mut(nth))
-                        {
-                            *point = Pos::new(x, y);
+            menu::list(CORNERS_TALLEST).show(ui, |ui| {
+                for (nth, corner) in corners.iter().enumerate() {
+                    let (mut x, mut y) = (corner.x, corner.y);
+                    ui.horizontal(|ui| {
+                        let name = format!("{}", nth + 1);
+                        if lit == Some(nth) {
+                            ui.label(theme::strong(name));
+                        } else {
+                            ui.label(theme::muted(name));
                         }
-                        changed = Some(moved);
-                    }
-                });
-            }
+                        if NumberField::of(("corner", nth), [&mut x, &mut y])
+                            .unit("m")
+                            .width(64.0)
+                            .widening()
+                            .show(ui)
+                        {
+                            let mut moved = module.clone();
+                            if let Some(point) =
+                                corners_mut(&mut moved, piece).and_then(|held| held.get_mut(nth))
+                            {
+                                *point = Pos::new(x, y);
+                            }
+                            changed = Some(moved);
+                        }
+                    });
+                }
+            });
         });
     }
     if shapes::has_size(module)

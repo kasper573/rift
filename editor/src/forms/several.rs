@@ -767,6 +767,7 @@ pub(super) fn shared_rows(
         }
         let shown = FieldShown {
             rect: shown.rect,
+            boxed: shown.rect,
             beside: shown.beside,
         };
         report(ui, cx, (&title, &stands, &at), Some(sentence), &shown);

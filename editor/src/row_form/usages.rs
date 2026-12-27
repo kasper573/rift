@@ -82,7 +82,8 @@ pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
     let mut open = None;
     // The rows have one height, told to the list, so it is as tall as they are from the frame
     // it opens in: no row is measured before it is drawn.
-    ui::menu::list(TALLEST).show_rows(ui, ROW, groups.len(), |ui, shown| {
+    let list = ui::menu::list(TALLEST).id_salt(path);
+    list.show_rows(ui, ROW, groups.len(), |ui, shown| {
         for group in &groups[shown] {
             if let Some(press) = link::pressed(&place(editor, ui, group)) {
                 open = Some((group.thing.clone(), press));

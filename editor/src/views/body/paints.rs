@@ -52,7 +52,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
                 ui.painter()
                     .rect_filled(rect, 2.0, Color32::from_rgb(r, g, b));
                 if ui
-                    .selectable_label(open.as_ref() == Some(paint), &called)
+                    .add(controls::lit_line(open.as_ref() == Some(paint), &called))
                     .clicked()
                 {
                     let next = (open.as_ref() != Some(paint)).then(|| paint.clone());

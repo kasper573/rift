@@ -1,15 +1,18 @@
 //! Menus: a button that opens one, an entry that opens another beside it, one at the pointer.
 
+use std::ops::Range;
+
 use egui::containers::menu::{MenuConfig, menu_style};
+use egui::containers::scroll_area::{ScrollAreaOutput, ScrollBarVisibility};
 use egui::{
     Align, Context, FocusDirection, Id, InnerResponse, Key, LayerId, Layout, Order,
-    PopupCloseBehavior, PopupKind, Pos2, Rect, Response, RichText, TextStyle, TextWrapMode, Ui,
-    Vec2, WidgetInfo, WidgetText, WidgetType,
+    PopupCloseBehavior, PopupKind, Pos2, Rect, Response, RichText, ScrollArea, TextStyle,
+    TextWrapMode, Ui, UiBuilder, Vec2, WidgetInfo, WidgetText, WidgetType,
 };
 
 use crate::draft::{clear_draft, draft_of, set_draft};
 use crate::glyph::Mark;
-use crate::{face, ink, input, keys, theme};
+use crate::{controls, face, ink, input, keys, theme};
 
 /// A plain button that opens a menu, its caret on the right.
 pub fn button<R>(
@@ -147,18 +150,92 @@ pub fn of_area<R>(ui: &Ui, id: Id, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -
     at_pointer(&area, asked, add)
 }
 
-/// The list of an open menu or card, which scrolls once its rows come to more than `most`. A menu
-/// is laid out at the height it had last, which a list that keeps to its room never grows past.
-pub fn list(most: f32) -> egui::ScrollArea {
-    egui::ScrollArea::vertical()
+/// The list of an open menu or card, which scrolls once its rows come to more than `most`.
+pub fn list(most: f32) -> MenuList {
+    // A menu is laid out at the height it had last, which a list that keeps to its room never
+    // grows past.
+    let area = ScrollArea::vertical()
         .max_height(most)
-        .min_scrolled_height(most)
+        .min_scrolled_height(most);
+    MenuList {
+        id_salt: Id::new("menu list"),
+        area,
+    }
+}
+
+/// A list that keeps the room it once took for as long as it stays open: a menu whose list is
+/// narrowed as its user types stays as large as it was, and so where it was.
+pub struct MenuList {
+    id_salt: Id,
+    area: ScrollArea,
+}
+
+impl MenuList {
+    pub fn id_salt(mut self, id_salt: impl egui::AsIdSalt) -> Self {
+        self.id_salt = Id::new(id_salt);
+        self
+    }
+
+    /// Keeps the list as wide as its room, however narrow its rows are.
+    pub fn across(mut self) -> Self {
+        self.area = self.area.auto_shrink([false, true]);
+        self
+    }
+
+    pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> ScrollAreaOutput<R> {
+        self.drawn(ui, |ui, area| area.show(ui, add))
+    }
+
+    /// Shows only the rows in sight of `count`, each `height` tall.
+    pub fn show_rows<R>(
+        self,
+        ui: &mut Ui,
+        height: f32,
+        count: usize,
+        add: impl FnOnce(&mut Ui, Range<usize>) -> R,
+    ) -> ScrollAreaOutput<R> {
+        self.drawn(ui, |ui, area| area.show_rows(ui, height, count, add))
+    }
+
+    fn drawn<R>(
+        self,
+        ui: &mut Ui,
+        draw: impl FnOnce(&mut Ui, ScrollArea) -> ScrollAreaOutput<R>,
+    ) -> ScrollAreaOutput<R> {
+        let id = ui.id().with(self.id_salt).with("height");
+        if opened_afresh(ui, id) {
+            ui.data_mut(|data| data.remove_temp::<f32>(id));
+        }
+        let room = ui.available_rect_before_wrap();
+        let mut within = ui.new_child(UiBuilder::new().id_salt(self.id_salt).max_rect(room));
+        let shown = draw(&mut within, self.area);
+        let mut taken = within.min_rect();
+        // Egui rounds what scrolls to whole pixels, so beside its scroll bar it may come out a
+        // fraction wider than its room. The menu is as wide next as what it holds is now, and would
+        // grow by that fraction with every pass.
+        let pixel = 1.0 / ui.pixels_per_point();
+        if taken.width() <= room.width() + pixel {
+            taken.set_width(taken.width().min(room.width()));
+        }
+        // The pass that measures a menu as it opens lays it out as it won't be shown.
+        if !ui.is_sizing_pass() {
+            let held = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(0.0);
+            taken.set_height(taken.height().max(held));
+            ui.data_mut(|data| data.insert_temp(id, taken.height()));
+        }
+        ui.advance_cursor_after_rect(taken);
+        shown
+    }
 }
 
 /// Draws with `add` what is typed in on an open menu or card. Egui has the nearest scroll area
 /// around a box follow its caret, which is the page the menu floats over unless one stands between.
 pub fn typed_in<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::ScrollArea::neither().show(ui, add).inner
+    ScrollArea::neither()
+        .id_salt("typed in")
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+        .show(ui, add)
+        .inner
 }
 
 /// The box that what an open menu lists is searched by.
@@ -192,7 +269,7 @@ pub fn line(ui: &mut Ui, title: &str, about: &str, lit: bool) -> Response {
         said.append(&format!("\n{about}"), 0.0, small);
     }
     said.wrap.max_width = ui.available_width() - 16.0;
-    let line = egui::Button::selectable(lit, said)
+    let line = controls::lit_line(lit, said)
         .wrap()
         .min_size(Vec2::new(ui.available_width(), 0.0));
     let response = ui.add(line);
@@ -375,9 +452,7 @@ pub fn search(ui: &mut Ui, id: Id, count: usize) -> MenuSearch {
         clear_draft(ui, id);
     }
     let mut typed = draft_of(ui, id).unwrap_or_default();
-    let field = typed_in(ui, |ui| {
-        ui.add(egui::TextEdit::singleline(&mut typed).hint_text("Filter…"))
-    });
+    let field = search_box(ui, &mut typed, "Filter…");
     if field.changed() {
         set_draft(ui, id, &typed);
     }

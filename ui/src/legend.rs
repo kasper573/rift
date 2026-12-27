@@ -32,9 +32,11 @@ pub fn show(ui: &mut Ui, entries: &[LegendEntry]) -> (Vec<Rect>, Option<usize>) 
             if response.hovered() {
                 painter.rect_filled(rect, controls::RADIUS, ink::ink_wash(0.06));
             }
-            let (face, color) = if entry.in_view {
+            if entry.in_view && !response.has_focus() {
                 let bar = Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height()));
                 painter.rect_filled(bar, 0.0, ink::RUBRIC);
+            }
+            let (face, color) = if entry.in_view {
                 (Face::BookMedium, ink::INK)
             } else {
                 (Face::Book, ink::INK2)

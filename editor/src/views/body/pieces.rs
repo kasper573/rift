@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Rect, Sense, Stroke, Ui, Vec2};
+use ui::input::InputField;
 use ui::{controls, drag, face, form, input, list_row, menu, theme, words};
 
 use super::page::{heading, standing, told, with_page};
@@ -531,7 +532,7 @@ pub(super) fn named(
             }
             let mut typed = draft_of(ui, id).unwrap_or_default();
             let field = menu::typed_in(ui, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut typed).hint_text("Its name"))
+                InputField::new(&mut typed).hint("Its name").show(ui)
             });
             if field.changed() {
                 set_draft(ui, id, &typed);

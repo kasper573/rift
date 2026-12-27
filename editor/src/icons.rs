@@ -5,9 +5,11 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::card::CardStyleRow;
 use engine::core::content::{AssetKind, ImageRef};
 use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, table_of};
+use engine::core::math::{Rgb, Rgba};
 use engine::core::script::RoutineDef;
 use engine::core::vfx::VfxDef;
 use engine::core::vfx::shader::VfxShaderDef;
+use engine::field;
 use engine::systems::actor::{BodyDef, LookRow, StanceRow};
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::material::MaterialDef;
@@ -315,22 +317,21 @@ pub(crate) fn picture_of(project: &Project, path: &str) -> Option<FilePicture> {
             path: path.to_owned(),
         });
     }
-    let whole = |image: &ImageRef| {
-        Some(FilePicture {
-            path: image.as_str().to_owned(),
-        })
-    };
     let table = table_of(path)?;
     if !of_table(table).pictured {
         return None;
     }
-    match table {
-        ItemDef::TABLE => whole(&project.read::<ItemDef>(path).ok()?.icon),
-        SkillDef::TABLE => whole(&project.read::<SkillDef>(path).ok()?.icon),
-        ClassDef::TABLE => whole(&project.read::<ClassDef>(path).ok()?.icon),
-        StatusEffectDef::TABLE => whole(&project.read::<StatusEffectDef>(path).ok()?.icon),
-        _ => None,
-    }
+    let icon = match table {
+        ItemDef::TABLE => field!(ItemDef, icon),
+        SkillDef::TABLE => field!(SkillDef, icon),
+        ClassDef::TABLE => field!(ClassDef, icon),
+        StatusEffectDef::TABLE => field!(StatusEffectDef, icon),
+        _ => return None,
+    };
+    let image: ImageRef = project.laid_value(path, icon)?;
+    Some(FilePicture {
+        path: image.as_str().to_owned(),
+    })
 }
 
 /// A picture ready to draw: part of a texture with its own size in pixels, or the one colour a
@@ -391,9 +392,11 @@ impl PictureTexture {
 
 /// The colour a thing nobody draws a picture of is known by: a terrain's ground, a liquid's.
 fn colour_of(project: &Project, path: &str) -> Option<PictureTexture> {
-    let colour = match table_of(path)? {
-        TerrainDef::TABLE => project.read::<TerrainDef>(path).ok()?.color,
-        LiquidDef::TABLE => project.read::<LiquidDef>(path).ok()?.color.solid(),
+    let colour: Rgba = match table_of(path)? {
+        TerrainDef::TABLE => project.laid_value(path, field!(TerrainDef, color))?,
+        LiquidDef::TABLE => project
+            .laid_value::<Rgb>(path, field!(LiquidDef, color))?
+            .solid(),
         _ => return None,
     };
     let [red, green, blue, _] = colour.0.to_be_bytes();

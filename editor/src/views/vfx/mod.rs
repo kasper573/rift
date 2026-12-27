@@ -186,7 +186,7 @@ fn reads(ui: &mut Ui, def: &VfxShaderDef) -> Option<String> {
             let own = def.params.names().map(|name| format!("params.{name}"));
             for name in own.chain(names_read(def.stage)) {
                 let line = egui::RichText::new(&name).monospace().size(11.5);
-                if ui.selectable_label(false, line).clicked() {
+                if ui.add(controls::lit_line(false, line)).clicked() {
                     put = Some(name);
                 }
             }

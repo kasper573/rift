@@ -75,6 +75,9 @@ pub(super) fn stand_beside(cx: &FormCx, schema: &Value, value: &Value) -> bool {
         SchemaKind::Choice(among) => {
             let mut fit = (among.into_iter()).filter(|shape| schema::fits(cx.root, shape, value));
             fit.next().is_none_or(|shape| {
+                if let Some((_, own)) = under_its_key(cx.root, shape) {
+                    return few_fields(cx.root, own);
+                }
                 Holding::of(cx.root, shape) == Holding::Row
                     && schema::cells(cx.root, shape).is_none()
                     && !crate::does::holds_a_formula(cx.root, shape)
@@ -90,6 +93,8 @@ struct Own<'a> {
     of: &'a Value,
     /// The field among them that says the kind.
     tag: Option<&'a str>,
+    /// Whether the kind leaves unsaid what a field that stands alone is.
+    names_one: bool,
 }
 
 impl<'a> Own<'a> {
@@ -97,6 +102,7 @@ impl<'a> Own<'a> {
         Own {
             of: variant.schema,
             tag: Some(variant.field.as_str()),
+            names_one: false,
         }
     }
 
@@ -105,13 +111,28 @@ impl<'a> Own<'a> {
     }
 }
 
+/// The key that holds all `shape` has, and the fields under it: the key is the name of the shape,
+/// which what picks it says already.
+fn under_its_key<'a>(root: &'a Value, shape: &'a Value) -> Option<(&'a str, Own<'a>)> {
+    let (word, held) = schema::only_field(schema::resolve(root, shape))?;
+    let held = schema::non_null(root, held);
+    let own = Own {
+        of: held,
+        tag: None,
+        names_one: true,
+    };
+    (Holding::of(root, held) == Holding::Part).then_some((word.as_str(), own))
+}
+
 fn few_fields(root: &Value, own: Own) -> bool {
     if geometry_of(own.of).is_some() {
         return true;
     }
     let cells = own.cells(root);
     let plain = |cell: &Cell| match cell {
-        Cell::Field((_, field)) => cells::is_plain(root, field),
+        Cell::Field((_, field)) => {
+            cells::is_plain(root, field) || schema::step_of(root, field).is_some()
+        }
         Cell::Counted { .. } => true,
     };
     cells.len() <= BESIDE && cells.iter().all(plain)
@@ -128,6 +149,11 @@ fn own_fields(ui: &mut Ui, cx: &mut FormCx, own: Own, value: &mut Value, path: &
             .inner;
     }
     let cells = own.cells(cx.root);
+    if let [Cell::Field(only)] = cells[..]
+        && own.names_one
+    {
+        cells::label(ui, cx, only);
+    }
     let room = CellRoom::shared(
         ui,
         cx,
@@ -165,6 +191,16 @@ pub(super) fn body(
                 return FormChange::default();
             }
             let path = format!("{path}~{at}");
+            if let Some((word, own)) = under_its_key(cx.root, picked)
+                && let Some(held) = value.get_mut(word)
+            {
+                let path = format!("{path}/{}", locate::escape(word));
+                return if few_fields(cx.root, own) {
+                    own_fields(ui, cx, own, held, &path)
+                } else {
+                    object_without(ui, cx, own.of, held, &path, &[])
+                };
+            }
             if Holding::of(cx.root, picked) != Holding::Row {
                 return self::value(ui, cx, picked, value, &path);
             }
@@ -286,6 +322,7 @@ pub(super) fn keyed(
     let own = Own {
         of: schema::non_null(cx.root, held),
         tag: None,
+        names_one: false,
     };
     let beside = !own.cells(cx.root).is_empty() && few_fields(cx.root, own);
     let at = format!("{path}/{}", locate::escape(word));

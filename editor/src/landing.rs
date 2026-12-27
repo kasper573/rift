@@ -6,8 +6,9 @@ use engine::core::content::{RULES_FILE, SETTINGS_FILE, fields_file, table_of};
 use engine::field;
 use engine::systems::GameSettings;
 use engine::systems::registry;
-use ui::egui::{self, Align, Pos2, Rect, StrokeKind, Ui, Vec2};
-use ui::ink;
+use ui::controls;
+use ui::egui::layers::ShapeIdx;
+use ui::egui::{self, Align, InputState, Key, Painter, Pos2, Rect, Shape, Ui, Vec2};
 use ui::link::LinkPress;
 
 use crate::app::Editor;
@@ -48,8 +49,27 @@ struct DrawnPart {
     pass: u64,
     depth: usize,
     rect: Rect,
+    ring: DrawnRing,
     /// For how many passes it has stood where it does.
     still: u32,
+}
+
+/// The ring that marks a part, taken off once a part nearer the place is marked.
+struct DrawnRing {
+    painter: Painter,
+    shape: ShapeIdx,
+}
+
+impl DrawnRing {
+    fn round(ui: &Ui, rect: Rect) -> DrawnRing {
+        let painter = ui.painter().clone();
+        let shape = painter.add(controls::ring(rect, controls::RADIUS, controls::FOCUS));
+        DrawnRing { painter, shape }
+    }
+
+    fn take_off(&self) {
+        self.painter.set(self.shape, Shape::Noop);
+    }
 }
 
 /// How long a part must stand where it does before the page has come to it: what is above it may
@@ -142,8 +162,8 @@ impl PageLanding {
         Some((place, self.nearest.as_ref().map(|part| part.rect)))
     }
 
-    /// Tells that the part of `file` at `path` was drawn in `rect`: within a list or an object,
-    /// each part before the whole.
+    /// Tells that the part of `file` at `path` was drawn in `rect`, its own edge or [`around`] what
+    /// has none: within a list or an object, each part before the whole.
     pub fn drawn(&mut self, ui: &Ui, file: &str, path: &str, rect: Rect) {
         let Some(place) = &self.place else {
             return;
@@ -164,6 +184,7 @@ impl PageLanding {
                 if nearest.depth >= depth {
                     return;
                 }
+                nearest.ring.take_off();
             }
             _ => self.before = self.nearest.take(),
         }
@@ -174,9 +195,9 @@ impl PageLanding {
             pass,
             depth,
             rect,
+            ring: DrawnRing::round(ui, rect),
             still,
         });
-        mark(ui, rect);
         if self.arrived {
             return;
         }
@@ -194,11 +215,14 @@ impl PageLanding {
         self.found = true;
     }
 
-    /// Lets go of the place once the designer goes on: a press anywhere after the page came to it.
-    /// A turn of the wheel leaves it marked, and the page where the wheel takes it.
+    /// Lets go of the place once the designer goes on: a press anywhere after the page came to it,
+    /// or the keyboard moved to a control, which is marked as this was. A turn of the wheel leaves it
+    /// marked, and the page where the wheel takes it.
     pub fn end_with(&mut self, ctx: &egui::Context) {
         self.arrived |= ctx.input(|i| i.smooth_scroll_delta != Vec2::ZERO);
-        if self.place.is_some() && ctx.input(|i| i.pointer.any_pressed()) {
+        let goes_on =
+            |input: &InputState| input.pointer.any_pressed() || input.key_pressed(Key::Tab);
+        if self.place.is_some() && ctx.input(goes_on) {
             self.leave();
         }
     }
@@ -212,12 +236,9 @@ fn leads_to(path: &str, pointer: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-fn mark(ui: &Ui, rect: Rect) {
-    let around = rect.expand2(Vec2::new(4.0, 2.0));
-    ui.painter()
-        .rect_stroke(around, 0.0, (1.5, ink::GOLD), StrokeKind::Inside);
-    let bar = Rect::from_min_size(around.min, Vec2::new(3.0, around.height()));
-    ui.painter().rect_filled(bar, 0.0, ink::RUBRIC);
+/// Where a part drawn in `rect` that has no edge of its own is marked, clear of what it holds.
+pub(crate) fn around(rect: Rect) -> Rect {
+    rect.expand2(Vec2::new(4.0, 2.0))
 }
 
 impl Editor {

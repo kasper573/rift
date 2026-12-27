@@ -53,7 +53,7 @@ pub use self::values::metres;
 pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
 use crate::does::{BoostAmount, PageScript};
-use crate::landing::{ComesInSight, PageLanding, PagePlace};
+use crate::landing::{self, ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
 use crate::schema::{self, SchemaKind, SchemaShapes};
@@ -93,6 +93,8 @@ pub struct FormCx<'a> {
     pub(crate) in_a_cell: bool,
     /// How many parts and lists the field being drawn stands within.
     within: usize,
+    /// Whether what is drawn stands on a card.
+    on_card: bool,
     /// Whether the fields being drawn are those of a node of a script.
     in_node: bool,
     /// Whether what is drawn is a condition of the sky.
@@ -126,6 +128,10 @@ impl<'a> FormCx<'a> {
     /// Tells that what the row's file holds at `path` was drawn in `rect`.
     pub(crate) fn drawn(&mut self, ui: &Ui, path: &str, rect: egui::Rect) {
         self.state.refusal_drawn(ui, path, rect);
+        self.lands(ui, path, rect);
+    }
+
+    fn lands(&mut self, ui: &Ui, path: &str, rect: egui::Rect) {
         if let Some(key) = &self.row_key {
             self.state.landing.drawn(ui, key, path, rect);
         }
@@ -270,6 +276,7 @@ impl<'a> FormCx<'a> {
             terms: Arc::default(),
             in_a_cell: false,
             within: 0,
+            on_card: false,
             in_node: false,
             of_the_sky: false,
             script: None,
@@ -1141,7 +1148,7 @@ pub(crate) fn fields(
                 let top = ui.cursor().min;
                 *changed |= draws(ui, cx, object);
                 let rect = egui::Rect::from_min_size(top, HEADING);
-                cx.drawn(ui, &at, rect);
+                cx.drawn(ui, &at, landing::around(rect));
                 continue;
             }
             *changed |= match holding {
@@ -1753,7 +1760,8 @@ fn group(
     sheet::section(ui, &title);
     let at = egui::Rect::from_min_size(top, HEADING);
     heading(cx, &title, at);
-    cx.drawn(ui, path, at);
+    let across = egui::pos2(ui.max_rect().right(), ui.cursor().top());
+    cx.drawn(ui, path, egui::Rect::from_min_max(top, across));
     error_line(ui, cx, path);
     let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
     let schema = schema::non_null(cx.root, field.schema);
@@ -1836,9 +1844,11 @@ pub(crate) fn page_part(
     let shown = panel::tile_across(ui, false, |ui| {
         ui.label(theme::strong(title));
         ui.add_space(4.0);
+        let on_card = std::mem::replace(&mut cx.on_card, true);
         cx.within += 1;
         add(ui, cx);
         cx.within -= 1;
+        cx.on_card = on_card;
     });
     heading(cx, title, shown.response.rect);
     ui.add_space(8.0);
@@ -1973,14 +1983,15 @@ fn card_with(
     };
     let mut changed = FormChange::default();
     let terms = cx.terms.clone();
-    let on_card = |drawn: &[(&'static str, terms::DrawsField)]| {
+    let at_head = |drawn: &[(&'static str, terms::DrawsField)]| {
         let drawn = drawn.iter().find(|(name, _)| *name == field.name);
         let drawn = drawn.filter(|_| cx.is_page && cx.is_at_top(path));
         drawn.map(|(_, draws)| (*draws, object.clone(), FormChange::default()))
     };
-    let mut tools = on_card(&terms.tools);
-    let mut head = on_card(&terms.heads);
-    let shown = FoldCard {
+    let mut tools = at_head(&terms.tools);
+    let mut head = at_head(&terms.heads);
+    let on_card = cx.on_card;
+    let card = FoldCard {
         id: Id::new(("card", &folds)),
         title: &title,
         sentence: &sentence,
@@ -1989,31 +2000,34 @@ fn card_with(
         open,
         marked: false,
         room: cx.room,
-    }
-    .show_with(
-        ui,
-        cx,
-        |cx, ui| {
-            if let Some((draws, whole, reset)) = &mut tools {
-                *reset = draws(ui, cx, whole);
-            }
-        },
-        |cx, ui| {
-            if let Some((draws, whole, reset)) = &mut head {
-                *reset = draws(ui, cx, whole);
-            }
-            if let Some(blank) = blank {
-                ui.label(face::small_faint(blank));
-            }
-            error_line(ui, cx, path);
-            if inherited.is_some() {
-                ui.multiply_opacity(field::INHERITED);
-            }
-            cx.within += 1;
-            changed = cx.following(inherited, |cx| body(ui, cx, object, &mut held));
-            cx.within -= 1;
-        },
-    );
+    };
+    let show_tools = |cx: &mut FormCx, ui: &mut Ui| {
+        if let Some((draws, whole, reset)) = &mut tools {
+            *reset = draws(ui, cx, whole);
+        }
+    };
+    let show_body = |cx: &mut FormCx, ui: &mut Ui| {
+        if let Some((draws, whole, reset)) = &mut head {
+            *reset = draws(ui, cx, whole);
+        }
+        if let Some(blank) = blank {
+            ui.label(face::small_faint(blank));
+        }
+        error_line(ui, cx, path);
+        if inherited.is_some() {
+            ui.multiply_opacity(field::INHERITED);
+        }
+        cx.within += 1;
+        cx.on_card = true;
+        changed = cx.following(inherited, |cx| body(ui, cx, object, &mut held));
+        cx.on_card = on_card;
+        cx.within -= 1;
+    };
+    let shown = if on_card {
+        card.show_as_section(ui, cx, show_tools, show_body)
+    } else {
+        card.show_with(ui, cx, show_tools, show_body)
+    };
     ui.add_space(4.0);
     if shown.turned {
         cx.state.turn(&folds, open);
@@ -2040,6 +2054,7 @@ fn card_with(
     }
     let shown = FieldShown {
         rect: shown.rect,
+        boxed: if on_card { shown.head } else { shown.rect },
         beside: shown.beside,
     };
     report(ui, cx, (&title, stands, path), Some(sentence), &shown);
@@ -2123,7 +2138,12 @@ pub(crate) fn tell_field(
     beside: Beside,
 ) {
     let rect = egui::Rect::from_min_size(top, HEADING);
-    report(ui, cx, told, value, &FieldShown { rect, beside });
+    let shown = FieldShown {
+        rect,
+        boxed: landing::around(rect),
+        beside,
+    };
+    report(ui, cx, told, value, &shown);
 }
 
 /// Tells the landing and a probe of a field drawn in `rect` as something else than a row or a card.
@@ -2134,8 +2154,12 @@ pub(crate) fn tell_shown(
     value: Option<String>,
     rect: egui::Rect,
 ) {
-    let beside = Beside::default();
-    report(ui, cx, told, value, &FieldShown { rect, beside });
+    let shown = FieldShown {
+        rect,
+        boxed: rect,
+        beside: Beside::default(),
+    };
+    report(ui, cx, told, value, &shown);
 }
 
 pub(crate) fn report(
@@ -2145,7 +2169,8 @@ pub(crate) fn report(
     value: Option<String>,
     shown: &FieldShown,
 ) {
-    cx.drawn(ui, path, shown.rect);
+    cx.state.refusal_drawn(ui, path, shown.rect);
+    cx.lands(ui, path, shown.boxed);
     if cx.is_told(ui) {
         let in_sight = |mark: &egui::Rect| ui.clip_rect().intersects(*mark);
         let followed = match (&cx.follows, stands) {

@@ -269,7 +269,7 @@ pub fn switch(ui: &mut Ui, name: &str, on: &mut bool, may_turn: bool) -> Respons
         let at = egui::lerp(rect.left() + radius..=rect.right() - radius, along);
         painter.circle_filled(Pos2::new(at, rect.center().y), radius - 3.0, ink::LIGHT);
         if knob.has_focus() {
-            focus_ring(painter, rect.expand(2.0), radius);
+            focus_ring(painter, rect, radius);
         }
         knob.union(words)
     });
@@ -448,6 +448,9 @@ impl Combo {
             ui.painter()
                 .with_clip_rect(inside_stroke(rect, &visuals))
                 .galley(at.min, galley, visuals.text_color());
+            if response.has_focus() {
+                focus_ring(ui.painter(), rect, visuals.corner_radius);
+            }
         }
         let list = egui::Popup::menu(&response)
             .id(popup)
@@ -1064,20 +1067,36 @@ pub fn row<R>(ui: &mut Ui, look: RowLook, add: impl FnOnce(&mut Ui) -> R) -> Inn
     });
     let rect = shown.response.rect;
     let hovered = look.hover == RowHover::Lit && shown.response.hovered();
-    let shapes = row_marks(rect, hovered, look.selected);
-    ui.painter().set(under, shapes);
-    if shown.response.has_focus() {
-        focus_ring(ui.painter(), rect, 0.0);
-    }
+    let marks = RowMarked {
+        hovered,
+        selected: look.selected,
+        focused: shown.response.has_focus(),
+    };
+    ui.painter().set(under, row_marks(rect, marks));
     shown
 }
 
-pub fn row_marks(rect: Rect, hovered: bool, selected: bool) -> Shape {
+/// What a row of a list is marked as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowMarked {
+    pub hovered: bool,
+    pub selected: bool,
+    pub focused: bool,
+}
+
+/// What marks a row at `rect`: a ring where the keys are, and a bar at its start where it is
+/// selected and they are not.
+pub fn row_marks(rect: Rect, marked: RowMarked) -> Shape {
+    let RowMarked {
+        hovered,
+        selected,
+        focused,
+    } = marked;
     let mut shapes = Vec::new();
     if hovered || selected {
         shapes.push(Shape::rect_filled(rect, 0.0, ink::gold_wash(0.2)));
     }
-    if selected {
+    if selected && !focused {
         shapes.push(Shape::rect_filled(
             Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
             0.0,
@@ -1089,6 +1108,9 @@ pub fn row_marks(rect: Rect, hovered: bool, selected: bool) -> Shape {
         [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
         Stroke::new(1.0, ink::ink_wash(0.18)),
     ));
+    if focused {
+        shapes.push(ring(rect, 0.0, FOCUS));
+    }
     Shape::Vec(shapes)
 }
 
@@ -1182,12 +1204,21 @@ pub fn slot_lozenge(painter: &Painter, rect: Rect) {
 
 /// Marks what holds the keyboard's focus along its own edge, so focus never needs room beside it.
 pub fn focus_ring(painter: &Painter, rect: Rect, corner_radius: impl Into<CornerRadius>) {
-    painter.rect_stroke(
-        rect,
-        corner_radius,
-        Stroke::new(2.0, FOCUS),
-        StrokeKind::Inside,
-    );
+    painter.add(ring(rect, corner_radius, FOCUS));
+}
+
+/// The ring in `color` that a thing at `rect` is marked with, on its own edge. Every mark of the
+/// kind is as wide, so the one drawn last covers the others.
+pub fn ring(rect: Rect, corner_radius: impl Into<CornerRadius>, color: Color32) -> Shape {
+    let stroke = Stroke::new(2.0, color);
+    Shape::rect_stroke(rect, corner_radius, stroke, StrokeKind::Inside)
+}
+
+/// A line of a list that is picked by a press, lit under the pointer and while it is `on`.
+pub fn lit_line<'a>(on: bool, content: impl egui::IntoAtoms<'a>) -> egui::Button<'a> {
+    // Egui leaves out a line's edge, and the room it takes, until the line is lit: one with an edge
+    // grows as the pointer comes to it and pushes the lines under it down.
+    egui::Button::selectable(on, content).stroke(Stroke::NONE)
 }
 
 const PRIMED_HUM_HZ: f64 = 1.6;
@@ -1568,7 +1599,7 @@ fn paint_combo_button(
     typing: bool,
 ) -> Rect {
     let (fill, stroke) = if typing {
-        (crate::theme::INPUT, Stroke::new(1.0, FOCUS))
+        (crate::theme::INPUT, visuals.bg_stroke)
     } else {
         (visuals.weak_bg_fill, visuals.bg_stroke)
     };
@@ -1701,6 +1732,9 @@ fn shown_combo(
             }
             (_, None, None) => {}
         }
+        if typing || response.has_focus() {
+            focus_ring(ui.painter(), rect, visuals.corner_radius);
+        }
     }
     if state.open && picked.is_none() {
         let row_width = choices.widest(ui, ComboPart::List) + 2.0 * padding.x;
@@ -1811,8 +1845,12 @@ fn list_rows(
         if lit && keyed {
             chosen.scroll_to_me(None);
         }
-        ui.painter()
-            .add(row_marks(row, lit, Some(place) == selected));
+        let marks = RowMarked {
+            hovered: lit,
+            selected: Some(place) == selected,
+            focused: false,
+        };
+        ui.painter().add(row_marks(row, marks));
         let room = UiBuilder::new()
             .max_rect(combo_content(row, padding))
             .layout(Layout::left_to_right(Align::Center));

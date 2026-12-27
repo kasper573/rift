@@ -293,6 +293,21 @@ fn what_a_player_is_told_is_throttled_by_line_and_rate_but_every_refusal_and_his
                 && text == "Needs 10 Gold"),
         "and history keeps refusals"
     );
+
+    let unheaded = Notification {
+        kind: NotificationKind::Narration {
+            label: "".into(),
+            sfx: None,
+        },
+        ..narration("The blade hums.".to_owned())
+    };
+    notification::notify(&mut sim.world, player, None, unheaded);
+    assert!(
+        recorded(&sim, player)
+            .iter()
+            .any(|(_, by, text, _)| by.is_none() && text == "The blade hums."),
+        "and a notice without a heading, under no name"
+    );
 }
 
 #[test]

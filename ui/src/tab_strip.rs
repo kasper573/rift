@@ -207,7 +207,7 @@ fn one(
         },
     );
     if response.has_focus() {
-        controls::focus_ring(painter, rect.shrink(2.0), controls::RADIUS);
+        controls::focus_ring(painter, rect, corners);
     }
     if cross.has_focus() {
         controls::focus_ring(painter, cross_rect, controls::RADIUS);

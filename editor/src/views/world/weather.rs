@@ -15,6 +15,7 @@ use ui::{controls, face, field as control, list_row, sheet, tab_stop, theme};
 
 use super::spells::{self, LASTS, SpellsView};
 use crate::forms::{self, FormChange, FormCx, PageTerms, Standing};
+use crate::landing;
 use crate::shown::{self, ShownList, ShownListRow};
 
 pub(super) fn terms() -> PageTerms {
@@ -89,7 +90,9 @@ fn value_row(
     let mut changed = false;
     let row = ui.horizontal(|ui| {
         named(ui, label);
-        changed = control(ui);
+        let boxed = ui.scope(control);
+        changed = boxed.inner;
+        boxed.response.rect
     });
     if let Some(reason) = &refused {
         control::refusal(ui, reason);
@@ -97,6 +100,7 @@ fn value_row(
     let stands = Standing::Set { off: false };
     let shown = control::FieldShown {
         rect: row.response.rect,
+        boxed: row.inner,
         beside: control::Beside::default(),
     };
     forms::report(ui, cx, (label, &stands, path), Some(said), &shown);
@@ -269,6 +273,7 @@ fn lasts_row(ui: &mut Ui, cx: &mut FormCx, lasts: &mut Option<SpellLength>, path
     };
     let shown = control::FieldShown {
         rect: row.response.rect,
+        boxed: landing::around(row.response.rect),
         beside: control::Beside {
             mark,
             ..control::Beside::default()
@@ -548,6 +553,7 @@ fn follows(
             );
             let shown = control::FieldShown {
                 rect: row.response.rect,
+                boxed: landing::around(row.response.rect),
                 beside: control::Beside {
                     mark: Some(cross),
                     ..control::Beside::default()

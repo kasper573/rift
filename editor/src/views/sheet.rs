@@ -6,7 +6,7 @@ use engine::systems::actor::body::{ATTACK, BodyDef, HITBOX_HEIGHTS, HITBOX_RADII
 use engine::systems::actor::skeleton::{ClipName, JointName, PieceGroupKey, PlayName, TintName};
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Rect, Response, Ui};
-use ui::input::NumberField;
+use ui::input::{InputField, NumberField};
 use ui::{controls, dialog, face, form, panel, theme, words};
 
 use crate::app::Editor;
@@ -191,7 +191,7 @@ impl Lines {
         self.line(ui, "Name", open.name.clone(), |lines, ui| {
             let id = ui.id().with("name of what is brought in");
             let mut typed = draft_of(ui, id).unwrap_or_else(|| open.name.clone());
-            let field = ui.add(egui::TextEdit::singleline(&mut typed).desired_width(220.0));
+            let field = InputField::new(&mut typed).width(220.0).show(ui);
             if field.changed() {
                 set_draft(ui, id, &typed);
             }

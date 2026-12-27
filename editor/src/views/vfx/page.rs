@@ -29,6 +29,7 @@ use super::keys::{self, CurveField, CurveHolds};
 use super::params::{ParamSpec, fresh_value, kind_name, param_control};
 use crate::forms::{self, AbsentPart, FieldOf, FormAction, FormChange, FormCx};
 use crate::keymap::EditorKey;
+use crate::landing;
 use crate::names::in_words;
 use crate::project::ProjectFiles;
 use crate::rows::{free_name, name_from};
@@ -1235,7 +1236,7 @@ fn settable(
                 cx.actions.push(FormAction::RemoveValue(name.clone()));
             }
         });
-        cx.drawn(ui, &at, row.response.rect);
+        cx.drawn(ui, &at, landing::around(row.response.rect));
         if pressed_within(ui, row.response.rect) {
             view.chosen = Some(Chosen::Value(name.clone()));
         }

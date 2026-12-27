@@ -24,6 +24,7 @@ use engine::core::content::{AssetKind, ContentFile, fields_file, table_of};
 use engine::systems::area::prop::PropDef;
 use engine::systems::registry;
 use ui::egui::{self, Context, Ui};
+use ui::input::InputField;
 use ui::{controls, dialog, form, theme, words};
 
 pub use fbx::glb_of_fbx;
@@ -502,11 +503,10 @@ fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
     }
     ui.label(theme::muted(said.join(" · ")));
     ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut dialog.search)
-                .hint_text("filter")
-                .desired_width(220.0),
-        );
+        InputField::new(&mut dialog.search)
+            .hint("filter")
+            .width(220.0)
+            .show(ui);
         let search = dialog.search.to_lowercase();
         let shown = |file: &Incoming| {
             file.refused.is_none() && title_of_file(&file.path).to_lowercase().contains(&search)

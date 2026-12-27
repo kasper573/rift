@@ -20,7 +20,7 @@ use engine::systems::area::Pictured;
 use engine::systems::item::{ItemDef, ItemId, Wear};
 use ui::egui::{self, Rect, Ui, UiBuilder, Vec2};
 use ui::input::NumberField;
-use ui::{chip, face, form, menu};
+use ui::{chip, controls, face, form, menu, sheet};
 
 use super::grips::{self, Handle, HandleOf};
 use super::hitbox;
@@ -355,7 +355,7 @@ fn over(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef, rect: Rect) 
             .layout(egui::Layout::right_to_left(egui::Align::Min)),
     );
     trying(editor, &mut top, key, row);
-    let foot = Rect::from_min_max(egui::pos2(inner.min.x, inner.max.y - 32.0), inner.max);
+    let foot = Rect::from_min_max(egui::pos2(inner.min.x, inner.max.y - NOTE_LINE), inner.max);
     let mut foot = ui.new_child(
         UiBuilder::new()
             .id_salt(("body numbers", key))
@@ -370,14 +370,17 @@ fn over(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef, rect: Rect) 
     if let Some((told_at, refused)) = &editor.views.body.views.view(key).hitbox_refused
         && Some(*told_at) == stands
     {
-        let room = Rect::from_min_max(inner.min, egui::pos2(inner.max.x, inner.max.y - 38.0));
+        let room = Rect::from_min_max(
+            inner.min,
+            egui::pos2(inner.max.x, inner.max.y - NOTE_LINE - 6.0),
+        );
         let mut over = ui.new_child(
             UiBuilder::new()
                 .id_salt(("hitbox refused", key))
                 .max_rect(room)
                 .layout(egui::Layout::bottom_up(egui::Align::Min)),
         );
-        ui::sheet::note(&mut over, egui::Margin::symmetric(8, 4), |ui| {
+        sheet::note(&mut over, NOTE, |ui| {
             form::error_line(ui, Some(refused));
         });
     }
@@ -388,41 +391,49 @@ fn trying(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) {
         return;
     };
     let mut tried = editor.views.body.views.view(key).tried.clone();
-    menu::button(ui, "Try an item or a rider", |ui| {
-        ui.set_max_height(320.0);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if row.ridden.is_some() && menu::entry(ui, "A rider").clicked() {
-                tried = Some(Tried::Rider);
-                ui.close();
-            }
-            for (id, item) in content.table::<ItemDef>().iter() {
-                let worn = item.wear(&content).is_some();
-                if worn && menu::entry(ui, &item.name).clicked() {
-                    tried = Some(Tried::Item(id.path(&content).to_owned()));
-                    ui.close();
-                }
+    sheet::note(ui, NOTE, |ui| {
+        ui.horizontal(|ui| {
+            menu::button(ui, "Try an item or a rider", |ui| {
+                menu::list(320.0).show(ui, |ui| {
+                    if row.ridden.is_some() && menu::entry(ui, "A rider").clicked() {
+                        tried = Some(Tried::Rider);
+                        ui.close();
+                    }
+                    for (id, item) in content.table::<ItemDef>().iter() {
+                        let worn = item.wear(&content).is_some();
+                        if worn && menu::entry(ui, &item.name).clicked() {
+                            tried = Some(Tried::Item(id.path(&content).to_owned()));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            let named = match &tried {
+                Some(Tried::Item(path)) => Some(editor.name_of(path)),
+                Some(Tried::Rider) => Some("A rider".to_owned()),
+                None => None,
+            };
+            if let Some(named) = named
+                && chip::closable(ui, &named).1
+            {
+                tried = None;
             }
         });
     });
-    let named = match &tried {
-        Some(Tried::Item(path)) => Some(editor.name_of(path)),
-        Some(Tried::Rider) => Some("A rider".to_owned()),
-        None => None,
-    };
-    if let Some(named) = named
-        && chip::closable(ui, &named).1
-    {
-        tried = None;
-    }
     editor.views.body.views.view_mut(key).tried = tried;
 }
+
+/// The room round what a note over the stage holds, clear of the line drawn round its edge.
+const NOTE: egui::Margin = egui::Margin::symmetric(12, 10);
+/// How tall a note over the stage is that holds one line of controls.
+const NOTE_LINE: f32 = controls::CONTROL_HEIGHT + 20.0;
 
 /// How wide a number over the stage is.
 const NUMBER: f32 = 76.0;
 
 /// The hitbox by its two numbers, or the hand or seat that is picked by its six.
 fn numbers(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) {
-    ui::sheet::note(ui, egui::Margin::symmetric(8, 3), |ui| {
+    sheet::note(ui, NOTE, |ui| {
         ui.horizontal(|ui| match editor.views.body.views.view(key).chosen {
             Some(Chosen::Handle(of)) => handle_numbers(editor, ui, key, row, of),
             Some(Chosen::Hitbox) | None => {

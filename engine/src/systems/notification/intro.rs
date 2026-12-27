@@ -144,26 +144,28 @@ pub(super) fn draw(world: &mut World, gui: &egui::Context, top: f32) {
                             }
                             None => {}
                         }
-                        let (row, _) = ui.allocate_exact_size(title_row, Sense::hover());
-                        let rule_y = row.center().y;
-                        let rule = Stroke::new(1.0, tint.gamma_multiply(0.6));
-                        ui.painter()
-                            .hline(row.left()..=row.left() + RULE, rule_y, rule);
-                        ui.painter()
-                            .hline(row.right() - RULE..=row.right(), rule_y, rule);
-                        let mut title_ui = ui.new_child(
-                            UiBuilder::new()
-                                .max_rect(row.shrink2(Vec2::new(RULE + RULE_GAP, 0.0)))
-                                .layout(Layout::left_to_right(Align::Center)),
-                        );
-                        dusk::label(
-                            &mut title_ui,
-                            &title,
-                            title_font.clone(),
-                            tint,
-                            dusk::TEXT_SHADOW,
-                            shift,
-                        );
+                        if !title.is_empty() {
+                            let (row, _) = ui.allocate_exact_size(title_row, Sense::hover());
+                            let rule_y = row.center().y;
+                            let rule = Stroke::new(1.0, tint.gamma_multiply(0.6));
+                            ui.painter()
+                                .hline(row.left()..=row.left() + RULE, rule_y, rule);
+                            ui.painter()
+                                .hline(row.right() - RULE..=row.right(), rule_y, rule);
+                            let mut title_ui = ui.new_child(
+                                UiBuilder::new()
+                                    .max_rect(row.shrink2(Vec2::new(RULE + RULE_GAP, 0.0)))
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            dusk::label(
+                                &mut title_ui,
+                                &title,
+                                title_font.clone(),
+                                tint,
+                                dusk::TEXT_SHADOW,
+                                shift,
+                            );
+                        }
                         let (lines, _) = ui.allocate_exact_size(line_size, Sense::hover());
                         let mut line_ui = ui.new_child(
                             UiBuilder::new()

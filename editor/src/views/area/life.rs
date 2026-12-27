@@ -327,23 +327,16 @@ fn count_box(
 ) -> FormChange {
     let held = count.get().map(|count| count.to_string());
     let id = egui::Id::new(("count", cx.row_key.as_deref().unwrap_or_default(), path));
-    let mut drawn = egui::Rect::NOTHING;
-    let typed = forms::boxed(
-        ui,
-        cx,
-        id,
-        held.as_deref().unwrap_or_default(),
-        path,
-        |ui, draft| {
-            let response = InputField::new(draft).hint(empty).width(width).show(ui);
-            drawn = response.rect;
-            response
-        },
-    );
+    let drawn = ui.scope(|ui| {
+        let held = held.as_deref().unwrap_or_default();
+        forms::boxed(ui, cx, id, held, path, |ui, draft| {
+            InputField::new(draft).hint(empty).width(width).show(ui)
+        })
+    });
     let told = (name, &Standing::Set { off: false }, path);
     let said = held.unwrap_or_else(|| empty.to_owned());
-    forms::tell_shown(ui, cx, told, Some(said), drawn);
-    let Some(typed) = typed else {
+    forms::tell_shown(ui, cx, told, Some(said), drawn.response.rect);
+    let Some(typed) = drawn.inner else {
         return FormChange::default();
     };
     let now = match typed.trim() {

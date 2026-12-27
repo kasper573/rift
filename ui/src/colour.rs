@@ -60,7 +60,7 @@ fn patch(ui: &mut Ui, name: impl AsId, rgba: &mut [u8; 4], clears: bool) -> bool
         WidgetInfo::labeled(WidgetType::ColorButton, ui.is_enabled(), said)
     });
     paint_patch(ui, rect, *rgba);
-    let edge = if response.hovered() || response.has_focus() {
+    let edge = if response.hovered() {
         ink::INK
     } else {
         theme::BORDER
@@ -68,6 +68,9 @@ fn patch(ui: &mut Ui, name: impl AsId, rgba: &mut [u8; 4], clears: bool) -> bool
     let edge = Stroke::new(1.0, edge);
     ui.painter()
         .rect_stroke(rect, RADIUS, edge, StrokeKind::Inside);
+    if response.has_focus() {
+        crate::controls::focus_ring(ui.painter(), rect, RADIUS);
+    }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let before = *rgba;
     egui::Popup::menu(&response)

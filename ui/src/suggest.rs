@@ -49,7 +49,8 @@ pub fn suggestions(
     suggestions: &[Suggestion],
     selected: usize,
 ) -> Option<usize> {
-    let rows = suggestions.len().min(IN_SIGHT) + usize::from(!heading.is_empty());
+    // The side is that of the longest list there could be, so it stays as typing shortens the list.
+    let rows = IN_SIGHT + usize::from(!heading.is_empty());
     let tall = rows as f32 * ROW + 2.0 * PAD;
     let under = field.bottom() + GAP + tall <= gui.content_rect().bottom();
     let (pivot, at) = if under {

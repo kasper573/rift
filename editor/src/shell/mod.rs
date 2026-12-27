@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use engine::systems::probe::EditorRegion;
-use ui::egui::{self, Context, Id, Rect};
+use ui::egui::{self, Context, Id, LayerId, Rect};
 use ui::link::{self, LinkPress};
 use ui::message_line::{self, LineAnswer, LineButton, MessageLine};
 use ui::{controls, face, panel, rail, sheet, tab_strip, theme};
@@ -47,10 +47,38 @@ pub(crate) fn region(ui: &mut egui::Ui, region: EditorRegion, rect: Rect) {
     } else {
         egui::Sense::hover()
     };
-    let response = ui.interact(rect, id, sense);
-    if response.has_focus() {
-        controls::focus_ring(ui.painter(), rect.shrink(2.0), 4.0);
+    if ui.interact(rect, id, sense).has_focus() {
+        let ringed = RegionRinged {
+            layer: ui.layer_id(),
+            rect,
+        };
+        ui.data_mut(|data| data.insert_temp(Id::NULL, ringed));
     }
+}
+
+/// The region that walking them stopped at, where it is drawn.
+#[derive(Clone, Copy)]
+struct RegionRinged {
+    layer: LayerId,
+    rect: Rect,
+}
+
+/// Rings the region that walking them stopped at, once all it holds is drawn: what stands along its
+/// edge would cover the ring.
+fn ring_region(ctx: &Context) {
+    let ringed = ctx.data_mut(|data| {
+        let ringed = data.get_temp::<RegionRinged>(Id::NULL);
+        data.remove::<RegionRinged>(Id::NULL);
+        ringed
+    });
+    if let Some(RegionRinged { layer, rect }) = ringed {
+        controls::focus_ring(&ctx.layer_painter(layer), rect, controls::RADIUS);
+    }
+}
+
+/// Whether walking the regions stopped at `region`.
+pub(crate) fn stopped_at(ctx: &Context, region: EditorRegion) -> bool {
+    ctx.memory(|memory| memory.has_focus(region_id(region)))
 }
 
 /// Heads what shows the thing a page is about, in the room left beside its fields.
@@ -94,6 +122,7 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     }
     PlayedBeside::show(editor, ctx);
     line(editor, ctx, under_bar);
+    ring_region(ctx);
     ui::menu::walk(ctx);
     dialogs::show(editor, ctx);
     if let Some(text) = editor.copied.take() {

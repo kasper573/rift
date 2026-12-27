@@ -322,7 +322,8 @@ impl Notification {
 
     fn history_entry(&self, content: &Content) -> Option<HistoryEntry> {
         let entry = |topic: HistoryTopic, by: Option<&str>| {
-            HistoryEntry::of(topic, self.text.clone()).by(by.map(str::to_owned))
+            let by = by.filter(|by| !by.is_empty()).map(str::to_owned);
+            HistoryEntry::of(topic, self.text.clone()).by(by)
         };
         Some(match &self.kind {
             NotificationKind::Speech { speaker } => entry(

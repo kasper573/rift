@@ -21,6 +21,7 @@ use ui::timespans::Timespan;
 use ui::{chip, controls, day_strip, draft, form, list_row, menu, theme};
 
 use crate::forms::{self, FormAction, FormChange, FormCx};
+use crate::landing;
 use crate::names::called;
 use crate::picker;
 use crate::project::files::content_of;
@@ -71,7 +72,7 @@ pub(crate) fn times(
                 remove = Some(at);
             }
         });
-        cx.drawn(ui, &pointer, row.response.rect);
+        cx.drawn(ui, &pointer, landing::around(row.response.rect));
     }
     if let Some(at) = remove {
         times.remove(at);

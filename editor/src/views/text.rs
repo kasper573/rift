@@ -332,7 +332,12 @@ impl ListedMessage {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, self.read.as_str())
         });
         let painter = ui.painter_at(rect);
-        painter.add(controls::row_marks(rect, response.hovered(), false));
+        let marks = controls::RowMarked {
+            hovered: response.hovered(),
+            focused: response.has_focus(),
+            selected: false,
+        };
+        painter.add(controls::row_marks(rect, marks));
         let ink = if self.changed {
             theme::TEXT
         } else {
@@ -386,8 +391,8 @@ impl OpenMessage {
             let edit = egui::TextEdit::multiline(&mut words)
                 .id(id)
                 .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .show(ui);
+                .desired_width(f32::INFINITY);
+            let edit = input::ringed(ui, |ui| edit.show(ui), |shown| &shown.response.response);
             if let Some(range) = edit.state.cursor.char_range() {
                 let [from, to] = range.sorted_cursors().map(|cursor| cursor.index.0);
                 self.selected = (from, to);
@@ -550,6 +555,10 @@ fn told(
         cx,
         told,
         Some(said.to_owned()),
-        &FieldShown { rect, beside },
+        &FieldShown {
+            rect,
+            boxed: rect,
+            beside,
+        },
     );
 }

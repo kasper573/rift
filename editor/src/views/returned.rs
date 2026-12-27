@@ -56,25 +56,23 @@ pub(crate) fn edit_button(editor: &mut Editor, ui: &mut Ui, models: &[ThingModel
     if let Some(arrow) = &arrow {
         egui::Popup::menu(arrow).show(|ui| {
             let search = menu::search(ui, arrow.id, models.len());
-            egui::ScrollArea::vertical()
-                .max_height(LISTED)
-                .show(ui, |ui| {
-                    let mut takes_first = search.entered;
-                    for model in models {
-                        let words = file_words(model);
-                        if !search.finds(&words) {
-                            continue;
-                        }
-                        let entry = menu::entry(ui, words);
-                        if ui.is_rect_visible(entry.rect) {
-                            rows.push((model.path.clone(), entry.rect));
-                        }
-                        if std::mem::take(&mut takes_first) || entry.clicked() {
-                            picked = Some(model.path.clone());
-                            ui.close();
-                        }
+            menu::list(LISTED).show(ui, |ui| {
+                let mut takes_first = search.entered;
+                for model in models {
+                    let words = file_words(model);
+                    if !search.finds(&words) {
+                        continue;
                     }
-                });
+                    let entry = menu::entry(ui, words);
+                    if ui.is_rect_visible(entry.rect) {
+                        rows.push((model.path.clone(), entry.rect));
+                    }
+                    if std::mem::take(&mut takes_first) || entry.clicked() {
+                        picked = Some(model.path.clone());
+                        ui.close();
+                    }
+                }
+            });
         });
     }
     shown::edited_elsewhere(
