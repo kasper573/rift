@@ -245,7 +245,7 @@ fn resistances(ui: &mut Ui, world: &World, content: &Content, messages: &Message
         let (name, icon) = match row.damage {
             Some(of) => {
                 let of = of.get(content);
-                (of.name.as_str(), gui::kept_image(world, &of.icon.path()))
+                (of.name.as_str(), gui::kept_image(world, &of.icon))
             }
             None => (words.all_damage(), None),
         };
@@ -352,7 +352,7 @@ fn wards(ui: &mut Ui, world: &World, content: &Content, messages: &Messages, hel
             continue;
         };
         let (source, icon) = held.source.named(content);
-        let icon = icon.and_then(|icon| gui::kept_image(world, &icon.path()));
+        let icon = icon.and_then(|icon| gui::kept_image(world, icon));
         for said in traits::ward_lines(content, messages, &ward.statuses) {
             ui.add_space(ROW_PADDING);
             ui.horizontal(|ui| {

@@ -130,7 +130,7 @@ impl SpanDef for InlineItem {
                 TextPiece::text(format!("{} ", messages::of(content).item.amount(amount)))
             }
             Part::Amount(amount) => TextPiece::text(messages::of(content).item.amount(amount)),
-            Part::Icon => TextPiece::Image(def.icon.path().into()),
+            Part::Icon => TextPiece::Image(def.icon.clone()),
             Part::Name => StyledSpan::plain(def.name.to_string())
                 .legible(color)
                 .into(),

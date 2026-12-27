@@ -57,7 +57,7 @@ impl SpanDef for NamedSpan {
             .mark
             .icon
             .as_ref()
-            .map(|icon| TextPiece::Image(icon.path().into()));
+            .map(|icon| TextPiece::Image(icon.clone()));
         let name = StyledSpan::plain(self.name.clone()).lit(self.mark.color.into());
         let named = icon.into_iter().chain([name.into()]);
         match &self.hint {

@@ -111,12 +111,35 @@ impl ImageSource for World {
     }
 }
 
+/// Draws with a world only to read: a picture shows a frame or so after it is first asked for.
+impl ImageSource for &World {
+    fn image(&mut self, asset: &ImageRef) -> Option<GuiImage> {
+        kept_image(self, asset)
+    }
+}
+
+/// egui, and the game's pictures kept for whatever the engine draws with it. Every app that draws
+/// anything of the engine's hosts egui by it.
+pub struct GuiHostPlugin;
+
+impl Plugin for GuiHostPlugin {
+    fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
+        app.add_plugins(EguiPlugin::default())
+            .init_resource::<GuiImages>()
+            .add_systems(
+                EguiPrimaryContextPass,
+                keep_asked_images.before(Band::Stage),
+            );
+    }
+}
+
+/// The game client's interface.
 pub struct GuiPlugin;
 
 impl Plugin for GuiPlugin {
     fn build(&self, app: &mut App) {
-        crate::core::work::WorkPlugin::ensure(app);
-        app.add_plugins(EguiPlugin::default())
+        app.add_plugins(GuiHostPlugin)
             .insert_resource(EguiGlobalSettings {
                 auto_create_primary_context: false,
                 enable_cursor_icon_updates: false,
@@ -124,7 +147,6 @@ impl Plugin for GuiPlugin {
             })
             .init_resource::<WorldLayers>()
             .init_resource::<WidgetRects>()
-            .init_resource::<GuiImages>()
             .init_resource::<GuiCursor>()
             .configure_sets(
                 EguiPrimaryContextPass,
@@ -143,7 +165,7 @@ impl Plugin for GuiPlugin {
             .add_systems(PreUpdate, adopt_context)
             .add_systems(
                 EguiPrimaryContextPass,
-                (forget_world_layers, raise_tiers, keep_asked_images).before(Band::Stage),
+                (forget_world_layers, raise_tiers).before(Band::Stage),
             )
             .add_systems(
                 PostUpdate,
@@ -184,43 +206,68 @@ pub fn world_area(world: &mut World, id: impl Hash + std::fmt::Debug) -> egui::A
 
 /// An image is kept from the first ask on, so one shown again never waits on a fresh load.
 pub fn image(world: &mut World, asset: &ImageRef) -> Option<GuiImage> {
-    image_file(world, &asset.path())
-}
-
-pub fn image_file(world: &mut World, file: &str) -> Option<GuiImage> {
-    finished(world, file, Finish::Plain)
+    finished(world, asset, Finish::Plain)
 }
 
 /// The picture as an ink print of itself on the paper it is drawn over, whatever it was painted
 /// in: any picture a game brings sits on a sheet as though it were printed there.
 pub fn print(world: &mut World, asset: &ImageRef) -> Option<GuiImage> {
-    finished(world, &asset.path(), Finish::Print)
+    finished(world, asset, Finish::Print)
 }
 
 /// The picture for what draws with the world only to read: there once it is kept, and asked for
 /// until then, so it shows a frame or so after it is first drawn.
-pub fn kept_image(world: &World, file: &str) -> Option<GuiImage> {
+pub fn kept_image(world: &World, asset: &ImageRef) -> Option<GuiImage> {
     let images = world.resource::<GuiImages>();
-    match images.kept.get(&(file.to_owned(), Finish::Plain)) {
+    match images.kept.get(&(asset.clone(), Finish::Plain)) {
         Some(GuiTexture::Ready(image)) => Some(image.clone()),
         _ => {
             images
                 .asked
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(file.to_owned());
+                .insert(asset.clone());
             None
         }
     }
 }
 
-fn finished(world: &mut World, file: &str, finish: Finish) -> Option<GuiImage> {
-    let key = (file.to_owned(), finish);
+/// Lets go of the pictures made of the file at `path`, whose bytes are others now: each is made
+/// anew when it is next asked for.
+pub(crate) fn forget_picture(world: &mut World, path: &str) {
+    forget_where(world, |asset| asset.as_str() == path);
+}
+
+/// Lets go of every picture, as the files they were made of are another game's now.
+pub fn forget_pictures(world: &mut World) {
+    forget_where(world, |_| true);
+}
+
+fn forget_where(world: &mut World, gone: impl Fn(&ImageRef) -> bool) {
+    let Some(mut images) = world.get_resource_mut::<GuiImages>() else {
+        return;
+    };
+    let images = &mut *images;
+    let forgotten: Vec<Handle<Image>> = (images.kept)
+        .extract_if(|(asset, _), _| gone(asset))
+        .filter_map(|(_, texture)| match texture {
+            GuiTexture::Ready(image) => images.uploaded.remove(&image.texture),
+            GuiTexture::Loading(_) => None,
+        })
+        .collect();
+    let mut textures = world.resource_mut::<EguiUserTextures>();
+    for image in &forgotten {
+        textures.remove_image(image);
+    }
+}
+
+fn finished(world: &mut World, asset: &ImageRef, finish: Finish) -> Option<GuiImage> {
+    let key = (asset.clone(), finish);
     if !world.resource::<GuiImages>().kept.contains_key(&key) {
         let handle = world.resource::<crate::core::work::Work>().load(
             world.resource::<AssetServer>(),
             &crate::core::assets::INTERFACE_PICTURES,
-            file.to_owned(),
+            asset.path(),
         );
         world
             .resource_mut::<GuiImages>()
@@ -231,7 +278,7 @@ fn finished(world: &mut World, file: &str, finish: Finish) -> Option<GuiImage> {
         GuiTexture::Ready(image) => return Some(image.clone()),
         GuiTexture::Loading(handle) => handle.clone(),
     };
-    let image = upload(world, file, &loading, finish)?;
+    let image = upload(world, asset, &loading, finish)?;
     world
         .resource_mut::<GuiImages>()
         .kept
@@ -291,8 +338,8 @@ pub fn cursor(world: &World) -> egui::CursorIcon {
 
 #[derive(Resource, Default)]
 struct GuiImages {
-    kept: HashMap<(String, Finish), GuiTexture>,
-    asked: Mutex<BTreeSet<String>>,
+    kept: HashMap<(ImageRef, Finish), GuiTexture>,
+    asked: Mutex<BTreeSet<ImageRef>>,
     uploaded: HashMap<egui::TextureId, Handle<Image>>,
 }
 
@@ -341,8 +388,8 @@ fn keep_asked_images(world: &mut World) {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner),
     );
-    for file in asked {
-        image_file(world, &file);
+    for asset in asked {
+        image(world, &asset);
     }
 }
 
@@ -361,7 +408,7 @@ fn raise_tiers(gui: Option<Res<GuiContext>>) {
 /// each transparent pixel, so the pixels are premultiplied here as egui does its own.
 fn upload(
     world: &mut World,
-    file: &str,
+    asset: &ImageRef,
     handle: &Handle<Image>,
     finish: Finish,
 ) -> Option<GuiImage> {
@@ -423,7 +470,7 @@ fn upload(
     Some(GuiImage {
         texture,
         size,
-        path: file.to_owned(),
+        path: asset.path(),
     })
 }
 

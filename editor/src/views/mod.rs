@@ -39,6 +39,7 @@ use bevy::winit::{UpdateMode, WinitSettings};
 use engine::core::assets::{self, SyncedAssetReader};
 use engine::core::content::sync::SyncedAssets;
 use engine::core::content::{Content, ContentFile, LoadError, table_of};
+use engine::core::gui;
 use engine::core::math::Pos;
 use engine::core::time::{UnixMillis, server_now};
 use engine::core::units::Meters;
@@ -245,10 +246,13 @@ fn share_assets(editor: &mut Editor, world: &mut World) {
             Arc::new(files.clone()),
             project.asset_copies.clone(),
         ));
-    let changed = shared
-        .as_ref()
-        .map(|(_, before)| files.changed_since(before))
-        .unwrap_or_default();
+    let changed = match shared {
+        Some((_, before)) => files.changed_since(before),
+        None => {
+            gui::forget_pictures(world);
+            Default::default()
+        }
+    };
     for path in changed.iter().chain(&renamed) {
         assets::reload(world, path);
     }

@@ -17,7 +17,8 @@ use ui::paint::TextShadow;
 use super::{
     KeyNames, Lettering, LinkKey, SpanInk, StyledLine, Swing, TextMotion, TextPiece, TextVoice,
 };
-use crate::core::gui;
+use crate::core::content::ImageRef;
+use crate::core::gui::ImageSource;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextLook {
@@ -147,72 +148,98 @@ pub fn show_linked(
     look: TextLook,
     shown: Option<usize>,
 ) -> ShownLine {
-    let keys = world.resource::<KeyNames>();
-    let plan = Plan::new(line, keys, *world.resource::<Lettering>(), look);
-    let galley = ui.painter().layout_job(plan.job(ui.available_width()));
-    let pad = plan.pad;
-    let (rect, response) = ui.allocate_exact_size(plan.footprint(&galley), Sense::hover());
-    let plain = line.plain(keys);
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &plain));
-    let origin = rect.min - galley.rect.min.to_vec2();
-    let rows = galley
-        .rows
-        .iter()
-        .map(|placed| placed.rect().translate(origin.to_vec2()))
-        .collect();
-    if !ui.is_rect_visible(rect) {
-        return ShownLine {
-            response,
-            links: Vec::new(),
-            rows,
-        };
-    }
-    let placed = place(&galley, &plan, origin);
-    let shown = shown.unwrap_or(plan.units);
-    let time = ui.input(|input| input.time) as f32;
-    for cap in plan.caps.iter().filter(|cap| out(cap.typing, shown)) {
-        paint_cap(ui, &placed, cap, pad, plan.over_world);
-    }
-    for image in plan.images.iter().filter(|image| out(image.typing, shown)) {
-        paint_image(ui, world, &placed, image);
-    }
-    for (index, word) in plan.words.iter().enumerate() {
-        for run in visible_runs(&plan, word.letters.clone(), shown) {
-            let Some(at) = placed[run.start] else {
-                continue;
+    let typesetting = Typesetting {
+        keys: world.resource::<KeyNames>(),
+        lettering: *world.resource::<Lettering>(),
+        images: &mut &*world,
+    };
+    typesetting.show(ui, line, look, shown)
+}
+
+/// What a line is set with besides its look: what its keys are called, how the game letters it, and
+/// where its pictures come from.
+pub struct Typesetting<'a> {
+    pub keys: &'a KeyNames,
+    pub lettering: Lettering,
+    pub images: &'a mut dyn ImageSource,
+}
+
+impl Typesetting<'_> {
+    /// Draws `line` as [`show_linked`] does, for what draws with no world of the interface's own.
+    pub fn show(
+        self,
+        ui: &mut Ui,
+        line: &StyledLine,
+        look: TextLook,
+        shown: Option<usize>,
+    ) -> ShownLine {
+        let keys = self.keys;
+        let plan = Plan::new(line, keys, self.lettering, look);
+        let galley = ui.painter().layout_job(plan.job(ui.available_width()));
+        let pad = plan.pad;
+        let (rect, response) = ui.allocate_exact_size(plan.footprint(&galley), Sense::hover());
+        let plain = line.plain(keys);
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &plain));
+        let origin = rect.min - galley.rect.min.to_vec2();
+        let rows = galley
+            .rows
+            .iter()
+            .map(|placed| placed.rect().translate(origin.to_vec2()))
+            .collect();
+        if !ui.is_rect_visible(rect) {
+            return ShownLine {
+                response,
+                links: Vec::new(),
+                rows,
             };
-            paint_word(ui, &plan, run, at, word.motion, index as f32, time);
         }
-    }
-    let links = plan
-        .links
-        .iter()
-        .flat_map(|link| {
-            link_rows(&plan, &placed, link.letters.clone(), shown)
-                .into_iter()
-                .map(|row| ShownLink {
-                    key: link.key,
-                    name: link.name.clone(),
-                    row,
-                })
-        })
-        .collect();
-    let pointed = response.hover_pos().and_then(|pointer| {
-        plan.hints.iter().find(|hint| {
-            link_rows(&plan, &placed, hint.letters.clone(), shown)
-                .iter()
-                .any(|row| row.contains(pointer))
-        })
-    });
-    if let Some(hint) = pointed {
-        response.clone().on_hover_ui_at_pointer(|ui| {
-            ui.add(egui::Label::new(hint.text.as_str()).extend());
+        let placed = place(&galley, &plan, origin);
+        let shown = shown.unwrap_or(plan.units);
+        let time = ui.input(|input| input.time) as f32;
+        for cap in plan.caps.iter().filter(|cap| out(cap.typing, shown)) {
+            paint_cap(ui, &placed, cap, pad, plan.over_world);
+        }
+        for image in plan.images.iter().filter(|image| out(image.typing, shown)) {
+            paint_image(ui, self.images, &placed, image);
+        }
+        for (index, word) in plan.words.iter().enumerate() {
+            for run in visible_runs(&plan, word.letters.clone(), shown) {
+                let Some(at) = placed[run.start] else {
+                    continue;
+                };
+                paint_word(ui, &plan, run, at, word.motion, index as f32, time);
+            }
+        }
+        let links = plan
+            .links
+            .iter()
+            .flat_map(|link| {
+                link_rows(&plan, &placed, link.letters.clone(), shown)
+                    .into_iter()
+                    .map(|row| ShownLink {
+                        key: link.key,
+                        name: link.name.clone(),
+                        row,
+                    })
+            })
+            .collect();
+        let pointed = response.hover_pos().and_then(|pointer| {
+            plan.hints.iter().find(|hint| {
+                link_rows(&plan, &placed, hint.letters.clone(), shown)
+                    .iter()
+                    .any(|row| row.contains(pointer))
+            })
         });
-    }
-    ShownLine {
-        response,
-        links,
-        rows,
+        if let Some(hint) = pointed {
+            response.clone().on_hover_ui_at_pointer(|ui| {
+                ui.add(egui::Label::new(hint.text.as_str()).extend());
+            });
+        }
+        ShownLine {
+            response,
+            links,
+            rows,
+        }
     }
 }
 
@@ -315,7 +342,7 @@ struct Hint {
 struct SetImage {
     at: usize,
     typing: Option<usize>,
-    file: String,
+    picture: ImageRef,
     side: f32,
 }
 
@@ -386,11 +413,11 @@ impl Plan {
                         hint.letters.end = end;
                     }
                 }
-                TextPiece::Image(file) => {
+                TextPiece::Image(picture) => {
                     plan.images.push(SetImage {
                         at: plan.letters.len(),
                         typing: counted.then_some(letter),
-                        file: file.to_string(),
+                        picture: picture.clone(),
                         side: look.size,
                     });
                     plan.letters.push(Letter {
@@ -673,9 +700,8 @@ fn paint_cap(ui: &Ui, placed: &[Option<Placed>], cap: &Cap, pad: f32, over_world
     );
 }
 
-fn paint_image(ui: &Ui, world: &World, placed: &[Option<Placed>], image: &SetImage) {
-    let (Some(space), Some(picture)) = (placed[image.at], gui::kept_image(world, &image.file))
-    else {
+fn paint_image(ui: &Ui, images: &mut dyn ImageSource, placed: &[Option<Placed>], image: &SetImage) {
+    let (Some(space), Some(picture)) = (placed[image.at], images.image(&image.picture)) else {
         return;
     };
     let middle = space.baseline.y - space.ascent + space.height / 2.0;

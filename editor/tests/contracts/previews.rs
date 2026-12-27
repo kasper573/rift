@@ -2,17 +2,37 @@
 //! of the game is, played out by the game's own mechanics over and over; and who stands in for the
 //! characters that wait behind character select.
 
-use editor::app::Editor;
+use bevy::app::PluginsState;
+use bevy::log::LogPlugin;
+use bevy::prelude::*;
+use bevy::render::RenderPlugin;
+use bevy::render::settings::{RenderCreation, WgpuSettings};
+use bevy::time::TimeUpdateStrategy;
+use bevy::winit::{WinitPlugin, WinitSettings};
+use editor::app::{Editor, EditorLaunch, EditorPlugin};
 use editor::stage::Scenario;
 use editor::stage::live::{LiveShown, LiveWorld};
 use editor::tabs::EditorPage;
+use engine::core::assets::SyncedAssetReader;
+use engine::core::audio::playback::SfxPlugin;
+use engine::core::audio::soundscape::SoundscapePlugin;
+use engine::core::babble::BabblePlugin;
 use engine::core::content::{Content, ContentFile};
+use engine::core::math::Rng;
+use engine::core::render::world::WorldScenePlugin;
 use engine::core::render::{WorldPlace, facing_rotation};
+use engine::core::stage::StagePlugin;
+use engine::core::text::StyledTextPlugin;
 use engine::core::time::UnixMillis;
 use engine::core::units::{Meters, Seconds};
+use engine::core::vfx::render::{TextMaterial, VfxMaterialsPlugin};
 use engine::systems::actor::BodyDef;
+use engine::systems::actor::mirror::MirrorPlugin;
+use engine::systems::actor::portrait::PortraitPlugin;
 use engine::systems::area::AreaDef;
 use engine::systems::area::practice::with_practice_ground;
+use engine::systems::area::scenery::SceneryPlugin;
+use engine::systems::budgets::VideoBudgetPlugin;
 use engine::systems::skill::SkillDef;
 use engine::systems::status::{StatusEffectDef, StatusEffectId};
 use serde_json::{Value, json};
@@ -162,6 +182,112 @@ fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
         shown.iter().all(still),
         "nothing goes on of what is only known"
     );
+}
+
+/// How large a picture of a damage type is drawn, then drawn anew, so that each is told from the
+/// words beside it and from the other.
+const PICTURES: [(u32, u32); 2] = [(160, 160), (144, 144)];
+
+/// The page of a status that burns its bearer and makes it immune shows each blow come to nothing as
+/// the game does, over the bearer: the word for it, and before the word the picture of the damage
+/// type, as its file holds it by now.
+#[test]
+fn a_blow_that_comes_to_nothing_on_the_page_of_a_status_shows_what_it_was_of() {
+    const FLAME: &str = "icons/flame.png";
+    let [drawn, drawn_anew] = PICTURES;
+    let burns = json!([{ "damage": {
+        "type": path("damage_types", "fire"), "amount": 1.0, "who": { "type": "bearer" },
+    } }]);
+    let game = game()
+        .asset(FLAME, testkit::png(drawn.0, drawn.1))
+        .row(
+            "damage_types",
+            "fire",
+            json!({ "name": "Fire", "icon": FLAME }),
+        )
+        .status(
+            "ember",
+            json!({
+                "name": "Ember", "icon": "icons/halo.png", "kind": "buff",
+                "pop_colour": [255, 255, 255],
+                "while_active": [{ "resist": { "by": "immune" } }],
+                "script": chain(json!({ "every": { "seconds": 0.5 } }), burns),
+            }),
+        );
+    let scratch = tempfile::tempdir().expect("scratch");
+    let folder = scratch.path().join("game");
+    game.write_to(&folder);
+    let mut app = windowless(&scratch);
+    let ember = path("status_effect", "ember");
+    app.world_mut()
+        .resource_mut::<Editor>()
+        .open_row(StatusEffectDef::TABLE, &ember);
+    shows_picture(&mut app, drawn);
+
+    let anew = testkit::png(drawn_anew.0, drawn_anew.1);
+    std::fs::write(folder.join(FLAME), anew).expect("the picture is drawn anew");
+    shows_picture(&mut app, drawn_anew);
+}
+
+/// The editor on the game `scratch` holds, drawing for no window and with no graphics card.
+fn windowless(scratch: &tempfile::TempDir) -> App {
+    let editor = support::start(scratch);
+    let files = SyncedAssetReader::default();
+    let mut app = App::new();
+    app.insert_resource(files.clone())
+        .insert_resource(Rng::from_entropy())
+        .insert_resource(editor.work.clone())
+        .insert_resource(editor)
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f32(FRAME.0),
+        ))
+        .init_resource::<WinitSettings>();
+    files.register(&mut app);
+    app.add_plugins(
+        DefaultPlugins
+            .set(RenderPlugin {
+                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                    backends: None,
+                    ..default()
+                })),
+                ..default()
+            })
+            .disable::<WinitPlugin>()
+            .disable::<LogPlugin>(),
+    )
+    .add_plugins((SfxPlugin, SoundscapePlugin, StyledTextPlugin, BabblePlugin))
+    .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
+    .add_plugins((StagePlugin, PortraitPlugin, MirrorPlugin))
+    .add_plugins(VideoBudgetPlugin(editor::budget::editor))
+    .add_plugins(EditorPlugin {
+        launch: EditorLaunch::default(),
+    });
+    while app.plugins_state() == PluginsState::Adding {
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+    app
+}
+
+/// Goes on until a picture `size` large stands over what a view shows.
+fn shows_picture(app: &mut App, size: (u32, u32)) {
+    support::until(|| {
+        app.update();
+        let world = app.world_mut();
+        let mut pieces = world.query::<(&MeshMaterial2d<TextMaterial>, &Visibility)>();
+        let shown: Vec<_> = (pieces.iter(world))
+            .filter(|(_, visibility)| **visibility != Visibility::Hidden)
+            .map(|(material, _)| material.0.clone())
+            .collect();
+        let (materials, images) = (
+            world.resource::<Assets<TextMaterial>>(),
+            world.resource::<Assets<Image>>(),
+        );
+        (shown.iter())
+            .filter_map(|material| images.get(&materials.get(material)?.image))
+            .any(|image| (image.width(), image.height()) == size)
+    });
 }
 
 /// Behind character select a body picked under the slots stands in each of them, as high off the

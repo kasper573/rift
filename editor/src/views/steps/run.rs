@@ -13,7 +13,7 @@ use engine::core::script::{
     OwnerRow, Pause, Reach, RunnerKind, ScriptSite, Scripts, TraceStep, Value as ScriptValue,
     ValueType,
 };
-use engine::core::text::{self, StyledLine, TextLook, Typing};
+use engine::core::text::{self, StyledLine, TextLook, Typesetting, Typing};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::{HourOfDay, Meters, Seconds};
 use engine::systems::area::{
@@ -57,6 +57,7 @@ use crate::reaches::{item_reach, quest_reach};
 use crate::scene_graph;
 use crate::shown::{ShownConversation, ShownPlayerButton};
 use crate::stage::live::{self, SkillUserLevel};
+use crate::thumbs::ProjectImages;
 use crate::views::character::QuestStanding;
 
 const CLIENT: u32 = 1;
@@ -329,7 +330,22 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
 /// The conversation the play of `owner` is in, as the game shows it: a line at a time, and the
 /// answers once the last one shows. While it has the keys, the game's own go on in it.
 fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
-    let Some(run) = editor.views.steps.run_of_mut(owner) else {
+    let ctx = ui.ctx().clone();
+    let Editor {
+        project,
+        form,
+        views,
+        ..
+    } = &mut *editor;
+    let Some(project) = project.as_ref() else {
+        return;
+    };
+    let mut images = ProjectImages {
+        ctx: &ctx,
+        files: &project.files,
+        thumbnails: &mut form.thumbnails,
+    };
+    let Some(run) = views.steps.run_of_mut(owner) else {
         return;
     };
     let Some(conversation) = run.conversation.clone() else {
@@ -396,7 +412,12 @@ fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
                 ui.label(RichText::new(who).size(15.0).strong().color(theme::TEXT));
             }
             let look = TextLook::new(13.5, theme::TEXT);
-            text::show(ui, run.world(), &styled, look, typed);
+            let typesetting = Typesetting {
+                keys: &keys,
+                lettering: content.built::<GameSettings>().lettering,
+                images: &mut images,
+            };
+            typesetting.show(ui, &styled, look, typed);
         }
         ui.add_space(6.0);
         if choosing {
@@ -482,7 +503,7 @@ fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
             run.leave();
             run.resume();
         }
-        Some(TalkKey::Stop) => editor.views.steps.run = None,
+        Some(TalkKey::Stop) => views.steps.run = None,
         None => {}
     }
 }

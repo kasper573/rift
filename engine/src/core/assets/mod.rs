@@ -16,6 +16,7 @@ use bevy::world_serialization::WorldAsset;
 
 use crate::core::content::gltf;
 use crate::core::content::sync::SyncedAssets;
+use crate::core::gui;
 use crate::core::render::world::gpu::arena::PropModels;
 use crate::core::work::{Work, WorkKind, WorkStep};
 
@@ -66,6 +67,7 @@ pub fn serve_folder(app: &mut App, folder: &Path) {
 
 /// Has `world` read the file at `path` again, wherever it was loaded from.
 pub fn reload(world: &mut World, path: &str) {
+    gui::forget_picture(world, path);
     let assets = world.resource::<AssetServer>().clone();
     for source in sources() {
         let path = AssetPath::from(path.to_owned()).with_source(source);

@@ -41,7 +41,7 @@ pub struct Picture(pub ImageRef);
 
 impl SpanDef for Picture {
     fn pieces(&self, _: &Content) -> Vec<TextPiece> {
-        vec![TextPiece::Image(self.0.path().into())]
+        vec![TextPiece::Image(self.0.clone())]
     }
 
     fn words(&self, _: &Content, _: Option<&KeyNames>) -> String {

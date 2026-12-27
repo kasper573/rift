@@ -3,7 +3,7 @@ mod paint;
 mod span;
 
 pub use line::{LineText, SpanText, TextFx, TextInk};
-pub use paint::{Hand, ShownLine, TextLook, measure, show, show_linked};
+pub use paint::{Hand, ShownLine, TextLook, Typesetting, measure, show, show_linked};
 pub use span::{Equatable, PluggedSpan, SpanDef, SpanKinds};
 
 use std::any::TypeId;
@@ -19,7 +19,7 @@ use ui::egui::Color32;
 use ui::ink::Prose;
 use ui::keys::KeyCap;
 
-use crate::core::content::SchemaMark;
+use crate::core::content::{ImageRef, SchemaMark};
 use crate::core::units::{Radians, RadiansPerSec};
 
 #[derive(Component, Clone, Debug, Default, PartialEq)]
@@ -32,8 +32,8 @@ pub enum TextPiece {
     Span(StyledSpan),
     Pause(Duration),
     Key(TextKey),
-    /// A picture of the game's set in the line as tall as its letters, named by its file.
-    Image(Cow<'static, str>),
+    /// A picture of the game's set in the line as tall as its letters.
+    Image(ImageRef),
     /// Opens a run of the line that stands for `key`, up to the next `LinkEnd`: drawing the line
     /// tells where the run landed, so whoever draws it can let the run be pointed at and clicked.
     /// The run is read out as `name`, which says all it stands for where its letters show only

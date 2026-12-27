@@ -13,10 +13,9 @@ use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::WindowCloseRequested;
-use bevy_egui::{
-    EguiContext, EguiPlugin, EguiPreUpdateSet, EguiPrimaryContextPass, PrimaryEguiContext,
-};
+use bevy_egui::{EguiContext, EguiPreUpdateSet, EguiPrimaryContextPass, PrimaryEguiContext};
 use engine::core::content::{Content, ContentFile, FolderReader, Unreadable};
+use engine::core::gui::GuiHostPlugin;
 use engine::core::render::camera;
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::{DRAWN_FRAMES_AFTER, OnItsWay, frames_drawn};
@@ -148,7 +147,7 @@ impl Plugin for EditorPlugin {
         app.world_mut()
             .resource_mut::<MainScheduleOrder>()
             .insert_after(Update, Background);
-        app.add_plugins((EguiPlugin::default(), TypedKeysPlugin, FrameCountPlugin))
+        app.add_plugins((GuiHostPlugin, TypedKeysPlugin, FrameCountPlugin))
             .init_resource::<crate::thumbs::ReadThumbnails>()
             .insert_resource(views::area::viewport::clock())
             .add_observer(crate::thumbs::took)

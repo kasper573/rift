@@ -526,7 +526,7 @@ impl Pops {
             let min = Vec2::new(left + lead, at.y - words.y / 2.0);
             present(world, pop.words, min, words, texture);
             if let Some((piece, image)) = &pop.icon {
-                let picture = gui::kept_image(world, &image.path())
+                let picture = gui::kept_image(world, image)
                     .and_then(|kept| Some((gui::texture_image(world, kept.texture)?, kept.size)));
                 match picture {
                     Some((image, size)) => {
