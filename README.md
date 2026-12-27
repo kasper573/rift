@@ -12,7 +12,8 @@ alone.
 
 | Folder | What it is |
 | --- | --- |
-| [`engine/`](engine) | The engine: the simulation the server and client share, the game server, and the game client. |
+| [`engine/`](engine) | The engine: the simulation the server and client share, and the game client. |
+| [`game-server/`](game-server) | The game server: plays a game's world for its clients, and serves its content. |
 | [`editor/`](editor) | The editor: opens a game folder, edits it through the engine's own loader and writer, and play-tests it on the engine's binaries. New games start from its templates. |
 | [`cli/`](cli) | `rift`, the command line tool: checks, renders, benches, load tests and profiles a game. |
 | [`web-server/`](web-server) | A game's website: its pages, sign-in, and the game client's downloads. |
@@ -21,6 +22,7 @@ alone.
 | [`bevy/`](bevy) | Bevy plugins that know nothing of rift: entity replication and a server-authoritative terminal. |
 | [`smoke/`](smoke) | The website, the game server and the game client, smoke-tested together: a player of a stand-in identity provider downloads the client from the site, starts it as extracted, and its window must come to look like `smoke/snapshot.png`. |
 | [`testkit/`](testkit) | What the tests and the server bench stand on: small games declared in code, and a bare world of only the systems a test runs. |
+| [`lint/`](lint), [`suite/`](suite) | What `just lint` and `just test` run: the repo's own lints, and every test binary at once. |
 
 ## Releases
 
@@ -69,6 +71,7 @@ folder, and starts the other binaries from its own binaries folder when a comman
 | [`rift ask <game>`](#asking-about-a-game) | Answers the probe's questions about the game, without a client. |
 | [`rift render area <game> <shot> <out>`](#rendering-an-area) | Draws a picture of an area off screen. |
 | [`rift render dialogue <game> <out>`](#rendering-the-dialogue) | Draws the dialogue in every style it sets, over many grounds. |
+| [`rift render vfx <game> <sheet> <out> [name]…`](#filming-vfx) | Films a sheet of the game's vfx as a video. |
 | [`rift bench [game]`](#benching) | Measures the server's ticks under a load of players playing, and on a game also the client's and the editor's frame rates and memory. |
 | [`rift loadtest --http <url> [count]`](#load-testing-a-server) | Connects simulated players to a running game server. |
 | [`rift play <game> --http <url>`](#playing-without-a-window) | Plays characters on a running game server with no window, doing what it is told on stdin. |
@@ -232,6 +235,18 @@ them side by side, and over each picture `--over` names, such as frames of the g
 named `<ground>-<specimen>.png`, so how the dialogue reads over whatever a game puts behind it is seen
 in one go.
 
+### Filming vfx
+
+```sh
+rift render vfx <game> <sheet> <out> [name]…
+```
+
+Films the vfx the sheet lays out as the video `<out>`, through `ffmpeg`. The sheet is a JSON file of
+tiles, each naming a vfx, what fills its parameters and what it plays on: a body that holds it or is
+dealt it, a prop, a patch of ground or a path. The tiles fill page after page, each circled by a camera
+of its own. Names film only the tiles whose labels match, `*` standing for anything: `'Hit:*'`. With
+every tile filmed, it names the vfx of the game that no tile shows.
+
 ### Benching
 
 ```sh
@@ -275,7 +290,8 @@ market starts holding ten listings for every player, as a server's does once its
 traded a while. Without a
 game the bench plays the crowd, a game generated in code to load a server: a wide area of raiders
 that hunt whoever comes near and townsfolk who roam and stop to talk, and test characters who
-carry swords, potions, gold and goods.
+carry swords, potions, gold and goods. It plays the crowd twice, the second time in a corner of an
+area as wide as a continent.
 
 It measures the simulation alone first, then with the clients connected, each over 200 ticks
 once the players' ground is held and the warmup is past, and reports the mean, p50, p99 and
@@ -340,7 +356,7 @@ These flags choose what runs:
 
 | Flag | What it does |
 | --- | --- |
-| `--only <part>` | Runs only the parts named: `server`, `client`, `editor`, `memory`. Repeat it to name several. |
+| `--only <part>` | Runs only the parts named: `server`, `client`, `editor`, `load`, `memory`. Repeat it to name several. |
 | `--scenario <pattern>` | Runs only the scenarios whose names match, `*` standing for anything: `--scenario 'editor-*'`. |
 | `--video <preset>` | The video presets the scenarios play at: `highest` (the default), `lowest` or `both`. |
 | `--repeat <n>` | Runs each scenario, and the server part, `n` times. The report keeps the median run, and how far the others strayed from it. |
@@ -360,6 +376,7 @@ optional:
 | --- | --- | --- |
 | `home` | The place the scenarios play at, and the area `editor-overview` opens: an `area`, `x` and `y`. | Where the game's characters start. |
 | `crowd_place` | A place where foes crowd, for `combat`. | `combat` is left out. |
+| `empty_view` | The ground the emptiest view from `home` looks toward. Only `desktop` plays that view, on the engine's own new game. | The view looks straight ahead. |
 | `walk_to` | The ground the `walk` ends at. | Open ground some way from home, found in the content. |
 | `tabs` | The input actions that open the tabs of the menu `ui-storm` opens, in turn. | Every tab of the menu, the Character tab last. |
 | `character` | The test character the scenarios play. | The game's first, or a fresh one where it has none. |
@@ -440,9 +457,9 @@ it.
 
 `--compare <report>` holds the run against an earlier run's report, and fails when a scenario that
 passed now fails, a mean frame rate fell by more than a tenth, a p99 frame time rose by more than
-a fifth, a scenario's slowest arrival took a fifth and 30 frames longer to stand, a load took a fifth
-and a quarter of a second longer, or, measured at the same load, the server's mean tick rose by more
-than a tenth or its p99 by more than a fifth:
+a fifth, a scenario's slowest arrival or a load took a fifth and a quarter of a second longer, or,
+measured at the same load, the server's mean tick rose by more than a tenth or its p99 by more than a
+fifth:
 
 ```sh
 rift bench <game> --report before.json    # before a change
@@ -491,7 +508,8 @@ choosing, what to do:
 {"leave": {"player": "ada"}}
 ```
 
-- `join` signs a client in with an access token and joins the game as its account's character.
+- `join` signs a client in with an access token and joins the game as the test character staged for its
+  account, else the character it last played of those that read, else a new one it makes.
 - `request` sends the server a request, exactly as a game client sends it: any of the requests a
   game client can make, under its name. The server answers it as it answers a player's.
 - `look` asks what the client sees around its character: the part of the probe's snapshot that
@@ -612,10 +630,11 @@ it keeps the game from starting, and the load names every one. The editor opens 
 same.
 
 What is too small for a file of its own is a row of a table of `rules.json`: the rarities, the item
-categories, the sets of sounds, the ways to work and the kinds of damage, skill and status. A row goes
-by its `word`, unique in its table, and that word is what every other file names it by. The rarities
-stand from the most common to the rarest. A row players keep something of states as its `id` what they
-know it by, once its word is another.
+categories, the sets of sounds, the ways to work, the kinds of damage, skill and status, the stances,
+the emotes, and the looks and card styles several things share. A row goes by its `word`, unique in its
+table, and that word is what every other file names it by. The rarities stand from the most common to
+the rarest. A row players keep something of states as its `id` what they know it by, once its word is
+another.
 
 What the game can remember of a character, its memories, are such rows too, in as many lists as the
 game likes: each `<name>.memory_list.json` has the `memories` of a storyline, of a place or of the whole
@@ -682,15 +701,17 @@ sync the changed files and rejoin.
 
 ## Running a game
 
-Every binary reads its settings from the environment, over a `rift.env` file beside it. Each setting is
-required unless it says otherwise, and a binary refuses to start without one.
+Every binary reads its settings from the environment, `game-server` and `game-client` over a `rift.env`
+file beside them. Each setting is required unless it says otherwise, and a binary refuses to start
+without one.
 
 - **`game-server`** reads `RIFT_GAME_SERVER_*`: where it listens (`BIND`, `PORT` for HTTP, `UDP_PORT`
   for play), the address players reach the machine at (`PUBLIC_IP`), the game
   folder (`CONTENT_DIR`), `MAX_CLIENTS`, how many instances of the game's instanced areas it runs
   at once (`MAX_INSTANCES`), `CHARACTER_SPAWN_POLICY` (`map` or `dist`), `CHARACTERS_IMMORTAL`,
   `DAYLIGHT` (`turning`; `still`, which holds the game's day at its start hour for tests that
-  compare how the world looks; or `fixed`, which holds it at `HOUR`, 0 to 24), `WEATHER` (`turning`,
+  compare how the world looks; or `fixed`, which holds it at `HOUR`), `HOUR` (0 to 24, needed by
+  `fixed` and optional for `turning`, whose day then starts from it), `WEATHER` (`turning`,
   or `still`, which holds every area's weather at its first spell), `DAILY_RESET_UTC_HOUR`, `AUTH` (`oidc`, or `fake`, which takes a token's claims without checking
   its signature, so an unsigned JWT signs in any account), `TEST_CHARACTERS`, `EXIT_ON_STDIN_EOF`,
   where the game is saved (`STORE`: `postgres://…` for a database server, or `sqlite://…` for a
@@ -729,9 +750,10 @@ The runtimes know no infrastructure, only protocols:
   Each binary reads the ones it uses. A token is taken when its audience holds the client or the
   client is its authorized party, and an account is named by `preferred_username`, else `name`, else
   `sub`.
-- **Play is netcode over UDP.** A client posts its access token to the game server's `/session`
-  and gets a connect token for `PUBLIC_IP` and one of its UDP ports (`UDP_PORT` and the ports after
-  it, one for every 1024 of `MAX_CLIENTS`), good for one connection within half a minute;
+- **Play is netcode over UDP.** A client posts its access token to the game server's `/session`,
+  with the build and the content it runs and the character it plays, and gets a connect token for
+  `PUBLIC_IP` and one of its UDP ports (`UDP_PORT` and the ports after it, one for every 1024 of
+  `MAX_CLIENTS`), good for one connection within half a minute;
   the connection is encrypted, and ends once it falls silent for a few seconds. Whatever stands
   between players and the server must pass those UDP ports through as they are. A sign-in whose
   saved character the server cannot read is answered 503, and gets no character in its place.
@@ -741,8 +763,8 @@ The runtimes know no infrastructure, only protocols:
   `rift_last_checkpoint_timestamp_seconds`, the last save that worked and the one to alert on,
   `rift_records_unwritten`, what stopping right now would lose, `rift_checkpoints_total` by
   `outcome`, `rift_checkpoint_duration_seconds`, `rift_checkpoint_records_written_total`, and
-  `rift_sign_ins_total` by where each `character` was found (`in_play`, `memory`, `store`,
-  `refused`).
+  `rift_sign_ins_total` by where each `character` was found (`in_play`, `saved`, `refused` when
+  the account may not play it, or `unreachable` when it could not be read).
 - **Logs** go to stdout.
 - **The probe.** A game client started with `RIFT_CLIENT_PROBE=<host:port>` connects there and
   answers questions about what it shows, one JSON line each: a frame's snapshot, a picture of its
@@ -751,14 +773,16 @@ The runtimes know no infrastructure, only protocols:
   own: a frame's snapshot (its input and interface, the regions of its window, its tabs, the list and
   the menu open, what its top bar and its line say, whether what was done is saved, every step that
   can be undone or done again in words, whether the game plays and how many edits it lacks, what its
-  search box answers, the place its page was opened at, its stage and selection), the rows of its list
-  or its scene, and its frames. `rift schema probe` prints the protocol's schema. A program that answers a driver ends
+  search box answers, the place its page was opened at, its stage and selection), a glance at its
+  input or its stage alone, the rows of its list or its scene, where spots of the ground show in its window, its frames, and
+  what it measured of itself. `rift schema probe` prints the protocol's schema. A program that answers a driver ends
   once the driver hangs up, as it does when its window is closed. An id a snapshot gives
   someone or something in the world is the server's, so it means the same to every client.
 - **Test routes.** A game server with `TEST_CHARACTERS` set hands test characters out over
   HTTP, to whoever drives it: `/test/character` makes the asking account's next sign-in play the one
-  the request holds, written and checked as a test character's file is, and tells, asked with a GET, how the test character that account plays stands, in the shape it takes one, so the same character can be played on, on another server; `/test/stage` has the character that account plays walk, fight, move, mount or dismount, and
-  sets the day and the weather.
+  the request holds, written and checked as a test character's file is, and tells, asked with a GET, how the test character that account plays stands, in the shape it takes one, so the same character can be played on, on another server; `/test/stage` has the character that account plays walk, fight, move, mount or dismount,
+  tells its player a notice, and sets the day and the weather or returns them to how the server runs
+  them.
   `rift schema server` prints their schema.
 
 ## Development
