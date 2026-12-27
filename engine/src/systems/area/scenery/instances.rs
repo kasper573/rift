@@ -42,8 +42,8 @@ use crate::core::render::video::{PropDetail, VideoPreferences, ViewDistance};
 use crate::core::render::world::cover::{self, Place};
 use crate::core::render::world::gpu::arena::{
     ColorVariety, DoorPart, DressedProp, Housed, InstanceArena, InstanceChange, InstanceChanges,
-    InstanceRecord, MadeModel, ModelKey, ModelSize, PartMaterial, PreparedModel, PreparedPart,
-    PropModels,
+    InstanceRecord, LeafHash, MadeModel, ModelKey, ModelSize, PartMaterial, PreparedModel,
+    PreparedPart, PropModels,
 };
 use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot, StandLook};
 use crate::core::render::world::gpu::clipmap::GroundClipmap;
@@ -121,9 +121,9 @@ struct Made {
     /// those still asked about, each by the key its kind is kept under.
     looks: HashMap<PropId, LookFromAbove>,
     looks_asked: Vec<(PropId, DerivedKey)>,
-    /// The props whose model names the leaf of a door, each drawn as the rest of it with its
-    /// leaf apart.
-    leafed: Arc<HashSet<PropId>>,
+    /// The props that name the node of their model that is the leaf of a door, each with that name
+    /// and drawn as the rest of it with its leaf apart.
+    leafed: Arc<HashMap<PropId, Arc<str>>>,
     /// The rows the area's cut walls are drawn at, for the lots worked out off the frame.
     cuts: Arc<CutRows>,
     /// The rows the shapes the area's buildings build are drawn at, for the lots worked out off
@@ -320,7 +320,8 @@ impl Instances {
             .map(|(prop, look)| format!("{} from above {look:?}", prop.path(content)));
         let asked = (looks_asked.iter())
             .map(|(prop, _)| format!("{} yet to be seen from above", prop.path(content)));
-        let leafed = (leafed.iter()).map(|prop| format!("{} has a leaf", prop.path(content)));
+        let leafed = (leafed.iter())
+            .map(|(prop, leaf)| format!("{} has the leaf {leaf}", prop.path(content)));
         (sizes.chain(looks).chain(asked).chain(leafed))
             .chain(doors.told())
             .collect()
@@ -1869,11 +1870,11 @@ fn props_hiding(
     })
 }
 
-/// The props of `content` whose model names the leaf of a door.
-fn leafed_among(content: &Content) -> HashSet<PropId> {
+/// The props of `content` that name the leaf of a door in their model, each with that name.
+fn leafed_among(content: &Content) -> HashMap<PropId, Arc<str>> {
     let props = content.table::<PropDef>().ids();
     props
-        .filter(|prop| leaf_of(prop.get(content)).is_some())
+        .filter_map(|prop| Some((prop, leaf_of(prop.get(content))?.into())))
         .collect()
 }
 
@@ -2049,7 +2050,7 @@ fn props_expanded(
     (heights, paint, liquid): (&Heightfield, &PaintMap, &LiquidSurface),
     (ground, chunk): (Rect<Meters>, SceneryChunk),
     extents: &HashMap<PropId, ModelSize>,
-    (built, cuts, leafed): (&BuiltRows, &CutRows, &HashSet<PropId>),
+    (built, cuts, leafed): (&BuiltRows, &CutRows, &HashMap<PropId, Arc<str>>),
 ) -> Expanded {
     let anchor = chunk.bounds(ground).origin;
     let crowds = Crowds::new(area, filed, extents);
@@ -2109,7 +2110,7 @@ fn node_expanded(
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
-    (built, cuts, leafed): (&BuiltRows, &CutRows, &HashSet<PropId>),
+    (built, cuts, leafed): (&BuiltRows, &CutRows, &HashMap<PropId, Arc<str>>),
 ) -> Expanded {
     let anchor = node.bounds(ground).origin;
     let mut shown = tree::node_props(
@@ -2159,10 +2160,10 @@ fn node_expanded(
 
 /// Adds to `expanded` the leaf of each door among its props whose model names one, `leafed`,
 /// standing where its door stands.
-fn stand_leaves(expanded: &mut Expanded, leafed: &HashSet<PropId>) {
+fn stand_leaves(expanded: &mut Expanded, leafed: &HashMap<PropId, Arc<str>>) {
     for instance in 0..expanded.records.len() {
         let record = expanded.records[instance];
-        let Some(door) = Drawn::whole(record.prop).filter(|prop| leafed.contains(prop)) else {
+        let Some(door) = Drawn::whole(record.prop).filter(|prop| leafed.contains_key(prop)) else {
             continue;
         };
         let leaf = Drawn::Leaf(door);
@@ -2386,11 +2387,10 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                                 })
                         })
                 }
-                Drawn::Leaf(_) => want_part(world, &model, DoorPart::Leaf),
-                Drawn::Prop(prop) if streaming.instances.made.leafed.contains(&prop) => {
-                    want_part(world, &model, DoorPart::Frame)
-                }
-                Drawn::Prop(_) | Drawn::Copy(_) | Drawn::Built(_) => ModelKey::Whole(model.id()),
+                _ => match door_part(&streaming.instances.made.leafed, drawn) {
+                    Some((leaf, part)) => want_part(world, &model, leaf, part),
+                    None => ModelKey::Whole(model.id()),
+                },
             };
             models_of.insert(row, key);
         }
@@ -2821,11 +2821,10 @@ fn dress_of(world: &mut World, streaming: &Streaming, drawn: Drawn) -> Option<Dr
     let model = instances.models.get(&prop)?.clone();
     let key = match drawn {
         Drawn::Cut(cut) => *instances.cut_models.get(&cut)?,
-        Drawn::Leaf(_) => ModelKey::Part(model.id(), DoorPart::Leaf),
-        Drawn::Prop(prop) if instances.made.leafed.contains(&prop) => {
-            ModelKey::Part(model.id(), DoorPart::Frame)
-        }
-        Drawn::Prop(_) | Drawn::Copy(_) | Drawn::Built(_) => ModelKey::Whole(model.id()),
+        _ => match door_part(&instances.made.leafed, drawn) {
+            Some((leaf, part)) => ModelKey::Part(model.id(), LeafHash::of(leaf), part),
+            None => ModelKey::Whole(model.id()),
+        },
     };
     let parts: Vec<Option<Handle<GltfMaterial>>> = world
         .get_resource::<PropModels>()?
@@ -3107,8 +3106,12 @@ fn want_impostor(
     let model_hash = match model_key {
         ModelKey::Whole(_) | ModelKey::Made(_) => file_hash,
         ModelKey::Cut(_, openings) => format!("{file_hash}/cut/{openings:016x}"),
-        ModelKey::Part(_, DoorPart::Leaf) => format!("{file_hash}/leaf"),
-        ModelKey::Part(_, DoorPart::Frame) => format!("{file_hash}/frame"),
+        ModelKey::Part(_, LeafHash(leaf), DoorPart::Leaf) => {
+            format!("{file_hash}/leaf/{leaf:016x}")
+        }
+        ModelKey::Part(_, LeafHash(leaf), DoorPart::Frame) => {
+            format!("{file_hash}/frame/{leaf:016x}")
+        }
     };
     Some(want_atlas(
         world,
@@ -3233,13 +3236,23 @@ fn prop_of(cuts: &CutRows, copies: &CopyRows, drawn: Drawn) -> Option<PropId> {
     }
 }
 
-/// The model of a door's `part` of the glTF `model`, wanted on the GPU from now on.
-fn want_part(world: &mut World, model: &Handle<Gltf>, part: DoorPart) -> ModelKey {
-    world
-        .get_resource_mut::<PropModels>()
-        .map_or(ModelKey::Part(model.id(), part), |mut models| {
-            models.want_part(model, part)
-        })
+/// The model of the `part` of the door in the glTF `model` whose leaf is its node `leaf`, wanted on the
+/// GPU from now on.
+fn want_part(world: &mut World, model: &Handle<Gltf>, leaf: &Arc<str>, part: DoorPart) -> ModelKey {
+    match world.get_resource_mut::<PropModels>() {
+        Some(mut models) => models.want_part(model, leaf, part),
+        None => ModelKey::Part(model.id(), LeafHash::of(leaf), part),
+    }
+}
+
+/// The part of a door that `drawn` is drawn as, with the name of the door's leaf: none for what is
+/// drawn as the whole of its model.
+fn door_part(leafed: &HashMap<PropId, Arc<str>>, drawn: Drawn) -> Option<(&Arc<str>, DoorPart)> {
+    match drawn {
+        Drawn::Leaf(prop) => Some((leafed.get(&prop)?, DoorPart::Leaf)),
+        Drawn::Prop(prop) => Some((leafed.get(&prop)?, DoorPart::Frame)),
+        Drawn::Copy(_) | Drawn::Cut(_) | Drawn::Built(_) => None,
+    }
 }
 
 /// The node of `def`'s model that is the leaf of a door, if it names one.

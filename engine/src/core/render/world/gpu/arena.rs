@@ -9,8 +9,8 @@
 //! instances keep their precision however far out on the ground they stand, and the origin moves
 //! without a single instance being written again.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use bevy::camera::primitives::Aabb;
@@ -108,13 +108,13 @@ impl ExtractComponent<RenderApp> for PropArena {
 }
 
 /// A model the arena holds: the one a glTF file holds, one cut from it by openings, told apart
-/// by the openings' hash, a part of a door it holds, or one made in code, told apart by a hash
-/// of what it is made from.
+/// by the openings' hash, a part of a door it holds, told apart by which of its nodes is the
+/// leaf, or one made in code, told apart by a hash of what it is made from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModelKey {
     Whole(AssetId<Gltf>),
     Cut(AssetId<Gltf>, u64),
-    Part(AssetId<Gltf>, DoorPart),
+    Part(AssetId<Gltf>, LeafHash, DoorPart),
     Made(u128),
 }
 
@@ -122,9 +122,21 @@ impl ModelKey {
     /// The glTF the model is, or is taken from, none for a model made in code.
     pub fn base(self) -> Option<AssetId<Gltf>> {
         match self {
-            ModelKey::Whole(gltf) | ModelKey::Cut(gltf, _) | ModelKey::Part(gltf, _) => Some(gltf),
+            ModelKey::Whole(gltf) | ModelKey::Cut(gltf, _) | ModelKey::Part(gltf, ..) => Some(gltf),
             ModelKey::Made(_) => None,
         }
+    }
+}
+
+/// The name of the node of a model that is a door's leaf, hashed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LeafHash(pub u64);
+
+impl LeafHash {
+    pub fn of(leaf: &str) -> LeafHash {
+        let mut hasher = DefaultHasher::new();
+        leaf.hash(&mut hasher);
+        LeafHash(hasher.finish())
     }
 }
 
@@ -203,8 +215,8 @@ pub struct PreparedPart {
     pub material: PartMaterial,
     pub vertices: Vec<ModelVertex>,
     pub levels: Vec<PreparedLevel>,
-    /// Whether it is of the leaf of a door the model holds.
-    pub leaf: bool,
+    /// The leaves of doors it is of, each by its node's name.
+    pub leaves: BTreeSet<Arc<str>>,
 }
 
 impl PreparedPart {
@@ -225,7 +237,7 @@ impl PreparedPart {
             material,
             vertices,
             levels,
-            leaf: false,
+            leaves: BTreeSet::new(),
         }
     }
 }
@@ -256,7 +268,7 @@ impl PreparedModel {
             .map(
                 |model::DrawnIn {
                      material,
-                     leaf,
+                     leaves,
                      vertices,
                  }| {
                     let model_vertices = (0..vertices.positions.len())
@@ -272,7 +284,7 @@ impl PreparedModel {
                         })
                         .collect();
                     PreparedPart {
-                        leaf,
+                        leaves,
                         ..PreparedPart::of(
                             PartMaterial::Gltf(material),
                             model_vertices,
@@ -285,13 +297,13 @@ impl PreparedModel {
         Some(PreparedModel { parts, bounds })
     }
 
-    /// The model's parts of a door's `part`, in the box they fill. None when the model holds
-    /// nothing of it.
-    pub fn door_part(&self, part: DoorPart) -> Option<PreparedModel> {
+    /// The model's parts of the `part` of a door whose leaf is the node named `leaf`, in the box
+    /// they fill. None when the model holds nothing of it.
+    pub fn door_part(&self, leaf: &str, part: DoorPart) -> Option<PreparedModel> {
         let parts: Vec<PreparedPart> = self
             .parts
             .iter()
-            .filter(|kept| kept.leaf == (part == DoorPart::Leaf))
+            .filter(|kept| kept.leaves.contains(leaf) == (part == DoorPart::Leaf))
             .cloned()
             .collect();
         let bounds = Aabb::enclosing(
@@ -313,7 +325,7 @@ impl PreparedModel {
                 let full = &part.levels[0].indices;
                 match carve::carve(&part.vertices, full, openings) {
                     Some((vertices, indices)) => PreparedPart {
-                        leaf: part.leaf,
+                        leaves: part.leaves.clone(),
                         ..PreparedPart::of(part.material.clone(), vertices, &indices)
                     },
                     None => {
@@ -1067,8 +1079,8 @@ pub struct PropModels {
     /// sent is gone from memory, and a cut is made from it whenever a gate comes to stand.
     taken_from: HashSet<AssetId<Gltf>>,
     kept: HashMap<AssetId<Gltf>, Arc<PreparedModel>>,
-    /// The node each model names the leaf of a door, of those that name one.
-    leaves: HashMap<AssetId<Gltf>, String>,
+    /// The nodes of each model that doors drawn by it name their leaf, of those that hold one.
+    leaves: HashMap<AssetId<Gltf>, BTreeSet<Arc<str>>>,
     /// The models made in code, each held for as long as anything else holds it too.
     made: HashMap<u128, Arc<()>>,
     /// The models to read from their files anew: each was sent, and so let go from memory,
@@ -1088,14 +1100,20 @@ pub struct PropModels {
 impl PropModels {
     /// Wants `gltf`'s model on the GPU, from when it has loaded for as long as a handle to it is
     /// held, its node `leaf` the leaf of a door when it names one, and kept in memory too if it
-    /// is `carvable` or names a leaf, for the cuts gates make in it and the door's parts. One
-    /// sent before anything said so is read from its file anew, since a model once sent is gone
-    /// from memory, meshes and all.
+    /// is `carvable` or names a leaf, for the cuts gates make in it and the door's parts. One made
+    /// before anything said so is read from its file anew, since a model once sent is gone from
+    /// memory, meshes and all, and one made tells no leaf nobody had named.
     pub fn want(&mut self, gltf: &Handle<Gltf>, carvable: bool, leaf: Option<&str>) -> ModelKey {
         use std::collections::hash_map::Entry;
         let key = ModelKey::Whole(gltf.id());
-        let was = leaf.and_then(|leaf| self.leaves.insert(gltf.id(), leaf.to_owned()));
-        if was.is_some_and(|was| Some(&*was) != leaf) {
+        let named = leaf.is_some_and(|leaf| {
+            let leaves = self.leaves.entry(gltf.id()).or_default();
+            leaves.insert(leaf.into())
+        });
+        let made = |state: &ModelState| {
+            !matches!(state, ModelState::Loading(_) | ModelState::Rereading { .. })
+        };
+        if named && self.models.get(&key).is_some_and(made) {
             self.renew(gltf, ModelState::Loading);
             self.anew.push(gltf.clone());
         }
@@ -1122,10 +1140,11 @@ impl PropModels {
         self.take(key, gltf, Taken::Cut(openings))
     }
 
-    /// Wants the door's `part` of `gltf`'s model on the GPU, for as long as a handle to `gltf` is
-    /// held: the model must have been wanted naming its leaf.
-    pub fn want_part(&mut self, gltf: &Handle<Gltf>, part: DoorPart) -> ModelKey {
-        self.take(ModelKey::Part(gltf.id(), part), gltf, Taken::Part(part))
+    /// Wants the `part` of the door in `gltf`'s model whose leaf is the node named `leaf` on the GPU,
+    /// for as long as a handle to `gltf` is held: the model must have been wanted naming that leaf.
+    pub fn want_part(&mut self, gltf: &Handle<Gltf>, leaf: &Arc<str>, part: DoorPart) -> ModelKey {
+        let key = ModelKey::Part(gltf.id(), LeafHash::of(leaf), part);
+        self.take(key, gltf, Taken::Part(leaf.clone(), part))
     }
 
     fn take(&mut self, key: ModelKey, gltf: &Handle<Gltf>, taken: Taken) -> ModelKey {
@@ -1217,7 +1236,7 @@ impl PropModels {
 
 /// A hash telling sets of openings apart, each corner to a tenth of a millimetre.
 fn openings_hash(openings: &[Opening]) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
+    let mut hasher = DefaultHasher::new();
     for opening in openings {
         for at in opening
             .corners
@@ -1326,7 +1345,7 @@ enum ModelState {
 #[derive(Clone)]
 enum Taken {
     Cut(Arc<[Opening]>),
-    Part(DoorPart),
+    Part(Arc<str>, DoorPart),
 }
 
 impl Taken {
@@ -1334,7 +1353,7 @@ impl Taken {
     fn from(&self, whole: &PreparedModel) -> Option<PreparedModel> {
         match self {
             Taken::Cut(openings) => Some(whole.cut(openings)),
-            Taken::Part(part) => whole.door_part(*part),
+            Taken::Part(leaf, part) => whole.door_part(leaf, *part),
         }
     }
 }
@@ -1453,12 +1472,13 @@ fn prepare_models(
             models.insert(key, ModelState::Preparing(Some(gltf), task));
         }
     }
+    let no_leaves = BTreeSet::new();
     for (key, state) in models.iter_mut() {
         match state {
             ModelState::Loading(gltf) if assets.is_loaded_with_dependencies(gltf.id()) => {
-                let leaf = leaves.get(&gltf.id()).map(String::as_str);
+                let leaves = leaves.get(&gltf.id()).unwrap_or(&no_leaves);
                 let Some(pieces) = gltfs.get(gltf.id()).and_then(|loaded| {
-                    model::pieces_of(loaded, &nodes, &gltf_meshes, &mut meshes, leaf)
+                    model::pieces_of(loaded, &nodes, &gltf_meshes, &mut meshes, leaves)
                 }) else {
                     continue;
                 };

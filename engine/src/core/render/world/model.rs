@@ -1,6 +1,7 @@
 //! A model as the world draws it: the pieces its glTF holds, each mesh placed by its node's
 //! transform, and their vertices joined by the material they are drawn in.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bevy::gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode};
@@ -10,12 +11,12 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 
 /// A piece of a model: its mesh, placed by its node's transform, the material the model draws
-/// it with, and whether it is of the leaf of a door the model holds.
+/// it with, and the leaves of doors it is of, each by its node's name.
 pub struct Piece {
     pub mesh: Arc<Mesh>,
     pub transform: Transform,
     pub material: Option<Handle<GltfMaterial>>,
-    pub leaf: bool,
+    pub leaves: BTreeSet<Arc<str>>,
 }
 
 /// The vertices of `pieces` joined into one piece for each material they are drawn in, a door's
@@ -25,34 +26,34 @@ pub fn by_material(pieces: &[Piece]) -> Vec<DrawnIn> {
         .iter()
         .filter_map(|piece| Some((piece, piece_vertices(piece)?)))
         .collect();
-    let mut drawn_in: Vec<(Option<Handle<GltfMaterial>>, bool)> = Vec::new();
+    let mut drawn_in = Vec::new();
     for (piece, _) in &placed {
-        let kind = (piece.material.clone(), piece.leaf);
+        let kind = (piece.material.clone(), piece.leaves.clone());
         if !drawn_in.contains(&kind) {
             drawn_in.push(kind);
         }
     }
     drawn_in
         .into_iter()
-        .map(|(material, leaf)| {
+        .map(|(material, leaves)| {
             let drawn: Vec<&PieceVertices> = placed
                 .iter()
-                .filter(|(piece, _)| piece.material == material && piece.leaf == leaf)
+                .filter(|(piece, _)| piece.material == material && piece.leaves == leaves)
                 .map(|(_, vertices)| vertices)
                 .collect();
             DrawnIn {
                 material,
-                leaf,
+                leaves,
                 vertices: joined(&drawn),
             }
         })
         .collect()
 }
 
-/// The vertices of a model's pieces drawn in one of its materials, of a door's leaf or not.
+/// The vertices of a model's pieces drawn in one of its materials that are of the same leaves.
 pub struct DrawnIn {
     pub material: Option<Handle<GltfMaterial>>,
-    pub leaf: bool,
+    pub leaves: BTreeSet<Arc<str>>,
     pub vertices: PieceVertices,
 }
 
@@ -102,7 +103,7 @@ pub struct PieceVertices {
 }
 
 /// The model's meshes as pieces, each placed by its node's transform down from the roots, those
-/// of the node named `leaf` and under it the leaf of a door, once every mesh has loaded. The
+/// of a node named among `leaves` and under it that leaf of a door, once every mesh has loaded. The
 /// meshes are taken out of `meshes` rather than copied, as nothing but the model's pieces reads
 /// them: a mesh several nodes place is shared between their pieces.
 pub fn pieces_of(
@@ -110,7 +111,7 @@ pub fn pieces_of(
     nodes: &Assets<GltfNode>,
     gltf_meshes: &Assets<GltfMesh>,
     meshes: &mut Assets<Mesh>,
-    leaf: Option<&str>,
+    leaves: &BTreeSet<Arc<str>>,
 ) -> Option<Vec<Piece>> {
     let children: HashSet<AssetId<GltfNode>> = gltf
         .nodes
@@ -119,16 +120,16 @@ pub fn pieces_of(
         .flat_map(|node| node.children.iter().map(Handle::id))
         .collect();
     let mut placed = Vec::new();
-    let mut pending: Vec<(Handle<GltfNode>, Transform, bool)> = gltf
+    let mut pending: Vec<(Handle<GltfNode>, Transform, BTreeSet<Arc<str>>)> = gltf
         .nodes
         .iter()
         .filter(|node| !children.contains(&node.id()))
-        .map(|node| (node.clone(), Transform::IDENTITY, false))
+        .map(|node| (node.clone(), Transform::IDENTITY, BTreeSet::new()))
         .collect();
-    while let Some((handle, parent, under_leaf)) = pending.pop() {
+    while let Some((handle, parent, mut of)) = pending.pop() {
         let node = nodes.get(&handle)?;
         let transform = parent * node.transform;
-        let of_leaf = under_leaf || leaf == Some(node.name.as_str());
+        of.extend(leaves.get(&*node.name).cloned());
         if let Some(mesh) = &node.mesh {
             for primitive in &gltf_meshes.get(mesh)?.primitives {
                 meshes.get(&primitive.mesh)?;
@@ -136,20 +137,20 @@ pub fn pieces_of(
                     primitive.mesh.id(),
                     transform,
                     primitive.material.clone(),
-                    of_leaf,
+                    of.clone(),
                 ));
             }
         }
         pending.extend(
             node.children
                 .iter()
-                .map(|child| (child.clone(), transform, of_leaf)),
+                .map(|child| (child.clone(), transform, of.clone())),
         );
     }
     let mut taken: HashMap<AssetId<Mesh>, Arc<Mesh>> = HashMap::new();
     let pieces = placed
         .into_iter()
-        .filter_map(|(mesh, transform, material, leaf)| {
+        .filter_map(|(mesh, transform, material, leaves)| {
             let mesh = match taken.entry(mesh) {
                 Entry::Occupied(shared) => shared.get().clone(),
                 Entry::Vacant(free) => free.insert(Arc::new(meshes.remove(mesh)?)).clone(),
@@ -158,7 +159,7 @@ pub fn pieces_of(
                 mesh,
                 transform,
                 material,
-                leaf,
+                leaves,
             })
         })
         .collect();

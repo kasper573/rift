@@ -817,7 +817,7 @@ fn model_of(world: &World, model: ModelKey) -> String {
     match model {
         ModelKey::Whole(gltf) => format!("{:?}", file(gltf)),
         ModelKey::Cut(gltf, openings) => format!("{:?} cut {openings:x}", file(gltf)),
-        ModelKey::Part(gltf, part) => format!("{part:?} of {:?}", file(gltf)),
+        ModelKey::Part(gltf, leaf, part) => format!("{part:?} by {leaf:?} of {:?}", file(gltf)),
         ModelKey::Made(made) => format!("built {made:x}"),
     }
 }

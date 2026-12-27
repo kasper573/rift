@@ -2,7 +2,7 @@
 //! room of a fixed size, the prop models laid in such buffers, and the few slots of an atlas the
 //! tiles near the views take turns to hold.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -354,13 +354,13 @@ fn a_models_parts_and_levels_lie_where_their_bytes_are_written_and_keep_their_pl
             mesh: field.clone(),
             transform: at,
             material: None,
-            leaf: false,
+            leaves: BTreeSet::new(),
         },
         Piece {
             mesh: field,
             transform: Transform::IDENTITY,
             material: Some(Handle::default()),
-            leaf: false,
+            leaves: BTreeSet::new(),
         },
     ];
     let prepared = PreparedModel::of(&pieces).expect("a field's model");
@@ -419,7 +419,7 @@ fn model(rng: &mut Rng) -> PreparedModel {
                         strays: level as f32,
                     })
                     .collect(),
-                leaf: false,
+                leaves: BTreeSet::new(),
             }
         })
         .collect();

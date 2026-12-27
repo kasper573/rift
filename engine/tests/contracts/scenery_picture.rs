@@ -781,6 +781,52 @@ fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_sh
     assert_ne!(framing, frame, "and the frame, the leaf now, stands aside");
 }
 
+/// Doors that share a model each swing the part of it that they name their leaf: one based on
+/// another, but for its leaf, stands beside it.
+#[test]
+fn doors_of_one_model_each_swing_the_part_they_name() {
+    let gpu = crate::gpu::exclusive();
+    let game = housed(&[DOOR], &[house("barn", BARN_DOOR)])
+        .row(
+            "building",
+            "barn",
+            json!({ "based_on": path("building", "house"), "door": path("prop", "barn_door") }),
+        )
+        .row(
+            "prop",
+            "barn_door",
+            json!({ "based_on": path("prop", "door"), "opening": { "leaf": "frame" } }),
+        );
+    let between = Pos::new((DOOR.x + BARN_DOOR.x) / 2.0, DOOR.y);
+    // Straight before the one that opens, so that its leaf is seen from its edge once aside.
+    let eye = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y + 14.0), Meters(3.0));
+    let middle = ORIGIN.world_point(between, Meters(1.0));
+    let mut staged = stage(&gpu, game, eye, middle, plain_video());
+    let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b;
+    let mut leaves_shown = |bodies: &[StoreyPos]| {
+        scenery::bodies_stand(staged.app.world_mut(), staged.stood, bodies);
+        staged.app.update();
+        let picture = staged.shoot();
+        [DOOR, BARN_DOOR]
+            .map(|door| picture.counted_near(ORIGIN.world_point(door, Meters(1.0)), 5, red))
+    };
+    let shut = leaves_shown(&[]);
+    assert!(
+        shut.iter().all(|&red| red > 100),
+        "shut, the red part of either fills its doorway: {shut:?} pixels"
+    );
+    let before = [DOOR, BARN_DOOR].map(|door| StoreyPos::ground(Pos::new(door.x, door.y + 0.6)));
+    let [aside, stands] = leaves_shown(&before);
+    assert!(
+        aside * 10 < shut[0],
+        "the one that names the red part its leaf swings it aside: {aside} of {shut:?} pixels"
+    );
+    assert!(
+        stands * 10 > shut[1] * 9,
+        "the one that names the frame its leaf leaves it standing: {stands} of {shut:?} pixels"
+    );
+}
+
 /// A lamp's shadows fall as what stands round it casts them, and are drawn into its shadow maps
 /// only as that changes: shut, the door of a house with a lamp in it keeps the ground before it
 /// dark, and open it lets the light out; and once the door stands still, either way, none of the
@@ -2493,6 +2539,9 @@ fn gated(gated: &[usize]) -> Game {
 /// Where the door of the house of [`doored`] stands: in the middle of its south wall.
 const DOOR: Pos<Meters> = Pos::new(16.0, 14.0);
 
+/// Where the door of a second house stands, beside the first.
+const BARN_DOOR: Pos<Meters> = Pos::new(25.0, 14.0);
+
 /// A field with a house of grey stone on it, a door bodies go through in its south wall: a red
 /// part in a blue frame, its model's part `leaf` the one that swings.
 fn doored(leaf: &str) -> Game {
@@ -2612,17 +2661,7 @@ fn at_night(game: Game) -> Game {
 /// south wall there, and with `others` among them.
 fn housed(doors: &[Pos<Meters>], others: &[serde_json::Value]) -> Game {
     let stone = path("material", "stone");
-    let houses = doors.iter().map(|door| {
-        json!({
-            "type": "building",
-            "building": path("building", "house"),
-            "at": { "x": door.x - 4.0, "y": door.y - 4.0 },
-            "storeys": [{
-                "rooms": [[[0, 0], [16, 0], [16, 8], [0, 8]]],
-                "openings": [{ "at": [8, 8] }],
-            }],
-        })
-    });
+    let houses = doors.iter().map(|&door| house("house", door));
     open(houses.chain(others.iter().cloned()).collect())
     .shader_on("stone", PROP)
     .row(
@@ -2674,6 +2713,19 @@ fn housed(doors: &[Pos<Meters>], others: &[serde_json::Value]) -> Game {
             "opening": { "leaf": "leaf" },
         }),
     )
+}
+
+/// A building of the kind `kind` whose door, in its south wall, stands at `door`.
+fn house(kind: &str, door: Pos<Meters>) -> serde_json::Value {
+    json!({
+        "type": "building",
+        "building": path("building", kind),
+        "at": { "x": door.x - 4.0, "y": door.y - 4.0 },
+        "storeys": [{
+            "rooms": [[[0, 0], [16, 0], [16, 8], [0, 8]]],
+            "openings": [{ "at": [8, 8] }],
+        }],
+    })
 }
 
 /// How large a door's leaf is, how large each jamb of the frame round it, and how far either
