@@ -1274,7 +1274,7 @@ pub(super) fn ghost_props(
 fn harvested(life: &Life) -> Option<PropPlacement> {
     let [
         LifeShare {
-            what: LifeKind::Prop(prop),
+            what: Some(LifeKind::Prop(prop)),
             ..
         },
     ] = life.who.as_slice()

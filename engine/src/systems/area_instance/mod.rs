@@ -400,14 +400,14 @@ impl AreaInstanceRules {
             players.least.max(1),
             "players",
         );
-        cx.at_least(format!("{pointer}/goals"), self.goals.len(), 1, "goals");
+        cx.some(format!("{pointer}/goals"), self.goals.len(), "goals");
         cx.at_least(
             format!("{pointer}/cooldown"),
             self.cooldown.0,
             0.0,
             "seconds",
         );
-        cx.at_least(format!("{pointer}/price"), self.price.len(), 1, "items");
+        cx.some(format!("{pointer}/price"), self.price.len(), "items");
         for (index, need) in self.price.iter().enumerate() {
             let at = format!("{pointer}/price/{index}");
             cx.at_least(format!("{at}/count"), need.count, 1, "items");

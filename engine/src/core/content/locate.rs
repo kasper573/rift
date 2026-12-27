@@ -66,7 +66,7 @@ impl JsonIndex {
         }
     }
 
-    /// Every string value, with no key among them.
+    /// Every string value.
     pub fn strings(&self) -> &[IndexedValue] {
         self.strings.get_or_init(|| {
             let mut strings = Vec::new();
@@ -82,11 +82,15 @@ impl JsonIndex {
         })
     }
 
+    /// Every key.
+    pub(super) fn keys(&self) -> impl Iterator<Item = &IndexedValue> {
+        self.values().iter().filter(|value| value.key)
+    }
+
     /// The first key an object states again after an earlier one of its name.
     pub(super) fn repeated(&self) -> Option<&IndexedValue> {
         let mut seen = std::collections::HashSet::new();
-        let mut keys = self.values().iter().filter(|value| value.key);
-        keys.find(|key| !seen.insert(&key.pointer))
+        self.keys().find(|key| !seen.insert(&key.pointer))
     }
 
     // Text that isn't JSON indexes nothing: its parse error carries a place of its own.

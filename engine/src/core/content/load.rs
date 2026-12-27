@@ -655,7 +655,8 @@ impl ContentRegistry {
             let probe =
                 |pointers: &[&str]| reads_references(&unread, &value, pointers, parse.as_ref());
             let written = index.strings().iter().map(|string| ((), string)).collect();
-            return placed(scope.leaves(), written, |_| true, probe)
+            let keys = || index.keys().map(|key| ((), key)).collect();
+            return placed(scope.leaves(), written, keys, |_| true, probe)
                 .into_iter()
                 .filter_map(|(leaf, found)| Some(Reference::of(leaf, found?.1)))
                 .collect();
@@ -2876,6 +2877,7 @@ fn parse_laid(
             let leaves = placed(
                 read_scope.leaves(),
                 layers.strings(),
+                || layers.keys(),
                 |leaf| leaf.problem.is_some(),
                 probe,
             );
@@ -3098,7 +3100,7 @@ fn read_pieces<'l>(
     mut met: impl FnMut(&Leaf, Option<(Layer, &'l IndexedValue)>),
 ) -> Vec<ParseError> {
     let mut failed = Vec::new();
-    let mut told: HashSet<(Layer, &'l str)> = HashSet::new();
+    let mut told: HashSet<(Layer, &'l str, bool, Option<ThingRef>)> = HashSet::new();
     for (at, piece) in pieces.iter().enumerate() {
         let (result, read) = with_content(scope.clone(), || parse(&piece.value));
         let failure = result.err().filter(|_| !piece.stops);
@@ -3110,11 +3112,11 @@ fn read_pieces<'l>(
             let now = piece.now_at(pointer)?;
             piece.value.pointer(&now).is_some().then_some(now)
         };
-        let written = layers
-            .strings()
-            .into_iter()
-            .filter(|(_, string)| now_at(&string.pointer).is_some())
-            .collect();
+        let there = |stated: Vec<(Layer, &'l IndexedValue)>| {
+            let stated = stated.into_iter();
+            let there = stated.filter(|(_, value)| now_at(&value.pointer).is_some());
+            there.collect::<Vec<_>>()
+        };
         let probe = |pointers: &[&str]| {
             let now: Vec<String> = pointers.iter().filter_map(|at| now_at(at)).collect();
             let now: Vec<&str> = now.iter().map(String::as_str).collect();
@@ -3123,9 +3125,14 @@ fn read_pieces<'l>(
                 .map(|met| piece.was_at(met))
                 .collect()
         };
-        for (leaf, found) in placed(read.leaves(), written, |_| true, probe) {
+        let written = there(layers.strings());
+        let keys = || there(layers.keys());
+        for (leaf, found) in placed(read.leaves(), written, keys, |_| true, probe) {
             let new = match found {
-                Some((layer, string)) => told.insert((layer, &string.pointer)),
+                Some((layer, string)) => {
+                    let named = leaf.in_text.as_ref().map(|in_text| in_text.thing.clone());
+                    told.insert((layer, &string.pointer, string.key, named))
+                }
                 None => at == 0,
             };
             if new {
@@ -3290,7 +3297,8 @@ pub fn reference_errors(
     probe: impl Fn(&[&str]) -> HashSet<String>,
 ) -> Vec<LoadError> {
     let written = index.strings().iter().map(|string| ((), string)).collect();
-    placed(leaves, written, |leaf| leaf.problem.is_some(), probe)
+    let keys = || index.keys().map(|key| ((), key)).collect();
+    placed(leaves, written, keys, |leaf| leaf.problem.is_some(), probe)
         .into_iter()
         .filter_map(|(leaf, found)| {
             Some(LoadError {
@@ -3326,10 +3334,12 @@ impl<'w> WrittenAs<'w> {
 /// matched to occurrences per value. When a value is written in more places than it is read as a
 /// reference (a script node named like a quest), `probe` tells which of those places are
 /// references, all in one go. Only the leaves `needed` picks are placed. `written` is every string
-/// the leaves may be written as, each beside what tells its file.
+/// the leaves may be written as, each beside what tells its file. What no string is left for is a
+/// key of a map, among `keys`.
 fn placed<'a, 'i, In: Copy>(
     leaves: &'a [Leaf],
     written: Written<'i, In>,
+    keys: impl FnOnce() -> Written<'i, In>,
     needed: impl Fn(&Leaf) -> bool,
     probe: impl Fn(&[&str]) -> HashSet<String>,
 ) -> Vec<(&'a Leaf, Option<(In, &'i IndexedValue)>)> {
@@ -3384,6 +3394,22 @@ fn placed<'a, 'i, In: Copy>(
         };
         for (at, place) in read.into_iter().zip(places) {
             found[at] = Some(place);
+        }
+    }
+    let unplaced = |at: &usize| {
+        let leaf = &leaves[*at];
+        found[*at].is_none() && leaf.in_text.is_none() && needed(leaf)
+    };
+    let unplaced: Vec<usize> = (0..leaves.len()).filter(unplaced).collect();
+    if !unplaced.is_empty() {
+        let mut named: HashMap<&str, Written<'i, In>> = HashMap::new();
+        for (within, key) in keys().into_iter().rev() {
+            if let Some(name) = key.string.as_deref() {
+                named.entry(name).or_default().push((within, key));
+            }
+        }
+        for at in unplaced {
+            found[at] = named.get_mut(&*leaves[at].value).and_then(Vec::pop);
         }
     }
     leaves.iter().zip(found).collect()

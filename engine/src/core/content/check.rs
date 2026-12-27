@@ -35,6 +35,13 @@ impl RowCheck {
         self.problem(pointer, ContentProblem::new(NEEDED, found, expected).gap());
     }
 
+    /// A list that is nothing without any of `what`, which are still to be given where it holds none.
+    pub fn some(&mut self, pointer: impl Into<String>, held: usize, what: &str) {
+        if held == 0 {
+            self.gap(pointer, format!("no {what}"), what);
+        }
+    }
+
     /// More that is still to be put in what is there, which does as it is until then.
     pub fn short(
         &mut self,

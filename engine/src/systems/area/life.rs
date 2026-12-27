@@ -28,6 +28,9 @@ use crate::systems::spawner::{Schedule, Spawner, SpawnerWave, round_named};
 pub(super) const LIVES_FOR_EVERYONE: &str =
     "Who lives here is the same for everyone. Ask only about the hour and the weather.";
 
+/// What a life or a line of one that names nobody lacks.
+const WHO_LIVES: &str = "a creature, or what is harvested";
+
 /// Who lives somewhere and comes back. Where follows from what it states: `at` is one who stands
 /// there, `outline` many who live in it, and neither many who live wherever the area has ground
 /// for them.
@@ -118,7 +121,9 @@ pub struct Life {
 #[schemars(title = "Creature")]
 pub struct LifeShare {
     /// The creature that lives here, or what is harvested here.
-    pub what: LifeKind,
+    #[schemars(with = "LifeKind")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub what: Option<LifeKind>,
     /// How common it is compared with the others.
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[schemars(extend("default" = serial::one()))]
@@ -317,7 +322,7 @@ impl Life {
             Some(at) => match self.who.as_slice() {
                 [
                     LifeShare {
-                        what: LifeKind::Npc(npc),
+                        what: Some(LifeKind::Npc(npc)),
                         ..
                     },
                 ] => {
@@ -335,7 +340,7 @@ impl Life {
             },
             None => None,
         };
-        if self.who.is_empty() {
+        if self.who.iter().all(|share| share.what.is_none()) {
             return None;
         }
         let (within, count) = match spot {
@@ -397,13 +402,15 @@ impl Life {
         Population {
             spawns: who
                 .iter()
-                .map(|share| SpawnShare {
-                    what: match share.what {
-                        LifeKind::Npc(npc) => Spawns::Npc { npc },
-                        LifeKind::Prop(resource) => Spawns::Resource { resource },
-                    },
-                    share: share.share,
-                    when: share.when.clone(),
+                .filter_map(|share| {
+                    Some(SpawnShare {
+                        what: match share.what? {
+                            LifeKind::Npc(npc) => Spawns::Npc { npc },
+                            LifeKind::Prop(resource) => Spawns::Resource { resource },
+                        },
+                        share: share.share,
+                        when: share.when.clone(),
+                    })
                 })
                 .collect(),
             lives_on: match () {
@@ -555,7 +562,7 @@ impl Life {
         let creature = matches!(
             self.who.as_slice(),
             [LifeShare {
-                what: LifeKind::Npc(_),
+                what: Some(LifeKind::Npc(_)) | None,
                 ..
             }]
         );
@@ -611,7 +618,7 @@ impl Life {
         }
         if self.afloat() {
             for (share, _) in
-                (self.shares()).filter(|(_, share)| matches!(share.what, LifeKind::Npc(_)))
+                (self.shares()).filter(|(_, share)| matches!(share.what, Some(LifeKind::Npc(_))))
             {
                 cx.error(
                     format!("{pointer}{share}/what"),
@@ -625,7 +632,7 @@ impl Life {
 
     fn check_who(&self, at: &str, who: &[LifeShare], cx: &mut RowCheck) {
         if who.is_empty() {
-            cx.gap(at, "nobody", "a creature, or what is harvested");
+            cx.gap(at, "nobody", WHO_LIVES);
         }
         if self.at.is_some() && who.len() > 1 {
             cx.error(
@@ -637,7 +644,9 @@ impl Life {
         }
         for (index, share) in who.iter().enumerate() {
             cx.at_least(format!("{at}/{index}/share"), share.share, 1, "shares");
-            if who[..index].iter().any(|other| other.what == share.what) {
+            if share.what.is_none() {
+                cx.gap(format!("{at}/{index}/what"), "nobody", WHO_LIVES);
+            } else if who[..index].iter().any(|other| other.what == share.what) {
                 cx.error(
                     format!("{at}/{index}"),
                     "listed twice",
@@ -645,7 +654,10 @@ impl Life {
                     "Listed twice. Give it one share.",
                 );
             }
-            if self.at.is_some() && share.when.is_some() && matches!(share.what, LifeKind::Npc(_)) {
+            if self.at.is_some()
+                && share.when.is_some()
+                && matches!(share.what, Some(LifeKind::Npc(_)))
+            {
                 cx.error(
                     format!("{at}/{index}/when"),
                     "one with a share's sky",

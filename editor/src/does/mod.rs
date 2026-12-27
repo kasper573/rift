@@ -177,6 +177,11 @@ pub(crate) fn held<'a>(root: &'a Value, shape: &'a Value) -> Held<'a> {
     }
 }
 
+/// Whether what `shape` describes may be a formula.
+pub(crate) fn holds_formula(root: &Value, shape: &Value) -> bool {
+    beside_formula(root, shape).is_some()
+}
+
 /// What `shape` may hold beside a formula, where it may hold one: nothing, where it is one.
 fn beside_formula<'a>(root: &'a Value, shape: &'a Value) -> Option<Vec<&'a Value>> {
     let shape = schema::resolve(root, shape);

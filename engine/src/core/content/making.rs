@@ -2,7 +2,7 @@
 //! creature without a look must not empty the area it stands in: such a thing is read as it last
 //! was when whole, or else without the least in it that holds what lacks, as the line of a list,
 //! or where nothing less than the whole of it lacks, the game is read without it and without
-//! whatever names it.
+//! whatever names it, but for a text, which says its name in words.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
@@ -27,6 +27,7 @@ use super::reader::FolderReader;
 use super::report::{ContentProblem, LoadError, LoadReport, MISSING_FILE, Weight};
 use super::rows::{ListedNames, read_rules, row_at, row_pointer, rules_with, words_in};
 use super::table::Content;
+use super::text::{ThingRef, with_references};
 
 /// Loads the game in `folder` for whoever makes it, as [`super::load_again`] does for whoever plays
 /// it: what the game still lacks doesn't keep it from loading, and [`Content::gaps`] tells it. What
@@ -117,7 +118,7 @@ impl Making<'_> {
             }
             Err(kept) => kept,
         };
-        let gaps = first.gaps.clone();
+        let mut gaps = first.gaps.clone();
         let mut folder = folder;
         let whole = whole_defaults(self.registry, &folder, &gaps, self.spare);
         if !whole.is_empty() {
@@ -138,6 +139,7 @@ impl Making<'_> {
                     if around || (kept.report.errors.is_empty() && !kept.gapped.is_empty()) =>
                 {
                     folder = completed;
+                    add_gaps(&mut gaps, &kept.gaps, |gap| defaults.contains(&gap.file));
                     first = kept;
                 }
                 Err(_) => {}
@@ -161,6 +163,7 @@ impl Making<'_> {
                 }
                 Err(kept) => kept,
             };
+            add_gaps(&mut gaps, &kept.gaps, |gap| standing.stands_in_for(gap));
             let faulty = standing.answer(&kept.gapped, &kept.report.errors);
             standing.stand_in(faulty, &kept.gaps);
             if around {
@@ -182,13 +185,23 @@ fn still_lacking(
     gaps: &[LoadError],
     stands_in: impl Fn(&LoadError) -> bool,
 ) -> Content {
-    let place = |gap: &LoadError| (gap.file.clone(), gap.at.pointer().to_owned());
-    let known: HashSet<(String, String)> = gaps.iter().map(place).collect();
-    let beside = content.gaps().iter();
-    let beside = beside.filter(|told| !stands_in(told) && !known.contains(&place(told)));
-    let mut lacking: Vec<LoadError> = gaps.iter().chain(beside).cloned().collect();
-    lacking.sort_by_key(place);
+    let mut lacking = gaps.to_vec();
+    add_gaps(&mut lacking, content.gaps(), stands_in);
+    lacking.sort_by_key(place_of);
     content.with_gaps(lacking)
+}
+
+/// Adds to `gaps` those of `told`, the gaps of a later load, it doesn't have yet, but for what is
+/// told of what `stands_in`.
+fn add_gaps(gaps: &mut Vec<LoadError>, told: &[LoadError], stands_in: impl Fn(&LoadError) -> bool) {
+    let known: HashSet<(String, String)> = gaps.iter().map(place_of).collect();
+    let more = told.iter();
+    let more = more.filter(|gap| !stands_in(gap) && !known.contains(&place_of(gap)));
+    gaps.extend(more.cloned());
+}
+
+fn place_of(gap: &LoadError) -> (String, String) {
+    (gap.file.clone(), gap.at.pointer().to_owned())
 }
 
 /// The bytes of another default file of a type, where there is one.
@@ -494,7 +507,7 @@ impl StandingIn {
             let Some(file) = self.thing_of(error) else {
                 continue;
             };
-            if faulty.contains(&file) {
+            if faulty.contains(&file) || self.say_in_words(error) {
                 continue;
             }
             if !self.touched.contains(&file) {
@@ -523,6 +536,37 @@ impl StandingIn {
             }
         }
         faulty.into_iter().collect()
+    }
+
+    /// Has the text `error` is in say each thing left out by the words players read for it, where
+    /// `error` is that it names one.
+    fn say_in_words(&mut self, error: &LoadError) -> bool {
+        if !self.names_left_out(error) {
+            return false;
+        }
+        let Some(mut value) = self.json(&error.file) else {
+            return false;
+        };
+        let Some(Value::String(text)) = value.pointer_mut(error.at.pointer()) else {
+            return false;
+        };
+        let reader = FolderReader::new(self.registry, self.folder.under.clone());
+        let said = with_references(text, |thing| {
+            let words = || reader.scope().read_text(&thing.written());
+            self.leaves_out(thing).then(words)
+        });
+        if said == *text {
+            return false;
+        }
+        *text = said;
+        self.patch(&error.file, &value);
+        self.changed = true;
+        true
+    }
+
+    fn leaves_out(&self, thing: &ThingRef) -> bool {
+        let row = |(table, word): &FileKey| thing.of_rules() == Some((*table, word.as_str()));
+        self.folder.left_out.contains(&thing.path) || self.rows_out.iter().any(row)
     }
 
     /// Has the game's settings read without what `kept` tells is wrong with them or lacking in

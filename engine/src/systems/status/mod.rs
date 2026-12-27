@@ -591,7 +591,7 @@ impl ContentFile for StatusEffectDef {
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);
         check.text("/description", &self.description, 0, 200);
-        check.at_least("/kind", self.kind.0.len(), 1, "kinds");
+        check.some("/kind", self.kind.0.len(), "kinds");
         for (index, kind) in self.kind.0.iter().enumerate() {
             if self.kind.0[..index].contains(kind) {
                 check.error(format!("/kind/{index}"), "kind twice", index, "each once");

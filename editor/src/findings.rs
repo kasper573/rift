@@ -12,6 +12,7 @@ use engine::core::content::{
 };
 use engine::core::script::{Behaviour, WrittenNode};
 use engine::field;
+use engine::systems::area::scene;
 use engine::systems::{crafting, quest, registry, shop};
 use serde_json::Value;
 use ui::words;
@@ -25,7 +26,7 @@ use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves;
 use crate::names::{self, title_of_file};
 use crate::project::files::content_holding;
-use crate::project::{ContentEdit, Project, UNFINISHED, clip_of};
+use crate::project::{ContentEdit, Project, UNFINISHED, clip_of, scene_kept_in};
 use crate::reaches::quest_parties;
 use crate::rows::shown_name;
 use crate::rules;
@@ -1089,9 +1090,11 @@ pub(crate) fn needs_where(project: &Project, thing: &str, gaps: &[&LoadError]) -
             // The script is what it does itself, no part of it to name.
             let part = within.split_once('/').map(|(part, _)| part);
             let part = part.filter(|part| field!(Behaviour, script) != format!("/{part}"));
-            let for_part = part.map_or_else(String::new, |part| {
-                format!(" for its {}", in_words(&format!("/{part}")))
-            });
+            let part = match Problem::of(gap).node {
+                Some(node) => scene_part(project, &gap.file, &node),
+                None => part.map(|part| format!("its {}", in_words(&format!("/{part}")))),
+            };
+            let for_part = part.map_or_else(String::new, |part| format!(" for {part}"));
             let wants = lacks_of(project, thing, gap).into_iter();
             // One that says what it is for already takes no second one.
             wants.map(move |(_, want)| {
@@ -1104,6 +1107,21 @@ pub(crate) fn needs_where(project: &Project, thing: &str, gaps: &[&LoadError]) -
         })
         .collect();
     each_once(wants)
+}
+
+/// What the thing at `node` of the scene kept in `file` is called: by its name, or by its kind.
+fn scene_part(project: &Project, file: &str, node: &str) -> Option<String> {
+    let read = nodes::bundle_in(project, scene_kept_in(file)?)?;
+    let mut called = None;
+    scene::walk(read.nodes(), &mut |pointer, held, _| {
+        if pointer == node {
+            called = held.name().map(str::to_owned).or_else(|| {
+                let kind = held.as_module()?.kind().tag();
+                Some(with_article(kind))
+            });
+        }
+    });
+    called
 }
 
 /// `wants` as a line lists them, one wanted in several places told once with how many.

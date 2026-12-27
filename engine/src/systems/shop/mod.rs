@@ -130,13 +130,16 @@ impl ContentFile for ShopDef {
         for (index, rule) in self.buys.iter().enumerate() {
             let at = format!("/buys/{index}");
             check_counts(check, &format!("{at}/pays"), &rule.pays);
-            if rule.item.is_some() == rule.sort.is_some() {
-                let found = if rule.item.is_some() {
-                    "both an item and a sort"
-                } else {
-                    "neither an item nor a sort"
-                };
-                check.error(at, "one of two", found, "an item or a sort, not both");
+            match (&rule.item, &rule.sort) {
+                (Some(_), Some(_)) => {
+                    let both = "both an item and a sort";
+                    check.error(at, "one of two", both, "an item or a sort, not both");
+                }
+                (None, None) => {
+                    let neither = "neither an item nor a sort";
+                    check.gap(format!("{at}/item"), neither, "an item or a sort");
+                }
+                _ => {}
             }
         }
     }

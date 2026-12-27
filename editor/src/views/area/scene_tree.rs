@@ -378,7 +378,7 @@ impl<'a> SceneSource<'a> {
         Some(match module.as_ref() {
             AreaModule::Thing(_) => icons::of_table(PropDef::TABLE),
             AreaModule::Life(life) => {
-                let what = life.shares().next().map(|(_, share)| share.what);
+                let what = life.shares().next().and_then(|(_, share)| share.what);
                 icons::of_table(match what {
                     Some(LifeKind::Prop(_)) => PropDef::TABLE,
                     _ => NpcDef::TABLE,

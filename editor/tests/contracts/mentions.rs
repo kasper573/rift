@@ -63,6 +63,42 @@ fn a_thing_named_in_a_text_is_picked_by_its_name_and_followed_wherever_it_goes()
         "Dear to Magpie.",
         "a text still reads whole once what it named is gone"
     );
+
+    let names = "<ref>wrestler.npc.json</ref> wants <ref>coal.item.json</ref>.";
+    let flavoured = "<ref>wrestler.npc.json</ref> wants Coal.";
+    let both = support::game()
+        .npc("wrestler", 8.0, json!({ "name": "Wrestler" }))
+        .item("coal", json!({ "category": "material", "name": "Coal" }))
+        .item("bone", json!({ "category": "material", "flavour": names }))
+        .prop("plank", json!([]))
+        .edit_scene(support::AREA, |scene| {
+            let titled = json!({ "title": "<ref>coal.item.json</ref> pit" });
+            *scene = json!([{
+                "type": "thing", "prop": path("prop", "plank"), "use": titled,
+                "at": { "x": 6.0, "y": 6.0 },
+            }]);
+        });
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(both, &scratch);
+    support::delete(&mut editor, vec![path("item", "coal")]);
+    assert_eq!(
+        written(&mut editor),
+        flavoured,
+        "and goes on naming the others"
+    );
+    let scene = file_of(&mut editor, &format!("{}/scene.json", support::area()));
+    assert_eq!(
+        scene[0]["use"]["title"], "Coal pit",
+        "so does one said over what a thing is made of"
+    );
+    let told = support::delete(&mut editor, vec![path("body", "wrestler")]);
+    let told = told.expect("what the wrestler lacks").text;
+    assert!(told.starts_with("Wrestler needs a "), "{told}");
+    assert_eq!(
+        written(&mut editor),
+        flavoured,
+        "nor does it matter to a text what a thing it names lacks"
+    );
 }
 
 #[test]

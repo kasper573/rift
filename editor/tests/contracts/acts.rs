@@ -4,14 +4,15 @@ use editor::app::Editor;
 use editor::deletion;
 use editor::lists;
 use editor::project::watch::FolderChange;
-use editor::project::{ContentEdit, FileBytes};
+use editor::project::{ContentEdit, FileBytes, RowSelection};
 use editor::rows;
-use editor::tabs::page_in_front;
-use engine::core::content::{default_file, fields_file};
+use editor::tabs::{EditorPage, page_in_front};
+use engine::core::content::{ContentFile, default_file, fields_file};
+use engine::systems::area::AreaDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::EditorSaved;
 use serde_json::{Value, json};
-use testkit::{Game, chain, path, told};
+use testkit::{Game, chain, path, script, told};
 use ui::egui::{Key, Modifiers};
 use ui::field::FieldState;
 
@@ -130,7 +131,19 @@ fn a_new_thing_asks_its_name_alone_lies_where_its_kind_does_and_stops_the_game_u
 #[test]
 fn a_thing_renamed_takes_its_file_and_all_that_names_it_along_and_saves_still_know_it() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
+    let game = camp()
+        .quest(
+            "hunt",
+            json!({ "name": "Hunt", "blurb": "Cull.", "hand_over": "Done.",
+                "goals": [{ "defeat": { "npc": path("npc", "wilds/boar") } }] }),
+        )
+        .row(
+            "test_character",
+            "juno",
+            json!({ "name": "Juno", "class": path("class", "hero"),
+                "quests": { path("quest", "hunt"): "completed" } }),
+        );
+    let mut editor = support::open(game, &scratch);
     let before = bytes_of(&mut editor);
     let (orc, ork) = (path("npc", "orc"), path("npc", "great_ork"));
     editor.open_path(&orc);
@@ -160,6 +173,21 @@ fn a_thing_renamed_takes_its_file_and_all_that_names_it_along_and_saves_still_kn
     support::settled(&mut editor);
     editor.undo();
     assert_eq!(bytes_of(&mut editor), before, "one undo takes it all back");
+
+    let juno = path("test_character", "juno");
+    let cull = rows::rename(&mut editor, &path("quest", "hunt"), "Cull").expect("renamed");
+    support::settled(&mut editor);
+    assert_eq!(
+        fields(&mut editor, &juno)["quests"],
+        json!({ &*cull: "completed" }),
+        "so does the key a map has it by"
+    );
+    assert_eq!(support::delete(&mut editor, vec![cull]), None);
+    let left = fields(&mut editor, &juno);
+    assert!(
+        left.get("quests").is_none_or(|left| *left == json!({})),
+        "{left}"
+    );
 }
 
 #[test]
@@ -455,6 +483,165 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
         json!({ "defeat": { "count": 1 } }),
         "the gap stays"
     );
+
+    for (counted, who) in [("round 1", 0), ("the last round", 2)] {
+        let (mut editor, _scratch) = rounds_of(&["wolf", "boar", "stag"], &[3]);
+        let kinds = ["wolf", "boar", "stag"].map(|name| path("npc", &format!("wilds/{name}")));
+        let told = support::delete(&mut editor, vec![kinds[who].clone()]).expect("what it left");
+        assert!(
+            told.text
+                .starts_with("start needs a creature for pack since"),
+            "{counted}, which the script counts on: {}",
+            told.text
+        );
+        let mut rounds = kinds
+            .clone()
+            .map(|kind| json!({ "who": [{ "what": kind }] }));
+        rounds[who] = json!({ "who": [{}] });
+        let nodes = scene(&mut editor);
+        assert_eq!(nodes[0]["waves"]["rounds"], json!(rounds), "{counted}");
+
+        let life = vec!["/0".to_owned()];
+        editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), life);
+        let mut window = Window::tall();
+        support::shown(&mut editor, &area());
+        support::settle(&mut editor, |editor| window.frame(editor, Vec::new()));
+        window.click(&mut editor, "nobody yet");
+        let place = format!("/waves/rounds/{who}/who/0/what");
+        let fields = window.told(&mut editor).thing.expect("the life").fields;
+        let shown = fields.iter().find(|field| field.pointer.ends_with(&place));
+        assert_eq!(
+            shown.map(|field| field.stands.state()),
+            Some(FieldState::Needed),
+            "{counted}, unfolded"
+        );
+    }
+
+    let wears = |name: &str| json!({ "type": "wears", "item": path("item", name) });
+    let any_of = |of: &[&str]| json!({ "type": "or", "of": of.iter().map(|one| wears(one)).collect::<Vec<_>>() });
+    let asks =
+        |holds: Value, then: &str| json!({ "if": { "holds": holds }, "to": { "yes": then } });
+    let game = camp()
+        .item("hood", json!({ "category": "material" }))
+        .status(
+            "lit",
+            json!({ "name": "Lit", "icon": "icons/hero.png", "kind": "buff", "script": script(json!({
+                "ended": { "when_ended": {}, "to": { "next": "one" } },
+                "one": asks(wears("cap"), "several"),
+                "several": asks(any_of(&["cap", "hood"]), "alike"),
+                "alike": asks(any_of(&["cap", "cap"]), "rest"),
+                "rest": { "wait": { "seconds": 1 } },
+            })) }),
+        )
+        .row(
+            "shop",
+            "tackle",
+            json!({ "name": "Tackle", "buys": [{ "item": path("item", "cap"), "pays": [] }] }),
+        )
+        .plays("hero", json!({ "pick": "attack" }))
+        .row("work", "pick", json!({ "move": "pick" }))
+        .prop_of(
+            "bush",
+            testkit::glb(&[]),
+            json!({ "harvest": {
+                "name": "Bush", "work": "pick", "holds": 1, "takes": 1.0,
+                "drops": [{ "item": path("item", "cap") }],
+            } }),
+        );
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open_as_is(game, &scratch);
+    support::delete(&mut editor, vec![path("item", "cap")]);
+    let mut left = |table: &str, name: &str| {
+        let fields = support::files(&mut editor).json(&fields_file(&path(table, name)));
+        (*fields.expect(name)).clone()
+    };
+    let nodes = left("status_effect", "lit")["script"]["nodes"].clone();
+    for (step, then) in [("one", "several"), ("alike", "rest")] {
+        assert_eq!(
+            nodes[step],
+            json!({ "if": {}, "to": { "yes": then } }),
+            "a formula that says nothing any more goes whole, and its step stays"
+        );
+    }
+    assert_eq!(nodes["several"], asks(any_of(&["hood"]), "alike"));
+    assert_eq!(left("shop", "tackle")["buys"], json!([{ "pays": [] }]));
+    assert_eq!(left("prop", "bush")["harvest"]["drops"], json!([]));
+    let stopping = editor::findings::problems(&mut editor);
+    for lacking in [
+        path("status_effect", "lit"),
+        path("shop", "tackle"),
+        path("prop", "bush"),
+    ] {
+        assert!(
+            stopping.iter().any(|at| at.thing == lacking),
+            "{lacking}: {stopping:?}"
+        );
+    }
+
+    let (mut editor, _scratch) = rounds_of(&["wolf", "boar"], &[1]);
+    let told = support::delete(&mut editor, vec![path("npc", "wilds/boar")]);
+    assert_eq!(
+        told, None,
+        "a round nothing counts on goes with its creature"
+    );
+    let nodes = scene(&mut editor);
+    let rounds = nodes[0]["waves"]["rounds"].as_array().map(Vec::len);
+    assert_eq!(rounds, Some(1));
+}
+
+/// A game whose area holds a life of a round of each of `kinds`, whose script hears the end of
+/// those `heard`.
+fn rounds_of(kinds: &[&str], heard: &[u32]) -> (Editor, tempfile::TempDir) {
+    let rounds: Vec<Value> = kinds
+        .iter()
+        .map(|kind| json!({ "who": [{ "what": path("npc", &format!("wilds/{kind}")) }] }))
+        .collect();
+    let mut nodes = json!({ "rest": { "wait": { "seconds": 1 } } });
+    for round in heard {
+        nodes[format!("cleared_{round}")] =
+            json!({ "when_round_cleared": { "round": round }, "to": { "next": "rest" } });
+    }
+    let life = json!({
+        "type": "life", "name": "pack", "waves": { "rounds": rounds }, "script": script(nodes),
+    });
+    let game = camp().edit_scene(support::AREA, |scene| *scene = json!([life]));
+    let scratch = tempfile::tempdir().expect("scratch");
+    (support::open(game, &scratch), scratch)
+}
+
+/// What can't go for what else the game needs of it says so in the words of the rule it breaks.
+#[test]
+fn a_thing_that_must_stay_says_why_in_the_words_of_what_needs_it() {
+    let game = camp()
+        .shader_on("stone", engine::systems::area::stages::PROP)
+        .sfx("creak")
+        .row(
+            "material",
+            "stone",
+            json!({ "drawn_by": { "shader": path("shader", "stone") }, "footstep": path("sound", "creak") }),
+        )
+        .row("floor", "loft", json!({ "made_of": path("material", "stone") }))
+        .edit_scene(support::AREA, |scene| {
+            scene.as_array_mut().expect("a scene").extend([
+                json!({
+                    "type": "floor", "floor": path("floor", "loft"), "height": 2.0, "storey": 1,
+                    "outline": [[3.0, 3.0], [5.0, 3.0], [5.0, 5.0], [3.0, 5.0]],
+                }),
+                json!({
+                    "type": "thing", "prop": path("prop", "plank"), "storey": 1,
+                    "at": { "x": 4.0, "y": 4.0 },
+                }),
+            ]);
+        });
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    let before = bytes_of(&mut editor);
+
+    let told = support::delete(&mut editor, vec![path("floor", "loft")]).expect("why it stays");
+
+    assert!(told.text.contains("no storey 2 there"), "{}", told.text);
+    assert_eq!(bytes_of(&mut editor), before);
 }
 
 /// The steps call a thing what its designer reads: what every creature starts from by its kind, a

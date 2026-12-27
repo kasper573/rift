@@ -260,7 +260,7 @@ impl Alike {
                     && life.count.is_none_or(|count| count == 1)
                     && life.waves.is_none();
                 match life.who.as_slice() {
-                    [share] if alone => Alike::Life(share.what),
+                    [share] if alone => Alike::Life(share.what?),
                     _ => return None,
                 }
             }

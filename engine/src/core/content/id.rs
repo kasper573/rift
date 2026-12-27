@@ -25,7 +25,7 @@ use super::report::ContentProblem;
 use super::rows::{ListedNames, row_pointer};
 use super::saved::MissingFile;
 use super::table::{Content, ContentFile};
-use super::text::{ThingRef, references_in, with_references};
+use super::text::{ThingRef, references_in, with_references, written_in_scope};
 
 /// In content the path of a content file from the game folder, in saves the file's identity, and in
 /// memory and on the wire its index among its type's identities sorted bytewise, so an id is valid
@@ -1133,9 +1133,12 @@ pub fn scope_folder(path: &str, kind: AssetKind) -> Vec<String> {
     })
 }
 
-/// Names whatever of the game `text` is the path of, in the scope being read in: a string whose
-/// field isn't known yet to name a file.
+/// Names whatever of the game `text` is the path of or holds a reference to, in the scope being read
+/// in: a string whose field isn't known yet to name a file or to be words.
 pub(super) fn scope_string(text: &str) {
+    for (_, thing) in references_in(text) {
+        name_in_scope(&thing);
+    }
     SCOPE.with(|scope| {
         if let Some(scope) = scope.borrow_mut().as_mut() {
             scope.string(text);
@@ -1143,12 +1146,12 @@ pub(super) fn scope_string(text: &str) {
     });
 }
 
-/// `text` as the scope being written in names it, where it is the path of a file.
+/// `text` as the scope being written in names what it is the path of or holds a reference to.
 pub(super) fn written_string(text: &str) -> String {
     if table_of(text).is_some() {
         written_path(text)
     } else {
-        text.to_owned()
+        written_in_scope(text)
     }
 }
 

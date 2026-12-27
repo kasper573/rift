@@ -104,7 +104,7 @@ impl Armed {
             AreaModule::Life(life) => {
                 life.shares()
                     .next()
-                    .and_then(|(_, share)| match share.what {
+                    .and_then(|(_, share)| match share.what? {
                         LifeKind::Npc(npc) => file(reader, npc),
                         LifeKind::Prop(prop) => reader
                             .path_of(prop)

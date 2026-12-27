@@ -95,7 +95,7 @@ pub fn plain(kind: &Kind, content: &Content) -> Option<AreaModule> {
         Kind::Thing(ThingCard::Spot) => AreaModule::Thing(spot(content, nowhere)),
         Kind::Life(what) => AreaModule::Life(Life {
             who: vec![LifeShare {
-                what: *what,
+                what: Some(*what),
                 share: 1,
                 when: None,
             }],
@@ -540,7 +540,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     let name = cx.name(kind);
     let lives = |module: &AreaModule| match module {
-        AreaModule::Life(life) => life.shares().any(|(_, share)| share.what == what),
+        AreaModule::Life(life) => life.shares().any(|(_, share)| share.what == Some(what)),
         _ => false,
     };
     if gesture.is_click() && gesture.take_away {

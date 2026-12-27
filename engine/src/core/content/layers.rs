@@ -298,6 +298,18 @@ impl Layers {
     /// Every string the laid thing holds as the file stating it has it, those of its header left
     /// out.
     pub fn strings(&self) -> Vec<(Layer, &IndexedValue)> {
+        self.stated(|index| index.strings().iter().collect())
+    }
+
+    /// Every key the laid thing holds, as [`Layers::strings`] gives its strings.
+    pub fn keys(&self) -> Vec<(Layer, &IndexedValue)> {
+        self.stated(|index| index.keys().collect())
+    }
+
+    fn stated<'l>(
+        &'l self,
+        of: impl Fn(&'l JsonIndex) -> Vec<&'l IndexedValue>,
+    ) -> Vec<(Layer, &'l IndexedValue)> {
         [Layer::Own, Layer::Base, Layer::Default]
             .into_iter()
             .filter_map(|layer| {
@@ -309,8 +321,8 @@ impl Layers {
                 Some((layer, file?))
             })
             .flat_map(|(layer, file)| {
-                let strings = file.index.as_ref().map_or(&[][..], |index| index.strings());
-                strings.iter().map(move |value| (layer, value))
+                let stated = file.index.as_deref().map_or_else(Vec::new, &of);
+                stated.into_iter().map(move |value| (layer, value))
             })
             .filter(|(layer, value)| {
                 self.from.of(&value.pointer) == *layer

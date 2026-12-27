@@ -9,7 +9,9 @@ use engine::core::content::serial::TypeTag;
 use engine::core::content::{
     AssetKind, BASED_ON, RULES_FILE, SETTINGS_FILE, SchemaMark, fields_file, table_of,
 };
+use engine::field;
 use engine::systems::area::AreaModule;
+use engine::systems::area::life::{LifeRound, LifeShare};
 use engine::systems::area::scene;
 use engine::systems::registry;
 use serde_json::Value;
@@ -31,6 +33,7 @@ use crate::scene_graph;
 use crate::schema::{self, SchemaKind};
 use crate::usages::ContentUsage;
 use crate::views::area;
+use crate::views::area::life::Emptied;
 
 /// What was deleted, or what couldn't be.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,7 +62,7 @@ pub fn delete(editor: &mut Editor, paths: Vec<String>) {
     }
     if !paths.is_empty() {
         editor.when_settled("Deleting", move |editor| {
-            attempt(editor, paths, None, HashSet::new());
+            attempt(editor, paths, None, HeldLines::default());
         });
     }
 }
@@ -72,7 +75,7 @@ pub fn use_another(editor: &mut Editor, deletion: &Deletion, to: &str) {
     }
     let (paths, to) = (deletion.paths.clone(), to.to_owned());
     editor.when_settled("Pointing at another", move |editor| {
-        attempt(editor, paths, Some(to), HashSet::new());
+        attempt(editor, paths, Some(to), HeldLines::default());
     });
 }
 
@@ -172,21 +175,25 @@ impl FileSort<'_> {
     }
 }
 
-/// Deletes `paths` once the game is found to load after it. A line whose list can't be without it
-/// is left there empty instead, by its file and pointer in `held`, and the deletion tried anew.
-fn attempt(
-    editor: &mut Editor,
-    paths: Vec<String>,
-    instead: Option<String>,
-    held: HashSet<(String, String)>,
-) {
+/// The lines a deletion leaves empty in place of taking them out.
+#[derive(Default)]
+struct HeldLines {
+    /// Each by its file and pointer.
+    lines: HashSet<(String, String)>,
+    /// What the game can't be without of what the deletion took out before it held any.
+    because: Option<Box<EditRefusal>>,
+}
+
+/// Deletes `paths` once the game is found to load after it. A line the game can't be without is
+/// left there empty instead, as one of `held`, and the deletion tried anew.
+fn attempt(editor: &mut Editor, paths: Vec<String>, instead: Option<String>, held: HeldLines) {
     let names = editor.shown_names();
     let planned = editor
         .project
         .as_ref()
         .ok_or_else(|| Refused::told("no folder is open"))
         .and_then(|project| {
-            let plan = plan_deletion(project, &names, &paths, instead.as_deref(), &held)?;
+            let plan = plan_deletion(project, &names, &paths, instead.as_deref(), &held.lines)?;
             Ok((plan, project.checker()))
         });
     let (plan, checker) = match planned {
@@ -208,13 +215,18 @@ fn attempt(
                     Err(reason) => Refused::told(&reason),
                 },
                 Err(refusal) => {
-                    let mut held = held;
+                    let because = held.because.unwrap_or(refusal);
+                    let mut held = held.lines;
                     let before = held.len();
-                    held.extend(lines.into_iter().filter(|(file, _)| *file == refusal.file));
+                    held.extend(lines);
                     if held.len() > before {
+                        let held = HeldLines {
+                            lines: held,
+                            because: Some(because),
+                        };
                         return attempt(editor, paths, instead, held);
                     }
-                    Refused::by(&refusal)
+                    Refused::by(&because)
                 }
             };
             refuse(editor, paths, refusal);
@@ -489,7 +501,25 @@ fn without(
         lines.extend(line.filter(|line| cut.line && *line != usage.pointer));
         cuts.insert(cut.pointer);
     }
-    cuts.extend(emptied_nodes(project, file, &cuts));
+    while let Some((list, formula)) = shape.emptied_formula(&value, &cuts) {
+        cuts.retain(|cut| !cut.starts_with(&format!("{list}/")));
+        cuts.insert(shape.cut(&value, &formula, false).pointer);
+    }
+    for emptied in emptied_nodes(project, file, &cuts) {
+        if !emptied.counted {
+            cuts.insert(emptied.pointer);
+            continue;
+        }
+        let who = format!("{}{}/", emptied.pointer, field!(LifeRound, who));
+        let (lines, others) = cuts.into_iter().partition(|cut| cut.starts_with(&who));
+        let lines: BTreeSet<String> = lines;
+        cuts = others;
+        cuts.extend(
+            lines
+                .iter()
+                .map(|line| format!("{line}{}", field!(LifeShare, what))),
+        );
+    }
     // What led to a node that goes leads on to what came after it.
     let (nodes, cuts): (BTreeSet<String>, BTreeSet<String>) =
         cuts.into_iter().partition(|cut| does::is_node(cut));
@@ -513,7 +543,7 @@ fn without(
 
 /// The entries of the scene file `file` that nobody is left in once `taken` go: the lives and the
 /// rounds of lives.
-fn emptied_nodes(project: &Project, file: &str, taken: &BTreeSet<String>) -> Vec<String> {
+fn emptied_nodes(project: &Project, file: &str, taken: &BTreeSet<String>) -> Vec<Emptied> {
     let Some(read) = scene_kept_in(file).and_then(|bundle| area::nodes::bundle_in(project, bundle))
     else {
         return Vec::new();
@@ -589,8 +619,46 @@ impl<'p> Shape<'p> {
         };
         match value.pointer(holder) {
             Some(Value::Array(_)) => true,
-            Some(Value::Object(_)) => self.field(value, holder, key).is_none(),
+            Some(Value::Object(_)) => {
+                !self.is_formula(value, holder) && self.field(value, holder, key).is_none()
+            }
             _ => false,
+        }
+    }
+
+    /// A list of a formula that nothing is left in once `cuts` go, and the formula, which says nothing
+    /// without any of it.
+    fn emptied_formula(&self, value: &Value, cuts: &BTreeSet<String>) -> Option<(String, String)> {
+        cuts.iter().find_map(|cut| {
+            let (list, _) = cut.rsplit_once('/')?;
+            let (formula, _) = list.rsplit_once('/')?;
+            let held = value.pointer(list)?.as_array()?.len();
+            let none_left = (0..held).all(|index| cuts.contains(&format!("{list}/{index}")));
+            (none_left && self.is_formula(value, formula))
+                .then(|| (list.to_owned(), formula.to_owned()))
+        })
+    }
+
+    /// Whether what is at `pointer` is a word of a formula.
+    fn is_formula(&self, value: &Value, pointer: &str) -> bool {
+        let is_word = value.pointer(pointer).and_then(TypeTag::of_json).is_some();
+        is_word
+            && self
+                .said_as(value, pointer)
+                .is_some_and(|shape| does::holds_formula(self.root, shape))
+    }
+
+    /// The schema of what is at `pointer`, as whatever holds it describes it.
+    fn said_as(&self, value: &Value, pointer: &str) -> Option<&'p Value> {
+        let (holder, key) = pointer.rsplit_once('/')?;
+        if let Some((_, field)) = self.field(value, holder, key) {
+            return Some(field);
+        }
+        let holds = schema::non_null(self.root, self.said_as(value, holder)?);
+        match schema::kind(self.root, holds) {
+            SchemaKind::Array(rows) => Some(rows),
+            SchemaKind::Map(values) => Some(values),
+            _ => None,
         }
     }
 
@@ -633,18 +701,20 @@ impl<'p> Shape<'p> {
             let holder = at.rsplit_once('/').map_or("", |(holder, _)| holder);
             let key = at.rsplit_once('/').map_or("", |(_, key)| key);
             let line = self.is_line(value, &at);
+            // A formula is said whole or not at all.
             let goes = line
-                || match self.field(value, holder, key) {
-                    Some((object, field))
-                        if self.needs(value.pointer(holder), (object, field), key) =>
-                    {
-                        let line = self.line_said_in(value, holder);
-                        let stays = empty || line.is_some_and(|line| self.is_step(value, line));
-                        // Left empty it is for its designer to state, as every value of a thing is.
-                        self.is_thing(holder) || stays && line.is_some()
-                    }
-                    _ => true,
-                };
+                || !self.is_formula(value, holder)
+                    && match self.field(value, holder, key) {
+                        Some((object, field))
+                            if self.needs(value.pointer(holder), (object, field), key) =>
+                        {
+                            let line = self.line_said_in(value, holder);
+                            let stays = line.is_some_and(|line| empty || self.is_step(value, line));
+                            // Left empty it is for its designer to state, as every value of a thing is.
+                            self.is_thing(holder) || stays
+                        }
+                        _ => true,
+                    };
             if goes {
                 return Cut { pointer: at, line };
             }

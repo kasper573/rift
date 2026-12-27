@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use engine::core::content::{Content, ContentFile, table_of};
+use engine::core::content::{Content, ContentFile, FolderReader, table_of};
 use engine::core::math::{Offset, Pos, Rect, Rng, Size};
 use engine::core::script::{Behaviour, LoweredOwners, Node, NodeDoes, Vocabulary};
 use engine::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
@@ -36,6 +36,7 @@ use crate::picker;
 use crate::project::Project;
 use crate::project::files::content_holding;
 use crate::scene_graph::node_pointer;
+use crate::schema;
 
 /// The fields of a life, at `path` of the form: who lives, where, when they are back, and what else
 /// it has. `ground` is the ground of the area it stands in, for a life that stands already: none
@@ -64,11 +65,11 @@ pub(super) fn fields(
 
     let harvested = life
         .shares()
-        .any(|(_, share)| matches!(share.what, LifeKind::Prop(_)));
+        .any(|(_, share)| matches!(share.what, Some(LifeKind::Prop(_))));
     let creature = matches!(
         life.who.as_slice(),
         [LifeShare {
-            what: LifeKind::Npc(_),
+            what: Some(LifeKind::Npc(_)),
             ..
         }]
     );
@@ -245,11 +246,15 @@ fn call_shares(cx: &mut FormCx, who: &[LifeShare], path: &str) {
 
 fn name_of_share(project: &Project, share: &LifeShare) -> String {
     let reader = project.reader();
-    let path = match share.what {
+    path_of_share(&reader, share)
+        .map_or_else(String::new, |path| forms::name_of_thing(project, path))
+}
+
+fn path_of_share<'r>(reader: &'r FolderReader, share: &LifeShare) -> Option<&'r str> {
+    match share.what? {
         LifeKind::Npc(npc) => reader.path_of(npc),
         LifeKind::Prop(prop) => reader.path_of(prop),
-    };
-    path.map_or_else(String::new, |path| forms::name_of_thing(project, path))
+    }
 }
 
 /// How often each of those who live by a life or come in a round is the one who comes.
@@ -400,12 +405,7 @@ fn who_and_how_many(
             Beside::Share | Beside::Nothing => FormChange::default(),
         };
         let reader = cx.project.reader();
-        let mut key = match share.what {
-            LifeKind::Npc(npc) => reader.path_of(npc),
-            LifeKind::Prop(prop) => reader.path_of(prop),
-        }
-        .unwrap_or_default()
-        .to_owned();
+        let mut key = path_of_share(&reader, share).unwrap_or_default().to_owned();
         let tables = [NpcDef::TABLE, PropDef::TABLE];
         let after = match beside {
             Beside::Share => SHARE + COUNT + 2.0 * forms::IN_LINE_GAP,
@@ -416,10 +416,20 @@ fn who_and_how_many(
             ui.set_max_width(room);
             picker::row_of_either(ui, cx, &tables, &mut key, what)
         });
+        let stands = if share.what.is_some() {
+            Standing::Set { off: false }
+        } else {
+            field::refuse(ui, repicked.response.rect);
+            Standing::Needed
+        };
+        let named = share.what.map(|_| name_of_share(cx.project, share));
+        let label = schema::title(&field!(LifeShare, what)[1..]);
+        let told = (label.as_str(), &stands, what);
+        forms::tell_shown(ui, cx, told, named, repicked.response.rect);
         if repicked.inner
             && let Ok(picked) = reader.from_json(&key.into())
         {
-            share.what = picked;
+            share.what = Some(picked);
             changed |= FormChange::at(what);
         }
         if let Beside::Share = beside {
@@ -483,6 +493,7 @@ fn count_box(
 /// A round in a line: *6 × Vault Leech*.
 fn said_round(project: &Project, round: &LifeRound) -> String {
     let who: Vec<String> = (round.who.iter())
+        .filter(|share| share.what.is_some())
         .map(|share| name_of_share(project, share))
         .collect();
     let who = who.join(", ");
@@ -524,7 +535,7 @@ fn where_they_live(
         Where::Here => {
             let creature = life
                 .shares()
-                .all(|(_, share)| matches!(share.what, LifeKind::Npc(_)));
+                .all(|(_, share)| !matches!(share.what, Some(LifeKind::Prop(_))));
             if creature {
                 shown.extend([field!(Life, facing), field!(Life, pose)]);
             }
@@ -823,6 +834,7 @@ fn round_step(project: &Project, was: &LifeRound, now: &LifeRound) -> Option<Str
         let without = |held: &[LifeShare], others: &[LifeShare]| -> Vec<String> {
             let new = held
                 .iter()
+                .filter(|share| share.what.is_some())
                 .filter(|share| !others.iter().any(|other| other.what == share.what));
             new.map(&named).collect()
         };
@@ -1046,26 +1058,53 @@ fn wakers(project: &Project, content: &Content, name: &str) -> BTreeMap<Waker, P
     wakers
 }
 
+/// An entry of a scene nobody is left in.
+pub(crate) struct Emptied {
+    pub pointer: String,
+    /// Whether it is a round the life's script counts on: the number of it, or of one after it,
+    /// would be another's without it.
+    pub counted: bool,
+}
+
 /// The entries of a scene nobody is left in once every entry `gone` names is taken out of it: the
 /// rounds of `life`, which stands at `at`, or the life itself.
-pub(crate) fn emptied(life: &Life, at: &str, gone: &dyn Fn(&str) -> bool) -> Vec<String> {
+pub(crate) fn emptied(life: &Life, at: &str, gone: &dyn Fn(&str) -> bool) -> Vec<Emptied> {
+    let whole = || Emptied {
+        pointer: at.to_owned(),
+        counted: false,
+    };
     let nobody = |who: &[LifeShare], at: &str| {
         !who.is_empty() && (0..who.len()).all(|index| gone(&format!("{at}/who/{index}")))
     };
     let Some(waves) = &life.waves else {
-        let whole = nobody(&life.who, at).then(|| at.to_owned());
-        return whole.into_iter().collect();
+        return nobody(&life.who, at).then(whole).into_iter().collect();
     };
-    let rounds: Vec<String> = (waves.rounds.iter().enumerate())
-        .map(|(index, round)| (format!("{at}/waves/rounds/{index}"), round))
-        .filter(|(at, round)| nobody(&round.who, at))
-        .map(|(at, _)| at)
+    let last_named = last_round_named(life);
+    let rounds: Vec<Emptied> = (waves.rounds.iter().enumerate())
+        .map(|(index, round)| (index, format!("{at}/waves/rounds/{index}"), round))
+        .filter(|(_, at, round)| nobody(&round.who, at))
+        .map(|(index, pointer, _)| Emptied {
+            pointer,
+            counted: last_named > index,
+        })
         .collect();
     if !rounds.is_empty() && rounds.len() == waves.rounds.len() {
-        vec![at.to_owned()]
+        vec![whole()]
     } else {
         rounds
     }
+}
+
+/// The greatest number of a round the script of `life` names, from 1 up: none is 0.
+fn last_round_named(life: &Life) -> usize {
+    let nodes = life.script.iter().flat_map(|script| script.nodes.values());
+    nodes
+        .filter_map(|node| match &node.does {
+            NodeDoes::Trigger(trigger) => round_named(trigger),
+            _ => None,
+        })
+        .max()
+        .map_or(0, |round| round as usize)
 }
 
 /// What a preview of something stocked stands, and where.

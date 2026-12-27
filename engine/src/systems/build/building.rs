@@ -172,7 +172,8 @@ impl ContentFile for BuildingDef {
     const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
-        cx.count("/walls", self.walls.len(), 1, MAX_STOREYS, "walls");
+        cx.some("/walls", self.walls.len(), "walls");
+        cx.count("/walls", self.walls.len(), 0, MAX_STOREYS, "walls");
         if let Some(indoors) = &self.indoors {
             cx.range("/indoors/heard", indoors.heard, 0.0, 1.0, "of the outdoors");
             if let Some(grade) = &indoors.grade {

@@ -137,7 +137,7 @@ impl Harvest {
         check.text(at("name"), &self.name, 1, 60);
         check.at_least(at("holds"), self.holds, 1, "harvests");
         check.at_least(at("at_once"), self.at_once, 1, "workers");
-        check.at_least(at("drops"), self.drops.len(), 1, "drops");
+        check.some(at("drops"), self.drops.len(), "drops");
         for (index, drop) in self.drops.iter().enumerate() {
             check.at_least(at(&format!("drops/{index}/count")), drop.count, 1, "items");
         }

@@ -85,7 +85,7 @@ pub fn standing(life: &Life) -> Option<(NpcId, Pos<Meters>)> {
     match life.who.as_slice() {
         [
             LifeShare {
-                what: LifeKind::Npc(npc),
+                what: Some(LifeKind::Npc(npc)),
                 ..
             },
         ] => Some((*npc, life.at?)),
@@ -209,8 +209,8 @@ pub(crate) fn counted_label(
 /// Who lives by `life` and its rounds, each once.
 fn life_names(life: &Life, paths: &impl IdPaths, names: &impl Naming) -> String {
     let mut who: Vec<String> = Vec::new();
-    for (_, share) in life.shares() {
-        let path = match share.what {
+    for what in life.shares().filter_map(|(_, share)| share.what) {
+        let path = match what {
             LifeKind::Npc(npc) => paths.path_of(npc),
             LifeKind::Prop(prop) => paths.path_of(prop),
         };

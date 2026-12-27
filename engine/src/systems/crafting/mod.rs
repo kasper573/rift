@@ -294,7 +294,7 @@ impl ContentFile for RecipeBookDef {
                 check,
                 format!("{at}/from"),
                 &recipe.from,
-                ContentProblem::new(NEEDED, "no materials", "at least one material").gap(),
+                ContentProblem::new(NEEDED, "no materials", "at least one material").short(),
                 "material listed twice",
             );
             check.at_least(format!("{at}/takes"), recipe.takes.0, 0.0, "seconds");

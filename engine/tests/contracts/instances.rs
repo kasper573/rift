@@ -994,7 +994,7 @@ fn a_game_whose_instances_cannot_be_played_is_refused() {
             game(2).edit("area", "vault", |vault| vault["private"]["price"] =
                 json!([]))
         ),
-        ["out of range"]
+        ["needed"]
     );
 }
 

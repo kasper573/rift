@@ -399,8 +399,10 @@ impl EditRefusal {
             let refused = |error: &&LoadError| error.problem.weight == Weight::Refused;
             errors.iter().filter(refused)
         };
+        // Where all that is left is what an edit may leave lacking, the settings lack something.
         let first = refusing()
             .next()
+            .or(errors.iter().find(|error| !left_to_state(error)))
             .or(errors.first())
             .cloned()
             .unwrap_or(LoadError {
