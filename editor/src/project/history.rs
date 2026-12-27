@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use super::AreaCameraState;
-use super::files::{FileBytes, FileChange, hash};
+use super::files::{FileBytes, FileChange, FileStamp, hash};
 use super::scene_files::scene_file;
 use crate::doc::history::SceneStep;
 use crate::moves::PathMove;
@@ -59,6 +59,8 @@ impl StepVersion {
 pub struct FileAfter {
     pub file: String,
     pub held: HeldAfter,
+    /// The entry it held the same as, while the session that wrote it lasts.
+    pub same_as: Option<FileStamp>,
 }
 
 #[derive(Clone)]
@@ -74,6 +76,7 @@ impl FileAfter {
         FileAfter {
             file: change.file,
             held: HeldAfter::Bytes(change.bytes),
+            same_as: change.same_as,
         }
     }
 
@@ -127,6 +130,7 @@ impl EditStep {
             HeldAfter::Bytes(bytes) => Some(FileChange {
                 file: after.file.clone(),
                 bytes: bytes.clone(),
+                same_as: after.same_as,
             }),
             HeldAfter::Hash(_) => None,
         });
@@ -173,7 +177,7 @@ impl EditStep {
                 .iter_mut()
                 .find(|known| known.file == change.file)
             {
-                Some(known) => known.held = HeldAfter::Bytes(change.bytes),
+                Some(known) => *known = FileAfter::of(change),
                 None => {
                     if let Some(was) = before.iter().find(|was| was.file == change.file) {
                         self.before.push(was.clone());

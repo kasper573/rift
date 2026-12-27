@@ -18,6 +18,7 @@ pub mod draw;
 pub mod enclose;
 pub mod flags;
 mod ground_shares;
+mod grounds;
 pub mod handles;
 pub mod height_import;
 pub mod heights;
@@ -231,6 +232,8 @@ pub struct AreaViewState {
     /// The ground of the last stroke written, shown until the load that reads it lands, so the
     /// ground never falls back to what the load before it read.
     pub written: Option<WrittenStroke>,
+    /// The grounds its strokes began on and left.
+    grounds: grounds::StrokedGrounds,
     /// What the files hold beyond the scene the view stands.
     ahead: ahead::Ahead,
     /// What was in hand as the last edit was made: shown where it was laid until the edit itself
@@ -996,6 +999,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
     if !frame.behind && holds(editor, &frame.bundle) {
         editor.views.area.view_mut(view_key).written = None;
     }
+    grounds::show_again(editor, view_key, frame);
     ahead::follow(editor, view_key, frame);
     let is_coming = frame.behind || editor.views.area.view(view_key).ahead.is_coming();
     let laid = &mut editor.views.area.view_mut(view_key).laid_by_hand;

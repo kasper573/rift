@@ -2716,15 +2716,17 @@ pub struct PlayedGround {
 }
 
 impl PlayedGround {
-    /// This ground, each of its grids that says just what `before`'s does being `before`'s,
-    /// with all that one has worked out and read already.
-    pub fn keeping(self, before: &PlayedGround) -> PlayedGround {
+    /// This ground, with all that `before`, another ground of the area in `content`, has worked
+    /// out and read already where the two say the same: each of its grids that says just what
+    /// `before`'s does is `before`'s.
+    pub fn keeping(self, content: &Content, before: &PlayedGround) -> PlayedGround {
+        let hashes = &content.built::<FileHashes>().0;
         PlayedGround {
             terrains: self.terrains,
-            heights: kept(self.heights, &before.heights),
-            paint: kept(self.paint, &before.paint),
-            liquid: kept(self.liquid, &before.liquid),
-            liquid_map: kept(self.liquid_map, &before.liquid_map),
+            heights: kept(self.heights, &before.heights, hashes),
+            paint: kept(self.paint, &before.paint, hashes),
+            liquid: kept(self.liquid, &before.liquid, hashes),
+            liquid_map: kept(self.liquid_map, &before.liquid_map, hashes),
             liquids: self.liquids,
         }
     }
@@ -2742,13 +2744,18 @@ impl PlayedGround {
     }
 }
 
-/// `now`, or `before` where it says just what `now` does.
-fn kept<T: GroundValue>(now: GroundGrid<T>, before: &GroundGrid<T>) -> GroundGrid<T> {
+/// `now` with what `before` has worked out where the two say the same, both reading the files of
+/// `hashes`: `before` itself where it says just what `now` does.
+fn kept<T: GroundValue>(
+    now: GroundGrid<T>,
+    before: &GroundGrid<T>,
+    hashes: &BTreeMap<String, FileHash>,
+) -> GroundGrid<T> {
     if now.says_as(before) {
-        before.clone()
-    } else {
-        now
+        return before.clone();
     }
+    take_in(&now, before, (hashes, hashes));
+    now
 }
 
 /// Where each prop `stands` grow on `ground` stands that a skip of the ground's leaves out: the

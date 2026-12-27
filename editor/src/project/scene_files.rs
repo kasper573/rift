@@ -155,10 +155,7 @@ pub(crate) fn writes_alike(
     bytes: &FileBytes,
 ) -> bool {
     let file = scene_file(bundle);
-    let held = files.with(&[FileChange {
-        file: file.clone(),
-        bytes: Some(bytes.clone()),
-    }]);
+    let held = files.with(&[FileChange::new(file.clone(), Some(bytes.clone()))]);
     let reader = reader.rereading(Arc::new(held), &[file]);
     let again = match table_of(bundle) {
         Some(AreaDef::TABLE) => (reader.read::<AreaDef>(bundle).ok())

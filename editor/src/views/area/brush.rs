@@ -16,7 +16,7 @@ use engine::core::ground::{
     LiquidSurface, PaintMap, Relief, TileKey,
 };
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{Degrees, GROUND_ORIGIN, MeterPos, Meters};
+use engine::core::units::{Bytes, Degrees, GROUND_ORIGIN, MeterPos, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use engine::systems::area::{
     Area, AreaDef, LaidModule, Numbered, Picture, Pictured, PlayedGround, ReliefLimits, TerrainId,
@@ -453,6 +453,17 @@ impl Stroke {
         self.ended
     }
 
+    /// How much memory the ground it shows keeps for as long as it is kept.
+    pub(super) fn kept_bytes(&self) -> Bytes {
+        let grids = [
+            self.heights.kept_bytes(),
+            self.paint.kept_bytes(),
+            self.liquid.kept_bytes(),
+            self.liquid_map.kept_bytes(),
+        ];
+        Bytes(grids.iter().map(|grid| grid.0).sum())
+    }
+
     /// The ground the stroke shows, as the view lays it: the liquids named by their files.
     pub fn terrain(&self) -> StrokeTerrain {
         shown_terrain(self.revision, self.shown.clone(), &self.played.content)
@@ -577,7 +588,7 @@ pub(super) fn ground_ahead<'a>(
         return Some(None);
     }
     let played = ahead.played_ground(&on.content, modules, (loaded, &on.picture));
-    let ground = Arc::new(played.keeping(&PlayedGround::of(&on.picture.area)));
+    let ground = Arc::new(played.keeping(&on.content, &PlayedGround::of(&on.picture.area)));
     read_tops(&ground);
     Some(Some(shown_terrain(next_revision(), ground, &on.content)))
 }
@@ -627,7 +638,8 @@ impl Laid {
         };
         let on = (&self.played.area, &*self.played.picture);
         let modules = (self.played.picture.placed.iter()).map(|placed| &placed.module);
-        Some((area.played_ground(&self.played.content, modules, on)).keeping(&self.shown))
+        let content = &self.played.content;
+        Some((area.played_ground(content, modules, on)).keeping(content, &self.shown))
     }
 
     /// Applies `dab` of a stroke laying `what`, over ground read already.
@@ -1222,6 +1234,7 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
             Ok((area, written, fields))
         },
         move |editor, written| {
+            let mut kept_bytes = Bytes(0);
             if let Some(view) = editor.views.area.views.get_mut(&view)
                 && view
                     .committing
@@ -1229,6 +1242,7 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
                     .is_some_and(|committing| committing.revision == revision)
                 && let Some(committed) = view.committing.take()
             {
+                kept_bytes = committed.kept_bytes();
                 view.written = Some(super::WrittenStroke {
                     terrain: committed.terrain(),
                     step: None,
@@ -1259,11 +1273,15 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
                 return;
             }
             editor.apply(edit);
-            let step = (editor.project.as_ref()).map(|project| project.files.step());
+            let Some(project) = editor.project.as_ref() else {
+                return;
+            };
+            let (step, held) = (project.files.step(), project.files_held(&bundle));
             if let Some(view) = editor.views.area.views.get_mut(&view)
                 && let Some(written) = &mut view.written
             {
-                written.step = step;
+                written.step = Some(step);
+                view.grounds.keep(held, written.terrain.clone(), kept_bytes);
             }
         },
     );

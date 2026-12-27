@@ -955,6 +955,14 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
+    /// How much memory a copy of this ground keeps that nothing else may let go of: its edits and
+    /// its coarsest level.
+    pub fn kept_bytes(&self) -> Bytes {
+        let edits: u64 = self.edits.values().map(|tile| tile.bytes()).sum();
+        let top = u64::from(TILE_PIXELS).pow(2) * size_of::<T>() as u64;
+        Bytes(edits + top)
+    }
+
     /// Whether `other` reads the very files and edits this ground does, as a copy of it does.
     pub fn shares_sources(&self, other: &GroundGrid<T>) -> bool {
         Arc::ptr_eq(&self.stored, &other.stored) && Arc::ptr_eq(&self.edits, &other.edits)

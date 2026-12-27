@@ -19,7 +19,8 @@ pub mod watch;
 use self::history::{FileAfter, HeldAfter, LaterEdit, StepVersion};
 pub use clips::clip_of;
 pub use files::{
-    FileBytes, FileChange, FileStamp, FilesStep, LaterHash, OnDisk, ProjectFiles, hash, json_bytes,
+    FileBytes, FileChange, FileStamp, FilesHeld, FilesStep, LaterHash, OnDisk, ProjectFiles, hash,
+    json_bytes,
 };
 pub use gltfs::GltfCache;
 pub use history::{EditHistory, EditStep, RowSelection};
@@ -393,7 +394,7 @@ impl ContentEdit {
         }
         self.as_is.remove(&file);
         self.changes.retain(|change| change.file != file);
-        self.changes.push(FileChange { file, bytes });
+        self.changes.push(FileChange::new(file, bytes));
         self
     }
 }
@@ -1136,6 +1137,16 @@ impl Project {
         !self.behind.iter().any(of_it) && !since.iter().flatten().any(of_it)
     }
 
+    /// What every file of `bundle` holds.
+    pub(crate) fn files_held(&self, bundle: &str) -> FilesHeld {
+        let files = self.files.files_of(bundle).into_iter();
+        let held = files.map(|file| {
+            let same_as = self.files.same_as(&file);
+            (file, same_as)
+        });
+        FilesHeld(held.collect())
+    }
+
     /// Whether the file at `path` lies outside the game's folder, by its name or through a link.
     pub(crate) fn lies_outside(&self, path: &str) -> bool {
         save::lies_outside(&self.root, path)
@@ -1446,10 +1457,7 @@ impl Project {
         }
         self.identify_made(&mut changes, &mut left);
         let filled = self.filled_folders(&changes);
-        changes.extend(filled.into_iter().map(|entry| FileChange {
-            file: entry,
-            bytes: None,
-        }));
+        changes.extend((filled.into_iter()).map(|entry| FileChange::new(entry, None)));
         let mut touched: BTreeSet<String> = changes.iter().map(|c| c.file.clone()).collect();
         // The game decodes only the media its content names, so a media file is checked through
         // whatever names it, and whatever named a file removed must do without it.
@@ -1632,10 +1640,7 @@ impl Project {
         self.checked = checked;
         let before: Vec<FileChange> = changes
             .iter()
-            .map(|change| FileChange {
-                file: change.file.clone(),
-                bytes: self.files.get(&change.file),
-            })
+            .map(|change| FileChange::back_to(&self.files, &change.file))
             .collect();
         self.judge_next(&label, Judged::of(leaves_out));
         let scene_steps: Vec<SceneStep> = scenes
@@ -1660,6 +1665,9 @@ impl Project {
             })
             .collect();
         self.adopt((next, next_reader), problems);
+        for change in &mut changes {
+            change.same_as = self.files.same_as(&change.file);
+        }
         let read = read.into_iter().map(|row| (row.read, Some(row.names)));
         self.typed.keep(&self.files, read);
         let naming = self.scenes_naming(&scenes);
@@ -1707,7 +1715,7 @@ impl Project {
         let mut applied = AppliedStep::undone(&step);
         for after in &mut step.after {
             if let HeldAfter::Hash(_) = after.held {
-                after.held = HeldAfter::Bytes(self.files.get(&after.file));
+                *after = FileAfter::of(FileChange::back_to(&self.files, &after.file));
             }
         }
         let changes = step.before.clone();
@@ -2533,11 +2541,12 @@ impl Project {
                 rest.insert(file.clone());
                 continue;
             };
-            let change = |bytes| FileChange {
-                file: file.clone(),
-                bytes: Some(bytes),
+            let was = FileChange::new(file.clone(), Some(was));
+            let now = FileChange {
+                same_as: self.files.same_as(file),
+                ..FileChange::new(file.clone(), Some(now))
             };
-            saved.push((change(was), FileAfter::of(change(now))));
+            saved.push((was, FileAfter::of(now)));
         }
         (saved, rest)
     }

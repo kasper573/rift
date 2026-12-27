@@ -324,6 +324,10 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
             ));
             return;
         };
+        if let Some(project) = editor.project.as_ref() {
+            let held = project.files_held(&frame.bundle);
+            (view.grounds).keep(held, stroke.terrain(), stroke.kept_bytes());
+        }
         view.stroke = Some(stroke);
     }
     let Some(stroke) = &mut view.stroke else {

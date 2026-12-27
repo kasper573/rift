@@ -242,13 +242,11 @@ impl LineRead {
             .into_iter()
             .zip(before)
             .map(|(file, bytes)| {
-                let was = FileChange {
-                    file: file.path.clone(),
-                    bytes,
-                };
+                let was = FileChange::new(file.path.clone(), bytes);
                 let after = FileAfter {
                     file: file.path,
                     held: HeldAfter::Hash(file.after),
+                    same_as: None,
                 };
                 (was, after)
             })

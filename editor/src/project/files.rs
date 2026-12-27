@@ -81,6 +81,10 @@ impl Vouched {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FileStamp(u64);
 
+/// What each file of a thing holds: the same for a thing whose files hold again what they did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilesHeld(pub(super) Vec<(String, Option<FileStamp>)>);
+
 impl fmt::Display for FileStamp {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{:x}", self.0)
@@ -514,7 +518,7 @@ impl ProjectFiles {
         let mut files = self.clone();
         for change in changes {
             match &change.bytes {
-                Some(bytes) => files.insert(change.file.clone(), bytes.clone()),
+                Some(bytes) => files.restore(change.file.clone(), bytes.clone(), change.same_as),
                 None => files.remove(&change.file),
             }
         }
@@ -935,6 +939,27 @@ pub fn json_bytes(value: &serde_json::Value) -> FileBytes {
 pub struct FileChange {
     pub file: String,
     pub bytes: Option<FileBytes>,
+    /// The entry those bytes are what it held, none where they are new.
+    pub same_as: Option<FileStamp>,
+}
+
+impl FileChange {
+    pub fn new(file: String, bytes: Option<FileBytes>) -> FileChange {
+        FileChange {
+            file,
+            bytes,
+            same_as: None,
+        }
+    }
+
+    /// The change that has `file` hold again what `files` hold there.
+    pub(crate) fn back_to(files: &ProjectFiles, file: &str) -> FileChange {
+        FileChange {
+            file: file.to_owned(),
+            bytes: files.get(file),
+            same_as: files.same_as(file),
+        }
+    }
 }
 
 impl PartialEq for FileChange {
