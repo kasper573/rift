@@ -7,7 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use editor::app::DrawnPass;
+use editor::app::{DrawnPass, EditsShown};
+use editor::project::FilesStep;
 use engine::core::units::{Bytes, Millis, Seconds};
 use engine::systems::probe::{
     FrameSample, MissingParts, ProbeFramePasses, ProbeMeasures, ProbeSlowFrame,
@@ -192,6 +193,7 @@ impl Criteria {
                 slowest.0, self.arrival.0
             ));
         }
+        broken.extend(EditTimes::failures(&stats.edits));
         if stats.missing.0 > self.missing.0 {
             broken.push(format!(
                 "the view's scenery missing for {:.2} s over {} frames (at most {:.2} s)",
@@ -248,6 +250,58 @@ impl Window {
                     .map(|sample| sample.dt_ms.0)
                     .sum();
                 Seconds(ms / 1000.0)
+            })
+            .collect()
+    }
+
+    /// How long each edit made on the window's frames took to be seen, and to settle. An act is
+    /// timed from the frame the editor began to work it out on, and a frame's own time is told by
+    /// the frame after it.
+    fn edit_times(&self) -> Vec<EditTimes> {
+        let told: Vec<(u32, EditsShown)> = (self.passes.iter())
+            .filter_map(|(frame, pass)| Some((*frame, pass.edits?)))
+            .collect();
+        let holds =
+            |step: Option<FilesStep>, made: FilesStep| step.is_some_and(|step| step >= made);
+        let (Some(first), Some(last)) = (self.samples.first(), self.samples.last()) else {
+            return Vec::new();
+        };
+        let took = |act: u32, then: u32| {
+            let frames = act + 1..=then + 1;
+            let within = (self.samples.iter()).filter(|sample| frames.contains(&sample.frame));
+            Seconds(within.map(|sample| sample.dt_ms.0).sum::<f32>() / 1000.0)
+        };
+        let changes = (1..told.len()).filter(|&at| told[at].1.made != told[at - 1].1.made);
+        changes
+            .filter_map(|at| {
+                let made = told[at].1.made;
+                let worked = told[..at].iter().rev();
+                let began = at - worked.take_while(|(_, edits)| edits.working).count();
+                let act = told[began].0;
+                if act < first.frame || act >= last.frame {
+                    return None;
+                }
+                let shown = told[at..].iter().position(|(_, edits)| {
+                    holds(edits.shows.scene, made) || holds(edits.shows.stroke, made)
+                });
+                let shown = shown.map(|after| at + after);
+                // Of a stroke shown all the while the act itself is what is seen.
+                let drawn_live = shown.is_some_and(|shown| {
+                    told[began..shown]
+                        .iter()
+                        .all(|(_, edits)| edits.shows.stroked)
+                });
+                let settled =
+                    (told[at..].iter()).find(|(_, edits)| edits.settled && edits.made >= made);
+                Some(EditTimes {
+                    act,
+                    seen: match shown {
+                        Some(_) if drawn_live => Some(took(act, act)),
+                        Some(shown) => Some(took(act, told[shown].0)),
+                        None => None,
+                    },
+                    settled: settled.map(|&(frame, _)| took(act, frame)),
+                })
             })
             .collect()
     }
@@ -440,6 +494,7 @@ impl Window {
             stalls: stalls as u32,
             slowest_arrival: arrivals.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)),
             arrivals,
+            edits: self.edit_times(),
             missing_frames: self
                 .samples
                 .iter()
@@ -498,6 +553,9 @@ pub struct FrameStats {
     /// from the program's start.
     pub arrivals: Vec<Seconds>,
     pub slowest_arrival: Option<Seconds>,
+    /// How long each edit made in the editor took to be seen and to settle, in order.
+    #[serde(default)]
+    pub edits: Vec<EditTimes>,
     /// Frames outside arrivals that showed anything the view takes in missing, and how long they
     /// showed it for.
     pub missing_frames: u32,
@@ -560,6 +618,7 @@ impl FrameStats {
             stalls: 0,
             slowest_arrival: arrivals.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)),
             arrivals,
+            edits: Vec::new(),
             missing_frames: 0,
             missing: Seconds(0.0),
             stale_frames: 0,
@@ -613,6 +672,83 @@ pub struct InterfaceTimes {
     pub tree: Millis,
     pub overlay: Millis,
     pub overlay_worst: Millis,
+}
+
+/// How long an edit took from the act: until the view showed the thing edited, and until all that
+/// follows from it stood, was drawn and was judged. None of what never came.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct EditTimes {
+    /// The frame of the act.
+    pub act: u32,
+    pub seen: Option<Seconds>,
+    pub settled: Option<Seconds>,
+}
+
+impl EditTimes {
+    /// The longest of `times`: none where one never came, or there are none.
+    fn slowest(times: impl Iterator<Item = Option<Seconds>>) -> Option<Seconds> {
+        let all: Option<Vec<Seconds>> = times.collect();
+        all?.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// What `edits` fall short of, each said in a line.
+    fn failures(edits: &[EditTimes]) -> Vec<String> {
+        if edits.is_empty() {
+            return Vec::new();
+        }
+        let mut broken = Vec::new();
+        let (seen, settled) = EditTimes::both(edits);
+        match seen {
+            None => broken.push("an edit was never seen".to_owned()),
+            Some(seen) if f64::from(seen.0) * 1000.0 > gates::EDIT_SEEN.most() => {
+                broken.push(format!(
+                    "an edit took {:.0} ms to be seen (at most {:.0})",
+                    seen.0 * 1000.0,
+                    gates::EDIT_SEEN.most()
+                ));
+            }
+            Some(_) => {}
+        }
+        match settled {
+            None => broken.push("an edit never settled".to_owned()),
+            Some(settled) if f64::from(settled.0) > gates::EDIT_SETTLED.most() => {
+                broken.push(format!(
+                    "an edit took {:.2} s to settle (at most {:.2})",
+                    settled.0,
+                    gates::EDIT_SETTLED.most()
+                ));
+            }
+            Some(_) => {}
+        }
+        broken
+    }
+
+    /// The longest any of `edits` took to be seen, and to settle.
+    fn both(edits: &[EditTimes]) -> (Option<Seconds>, Option<Seconds>) {
+        (
+            EditTimes::slowest(edits.iter().map(|edit| edit.seen)),
+            EditTimes::slowest(edits.iter().map(|edit| edit.settled)),
+        )
+    }
+
+    /// `edits` as a line of the log reads them: none where nothing was edited.
+    pub fn summary(edits: &[EditTimes]) -> Option<String> {
+        if edits.is_empty() {
+            return None;
+        }
+        let said = |time: Option<Seconds>| {
+            time.map_or("never".to_owned(), |time| {
+                format!("{:.0} ms", time.0 * 1000.0)
+            })
+        };
+        let (seen, settled) = EditTimes::both(edits);
+        Some(format!(
+            "{} edits, the slowest seen in {} and settled in {}",
+            edits.len(),
+            said(seen),
+            said(settled)
+        ))
+    }
 }
 
 impl FrameStats {

@@ -2,13 +2,14 @@
 //! terrain under itself, a floor inside its outline and a way along its path. The paint as
 //! played is the files' with these worked in, a tile at a time, a later one over an earlier.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy::math::DVec2;
 
 use super::groundwork::{Line, TilePoints, tiles_in};
-use super::worked::{TileWorker, WorkedFrom};
+use super::worked::{PieceTold, PiecesApart, TileWindow, TileWorker, WorkedFrom};
 use super::{PaintMap, TileKey};
 use crate::core::math::{Pos, Rect};
 use crate::core::units::Meters;
@@ -54,25 +55,8 @@ pub fn painted_over(paint: &PaintMap, laid: Vec<LaidPaint>) -> PaintMap {
     let tiles = paint.size().tiles();
     let mut reached: BTreeMap<TileKey, blake3::Hasher> = BTreeMap::new();
     for (laid, _) in &worker.laid {
-        let (reach, points, half): (Rect<Meters>, &[Pos<Meters>], f64) = match &laid.over {
-            PaintedOver::Outline(outline) => {
-                (Rect::from_points(outline.iter().copied()), outline, 0.0)
-            }
-            PaintedOver::Along { path, half } => (
-                Rect::from_points(path.iter().copied()).inflate(half.0, half.0),
-                path,
-                half.0,
-            ),
-        };
-        for key in tiles_in(reach, tiles) {
-            let hasher = reached.entry(key).or_default();
-            hasher.update(&[laid.terrain, u8::from(half > 0.0)]);
-            hasher.update(&half.to_le_bytes());
-            for at in points {
-                hasher.update(&at.x.to_le_bytes());
-                hasher.update(&at.y.to_le_bytes());
-            }
-            hasher.update(&[0xff]);
+        for key in tiles_in(laid.reach(), tiles) {
+            laid.tell(reached.entry(key).or_default());
         }
     }
     let tiles: Vec<(TileKey, Option<WorkedFrom>)> = reached
@@ -82,13 +66,39 @@ pub fn painted_over(paint: &PaintMap, laid: Vec<LaidPaint>) -> PaintMap {
     paint.worked(tiles, worker)
 }
 
+impl LaidPaint {
+    fn reach(&self) -> Rect<Meters> {
+        match &self.over {
+            PaintedOver::Outline(outline) => Rect::from_points(outline.iter().copied()),
+            PaintedOver::Along { path, half } => {
+                Rect::from_points(path.iter().copied()).inflate(half.0, half.0)
+            }
+        }
+    }
+
+    /// Tells `hasher` all it is painted from.
+    fn tell(&self, hasher: &mut blake3::Hasher) {
+        let (points, half) = match &self.over {
+            PaintedOver::Outline(outline) => (outline, 0.0),
+            PaintedOver::Along { path, half } => (path, half.0),
+        };
+        hasher.update(&[self.terrain, u8::from(half > 0.0)]);
+        hasher.update(&half.to_le_bytes());
+        for at in points {
+            hasher.update(&at.x.to_le_bytes());
+            hasher.update(&at.y.to_le_bytes());
+        }
+        hasher.update(&[0xff]);
+    }
+}
+
 struct Painted {
     laid: Vec<(LaidPaint, Option<Line>)>,
 }
 
 impl TileWorker<u8> for Painted {
-    fn work_out(&self, key: TileKey, mut said: Vec<u8>) -> Vec<u8> {
-        let pixels = TilePoints::pixels(key);
+    fn work_out(&self, key: TileKey, mut said: Vec<u8>, window: &TileWindow) -> Vec<u8> {
+        let pixels = TilePoints::pixels(key, window);
         for (laid, line) in &self.laid {
             match (&laid.over, line) {
                 (PaintedOver::Along { half, .. }, Some(line)) => {
@@ -103,5 +113,31 @@ impl TileWorker<u8> for Painted {
             }
         }
         said
+    }
+
+    fn says_all(&self) -> bool {
+        false
+    }
+
+    fn reach(&self) -> Vec<Rect<Meters>> {
+        self.laid.iter().map(|(laid, _)| laid.reach()).collect()
+    }
+
+    fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>> {
+        let before = before.downcast_ref::<Painted>()?;
+        let told = |painted: &Painted| -> Vec<PieceTold> {
+            (painted.laid.iter())
+                .map(|(laid, _)| {
+                    let mut hasher = blake3::Hasher::new();
+                    laid.tell(&mut hasher);
+                    *hasher.finalize().as_bytes()
+                })
+                .collect()
+        };
+        let [now, was] = PiecesApart::between(&told(self), &told(before)).apart;
+        let reach = |painted: &Painted, at: usize| painted.laid[at].0.reach();
+        let now = now.into_iter().map(|at| reach(self, at));
+        let was = was.into_iter().map(|at| reach(before, at));
+        Some(now.chain(was).collect())
     }
 }

@@ -56,7 +56,7 @@ pub use values::{
     AirWarmth, GroundHeight, Level, LiquidLevel, MadePoint, RainShare, Value as GroundValue,
 };
 pub use ways::{Ways, WaysNear};
-pub use worked::{TileWorker, WorkedFrom};
+pub use worked::{TileWindow, TileWorker, WorkedFrom};
 
 /// The widest ground: positions on it are `f64` metres snapped to sixteenths, which stay exact far
 /// past here, and its half-metre samples are counted in `u32`.

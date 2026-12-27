@@ -6,13 +6,15 @@
 //! surface and its map as played are the files' with these worked in, a tile at a time, each
 //! body filled when a tile it may lie on is first read.
 
+use std::any::Any;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use super::groundwork::{Channel, TilePoints, tiles_in};
 use super::values::Value;
-use super::worked::{TileWorker, WorkedFrom};
+use super::worked::{PieceTold, PiecesApart, TileWindow, TileWorker, WorkedFrom};
 use super::{
     GroundHeight, Heightfield, Level, LiquidLevel, LiquidMap, LiquidSurface, SAMPLES_PER_METER,
     TILE_PIXELS, TileKey,
@@ -35,6 +37,20 @@ pub enum DrawnLiquid {
         liquid: u8,
         channel: Arc<Channel>,
     },
+}
+
+impl DrawnLiquid {
+    /// The ground it may lie on.
+    fn reach(&self) -> Rect<Meters> {
+        match self {
+            DrawnLiquid::Body(body) => {
+                let reach = body.within.0 + 2.0 / f64::from(SAMPLES_PER_METER);
+                Rect::new(body.at, Size::zero()).inflate(reach, reach)
+            }
+            DrawnLiquid::Dry(outline) => Rect::from_points(outline.iter().copied()),
+            DrawnLiquid::Path { channel, .. } => channel.reach(),
+        }
+    }
 }
 
 /// The liquid at index `liquid` of the ground's list, filling the hollow round `at` up to
@@ -201,14 +217,8 @@ impl DrawnLiquids {
         let mut reached: BTreeMap<TileKey, Option<(blake3::Hasher, bool)>> = BTreeMap::new();
         let said = self.heights.said_tiles();
         for drawn in &self.drawn {
-            let (reach, lies_by_ground) = match drawn {
-                DrawnLiquid::Body(body) => {
-                    let reach = body.within.0 + 2.0 / f64::from(SAMPLES_PER_METER);
-                    (Rect::new(body.at, Size::zero()).inflate(reach, reach), true)
-                }
-                DrawnLiquid::Dry(outline) => (Rect::from_points(outline.iter().copied()), false),
-                DrawnLiquid::Path { channel, .. } => (channel.reach(), true),
-            };
+            let reach = drawn.reach();
+            let lies_by_ground = !matches!(drawn, DrawnLiquid::Dry(_));
             let ground = lies_by_ground.then(|| said.version_within(reach));
             for key in tiles_in(reach, tiles) {
                 let told = reached
@@ -236,6 +246,42 @@ impl DrawnLiquids {
             .collect()
     }
 
+    /// The ground outside which these lay the same liquid over the same files' as `before` does.
+    fn drawn_apart(&self, before: &DrawnLiquids) -> Vec<Rect<Meters>> {
+        let told = |liquids: &DrawnLiquids| -> Vec<PieceTold> {
+            (liquids.drawn.iter())
+                .map(|drawn| {
+                    let mut hasher = blake3::Hasher::new();
+                    tell(drawn, &mut hasher);
+                    *hasher.finalize().as_bytes()
+                })
+                .collect()
+        };
+        let PiecesApart { apart, alike } = PiecesApart::between(&told(self), &told(before));
+        let mut under: Vec<Rect<Meters>> = Vec::new();
+        for (liquids, apart) in [self, before].into_iter().zip(apart) {
+            under.extend(apart.into_iter().map(|at| liquids.drawn[at].reach()));
+        }
+        let lies = self.heights.differing(&before.heights);
+        for [now, was] in alike {
+            let reach = self.drawn[now].reach();
+            if !lies.iter().any(|rect| rect.intersects(&reach)) {
+                continue;
+            }
+            match (&self.drawn[now], &before.drawn[was]) {
+                (DrawnLiquid::Path { channel, .. }, DrawnLiquid::Path { channel: was, .. }) => {
+                    under.extend(channel.lies_apart(was, &lies));
+                }
+                _ => {
+                    if let (Some(now), Some(was)) = (self.basin(now), before.basin(was)) {
+                        under.extend(now.apart(was));
+                    }
+                }
+            }
+        }
+        under
+    }
+
     /// Whether what the files say of the surface at the finest `(column, row)` is dry.
     fn dry_in_files(&self, column: u32, row: u32) -> bool {
         self.surface.value_at(0, column, row).is_dry()
@@ -243,7 +289,12 @@ impl DrawnLiquids {
 }
 
 impl TileWorker<LiquidLevel> for DrawnLiquids {
-    fn work_out(&self, key: TileKey, mut said: Vec<LiquidLevel>) -> Vec<LiquidLevel> {
+    fn work_out(
+        &self,
+        key: TileKey,
+        mut said: Vec<LiquidLevel>,
+        window: &TileWindow,
+    ) -> Vec<LiquidLevel> {
         let side = (TILE_PIXELS + 1) as usize;
         let (last_column, last_row) = self.surface.last_at(0);
         let columns = finest(key.column, side, last_column);
@@ -255,7 +306,10 @@ impl TileWorker<LiquidLevel> for DrawnLiquids {
             };
             let bounds = Rect::from_points(outline.iter().copied());
             for (down, &row) in rows.iter().enumerate() {
-                if !(bounds.min_y()..=bounds.max_y()).contains(&Heightfield::sample_pos(0, row).y) {
+                if !window.rows.contains(&(down as u32))
+                    || !(bounds.min_y()..=bounds.max_y())
+                        .contains(&Heightfield::sample_pos(0, row).y)
+                {
                     continue;
                 }
                 for (across, &column) in columns.iter().enumerate() {
@@ -270,7 +324,7 @@ impl TileWorker<LiquidLevel> for DrawnLiquids {
                 continue;
             };
             let level = LiquidLevel::of(body.level);
-            let (across, down) = basin.over(&columns, &rows, 0);
+            let (across, down) = basin.over((&columns, &rows), 0, window);
             for (down, &row) in rows.iter().enumerate().take(down.end).skip(down.start) {
                 for (across, &column) in columns
                     .iter()
@@ -301,16 +355,28 @@ impl TileWorker<LiquidLevel> for DrawnLiquids {
             let DrawnLiquid::Path { channel, .. } = drawn else {
                 continue;
             };
-            channel.surface_over(&TilePoints::samples(key), |index, surface| {
+            channel.surface_over(&TilePoints::samples(key, window), |index, surface| {
                 said[index] = LiquidLevel::of(Meters(surface));
             });
         }
         said
     }
+
+    fn says_all(&self) -> bool {
+        false
+    }
+
+    fn reach(&self) -> Vec<Rect<Meters>> {
+        self.drawn.iter().map(DrawnLiquid::reach).collect()
+    }
+
+    fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>> {
+        Some(self.drawn_apart(before.downcast_ref::<DrawnLiquids>()?))
+    }
 }
 
 impl TileWorker<u8> for DrawnLiquids {
-    fn work_out(&self, key: TileKey, mut said: Vec<u8>) -> Vec<u8> {
+    fn work_out(&self, key: TileKey, mut said: Vec<u8>, window: &TileWindow) -> Vec<u8> {
         let side = TILE_PIXELS as usize;
         let columns = finest(key.column, side, u32::MAX);
         let rows = finest(key.row, side, u32::MAX);
@@ -319,7 +385,7 @@ impl TileWorker<u8> for DrawnLiquids {
                 continue;
             };
             // A pixel is the body's where the body lies on any corner of it.
-            let (across, down) = basin.over(&columns, &rows, 1);
+            let (across, down) = basin.over((&columns, &rows), 1, window);
             for (down, &row) in rows.iter().enumerate().take(down.end).skip(down.start) {
                 for (across, &column) in columns
                     .iter()
@@ -339,11 +405,23 @@ impl TileWorker<u8> for DrawnLiquids {
             let DrawnLiquid::Path { liquid, channel } = drawn else {
                 continue;
             };
-            channel.surface_over(&TilePoints::pixels(key), |index, _| {
+            channel.surface_over(&TilePoints::pixels(key, window), |index, _| {
                 said[index] = *liquid;
             });
         }
         said
+    }
+
+    fn says_all(&self) -> bool {
+        false
+    }
+
+    fn reach(&self) -> Vec<Rect<Meters>> {
+        self.drawn.iter().map(DrawnLiquid::reach).collect()
+    }
+
+    fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>> {
+        Some(self.drawn_apart(before.downcast_ref::<DrawnLiquids>()?))
     }
 }
 
@@ -422,23 +500,37 @@ impl Basin {
         }
     }
 
+    /// The ground the body lies on otherwise than in `was`, the same body on another ground.
+    fn apart(&self, was: &Basin) -> Option<Rect<Meters>> {
+        let columns = self.columns as usize;
+        let samples = (self.lies.iter().zip(&was.lies).enumerate())
+            .filter(|(_, (now, was))| now != was)
+            .map(|(at, _)| ((at % columns) as u32, (at / columns) as u32));
+        let place =
+            |(column, row)| Heightfield::sample_pos(self.first.0 + column, self.first.1 + row);
+        let mut samples = samples.map(place).peekable();
+        samples.peek()?;
+        Some(Rect::from_points(samples))
+    }
+
     /// Which of `columns` and `rows`, the finest each value of a tile lies on, the body may lie
-    /// on: those whose sample, or one up to `beyond` samples east or south of it, lies within
-    /// its stretch.
+    /// on: those in `window` whose sample, or one up to `beyond` samples east or south of it,
+    /// lies within its stretch.
     fn over(
         &self,
-        columns: &[u32],
-        rows: &[u32],
+        (columns, rows): (&[u32], &[u32]),
         beyond: u32,
-    ) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
-        let span = |values: &[u32], first: u32, count: u32| {
+        window: &TileWindow,
+    ) -> (Range<usize>, Range<usize>) {
+        let span = |values: &[u32], (first, count): (u32, u32), asked: &Range<u32>| {
             let from = first.saturating_sub(beyond);
-            values.partition_point(|&value| value < from)
-                ..values.partition_point(|&value| value < first + count)
+            let low = values.partition_point(|&value| value < from);
+            let high = values.partition_point(|&value| value < first + count);
+            low.max(asked.start as usize)..high.min(asked.end as usize)
         };
         (
-            span(columns, self.first.0, self.columns),
-            span(rows, self.first.1, self.rows),
+            span(columns, (self.first.0, self.columns), &window.columns),
+            span(rows, (self.first.1, self.rows), &window.rows),
         )
     }
 

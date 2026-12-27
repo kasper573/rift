@@ -539,13 +539,21 @@ impl AreaDef {
     }
 
     /// The ground an area built of this one is played on with `modules` laid on it, as its
-    /// scenery stands on it: what the editor shows of a ground it shapes before it is written.
-    pub fn played_ground<'a>(
+    /// scenery stands on it: what the editor shows of a ground it shapes before it is written. It
+    /// starts with what `picture`, the area pictured of `was` in `content`, worked out already.
+    pub fn played_ground(
         &self,
         content: &Content,
-        modules: impl IntoIterator<Item = &'a LaidModule>,
+        (was, picture): (&AreaDef, &Picture),
     ) -> PlayedGround {
-        let ground = self.ground(content, modules, None);
+        let before = AreaBefore {
+            content,
+            def: was,
+            modules: &picture.placed,
+            area: &picture.area,
+        };
+        let modules = picture.placed.iter().map(|placed| &placed.module);
+        let ground = self.ground(content, modules, Some(&before));
         PlayedGround {
             terrains: ground.terrains,
             heights: ground.heights,

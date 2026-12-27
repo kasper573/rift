@@ -3,15 +3,16 @@
 //! liquid there, worked out from the map its files hold, the liquid's surface and the air. And
 //! what stands on a liquid walked on as ground is: its surface, where one lies.
 
+use std::any::Any;
 use std::sync::Arc;
 
 use super::laid::Air;
-use super::worked::{TileWorker, WorkedFrom};
+use super::worked::{TileWindow, TileWorker, WorkedFrom};
 use super::{
     Heightfield, Level, LiquidMap, LiquidSurface, SaidTiles, TILE_PIXELS, TileKey, WarmthMap,
 };
 use crate::core::math::{Pos, Rect};
-use crate::core::units::{Celsius, GROUND_ORIGIN, Meters};
+use crate::core::units::{Celsius, Meters};
 
 /// Which of a ground's liquids freeze, by their index in its list: each colder than its first
 /// lies as the liquid at its second, under `air`.
@@ -103,36 +104,58 @@ struct Frozen {
 }
 
 impl TileWorker<u8> for Frozen {
-    fn work_out(&self, key: TileKey, mut said: Vec<u8>) -> Vec<u8> {
-        let Ok(named) = self.map.tile_values(key) else {
+    fn work_out(&self, key: TileKey, mut said: Vec<u8>, window: &TileWindow) -> Vec<u8> {
+        let Ok(surface) = self.surface.tile_values(key) else {
             return said;
         };
-        let spacing = TileKey::spacing(key.level);
         let (last_column, last_row) = self.surface.last_at(key.level);
-        let (mut surface, mut warmth) = (self.surface.reader(), self.warmth.reader());
-        for (index, (said, &named)) in said.iter_mut().zip(named.iter()).enumerate() {
-            let Some(&Some((below, into))) = self.freezing.freezes.get(usize::from(named)) else {
+        let sample = |index: usize| {
+            let column = (index as u32 % TILE_PIXELS).min(last_column - key.column * TILE_PIXELS);
+            let row = (index as u32 / TILE_PIXELS).min(last_row - key.row * TILE_PIXELS);
+            surface[(row * (TILE_PIXELS + 1) + column) as usize]
+        };
+        if window
+            .places(TILE_PIXELS)
+            .all(|index| sample(index).is_dry())
+        {
+            return said;
+        }
+        let warmth = (self.warmth.is_said()).then(|| self.warmth.tile_values(key));
+        let (Ok(named), Ok(warmth)) = (self.map.tile_values(key), warmth.transpose()) else {
+            return said;
+        };
+        for index in window.places(TILE_PIXELS) {
+            let named = usize::from(named[index]);
+            let Some(&Some((below, into))) = self.freezing.freezes.get(named) else {
                 continue;
             };
-            let column = key.column * TILE_PIXELS + index as u32 % TILE_PIXELS;
-            let row = key.row * TILE_PIXELS + index as u32 / TILE_PIXELS;
-            let level = surface.value_at(key.level, column.min(last_column), row.min(last_row));
-            let Some(level) = level.height() else {
+            let Some(level) = sample(index).height() else {
                 continue;
             };
-            let at = Pos::new(
-                GROUND_ORIGIN.x + (f64::from(column) + 0.5) * spacing.0,
-                GROUND_ORIGIN.y + (f64::from(row) + 0.5) * spacing.0,
-            );
-            let air = self
-                .freezing
-                .air
-                .warmth(warmth.warmth_at(at, spacing), level);
-            if air < below {
-                *said = into;
+            let at_zero = (warmth.as_ref()).and_then(|warmth| warmth[index].celsius());
+            if self.freezing.air.warmth(at_zero, level) < below {
+                said[index] = into;
             }
         }
         said
+    }
+
+    fn says_all(&self) -> bool {
+        false
+    }
+
+    fn reach(&self) -> Vec<Rect<Meters>> {
+        vec![self.map.size().bounds()]
+    }
+
+    fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>> {
+        let before = before.downcast_ref::<Frozen>()?;
+        if self.freezing != before.freezing {
+            return Some(TileWorker::reach(self));
+        }
+        let mut under = self.surface.differing(&before.surface);
+        under.extend(self.warmth.differing(&before.warmth));
+        Some(under)
     }
 }
 

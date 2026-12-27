@@ -60,6 +60,7 @@ use engine::systems::liquid::shown::ShownLiquids;
 use engine::systems::liquid::{LiquidDef, LiquidId};
 use engine::systems::movement::RenderPosition;
 use engine::systems::notification::pop::{PopFrom, Pops, leaves_at};
+use serde::{Deserialize, Serialize};
 use ui::egui;
 
 use super::camera::{OrbitCamera, view_from};
@@ -67,6 +68,7 @@ use super::in_hand::{AskedInHand, StandingInHand};
 use super::overlays::OutlineSet;
 use super::render_sync::{StagePick, StandingScene, Stands};
 use crate::app::Editor;
+use crate::project::FilesStep;
 use crate::stage::live::{LivePop, LiveShown};
 use crate::tabs::EditorPage;
 use crate::views::area::camera::LENS;
@@ -101,6 +103,10 @@ pub struct Request {
     pub transform: Transform,
     /// What the view shows: a new picture stands the scenery again.
     pub picture: Arc<Picture>,
+    /// The change of the project's files the picture is of, and the one that wrote the stroke:
+    /// none where the view follows no files, or the stroke is not written yet.
+    pub pictured_step: Option<FilesStep>,
+    pub stroke_step: Option<FilesStep>,
     /// The weather the area is shown under, and the hour of the game's day: none in the light
     /// it is authored in.
     pub weather: Weather,
@@ -315,6 +321,17 @@ impl Viewports {
     }
 }
 
+/// What a view's picture holds of the changes made to the files.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShownStep {
+    /// The change its scene stands as of.
+    pub scene: Option<FilesStep>,
+    /// The change that wrote the stroke whose ground it shows.
+    pub stroke: Option<FilesStep>,
+    /// Whether it shows the ground of a stroke at all, written or not.
+    pub stroked: bool,
+}
+
 /// A ground whose changes are being read before it is laid.
 struct ReadingChanges {
     /// The stroke whose ground it is: none where it is the scene's own.
@@ -353,6 +370,7 @@ struct RenderedView {
     picked: Option<StagePick>,
     /// The ground its scenery was last drawn over.
     drawn_over: Option<Rect<Meters>>,
+    shows: ShownStep,
     /// From the frame of the joint that holds the first prop of what stands there to the picture.
     holding: Option<Mat4>,
 }
@@ -372,6 +390,11 @@ impl Viewports {
     /// Whether any view shows the world this frame.
     pub fn showing(&self) -> bool {
         !self.shown.is_empty()
+    }
+
+    /// What the picture of the view `key` holds of the changes made to the files.
+    pub fn shown_step(&self, key: &str) -> Option<ShownStep> {
+        Some(self.shown.get(key)?.shows)
     }
 
     /// Whether every view drawn this frame shows all its scenery's sight does.
@@ -661,6 +684,7 @@ impl RenderedView {
             stood_at: None,
             picked: None,
             drawn_over: None,
+            shows: ShownStep::default(),
             holding: None,
         }
     }
@@ -798,6 +822,14 @@ impl RenderedView {
         }
         self.rendered = request.camera;
         self.shape(world, &request);
+        let stands = (self.scene.area()).is_some_and(|stood| Arc::ptr_eq(stood, &area));
+        let asked = request.stroke.as_ref().map(|stroke| stroke.revision);
+        let laid = asked.is_some() && self.shaped == asked;
+        self.shows = ShownStep {
+            scene: (request.pictured_step.filter(|_| stands)).or(self.shows.scene),
+            stroke: request.stroke_step.filter(|_| laid),
+            stroked: self.shaped.is_some(),
+        };
         self.haunt(world, request.ghost);
         self.in_hand.stand(world, &request.in_hand, self.root);
         self.stand(world, request.stood);

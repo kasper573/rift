@@ -442,6 +442,7 @@ impl EditorDriver {
                     break Ok(());
                 }
             };
+            let outcome = outcome.and_then(|()| self.edits_settled(start));
             let mut measuring = self.measuring.take().expect("measuring");
             measuring.window.note_passes(self.logged_passes());
             outcome?;
@@ -450,6 +451,35 @@ impl EditorDriver {
             Ok(window)
         });
         played.map_err(|failure| self.told(failure))
+    }
+
+    /// Waits until nothing is left to follow from the edits made since frame `start`, so the last
+    /// is timed whole.
+    fn edits_settled(&mut self, start: u32) -> Result<(), Failure> {
+        let since = Instant::now();
+        let asked = self.snapshot()?.frame;
+        loop {
+            let mut edits = (self.logged_passes().into_iter())
+                .filter(|(frame, _)| *frame >= start)
+                .map(|(frame, pass)| (frame, pass.edits));
+            let first = edits.next().and_then(|(_, first)| first);
+            let last = edits.next_back();
+            if let Some((frame, last)) = last
+                && frame >= asked
+            {
+                let edited = last.map(|last| last.made) != first.map(|first| first.made);
+                if !edited || last.is_none_or(|last| last.settled) {
+                    return self.read_frames(true);
+                }
+            }
+            if since.elapsed() >= LONG {
+                return Err(Failure::Harness(
+                    "gave up waiting for the last edit to settle".to_owned(),
+                ));
+            }
+            std::thread::sleep(LOOKS_EVERY);
+            self.read_frames(false)?;
+        }
     }
 
     /// `failure` with what the editor last said, when the scenario found the editor not doing
@@ -828,6 +858,8 @@ const FRAME_LOG: &str = "frames.jsonl";
 const LOG_TAIL: usize = 40;
 /// How long the editor has to come up, and to open the game and stand its area.
 const LONG: Duration = Duration::from_secs(300);
+/// How often the last edit is looked at while it settles.
+const LOOKS_EVERY: Duration = Duration::from_millis(100);
 /// How often the probe's ring of frames is read while measuring: well within what it holds at
 /// any frame rate the editor reaches.
 const READ_EVERY: Duration = Duration::from_secs(2);

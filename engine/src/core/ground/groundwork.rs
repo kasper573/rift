@@ -7,12 +7,13 @@
 //! the same on every machine, so nothing worked out is ever written into the files, and what
 //! laid it can move and leave no scar.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use bevy::math::DVec2;
 
-use super::worked::{TileWorker, WorkedFrom};
+use super::worked::{PieceTold, PiecesApart, TileWindow, TileWorker, WorkedFrom};
 use super::{GroundHeight, Heightfield, Level, SAMPLES_PER_METER, TILE_PIXELS, TileKey};
 use crate::core::content::Content;
 use crate::core::geometry::{inside_outline, sides_crossing};
@@ -185,22 +186,63 @@ impl Groundworks {
 impl TileWorker<GroundHeight> for Groundworks {
     /// The whole tile is said, as a tile a brush touched is: what the files leave to the level
     /// above is made from it first, so the groundwork blends into the very ground it lies in.
-    fn work_out(&self, key: TileKey, said: Vec<GroundHeight>) -> Vec<GroundHeight> {
+    fn work_out(
+        &self,
+        key: TileKey,
+        mut said: Vec<GroundHeight>,
+        window: &TileWindow,
+    ) -> Vec<GroundHeight> {
         let Ok(lay) = self.files.tile_values(key) else {
             return said;
         };
-        let points = TilePoints::samples(key);
-        let mut heights: Vec<f64> = lay
-            .iter()
-            .map(|height| f64::from(height.millimeters()) / 1000.0)
-            .collect();
+        let points = TilePoints::samples(key, window);
+        let mut heights = vec![0.0; lay.len()];
+        for at in window.places(points.side) {
+            heights[at] = f64::from(lay[at].millimeters()) / 1000.0;
+        }
         for (_, work) in &self.works {
             work.shape(&points, &mut heights);
         }
         let relief = self.files.relief();
-        heights
-            .into_iter()
-            .map(|height| GroundHeight::of(relief.clamp(Meters(height))))
+        for at in window.places(points.side) {
+            said[at] = GroundHeight::of(relief.clamp(Meters(heights[at])));
+        }
+        said
+    }
+
+    fn says_all(&self) -> bool {
+        true
+    }
+
+    fn reach(&self) -> Vec<Rect<Meters>> {
+        self.works.iter().map(|(_, work)| work.reach()).collect()
+    }
+
+    fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>> {
+        let before = before.downcast_ref::<Groundworks>()?;
+        let [now, was] = [self, before].map(Groundworks::told);
+        let PiecesApart { apart, alike } = PiecesApart::between(&now, &was);
+        let mut under: Vec<Rect<Meters>> = Vec::new();
+        for (works, apart) in [self, before].into_iter().zip(apart) {
+            under.extend(apart.into_iter().map(|at| works.works[at].1.reach()));
+        }
+        let lies = self.files.differing(&before.files);
+        for [now, was] in alike {
+            under.extend((self.works[now].1).lies_apart(&before.works[was].1, &lies));
+        }
+        Some(under)
+    }
+}
+
+impl Groundworks {
+    /// What tells each work apart, in the order they are worked in.
+    fn told(&self) -> Vec<PieceTold> {
+        (self.works.iter())
+            .map(|(_, work)| {
+                let mut hasher = blake3::Hasher::new();
+                work.tell(&mut hasher);
+                *hasher.finalize().as_bytes()
+            })
             .collect()
     }
 }
@@ -227,24 +269,26 @@ pub(super) fn tiles_in(reach: Rect<Meters>, (across, down): (u32, u32)) -> Vec<T
 
 /// The points of a tile a piece of groundwork is asked about: `side` each way, `step` apart,
 /// from `first`.
-pub(super) struct TilePoints {
+pub(super) struct TilePoints<'a> {
     first: DVec2,
     step: f64,
     side: u32,
+    /// Those asked about.
+    window: &'a TileWindow,
 }
 
-impl TilePoints {
+impl<'a> TilePoints<'a> {
     /// The samples of the finest tile at `key`.
-    pub(super) fn samples(key: TileKey) -> TilePoints {
-        TilePoints::of(key, 0.0, TILE_PIXELS + 1)
+    pub(super) fn samples(key: TileKey, window: &'a TileWindow) -> TilePoints<'a> {
+        TilePoints::of(key, (0.0, TILE_PIXELS + 1), window)
     }
 
     /// The middles of the pixels of the finest tile at `key`.
-    pub(super) fn pixels(key: TileKey) -> TilePoints {
-        TilePoints::of(key, 0.5, TILE_PIXELS)
+    pub(super) fn pixels(key: TileKey, window: &'a TileWindow) -> TilePoints<'a> {
+        TilePoints::of(key, (0.5, TILE_PIXELS), window)
     }
 
-    fn of(key: TileKey, into: f64, side: u32) -> TilePoints {
+    fn of(key: TileKey, (into, side): (f64, u32), window: &'a TileWindow) -> TilePoints<'a> {
         let step = 1.0 / f64::from(SAMPLES_PER_METER);
         TilePoints {
             first: DVec2::new(
@@ -253,6 +297,7 @@ impl TilePoints {
             ),
             step,
             side,
+            window,
         }
     }
 
@@ -262,17 +307,18 @@ impl TilePoints {
 
     /// The columns and rows of the lattice whose points lie within `low` to `high`.
     fn within(&self, low: DVec2, high: DVec2) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
-        let range = |low: f64, high: f64, first: f64| {
+        let range = |low: f64, high: f64, first: f64, asked: &std::ops::Range<u32>| {
             let from = ((low - first) / self.step).ceil().max(0.0) as u32;
             let to = ((high - first) / self.step).floor();
             if to < 0.0 {
                 return 0..0;
             }
-            from.min(self.side)..(to as u32 + 1).min(self.side)
+            let from = from.clamp(asked.start, asked.end);
+            from..(to as u32 + 1).clamp(from, asked.end)
         };
         (
-            range(low.x, high.x, self.first.x),
-            range(low.y, high.y, self.first.y),
+            range(low.x, high.x, self.first.x, &self.window.columns),
+            range(low.y, high.y, self.first.y, &self.window.rows),
         )
     }
 
@@ -405,6 +451,24 @@ impl Work {
                 hasher.update(&[2]);
                 channel.tell(hasher);
             }
+        }
+    }
+
+    /// The ground this work shapes otherwise than `was`, the same work on a ground that lies
+    /// otherwise under `lies`, beside what it makes of that ground right there.
+    fn lies_apart(&self, was: &Work, lies: &[Rect<Meters>]) -> Vec<Rect<Meters>> {
+        match (self, was) {
+            (Work::Grade(now), Work::Grade(was)) => {
+                let reach = now.half + now.shoulder;
+                if !now.line.runs_over(lies, reach) {
+                    keep_profile(&now.profile, &was.profile);
+                    return Vec::new();
+                }
+                let apart = stations_apart(now.profile(), was.profile());
+                now.line.along_stations(apart, reach)
+            }
+            (Work::Bed(now), Work::Bed(was)) => now.lies_apart(was, lies),
+            _ => Vec::new(),
         }
     }
 
@@ -589,6 +653,49 @@ impl Line {
         (self.length() / STATION).ceil() as usize + 1
     }
 
+    /// Whether any of `rects` lies no farther than `reach` from the path, as near as the boxes of
+    /// its stretches tell.
+    fn runs_over(&self, rects: &[Rect<Meters>], reach: f64) -> bool {
+        let whole = 0..self.stations();
+        !rects.is_empty()
+            && (self.along_stations(vec![whole], reach).iter())
+                .any(|under| rects.iter().any(|rect| rect.intersects(under)))
+    }
+
+    /// The ground no farther than `reach` from the stretches of the path that read what is kept at
+    /// the stations of `runs`.
+    fn along_stations(&self, runs: Vec<std::ops::Range<usize>>, reach: f64) -> Vec<Rect<Meters>> {
+        let mut under = Vec::new();
+        for run in runs {
+            let from = self.station_along(run.start.saturating_sub(1));
+            let to = self.station_along(run.end);
+            let (first, last) = (self.segment_at(from).0, self.segment_at(to).0);
+            for segment in first..=last {
+                let starts = self.along[segment].max(from);
+                let ends = self.along.get(segment + 1).map_or(to, |end| end.min(to));
+                // Read where the segment begins and ends rather than by how far along that is,
+                // which at a corner is on two segments.
+                let point = |along: f64| {
+                    let next = self
+                        .points
+                        .get(segment + 1)
+                        .unwrap_or(&self.points[segment]);
+                    let span =
+                        self.along.get(segment + 1).copied().unwrap_or(0.0) - self.along[segment];
+                    let through = if span > 0.0 {
+                        ((along - self.along[segment]) / span).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    self.points[segment].lerp(*next, through)
+                };
+                let (low, high) = bounds([point(starts), point(ends)].into_iter());
+                under.push(reach_of(low, high, reach));
+            }
+        }
+        under
+    }
+
     fn station_along(&self, station: usize) -> f64 {
         (station as f64 * STATION).min(self.length())
     }
@@ -708,6 +815,25 @@ fn strip(
     band.start.max(columns.start)..band.end.min(columns.end)
 }
 
+/// Has `now` be the profile `was` is, worked out over ground that lies alike.
+fn keep_profile<P: Clone>(now: &OnceLock<P>, was: &OnceLock<P>) {
+    if let Some(profile) = was.get() {
+        now.get_or_init(|| profile.clone());
+    }
+}
+
+/// The runs of stations at which `now` and `was` hold otherwise, or that only one of them holds.
+fn stations_apart(now: &[f64], was: &[f64]) -> Vec<std::ops::Range<usize>> {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for station in (0..now.len().max(was.len())).filter(|&at| now.get(at) != was.get(at)) {
+        match runs.last_mut() {
+            Some(run) if run.end == station => run.end += 1,
+            _ => runs.push(station..station + 1),
+        }
+    }
+    runs
+}
+
 /// A value kept at every station of a path, read anywhere along it.
 fn at_station(values: &[f64], along: f64) -> f64 {
     let at = along / STATION;
@@ -724,7 +850,7 @@ struct Graded {
     rises: f64,
     files: Heightfield,
     /// How high the way lies at each station.
-    profile: OnceLock<Vec<f64>>,
+    profile: OnceLock<Arc<[f64]>>,
 }
 
 impl Graded {
@@ -758,7 +884,7 @@ impl Graded {
             // steeper than it runs anywhere.
             let length = self.line.length();
             let (Some(&first), Some(&last)) = (lies.first(), lies.last()) else {
-                return lies;
+                return lies.into();
             };
             filled
                 .into_iter()
@@ -802,7 +928,7 @@ pub struct Channel {
     deepest: f64,
     joins: Option<f64>,
     files: Heightfield,
-    profile: OnceLock<ChannelProfile>,
+    profile: OnceLock<Arc<ChannelProfile>>,
 }
 
 /// A bed as it runs: at each station how high its liquid's surface lies, how deep the liquid
@@ -828,6 +954,23 @@ impl Channel {
     pub(super) fn reach(&self) -> Rect<Meters> {
         let (low, high) = bounds(self.line.points.iter().copied());
         reach_of(low, high, self.widest() / 2.0 + self.bank)
+    }
+
+    /// The ground the bed lies on otherwise than `was`, the same bed cut in a ground that lies
+    /// otherwise under `lies`.
+    pub(super) fn lies_apart(&self, was: &Channel, lies: &[Rect<Meters>]) -> Vec<Rect<Meters>> {
+        let reach = self.widest() / 2.0 + self.bank;
+        if !self.line.runs_over(lies, reach) {
+            keep_profile(&self.profile, &was.profile);
+            return Vec::new();
+        }
+        let (now, was) = (self.profile(), was.profile());
+        let mut apart = stations_apart(&now.surface, &was.surface);
+        if now.ends != was.ends {
+            let shorter = now.surface.len().min(was.surface.len());
+            apart.push(shorter.saturating_sub(1)..self.line.stations());
+        }
+        self.line.along_stations(apart, reach)
     }
 
     /// Tells `hasher` all the bed is worked out from, beside the ground's files.
@@ -910,7 +1053,7 @@ impl Channel {
                 profile.depth.push(depth);
                 profile.half.push(half);
             }
-            profile
+            Arc::new(profile)
         })
     }
 

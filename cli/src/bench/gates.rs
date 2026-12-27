@@ -166,6 +166,10 @@ pub const EDITOR_OPENING: Gate = at_most("arrival: editor opening", Unit::Second
 /// The frames past the stall the editor's opening may take: its window's first picture, on which
 /// the driver makes the window's swapchain and the render world first runs.
 pub const EDITOR_OPENING_STALLS: u32 = 1;
+/// An edit from the act until the view shows the thing edited.
+pub const EDIT_SEEN: Gate = at_most("editor: edit seen", Unit::Milliseconds, 100.0);
+/// An edit from the act until all that follows from it stands, is drawn and is judged.
+pub const EDIT_SETTLED: Gate = at_most("editor: edit settled", Unit::Seconds, 1.0);
 /// The editor's save of one edit, from asking until the files are written.
 pub const EDITOR_SAVE: Gate = at_most("editor: save one edit", Unit::Seconds, 0.25);
 

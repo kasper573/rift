@@ -8,9 +8,11 @@ use engine::core::content::{
     LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, gltf, load, version, write,
 };
 use engine::core::ground::{
-    self as ground, Air, AirWarmth, GroundHeight, GroundSize, Heightfield, LaidGround, LiquidLevel,
-    LiquidMap, LiquidSurface, MadeTerrainRule, MadeTerrains, PaintMap, PaintNames, RainMap,
-    RainShare, Relief, TileAt, TileKey, WarmthMap, Ways,
+    self as ground, Air, AirWarmth, BedPoint, DrawnBody, DrawnLiquid, DrawnLiquids, GroundGrid,
+    GroundHeight, GroundSize, GroundValue, Groundwork, Groundworks, Heightfield, LaidGround,
+    LaidPaint, LiquidLevel, LiquidMap, LiquidSurface, MadeTerrainRule, MadeTerrains, PaintMap,
+    PaintNames, PaintedOver, RainMap, RainShare, Relief, TileAt, TileKey, WarmthMap, Ways,
+    painted_over,
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
@@ -798,42 +800,175 @@ fn ground_tells_where_it_reads_otherwise_than_before_and_little_more() {
     let mut dented = whole.clone();
     dented.set_sample(300, 40, Meters(3.0));
     let spot = (300, 40);
-    let cases = [
-        ("raised where nothing was", &bare, raised(0, spot, 1.0)),
-        ("raised higher", &raised(0, spot, 1.0), raised(0, spot, 2.0)),
-        ("raised at a coarse level", &bare, raised(1, (150, 20), 1.0)),
-        ("a sample among many", &whole, dented),
+    let level = |x: f64, height: f64| Groundwork::Level {
+        outline: square(Pos::new(x, 20.0), 6.0),
+        height: Meters(height),
+        skirt: Meters(2.0),
+        drops: false,
+    };
+    let way = Groundwork::Grade {
+        path: vec![
+            Pos::new(20.0, 300.0),
+            Pos::new(250.0, 300.0),
+            Pos::new(400.0, 450.0),
+        ],
+        width: Meters(4.0),
+        shoulder: Meters(3.0),
+        steepest: Degrees(10.0),
+    };
+    let bed = Groundwork::Bed {
+        path: [Pos::new(40.0, 200.0), Pos::new(400.0, 200.0)]
+            .map(|at| BedPoint {
+                at,
+                width: Meters(4.0),
+                depth: Meters(1.0),
+            })
+            .to_vec(),
+        bank: Meters(2.0),
+        deepest: Meters(20.0),
+        joins: None,
+    };
+    let worked = |files: &Heightfield, works: &[Groundwork]| {
+        let works = Groundworks::over(files, works).expect("groundwork to work in");
+        works.heights()
+    };
+    let on_the_way = raised(0, (400, 598), 1.0);
+    let on_the_bed = raised(0, (600, 398), -3.0);
+    let laid = [way.clone(), level(40.0, 1.0), level(44.0, 2.0)];
+    type Lies<'a> = &'a dyn Fn() -> Heightfield;
+    let floors = [level(40.0, 1.0), level(44.0, 2.0)];
+    let moved = [way.clone(), level(48.0, 1.0), level(44.0, 2.0)];
+    let turned = [way.clone(), level(44.0, 2.0), level(40.0, 1.0)];
+    let bed = std::slice::from_ref(&bed);
+    let on_bare: Lies = &|| worked(&bare, &laid);
+    let cases: [(&str, Lies, Lies); 11] = [
+        ("raised where nothing was", &|| bare.clone(), &|| {
+            raised(0, spot, 1.0)
+        }),
+        ("raised higher", &|| raised(0, spot, 1.0), &|| {
+            raised(0, spot, 2.0)
+        }),
+        ("raised at a coarse level", &|| bare.clone(), &|| {
+            raised(1, (150, 20), 1.0)
+        }),
+        ("a sample among many", &|| whole.clone(), &|| dented.clone()),
+        ("a floor laid", &|| worked(&bare, &laid[..2]), on_bare),
+        ("the first floor laid", &|| bare.clone(), &|| {
+            worked(&bare, &floors)
+        }),
+        ("a floor moved", on_bare, &|| worked(&bare, &moved)),
+        ("floors laid the other way round", on_bare, &|| {
+            worked(&bare, &turned)
+        }),
+        ("raised beside a floor", on_bare, &|| {
+            worked(&raised(0, (100, 40), 1.0), &laid)
+        }),
+        ("raised under a way", on_bare, &|| {
+            worked(&on_the_way, &laid)
+        }),
+        ("dug under a bed", &|| worked(&bare, bed), &|| {
+            worked(&on_the_bed, bed)
+        }),
     ];
-    for (case, was, now) in &cases {
-        for (from, to) in [(*was, now), (now, *was)] {
-            let apart = to.differing(from);
-            let mut otherwise = 0;
-            for row in 0..=size.height * ground::SAMPLES_PER_METER {
-                for column in 0..=size.width * ground::SAMPLES_PER_METER {
-                    if to.index(column, row) == from.index(column, row) {
-                        continue;
-                    }
-                    let across =
-                        |samples: u32| f64::from(samples) / f64::from(ground::SAMPLES_PER_METER);
-                    let at = Pos::new(
-                        GROUND_ORIGIN.x + across(column),
-                        GROUND_ORIGIN.y + across(row),
-                    );
-                    otherwise += 1;
-                    assert!(
-                        apart.iter().any(|apart| apart.contains(at)),
-                        "{case}: {at:?} reads otherwise and isn't told of"
-                    );
-                }
-            }
-            assert!(otherwise > 0, "{case}");
-            let told: f64 = apart.iter().map(Rect::area).sum();
-            assert!(
-                told < size.bounds().area() / 50.0,
-                "{case}: {told} square metres are told of"
-            );
+    for (case, was, now) in cases {
+        for (from, to) in [(was, now), (now, was)] {
+            reads_apart_only_where_told(case, (size, SAMPLE), &from(), to);
         }
     }
+
+    let laid = |terrain: u8, x: f64| LaidPaint {
+        terrain,
+        over: PaintedOver::Outline(square(Pos::new(x, 20.0), 6.0)),
+    };
+    let paint = PaintMap::new(size, Relief::default());
+    let painted = |x: f64| painted_over(&paint, vec![laid(1, 30.0), laid(2, x)]);
+    let moved = "a floor's paint moved";
+    reads_apart_only_where_told(moved, (size, PIXEL), &painted(60.0), &|| painted(64.0));
+
+    // A bowl whose rim an edit lowers on one side, so the body in it lies farther out there.
+    let bowl = Heightfield::from_fn(size, HEIGHTS, |column, row| {
+        let away = |at: u32| f64::from(at) / 2.0 - 100.0;
+        Meters((away(column).hypot(away(row)) * 0.1).min(3.0))
+    });
+    let mut dug = bowl.clone();
+    dug.put_block(0, (226, 196), 16, 8, |_, _| {
+        Some(GroundHeight::of(Meters(0.5)))
+    });
+    let dry = LiquidSurface::new(size, HEIGHTS);
+    let map = LiquidMap::new(size, Relief::default());
+    let filled = |heights: &Heightfield| {
+        let body = DrawnLiquid::Body(DrawnBody {
+            liquid: 1,
+            at: Pos::new(100.0, 100.0),
+            level: Meters(1.5),
+            within: Meters(40.0),
+        });
+        DrawnLiquids::over(heights, &dry, vec![body]).expect("a body drawn")
+    };
+    let (shore, lake) = ("a lake's shore dug", filled(&bowl));
+    let surface = || filled(&dug).surface();
+    reads_apart_only_where_told(shore, (size, SAMPLE), &lake.surface(), &surface);
+    let named = || filled(&dug).map(&map);
+    reads_apart_only_where_told(shore, (size, PIXEL), &lake.map(&map), &named);
+}
+
+/// Where in its half metre of ground a sample lies, and the middle of a pixel.
+const SAMPLE: f64 = 0.0;
+const PIXEL: f64 = 0.5;
+
+/// Holds what the ground `make` makes tells of where it reads otherwise than `from` to where it
+/// does, each value lying `into` its half metre of ground, and to reading the same once it has
+/// taken in what `from` holds.
+fn reads_apart_only_where_told<T: GroundValue>(
+    case: &str,
+    (size, into): (GroundSize, f64),
+    from: &GroundGrid<T>,
+    make: &dyn Fn() -> GroundGrid<T>,
+) {
+    let (to, taken_in) = (make(), make());
+    let apart = to.differing(from);
+    let past = u32::from(into == 0.0);
+    let columns = size.width * ground::SAMPLES_PER_METER + past;
+    let rows = size.height * ground::SAMPLES_PER_METER + past;
+    let mut otherwise = 0;
+    for (column, row) in (0..rows).flat_map(|row| (0..columns).map(move |column| (column, row))) {
+        if to.index(column, row) == from.index(column, row) {
+            continue;
+        }
+        let across =
+            |samples: u32| (f64::from(samples) + into) / f64::from(ground::SAMPLES_PER_METER);
+        let at = Pos::new(
+            GROUND_ORIGIN.x + across(column),
+            GROUND_ORIGIN.y + across(row),
+        );
+        otherwise += 1;
+        assert!(
+            apart.iter().any(|apart| apart.contains(at)),
+            "{case}: {at:?} reads otherwise and isn't told of"
+        );
+    }
+    assert!(otherwise > 0, "{case}");
+    let told: f64 = apart.iter().map(Rect::area).sum();
+    assert!(
+        told < size.bounds().area() / 50.0,
+        "{case}: {told} square metres are told of"
+    );
+    let kept = taken_in.kept_from(from, |key| taken_in.same_source(from, key));
+    taken_in.take_in(&kept.expect("two grounds of a size"));
+    for (column, row) in (0..rows).flat_map(|row| (0..columns).map(move |column| (column, row))) {
+        assert_eq!(
+            taken_in.index(column, row),
+            to.index(column, row),
+            "{case}: {column}, {row} once what the ground before holds is taken in"
+        );
+    }
+}
+
+/// The corners of the square `half` either side of `middle`.
+fn square(middle: Pos<Meters>, half: f64) -> Vec<Pos<Meters>> {
+    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(x, y)| Pos::new(middle.x + x * half, middle.y + y * half))
+        .to_vec()
 }
 
 #[test]

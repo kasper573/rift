@@ -51,8 +51,8 @@ use crate::project::lent::LentModels;
 use crate::project::lock::ProjectLock;
 use crate::project::watch::{FolderChange, FolderWatcher};
 use crate::project::{
-    self, AppliedStep, ContentEdit, EditRefusal, EditViewpoint, KeptModels, Project, RefusedEdit,
-    RowSelection,
+    self, AppliedStep, ContentEdit, EditRefusal, EditViewpoint, FilesStep, KeptModels, Project,
+    RefusedEdit, RowSelection,
 };
 use crate::row_form;
 use crate::rules;
@@ -65,6 +65,7 @@ use crate::tabs::{EditorPage, PageTabs};
 use crate::thumbs::Thumbnail;
 use crate::typed_keys::TypedKeysPlugin;
 use crate::user::{EditorSettings, UserFolder, set_aside};
+use crate::views::area::viewport::ShownStep;
 use crate::views::{self, EditorCamera, EditorViews};
 
 #[derive(Clone, Debug, Default)]
@@ -201,6 +202,20 @@ pub struct DrawnPass {
     pub scenery: EditorScenery,
     pub sceneries_standing: u32,
     pub on_its_way: OnItsWay,
+    /// How the area in front follows the edits made: none where no area is.
+    pub edits: Option<EditsShown>,
+}
+
+/// How the area in front stands to the changes made to the files, each told by its number.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct EditsShown {
+    /// The change the files are at.
+    pub made: FilesStep,
+    /// Whether the editor was still working an act out.
+    pub working: bool,
+    pub shows: ShownStep,
+    /// Whether nothing is left of the change to stand, to draw or to judge.
+    pub settled: bool,
 }
 
 /// The passes of the frames whose samples haven't settled yet, by frame.
@@ -315,6 +330,24 @@ pub fn scenery_of(world: &World) -> EditorScenery {
     }
 }
 
+fn edits_shown(world: &World) -> Option<EditsShown> {
+    let editor = world.resource::<Editor>();
+    let project = editor.project.as_ref()?;
+    let page = crate::tabs::page_in_front(editor)?;
+    let key = crate::views::area::view_key(page.scene()?);
+    let made = project.files.step();
+    let shows = editor.views.area.viewports.shown_step(&key)?;
+    Some(EditsShown {
+        made,
+        working: editor.busy.is_busy(),
+        shows,
+        settled: shows.scene == Some(made)
+            && !shows.stroked
+            && !project.loading()
+            && scenery_of(world) == EditorScenery::Stood,
+    })
+}
+
 pub(crate) fn keep_pass(world: &mut World) {
     let Some(ctx) = primary_context(world) else {
         return;
@@ -333,6 +366,7 @@ pub(crate) fn keep_pass(world: &mut World) {
         scenery: scenery_of(world),
         sceneries_standing: scenery::sceneries_standing(world),
         on_its_way: engine::core::render::world::on_its_way(world),
+        edits: edits_shown(world),
     };
     let mut passes = world.resource_mut::<DrawnPasses>();
     if passes.0.len() == FRAMES_KEPT {

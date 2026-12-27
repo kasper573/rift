@@ -466,6 +466,8 @@ pub(crate) fn ask(
         live,
         camera,
         transform: camera.transform(&picture.area.heights),
+        pictured_step: None,
+        stroke_step: None,
         weather,
         hour: lit.hour,
         rained: lit.rained.unwrap_or(weather.rain),

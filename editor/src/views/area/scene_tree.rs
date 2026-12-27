@@ -105,7 +105,7 @@ pub struct SceneSource<'a> {
 /// What a scene's rows are found from, kept between frames while what it was found from stays.
 #[derive(Default)]
 pub struct SceneKept {
-    outline: Option<((u64, bool), Arc<Outline>)>,
+    outline: Option<((u32, bool), Arc<Outline>)>,
     narrowed: Option<Arc<Narrowed>>,
     problems: Option<KeptProblems>,
     pub(super) shares: KeptShares,
@@ -155,7 +155,7 @@ impl<'a> SceneSource<'a> {
         kept.problems = Some(problems);
         let needle = filter.trim().to_lowercase();
         // Nothing folds while the rows are narrowed, which lists every hit as it is.
-        let from = (snapshot.made, needle.is_empty());
+        let from = (snapshot.doc.read(), needle.is_empty());
         let outline = match kept.outline.take() {
             Some((made, outline)) if made == from => outline,
             _ => Arc::new(Outline::of(snapshot.nodes(), &snapshot.reader, from.1)),
@@ -402,15 +402,7 @@ impl<'a> SceneSource<'a> {
             .reader
             .path_of(copy.based_on)
             .map_or_else(String::new, |group| self.snapshot.called(group));
-        let mut count = 0;
-        nodes::walk(self.snapshot.nodes(), &mut |_, node| {
-            if let SceneNode::Module(module) = node
-                && let AreaModule::Group(other) = module.as_ref()
-                && other.based_on == copy.based_on
-            {
-                count += 1;
-            }
-        });
+        let count = self.snapshot.doc.copies_of(copy.based_on);
         format!(
             "Based on {group}, {} here.\nA double click opens the group's page.",
             words::counted(count, "copy")

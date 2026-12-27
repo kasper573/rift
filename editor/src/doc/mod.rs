@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{AreaModule, AreaModuleKind};
+use engine::systems::area::{AreaModule, AreaModuleKind, GroupId};
 
 use crate::views::area::nodes::SceneBundle;
 
@@ -38,6 +38,8 @@ struct DocIndex {
     modules: Vec<NodeId>,
     groups: Vec<NodeId>,
     kinds: HashMap<AreaModuleKind, Vec<NodeId>>,
+    /// How many copies of each saved group the scene holds.
+    copies: HashMap<GroupId, usize>,
 }
 
 /// A module of a document, where the scene file holds it.
@@ -58,6 +60,7 @@ impl SceneDoc {
             modules: Vec::new(),
             groups: Vec::new(),
             kinds: HashMap::new(),
+            copies: HashMap::new(),
         };
         index.top = index.ingest(bundle.nodes(), None);
         SceneDoc {
@@ -204,6 +207,15 @@ impl SceneDoc {
         })
     }
 
+    /// Which reading of a scene its nodes are of: the same while the scene reads alike.
+    pub fn read(&self) -> u32 {
+        self.index.generation
+    }
+
+    pub fn copies_of(&self, group: GroupId) -> usize {
+        self.index.copies.get(&group).copied().unwrap_or(0)
+    }
+
     /// How many modules the scene holds.
     pub fn module_count(&self) -> usize {
         self.index.modules.len()
@@ -238,6 +250,9 @@ impl DocIndex {
                 SceneNode::Module(module) => {
                     self.modules.push(id);
                     self.kinds.entry(module.kind()).or_default().push(id);
+                    if let AreaModule::Group(copy) = module.as_ref() {
+                        *self.copies.entry(copy.based_on).or_default() += 1;
+                    }
                 }
                 SceneNode::Group(group) => {
                     self.groups.push(id);

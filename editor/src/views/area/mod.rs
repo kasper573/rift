@@ -165,6 +165,13 @@ pub enum AreaAction {
     RemoveTopStorey(String),
 }
 
+/// The ground of a stroke whose files are written, and the change of the files that wrote it, once
+/// it is made.
+pub struct WrittenStroke {
+    pub terrain: StrokeTerrain,
+    pub step: Option<FilesStep>,
+}
+
 /// The building a stage is inside of, by where it is written in the scene, and the storey of
 /// it worked on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,7 +227,7 @@ pub struct AreaViewState {
     pub committing: Option<Stroke>,
     /// The ground of the last stroke written, shown until the load that reads it lands, so the
     /// ground never falls back to what the load before it read.
-    pub written: Option<StrokeTerrain>,
+    pub written: Option<WrittenStroke>,
     pub liquid: liquid::FloodGhost,
     /// Where the names of what is selected stood on the stage the last time it was drawn.
     pub(super) tags: Vec<overlays::NameTag>,
@@ -988,7 +995,8 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         .or(view.committing.as_ref())
         .or(view.liquid.flood.as_ref().map(|flood| &flood.stroke))
         .map(Stroke::terrain)
-        .or_else(|| view.written.clone());
+        .or_else(|| Some(view.written.as_ref()?.terrain.clone()));
+    let stroke_step = view.written.as_ref().and_then(|written| written.step);
     let camera = view.camera;
     let lifted = view.inside.as_ref().and_then(|inside| {
         let (index, stood) = frame.stood(&inside.building)?;
@@ -1007,6 +1015,8 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         camera,
         transform: frame.canvas.transform(),
         picture: frame.picture.clone(),
+        pictured_step: Some(frame.step),
+        stroke_step,
         weather,
         hour,
         rained: weather.rain,

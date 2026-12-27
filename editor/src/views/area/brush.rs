@@ -581,16 +581,8 @@ impl Laid {
             liquids: self.played.in_content(&self.liquids)?,
             ..self.played.area.clone()
         };
-        let modules = self
-            .played
-            .picture
-            .placed
-            .iter()
-            .map(|placed| &placed.module);
-        Some(
-            area.played_ground(&self.played.content, modules)
-                .keeping(&self.shown),
-        )
+        let on = (&self.played.area, &*self.played.picture);
+        Some((area.played_ground(&self.played.content, on)).keeping(&self.shown))
     }
 
     /// Applies `dab` of a stroke laying `what`, over ground read already.
@@ -1192,7 +1184,10 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
                     .is_some_and(|committing| committing.revision == revision)
                 && let Some(committed) = view.committing.take()
             {
-                view.written = Some(committed.terrain());
+                view.written = Some(super::WrittenStroke {
+                    terrain: committed.terrain(),
+                    step: None,
+                });
             }
             let (area, written, fields) = match written {
                 Ok(written) => written,
@@ -1218,6 +1213,12 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
                 return;
             }
             editor.apply(edit);
+            let step = (editor.project.as_ref()).map(|project| project.files.step());
+            if let Some(view) = editor.views.area.views.get_mut(&view)
+                && let Some(written) = &mut view.written
+            {
+                written.step = step;
+            }
         },
     );
 }

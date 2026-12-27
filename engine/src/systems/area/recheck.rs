@@ -209,10 +209,10 @@ fn tiles_differing<T: GroundValue>(
 ) -> Vec<Rect<Meters>> {
     let keys: std::collections::BTreeSet<TileKey> =
         was.sources().into_iter().chain(now.sources()).collect();
-    keys.into_iter()
+    let apart: Vec<TileKey> = (keys.into_iter())
         .filter(|key| !tile_alike(was, now, *key, hashes))
-        .filter_map(|key| now.differs_under(was, key))
-        .collect()
+        .collect();
+    now.differing_among(was, &apart)
 }
 
 /// The ground under every module that only one of two flattened scenes holds as it is written:
