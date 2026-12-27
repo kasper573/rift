@@ -187,13 +187,14 @@ impl<'a> FormCx<'a> {
     /// Tells that what the row's file holds at `path` was drawn in `rect`.
     pub(crate) fn drawn(&mut self, ui: &Ui, path: &str, rect: egui::Rect) {
         self.state.refusal_drawn(ui, path, rect);
-        self.lands(ui, path, rect);
+        self.lands(ui, path, (rect, rect));
     }
 
-    fn lands(&mut self, ui: &Ui, path: &str, rect: egui::Rect) {
+    fn lands(&mut self, ui: &Ui, path: &str, marked_and_whole: (egui::Rect, egui::Rect)) {
         // What a node holds stands on its diagram, which brings the node in sight itself.
         if let Some(key) = self.row_key.as_ref().filter(|_| !self.in_node) {
-            self.state.landing.drawn(ui, key, path, rect);
+            let landing = &mut self.state.landing;
+            landing.drawn_with(ui, key, path, marked_and_whole);
         }
     }
 
@@ -2488,7 +2489,7 @@ pub(crate) fn report(
     shown: &FieldShown,
 ) {
     cx.state.refusal_drawn(ui, path, shown.rect);
-    cx.lands(ui, path, shown.boxed);
+    cx.lands(ui, path, (shown.boxed, shown.rect));
     if cx.is_told(ui) {
         let in_sight = |mark: &egui::Rect| ui.clip_rect().intersects(*mark);
         let followed = match (&cx.follows, stands) {

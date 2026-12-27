@@ -605,8 +605,7 @@ fn a_file_of_clips_goes_out_with_a_shape_and_comes_back_without_it() {
         elsewhere::opened(&mut editor, JABS),
         Ok("sculptor".to_owned())
     );
-    support::until(|| out.exists());
-    let lent = std::fs::read_to_string(&out).expect("what was opened");
+    let lent = support::brought(|| std::fs::read_to_string(&out).ok());
     let lent = Path::new(&lent);
     assert!(!lent.starts_with(scratch.path().join("game")), "{lent:?}");
     let bytes = std::fs::read(lent).expect("the copy");
@@ -620,10 +619,11 @@ fn a_file_of_clips_goes_out_with_a_shape_and_comes_back_without_it() {
     edited.stretch_clip("jab", Seconds(0.5));
     let edited = put_together_anew(&edited.write());
     std::fs::write(lent, meant(&edited)).expect("saved there");
-    support::until(|| {
+    let came_back = support::brought(|| {
         elsewhere::take_lent(&mut editor);
-        told(&editor, JABS) == ["jab is 100 ms longer than before"]
+        Some(told(&editor, JABS)).filter(|told| !told.is_empty())
     });
+    assert_eq!(came_back, ["jab is 100 ms longer than before"]);
     let taken = gltf::inspect(&standing(&mut editor, JABS)).expect("a model");
     assert!(
         taken.tree.named("Armature").is_none(),

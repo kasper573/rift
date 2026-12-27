@@ -33,8 +33,7 @@ impl Sculptor {
     }
 
     fn given(&self) -> Vec<String> {
-        support::until(|| self.told.exists());
-        let said = std::fs::read_to_string(&self.told).expect("what it was given");
+        let said = support::brought(|| std::fs::read_to_string(&self.told).ok());
         std::fs::remove_file(&self.told).expect("read once");
         said.lines().map(str::to_owned).collect()
     }

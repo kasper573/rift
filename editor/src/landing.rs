@@ -8,7 +8,7 @@ use engine::systems::GameSettings;
 use engine::systems::registry;
 use ui::controls;
 use ui::egui::layers::ShapeIdx;
-use ui::egui::{self, Align, InputState, Key, Painter, Pos2, Rect, Shape, Ui, Vec2};
+use ui::egui::{self, Align, InputState, Key, Painter, Pos2, Rangef, Rect, Shape, Ui, Vec2};
 use ui::link::LinkPress;
 
 use crate::app::Editor;
@@ -170,18 +170,29 @@ impl PageLanding {
     /// Tells that the part of `file` at `path` was drawn in `rect`, its own edge or [`around`] what
     /// has none: within a list or an object, each part before the whole.
     pub fn drawn(&mut self, ui: &Ui, file: &str, path: &str, rect: Rect) {
+        self.drawn_with(ui, file, path, (rect, rect));
+    }
+
+    /// Tells the same of a part that is marked round `marked` alone and takes up all of `whole`.
+    pub(crate) fn drawn_with(
+        &mut self,
+        ui: &Ui,
+        file: &str,
+        path: &str,
+        (marked, whole): (Rect, Rect),
+    ) {
         let Some(place) = &self.place else {
             return;
         };
         if fields_file(file) != place.file || !leads_to(path, &unescape(&place.pointer)) {
             return;
         }
-        self.come_to(ui, path.len(), rect);
+        self.come_to(ui, path.len(), marked, whole);
     }
 
-    /// Brings what was drawn in `rect`, `depth` deep in the file, in sight and marks it, unless
-    /// something deeper was drawn in this pass.
-    fn come_to(&mut self, ui: &Ui, depth: usize, rect: Rect) {
+    /// Brings what was drawn in `whole`, `depth` deep in the file, in sight and marks it round
+    /// `rect`, unless something deeper was drawn in this pass.
+    fn come_to(&mut self, ui: &Ui, depth: usize, rect: Rect, whole: Rect) {
         let pass = ui.ctx().cumulative_pass_nr();
         self.found = true;
         match &self.nearest {
@@ -208,7 +219,7 @@ impl PageLanding {
         }
         self.arrived = still >= STILL;
         let (shown, align) = if self.only_out_of_sight {
-            (rect.expand(AROUND), None)
+            (from_its_top(ui, rect, whole), None)
         } else {
             (rect, Some(Align::Center))
         };
@@ -231,6 +242,15 @@ impl PageLanding {
             self.leave();
         }
     }
+}
+
+/// What the page shows of a part marked round `marked` that takes up all of `whole`: as much of it
+/// from its top down as the page has room for.
+fn from_its_top(ui: &Ui, marked: Rect, whole: Rect) -> Rect {
+    let down = marked.union(whole).y_range().expand(AROUND);
+    let room = ui.clip_rect().height();
+    let down = Rangef::new(down.min, down.max.min(down.min + room));
+    Rect::from_x_y_ranges(marked.x_range().expand(AROUND), down)
 }
 
 /// Whether what is at `path` holds what is at `pointer`, or is it.

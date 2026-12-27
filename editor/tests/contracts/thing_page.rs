@@ -1719,6 +1719,40 @@ fn a_condition_added_holds_until_its_maker_says_otherwise_and_comes_in_sight() {
     assert!(shown.is_some(), "and in sight");
 }
 
+/// A part added low on a page comes in sight with the fields it is added for, not its heading alone.
+#[test]
+fn a_part_added_to_a_row_comes_in_sight_with_its_fields() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let burns = json!({ "effects": [{ "play": { "effect": path("effect", "spark") } }] });
+    let game = support::game()
+        .vfx("spark")
+        .prop_of("brazier", testkit::glb(&[]), burns);
+    let mut editor = support::open(game, &scratch);
+    let its_adder = |page: &Page| page.drawn.nth("Add", 1);
+    let open = |editor: &mut Editor, tall: f32| {
+        let size = egui::vec2(1000.0, tall);
+        Page::in_window(editor, "prop", vec![path("prop", "brazier")], size)
+    };
+    let mut whole = open(&mut editor, 3000.0);
+    whole.click_on(&mut editor, "Effect 1");
+    let low = its_adder(&whole).y;
+
+    let mut page = open(&mut editor, low + 24.0);
+    page.click(&mut editor, its_adder(&page));
+    page.type_text(&mut editor, "at");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+
+    let (place, _) = editor.form.landing.marked().expect("it is marked");
+    assert_eq!(place.pointer, "/effects/0/at");
+    for shown in ["At", "X", "Y", "Height"] {
+        assert!(
+            page.drawn.seen(shown).is_some(),
+            "{shown}: {:?}",
+            page.drawn
+        );
+    }
+}
+
 /// What a shop buys is one item or everything of a sort: a new row is asked which, and stands
 /// whole once it is picked, whether it is the list's first or one more.
 #[test]

@@ -10,6 +10,7 @@ use bevy::render::settings::{RenderCreation, WgpuSettings};
 use bevy::time::TimeUpdateStrategy;
 use bevy::winit::{WinitPlugin, WinitSettings};
 use editor::app::{Editor, EditorLaunch, EditorPlugin};
+use editor::project::watch::FolderChange;
 use editor::stage::Scenario;
 use editor::stage::live::{LiveShown, LiveWorld};
 use editor::tabs::EditorPage;
@@ -26,6 +27,7 @@ use engine::core::text::StyledTextPlugin;
 use engine::core::time::UnixMillis;
 use engine::core::units::{Meters, Seconds};
 use engine::core::vfx::render::{TextMaterial, VfxMaterialsPlugin};
+use engine::core::work::Work;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::mirror::MirrorPlugin;
 use engine::systems::actor::portrait::PortraitPlugin;
@@ -43,6 +45,8 @@ use crate::support;
 
 const FRAME: Seconds = Seconds(0.05);
 const START: UnixMillis = UnixMillis(1_000_000);
+/// Long enough for a status to be put on, held and taken off again twice.
+const SHOWN_TWICE: Seconds = Seconds(11.0);
 
 /// What `scenario` shows frame by frame for `lasts`, and why the game refused it, where it did.
 fn played(
@@ -91,7 +95,7 @@ fn a_status_is_put_on_and_taken_off_over_and_over() {
         .by_path::<BodyDef>(&path("body", "hero"))
         .expect("a body");
     let scenario = Scenario::Status { body, effect };
-    let (shown, refused) = played(&content, scenario, Seconds(11.0));
+    let (shown, refused) = played(&content, scenario, SHOWN_TWICE);
     assert_eq!(refused, None);
     let holds = |shown: &LiveShown| shown.statuses.contains(&effect);
     assert_eq!(begins(shown.iter().map(holds)), 2, "put on again once off");
@@ -226,6 +230,10 @@ fn a_blow_that_comes_to_nothing_on_the_page_of_a_status_shows_what_it_was_of() {
 
     let anew = testkit::png(drawn_anew.0, drawn_anew.1);
     std::fs::write(folder.join(FLAME), anew).expect("the picture is drawn anew");
+    let mut editor = app.world_mut().resource_mut::<Editor>();
+    let project = editor.project.as_mut().expect("a project");
+    let taken = project.outside_changes(FolderChange::Files(vec![FLAME.to_owned()]));
+    assert_eq!(taken, [FLAME]);
     shows_picture(&mut app, drawn_anew);
 }
 
@@ -270,24 +278,40 @@ fn windowless(scratch: &tempfile::TempDir) -> App {
     app
 }
 
-/// Goes on until a picture `size` large stands over what a view shows.
+/// Steps `app` until a picture `size` large stands over what a view shows. What the view plays goes
+/// on by the steps alone, and those taken while anything is under way don't count: the picture may
+/// be what is loading.
 fn shows_picture(app: &mut App, size: (u32, u32)) {
-    support::until(|| {
-        app.update();
-        let world = app.world_mut();
-        let mut pieces = world.query::<(&MeshMaterial2d<TextMaterial>, &Visibility)>();
-        let shown: Vec<_> = (pieces.iter(world))
-            .filter(|(_, visibility)| **visibility != Visibility::Hidden)
-            .map(|(material, _)| material.0.clone())
-            .collect();
-        let (materials, images) = (
-            world.resource::<Assets<TextMaterial>>(),
-            world.resource::<Assets<Image>>(),
+    let work = app.world().resource::<Work>().clone();
+    let mut played = Seconds(0.0);
+    while !stands_over_a_view(app, size) {
+        if work.at_rest().is_some() {
+            played.0 += FRAME.0;
+        } else {
+            std::thread::yield_now();
+        }
+        assert!(
+            played.0 < SHOWN_TWICE.0,
+            "{size:?} never stood there, with nothing under way that may bring it"
         );
-        (shown.iter())
-            .filter_map(|material| images.get(&materials.get(material)?.image))
-            .any(|image| (image.width(), image.height()) == size)
-    });
+        app.update();
+    }
+}
+
+fn stands_over_a_view(app: &mut App, size: (u32, u32)) -> bool {
+    let world = app.world_mut();
+    let mut pieces = world.query::<(&MeshMaterial2d<TextMaterial>, &Visibility)>();
+    let shown: Vec<_> = (pieces.iter(world))
+        .filter(|(_, visibility)| **visibility != Visibility::Hidden)
+        .map(|(material, _)| material.0.clone())
+        .collect();
+    let (materials, images) = (
+        world.resource::<Assets<TextMaterial>>(),
+        world.resource::<Assets<Image>>(),
+    );
+    (shown.iter())
+        .filter_map(|material| images.get(&materials.get(material)?.image))
+        .any(|image| (image.width(), image.height()) == size)
 }
 
 /// Behind character select a body picked under the slots stands in each of them, as high off the

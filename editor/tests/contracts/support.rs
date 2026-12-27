@@ -253,12 +253,15 @@ fn rested(work: &Work) -> WorkAtRest {
     }
 }
 
-/// Waits until `done`, given ample time to be.
-pub fn until(mut done: impl FnMut() -> bool) {
-    let given_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !done() {
-        assert!(std::time::Instant::now() < given_up, "it never came to be");
-        std::thread::sleep(std::time::Duration::from_millis(5));
+/// What the operating system brings: what a program that was started writes, or word of a file that
+/// changed. No [`Work`] counts it, and how soon it comes is the machine's alone to say, so it is
+/// waited for however long that takes.
+pub fn brought<T>(mut by_now: impl FnMut() -> Option<T>) -> T {
+    loop {
+        if let Some(brought) = by_now() {
+            return brought;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
