@@ -25,8 +25,8 @@ use engine::systems::input::map::KeyModifiers;
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::{
-    EditorSnapshot, EditorStage, EditorStageMark, EditorTab, EditorTreeRow, GameAnswers,
-    ProbeGameQuestion, ProbeLiquid, ProbeUiElement,
+    EditorSearchAnswer, EditorSnapshot, EditorStage, EditorStageMark, EditorTab, EditorTreeRow,
+    GameAnswers, ProbeGameQuestion, ProbeLiquid, ProbeUiElement,
 };
 use engine::systems::way::WayDef;
 use engine::systems::{GameSettings, registry};
@@ -62,7 +62,7 @@ struct Picks {
     floor: Option<Card>,
     way: Option<Card>,
     building: Option<Card>,
-    other_area: Option<String>,
+    other_area: Option<Card>,
 }
 
 impl Picks {
@@ -109,7 +109,7 @@ impl Picks {
                 .iter()
                 .filter(|&(id, _)| id != start)
                 .max_by_key(|(_, area)| u64::from(area.size.width) * u64::from(area.size.height))
-                .map(|(id, _)| id.path(content).to_owned()),
+                .map(|(id, _)| Card::of_file::<AreaDef>(content, id.path(content))),
         }
     }
 }
@@ -1328,10 +1328,11 @@ fn fold(driver: &mut EditorDriver, row: &EditorTreeRow) -> Result<(), Failure> {
     driver.settled().map(drop)
 }
 
-/// Another area searched for by its path and opened in a tab of its own, stood in view, then the
+/// Another area searched for by its name and opened in a tab of its own, stood in view, then the
 /// tab of the area the editor was on clicked and stood in view again, and the other closed: a
 /// designer going to another area and back.
-fn switch_area(driver: &mut EditorDriver, area: &str) -> Result<(), Failure> {
+fn switch_area(driver: &mut EditorDriver, area: &Card) -> Result<(), Failure> {
+    let path = (area.file.as_deref()).ok_or_else(|| harness("the area to go to has no file"))?;
     let first = front(&driver.snapshot()?)
         .and_then(|tab| tab.file.clone())
         .ok_or_else(|| harness("the editor shows no page of an area"))?;
@@ -1349,19 +1350,32 @@ fn switch_area(driver: &mut EditorDriver, area: &str) -> Result<(), Failure> {
         },
     )?;
     driver.shortcut(CTRL, "a")?;
-    hands::type_text(driver, area)?;
-    hands::wait_for(
+    hands::type_text(driver, &area.name)?;
+    let above = hands::wait_for(
         driver,
         "the area to answer the search",
         BUDGET,
         |snapshot| {
             let search = snapshot.search.as_ref()?;
-            (search.text == area && search.answers.iter().any(|answer| answer.lit)).then_some(())
+            let answers = search.answers.iter();
+            (search.text == area.name)
+                .then(|| answers.take_while(|answer| !leads_to(answer, path)).count())
+                .filter(|&above| above < search.answers.len())
         },
     )?;
+    // Things may share a name, and the first of them is the one marked.
+    for _ in 0..above {
+        hands::key(driver, "Down")?;
+    }
+    hands::wait_for(driver, "the area to be marked", BUDGET, |snapshot| {
+        let mut answers = snapshot.search.as_ref()?.answers.iter();
+        answers
+            .any(|answer| answer.lit && leads_to(answer, path))
+            .then_some(())
+    })?;
     let since = driver.stage_glance()?.frame;
     driver.shortcut(CTRL, "Return")?;
-    let other = stand_on(driver, area)?;
+    let other = stand_on(driver, path)?;
     driver.arrived(since)?;
     let tab = driver
         .settled()?
@@ -1381,10 +1395,15 @@ fn switch_area(driver: &mut EditorDriver, area: &str) -> Result<(), Failure> {
         "the other area's tab to close",
         BUDGET,
         |snapshot| {
-            let open = |tab: &EditorTab| tab.file.as_deref() == Some(area);
+            let open = |tab: &EditorTab| tab.file.as_deref() == Some(path);
             (!snapshot.tabs.iter().any(open)).then_some(())
         },
     )
+}
+
+/// Whether confirming `answer` opens the page of the file at `path`.
+fn leads_to(answer: &EditorSearchAnswer, path: &str) -> bool {
+    (answer.place.as_ref()).is_some_and(|place| place.file == path && place.pointer.is_empty())
 }
 
 fn stand_on(driver: &mut EditorDriver, path: &str) -> Result<EditorTab, Failure> {

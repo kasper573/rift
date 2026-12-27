@@ -80,6 +80,10 @@ pub enum Step {
     Camera(CameraOp),
     /// Staged on the server mid-script.
     Stage(Staging),
+    /// Walked to the spot, until the player rests there: whoever stops them on the way to talk is
+    /// left, and the walk gone on with. A player that neither rests nor moves on fails the
+    /// harness.
+    WalkTo(Pos<Meters>),
     /// Walked into the nearest warp the client shows, into the area it leads to.
     CrossWarp,
     /// The open map zoomed out as far as it goes and dragged about, then zoomed in as far as it
@@ -94,8 +98,6 @@ pub enum Cond {
     Arrived(Place),
     /// Everything the view takes in stands as wanted.
     Stood,
-    /// The player has come to rest; a player that neither rests nor moves on fails the harness.
-    AtRest,
     /// The interface has stopped moving.
     Settled,
     /// Every square of ground the maps show shows its picture.

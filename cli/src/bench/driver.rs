@@ -25,6 +25,7 @@ use engine::systems::probe::{
     ProbeFrameQuestion, ProbeFrames, ProbeGlance, ProbeInputSeen, ProbeMeasures, ProbeShown,
     ProbeSnapshot, ProbeUiElement, ProbeView,
 };
+use engine::systems::settings::Placed;
 use engine::systems::staging::Staging;
 
 use super::frames::Window;
@@ -249,8 +250,22 @@ impl Driver {
         }
     }
 
-    /// Stages a walk to `to` and waits for the player to set off.
-    fn walk(&mut self, to: Pos<Meters>) -> Result<(), Failure> {
+    /// Walks to `to`, until the player rests there. Someone on the way may stop them to talk, whom
+    /// they leave to walk on.
+    fn walk_to(&mut self, to: Pos<Meters>) -> Result<(), Failure> {
+        loop {
+            self.set_off(to)?;
+            self.come_to_rest()?;
+            if self.snapshot()?.stage.is_none() {
+                return Ok(());
+            }
+            self.note("stopped on the way to talk");
+            self.step_out()?;
+        }
+    }
+
+    /// Stages a walk to `to` and waits for the player to set off, or be stopped to talk.
+    fn set_off(&mut self, to: Pos<Meters>) -> Result<(), Failure> {
         self.stage(&Staging::Walk {
             to,
             storey: Storey::GROUND,
@@ -261,8 +276,37 @@ impl Driver {
         }
         hands::wait_for(self, "the player to set off", BUDGET, |snapshot| {
             let me = snapshot.sight.me.as_ref()?;
-            (me.at.distance(from) > STILL_WITHIN).then_some(())
+            (me.at.distance(from) > STILL_WITHIN || snapshot.stage.is_some()).then_some(())
         })
+    }
+
+    fn come_to_rest(&mut self) -> Result<(), Failure> {
+        let mut last: Option<(Pos<Meters>, Instant)> = None;
+        let mut rested_at: Option<u32> = None;
+        hands::wait_for(self, "the player to come to rest", LONG, move |snapshot| {
+            let me = snapshot.sight.me.as_ref()?;
+            if me.resting {
+                let since = *rested_at.get_or_insert(snapshot.frame);
+                return (snapshot.frame >= since + REST_FRAMES).then_some(());
+            }
+            rested_at = None;
+            match last {
+                Some((at, since)) if at.distance(me.at) < STILL_WITHIN => {
+                    (since.elapsed() > BUDGET).then_some(())
+                }
+                _ => {
+                    last = Some((me.at, Instant::now()));
+                    None
+                }
+            }
+        })?;
+        let me = self.snapshot()?.sight.me;
+        if me.is_some_and(|me| !me.resting) {
+            return Err(Failure::Harness(
+                "the player stopped moving without coming to rest".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     fn me_at(&mut self) -> Result<Pos<Meters>, Failure> {
@@ -274,7 +318,8 @@ impl Driver {
     }
 
     /// Asks the server to stage `staging`, asking again for a while when it can't yet: what a
-    /// scene needs may still be waking up around a player who just arrived.
+    /// scene needs may still be waking up around a player who just arrived, or someone may have
+    /// stopped them to talk, whom they leave.
     fn stage(&mut self, staging: &Staging) -> Result<(), Failure> {
         self.note(&format!("stage {staging:?}"));
         let since = Instant::now();
@@ -285,6 +330,9 @@ impl Driver {
                     self.check_alive()?;
                     std::thread::sleep(STAGE_RETRY);
                     self.note(&format!("the server didn't stage it yet: {problem}"));
+                    if self.snapshot()?.stage.is_some() {
+                        self.step_out()?;
+                    }
                 }
                 Err(problem) => {
                     return Err(Failure::Harness(format!(
@@ -375,10 +423,6 @@ impl Driver {
             Step::LeaveAll => self.step_out()?,
             Step::Camera(op) => self.camera(*op)?,
             Step::Stage(staging) => match staging {
-                Staging::Walk {
-                    to,
-                    storey: Storey::GROUND,
-                } => self.walk(*to)?,
                 Staging::Place { .. } => {
                     let now = self.snapshot()?.frame;
                     self.arriving(now);
@@ -386,6 +430,7 @@ impl Driver {
                 }
                 _ => self.stage(staging)?,
             },
+            Step::WalkTo(to) => self.walk_to(*to)?,
             Step::BrowseMap => self.browse_map()?,
             Step::CrossWarp => {
                 let snapshot = self.snapshot()?;
@@ -437,11 +482,30 @@ impl Driver {
                 return Ok(());
             }
             self.act(InputAction::Dismiss)?;
+            if snapshot.scope == InputScope::Conversation {
+                self.left_talk(&snapshot)?;
+            }
             self.wait(&Cond::Settled)?;
         }
         Err(Failure::Harness(format!(
             "the player is still not out in the world after {STEPS_OUT} steps out"
         )))
+    }
+
+    /// Waits for a step out of the conversation `before` shows to have closed it, or the window
+    /// that stood in front of it. The server ends a conversation, and until it has, another step
+    /// out would be taken as one out of the world.
+    fn left_talk(&mut self, before: &ProbeSnapshot) -> Result<(), Failure> {
+        let up = |snapshot: &ProbeSnapshot| -> Vec<Placed> {
+            snapshot.windows.iter().map(|shown| shown.window).collect()
+        };
+        let stood = up(before);
+        hands::wait_for(
+            self,
+            "the conversation to be left",
+            BUDGET,
+            move |snapshot| (snapshot.stage.is_none() || up(snapshot) != stood).then_some(()),
+        )
     }
 
     /// The field that takes typing, shown and in reach of the pointer: where no window shows
@@ -559,56 +623,42 @@ impl Driver {
                 }
                 Ok(())
             }
-            Cond::AtRest => {
-                let mut last: Option<(Pos<Meters>, Instant)> = None;
-                let mut rested_at: Option<u32> = None;
-                hands::wait_for(self, "the player to come to rest", LONG, move |snapshot| {
-                    let me = snapshot.sight.me.as_ref()?;
-                    if me.resting {
-                        let since = *rested_at.get_or_insert(snapshot.frame);
-                        return (snapshot.frame >= since + REST_FRAMES).then_some(());
-                    }
-                    rested_at = None;
-                    match last {
-                        Some((at, since)) if at.distance(me.at) < STILL_WITHIN => {
-                            (since.elapsed() > BUDGET).then_some(())
-                        }
-                        _ => {
-                            last = Some((me.at, Instant::now()));
-                            None
-                        }
-                    }
-                })?;
-                let me = self.snapshot()?.sight.me;
-                if me.is_some_and(|me| !me.resting) {
-                    return Err(Failure::Harness(
-                        "the player stopped moving without coming to rest".to_owned(),
-                    ));
-                }
-                Ok(())
-            }
             Cond::MapsShown => {
                 hands::wait_for(self, "the maps' pictures", LONG, |snapshot| {
                     (snapshot.map_tiles.shown >= snapshot.map_tiles.wanted).then_some(())
                 })?;
                 Ok(())
             }
-            Cond::Settled => {
-                let mut last: Vec<ProbeUiElement> = Vec::new();
-                hands::wait_for(self, "the interface to settle", BUDGET, move |snapshot| {
-                    let interface: Vec<ProbeUiElement> = snapshot
-                        .ui
-                        .iter()
-                        .filter(|element| !element.in_world)
-                        .cloned()
-                        .collect();
-                    let settled = interface == last;
-                    last = interface;
-                    settled.then_some(())
-                })?;
-                Ok(())
-            }
+            Cond::Settled => self.settle(),
         }
+    }
+
+    /// Waits for all a hand can act on in the interface to stop moving, and tells what never did.
+    /// Words alone may move for as long as the world does, as the marks of those who walk about do
+    /// on the minimap.
+    fn settle(&mut self) -> Result<(), Failure> {
+        let mut last: Vec<ProbeUiElement> = Vec::new();
+        let mut moving: Vec<ProbeUiElement> = Vec::new();
+        hands::wait_for(self, "the interface to settle", BUDGET, |snapshot| {
+            let interface: Vec<ProbeUiElement> = snapshot
+                .ui
+                .iter()
+                .filter(|element| !element.in_world && acted_on(element))
+                .cloned()
+                .collect();
+            let settled = interface == last;
+            moving = interface
+                .iter()
+                .filter(|element| !last.contains(element))
+                .cloned()
+                .collect();
+            last = interface;
+            settled.then_some(())
+        })
+        .map_err(|failure| match failure {
+            Failure::Harness(why) => Failure::Harness(format!("{why}: still moving: {moving:?}")),
+            crashed => crashed,
+        })
     }
 
     /// Lets the client play on, asking it only for its frames, until `done`.
@@ -1235,6 +1285,16 @@ fn shown_field(snapshot: &ProbeSnapshot) -> Option<ProbeUiElement> {
         .iter()
         .find(|element| !element.in_world && !element.click_through && element.editable)
         .cloned()
+}
+
+/// Whether a hand can do something with `element`, rather than only read it.
+fn acted_on(element: &ProbeUiElement) -> bool {
+    element.button
+        || element.editable
+        || element.image.is_some()
+        || element.slider.is_some()
+        || element.checked.is_some()
+        || element.chosen.is_some()
 }
 
 /// What the interface showed at `point` in `snapshot`: every element there, by what it reads, and
