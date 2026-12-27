@@ -1005,6 +1005,8 @@ pub struct Area {
     pub lights: Vec<PointLightDef>,
     /// The module that brings each of `lights`, by its place among the placed modules.
     pub lit_by: Vec<u32>,
+    /// Where each of `lights` was written, as `prop_origins` tells it of the props.
+    pub light_origins: Vec<String>,
     /// Each piece the area's modules worked out by themselves and laid, with the module that
     /// laid it, by its place among the placed modules.
     pub automatic: Vec<(u32, LaidAutomatic)>,
@@ -1015,6 +1017,8 @@ pub struct Area {
     /// The props, placed and scattered, that act of their own accord, playing vfx or sending
     /// ripples over the liquid.
     pub acting: Vec<PropPlacement>,
+    /// Where each of `acting` was written, as `prop_origins` tells it of the props.
+    pub acting_origins: Vec<String>,
     underfoot: Vec<walk::Underfoot>,
     /// What a step in each of `liquids` sounds like.
     wading: Vec<SfxId>,
@@ -3303,10 +3307,11 @@ fn build_area(
         let def = prop.get(content);
         !def.effects.is_empty() || def.ripples.is_some()
     };
-    let acting: Vec<PropPlacement> = prop_sources
+    let (acting, acting_origins): (Vec<PropPlacement>, Vec<String>) = prop_sources
         .iter()
-        .flat_map(|module| -> Vec<PropPlacement> {
-            match module {
+        .zip(&prop_origins)
+        .flat_map(|(module, origin)| {
+            let acting = match module {
                 LaidModule::Prop(prop) if acts(prop.prop) => vec![prop.clone()],
                 LaidModule::Strewn(strewn)
                     if strewn.scatter.props.iter().any(|&prop| acts(prop)) =>
@@ -3317,8 +3322,12 @@ fn build_area(
                         .collect()
                 }
                 _ => Vec::new(),
-            }
+            };
+            acting.into_iter().map(|placed| (placed, origin.clone()))
         })
+        .unzip();
+    let light_origins = (lit_by.iter())
+        .map(|by| modules[*by as usize].origin.clone())
         .collect();
     let strewn_reach = prop_sources
         .iter()
@@ -3423,10 +3432,12 @@ fn build_area(
         prop_brought_by: brought_by,
         lights,
         lit_by,
+        light_origins,
         automatic: laid_automatic,
         sounding,
         door_leaves: Arc::new(door_leaves),
         acting,
+        acting_origins,
         fields: walk::WalkFields::empty(walk::draughts(content, modules)),
         // A game whose settings didn't load is only told what is wrong with it.
         walk_cap: content

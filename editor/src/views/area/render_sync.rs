@@ -3,6 +3,7 @@
 //! a brush stroke shapes it, the modules outlined, and what module the world shows under the
 //! pointer.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bevy::camera::visibility::RenderLayers;
@@ -221,6 +222,15 @@ impl StandingScene {
     pub fn unsee(&self, world: &mut World) {
         for stood in self.standing() {
             scenery::unseen(world, stood.scenery);
+        }
+    }
+
+    /// Draws nothing of what the nodes at the paths `nodes` stand, from this frame on, and all of
+    /// any other: named for as long as what stands lacks an edit of theirs that is shown in its
+    /// place.
+    pub fn set_aside(&self, world: &mut World, nodes: &HashSet<String>) {
+        for standing in [&self.stood, &self.coming].into_iter().flatten() {
+            scenery::set_aside(world, standing.scenery, nodes);
         }
     }
 

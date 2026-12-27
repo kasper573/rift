@@ -159,6 +159,11 @@ impl Sight {
             },
         }
     }
+
+    /// Whether what stands by itself at `at` for this sight stands on.
+    pub(super) fn keeps(&self, at: Pos<Meters>) -> bool {
+        at.distance_to(self.at) <= self.reach.0 * KEEP_SHARE
+    }
 }
 
 /// How much of a view's ground a plan holds for: views looking at ground within the same cell of

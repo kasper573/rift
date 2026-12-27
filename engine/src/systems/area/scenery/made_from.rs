@@ -104,6 +104,8 @@ impl<'a> SceneryParts<'a> {
             prop_origins: _,
             lights,
             lit_by: _,
+            light_origins: _,
+            acting_origins: _,
             automatic: _,
             sounding: _,
             door_leaves,

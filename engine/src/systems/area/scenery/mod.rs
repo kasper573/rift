@@ -36,7 +36,7 @@ use covers::Covers;
 use grass::Grass;
 use instances::{Instances, Made, Outlasting};
 use made_from::{MadeOtherwise, SceneryParts, Sources};
-use plan::{KEEP_SHARE, Plan, Planner};
+use plan::{Plan, Planner};
 use props::Acts;
 use resting::Resting;
 
@@ -69,6 +69,7 @@ use super::terrain::TerrainId;
 use super::{
     Area, AreaLight, LaidFog, LaidModule, PlayedGround, Weather, WeatherDef, Wind, tile_alike,
 };
+use crate::core::aged::AgedHold;
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHashes};
 use crate::core::ground::{Heightfield, HeldTiles, LiquidMap, LiquidSurface, PaintMap};
@@ -258,6 +259,7 @@ pub fn spawn(
         liquid: area.liquid.clone(),
         liquid_map: area.liquid_map.clone(),
         laid_over: None,
+        aside: Aside::default(),
         grown: area.grown_lately.clone(),
         terrains: area.terrains.clone(),
         liquids: area.liquids.clone(),
@@ -509,6 +511,44 @@ pub enum Restood {
     Anew,
 }
 
+/// Draws nothing `scenery` stands for the nodes of its area's scene at the paths `nodes`, from this
+/// frame on, and all it stands for any other: what one who edits a node shows in its place needs
+/// no room made for it. A thing whose node is moved or removed by what the scenery comes to stand
+/// stays undrawn where it stood, whether its node is named still or not.
+pub fn set_aside(world: &mut World, scenery: Scenery, nodes: &std::collections::HashSet<String>) {
+    world.resource_scope(|world, mut streams: Mut<Streams>| {
+        let Some(streaming) = streams.0.get_mut(&scenery.root) else {
+            return;
+        };
+        if streaming.aside.0 == *nodes {
+            return;
+        }
+        streaming.aside.0.clone_from(nodes);
+        instances::settle_aside(world, streaming, scenery.root);
+        take_in_alone(world, streaming, scenery.root);
+    });
+}
+
+/// The nodes of an area's scene a scenery draws nothing of, by their paths.
+#[derive(Default)]
+struct Aside(std::collections::HashSet<String>);
+
+impl Aside {
+    fn holds(&self, origin: &str) -> bool {
+        !self.0.is_empty() && self.0.contains(origin)
+    }
+
+    /// Whether the thing at a place among those written at `origins` is of one of the nodes.
+    fn among(&self, origins: &[String]) -> impl Fn(u32) -> bool + use<> {
+        let at: Vec<bool> = if self.0.is_empty() {
+            Vec::new()
+        } else {
+            origins.iter().map(|origin| self.holds(origin)).collect()
+        };
+        move |place| at.get(place as usize).copied().unwrap_or_default()
+    }
+}
+
 /// Stands `area`, read from `content`, in place of the area `scenery` stands, keeping all both
 /// stand alike: the props of every chunk where none moved, came or went, the ground and what
 /// grows on it wherever its tiles hold what they held, its liquids, and the lights while none
@@ -641,6 +681,7 @@ struct Earlier {
     /// The area's own ground, whatever is laid over it.
     ground: Grids,
     instances: Outlasting,
+    sight: Option<Sight>,
 }
 
 impl Earlier {
@@ -651,6 +692,7 @@ impl Earlier {
             area: streaming.area.clone(),
             ground: own.unwrap_or_else(|| streaming.grids()),
             instances: streaming.instances.outlasting(),
+            sight: streaming.sight,
         }
     }
 }
@@ -686,6 +728,8 @@ struct Restand {
     made: Made,
     /// The shaders it is drawn by.
     drawn_by: HashSet<VfxShaderId>,
+    /// The ground under all that stands by itself near the view, which is stood on it on the frame.
+    under_alone: AgedHold,
     /// Where each of the prop sources stood stands among those to stand, where it stands alike.
     moved: Vec<Option<u32>>,
     touched: Vec<Rect<Meters>>,
@@ -783,7 +827,13 @@ impl Restand {
             .collect();
         touched.extend(resting.on_props(&floors));
         touched.extend(resting.on_ground(area, &decks));
+        let under_alone = earlier.sight.map(|sight| {
+            let sight = sight.widened();
+            let near = alone_in(area).filter(|at| sight.keeps(*at));
+            resting.hold_under(near, (&heights, &liquid))
+        });
         Some(Restand {
+            under_alone: under_alone.unwrap_or_default(),
             planned_alike: lights == before.lights && acting == before.acting,
             covered: resting.lying_over(area, &over),
             resting,
@@ -867,7 +917,7 @@ impl Restand {
                     liquid_map,
                     liquids: &area.liquids,
                 };
-                lay_changed_ground(world, (scenery.root, streaming), ground, &changed);
+                lay_changed_ground(world, streaming, ground, &changed);
                 area.grown_lately.clone()
             }
         };
@@ -896,8 +946,8 @@ impl Restand {
             self.earlier,
         );
         streaming.grown = grown;
-        work::drop_off_thread(replaced);
         take_in_alone(world, streaming, scenery.root);
+        work::drop_off_thread((replaced, self.under_alone));
         streaming.unsettle();
     }
 }
@@ -1185,6 +1235,8 @@ struct Streaming {
     liquid_map: LiquidMap,
     /// The ground above, where it isn't the area's own.
     laid_over: Option<LaidOver>,
+    /// The nodes whose things it draws nothing of.
+    aside: Aside,
     /// What the area's stands grow on that ground in the chunks asked about lately.
     grown: Arc<GrownLately>,
     /// The terrains whose looks the ground reads, by their place in the paint: the area's, and
@@ -1496,7 +1548,8 @@ fn stream_lights(world: &mut World, streaming: &mut Streaming, plan: &Plan, root
     let lights = &mut streaming.stood.lights;
     lights.keep(world, &plan.lights.kept);
     for &index in &plan.lights.near {
-        if !lights.holds(index) {
+        let aside = streaming.aside.holds(&streaming.area.light_origins[index]);
+        if !aside && !lights.holds(index) {
             let stands = LightStands::of(&streaming.area, &streaming.heights, index);
             lights.stand(world, (index, stands), &mut light);
         }
@@ -1510,7 +1563,8 @@ fn stream_acting(world: &mut World, streaming: &mut Streaming, plan: &Plan, root
     let mut content = None;
     let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
     for &index in &plan.acting.near {
-        if !streaming.stood.acting.holds(index) {
+        let aside = streaming.aside.holds(&streaming.area.acting_origins[index]);
+        if !aside && !streaming.stood.acting.holds(index) {
             let content = content.get_or_insert_with(|| world.resource::<Content>().clone());
             let stands = streaming.acts(content, index);
             streaming.stood.acting.stand(world, (index, stands), stand);
@@ -1560,6 +1614,12 @@ fn raise_alone(
     }
 }
 
+/// Where all of `area` that stands by itself does: its lights and the props that act.
+fn alone_in(area: &Area) -> impl Iterator<Item = Pos<Meters>> {
+    let lights = area.lights.iter().map(|light| light.at);
+    lights.chain(area.acting.iter().map(|placed| placed.at))
+}
+
 /// Has the lights and the props that act stand as the area the scenery has come to stand has
 /// them, at once: a plan for them is made off the frame, and none may go out until it is.
 fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
@@ -1567,12 +1627,16 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
         return;
     };
     let near = |at: Pos<Meters>| {
-        let apart = at.distance_to(sight.at);
-        (apart <= sight.reach.0 * KEEP_SHARE).then_some(apart <= sight.reach.0)
+        sight
+            .keeps(at)
+            .then(|| at.distance_to(sight.at) <= sight.reach.0)
     };
     let area = streaming.area.clone();
     let lights = (area.lights.iter().enumerate()).filter_map(|(index, light)| {
         let begins = near(light.at)?;
+        if streaming.aside.holds(&area.light_origins[index]) {
+            return None;
+        }
         let stands = LightStands::of(&area, &streaming.heights, index);
         Some(Near {
             index,
@@ -1587,6 +1651,9 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let content = world.resource::<Content>().clone();
     let acting = (area.acting.iter().enumerate()).filter_map(|(index, placed)| {
         let begins = near(placed.at)?;
+        if streaming.aside.holds(&area.acting_origins[index]) {
+            return None;
+        }
         let stands = streaming.acts(&content, index);
         Some(Near {
             index,
@@ -2654,7 +2721,11 @@ fn lay_streamed_ground(
         liquids: &streaming.liquids,
     };
     let changed = ground_changed(was, ground);
-    lay_changed_ground(world, (root, streaming), ground, &changed);
+    lay_changed_ground(world, streaming, ground, &changed);
+    if !changed.is_empty() {
+        let raised = streaming.resting.on_ground(&streaming.area, &changed);
+        raise_alone(world, (root, streaming), &raised);
+    }
     changed
 }
 
@@ -2678,7 +2749,7 @@ pub(in crate::systems::area) fn as_wide_as_read(rect: Rect<Meters>) -> Rect<Mete
 /// Lays `ground` as the ground `streaming` stands on, `changed` where it reads otherwise.
 fn lay_changed_ground(
     world: &mut World,
-    (root, streaming): (Entity, &mut Streaming),
+    streaming: &mut Streaming,
     ground: ShapedGround,
     changed: &[Rect<Meters>],
 ) {
@@ -2710,7 +2781,6 @@ fn lay_changed_ground(
     streaming.instances.ground_changed(bounds, &props);
     streaming.instances.lids_changed(bounds, &covered);
     streaming.grass.ground_changed(&covered);
-    raise_alone(world, (root, streaming), &props);
     streaming.unsettle();
 }
 

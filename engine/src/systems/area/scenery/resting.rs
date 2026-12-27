@@ -4,8 +4,10 @@
 use bevy::math::Vec2;
 
 use super::expand::SceneryChunk;
+use crate::core::aged::AgedHold;
 use crate::core::content::Content;
-use crate::core::math::Rect;
+use crate::core::ground::{Heightfield, LiquidSurface};
+use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 use crate::systems::area::prop::PropId;
 use crate::systems::area::{Area, LaidModule};
@@ -84,6 +86,20 @@ impl Resting {
     pub(super) fn on_props(&self, changed: &[Rect<Meters>]) -> Vec<Rect<Meters>> {
         let widened = |reach: Meters| widened(changed, reach).collect();
         self.snapping.map_or_else(Vec::new, widened)
+    }
+
+    /// Holds at hand the ground of `heights` under the liquid of `liquid` that what stands at
+    /// `places` reads to stand on it.
+    pub(super) fn hold_under(
+        &self,
+        places: impl Iterator<Item = Pos<Meters>>,
+        (heights, liquid): (&Heightfield, &LiquidSurface),
+    ) -> AgedHold {
+        let reach = self.snapping.map_or(0.0, |reach| reach.0);
+        let under = places.map(|at| Rect::new(at, Size::new(0.0, 0.0)).inflate(reach, reach));
+        under.fold(AgedHold::default(), |held, rect| {
+            held.and(heights.hold(rect)).and(liquid.hold(rect))
+        })
     }
 
     /// Where something else lies over the ground of `area` once the ground in `changed`, or what
