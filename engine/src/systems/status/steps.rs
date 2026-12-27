@@ -24,8 +24,8 @@ use crate::core::script::formula::{asking_words, owner_words};
 use crate::core::script::steps::{failing_steps, plain_steps, triggers};
 use crate::core::script::{
     Arrow, Expr, Formula, HandedOn, Hands, Lowering, Mixed, Named, NumberFormula, RowDef, Says,
-    ScriptEffect, ScriptEvent, StepGroup, ValueType, Vocabulary, WhoAllAnywhere, WholeFormula, Why,
-    WordForm, WordSays, YesNoFormula, read_mixed,
+    ScriptEffect, ScriptEvent, StepGroup, UnableReason, ValueType, Vocabulary, WhoAllAnywhere,
+    WholeFormula, WordForm, WordSays, YesNoFormula, read_mixed,
 };
 use crate::core::units::{Meters, Seconds};
 use crate::systems::combat::damage_type::DamageTypeId;
@@ -283,7 +283,7 @@ failing_steps! {
         power: Option<NumberFormula>,
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAllAnywhere,
-    } fails [(WARDED, Why::Refused)] => |step, cx| ApplyStatus {
+    } fails [(WARDED, UnableReason::Ward)] => |step, cx| ApplyStatus {
         who: cx.whom(&step.who),
         effect: step.status.lower(cx),
         power: cx.formula_if(&step.power),

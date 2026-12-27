@@ -10,7 +10,8 @@ use crate::core::script::formula::plain_words;
 use crate::core::script::steps::failing_steps;
 use crate::core::script::{
     Arrow, Expr, Formula, GroundFormula, Lowering, MovedFacingFormula, MovedToFormula,
-    NumberFormula, Says, StepGroup, ValueType, Vocabulary, WhoAll, Why, WordForm, WordSays,
+    NumberFormula, Says, StepGroup, UnableReason, ValueType, Vocabulary, WhoAll, WordForm,
+    WordSays,
 };
 use crate::core::units::{Degrees, Meters, MetersPerSec, Seconds};
 use crate::core::vfx::VfxId;
@@ -96,7 +97,7 @@ failing_steps! {
         wait: Option<bool>,
         #[schemars(transform = SchemaMark::Blank.with("default"))]
         who: Option<WhoAll>,
-    } fails [(BLOCKED, Why::Blocked)] => |step, cx| {
+    } fails [(BLOCKED, UnableReason::BlockedWay)] => |step, cx| {
         let who = cx.whom_or_itself(&step.who);
         let (to, face) = cx.moving(|cx| (spot(cx, &step.to), cx.formula_if(&step.face)));
         Displace {

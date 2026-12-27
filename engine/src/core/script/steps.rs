@@ -5,7 +5,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 
 use super::behaviour::{DiagramPos, NodeKey};
-use super::formula::Why;
+use super::formula::UnableReason;
 use super::handed::{HandedOn, Hands};
 use super::kinds::{registered_kind, registered_row};
 use super::lower::{Entry, Facts, Lowering};
@@ -283,8 +283,8 @@ fn always(hands: Vec<Hands>) -> Vec<HandedOn> {
     always.collect()
 }
 
-/// How an effect fails: the output it takes then, and why that is.
-pub type Failure = (&'static str, Why);
+/// How an effect fails: the output it takes then, and the reason it is told by.
+pub type Failure = (&'static str, UnableReason);
 
 /// Declares steps that do one effect and can't fail: what each holds, and the effect made of it.
 macro_rules! plain_steps {
@@ -316,11 +316,11 @@ macro_rules! plain_steps {
 }
 
 /// Declares steps that do one effect, which may be unable to: what each holds, the outputs its
-/// effect fails by with why, and the effect made of it.
+/// effect fails by with the reason, and the effect made of it.
 macro_rules! failing_steps {
     ($($step:ident { $($(#[$on:meta])* $field:ident: $ty:ty),* $(,)? }
         $(only for [$($owner:path),+])?
-        fails [$(($output:expr, $why:expr)),+]
+        fails [$(($output:expr, $reason:expr)),+]
         => |$held:ident, $cx:ident| $effect:expr;)*) => {$(
         #[serde_with::skip_serializing_none]
         #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
@@ -330,7 +330,7 @@ macro_rules! failing_steps {
         }
 
         impl $step {
-            const FAILS: &'static [crate::core::script::Failure] = &[$(($output, $why)),+];
+            const FAILS: &'static [crate::core::script::Failure] = &[$(($output, $reason)),+];
         }
 
         impl crate::core::script::StepDef for $step {
@@ -345,7 +345,7 @@ macro_rules! failing_steps {
             fn hands(
                 _owner: &crate::core::script::ScriptOwner,
             ) -> Vec<crate::core::script::Hands> {
-                vec![crate::core::script::HandedOn::why(Self::FAILS).always()]
+                vec![crate::core::script::HandedOn::reason(Self::FAILS).always()]
             }
 
             fn lower(

@@ -12,8 +12,8 @@ use crate::core::script::formula::asking_words;
 use crate::core::script::steps::{plain_steps, triggers};
 use crate::core::script::{
     ACCEPTED, Arrow, DECLINED, Dot, Entry, Expr, Failure, HandedOn, Hands, IF_UNABLE, Lowering,
-    REFUSED, RunnerKind, Says, ScriptEvent, ScriptOwner, StepDef, StepGroup, Vocabulary, Who,
-    WhoAllAnywhere, WhoAnywhere, Why, WordForm, WordSays,
+    REFUSED, RunnerKind, Says, ScriptEvent, ScriptOwner, StepDef, StepGroup, UnableReason,
+    Vocabulary, Who, WhoAllAnywhere, WhoAnywhere, WordForm, WordSays,
 };
 use crate::systems::area_instance::GoalTask;
 use crate::systems::area_instance::effect::CompleteGoal;
@@ -105,8 +105,6 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 pub const HANDED_IN: &str = "handed_in";
 pub const NOT_YET: &str = "not_yet";
 
-const UNABLE: &[Failure] = &[(REFUSED, Why::Refused)];
-
 #[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,6 +117,8 @@ pub struct OfferQuestStep {
 }
 
 impl OfferQuestStep {
+    const FAILS: &'static [Failure] = &[(REFUSED, UnableReason::UnavailableQuest)];
+
     fn asks(&self) -> bool {
         self.asks.unwrap_or(true)
     }
@@ -134,7 +134,7 @@ impl StepDef for OfferQuestStep {
     }
 
     fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
-        vec![HandedOn::why(UNABLE).always()]
+        vec![HandedOn::reason(Self::FAILS).always()]
     }
 
     fn has_dot(&self, _dot: &str, _owner: RunnerKind) -> bool {
@@ -145,7 +145,7 @@ impl StepDef for OfferQuestStep {
         let who = cx.whom(&self.who);
         let quest = self.quest;
         let accepted = cx.out(ACCEPTED);
-        let unable = cx.unable(Why::Refused);
+        let unable = cx.unable(UnableReason::UnavailableQuest);
         if self.asks() {
             let effect = OfferQuest {
                 who,
@@ -177,6 +177,10 @@ pub struct HandInStep {
     pub who: Who,
 }
 
+impl HandInStep {
+    const FAILS: &'static [Failure] = &[(REFUSED, UnableReason::UnfinishedQuest)];
+}
+
 impl StepDef for HandInStep {
     fn dots() -> &'static [Dot] {
         &[
@@ -187,7 +191,7 @@ impl StepDef for HandInStep {
     }
 
     fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
-        vec![HandedOn::why(UNABLE).always()]
+        vec![HandedOn::reason(Self::FAILS).always()]
     }
 
     fn lower(&self, cx: &mut Lowering) -> Entry {
@@ -200,7 +204,7 @@ impl StepDef for HandInStep {
         };
         let handed_in = cx.out(HANDED_IN);
         let not_yet = cx.out(NOT_YET);
-        let unable = cx.unable(Why::Refused);
+        let unable = cx.unable(UnableReason::UnfinishedQuest);
         let answers = vec![(REFUSED, unable), (CANCELLED, not_yet)];
         cx.answering(effect, handed_in, answers)
     }

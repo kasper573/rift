@@ -27,8 +27,8 @@ use crate::core::script::formula::{asking_words, owner_words, plain_words};
 use crate::core::script::steps::{failing_steps, plain_steps, triggers};
 use crate::core::script::{
     Arrow, Entry, Expr, Fill, Formula, GroundFormula, HandedOn, Lowering, Mixed, NoTrigger, Opened,
-    REFUSED, RunnerKind, Says, ScriptEvent, StepDef, StepGroup, VariableType, Vocabulary,
-    WhoAnywhere, WhoAnywhereOrPlaceInput, WhoOrSpot, Why, WordForm, WordSays, read_mixed,
+    REFUSED, RunnerKind, Says, ScriptEvent, StepDef, StepGroup, UnableReason, VariableType,
+    Vocabulary, WhoAnywhere, WhoAnywhereOrPlaceInput, WhoOrSpot, WordForm, WordSays, read_mixed,
 };
 use crate::core::vfx::{VfxDef, VfxId, VfxPart};
 use crate::systems::area_instance::effect::LeaveInstance;
@@ -296,7 +296,7 @@ failing_steps! {
         prop: PropId,
         #[schemars(transform = SchemaMark::Lacked.with("someone or somewhere"))]
         at: WhoOrSpot,
-    } fails [(REFUSED, Why::Refused)] => |step, cx| SpawnObject {
+    } fails [(REFUSED, UnableReason::NoRoom)] => |step, cx| SpawnObject {
         prop: step.prop,
         at: cx.whom(&step.at),
         next: Arrow::default(),

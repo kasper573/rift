@@ -518,11 +518,23 @@ impl WordDef for IsWord {
 /// Why a step was unable to do what it says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
-pub enum Why {
-    Refused,
-    Blocked,
-    Lost,
-    CalledAway,
+pub enum UnableReason {
+    BarredMount,
+    BlockedWay,
+    Interruption,
+    LostTarget,
+    MissingItems,
+    NoEntry,
+    NoGround,
+    NoRoom,
+    NobodyThere,
+    NothingSpawned,
+    UnavailableQuest,
+    UnfinishedQuest,
+    UnusableSkill,
+    UnwearableItem,
+    UnwornItem,
+    Ward,
 }
 
 /// A whole number from `a` to `b`, each as likely.

@@ -233,6 +233,7 @@ impl PageScript {
                 here: ValueHere {
                     name: value.name.to_string(),
                     is: ValueIs::Of(comes),
+                    means: value.means,
                 },
                 on: value.on,
                 for_good: value.is_for_good(),
@@ -282,6 +283,7 @@ impl PageScript {
                 None => values.push(ValueHere {
                     name: read.name.clone(),
                     is,
+                    means: handed.map_or("", |handed| handed.means),
                 }),
             }
         }
@@ -495,8 +497,8 @@ impl PageScript {
             }
         };
         let from = self.joined(node, &name, new)?;
-        let is = self.handed(new)?.here.is.clone();
-        Some((ValueHere { name, is }, from))
+        let here = self.handed(new)?.here.clone();
+        Some((ValueHere { name, ..here }, from))
     }
 
     /// The nodes that hand on what `node` reads by `name` as its wires now lead there: those that

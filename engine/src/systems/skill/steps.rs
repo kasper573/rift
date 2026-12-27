@@ -15,8 +15,8 @@ use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::{failing_steps, plain_steps};
 use crate::core::script::{
     ACCEPTED, Arrow, DECLINED, Dot, Entry, Expr, Failure, Gives, HandedOn, Hands, Lowering, NEXT,
-    Node, REFUSED, RunnerKind, Says, ScriptOwner, StepDef, StepGroup, ValueType, Vocabulary, Who,
-    WhoOrSpot, Why, WordForm, WordSays, YesNoFormula,
+    Node, REFUSED, RunnerKind, Says, ScriptOwner, StepDef, StepGroup, UnableReason, ValueType,
+    Vocabulary, Who, WhoOrSpot, WordForm, WordSays, YesNoFormula,
 };
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::status::STATUS_EFFECT_RUNNER;
@@ -110,7 +110,7 @@ failing_steps! {
         #[schemars(transform = SchemaMark::Blank.with("default"))]
         who: Option<Who>,
     }
-        fails [(REFUSED, Why::Refused)]
+        fails [(REFUSED, UnableReason::UnusableSkill)]
         => |step, cx| {
             let who = cx.whom_or_itself(&step.who);
             let at = match &step.at {
@@ -184,7 +184,7 @@ pub struct UseSkillsStep {
 }
 
 impl UseSkillsStep {
-    const FAILS: &'static [Failure] = &[(REFUSED, Why::Refused)];
+    const FAILS: &'static [Failure] = &[(REFUSED, UnableReason::UnusableSkill)];
 }
 
 impl StepDef for UseSkillsStep {
@@ -197,12 +197,12 @@ impl StepDef for UseSkillsStep {
     }
 
     fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
-        vec![HandedOn::why(Self::FAILS).always()]
+        vec![HandedOn::reason(Self::FAILS).always()]
     }
 
     fn lower(&self, cx: &mut Lowering) -> Entry {
         let on = cx.formula(&self.on);
-        let mut unused = Entry::Through(cx.unable(Why::Refused));
+        let mut unused = Entry::Through(cx.unable(UnableReason::UnusableSkill));
         let Some(PreferredSkills(skills)) = cx.fact() else {
             return unused;
         };

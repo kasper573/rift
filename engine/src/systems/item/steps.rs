@@ -20,8 +20,8 @@ use crate::core::script::steps::{failing_steps, plain_steps, triggers};
 use crate::core::script::{
     Arrow, Dot, Entry, Expr, Failure, Fill, Formula, HandedOn, Hands, IF_UNABLE, Lowering, Mixed,
     NEXT, Named, NoTrigger, NumberFormula, REFUSED, RunnerKind, Says, ScriptEvent, ScriptOwner,
-    StepDef, StepGroup, TriggerDef, ValueType, Vocabulary, Who, WhoAnywhere, WholeFormula, Why,
-    WordForm, WordSays, read_mixed,
+    StepDef, StepGroup, TriggerDef, UnableReason, ValueType, Vocabulary, Who, WhoAnywhere,
+    WholeFormula, WordForm, WordSays, read_mixed,
 };
 use crate::systems::area::script::OBJECT_RUNNER;
 use crate::systems::area::steps::Where;
@@ -248,7 +248,7 @@ failing_steps! {
         items: Vec<TakenRow>,
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAnywhere,
-    } fails [(REFUSED, Why::Refused)]
+    } fails [(REFUSED, UnableReason::MissingItems)]
         => |step, cx| {
             if step.items.is_empty() {
                 cx.lacks("an item to take");
@@ -267,7 +267,7 @@ failing_steps! {
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAnywhere,
     }
-        fails [(REFUSED, Why::Refused)]
+        fails [(REFUSED, UnableReason::NobodyThere)]
         => |step, cx| {
             let who = cx.whom(&step.who);
             let given = ItemStackFill { item: step.item.lower(cx), count: cx.how_many(&step.count) };
@@ -277,7 +277,7 @@ failing_steps! {
         item: ItemId,
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAnywhere,
-    } fails [(REFUSED, Why::Refused)]
+    } fails [(REFUSED, UnableReason::UnwearableItem)]
         => |step, cx| Equip {
             who: cx.whom(&step.who),
             item: step.item,
@@ -288,7 +288,7 @@ failing_steps! {
         item: ItemId,
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAnywhere,
-    } fails [(REFUSED, Why::Refused)]
+    } fails [(REFUSED, UnableReason::UnwornItem)]
         => |step, cx| Unequip {
             who: cx.whom(&step.who),
             item: step.item,
@@ -325,7 +325,7 @@ pub struct DropLootStep {
 }
 
 impl DropLootStep {
-    const FAILS: &'static [Failure] = &[(REFUSED, Why::Refused)];
+    const FAILS: &'static [Failure] = &[(REFUSED, UnableReason::MissingItems)];
 
     fn is_from_bag(&self) -> bool {
         self.from_bag.unwrap_or(false)
@@ -365,7 +365,7 @@ impl StepDef for DropLootStep {
     }
 
     fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
-        vec![HandedOn::why(Self::FAILS).always()]
+        vec![HandedOn::reason(Self::FAILS).always()]
     }
 
     fn has_dot(&self, _dot: &str, _owner: RunnerKind) -> bool {

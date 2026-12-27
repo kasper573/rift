@@ -213,7 +213,7 @@ fn sample(root: &Value, variant: &schema::SchemaVariant, nearby: Nearby) -> Valu
             Some(json!({ "type": "about", "who": told("target"), "value": { "type": "level" } }))
         }
         "value" => Some(told("spot")),
-        "is" => Some(json!({ "type": "is", "value": "why", "is": "out_of_reach" })),
+        "is" => Some(json!({ "type": "is", "value": "reason", "is": "missing_items" })),
         "and" | "or" => Some(json!({ "type": variant.tag, "of": [true, false] })),
         "count" => Some(json!({ "type": "count", "of": told("target") })),
         _ => None,
@@ -279,6 +279,7 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
     let value = |name: &str, is: ValueIs| ValueHere {
         name: name.to_owned(),
         is,
+        means: "",
     };
     let input = |name: &str, takes: &str| {
         let takes = Takes::named(takes).expect("something an input takes");
@@ -288,7 +289,7 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
         values: Some(vec![
             value("target", ValueIs::Of(Comes::to(ValueType::Actor))),
             value("spot", ValueIs::Of(Comes::Anything)),
-            value("why", ValueIs::Said(vec!["out_of_reach".to_owned()])),
+            value("reason", ValueIs::Said(vec!["missing_items".to_owned()])),
             input("a_player", "player_here"),
             input("a_prop", "prop"),
         ]),

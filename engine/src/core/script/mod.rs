@@ -52,7 +52,7 @@ pub use dialogue::{
 pub use effect::{EffectDef, ScriptEffect};
 pub use event::{EventDef, EventKind, Run, ScriptEvent};
 pub use expr::{Expr, ExprKind};
-pub use formula::{Formula, Mixed, Named, Why, WordDef, read_mixed};
+pub use formula::{Formula, Mixed, Named, UnableReason, WordDef, read_mixed};
 pub use handed::{HandedKind, HandedOn, Hands, SHARER};
 pub use kinds::Opened;
 pub use lower::{

@@ -10,7 +10,7 @@ use crate::core::content::{GameText, SchemaMark};
 use crate::core::script::steps::failing_steps;
 use crate::core::script::{
     Arrow, CLOSED, ComesTo, Dot, Entry, Expr, Formula, HandedOn, Hands, Lowering, REFUSED, Says,
-    ScriptOwner, StepDef, StepGroup, ValueType, Vocabulary, Who, Why,
+    ScriptOwner, StepDef, StepGroup, UnableReason, ValueType, Vocabulary, Who,
 };
 use crate::systems::dialogue::text::ScriptText;
 
@@ -81,7 +81,7 @@ failing_steps! {
         #[schemars(transform = SchemaMark::Lacked.with("what was offered"))]
         #[schemars(transform = ComesTo::one_of([ValueType::Offer]).mark())]
         offered: Formula,
-    } fails [(REFUSED, Why::Refused)] => |step, cx| TakeOffer {
+    } fails [(REFUSED, UnableReason::MissingItems)] => |step, cx| TakeOffer {
         offered: cx.formula(&step.offered),
         done: Arrow::default(),
         refused: Arrow::default(),

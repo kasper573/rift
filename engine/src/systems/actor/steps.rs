@@ -18,8 +18,8 @@ use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::plain_steps;
 use crate::core::script::{
     Arrow, CLOSED, Dot, Entry, Expr, Failure, HandedOn, Hands, IF_UNABLE, Lowering, NEXT,
-    RunnerKind, Says, ScriptOwner, StepDef, StepGroup, Vocabulary, Who, WhoAll, WhoOrInput, Why,
-    WordForm, WordSays,
+    RunnerKind, Says, ScriptOwner, StepDef, StepGroup, UnableReason, Vocabulary, Who, WhoAll,
+    WhoOrInput, WordForm, WordSays,
 };
 use crate::core::units::PlaybackRate;
 use crate::systems::actor::Action;
@@ -139,7 +139,7 @@ impl StepDef for AnimateStep {
     }
 
     fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
-        vec![HandedOn::why(CUT_SHORT).always()]
+        vec![HandedOn::reason(CUT_SHORT).always()]
     }
 
     fn lower(&self, cx: &mut Lowering) -> Entry {
@@ -170,7 +170,7 @@ impl StepDef for AnimateStep {
     }
 }
 
-const CUT_SHORT: &[Failure] = &[(INTERRUPTED, Why::CalledAway)];
+const CUT_SHORT: &[Failure] = &[(INTERRUPTED, UnableReason::Interruption)];
 
 #[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -196,7 +196,7 @@ impl StepDef for PoseStep {
     }
 
     fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
-        vec![HandedOn::why(CUT_SHORT).always()]
+        vec![HandedOn::reason(CUT_SHORT).always()]
     }
 
     fn has_dot(&self, _dot: &str, owner: RunnerKind) -> bool {

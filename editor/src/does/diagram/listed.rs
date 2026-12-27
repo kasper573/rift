@@ -168,7 +168,8 @@ fn list(ui: &mut Ui, id: Id, entries: Vec<Entry>) -> Option<NodePicked> {
         }
     }
     let was = ui.data(|data| data.get_temp::<usize>(lit_id));
-    let mut lit = was.unwrap_or(0).min(found.len().saturating_sub(1));
+    let was = was.unwrap_or_else(|| nearest(&found, &needle));
+    let mut lit = was.min(found.len().saturating_sub(1));
     let (up, down) = ui.input(|input| {
         let way = EditorKey::Move.arrow(input);
         (way == Some([0, -1]), way == Some([0, 1]))
@@ -201,7 +202,7 @@ fn list(ui: &mut Ui, id: Id, entries: Vec<Entry>) -> Option<NodePicked> {
             } else {
                 row.on_hover_text(entry.means)
             };
-            if (up || down) && index == lit {
+            if (up || down || search.changed()) && index == lit {
                 row.scroll_to_me(None);
             }
             if row.clicked() {
@@ -217,6 +218,16 @@ fn list(ui: &mut Ui, id: Id, entries: Vec<Entry>) -> Option<NodePicked> {
     let picked = picked.filter(|picked| *picked < found.len())?;
     ui.close();
     Some(found.swap_remove(picked).gives)
+}
+
+/// Which of `found` is called the most as `typed`: so, else beginning so, else the first.
+fn nearest(found: &[Entry], typed: &str) -> usize {
+    let far = |entry: &Entry| {
+        let name = entry.name.to_lowercase();
+        (name != typed, !name.starts_with(typed))
+    };
+    let nearest = found.iter().enumerate().min_by_key(|(_, entry)| far(entry));
+    nearest.map_or(0, |(index, _)| index)
 }
 
 fn tell(ui: &Ui, (typed, search): (&str, Rect), found: &[Entry], rows: &[Rect], lit: usize) {

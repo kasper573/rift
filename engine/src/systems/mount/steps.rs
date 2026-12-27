@@ -7,7 +7,8 @@ use crate::core::content::SchemaMark;
 use crate::core::script::formula::{asking_words, owner_words};
 use crate::core::script::steps::failing_steps;
 use crate::core::script::{
-    Arrow, Expr, REFUSED, Says, StepGroup, Vocabulary, Who, WhoAnywhere, Why, WordForm, WordSays,
+    Arrow, Expr, REFUSED, Says, StepGroup, UnableReason, Vocabulary, Who, WhoAnywhere, WordForm,
+    WordSays,
 };
 use crate::systems::actor::{BodyDef, BodyId};
 
@@ -44,7 +45,7 @@ failing_steps! {
         mount: BodyId,
         #[schemars(transform = SchemaMark::Blank.with("default"))]
         who: Option<Who>,
-    } fails [(REFUSED, Why::Refused)]
+    } fails [(REFUSED, UnableReason::BarredMount)]
         => |step, cx| Mount {
             who: cx.whom_or_itself(&step.who),
             mount: step.mount,
@@ -54,7 +55,7 @@ failing_steps! {
     DismountStep {
         #[schemars(transform = SchemaMark::Blank.with("default"))]
         who: Option<WhoAnywhere>,
-    } fails [(REFUSED, Why::Refused)] => |step, cx| Dismount {
+    } fails [(REFUSED, UnableReason::NoGround)] => |step, cx| Dismount {
         who: cx.whom_or_itself(&step.who),
         next: Arrow::default(),
         refused: Arrow::default(),

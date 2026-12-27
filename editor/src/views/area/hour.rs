@@ -269,12 +269,12 @@ impl ShownSky {
             let times: Vec<&str> = spans.iter().map(|span| span.time.0.as_str()).collect();
             format!("away during {}", times.join(", "))
         });
-        let shown_when = shown.map(|(shown, _)| self.shown_when(shown));
+        let there_when = shown.map(|(shown, _)| self.there_when(shown));
         Some(SkyFollowing {
             away: span.is_some() || shown.is_some_and(|(_, holds)| !holds),
             words: away_during
                 .into_iter()
-                .chain(shown_when)
+                .chain(there_when)
                 .collect::<Vec<_>>()
                 .join("; "),
             sign: npc
@@ -303,7 +303,7 @@ impl ShownSky {
         let holds = self.holds(shown)?;
         Some(SkyFollowing {
             away: !holds,
-            words: self.shown_when(shown),
+            words: self.there_when(shown),
             sign: None,
         })
     }
@@ -349,8 +349,8 @@ impl ShownSky {
         CompiledCondition::new(&self.content, shown).shared(&world)
     }
 
-    fn shown_when(&self, shown: &Expr) -> String {
-        format!("shown when {}", describe(&self.content, shown))
+    fn there_when(&self, shown: &Expr) -> String {
+        format!("there when {}", describe(&self.content, shown))
     }
 }
 

@@ -368,6 +368,31 @@ fn a_way_a_node_goes_on_by_is_wired_by_its_dot() {
 }
 
 #[test]
+fn what_a_step_was_unable_for_is_asked_by_a_condition_on_its_reason() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (mut editor, mut page) = toll(&scratch);
+    page.pick_node(&mut editor, "take");
+    let reason = page.value_dot("take", "reason");
+    assert!(reason.y > page.dot("take", "if_unable").y);
+    let unable = page.dot("take", "if_unable");
+    let nothing = page.thing.scripts[0].rect.right_bottom() - egui::vec2(40.0, 40.0);
+    page.drag(&mut editor, unable, nothing, Modifiers::NONE);
+    page.pick(&mut editor, "If");
+    let holds = "/script/nodes/if/if/holds";
+    let asks = page.formula(holds).expect("what it asks").center();
+    page.click(&mut editor, asks);
+    page.type_text(&mut editor, "rea");
+    let means = "Why the step it comes from was unable";
+    assert!(page.drawn.seen(means).is_some(), "{:?}", page.drawn);
+    page.type_at(&mut editor, asks, "reason is missing items");
+    let asks = &page.file(&mut editor)["script"]["nodes"]["if"];
+    let is_missing = json!({ "type": "is", "value": "reason", "is": "missing_items" });
+    assert_eq!(asks["if"]["holds"], is_missing);
+    assert_eq!(asks["reads"], json!({ "reason": { "take": "reason" } }));
+    assert_eq!(support::refused(&mut editor), None);
+}
+
+#[test]
 fn a_node_goes_between_two_and_its_neighbours_join_when_it_is_removed() {
     let scratch = tempfile::tempdir().expect("scratch");
     let (mut editor, mut page) = toll(&scratch);

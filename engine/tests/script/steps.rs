@@ -316,12 +316,12 @@ fn cases() -> Vec<Case> {
             json!({
                 "a": {
                     "attack": { "target": player, "within": 9, "priority": 5 }, "reads": the_player,
-                    "to": { "next": "b", "if_unable": "why" },
+                    "to": { "next": "b", "if_unable": "reason" },
                 },
                 "b": { "wait": { "seconds": 1 } },
-                "why": {
-                    "if": { "holds": { "type": "is", "value": "why", "is": "lost" } },
-                    "reads": { "why": { "a": "why" } },
+                "reason": {
+                    "if": { "holds": { "type": "is", "value": "reason", "is": "lost_target" } },
+                    "reads": { "reason": { "a": "reason" } },
                     "to": { "yes": "c" },
                 },
                 "c": { "wait": { "seconds": 2 } },
@@ -329,16 +329,18 @@ fn cases() -> Vec<Case> {
             json!({
                 "a": {
                     "type": "attack", "target": { "type": "subject" }, "within": 9, "priority": 5,
-                    "defeated": "b", "lost": "lost", "interrupted": "called_away",
+                    "defeated": "b", "lost": "lost_target", "interrupted": "interruption",
                 },
                 "b": wait(1),
-                "lost": { "type": "set", "values": [{ "local": "why", "to": "lost" }], "next": "why" },
-                "called_away": {
-                    "type": "set", "values": [{ "local": "why", "to": "called_away" }], "next": "why",
+                "lost_target": {
+                    "type": "set", "values": [{ "local": "reason", "to": "lost_target" }], "next": "reason",
                 },
-                "why": {
+                "interruption": {
+                    "type": "set", "values": [{ "local": "reason", "to": "interruption" }], "next": "reason",
+                },
+                "reason": {
                     "type": "if",
-                    "test": { "type": "equal", "a": { "type": "local", "local": "why" }, "b": "lost" },
+                    "test": { "type": "equal", "a": { "type": "local", "local": "reason" }, "b": "lost_target" },
                     "yes": "c",
                 },
                 "c": wait(2),

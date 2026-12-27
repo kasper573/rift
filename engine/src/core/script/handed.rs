@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use super::formula::{Formula, Why};
+use super::formula::{Formula, UnableReason};
 use super::lower::Lowering;
 use super::steps::Failure;
 use super::{Expr, IF_UNABLE, ValueType, Variable, Vocabulary};
@@ -28,6 +28,8 @@ pub const SHARER: &str = "sharer";
 pub struct HandedOn {
     pub name: Cow<'static, str>,
     pub kind: HandedKind,
+    /// What it is, where its name and its kind don't say it all.
+    pub means: &'static str,
     /// The one dot it is handed on by, where it is not by every one.
     pub on: Option<&'static str>,
     pub(super) by: HandedBy,
@@ -59,7 +61,7 @@ pub(super) enum HandedBy {
     Kept,
     /// The owner keeps it under its name, whatever its script came by.
     ForGood,
-    Why,
+    Reason,
 }
 
 impl HandedOn {
@@ -67,6 +69,7 @@ impl HandedOn {
         HandedOn {
             name: name.into(),
             kind,
+            means: "",
             on: None,
             by,
         }
@@ -132,9 +135,11 @@ impl HandedOn {
     }
 
     /// Why a step that fails as `failures` was unable to do what it says.
-    pub fn why(failures: &'static [Failure]) -> HandedOn {
-        let words = failures.iter().map(|(_, why)| why.word()).collect();
-        HandedOn::new("why", HandedKind::Said(words), HandedBy::Why).on(IF_UNABLE)
+    pub fn reason(failures: &'static [Failure]) -> HandedOn {
+        let words = failures.iter().map(|(_, reason)| reason.word()).collect();
+        let reason = HandedOn::new("reason", HandedKind::Said(words), HandedBy::Reason);
+        let means = "Why the step it comes from was unable";
+        HandedOn { means, ..reason }.on(IF_UNABLE)
     }
 
     /// As what every node of a kind hands on.
@@ -163,7 +168,7 @@ impl HandedOn {
     }
 }
 
-impl Why {
+impl UnableReason {
     pub fn word(self) -> &'static str {
         self.into()
     }

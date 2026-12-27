@@ -108,6 +108,8 @@ impl Itself {
 pub struct ValueHere {
     pub name: String,
     pub is: ValueIs,
+    /// What it is, where its name and what it comes to don't say it all.
+    pub means: &'static str,
 }
 
 #[derive(Clone)]
@@ -133,6 +135,7 @@ impl ValueHere {
         Some(ValueHere {
             name: handed.name.into_owned(),
             is,
+            means: handed.means,
         })
     }
 
@@ -197,6 +200,7 @@ pub(crate) fn may_name_a_value(name: &str, owner: Option<RunnerKind>) -> bool {
     let value = ValueHere {
         name: name.to_owned(),
         is: ValueIs::Of(Comes::Anything),
+        means: "",
     };
     !parse::JOINING.contains(&name)
         && reads(vec![value]) == Ok(value_named(name))

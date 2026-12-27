@@ -6,7 +6,8 @@ use crate::core::content::SchemaMark;
 use crate::core::script::formula::asking_words;
 use crate::core::script::steps::failing_steps;
 use crate::core::script::{
-    Arrow, Expr, PlaceInput, REFUSED, Says, StepGroup, Vocabulary, Who, Why, WordForm, WordSays,
+    Arrow, Expr, PlaceInput, REFUSED, Says, StepGroup, UnableReason, Vocabulary, Who, WordForm,
+    WordSays,
 };
 use crate::systems::area::steps::Where;
 use crate::systems::reward::Reward;
@@ -38,7 +39,7 @@ failing_steps! {
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: Who,
     }
-        fails [(REFUSED, Why::Refused)]
+        fails [(REFUSED, UnableReason::NoEntry)]
         => |step, cx| EnterInstance {
             who: cx.whom(&step.who),
             to: step.to.fixed(cx),

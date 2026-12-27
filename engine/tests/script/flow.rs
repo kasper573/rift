@@ -272,11 +272,11 @@ fn fights() -> Value {
         "attack": {
             "attack": { "target": told("player"), "within": 10.0, "priority": 5 },
             "reads": { "player": { "when_talked_to": "player" } },
-            "to": { "if_unable": "why" },
+            "to": { "if_unable": "reason" },
         },
-        "why": {
-            "if": { "holds": { "type": "is", "value": "why", "is": "lost" } },
-            "reads": { "why": { "attack": "why" } },
+        "reason": {
+            "if": { "holds": { "type": "is", "value": "reason", "is": "lost_target" } },
+            "reads": { "reason": { "attack": "reason" } },
             "to": { "yes": "sided", "no": "bribed" },
         },
         "sided": remember("sided"),

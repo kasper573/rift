@@ -384,13 +384,13 @@ fn an_offered_quest_goes_by_what_the_player_says_to_it() {
         "offer",
         json!({
             "offer": node(offers, json!({
-                "accepted": "sided", "declined": "bribed", "if_unable": "why",
+                "accepted": "sided", "declined": "bribed", "if_unable": "reason",
             })),
             "sided": node(remember("sided"), json!({})),
             "bribed": node(remember("bribed"), json!({})),
-            "why": {
-                "if": { "holds": { "type": "is", "value": "why", "is": "refused" } },
-                "reads": { "why": { "offer": "why" } },
+            "reason": {
+                "if": { "holds": { "type": "is", "value": "reason", "is": "unavailable_quest" } },
+                "reads": { "reason": { "offer": "reason" } },
                 "to": { "yes": "looted" },
             },
             "looted": node(remember("looted"), json!({})),

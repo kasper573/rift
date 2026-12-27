@@ -11,7 +11,7 @@ use super::bind::ScriptSite;
 use super::comes_to::{Who, WholeFormula};
 use super::compile::OwnerRow;
 use super::dialogue::{DialogueNode, MAX_CHOICES, MAX_LINES};
-use super::formula::{Formula, Why, WordDef};
+use super::formula::{Formula, UnableReason, WordDef};
 use super::handed::{HandedBy, HandedKind, HandedOn, SHARER};
 use super::node::{Assignment, MAX_CALL_DEPTH, MAX_NODES, MAX_TRIGGERS, Node, RunPart, Target};
 use super::order::WhenRun;
@@ -455,7 +455,7 @@ impl<'a> Lowering<'a> {
     ) -> Entry {
         let unable = failures
             .iter()
-            .map(|(output, why)| (*output, self.unable(*why)));
+            .map(|(output, reason)| (*output, self.unable(*reason)));
         let unable = unable.collect();
         self.answering(effect, next, unable)
     }
@@ -484,9 +484,9 @@ impl<'a> Lowering<'a> {
         self.out_told(dot, None)
     }
 
-    /// An arrow to where the node leads when it was unable to do what it says, for `why`.
-    pub fn unable(&mut self, why: Why) -> Arrow {
-        self.out_told(IF_UNABLE, Some(why))
+    /// An arrow to where the node leads when it was unable to do what it says, for `reason`.
+    pub fn unable(&mut self, reason: UnableReason) -> Arrow {
+        self.out_told(IF_UNABLE, Some(reason))
     }
 
     /// An arrow to the node `to`, which a field of the node names.
@@ -1452,7 +1452,7 @@ impl<'a> Lowering<'a> {
         Some((next.clone(), spoken))
     }
 
-    fn out_told(&mut self, dot: &str, why: Option<Why>) -> Arrow {
+    fn out_told(&mut self, dot: &str, reason: Option<UnableReason>) -> Arrow {
         let Some((key, node)) = self.node_here() else {
             return Arrow::default();
         };
@@ -1466,8 +1466,8 @@ impl<'a> Lowering<'a> {
             if !value.is_by(Some(dot)) || locals.is_empty() {
                 continue;
             }
-            let to = match (&value.by, why) {
-                (HandedBy::Why, Some(why)) => Expr::Text(why.word().to_owned()),
+            let to = match (&value.by, reason) {
+                (HandedBy::Reason, Some(reason)) => Expr::Text(reason.word().to_owned()),
                 (HandedBy::Noted(by), _) => self.at_node(&key, |cx| by(cx)),
                 _ => match self.worked(&key, &value) {
                     Some(to) => to,
@@ -1795,7 +1795,7 @@ impl<'a> Lowering<'a> {
             return match &told.by {
                 HandedBy::Worked(by) | HandedBy::Noted(by) => Some(ReadAs::Value(by(self))),
                 HandedBy::Flags(flags) => Some(said_by_flags(flags)),
-                HandedBy::Input | HandedBy::Kept | HandedBy::ForGood | HandedBy::Why => None,
+                HandedBy::Input | HandedBy::Kept | HandedBy::ForGood | HandedBy::Reason => None,
             };
         }
         if self.scope().inputs.contains_key(name) {
@@ -1895,9 +1895,9 @@ impl<'a> Lowering<'a> {
                 _ => None,
             })
             .collect();
-        let whys = from
+        let reasons = from
             .iter()
-            .filter(|source| matches!(source.value.by, HandedBy::Why))
+            .filter(|source| matches!(source.value.by, HandedBy::Reason))
             .count();
         if let Some(first) = flags.first()
             && flags.len() == from.len()
@@ -1905,7 +1905,7 @@ impl<'a> Lowering<'a> {
         {
             return Some(said_by_flags(first));
         }
-        if !flags.is_empty() || (whys > 0 && whys < from.len()) {
+        if !flags.is_empty() || (reasons > 0 && reasons < from.len()) {
             self.fault(
                 "two kinds of value",
                 format!("{name} is one kind of value, whichever node hands it on"),
@@ -1937,7 +1937,7 @@ impl<'a> Lowering<'a> {
         {
             self.draft().holds.insert(local.clone(), ty);
         }
-        if whys == 0 {
+        if reasons == 0 {
             return Some(ReadAs::Value(Expr::Local { local }));
         }
         let mut words: Vec<(&'static str, Expr)> = Vec::new();
@@ -1969,7 +1969,7 @@ impl<'a> Lowering<'a> {
             | HandedBy::Flags(_)
             | HandedBy::Kept
             | HandedBy::ForGood
-            | HandedBy::Why => None,
+            | HandedBy::Reason => None,
         }
     }
 

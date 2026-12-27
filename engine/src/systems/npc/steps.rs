@@ -8,8 +8,8 @@ use crate::core::script::formula::owner_words;
 use crate::core::script::steps::{failing_steps, plain_steps, triggers};
 use crate::core::script::{
     Arrow, Expr, Fill, HandedOn, Lowering, Named, NumberFormula, REFUSED, Says, ScriptEvent,
-    StepGroup, VariableType, Vocabulary, Who, WhoOrPlaceInput, WhoOrSpot, WholeFormula, Why,
-    WordForm, WordSays,
+    StepGroup, UnableReason, VariableType, Vocabulary, Who, WhoOrPlaceInput, WhoOrSpot,
+    WholeFormula, WordForm, WordSays,
 };
 use crate::core::units::Meters;
 use crate::systems::area::object::Who as Among;
@@ -198,7 +198,7 @@ failing_steps! {
     DespawnStep {
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: Who,
-    } fails [(REFUSED, Why::Refused)] => |step, cx| Despawn {
+    } fails [(REFUSED, UnableReason::NothingSpawned)] => |step, cx| Despawn {
         who: cx.whom(&step.who),
         done: Arrow::default(),
         refused: Arrow::default(),
@@ -212,8 +212,8 @@ failing_steps! {
     }
         only for [NPC_RUNNER]
         fails [
-            (Outcome::Blocked.name(), Why::Blocked),
-            (Outcome::Interrupted.name(), Why::CalledAway)
+            (Outcome::Blocked.name(), UnableReason::BlockedWay),
+            (Outcome::Interrupted.name(), UnableReason::Interruption)
         ]
         => |step, cx| WalkTo {
             to: match &step.to {
@@ -235,8 +235,8 @@ failing_steps! {
     }
         only for [NPC_RUNNER]
         fails [
-            (Outcome::Lost.name(), Why::Lost),
-            (Outcome::Interrupted.name(), Why::CalledAway)
+            (Outcome::Lost.name(), UnableReason::LostTarget),
+            (Outcome::Interrupted.name(), UnableReason::Interruption)
         ]
         => |step, cx| Attack {
             target: cx.formula(&step.target),

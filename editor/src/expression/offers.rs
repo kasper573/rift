@@ -906,7 +906,7 @@ fn plain(name: String, kind: impl Into<Option<ValueKind>>, means: &str) -> Offer
 fn value_offer(value: &ValueHere, kind: ValueKind) -> Offer {
     let means = match value.is {
         ValueIs::Input(_) => "What was typed or filled in",
-        ValueIs::Of(_) | ValueIs::Said(_) => "",
+        ValueIs::Of(_) | ValueIs::Said(_) => value.means,
     };
     plain(value.name.clone(), kind, means)
 }
