@@ -1378,12 +1378,14 @@ fn distance_to(bounds: Rect<Meters>, at: Pos<Meters>) -> f64 {
 
 /// Stands the lights `plan` stands, and takes down those it no longer keeps.
 fn stream_lights(world: &mut World, streaming: &mut Streaming, plan: &Plan, root: Entity) {
+    let mut rng = Rng::fork_of(world);
+    let mut light = |world: &mut World, light: &LightStands| light.stand(world, root, &mut rng);
     let lights = &mut streaming.stood.lights;
     lights.keep(world, &plan.lights.kept);
     for &index in &plan.lights.near {
         if !lights.holds(index) {
             let stands = LightStands::of(&streaming.area, &streaming.heights, index);
-            lights.stand(world, root, index, stands);
+            lights.stand(world, (index, stands), &mut light);
         }
     }
 }
@@ -1393,11 +1395,12 @@ fn stream_lights(world: &mut World, streaming: &mut Streaming, plan: &Plan, root
 fn stream_acting(world: &mut World, streaming: &mut Streaming, plan: &Plan, root: Entity) {
     streaming.stood.acting.keep(world, &plan.acting.kept);
     let mut content = None;
+    let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
     for &index in &plan.acting.near {
         if !streaming.stood.acting.holds(index) {
             let content = content.get_or_insert_with(|| world.resource::<Content>().clone());
             let stands = streaming.acts(content, index);
-            streaming.stood.acting.stand(world, root, index, stands);
+            streaming.stood.acting.stand(world, (index, stands), stand);
         }
     }
 }
@@ -1407,9 +1410,10 @@ fn renew_acting(world: &mut World) {
     let content = world.resource::<Content>().clone();
     world.resource_scope(|world, mut streams: Mut<Streams>| {
         for (&root, streaming) in streams.bypass_change_detection().0.iter_mut() {
+            let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
             for index in streaming.stood.acting.places() {
                 let stands = streaming.acts(&content, index);
-                streaming.stood.acting.stand(world, root, index, stands);
+                streaming.stood.acting.stand(world, (index, stands), stand);
             }
         }
     });
@@ -1422,17 +1426,23 @@ fn raise_alone(
     changed: &[Rect<Meters>],
 ) {
     let moved = |at: Pos<Meters>| changed.iter().any(|stretch| stretch.contains(at));
+    let mut rng = Rng::fork_of(world);
+    let mut light = |world: &mut World, light: &LightStands| light.stand(world, root, &mut rng);
     for index in streaming.stood.lights.places() {
         if moved(streaming.area.lights[index].at) {
             let stands = LightStands::of(&streaming.area, &streaming.heights, index);
-            streaming.stood.lights.stand(world, root, index, stands);
+            streaming
+                .stood
+                .lights
+                .stand(world, (index, stands), &mut light);
         }
     }
     let content = world.resource::<Content>().clone();
+    let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
     for index in streaming.stood.acting.places() {
         if moved(streaming.area.acting[index].at) {
             let stands = streaming.acts(&content, index);
-            streaming.stood.acting.stand(world, root, index, stands);
+            streaming.stood.acting.stand(world, (index, stands), stand);
         }
     }
 }
@@ -1458,7 +1468,9 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
         })
     });
     let lights = lights.collect();
-    streaming.stood.lights.take_in(world, root, lights);
+    let mut rng = Rng::fork_of(world);
+    let light = |world: &mut World, light: &LightStands| light.stand(world, root, &mut rng);
+    streaming.stood.lights.take_in(world, lights, light);
     let content = world.resource::<Content>().clone();
     let acting = (area.acting.iter().enumerate()).filter_map(|(index, placed)| {
         let begins = near(placed.at)?;
@@ -1470,7 +1482,8 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
         })
     });
     let acting = acting.collect();
-    streaming.stood.acting.take_in(world, root, acting);
+    let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
+    streaming.stood.acting.take_in(world, acting, stand);
 }
 
 /// Takes `scenery` out of the view at once, and out of the world a few parts a frame, so a

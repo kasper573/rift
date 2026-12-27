@@ -83,7 +83,7 @@ struct ShadowsPipeline {
 
 /// How many places a side, spread over the sheet, tell what it lets through together, and how many
 /// of them a side are worked out as a group.
-const EVEN_SIDE: u32 = 64;
+const EVEN_SIDE: u32 = 256;
 const EVEN_GROUP: u32 = 8;
 
 fn make_pipeline(mut commands: Commands, device: Res<RenderDevice>) {

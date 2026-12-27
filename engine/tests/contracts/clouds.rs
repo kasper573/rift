@@ -116,6 +116,7 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
                 .cloudiness(origin + DVec2::new(up.x.into(), up.z.into()) / CLOUD_TILE.0)
         };
         let mut off = 0.0;
+        let mut lighter = 0.0;
         let mut mistold = 0.0;
         let mut points = 0.0;
         // Round the eye, and as far out as the land shows them, the farther the higher the eye.
@@ -132,8 +133,9 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
                         Vec3::new(over.x + spot.x + x as f32, 0.0, over.y + spot.y + z as f32);
                     let cloud = over_texel(ground, &cloud_over);
                     let shade = over_texel(ground, &|ground| sheet.shade_over(ground, origin));
-                    off +=
-                        (lit_at(ground) - (1.0 - clouds::shade(WATER, sheet.look()) * cloud)).abs();
+                    let more = lit_at(ground) - (1.0 - clouds::shade(WATER, sheet.look()) * cloud);
+                    off += more.abs();
+                    lighter += more;
                     mistold += (lit_at(ground) - (1.0 - shade)).abs();
                     points += 1.0;
                 }
@@ -143,6 +145,13 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
             off / points < 0.03,
             "{when} the shadows fall under the clouds: off by {} on average",
             off / points
+        );
+        // A texel is cut off to one of its 255 steps: half of one on average.
+        let cut_off = 0.5 / 255.0;
+        assert!(
+            (lighter / points + cut_off).abs() < 0.002 * out,
+            "{when} the shadows are as dark as the clouds, all in all: lighter by {}",
+            lighter / points
         );
         assert!(
             mistold / points < 0.03,

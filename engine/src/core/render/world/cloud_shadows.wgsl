@@ -31,6 +31,8 @@ struct CloudShadows {
 @group(1) @binding(0) var<storage, read> passed: u32;
 
 const STEP: f32 = 1.0 / 65535.0;
+// How many steps a texel of the sheet tells the light it lets through in.
+const TEXEL_STEPS: f32 = 255.0;
 
 @compute @workgroup_size(EVEN_GROUP, EVEN_GROUP)
 fn sum_up(@builtin(global_invocation_id) place: vec3<u32>) {
@@ -51,7 +53,8 @@ fn shadow(@builtin(position) position: vec4<f32>) -> @location(0) f32 {
     let off = abs(at * 2.0 - 1.0);
     let evened = smoothstep(shadows.evened.x, shadows.evened.y, max(off.x, off.y));
     let even = f32(passed) * STEP / f32(EVEN_SIDE * EVEN_SIDE);
-    return mix(lit(at), even, evened);
+    // Cut off rather than rounded, so that what a thin cloud takes of the light is never lost.
+    return floor(mix(lit(at), even, evened) * TEXEL_STEPS) / TEXEL_STEPS;
 }
 
 // How much of the light reaches the ground at `at` of the sheet, 0 to 1 across it and down.

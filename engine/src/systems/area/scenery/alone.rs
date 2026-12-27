@@ -17,8 +17,6 @@ use crate::systems::area::{Area, PointLightDef};
 
 /// All that a thing standing by itself is stood as.
 pub(super) trait StandsAlone: PartialEq {
-    fn stand(&self, world: &mut World, root: Entity) -> Entity;
-
     /// Where it stands under its scenery's root, told from `origin`.
     fn place(&self, origin: &RenderOrigin) -> Transform;
 
@@ -67,15 +65,26 @@ impl<T: StandsAlone> StoodAlone<T> {
         }
     }
 
-    /// Has the thing at `index` stand as `stands` tells, in place of how it stood.
-    pub(super) fn stand(&mut self, world: &mut World, root: Entity, index: usize, stands: T) {
+    /// Has the thing at `index` stand as `stands` tells, in place of how it stood, `stand` standing
+    /// it where it has to be stood anew.
+    pub(super) fn stand(
+        &mut self,
+        world: &mut World,
+        (index, stands): (usize, T),
+        stand: impl FnMut(&mut World, &T) -> Entity,
+    ) {
         let stood = self.0.remove(&index);
-        self.settle(world, root, index, (stands, stood));
+        self.settle(world, (index, stands, stood), stand);
     }
 
     /// Has the things of another area stand in place of those that stood: what stood alike stands
-    /// on, whatever its place among them has come to be.
-    pub(super) fn take_in(&mut self, world: &mut World, root: Entity, near: Vec<Near<T>>) {
+    /// on, whatever its place among them has come to be, and `stand` stands the others.
+    pub(super) fn take_in(
+        &mut self,
+        world: &mut World,
+        near: Vec<Near<T>>,
+        mut stand: impl FnMut(&mut World, &T) -> Entity,
+    ) {
         let mut before = std::mem::take(&mut self.0);
         for Near {
             index,
@@ -93,7 +102,7 @@ impl<T: StandsAlone> StoodAlone<T> {
             };
             let stood = at.and_then(|at| before.remove(&at));
             if begins || stood.is_some() {
-                self.settle(world, root, index, (stands, stood));
+                self.settle(world, (index, stands, stood), &mut stand);
             }
         }
         for (_, gone) in before.into_values() {
@@ -104,9 +113,8 @@ impl<T: StandsAlone> StoodAlone<T> {
     fn settle(
         &mut self,
         world: &mut World,
-        root: Entity,
-        index: usize,
-        (stands, stood): (T, Option<(T, Entity)>),
+        (index, stands, stood): (usize, T, Option<(T, Entity)>),
+        mut stand: impl FnMut(&mut World, &T) -> Entity,
     ) {
         let entity = match stood {
             Some((was, entity)) if was == stands => entity,
@@ -119,7 +127,7 @@ impl<T: StandsAlone> StoodAlone<T> {
                 if let Some((_, gone)) = stood {
                     world.despawn(gone);
                 }
-                stands.stand(world, root)
+                stand(world, &stands)
             }
         };
         self.0.insert(index, (stands, entity));
@@ -152,12 +160,11 @@ impl LightStands {
         } = self;
         format!("{} over {ground:?} {housed:?}", written(light))
     }
-}
 
-impl StandsAlone for LightStands {
-    fn stand(&self, world: &mut World, root: Entity) -> Entity {
+    /// Lights it under `root`, its flicker as far into its wave as `rng` draws.
+    pub(super) fn stand(&self, world: &mut World, root: Entity, rng: &mut Rng) -> Entity {
         let light = &self.light;
-        let phase = Rng::fork_of(world).rand_float() * std::f32::consts::TAU;
+        let phase = rng.rand_float() * std::f32::consts::TAU;
         let place = self.place(world.resource::<RenderOrigin>());
         let lamp = Lamp {
             color: light.color.color(),
@@ -175,7 +182,9 @@ impl StandsAlone for LightStands {
         }
         lamp
     }
+}
 
+impl StandsAlone for LightStands {
     fn place(&self, origin: &RenderOrigin) -> Transform {
         let light = &self.light;
         Transform::from_translation(origin.world_point(light.at, self.ground + light.height))

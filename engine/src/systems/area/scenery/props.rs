@@ -344,8 +344,8 @@ impl Coated {
     }
 }
 
-impl StandsAlone for Acts {
-    fn stand(&self, world: &mut World, root: Entity) -> Entity {
+impl Acts {
+    pub(super) fn stand(&self, world: &mut World, root: Entity) -> Entity {
         let Acts {
             stands: _,
             housed,
@@ -390,7 +390,9 @@ impl StandsAlone for Acts {
         }
         stood
     }
+}
 
+impl StandsAlone for Acts {
     fn place(&self, origin: &RenderOrigin) -> Transform {
         self.stands.transform(origin)
     }

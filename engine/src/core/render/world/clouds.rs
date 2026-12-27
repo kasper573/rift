@@ -14,6 +14,7 @@ use bevy::light::DirectionalLightTexture;
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use half::f16;
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -140,10 +141,12 @@ impl CloudLook {
 /// where it is read (`read`), so it never shows where it repeats, and thresholded at the cover's
 /// `edge` and the water's `water_edge`; and `shadows`, how much of the light reaches the ground
 /// through it, laid along the light's rays as the light and the drift last stood. The GPU draws the
-/// shadows in the frame they are laid in, before whatever the light falls on.
+/// shadows in the frame they are laid in, before whatever the light falls on, from the noises as
+/// `finely` holds them: what `field` cuts off each value would thin every cloud's shadow.
 #[derive(Resource)]
 pub struct CloudSheet {
     field: Handle<Image>,
+    finely: Handle<Image>,
     shadows: Handle<Image>,
     reading: CloudReading,
     laid: Option<Laid>,
@@ -185,21 +188,15 @@ impl CloudSheet {
     pub fn new(world: &mut World, look: CloudLook) -> CloudSheet {
         let reading = CloudReading::clear(look);
         let mut images = world.resource_mut::<Assets<Image>>();
-        let field = images.add(picture(
-            SHEET,
-            reading
-                .noise
-                .iter()
-                .zip(reading.wet.iter())
-                .zip(reading.broad.iter())
-                .flat_map(|((&noise, &wet), &broad)| {
-                    [noise, wet, broad, 1.0].map(|value| (value * 255.0) as u8)
-                })
-                .collect(),
-        ));
+        let field =
+            images.add(reading.picture(TextureFormat::Rgba8Unorm, |value| [(value * 255.0) as u8]));
+        let finely = images.add(reading.picture(TextureFormat::Rgba16Float, |value| {
+            f16::from_f32(value).to_le_bytes()
+        }));
         let shadows = images.add(shadows_picture());
         CloudSheet {
             field,
+            finely,
             shadows,
             reading,
             laid: None,
@@ -280,7 +277,7 @@ impl CloudSheet {
     pub(super) fn laid(&self) -> Option<LaidShadows> {
         self.laid.as_ref().map(|laid| LaidShadows {
             shadows: laid.shadows.clone(),
-            field: self.field.id(),
+            field: self.finely.id(),
             onto: self.shadows.id(),
         })
     }
@@ -308,6 +305,17 @@ impl CloudReading {
             drift: DVec2::ZERO,
             look,
         }
+    }
+
+    /// The noises the field is drawn from, each value as `held` holds it in `format`.
+    fn picture<const BYTES: usize>(
+        &self,
+        format: TextureFormat,
+        held: fn(f32) -> [u8; BYTES],
+    ) -> Image {
+        let noises = (self.noise.iter().zip(self.wet.iter())).zip(self.broad.iter());
+        let values = noises.flat_map(|((&noise, &wet), &broad)| [noise, wet, broad, 1.0]);
+        texture(SHEET, values.flat_map(held).collect(), format)
     }
 
     /// The field thickened as `cover` covers the ground, drifted `drift` over it.
@@ -697,11 +705,6 @@ fn blended(size: u32, at: Vec2, texel: impl Fn(usize) -> f32) -> f32 {
     low + (high - low) * t.y
 }
 
-/// A square picture `size` texels a side, repeating every way and blended between texels.
-fn picture(size: u32, data: Vec<u8>) -> Image {
-    texture(size, data, TextureFormat::Rgba8Unorm)
-}
-
 /// The shadows' texels as the light reads them, how much of it each lets through: all of it until
 /// any are drawn.
 fn shadows_picture() -> Image {
@@ -711,6 +714,7 @@ fn shadows_picture() -> Image {
     image
 }
 
+/// A square picture `size` texels a side, repeating every way and blended between texels.
 fn texture(size: u32, data: Vec<u8>, format: TextureFormat) -> Image {
     let mut image = Image::new(
         Extent3d {
