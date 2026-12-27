@@ -21,6 +21,10 @@ const GROUND: GroundSize = GroundSize {
 const SCATTERS: usize = 20;
 const PLACED: usize = 30;
 const AREA_SCATTERS: usize = 20;
+/// Where the hero stands, and how wide the strip beside it is that no drawn region reaches: the
+/// start must be walkable on any seed, and a rock drawn onto it made the game refuse to load.
+const START: (f64, f64) = (1.0, 1.0);
+const CLEAR: u32 = 4;
 
 /// A chunk's scenery is worked out from the chunk alone: the props an area stands in a chunk, and
 /// those a scatter strews there clear of the ground the area's placed props take, come out the same, bit for bit and in order, as the whole area's
@@ -61,7 +65,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             &Map::open(GROUND.width as usize, GROUND.height as usize),
             json!(scene),
         )
-        .hero("field", 1.0, 1.0)
+        .hero("field", START.0, START.1)
         .load();
     let id = content
         .by_path::<AreaDef>(&path("area", "field"))
@@ -275,7 +279,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
 fn region(rng: &mut Rng, ground: Rect<Meters>) -> Rect<Meters> {
     let half_metres = |rng: &mut Rng, upto: u32| rng.rand_range(0..upto * 2) as f64 / 2.0;
     let origin = Pos::new(
-        ground.origin.x + half_metres(rng, GROUND.width - 1),
+        ground.origin.x + f64::from(CLEAR) + half_metres(rng, GROUND.width - 1 - CLEAR),
         ground.origin.y + half_metres(rng, GROUND.height - 1),
     );
     let room = ground.max() - origin;
