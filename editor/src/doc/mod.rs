@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use engine::core::content::{FolderReader, with_content};
+use engine::core::par;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, AreaModuleKind, GroupId};
 
@@ -22,16 +23,18 @@ use crate::views::area::nodes::SceneBundle;
 use rayon::prelude::*;
 
 pub use derived::Derived;
-pub use edit::{SceneChanges, SceneEdit, node_at, path_of, pointer_of};
+pub use edit::{NodesChanged, SceneChanges, SceneEdit, node_at, path_of, pointer_of};
 pub use ids::NodeId;
 pub use index::NodeGrid;
 
 pub struct SceneDoc {
     bundle: SceneBundle,
     index: Arc<DocIndex>,
+    held: Arc<DocHeld>,
 }
 
-/// How a scene's nodes are known: shared by the documents of bundles whose scenes read alike.
+/// How a scene's nodes are known: shared by the documents of scenes whose nodes lie alike, whatever
+/// each of them is.
 struct DocIndex {
     generation: u32,
     /// Every node, groups before what they hold, so what a group holds follows it.
@@ -39,6 +42,13 @@ struct DocIndex {
     top: Vec<NodeId>,
     modules: Vec<NodeId>,
     groups: Vec<NodeId>,
+}
+
+/// What a scene's nodes are: shared by the documents of bundles whose scenes read alike.
+struct DocHeld {
+    read: u32,
+    /// The reading an edit left this scene from, and the nodes it changed.
+    since: Option<(u32, Arc<NodesChanged>)>,
     kinds: HashMap<AreaModuleKind, Vec<NodeId>>,
     /// How many copies of each saved group the scene holds.
     copies: HashMap<GroupId, usize>,
@@ -70,14 +80,45 @@ impl SceneDoc {
             top: Vec::new(),
             modules: Vec::new(),
             groups: Vec::new(),
-            kinds: HashMap::new(),
-            copies: HashMap::new(),
-            told: OnceLock::new(),
         };
-        index.top = index.ingest(bundle.nodes(), None);
+        let mut held = DocHeld::since(None);
+        index.top = index.ingest(bundle.nodes(), None, &mut held);
         SceneDoc {
             bundle,
             index: Arc::new(index),
+            held: Arc::new(held),
+        }
+    }
+
+    /// The document of `bundle`, whose scene is this one's with `nodes` changed: where none of them
+    /// moved, every node is known as it is here.
+    pub fn changed(&self, bundle: SceneBundle, nodes: Arc<NodesChanged>) -> SceneDoc {
+        let mut held = DocHeld::since(Some((self.read(), nodes.clone())));
+        if !nodes.moves.is_empty() {
+            let doc = SceneDoc::of(bundle);
+            let of = Arc::into_inner(doc.held).expect("a document just made is held once");
+            (held.kinds, held.copies) = (of.kinds, of.copies);
+            return SceneDoc {
+                held: Arc::new(held),
+                ..doc
+            };
+        }
+        (held.kinds, held.copies) = (self.held.kinds.clone(), self.held.copies.clone());
+        for path in &nodes.changed {
+            let Some(id) = self.id_at(path) else {
+                continue;
+            };
+            if let Some(was) = self.module(id) {
+                held.unlist(id, was);
+            }
+            if let Some(SceneNode::Module(now)) = node_at(bundle.nodes(), path) {
+                held.list(id, now);
+            }
+        }
+        SceneDoc {
+            bundle,
+            index: self.index.clone(),
+            held: Arc::new(held),
         }
     }
 
@@ -87,12 +128,24 @@ impl SceneDoc {
         SceneDoc {
             bundle,
             index: self.index.clone(),
+            held: self.held.clone(),
         }
     }
 
-    /// Whether `other` knows its nodes as this one does: a document read from the same scene.
+    /// Whether `other` is a document read from the same scene.
     pub fn reads_as(&self, other: &SceneDoc) -> bool {
+        Arc::ptr_eq(&self.held, &other.held)
+    }
+
+    /// Whether every node of `other` lies where it does here, and is known by the same id.
+    pub fn lies_as(&self, other: &SceneDoc) -> bool {
         Arc::ptr_eq(&self.index, &other.index)
+    }
+
+    /// The nodes changed since the scene read as `was` does, where an edit of that left this one.
+    pub fn since(&self, was: &SceneDoc) -> Option<&NodesChanged> {
+        let (from, nodes) = self.held.since.as_ref()?;
+        (*from == was.read()).then_some(nodes)
     }
 
     /// The bundle the document reads, as its files read when it was read.
@@ -107,7 +160,10 @@ impl SceneDoc {
 
     /// The node at `pointer` in the scene file.
     pub fn id(&self, pointer: &str) -> Option<NodeId> {
-        let path = path_of(pointer)?;
+        self.id_at(&path_of(pointer)?)
+    }
+
+    fn id_at(&self, path: &[usize]) -> Option<NodeId> {
         let (first, inner) = path.split_first()?;
         let mut id = *self.index.top.get(*first)?;
         for &place in inner {
@@ -190,7 +246,7 @@ impl SceneDoc {
 
     /// Every module of the scene of `kind`, in tree order.
     pub fn of_kind(&self, kind: AreaModuleKind) -> impl Iterator<Item = DocModule<'_>> + '_ {
-        self.index
+        self.held
             .kinds
             .get(&kind)
             .into_iter()
@@ -257,7 +313,7 @@ impl SceneDoc {
     }
 
     fn told(&self, reader: &FolderReader) -> &[blake3::Hash] {
-        self.index.told.get_or_init(|| {
+        par::made_once(&self.held.told, || {
             let ids = &self.index.modules;
             ids.par_chunks(64)
                 .flat_map_iter(|ids| {
@@ -277,11 +333,11 @@ impl SceneDoc {
 
     /// Which reading of a scene its nodes are of: the same while the scene reads alike.
     pub fn read(&self) -> u32 {
-        self.index.generation
+        self.held.read
     }
 
     pub fn copies_of(&self, group: GroupId) -> usize {
-        self.index.copies.get(&group).copied().unwrap_or(0)
+        self.held.copies.get(&group).copied().unwrap_or(0)
     }
 
     /// How many modules the scene holds.
@@ -299,7 +355,12 @@ impl SceneDoc {
 impl DocIndex {
     /// Takes in `nodes`, held by `parent`; the ids it gave them. A scene of thousands of nodes is
     /// taken in on the frame of every edit of it, so a node costs no more than its place.
-    fn ingest(&mut self, nodes: &[SceneNode], parent: Option<NodeId>) -> Vec<NodeId> {
+    fn ingest(
+        &mut self,
+        nodes: &[SceneNode],
+        parent: Option<NodeId>,
+        held: &mut DocHeld,
+    ) -> Vec<NodeId> {
         let mut ids = Vec::with_capacity(nodes.len());
         for (place, node) in nodes.iter().enumerate() {
             let id = NodeId {
@@ -317,15 +378,12 @@ impl DocIndex {
             match node {
                 SceneNode::Module(module) => {
                     self.modules.push(id);
-                    self.kinds.entry(module.kind()).or_default().push(id);
-                    if let AreaModule::Group(copy) = module.as_ref() {
-                        *self.copies.entry(copy.based_on).or_default() += 1;
-                    }
+                    held.list(id, module);
                 }
                 SceneNode::Group(group) => {
                     self.groups.push(id);
                     let modules_before = self.modules.len();
-                    let children = self.ingest(&group.children, Some(id));
+                    let children = self.ingest(&group.children, Some(id), held);
                     let descendants = self.entries.len() as u32 - id.index - 1;
                     let entry = &mut self.entries[id.index as usize];
                     entry.children = children;
@@ -336,6 +394,39 @@ impl DocIndex {
             ids.push(id);
         }
         ids
+    }
+}
+
+impl DocHeld {
+    fn since(since: Option<(u32, Arc<NodesChanged>)>) -> DocHeld {
+        DocHeld {
+            read: ids::next_generation(),
+            since,
+            kinds: HashMap::new(),
+            copies: HashMap::new(),
+            told: OnceLock::new(),
+        }
+    }
+
+    fn list(&mut self, id: NodeId, module: &AreaModule) {
+        let alike = self.kinds.entry(module.kind()).or_default();
+        alike.insert(alike.partition_point(|other| *other < id), id);
+        if let AreaModule::Group(copy) = module {
+            *self.copies.entry(copy.based_on).or_default() += 1;
+        }
+    }
+
+    fn unlist(&mut self, id: NodeId, module: &AreaModule) {
+        if let Some(alike) = self.kinds.get_mut(&module.kind())
+            && let Ok(at) = alike.binary_search(&id)
+        {
+            alike.remove(at);
+        }
+        if let AreaModule::Group(copy) = module
+            && let Some(count) = self.copies.get_mut(&copy.based_on)
+        {
+            *count -= 1;
+        }
     }
 }
 

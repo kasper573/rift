@@ -137,6 +137,16 @@ pub enum NodeMove {
 }
 
 impl NodeMove {
+    /// Where the node moved from or to.
+    pub fn at(&self) -> &[usize] {
+        match self {
+            NodeMove::Inserted(at)
+            | NodeMove::Removed(at)
+            | NodeMove::Lifted(at, _)
+            | NodeMove::Landed(at, _) => at,
+        }
+    }
+
     /// How `ops` move nodes about, made in order.
     pub fn of(ops: &[SceneOp]) -> Vec<NodeMove> {
         ops.iter().filter_map(SceneOp::moved).collect()

@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use engine::systems::area::scene::SceneNode;
 
 use super::nodes;
+use crate::doc::{node_at, path_of};
 
 /// A row's eye: open, closed on the row itself, or closed by a folder above it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,8 +24,8 @@ impl Flag {
 /// its node's pointer in the scene.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SceneFlags {
-    /// Only the rows hidden: a scene of thousands of rows is read anew at every edit, and keeps
-    /// none for the rows left as they are.
+    /// Only the rows hidden, so a scene of thousands of rows none of which is costs nothing at an
+    /// edit.
     rows: HashMap<String, Flag>,
     /// How many rows that aren't folders are hidden.
     pub hidden: usize,
@@ -34,32 +35,21 @@ impl SceneFlags {
     /// The flags of `scene` with the rows at `hidden` closed.
     pub fn of(scene: &[SceneNode], hidden: &BTreeSet<String>) -> SceneFlags {
         let mut flags = SceneFlags::default();
-        if hidden.is_empty() {
-            return flags;
-        }
-        let mut folders: Vec<(String, bool)> = Vec::new();
-        nodes::walk(scene, &mut |pointer, node| {
-            while let Some((folder, _)) = folders.last() {
-                if under(pointer, folder) && pointer.len() > folder.len() {
-                    break;
-                }
-                folders.pop();
-            }
-            let inherited = folders.last().is_some_and(|(_, hidden)| *hidden);
-            let flag = match (hidden.contains(pointer), inherited) {
-                (true, _) => Flag::Own,
-                (false, true) => Flag::Inherited,
-                (false, false) => Flag::Off,
+        // A folder comes before what it holds, so what lies under a hidden one is flagged by then.
+        for row in hidden {
+            let Some(node) = path_of(row).and_then(|path| node_at(scene, &path)) else {
+                continue;
             };
-            if nodes::is_group(node) {
-                folders.push((pointer.to_owned(), flag.on()));
-            } else {
-                flags.hidden += usize::from(flag.on());
+            if flags.rows.insert(row.clone(), Flag::Own).is_some() {
+                continue;
             }
-            if flag.on() {
-                flags.rows.insert(pointer.to_owned(), flag);
-            }
-        });
+            flags.hidden += usize::from(!nodes::is_group(node));
+            nodes::walk(node.children(), &mut |pointer, node| {
+                let pointer = format!("{row}/children{pointer}");
+                flags.rows.insert(pointer, Flag::Inherited);
+                flags.hidden += usize::from(!nodes::is_group(node));
+            });
+        }
         flags
     }
 
@@ -76,10 +66,4 @@ impl SceneFlags {
     pub fn keep(&self, path: &[&str]) -> bool {
         path.first().is_none_or(|top| !self.hidden(top))
     }
-}
-
-/// Whether the row `id` is `folder` or lies under it.
-fn under(id: &str, folder: &str) -> bool {
-    id.strip_prefix(folder)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }

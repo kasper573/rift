@@ -2,19 +2,21 @@
 //! folded into a row, and each building opened into its storeys with what stands on them inside it.
 //! It moves nothing in the scene.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use engine::core::content::FolderReader;
 use engine::core::geometry::inside_outline;
 use engine::core::math::Pos;
 use engine::core::units::{Meters, Storey};
 use engine::systems::area::prop::PropId;
-use engine::systems::area::scene::SceneNode;
+use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::{AreaModule, GroupId, LifeKind};
 use engine::systems::build::{BuildingId, FloorId, WallId};
 use engine::systems::way::WayId;
 
 use super::{enclose, nodes, warps};
+use crate::doc::ops::{NodeMove, NodePath};
+use crate::doc::{NodesChanged, SceneDoc, node_at, pointer_of};
 
 /// The row of the group of the ground, last in the list.
 pub(crate) const GROUND: &str = "#ground";
@@ -71,7 +73,7 @@ pub(crate) fn parent_id(pointer: &str) -> String {
 }
 
 /// The rows of a scene, by the folder row holding them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Outline {
     lists: HashMap<String, Vec<String>>,
     /// The folder of each row that isn't listed in the group it is written in.
@@ -125,7 +127,85 @@ impl Outline {
         }
     }
 
+    /// Brings the rows of the scene `was` to those of `now`, which an edit left with `changed`
+    /// changed: only the groups whose rows that can move are listed again.
+    pub(crate) fn follow(
+        &mut self,
+        (was, now): (&SceneDoc, &SceneDoc),
+        changed: &NodesChanged,
+        paths: &FolderReader,
+        folds: bool,
+    ) {
+        let moved = Moved::by(&changed.moves);
+        let mut lists: BTreeSet<&[usize]> = BTreeSet::new();
+        for path in &changed.changed {
+            let nodes = || Some((node_at(was.nodes(), path)?, node_at(now.nodes(), path)?));
+            let (_, holder) = path.split_last().unwrap_or((&0, path));
+            let lists_alike = match &moved {
+                Some(moved) => moved.holds(path),
+                None => nodes().is_some_and(|(was, now_node)| {
+                    lists_alike((was, now_node), group_at(now, holder), paths)
+                }),
+            };
+            if !lists_alike {
+                lists.insert(holder);
+            }
+            // A group stands where the warp in it does.
+            lists.extend(above(now, holder));
+        }
+        if let Some(moved) = &moved {
+            lists.insert(&moved.holder);
+            lists.extend(above(now, &moved.holder));
+        }
+        for holder in &lists {
+            self.forget(&pointer_of(holder), was);
+        }
+        if let Some(moved) = &moved {
+            for (folder, _) in moved.groups(was) {
+                self.forget_all(&folder, was);
+            }
+            for (folder, group) in moved.groups(now) {
+                self.group(&folder, &group.children, paths, folds);
+            }
+        }
+        for holder in lists {
+            self.list(&pointer_of(holder), group_at(now, holder), paths, folds);
+        }
+    }
+
+    /// Lets go of the rows of the group `folder` of `was`, but not of those of the groups in it.
+    fn forget(&mut self, folder: &str, was: &SceneDoc) {
+        for row in self.lists.remove(folder).unwrap_or_default() {
+            self.parents.remove(&row);
+            if !matches!(was.at(&row), Some(SceneNode::Group(_))) {
+                self.forget(&row, was);
+            }
+        }
+    }
+
+    /// Lets go of the rows of the group `folder` of `was` and of every group in it.
+    fn forget_all(&mut self, folder: &str, was: &SceneDoc) {
+        self.forget(folder, was);
+        let children = was.at(folder).map_or(&[][..], SceneNode::children);
+        for (index, node) in children.iter().enumerate() {
+            if nodes::is_group(node) {
+                self.forget_all(&nodes::child(folder, index), was);
+            }
+        }
+    }
+
+    /// The rows of the group `folder`, which holds `nodes`, and of every group in it.
     fn group(&mut self, folder: &str, nodes: &[SceneNode], paths: &FolderReader, folds: bool) {
+        self.list(folder, nodes, paths, folds);
+        for (index, node) in nodes.iter().enumerate() {
+            if let SceneNode::Group(group) = node {
+                self.group(&nodes::child(folder, index), &group.children, paths, folds);
+            }
+        }
+    }
+
+    /// The rows of the group `folder`, which holds `nodes`, but not those of the groups in it.
+    fn list(&mut self, folder: &str, nodes: &[SceneNode], paths: &FolderReader, folds: bool) {
         let pointer = |index: usize| nodes::child(folder, index);
         let buildings: Vec<(usize, Vec<Rooms>)> = nodes
             .iter()
@@ -172,11 +252,6 @@ impl Outline {
                 .collect();
             self.lists.insert(house, opened);
         }
-        for (index, node) in nodes.iter().enumerate() {
-            if let SceneNode::Group(group) = node {
-                self.group(&pointer(index), &group.children, paths, folds);
-            }
-        }
     }
 
     /// The rows the folder `list` shows of the nodes at `indices` of a group.
@@ -208,6 +283,77 @@ impl Outline {
         }
         rows
     }
+}
+
+/// Where an edit moved nodes about: within one group, from one of its nodes on.
+struct Moved {
+    holder: NodePath,
+    from: usize,
+}
+
+impl Moved {
+    fn by(moves: &[NodeMove]) -> Option<Moved> {
+        let ats = moves.iter().map(NodeMove::at);
+        let around = |a: &[usize], b: &[usize]| a.iter().zip(b).take_while(|(a, b)| a == b).count();
+        let first = moves.first()?.at();
+        let depth = (ats.clone())
+            .map(|at| around(first, at).min(at.len().saturating_sub(1)))
+            .min()?;
+        Some(Moved {
+            holder: first[..depth].to_vec(),
+            from: ats.filter_map(|at| at.get(depth)).min().copied()?,
+        })
+    }
+
+    /// Whether the node at `path` is within what moved.
+    fn holds(&self, path: &[usize]) -> bool {
+        let below = path.strip_prefix(&self.holder[..]);
+        below.is_some_and(|below| below.first().is_some_and(|&at| at >= self.from))
+    }
+
+    /// The groups among the nodes of `doc` that moved, by their pointers.
+    fn groups<'a>(&self, doc: &'a SceneDoc) -> impl Iterator<Item = (String, &'a SceneGroup)> {
+        let folder = pointer_of(&self.holder);
+        let nodes = group_at(doc, &self.holder)
+            .iter()
+            .enumerate()
+            .skip(self.from);
+        nodes.filter_map(move |(index, node)| match node {
+            SceneNode::Group(group) => Some((nodes::child(&folder, index), group)),
+            SceneNode::Module(_) => None,
+        })
+    }
+}
+
+/// The nodes the group at `holder` of `doc` holds, those at the top for the scene itself.
+fn group_at<'a>(doc: &'a SceneDoc, holder: &[usize]) -> &'a [SceneNode] {
+    if holder.is_empty() {
+        return doc.nodes();
+    }
+    node_at(doc.nodes(), holder).map_or(&[], SceneNode::children)
+}
+
+/// The group holding the group at `holder`, where buildings beside that one may list it.
+fn above<'a>(doc: &SceneDoc, holder: &'a [usize]) -> Option<&'a [usize]> {
+    let (_, above) = holder.split_last()?;
+    has_buildings(group_at(doc, above)).then_some(above)
+}
+
+fn has_buildings(nodes: &[SceneNode]) -> bool {
+    let is_building = |node: &SceneNode| matches!(node.as_module(), Some(AreaModule::Building(_)));
+    nodes.iter().any(is_building)
+}
+
+/// Whether a node lists as `now` where it listed as `was`, among `siblings`.
+fn lists_alike(
+    (was, now): (&SceneNode, &SceneNode),
+    siblings: &[SceneNode],
+    paths: &FolderReader,
+) -> bool {
+    Alike::of(was) == Alike::of(now)
+        && !has_buildings(std::slice::from_ref(was))
+        && !has_buildings(std::slice::from_ref(now))
+        && (!has_buildings(siblings) || standing(was, paths) == standing(now, paths))
 }
 
 /// The outlines of the rooms of one storey of a building.

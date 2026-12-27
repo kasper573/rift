@@ -26,6 +26,7 @@ use super::shown_hours::KeptHours;
 use super::{AreaSnapshot, shapes, warps};
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
+use crate::doc::SceneDoc;
 use crate::icons::{self, KindIcon};
 use crate::keymap::EditorKey;
 use crate::picker::Dragged;
@@ -105,11 +106,39 @@ pub struct SceneSource<'a> {
 /// What a scene's rows are found from, kept between frames while what it was found from stays.
 #[derive(Default)]
 pub struct SceneKept {
-    outline: Option<((u32, bool), Arc<Outline>)>,
+    outline: Option<KeptOutline>,
     narrowed: Option<Arc<Narrowed>>,
     problems: Option<KeptProblems>,
     pub(super) shares: KeptShares,
     pub(super) hours: KeptHours,
+}
+
+/// The rows of the scene `doc` reads, neighbours of one kind folded where `folds`.
+struct KeptOutline {
+    doc: Arc<SceneDoc>,
+    folds: bool,
+    outline: Arc<Outline>,
+}
+
+impl KeptOutline {
+    /// The rows of `snapshot`'s scene, following from `kept` where an edit of its scene left this one.
+    fn of(snapshot: &AreaSnapshot, folds: bool, kept: Option<KeptOutline>) -> KeptOutline {
+        let (doc, reader) = (&snapshot.doc, &snapshot.reader);
+        let outline = match kept.filter(|kept| kept.folds == folds) {
+            Some(kept) if kept.doc.reads_as(doc) => kept.outline,
+            Some(mut kept) if let Some(changed) = doc.since(&kept.doc) => {
+                let rows = Arc::make_mut(&mut kept.outline);
+                rows.follow((&kept.doc, doc), changed, reader, folds);
+                kept.outline
+            }
+            _ => Arc::new(Outline::of(snapshot.nodes(), reader, folds)),
+        };
+        KeptOutline {
+            doc: doc.clone(),
+            folds,
+            outline,
+        }
+    }
 }
 
 /// What the filter leaves of a scene, kept while neither changes: finding it walks every row.
@@ -155,12 +184,9 @@ impl<'a> SceneSource<'a> {
         kept.problems = Some(problems);
         let needle = filter.trim().to_lowercase();
         // Nothing folds while the rows are narrowed, which lists every hit as it is.
-        let from = (snapshot.doc.read(), needle.is_empty());
-        let outline = match kept.outline.take() {
-            Some((made, outline)) if made == from => outline,
-            _ => Arc::new(Outline::of(snapshot.nodes(), &snapshot.reader, from.1)),
-        };
-        kept.outline = Some((from, outline.clone()));
+        let rows = KeptOutline::of(snapshot, needle.is_empty(), kept.outline.take());
+        let outline = rows.outline.clone();
+        kept.outline = Some(rows);
         let mut source = SceneSource {
             snapshot,
             outline,

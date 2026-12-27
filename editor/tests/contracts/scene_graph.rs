@@ -1,9 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use bevy::math::Vec3;
+use engine::core::math::Rng;
 use engine::core::units::MeterSize;
 
 use editor::app::Editor;
+use editor::doc::SceneDoc;
 use editor::project::RowSelection;
 use editor::tree::{DropAt, TreeDrop, TreeSource};
 use editor::views::area::flags::SceneFlags;
@@ -13,10 +15,10 @@ use editor::views::area::scene_tree::{self, SceneKept, SceneSource};
 use editor::views::area::{AreaSnapshot, drop_gone, placement, view_key};
 use engine::core::content::{ContentFile, write};
 use engine::systems::area::scene::{self, SceneNode, scene_file};
-use engine::systems::area::{AreaDef, AreaModule};
+use engine::systems::area::{AreaDef, AreaModule, AreaModuleKind};
 use engine::systems::registry;
 use serde_json::{Value, json};
-use testkit::{Game, box_footprint, path};
+use testkit::{Game, box_footprint, drawn_seed, path};
 use ui::egui;
 
 use crate::support::{self, Frames, area, group, names, thing};
@@ -444,6 +446,148 @@ fn a_building_opens_into_its_storeys_and_what_stands_on_them() {
     assert_eq!(rows.parent(&storeys[1]), "/0");
 }
 
+/// What an act changes in a scene is taken into what its view keeps of it, so whatever the acts and
+/// however they are taken back, the list, the eyes and the nodes by kind are those of the scene read
+/// afresh.
+#[test]
+fn a_scene_edited_in_a_run_is_listed_as_one_read_afresh() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let stool = |x: f64| json!({ "type": "thing", "prop": path("prop", "stool"), "at": { "x": x, "y": 4.0 } });
+    let house = json!({
+        "type": "building",
+        "building": path("building", "house"),
+        "at": { "x": 4.0, "y": 4.0 },
+        "storeys": [{ "rooms": [[[-4, -4], [4, -4], [4, 4], [-4, 4]]] }, {}]
+    });
+    let game = housing().edit_scene(support::AREA, move |scene| {
+        let cellar = group_json("Cellar", vec![stool(2.0), stool(3.0)]);
+        let inn = vec![
+            stool(3.0),
+            house,
+            stool(4.0),
+            stool(7.0),
+            cellar,
+            stool(5.0),
+        ];
+        let rows = scene.as_array_mut().expect("a scene");
+        rows.extend([
+            stool(1.0),
+            group_json("Inn", inn),
+            stool(6.0),
+            stool(7.0),
+            group_json("Yard", vec![stool(2.0), thing_json("well")]),
+        ]);
+    });
+    let mut editor = open(game, &scratch);
+    let seed = drawn_seed();
+    let mut rng = Rng::new(seed);
+    let mut kept = SceneKept::default();
+    let mut acts = Vec::new();
+    for _ in 0..80 {
+        let snapshot = support::shown(&mut editor, &area());
+        let read = SceneDoc::of(snapshot.doc.bundle().clone());
+        let told = |doc: &SceneDoc| -> Vec<Vec<String>> {
+            let of_kind = |&kind: &AreaModuleKind| {
+                let of_kind = doc.of_kind(kind);
+                of_kind.map(|module| module.pointer.to_owned()).collect()
+            };
+            KINDS.iter().map(of_kind).collect()
+        };
+        assert_eq!(told(&snapshot.doc), told(&read), "{acts:?}, of {seed}");
+        let hidden = |snapshot: &AreaSnapshot| -> BTreeSet<String> {
+            let game = editor
+                .remembered()
+                .and_then(|game| game.scene_rows.get(&snapshot.bundle));
+            game.map(|rows| rows.hidden.clone()).unwrap_or_default()
+        };
+        let flags = SceneFlags::of(snapshot.nodes(), &hidden(&snapshot));
+        assert_eq!(*snapshot.flags, flags, "{acts:?}, of {seed}");
+        let listed = |kept: &mut SceneKept| {
+            let rows = source_kept(&editor, &snapshot, "", kept);
+            let mut listed = Vec::new();
+            let mut under = rows.children("");
+            while let Some(row) = under.pop() {
+                under.extend(rows.children(&row));
+                listed.push((rows.parent(&row), rows.is_folder(&row), row));
+            }
+            listed
+        };
+        assert_eq!(
+            listed(&mut kept),
+            listed(&mut SceneKept::default()),
+            "{acts:?}, of {seed}"
+        );
+        acts.push(act_at_random(&mut editor, &snapshot, &mut rng));
+    }
+}
+
+const KINDS: [AreaModuleKind; 2] = [AreaModuleKind::Thing, AreaModuleKind::Building];
+
+/// Does one thing to the scene of `snapshot` as `rng` has it, telling what.
+fn act_at_random(editor: &mut Editor, snapshot: &AreaSnapshot, rng: &mut Rng) -> String {
+    let mut every = Vec::new();
+    nodes::walk(snapshot.nodes(), &mut |pointer, node| {
+        every.push((pointer.to_owned(), nodes::is_group(node)));
+    });
+    let groups: Vec<&String> = every
+        .iter()
+        .filter(|(_, group)| *group)
+        .map(|(at, _)| at)
+        .collect();
+    let one = rng
+        .choose(&every)
+        .map(|(at, _)| at.clone())
+        .unwrap_or_default();
+    let other = rng
+        .choose(&every)
+        .map(|(at, _)| at.clone())
+        .unwrap_or_default();
+    let folder = rng
+        .choose(&groups)
+        .map_or_else(String::new, |at| (*at).clone());
+    let east = f64::from(rng.rand_range(0..9));
+    let act = rng.rand_range(0..11);
+    let rows = [one.clone()];
+    let mut tree = |change: &mut dyn FnMut(&mut SceneTree)| {
+        nodes::change_scene(editor, &area(), |scene| {
+            nodes::restructure(scene, |tree| change(tree));
+            Some("Change the scene".to_owned())
+        });
+    };
+    match act {
+        0 | 1 => {
+            nodes::change_scene(editor, &area(), |scene| {
+                if let Some(AreaModule::Thing(thing)) = scene.module_mut(&one) {
+                    thing.at.x = east;
+                }
+                Some("Move a thing".to_owned())
+            });
+        }
+        2 => {
+            nodes::change_scene(editor, &area(), |scene| {
+                let name = (east > 4.0).then(|| "Old".to_owned());
+                scene.rename(&one, name)?;
+                Some("Name a node".to_owned())
+            });
+        }
+        3 => tree(&mut |tree| {
+            tree.duplicate(&rows, SceneNode::clone);
+        }),
+        4 => tree(&mut |tree| tree.remove(&rows)),
+        5 => tree(&mut |tree| {
+            tree.move_nodes(&rows, &folder, &Landing::First);
+        }),
+        6 => tree(&mut |tree| {
+            tree.group(&[one.clone(), other.clone()], "Picked");
+        }),
+        7 => tree(&mut |tree| tree.ungroup(std::slice::from_ref(&folder))),
+        8 => scene_tree::toggle_hidden(editor, &area(), &rows),
+        9 => editor.undo(),
+        _ => editor.redo(),
+    }
+    format!("{act} of {one}, {other}, {folder}, {east}")
+}
+
 #[test]
 fn opening_and_closing_rows_leaves_every_file_as_it_was() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
@@ -648,14 +792,17 @@ fn east_of(node: &SceneNode) -> Option<f64> {
 }
 
 fn source<'a>(editor: &Editor, snapshot: &'a AreaSnapshot, filter: &str) -> SceneSource<'a> {
-    SceneSource::new(
-        editor.project.as_ref().expect("a project"),
-        snapshot,
-        &editor.selection,
-        filter,
-        &mut SceneKept::default(),
-        false,
-    )
+    source_kept(editor, snapshot, filter, &mut SceneKept::default())
+}
+
+fn source_kept<'a>(
+    editor: &Editor,
+    snapshot: &'a AreaSnapshot,
+    filter: &str,
+    kept: &mut SceneKept,
+) -> SceneSource<'a> {
+    let project = editor.project.as_ref().expect("a project");
+    SceneSource::new(project, snapshot, &editor.selection, filter, kept, false)
 }
 
 fn open(game: Game, scratch: &tempfile::TempDir) -> Editor {

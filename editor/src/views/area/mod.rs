@@ -1841,14 +1841,23 @@ impl AreaSnapshot {
                     }
                     _ => {
                         let def = nodes::bundle_of(editor, &bundle)?;
+                        let reader = editor.reader()?;
+                        let changed = drawn.as_ref().and_then(|(read_at, drawn)| {
+                            let nodes = project.nodes_changed(&bundle, *read_at)?;
+                            let same_ids = drawn.reader.scope().same_ids(reader.scope());
+                            same_ids.then(|| nodes.clone())
+                        });
                         let doc = match drawn.as_ref().map(|(_, drawn)| &drawn.doc) {
                             Some(doc) if doc.bundle().same(&def) => doc.clone(),
                             Some(doc) if doc.bundle().same_scene(&def) => {
                                 Arc::new(doc.reading(def))
                             }
+                            Some(doc) if let Some(nodes) = changed => {
+                                Arc::new(doc.changed(def, nodes))
+                            }
                             _ => Arc::new(SceneDoc::of(def)),
                         };
-                        (revision, editor.reader()?, doc)
+                        (revision, reader, doc)
                     }
                 };
                 let read = SceneRead {
@@ -2377,7 +2386,7 @@ impl SnapshotParts {
             reader,
             flagged,
         } = read;
-        let flags = match drawn.filter(|drawn| drawn.doc.reads_as(&doc) && drawn.flagged == flagged)
+        let flags = match drawn.filter(|drawn| drawn.doc.lies_as(&doc) && drawn.flagged == flagged)
         {
             Some(drawn) => drawn.flags.clone(),
             None => Arc::new(SceneFlags::of(doc.nodes(), &flagged.hidden)),

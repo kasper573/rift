@@ -37,7 +37,7 @@ pub use typed::IdPaths;
 use rayon::prelude::*;
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -72,9 +72,9 @@ use self::save::{HistoryKept, WriteRefusal, Writing, WritingDone};
 use self::stated::StatedNodes;
 use self::watch::FolderChange;
 use crate::busy::Progress;
-use crate::doc::SceneChanges;
 use crate::doc::history::{SceneOps, SceneStep};
 use crate::doc::ops::NodeMove;
+use crate::doc::{NodesChanged, SceneChanges};
 use crate::inbox::ChannelInbox;
 use crate::landing::PagePlace;
 use crate::meant::KindReach;
@@ -569,6 +569,8 @@ impl AppliedStep {
 pub struct Project {
     pub root: PathBuf,
     nodes_moved: Vec<(String, Vec<NodeMove>)>,
+    /// What the latest edit of each scene changed in it, by its bundle.
+    scenes_changed: HashMap<String, SceneChanged>,
     /// Where the work on the game off the frame is counted.
     pub work: Work,
     pub files: ProjectFiles,
@@ -860,6 +862,7 @@ impl Project {
         progress.doing("Loading the game", None);
         let mut project = Project {
             nodes_moved: Vec::new(),
+            scenes_changed: HashMap::new(),
             work,
             root: root.to_path_buf(),
             loaded: None,
@@ -1675,6 +1678,11 @@ impl Project {
         }
         let were = self.files.clone();
         self.adopt((next, next_reader), problems);
+        for scene in &scenes {
+            if !written_whole.contains(&scene_file(&scene.bundle)) {
+                self.changed_scene(were.revision(), scene);
+            }
+        }
         for change in &mut changes {
             change.same_as = self.files.same_as(&change.file);
         }
@@ -2029,8 +2037,28 @@ impl Project {
         }
         let were = self.files.clone();
         self.adopt((next, reader), problems);
+        for scene in &kept {
+            self.changed_scene(were.revision(), scene);
+        }
         self.note_scenes(kept, &were);
         Some(())
+    }
+
+    /// Notes what an edit of the files at the revision `from` changed in a scene.
+    fn changed_scene(&mut self, from: u64, scene: &SceneChange) {
+        let changed = SceneChanged {
+            from,
+            to: self.files.revision(),
+            nodes: Arc::new(scene.changes.nodes()),
+        };
+        self.scenes_changed.insert(scene.bundle.clone(), changed);
+    }
+
+    /// The nodes of `bundle`'s scene changed since the files stood at the revision `from`, where the
+    /// latest edit is all that was done to them since.
+    pub(crate) fn nodes_changed(&self, bundle: &str, from: u64) -> Option<&Arc<NodesChanged>> {
+        let changed = self.scenes_changed.get(bundle)?;
+        (changed.from == from && changed.to == self.files.revision()).then_some(&changed.nodes)
     }
 
     /// Notes how an edit moved the nodes of `bundle`'s scene about, for whatever knows them by
@@ -2565,6 +2593,13 @@ impl Project {
             None => Vec::new(),
         };
     }
+}
+
+/// What an edit changed in a scene, and the revisions of the files before and after it.
+struct SceneChanged {
+    from: u64,
+    to: u64,
+    nodes: Arc<NodesChanged>,
 }
 
 /// What the step that takes in the model `file` another program saved is labelled.

@@ -81,6 +81,31 @@ impl SceneChanges {
     pub fn is_empty(&self) -> bool {
         self.undo.is_empty()
     }
+
+    /// Which nodes the edit moved, made or changed.
+    pub(crate) fn nodes(&self) -> NodesChanged {
+        let mut moved = 0;
+        let mut renamed = Vec::new();
+        for op in &self.redo {
+            moved += usize::from(op.moved().is_some());
+            if let SceneOp::Rename { at, .. } = op {
+                renamed.push((moved, at.clone()));
+            }
+        }
+        let mut changed = standing(renamed, &self.moves);
+        changed.extend(self.touched.iter().cloned());
+        NodesChanged {
+            moves: self.moves.clone(),
+            changed,
+        }
+    }
+}
+
+/// Which nodes of a scene an edit left otherwise, for what is kept of the scene to follow it.
+pub struct NodesChanged {
+    pub moves: Vec<NodeMove>,
+    /// Where those it made, changed or named otherwise stand after it.
+    pub changed: Vec<NodePath>,
 }
 
 /// The nodes as the edit has left them so far: changed only through the edit, so every change is
