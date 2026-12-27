@@ -882,7 +882,12 @@ fn pending(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<(Kind, 
 
 /// What the gesture in hand, or the next one from under the pointer, would lay: none where no
 /// card is held, the pointer is off the ground, or the card works by strokes of a ring.
-pub fn would_lay(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Laid> {
+pub fn would_lay<'a>(editor: &Editor, view_key: &str, frame: &'a AreaFrame) -> Option<&'a Laid> {
+    let laid = (frame.would_lay).get_or_init(|| would_lay_now(editor, view_key, frame));
+    laid.as_ref()
+}
+
+fn would_lay_now(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Laid> {
     let (kind, gesture) = pending(editor, view_key, frame)?;
     let gesture = gesture?;
     let view = editor.views.area.view(view_key);
@@ -1008,7 +1013,7 @@ pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostS
             }
         }
         Err(Refused(why)) => GhostSaid {
-            label: why,
+            label: why.clone(),
             notes: Vec::new(),
             refused: true,
             takes_away: held.take_away,

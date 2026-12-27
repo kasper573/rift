@@ -61,7 +61,7 @@ pub(super) fn show_again(editor: &mut Editor, view_key: &str, frame: &AreaFrame)
     };
     let now = project.files.step();
     let view = editor.views.area.view_mut(view_key);
-    if !frame.behind || view.grounds.sought == Some(now) {
+    if view.grounds.sought == Some(now) || project.holds(&frame.bundle) {
         return;
     }
     view.grounds.sought = Some(now);

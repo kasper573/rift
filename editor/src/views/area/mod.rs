@@ -618,6 +618,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
         labels: AreaLabels::default(),
         keys,
         in_hand: OnceCell::new(),
+        would_lay: OnceCell::new(),
     };
     if shown::probed(ui.ctx()) {
         shown::stage(
@@ -1791,6 +1792,8 @@ pub struct AreaFrame<'a> {
     pub keys: bool,
     /// What the card in hand would stand, once asked for.
     in_hand: OnceCell<InHand>,
+    /// What it would lay, once asked for: its gesture may be held against much of the scene.
+    would_lay: OnceCell<Option<draw::Laid>>,
 }
 
 impl Deref for AreaFrame<'_> {

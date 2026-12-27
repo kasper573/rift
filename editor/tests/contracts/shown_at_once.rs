@@ -11,7 +11,9 @@ use editor::project::{ContentEdit, json_bytes};
 use editor::row_form;
 use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
-use editor::views::area::brush::{Brush, PlayedOn, SculptMode, Stroke, StrokeKind, commit};
+use editor::views::area::brush::{
+    Brush, HeldStroke, PlayedOn, SculptMode, Stroke, StrokeKind, commit,
+};
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind, ReadyCard};
 use editor::views::area::viewport::Request;
@@ -1111,6 +1113,53 @@ fn a_run_of_edits_shows_on_the_way_and_ends_on_the_last() {
     }
     window.frame(&mut editor, Vec::new());
     assert_eq!(shown(&editor), at(6), "the last of them");
+}
+
+/// A stroke taken back, or made again, shows the ground as it was on the next frame, and no other
+/// ground on any frame until the area stands with it.
+#[test]
+fn a_stroke_taken_back_or_made_again_shows_its_ground_at_once() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(yard(), &scratch);
+    editor.open_path(&area());
+    let mut window = Window::tall();
+    window.frame(&mut editor, Vec::new());
+    let hill = Pos::new(20.0, 50.0);
+    let shown = |editor: &Editor| {
+        let asked = asked(editor);
+        let stroked = asked.stroke.as_ref().map(|stroke| &stroke.ground.heights);
+        (stroked.unwrap_or(&asked.picture.area.heights)).height_at(hill)
+    };
+    let stood = |editor: &Editor| asked(editor).picture.area.heights.height_at(hill);
+
+    let flat = shown(&editor);
+    let mut raises = HeldStroke::new(StrokeKind::Sculpt(SculptMode::Raise));
+    raises.dab(&Brush::default(), hill, 0.5);
+    raises.end();
+    let view = editor.views.area.view_mut(&view_key(&area()));
+    view.held_strokes.push_back(raises);
+    window.frame(&mut editor, Vec::new());
+    support::settled(&mut editor);
+    window.frame(&mut editor, Vec::new());
+    let raised = stood(&editor);
+    assert!(raised > flat, "{raised:?}");
+
+    type Step = fn(&mut Editor);
+    for (what, step, ground) in [
+        ("taken back", Editor::undo as Step, flat),
+        ("made again", Editor::redo, raised),
+        ("taken back again", Editor::undo, flat),
+    ] {
+        step(&mut editor);
+        window.pass(&mut editor, Vec::new());
+        assert_eq!(shown(&editor), ground, "{what}: on the next frame");
+        let work = editor.work.clone();
+        support::come(&work, what, || {
+            window.pass(&mut editor, Vec::new());
+            assert_eq!(shown(&editor), ground, "{what}: until the area stands so");
+            (stood(&editor) == ground).then_some(())
+        });
+    }
 }
 
 /// What the last view drawn asks its stage for.
