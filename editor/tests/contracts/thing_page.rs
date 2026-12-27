@@ -4,12 +4,15 @@
 use editor::app::Editor;
 use editor::forms;
 use editor::lists;
-use editor::project::ContentEdit;
+use editor::project::{ContentEdit, RowSelection};
 use editor::row_form;
 use editor::rows;
 use editor::schema::{self, SchemaKind, SchemaShapes};
-use engine::core::content::{SchemaMark, fields_file};
+use editor::tabs::EditorPage;
+use editor::views::area::scene_tree;
+use engine::core::content::{ContentFile, SchemaMark, fields_file};
 use engine::core::vfx::Stage;
+use engine::systems::area::AreaDef;
 use engine::systems::area::prop::PropLight;
 use serde_json::{Map, Value, json};
 use testkit::{Game, chain, path, script, told};
@@ -17,8 +20,8 @@ use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 use ui::glyph::phosphor;
 
-use crate::page::{Page, Sheet, file_of};
-use crate::support::{self, Frames, Window, click, wheel_down};
+use crate::page::{Page, Sheet, file_of, node};
+use crate::support::{self, Frames, Window, area, click, wheel_down};
 use crate::valley::valley;
 
 const BASE: &str = "burning";
@@ -391,6 +394,208 @@ fn a_value_that_cannot_be_stays_in_its_box_and_never_reaches_the_file() {
         assert!(page.drawn.rect(held).is_some(), "{:?}", page.drawn);
         assert!(page.drawn.rect(typed).is_none(), "{:?}", page.drawn);
     }
+}
+
+/// It moves with that value, and goes once another stands in its place or none does.
+#[test]
+fn what_cannot_be_belongs_to_the_value_it_was_typed_over() {
+    const WRONG: &str = "zzz +";
+    let shows = |page: &Page| -> Vec<String> {
+        let lines = page.formulas.iter().filter(|line| line.text == WRONG);
+        lines.map(|line| line.pointer.clone()).collect()
+    };
+    let type_wrong = |page: &mut Page, editor: &mut Editor, pointer: &str| {
+        let mut lines = page.formulas.iter();
+        let line = lines.find(|line| line.pointer == pointer);
+        let at = line.expect("its box").rect.center();
+        page.type_at(editor, at, WRONG);
+        assert_eq!(shows(page), [pointer]);
+    };
+    let remove = |page: &mut Page, editor: &mut Editor, list: &str, index: usize| {
+        let mut lists = page.thing.lists.iter();
+        let list = lists.find(|shown| shown.pointer == list).expect("the list");
+        let cross = list.rows[index].marks.remove.expect("its cross");
+        page.click(editor, cross.center());
+    };
+    let nowhere: [&str; 0] = [];
+
+    let ware = |item: &str| {
+        let coin = json!([{ "item": path("item", "coin") }]);
+        json!({ "item": path("item", item), "price": coin })
+    };
+    let stall = |wares: [&str; 2]| {
+        let wares = wares.map(ware);
+        let stall = json!({ "name": "Stall", "sells": wares });
+        let game = support::game()
+            .resource("coin", 100)
+            .resource("ore", 100)
+            .resource("coal", 100);
+        game.row("shop", "stall", stall)
+    };
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(stall(["ore", "coal"]), &scratch);
+    let editor = &mut editor;
+    let mut page = Page::of(editor, "shop", "stall");
+    type_wrong(&mut page, editor, "/sells/1/requires");
+    remove(&mut page, editor, "/sells", 0);
+    assert_eq!(shows(&page), ["/sells/0/requires"], "one above is removed");
+    type_wrong(&mut page, editor, "/sells/0/requires");
+    editor.undo();
+    page.settle(editor);
+    assert_eq!(shows(&page), ["/sells/1/requires"], "and is back");
+    remove(&mut page, editor, "/sells", 1);
+    assert_eq!(shows(&page), nowhere, "its own is removed");
+    editor.undo();
+    page.settle(editor);
+    assert_eq!(shows(&page), nowhere, "what was typed isn't of the game");
+    type_wrong(&mut page, editor, "/sells/0/requires");
+    remove(&mut page, editor, "/sells", 0);
+    assert_eq!(shows(&page), nowhere, "another takes its place");
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open_as_is(stall(["ore", "ore"]), &scratch);
+    let editor = &mut editor;
+    let mut page = Page::of(editor, "shop", "stall");
+    type_wrong(&mut page, editor, "/sells/0/requires");
+    remove(&mut page, editor, "/sells", 0);
+    assert_eq!(page.file(editor)["sells"], json!([ware("ore")]));
+    assert_eq!(shows(&page), nowhere, "one just like it takes its place");
+
+    let given = script(json!({
+        "talk": { "when_talked_to": {}, "to": { "next": "heal" } },
+        "heal": { "heal": { "amount": "full", "who": { "type": "creature" } } },
+    }));
+    let game = support::game().npc("bram", 8.0, json!({ "script": given }));
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    let editor = &mut editor;
+    let mut page = Page::of(editor, "npc", "bram");
+    let who = "/script/nodes/heal/heal/who";
+    let pick = |page: &mut Page, editor: &mut Editor, word: &str| {
+        let head = node(&page.thing, word).rect.center_top() + egui::vec2(0.0, 18.0);
+        page.click(editor, head);
+    };
+    pick(&mut page, editor, "heal");
+    for held in ["another", "the same"] {
+        type_wrong(&mut page, editor, who);
+        let mut hands = node(&page.thing, "when_talked_to").hands.iter();
+        let player = hands.find(|handed| handed.name == "player");
+        let from = player.expect("whom it hands on").at;
+        let mut lines = page.formulas.iter();
+        let onto = lines.find(|line| line.pointer == who).expect("its box");
+        let onto = onto.rect.center();
+        let button = |at: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for event in [
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            egui::Event::PointerMoved(from.lerp(onto, 0.5)),
+            egui::Event::PointerMoved(onto),
+            button(onto, false),
+        ] {
+            page.run(editor, vec![event]);
+            page.settle(editor);
+        }
+        assert_eq!(page.file(editor).pointer(who), Some(&told("player")));
+        assert_eq!(shows(&page), nowhere, "{held} is let go on it");
+        pick(&mut page, editor, "heal");
+        assert_eq!(shows(&page), nowhere, "{held} is let go on it");
+    }
+    type_wrong(&mut page, editor, who);
+    editor.undo();
+    page.settle(editor);
+    assert_eq!(shows(&page), nowhere, "what it was typed over is undone");
+    editor.redo();
+    page.settle(editor);
+    assert_eq!(shows(&page), nowhere, "and done again");
+    type_wrong(&mut page, editor, who);
+    pick(&mut page, editor, "heal");
+    page.press(editor, Key::Delete, Modifiers::NONE);
+    assert!(page.file(editor).pointer(who).is_none());
+    pick(&mut page, editor, "when_talked_to");
+    page.press(editor, Key::Slash, Modifiers::COMMAND);
+    page.pick(editor, "Heal");
+    let mut lines = page.formulas.iter();
+    assert!(lines.any(|line| line.pointer == who), "one goes by its key");
+    assert_eq!(shows(&page), nowhere, "one of its kind is added");
+
+    let given = script(json!({
+        "talk": { "when_talked_to": {}, "to": { "next": "dialogue" } },
+        "dialogue": { "dialogue": {
+            "text": "Welcome!",
+            "answers": [{ "label": "A bed." }, { "label": "Goodbye." }],
+        } },
+    }));
+    let answers = "/script/nodes/dialogue/dialogue/answers";
+    for (typed, left) in [(0, None), (1, Some(format!("{answers}/0/requires")))] {
+        let game = support::game().npc("bram", 8.0, json!({ "script": given }));
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut editor = support::open(game, &scratch);
+        let editor = &mut editor;
+        let mut page = Page::of(editor, "npc", "bram");
+        page.click_on(editor, ["A bed.", "Goodbye."][typed]);
+        page.press(editor, Key::Enter, Modifiers::ALT);
+        type_wrong(&mut page, editor, &format!("{answers}/{typed}/requires"));
+        remove(&mut page, editor, answers, 0);
+        assert_eq!(
+            shows(&page),
+            Vec::from_iter(left),
+            "typed on answer {typed}"
+        );
+        if typed == 0 {
+            page.click_on(editor, "Goodbye.");
+            page.press(editor, Key::Enter, Modifiers::ALT);
+            assert_eq!(page.formulas.len(), 1, "the condition of what is left");
+            assert_eq!(shows(&page), nowhere);
+        }
+    }
+
+    let thing = |lift: f64| {
+        let at = json!({ "x": 2.0 * lift, "y": 4.0 });
+        json!({ "type": "thing", "prop": path("prop", "crate"), "at": at, "lift": lift })
+    };
+    let scene = json!([thing(1.0), thing(2.0), thing(3.0)]);
+    let game = support::game()
+        .prop("crate", testkit::box_footprint(1.0, 1.0))
+        .edit_scene(support::AREA, |things| *things = scene);
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    let editor = &mut editor;
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    let mut window = Window::tall();
+    support::shown(editor, &area());
+    let lift_of = |window: &mut Window, editor: &mut Editor, node: &str| {
+        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
+        window.frame(editor, Vec::new());
+        let fields = window.told(editor).thing.expect("its panel").fields;
+        let at = format!("{node}/lift");
+        let lift = fields.into_iter().find(|field| field.pointer == at);
+        lift.expect("how high it hangs")
+    };
+    let lift = lift_of(&mut window, editor, "/1").rect.center();
+    window.click_at(editor, lift, egui::PointerButton::Primary);
+    window.press(editor, Key::A, Modifiers::COMMAND);
+    window.type_text(editor, "many");
+    window.press(editor, Key::Enter, Modifiers::NONE);
+    let mut stands = |editor: &mut Editor| {
+        ["/0", "/1"].map(|node| lift_of(&mut window, editor, node).refused.is_some())
+    };
+    assert_eq!(stands(editor), [false, true]);
+    let snapshot = support::shown(editor, &area());
+    scene_tree::delete_rows(editor, &snapshot, &["/0".to_owned()]);
+    support::settled(editor);
+    assert_eq!(
+        stands(editor),
+        [true, false],
+        "what stood before it is deleted"
+    );
+    editor.undo();
+    support::settled(editor);
+    assert_eq!(stands(editor), [false, true], "and is back");
 }
 
 #[test]

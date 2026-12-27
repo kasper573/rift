@@ -400,7 +400,6 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let Some(mut value) = editor.fields_json(key) else {
         return;
     };
-    follow_rows(editor, key, &value);
     let whole = editor.whole_script();
     let shapes = editor.shapes;
     let root = shapes.shape_of(table);
@@ -709,19 +708,10 @@ fn apart(
     }
 }
 
-/// Has what is open and folded on the page of the thing at `key` be so of the same rows in `now`,
-/// the thing as it stands.
-fn follow_rows(editor: &mut Editor, key: &str, now: &Value) {
-    if let Some(project) = &editor.project {
-        let revision = project.files.revision();
-        editor.form.follow_rows(key, now, revision);
-    }
-}
-
 /// Unfolds every card of the page of the thing at `key` that holds what is at `pointer`.
 pub(crate) fn unfold_to(editor: &mut Editor, key: &str, pointer: &str) {
-    if let Some(now) = editor.fields_json(key) {
-        follow_rows(editor, key, &now);
+    if let Some(project) = &editor.project {
+        editor.form.follow(project, key);
     }
     let ends = pointer.match_indices('/').map(|(at, _)| at).skip(1);
     for end in ends.chain([pointer.len()]) {

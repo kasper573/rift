@@ -12,7 +12,7 @@ use engine::systems::dialogue::text::LineTakes;
 use engine::systems::item::sounds::ItemSoundsDef;
 use serde_json::{Map, Value};
 use strum::VariantArray;
-use ui::draft::{Typed, draft_of, typed};
+use ui::draft::{Typed, clear_draft, draft_of, typed};
 use ui::egui::{self, Ui};
 use ui::field::{self as control, Choice, FieldRoom};
 use ui::glyph::{self, Mark};
@@ -20,8 +20,8 @@ use ui::input::{InputField, text_area};
 use ui::{colour, controls, face, menu, theme, words};
 
 use super::{
-    FormAction, FormChange, FormCx, as_type, choices, counted, error_line, lists, name_in, object,
-    several,
+    CommittedText, FormAction, FormChange, FormCx, as_type, choices, counted, error_line, lists,
+    name_in, object, several,
 };
 use crate::body_names::{self, MoveCoverage, NameKind};
 use crate::keymap::EditorKey;
@@ -530,7 +530,14 @@ pub(crate) fn kept_typed(
     path: &str,
     show: impl FnOnce(&mut Ui, &mut String, bool) -> egui::Response,
 ) -> Option<String> {
-    let refused = cx.state.typed.get(path).cloned();
+    if let Some(gone) = cx.state.gone_from(path, held) {
+        if draft_of(ui, id).is_some_and(|draft| draft == gone) {
+            clear_draft(ui, id);
+        }
+        // What was wrong is told by more of the page than its box.
+        ui.ctx().request_repaint();
+    }
+    let refused = cx.state.typed.get(path).map(|refused| refused.text.clone());
     let shown = refused.as_deref().unwrap_or(held);
     let mut drawn = None;
     let ended = typed(ui, id, shown, |ui, draft| {
@@ -557,7 +564,11 @@ pub(crate) fn kept_typed(
         Typed::Committed(text) => {
             let confirmed = ui.input(|input| EditorKey::Confirm.pressed(input));
             cx.state.confirmed = confirmed.then(|| path.to_owned());
-            cx.state.committed = Some((path.to_owned(), text.clone()));
+            cx.state.committed = Some(CommittedText {
+                at: path.to_owned(),
+                text: text.clone(),
+                over: held.to_owned(),
+            });
             Some(text)
         }
         Typed::Pending => None,

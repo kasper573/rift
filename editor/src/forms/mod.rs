@@ -15,6 +15,7 @@ mod takers;
 mod terms;
 mod values;
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::ops::BitOrAssign;
 use std::sync::Arc;
@@ -54,11 +55,13 @@ pub(crate) use self::terms::{EntryTerms, Floated, LentValue, OfferedField, PageT
 pub use self::values::metres;
 pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
+use crate::doc::ops::{NodeMove, NodePath, follow_through};
+use crate::doc::{path_of, pointer_of};
 use crate::does::field::ValueInHand;
 use crate::does::{BoostAmount, PageScript, ScriptView};
 use crate::landing::{self, ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
-use crate::project::{FileBytes, Project, ProjectFiles};
+use crate::project::{FileBytes, Project, ProjectFiles, file_pointer};
 use crate::rules::ListHome;
 use crate::schema::{self, SchemaKind, SchemaShapes};
 use crate::shown::{self, ShownField};
@@ -368,6 +371,9 @@ impl<'a> FormCx<'a> {
     pub(crate) fn editing(mut self, table: &str, key: Option<&str>) -> FormCx<'a> {
         self.row_table = Some(table.to_owned());
         self.row_key = key.map(str::to_owned);
+        if let Some(key) = key {
+            self.state.follow(self.project, key);
+        }
         self.load_errors = match (self.report, key) {
             (Some(report), Some(key)) => crate::project::errors_in(report, &fields_file(key))
                 .into_iter()
@@ -412,6 +418,9 @@ impl<'a> FormCx<'a> {
 
     /// Draws the form as the page of `several` things of one kind, `width` wide.
     pub(crate) fn page_of_several(mut self, several: Arc<SeveralThings>, width: f32) -> FormCx<'a> {
+        let key = several.paths().collect::<Vec<_>>().join("\n");
+        let revision = Some(self.project.files.revision());
+        (self.state).follow_rows((&key, ""), revision, || Some(several.shown()));
         self.several = Some(several);
         self.is_page = true;
         self.room = room_for(width);
@@ -427,6 +436,9 @@ impl<'a> FormCx<'a> {
     /// Has the form be that of `module`, which stands in a scene, or will, at `path` of the form.
     pub(crate) fn places(&mut self, module: &AreaModule, path: &str) {
         let written = self.project.reader().to_json(module).ok();
+        let key = self.row_key.as_deref().unwrap_or_default();
+        let revision = (!self.unwritten).then(|| self.project.files.revision());
+        (self.state).follow_rows((key, path), revision, || written.as_ref());
         self.placed = written.map(|written| PlacedModule {
             at: path.to_owned(),
             written: Arc::new(written),
@@ -461,7 +473,7 @@ impl<'a> FormCx<'a> {
 
     /// Forgets what was typed at `path` and why it couldn't be, as a box that closes on it does.
     pub(crate) fn forget(&mut self, path: &str) {
-        self.state.accept(path);
+        self.state.let_go(path);
     }
 
     /// Whether what the keys take away or copy is the row at `index` of `list`, though nothing has
@@ -561,11 +573,17 @@ pub struct FormState {
     /// The reasons brought in sight where they are told, by the pointer each is told at.
     told: HashMap<String, (String, ComesInSight)>,
     /// What was typed at each of them, which its box goes on showing.
-    typed: HashMap<String, String>,
+    typed: HashMap<String, RefusedText>,
+    /// The revision of the files at which the game took back the change refused at each pointer:
+    /// taking it back is no act on what stands there.
+    taken_back: HashMap<String, u64>,
+    /// What was refused at each pointer and stands there no longer, which its box may still hold as
+    /// it has the keyboard.
+    gone: HashMap<String, String>,
     /// The box last confirmed, which keeps the keyboard when what it holds is refused.
     confirmed: Option<String>,
     /// What a box was left with as the change in hand was typed, by the pointer the box is at.
-    committed: Option<(String, String)>,
+    committed: Option<CommittedText>,
     pub folded: HashSet<String>,
     pub unfolded: HashSet<String>,
     followed: FollowedRows,
@@ -619,6 +637,22 @@ pub struct FormState {
     several: Option<OfFiles<Vec<String>, Option<Arc<SeveralThings>>>>,
     script: Option<OfFiles<(String, String, u64), Arc<PageScript>>>,
     terms: Option<OfFiles<(String, u64), Arc<PageTerms>>>,
+}
+
+/// What was typed in a box and refused, which belongs to the value it was typed over: it moves
+/// with it, and goes once another stands there or none does.
+struct RefusedText {
+    text: String,
+    /// That value as the box shows it: none until the box is drawn with it.
+    over: Option<String>,
+}
+
+/// What a box was left with.
+pub(crate) struct CommittedText {
+    at: String,
+    text: String,
+    /// The value it was typed over, as the box shows it.
+    over: String,
 }
 
 /// A step made in a form, which the game has yet to load with.
@@ -680,6 +714,8 @@ impl FormState {
         self.errors.clear();
         self.told.clear();
         self.typed.clear();
+        self.taken_back.clear();
+        self.gone.clear();
         self.added = None;
         self.add_refused = None;
         self.made_last = None;
@@ -716,8 +752,8 @@ impl FormState {
     /// What was typed for the change at `changed`, where it was typed in a box; no change is in
     /// hand after.
     pub(crate) fn take_typed(&mut self, changed: &str) -> Option<String> {
-        let (at, text) = self.committed.take()?;
-        (at == changed).then_some(text)
+        let typed = self.committed.take()?;
+        (typed.at == changed).then_some(typed.text)
     }
 
     /// The object or the list whose adder the change at `changed` was made at, where it was made
@@ -747,12 +783,83 @@ impl FormState {
         Some(format!("{}: refused · {}", refused.label, refused.reason))
     }
 
-    /// Has the cards and rows open and folded of the thing at `key` go with their rows, where the
-    /// files at `revision` have the thing as `now`.
-    pub(crate) fn follow_rows(&mut self, key: &str, now: &Value, revision: u64) {
-        let kept = [&mut self.folded, &mut self.unfolded];
-        for added in self.followed.follow((key, now), revision, kept) {
-            self.unfolded.insert(format!("{key}{added}"));
+    /// Has what is kept of the page of the thing at `key` by where it stands go with it, as the
+    /// files have the thing now.
+    pub(crate) fn follow(&mut self, project: &Project, key: &str) {
+        let revision = project.files.revision();
+        self.follow_rows((key, ""), Some(revision), || project.laid_json(key));
+    }
+
+    /// The same of what stands at `at` of the page of `key`, which is `now` as the files at
+    /// `revision` have it, or stands in none yet.
+    fn follow_rows<Held: Borrow<Value>>(
+        &mut self,
+        (key, at): (&str, &str),
+        revision: Option<u64>,
+        now: impl FnOnce() -> Option<Held>,
+    ) {
+        let page = format!("{key}{at}");
+        let Some(change) = self.followed.follow(&page, revision, now) else {
+            return;
+        };
+        for places in [&mut self.folded, &mut self.unfolded] {
+            *places = std::mem::take(places)
+                .into_iter()
+                .filter_map(|place| within(&page, place, |place| change.place_now(place)))
+                .collect();
+        }
+        for added in &change.opened {
+            self.unfolded.insert(format!("{page}{added}"));
+        }
+        let taken_back = std::mem::take(&mut self.taken_back);
+        self.move_refused(|place| {
+            if revision.is_some() && taken_back.get(&place).copied() == revision {
+                return Some(place);
+            }
+            within(at, place, |place| change.sure_place_now(place))
+        });
+        self.taken_back = taken_back;
+    }
+
+    /// Has what was refused of the nodes of the scene of `bundle` go with them as `moves` moved
+    /// them.
+    pub(crate) fn follow_nodes(&mut self, bundle: &str, moves: &[NodeMove]) {
+        let within = file_pointer(bundle, "");
+        self.move_refused(|place| {
+            let Some(at) = place.strip_prefix(&within) else {
+                return Some(place);
+            };
+            let Some((node, field)) = node_and_field(at) else {
+                return Some(place);
+            };
+            let node = pointer_of(&follow_through(moves, &node)?);
+            Some(format!("{within}{node}{field}"))
+        });
+        self.followed.forget(bundle);
+    }
+
+    /// Has each value that couldn't be, with why and what was typed for it, stand where `stands`
+    /// says that what stood there does now, and forgets those it says are gone.
+    fn move_refused(&mut self, stands: impl Fn(String) -> Option<String>) {
+        fn moved<Kept>(
+            kept: &mut HashMap<String, Kept>,
+            stands: impl Fn(String) -> Option<String>,
+        ) {
+            *kept = std::mem::take(kept)
+                .into_iter()
+                .filter_map(|(place, kept)| Some((stands(place)?, kept)))
+                .collect();
+        }
+        moved(&mut self.errors, &stands);
+        moved(&mut self.told, &stands);
+        for (place, typed) in std::mem::take(&mut self.typed) {
+            let now = stands(place.clone());
+            if now.as_ref() != Some(&place) {
+                self.gone.insert(place, typed.text.clone());
+            }
+            if let Some(now) = now {
+                self.typed.insert(now, typed);
+            }
         }
     }
 
@@ -761,12 +868,14 @@ impl FormState {
         self.made_last = Some(made);
     }
 
-    /// Tells `reason`, why the game took back the step called `label`, where the page in front
-    /// made it: whether an adder made it, which then says all there is to say.
-    pub(crate) fn refuse_made(&mut self, label: &str, reason: &str) -> bool {
+    /// Tells `reason`, why the game took back the step called `label`, which left the files at
+    /// `revision`, where the page in front made it: whether an adder made it, which then says all
+    /// there is to say.
+    pub(crate) fn refuse_made(&mut self, label: &str, reason: &str, revision: u64) -> bool {
         let Some(made) = self.made_last.take().filter(|made| made.label == label) else {
             return false;
         };
+        self.took_back(&made.changed, revision);
         if let Some(typed) = made.typed {
             self.refuse(&made.changed, typed, reason.to_owned());
             return true;
@@ -810,14 +919,44 @@ impl FormState {
 
     /// Keeps `text` in the box at `path`, which can't be for `reason`.
     pub fn refuse(&mut self, path: &str, text: String, reason: String) {
-        self.typed.insert(path.to_owned(), text);
+        let typed = self.committed.as_ref().filter(|typed| typed.at == path);
+        let over = typed.map(|typed| typed.over.clone());
+        self.typed
+            .insert(path.to_owned(), RefusedText { text, over });
         self.errors.insert(path.to_owned(), reason);
         self.told.remove(path);
+        self.gone.remove(path);
+    }
+
+    /// Notes that the game took back what was done at `pointer`, which left the files at
+    /// `revision`.
+    pub(crate) fn took_back(&mut self, pointer: &str, revision: u64) {
+        self.taken_back.insert(pointer.to_owned(), revision);
+    }
+
+    /// The text refused at `path` that is there no longer, as the box there, which is to show
+    /// `held`, is told once.
+    fn gone_from(&mut self, path: &str, held: &str) -> Option<String> {
+        if let Some(refused) = self.typed.get_mut(path)
+            && refused.over.get_or_insert_with(|| held.to_owned()) != held
+        {
+            self.let_go(path);
+        }
+        self.gone.remove(path)
+    }
+
+    /// Forgets what was refused at `path`, where something else is put.
+    fn let_go(&mut self, path: &str) {
+        if let Some(refused) = self.typed.remove(path) {
+            self.gone.insert(path.to_owned(), refused.text);
+        }
+        self.accept(path);
     }
 
     pub(crate) fn accept(&mut self, path: &str) {
         self.typed.remove(path);
         self.errors.remove(path);
+        self.taken_back.remove(path);
     }
 
     /// Which of its files states each value of the thing at `path`, worked out once for the files
@@ -885,6 +1024,24 @@ impl FormState {
             self.unfolded.insert(folds.to_owned());
         }
     }
+}
+
+/// What was kept at `place`, by where what stood within `root` stands `now`: none where that is
+/// gone.
+fn within(root: &str, place: String, now: impl FnOnce(&str) -> Option<String>) -> Option<String> {
+    match place.strip_prefix(root).filter(|at| at.starts_with('/')) {
+        Some(at) => Some(format!("{root}{}", now(at)?)),
+        None => Some(place),
+    }
+}
+
+/// The node of a scene that `at` leads into, and the place in it: none for a place in no node.
+fn node_and_field(at: &str) -> Option<(NodePath, &str)> {
+    let ends = at.match_indices('/').map(|(end, _)| end).skip(1);
+    let nodes = ends.chain([at.len()]);
+    nodes
+        .filter_map(|end| Some((path_of(&at[..end])?, &at[end..])))
+        .last()
 }
 
 pub enum FormAction {

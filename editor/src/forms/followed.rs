@@ -1,10 +1,13 @@
 //! What is kept of the rows of a thing by where they stand, moved along with each row as the
 //! thing changes: by an act on its page, an undo or another program.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Borrow;
+use std::collections::HashMap;
 
 use engine::core::content::locate;
 use serde_json::Value;
+
+use super::several::without_shape;
 
 /// The things whose pages were drawn, each as it stood then.
 #[derive(Default)]
@@ -15,8 +18,17 @@ pub(super) struct FollowedRows {
 }
 
 struct SeenThing {
-    revision: u64,
+    /// None while it stands in no file.
+    revision: Option<u64>,
     value: Value,
+}
+
+/// How a thing changed since it was drawn last.
+pub(super) struct ThingChange {
+    was: Value,
+    now: Value,
+    /// The rows the act that changed it added open.
+    pub opened: Vec<String>,
 }
 
 impl FollowedRows {
@@ -25,69 +37,91 @@ impl FollowedRows {
         self.opening.push((key.to_owned(), place.to_owned()));
     }
 
-    /// Has each of `kept`, places of the thing at `key` after its key, go where its row stands in
-    /// `now`, the thing as the files at `revision` have it. Answers the rows that act added open.
-    pub fn follow(
+    /// How the thing at `key` changed since this was last asked: it is `now`, as the files at
+    /// `revision` have it.
+    pub fn follow<Held: Borrow<Value>>(
         &mut self,
-        (key, now): (&str, &Value),
-        revision: u64,
-        kept: [&mut HashSet<String>; 2],
-    ) -> Vec<String> {
-        let opening = std::mem::take(&mut self.opening);
+        key: &str,
+        revision: Option<u64>,
+        now: impl FnOnce() -> Option<Held>,
+    ) -> Option<ThingChange> {
+        let opening = self.opening.extract_if(.., |(thing, _)| thing == key);
+        let opened: Vec<String> = opening.map(|(_, place)| place).collect();
         let seen = self.seen.get_mut(key);
-        if seen.as_ref().is_some_and(|seen| seen.revision == revision) {
-            return Vec::new();
+        if revision.is_some() && seen.as_ref().is_some_and(|seen| seen.revision == revision) {
+            return None;
         }
-        let was = seen.map(|seen| {
-            seen.revision = revision;
-            (seen.value != *now).then(|| std::mem::replace(&mut seen.value, now.clone()))
-        });
-        let Some(was) = was else {
+        let now = now()?;
+        let now = now.borrow();
+        let Some(seen) = seen else {
             let value = now.clone();
-            let seen = SeenThing { revision, value };
-            self.seen.insert(key.to_owned(), seen);
-            return Vec::new();
+            self.seen
+                .insert(key.to_owned(), SeenThing { revision, value });
+            return None;
         };
-        let Some(was) = was else {
-            return Vec::new();
-        };
-        for places in kept {
-            *places = std::mem::take(places)
-                .into_iter()
-                .filter_map(|place| {
-                    let within = place.strip_prefix(key).filter(|at| at.starts_with('/'));
-                    match within {
-                        Some(within) => Some(format!("{key}{}", place_now(&was, now, within)?)),
-                        None => Some(place),
-                    }
-                })
-                .collect();
+        seen.revision = revision;
+        if seen.value == *now {
+            return None;
         }
-        let added = opening.into_iter().filter(|(thing, _)| thing == key);
-        added.map(|(_, place)| place).collect()
+        Some(ThingChange {
+            was: std::mem::replace(&mut seen.value, now.clone()),
+            now: now.clone(),
+            opened,
+        })
+    }
+
+    /// Forgets how the thing at `key` was drawn, and what stands within it, as what was kept of
+    /// them has gone where they stand now.
+    pub fn forget(&mut self, key: &str) {
+        let is_of = |seen: &str| {
+            seen.strip_prefix(key)
+                .is_some_and(|at| at.is_empty() || at.starts_with('/'))
+        };
+        self.seen.retain(|seen, _| !is_of(seen));
     }
 }
 
-/// Where what stood at `place` of `was` stands in `now`: none where its row is gone.
-fn place_now(was: &Value, now: &Value, place: &str) -> Option<String> {
+impl ThingChange {
+    /// Where what stood at `place` of the thing stands now: none where its row is gone.
+    pub fn place_now(&self, place: &str) -> Option<String> {
+        place_now(&self.was, &self.now, place, false)
+    }
+
+    /// The same, none also where its row may be gone: one of several alike was taken away, and
+    /// which of them isn't told.
+    pub fn sure_place_now(&self, place: &str) -> Option<String> {
+        place_now(&self.was, &self.now, place, true)
+    }
+}
+
+/// Where what stood at `place` of `was` stands in `now`: none where its row is gone, or where it is
+/// to be `sure` and may be.
+fn place_now(was: &Value, now: &Value, place: &str, sure: bool) -> Option<String> {
     let mut stands = String::new();
+    // The same with which of its shapes the form says each value has.
+    let mut shown = String::new();
     let (mut old, mut new) = (was, now);
     let mut rest = place;
     while let Some(part) = rest.strip_prefix('/') {
         let end = part.find('/').unwrap_or(part.len());
-        let name = locate::unescape(&part[..end]);
-        rest = &part[end..];
+        let plain = without_shape(&part[..end]);
+        let shape = &part[plain.len()..end];
+        let name = locate::unescape(plain);
         let held = match old {
             Value::Array(rows) => name.parse().ok().and_then(|at: usize| rows.get(at)),
             Value::Object(fields) => fields.get(&name),
             _ => None,
         };
         let Some(held) = held else {
-            return Some(place.to_owned());
+            return Some(format!("{shown}{rest}"));
         };
+        rest = &part[end..];
         let next = match (old, new) {
             (Value::Array(rows), Value::Array(there)) => {
                 let at: usize = name.parse().ok()?;
+                if sure && is_one_of_fewer(rows, there, held) {
+                    return None;
+                }
                 rows_now(rows, there)[at].map(|to| (to.to_string(), &there[to]))
             }
             (Value::Object(_), Value::Object(there)) => {
@@ -99,16 +133,24 @@ fn place_now(was: &Value, now: &Value, place: &str) -> Option<String> {
         match next {
             Some((name, value)) => {
                 stands = format!("{stands}/{name}");
+                shown = format!("{shown}/{name}{shape}");
                 new = value;
             }
             None => {
                 stands = moved_to(was, now, held)?;
+                shown = format!("{stands}{shape}");
                 new = now.pointer(&stands)?;
             }
         }
         old = held;
     }
-    Some(stands)
+    Some(shown)
+}
+
+/// Whether `row`, one of `was`, is one of several alike of which `now` has fewer.
+fn is_one_of_fewer(was: &[Value], now: &[Value], row: &Value) -> bool {
+    let alike = |rows: &[Value]| rows.iter().filter(|other| *other == row).count();
+    now.len() < was.len() && alike(was) > 1 && alike(now) < alike(was)
 }
 
 /// Where each of `was` stands in `now`, two states of one list: as itself, or as the one most like

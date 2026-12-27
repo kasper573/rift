@@ -795,6 +795,9 @@ impl Editor {
         if moved.is_empty() {
             return;
         }
+        for (bundle, moves) in &moved {
+            self.form.follow_nodes(bundle, moves);
+        }
         self.remember(|game| {
             for (bundle, moves) in moved {
                 if let Some(rows) = game.scene_rows.get_mut(&bundle) {
@@ -1096,8 +1099,10 @@ impl Editor {
             return;
         };
         let reason = self.refused(&refused.refusal);
+        let revision = (self.project.as_ref()).map_or(0, |project| project.files.revision());
+        self.form.took_back(&refused.refusal.pointer, revision);
         crate::import::sheet::refused(self, &refused.label, &reason);
-        if !self.form.refuse_made(&refused.label, &reason)
+        if !self.form.refuse_made(&refused.label, &reason, revision)
             && !crate::views::body::refused(self, &refused.label, &reason)
         {
             self.warn(format!("{}: refused · {reason}", refused.label));

@@ -368,6 +368,11 @@ fn diagram(
             changed |= FormChange::at(&format!("{path}{SCRIPT}"));
         }
     }
+    for act in &shown.acts {
+        if let DiagramAct::Hand { place, .. } = act {
+            cx.forget(place);
+        }
+    }
     let acted = acts::take(ui, &of, value, view, (shown.acts, &shown_at), path);
     let free = shown.focused && !ui.ctx().text_edit_focused();
     let copies = free && ui.input_mut(|input| EditorKey::Duplicate.consume(input));
