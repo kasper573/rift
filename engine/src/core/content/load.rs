@@ -1871,6 +1871,7 @@ impl Following<'_> {
         }
         loading.builder.set_aside_built::<ListedPaths>();
         loading.builder.set_aside_built::<PassedThorough>();
+        loading.builder.set_aside_built::<AsFilesHold>();
         loading.snapshot = None;
         let defaults = changed.iter().filter_map(|file| registry.default_of(file));
         for laying in defaults.filter_map(|table| registry.laying(table)) {
@@ -2276,7 +2277,8 @@ pub struct Followed {
 }
 
 /// The content `file` is, or is a part of, when the listing holds it, and all that is laid over it:
-/// a content file, a bundle, the settings or the rules.
+/// a content file, a bundle, the settings or the rules. A bundle whose parts came or went goes by its
+/// own path.
 pub(super) fn contents_of(
     registry: &ContentRegistry,
     listing: &Listing,
@@ -2304,7 +2306,7 @@ pub(super) fn contents_of(
         return Vec::new();
     }
     let mut contents = vec![held.to_owned()];
-    if (fields_file(held) == file || without_extension(file) == Some(held))
+    if (file == held || fields_file(held) == file || without_extension(file) == Some(held))
         && let Some(files) = table_of(held).and_then(|table| scope.files_named(table))
     {
         contents.extend(files.based_on(held).map(str::to_owned));
@@ -3693,13 +3695,14 @@ impl Differing {
 }
 
 /// The rows a load takes in from the content an earlier thorough load made, every rule held:
-/// those of every file the folder vouches for, read from the very bytes it vouches for, among the
-/// same files by the same ids, so every reference in them still names what it named, and each text
-/// reads as it read.
+/// those of every file the folder vouches for, read from the very bytes it vouches for and from no
+/// file more or fewer, among the same files by the same ids, so every reference in them still names
+/// what it named, and each text reads as it read.
 struct KeptRows {
     earlier: Content,
     /// Every row with a file the folder doesn't vouch for, or that the earlier load read other bytes
-    /// of: it may have read something else in its place, or been of another version of it.
+    /// of or had other parts for: it may have read something else in its place, or been of another
+    /// version of it.
     apart: HashSet<String>,
 }
 
@@ -3707,7 +3710,10 @@ impl KeptRows {
     fn of(loading: &Loading, registry: &ContentRegistry, scope: &ContentScope) -> Option<KeptRows> {
         let earlier = loading.passed_earlier()?;
         let read = earlier.try_built::<RowsRead>()?;
-        let alike = read.scope.same_ids(scope) && read.listing.media == loading.listing.media;
+        let listing = &loading.listing;
+        let alike = read.scope.same_ids(scope)
+            && read.listing.media == listing.media
+            && read.listing.defaults == listing.defaults;
         if !alike {
             return None;
         }
@@ -3716,8 +3722,13 @@ impl KeptRows {
         let read_otherwise = (vouched.iter())
             .filter(|(file, hash)| hashes.get(*file) != Some(*hash))
             .map(|(file, _)| file);
-        let apart = (files.iter().chain(read_otherwise))
-            .flat_map(|file| contents_of(registry, &loading.listing, scope, file));
+        let had = &earlier.built::<BundlePartLists>().0;
+        let has = BundlePartLists::of(listing).0;
+        let had_others = (has.iter())
+            .filter(|(bundle, parts)| had.get(*bundle) != Some(*parts))
+            .map(|(bundle, _)| bundle);
+        let apart = (files.iter().chain(read_otherwise).chain(had_others))
+            .flat_map(|file| contents_of(registry, listing, scope, file));
         Some(KeptRows {
             earlier: earlier.clone(),
             apart: apart.collect(),

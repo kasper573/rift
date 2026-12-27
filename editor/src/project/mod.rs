@@ -2208,9 +2208,10 @@ impl Project {
             let changed = files.as_ref().map(|files| self.files.changed_since(files));
             changed.is_some_and(|changed| changed.is_empty())
         };
-        // What stands in for a thing that lacks a value can rest on rules only a whole load holds the
-        // game to, so the load has the last word on it.
-        let stands_in = self.loaded.as_ref().is_some_and(Content::stands_in);
+        // What stands in for a thing that lacks a value, and whether the thing still lacks it, can
+        // rest on what only a whole load holds the game to, so the load has the last word on it.
+        let either = [&self.loaded, &self.content];
+        let stands_in = either.into_iter().flatten().any(Content::stands_in);
         if stands_in || !self.behind.is_empty() || !holds_all(&self.followed) {
             self.hold_loaded();
         } else {
