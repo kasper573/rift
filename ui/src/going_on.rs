@@ -7,7 +7,7 @@ use egui::{EventFilter, Id, Key, Modifiers, Response, Ui};
 
 use crate::signature::Signature;
 use crate::suggest::{DrawnSuggestion, Suggestion, suggestions};
-use crate::{input, keys};
+use crate::{float, input, keys};
 
 /// A way to go on: what it is listed as, what it is, and what is typed as it is taken.
 #[derive(Clone, Debug, PartialEq)]
@@ -125,9 +125,20 @@ impl GoingOn {
         self.asked
     }
 
-    /// Lists `ways` by the box, `shown` as it was drawn, and types the one taken into `draft`: the
-    /// first, until the arrows light another while the text stays as typed.
+    /// Lists `ways` by the box, `shown` as it was drawn, and types the one taken into `draft`.
     pub fn end(self, ui: &Ui, shown: &Response, draft: &mut String, ways: &Ways) {
+        let id = self.id;
+        if let Some(way) = self.taken(ui, shown, draft, ways) {
+            let way = &ways.ways[way];
+            let before = draft[..ways.stretch.start].chars().count();
+            draft.replace_range(ways.stretch.clone(), &way.types);
+            input::caret_to(ui.ctx(), id, before + way.types.chars().count());
+        }
+    }
+
+    /// Lists `ways` by the box, `shown` as it was drawn while it holds `draft`: the place of the one
+    /// taken, which is the first until the arrows light another while the text stays as typed.
+    pub fn taken(self, ui: &Ui, shown: &Response, draft: &str, ways: &Ways) -> Option<usize> {
         let (id, list) = (self.id, self.id.with("offers"));
         // A press on the list is one outside the box, which lets go of the keys for it.
         let pressed_at = ui.input(|input| {
@@ -146,7 +157,7 @@ impl GoingOn {
         let offered_id = id.with("offered");
         if !shown.has_focus() || ways.ways.is_empty() {
             ui.data_mut(|data| data.remove::<Offered>(offered_id));
-            return;
+            return None;
         }
         let lit_id = id.with("lit");
         let kept: Option<(String, usize)> = ui.data(|data| data.get_temp(lit_id));
@@ -154,7 +165,7 @@ impl GoingOn {
         let lit = lit
             .saturating_add_signed(self.moved)
             .min(ways.ways.len() - 1);
-        ui.data_mut(|data| data.insert_temp(lit_id, (draft.clone(), lit)));
+        ui.data_mut(|data| data.insert_temp(lit_id, (draft.to_owned(), lit)));
         let texts: Vec<String> = ways.ways.iter().map(Way::text).collect();
         let listed = ways.ways.iter().zip(&texts).map(|(way, text)| Suggestion {
             text,
@@ -166,14 +177,12 @@ impl GoingOn {
             },
         });
         let listed: Vec<Suggestion> = listed.collect();
-        let pressed_on = suggestions(ui.ctx(), list, shown.rect, &ways.heading, &listed, lit);
+        let field = float::on_screen(ui.ctx(), shown.layer_id, shown.rect);
+        let pressed_on = suggestions(ui.ctx(), list, field, &ways.heading, &listed, lit);
         let moves_on = pressed(ui, Key::Tab);
         let mut takes = ways.ways[lit].types != draft[ways.stretch.clone()];
         let taken = pressed_on.or((moves_on || self.confirmed).then_some(lit));
-        if let Some(way) = taken.and_then(|taken| ways.ways.get(taken)) {
-            let before = draft[..ways.stretch.start].chars().count();
-            draft.replace_range(ways.stretch.clone(), &way.types);
-            input::caret_to(ui.ctx(), id, before + way.types.chars().count());
+        if taken.is_some() {
             ui.ctx().request_repaint();
             takes = false;
         }
@@ -182,6 +191,7 @@ impl GoingOn {
             takes,
         };
         ui.data_mut(|data| data.insert_temp(offered_id, offered));
+        taken
     }
 }
 

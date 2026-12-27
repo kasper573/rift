@@ -358,6 +358,15 @@ pub enum ArgumentHolds {
 }
 
 impl ArgumentHolds {
+    /// How a message says the argument `name` in the plainest way, as it is written between its
+    /// braces.
+    pub fn said(self, name: &str) -> String {
+        match self {
+            ArgumentHolds::Number => format!("{name}, number"),
+            ArgumentHolds::Text | ArgumentHolds::Line => name.to_owned(),
+        }
+    }
+
     fn uses(self) -> &'static [ArgumentKind] {
         match self {
             ArgumentHolds::Number => Number::USES,

@@ -82,7 +82,7 @@ fn a_skills_numbers_are_a_table_of_its_ranks_and_a_rank_goes_from_all_of_them() 
         assert_eq!(said.as_deref(), Some("7.5"), "what its blow comes to");
     }
     let nodes = &page.thing.scripts.first().expect("its script").nodes;
-    let blows: Vec<_> = nodes.iter().filter(|node| node.kind == "damage").collect();
+    let blows: Vec<_> = nodes.iter().filter(|node| node.word == "damage").collect();
     let lines = |blow: usize| {
         let said = |(drawn, _): &&(String, egui::Rect)| *drawn == blows[blow].said;
         page.drawn.0.iter().filter(said).count()

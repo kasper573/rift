@@ -43,10 +43,14 @@ pub struct DiagramView<N, D> {
     pub(super) keys_go_to: Option<Id>,
     /// The node whose fields have the keys.
     pub(super) inside: Option<N>,
+    /// Where on the canvas the field that has the keys stood last, after its node.
+    pub(super) keys_at: Option<(Rect, Rect)>,
     /// The entry whose name the caller draws a field in place of.
     pub(super) renaming: Option<(N, D)>,
     pub(super) asked: Vec<Asked<N>>,
     pub(super) entering: Option<N>,
+    /// The node that was just picked, which is larger while it is.
+    pub(super) grows: Option<N>,
     pub(super) find: Find,
 }
 
@@ -134,9 +138,11 @@ impl<N, D> Default for DiagramView<N, D> {
             menu_on_wire: false,
             keys_go_to: None,
             inside: None,
+            keys_at: None,
             renaming: None,
             asked: Vec::new(),
             entering: None,
+            grows: None,
             find: Find::default(),
         }
     }
@@ -194,6 +200,7 @@ impl<N: DiagramKey, D: DiagramKey> DiagramView<N, D> {
     }
 
     pub(super) fn settle(&mut self, ui: &Ui, frame: Rect, bounds: &Rect) {
+        let grew = frame.size() - self.frame.size();
         self.frame = frame;
         self.layer = Some(ui.layer_id());
         let corner = (self.corner).unwrap_or(bounds.min - HOME / self.zoom.0);
@@ -203,7 +210,33 @@ impl<N: DiagramKey, D: DiagramKey> DiagramView<N, D> {
             bounds.max - kept,
         );
         self.corner = Some(corner.clamp(least.min(most), most.max(least)));
+        self.see(self.now_fitting(*bounds, grew), SeeBy::Least);
         self.place(ui);
+    }
+
+    /// What of `bounds` a frame that `grew` has all the room for: the way it grew, the whole of
+    /// them where they fit, and otherwise no more than is in view.
+    fn now_fitting(&self, bounds: Rect, grew: Vec2) -> Rect {
+        let room = self.room();
+        let along = |axis: usize| {
+            let fits = bounds.size()[axis] <= room.size()[axis];
+            let of = if fits && grew[axis] > 0.0 {
+                bounds
+            } else {
+                room
+            };
+            Rangef::new(of.min[axis], of.max[axis])
+        };
+        Rect::from_x_y_ranges(along(0), along(1))
+    }
+
+    /// What of the diagram lies clear of the frame's edges and its tools.
+    fn room(&self) -> Rect {
+        let zoom = self.zoom.0;
+        Rect::from_min_max(
+            self.corner() + Vec2::new(MARGIN, HOME.y) / zoom,
+            self.corner() + (self.frame.size() - Vec2::splat(MARGIN)) / zoom,
+        )
     }
 
     pub(super) fn center_on(&mut self, at: Pos2) {
@@ -240,12 +273,7 @@ impl<N: DiagramKey, D: DiagramKey> DiagramView<N, D> {
     }
 
     pub(super) fn see(&mut self, node: Rect, by: SeeBy) {
-        let zoom = self.zoom.0;
-        let least = Vec2::new(MARGIN, HOME.y) / zoom;
-        let room = Rect::from_min_max(
-            self.corner() + least,
-            self.corner() + (self.frame.size() - Vec2::splat(MARGIN)) / zoom,
-        );
+        let room = self.room();
         match by {
             SeeBy::Middle => self.center_on(node.center()),
             SeeBy::Least => {

@@ -2,6 +2,7 @@
 //! a mark that explains it. The words that can go on at its caret are listed as signatures, all of
 //! them once the down key asks.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -32,6 +33,8 @@ pub struct ExpressionField<'a> {
     pub refused: bool,
     /// Whether it takes the keyboard now.
     pub focus: bool,
+    /// Whether what doesn't fit on one line goes on under it.
+    pub wraps: bool,
 }
 
 /// How the line of an expression reads.
@@ -94,8 +97,11 @@ impl ExpressionField<'_> {
     ) -> (Response, Vec<Way>) {
         let going_on = GoingOn::begin_asked(ui, self.id, typed);
         let wrong = language.wrong(typed);
+        let widest = Cell::new(f32::INFINITY);
         let mut lay = |ui: &Ui, text: &dyn TextBuffer, _: f32| -> Arc<Galley> {
-            ui.painter().layout_job(written(text.as_str(), &wrong))
+            let mut job = written(text.as_str(), &wrong);
+            job.wrap.max_width = widest.get();
+            ui.painter().layout_job(job)
         };
         let line = input::boxed(ui, None, |ui| {
             ui.spacing_mut().item_spacing.x = SIGN_GAP;
@@ -103,6 +109,9 @@ impl ExpressionField<'_> {
                 .font(Face::Mono.id(SIGN_SIZE))
                 .color(ink::EXPRESSION);
             ui.add(egui::Label::new(sign).selectable(false));
+            if self.wraps {
+                widest.set(ui.available_width());
+            }
             let edit = input::unframed(TextEdit::singleline(typed))
                 .id(self.id)
                 .event_filter(going_on.keys())
@@ -146,9 +155,10 @@ impl ExpressionField<'_> {
 /// `text` as the line shows it, the stretch `wrong` marked.
 fn written(text: &str, wrong: &Option<Range<usize>>) -> LayoutJob {
     let plain = TextRole::Mono.format(ink::INK);
-    let mut job = LayoutJob::default();
-    job.wrap.max_width = f32::INFINITY;
-    job.keep_trailing_whitespace = true;
+    let mut job = LayoutJob {
+        keep_trailing_whitespace: true,
+        ..LayoutJob::default()
+    };
     // The line may have been typed on since the stretch was found.
     let wrong = wrong.clone().filter(|at| text.get(at.clone()).is_some());
     let Some(at) = wrong else {

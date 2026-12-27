@@ -1393,8 +1393,8 @@ impl<'a> Lowering<'a> {
                     words.update(spoken.words.as_bytes());
                     words.update(&[0]);
                 }
-                None if lines.is_empty() => {
-                    self.fault("answers without a line", "an answer needs a line before it");
+                None if lines.is_empty() && !spoken.answers.is_empty() => {
+                    self.lacks("a line before its answers");
                 }
                 None => {}
             }

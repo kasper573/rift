@@ -2,26 +2,29 @@
 //! after it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{Content, ContentFile, locate};
 use engine::core::script::{
     Ask, Behaviour, Dot, Facts, HandedKind, HandedOn, NEXT, NodeDoes, RoutineDef, RunnerKind,
-    Script, ScriptNode, ScriptOwner, Variable, Vocabulary, WrittenNode, written_nodes,
+    Script, ScriptNode, ScriptOwner, ValueType, Variable, Vocabulary, WrittenNode, dot_at,
+    written_nodes,
 };
-use engine::field;
 use engine::systems::area::AreaModuleKind;
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
 use engine::systems::skill::{AreaFrom, SkillDef, SkillTarget, Targeting};
 use engine::systems::spawner::SpawnerAt;
+use engine::{field, field_name};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::wiring::about;
 use super::{held_in, runs_as};
 use crate::expression::{self, Comes, ValueHere, ValueIs};
 use crate::forms::FormCx;
 use crate::project::Project;
+use crate::schema::{self, SchemaKind};
 
 /// Every node of a script, in the order they are written in.
 #[derive(Default)]
@@ -32,6 +35,8 @@ pub(crate) struct PageScript {
     pub owner: Option<RunnerKind>,
     /// Whether what its nodes hand on is known: the game never loaded while not.
     known: bool,
+    /// What a trigger may call whom it is about.
+    people: HashSet<String>,
 }
 
 /// A node as its file has it, whether or not the game can read it.
@@ -47,7 +52,39 @@ pub(crate) struct PageNode {
     /// says, with the node it leads to.
     pub ways: Vec<(String, Option<String>)>,
     pub reads: Vec<ReadValue>,
-    pub hands: Vec<ValueHere>,
+    /// The names it reads values by, those among them that no node hands on yet.
+    pub read_names: Vec<String>,
+    pub hands: Vec<HandedValue>,
+    reaching: OnceLock<Vec<ReachingValue>>,
+}
+
+/// A value a node hands on.
+pub(crate) struct HandedValue {
+    pub here: ValueHere,
+    /// The one dot it is handed on by, where it is not by every one.
+    on: Option<&'static str>,
+    /// Whether it is there whichever way the script came.
+    for_good: bool,
+}
+
+impl ReachingValue {
+    /// Whether it is someone, or several.
+    pub fn is_someone(&self) -> bool {
+        is_someone(&self.here)
+    }
+}
+
+fn is_someone(value: &ValueHere) -> bool {
+    let someone = [ValueType::Actor, ValueType::Actors];
+    matches!(&value.is, ValueIs::Of(Comes::To(types))
+        if !types.is_empty() && types.iter().all(|ty| someone.contains(ty)))
+}
+
+/// A value that every way to a node hands on, by the name it would be read by there, with each node
+/// that hands it on and what that calls it.
+pub(crate) struct ReachingValue {
+    pub here: ValueHere,
+    pub from: Vec<(String, String)>,
 }
 
 /// A value a node reads by `name`: what the node at `from` calls `value`.
@@ -94,6 +131,23 @@ pub(crate) fn node_at(path: &str, key: &str) -> String {
     format!("{}/{}", nodes_at(path), locate::escape(key))
 }
 
+/// What the nodes of the script of what `shape` describes may be.
+pub(super) fn kinds_of<'a>(root: &'a Value, shape: &'a Value) -> &'a Value {
+    kinds_in(
+        root,
+        schema::property(shape, field_name!(Behaviour, script)),
+    )
+}
+
+/// What the nodes of a script, which `script` describes, may be.
+pub(crate) fn kinds_in<'a>(root: &'a Value, script: &'a Value) -> &'a Value {
+    let nodes = schema::property(schema::non_null(root, script), field_name!(Script, nodes));
+    match schema::kind(root, schema::non_null(root, nodes)) {
+        SchemaKind::Map(node) => node,
+        _ => &Value::Null,
+    }
+}
+
 impl PageScript {
     /// The script of the thing at `path` of the page, where it has one.
     pub fn of(cx: &mut FormCx, path: &str) -> Arc<PageScript> {
@@ -115,7 +169,8 @@ impl PageScript {
         })
     }
 
-    fn read(
+    /// The script `thing`, one of `table` that runs as `owner`, holds.
+    pub fn read(
         project: &Project,
         table: &str,
         thing: &Value,
@@ -149,6 +204,7 @@ impl PageScript {
             at,
             owner,
             known: content.is_some(),
+            people: handing.people(),
         };
         let mut handed: Vec<Vec<HandedOn>> = (read.iter())
             .map(|node| node.as_ref().map_or_else(Vec::new, |node| handing.by(node)))
@@ -162,7 +218,7 @@ impl PageScript {
                     waiting.push((index, value));
                     continue;
                 }
-                script.nodes[index].hands.extend(ValueHere::of(value));
+                script.nodes[index].hands.extend(HandedValue::of(value));
             }
         }
         let order: Vec<usize> = (script.in_order().iter())
@@ -175,9 +231,13 @@ impl PageScript {
             };
             let tree = reader.to_json(formula).unwrap_or_default();
             let comes = script.comes(project, *index, &tree);
-            script.nodes[*index].hands.push(ValueHere {
-                name: value.name.to_string(),
-                is: ValueIs::Of(comes),
+            script.nodes[*index].hands.push(HandedValue {
+                here: ValueHere {
+                    name: value.name.to_string(),
+                    is: ValueIs::Of(comes),
+                },
+                on: value.on,
+                for_good: value.is_for_good(),
             });
         }
         script
@@ -187,20 +247,25 @@ impl PageScript {
         self.at.get(key).map(|index| &self.nodes[*index])
     }
 
-    /// The values the node at `key` reads, by the names it reads them by: none where nothing tells
-    /// what one of them is.
+    /// The values a line of the node at `key` can name: those it reads, and those every way there
+    /// hands on. None where nothing tells what one of them is.
     pub fn values_at(&self, key: &str) -> Option<Vec<ValueHere>> {
         let node = self.node(key).filter(|_| self.known)?;
-        Some(self.values_of(node))
+        let mut values = self.values_of(node);
+        for reaching in self.reaching(node) {
+            if !values.iter().any(|value| value.name == reaching.here.name) {
+                values.push(reaching.here.clone());
+            }
+        }
+        Some(values)
     }
 
     fn values_of(&self, node: &PageNode) -> Vec<ValueHere> {
         let mut values: Vec<ValueHere> = Vec::new();
         for read in &node.reads {
-            let handed = self.node(&read.from).and_then(|from| {
-                let mut hands = from.hands.iter();
-                hands.find(|handed| handed.name == read.value)
-            });
+            let handed = self
+                .node(&read.from)
+                .and_then(|from| from.handed(&read.value).map(|handed| &handed.here));
             let is = handed.map_or(ValueIs::Of(Comes::Anything), |handed| handed.is.clone());
             match values.iter_mut().find(|value| value.name == read.name) {
                 Some(value) => value.is = either(value.is.clone(), is),
@@ -248,11 +313,199 @@ impl PageScript {
     }
 }
 
+/// How values come to the nodes that read them.
+impl PageScript {
+    /// The nodes a way leads to from the one at `from`, that one among them.
+    fn after<'s>(&'s self, from: &'s PageNode) -> HashSet<&'s str> {
+        self.after_but(from, &|_, _| false)
+    }
+
+    /// The nodes a way leads to from the one at `from` by no wire that is `stopped`, that one among
+    /// them.
+    fn after_but<'s>(
+        &'s self,
+        from: &'s PageNode,
+        stopped: &dyn Fn(&PageNode, &str) -> bool,
+    ) -> HashSet<&'s str> {
+        let mut after = HashSet::new();
+        let mut coming = vec![from];
+        while let Some(node) = coming.pop() {
+            if after.insert(node.key.as_str()) {
+                let on = node.wires().filter(|(at, _)| !stopped(node, at));
+                coming.extend(on.filter_map(|(_, to)| self.node(to)));
+            }
+        }
+        after
+    }
+
+    /// The triggers a way leads from to `node`.
+    fn begun_by<'s>(&'s self, node: &'s PageNode) -> Vec<&'s PageNode> {
+        let triggers = self.nodes.iter().filter(|other| other.is_trigger);
+        triggers
+            .filter(|trigger| self.after(trigger).contains(node.key.as_str()))
+            .collect()
+    }
+
+    /// Whether every way from `trigger` to `node` hands on one of the values `from` tells of.
+    fn hands_on(&self, trigger: &PageNode, node: &PageNode, from: &[(String, String)]) -> bool {
+        let for_good = from.iter().any(|(key, value)| {
+            let handed = self.node(key).and_then(|from| from.handed(value));
+            handed.is_some_and(|handed| handed.for_good)
+        });
+        let stopped = |at: &PageNode, wire: &str| {
+            let here = from.iter().find(|(key, _)| *key == at.key);
+            let handed = here.and_then(|(_, value)| at.handed(value));
+            handed.is_some_and(|handed| handed.on.is_none_or(|on| dot_at(on) == wire))
+        };
+        for_good
+            || !self
+                .after_but(trigger, &stopped)
+                .contains(node.key.as_str())
+    }
+
+    /// The values every way to `node` hands on.
+    pub fn reaching<'s>(&'s self, node: &'s PageNode) -> &'s [ReachingValue] {
+        node.reaching.get_or_init(|| {
+            let triggers = self.begun_by(node);
+            let Some(first) = triggers.first() else {
+                return Vec::new();
+            };
+            let leads_here = |from: &&PageNode| {
+                from.key != node.key && self.after(from).contains(node.key.as_str())
+            };
+            let before: Vec<&PageNode> = self.nodes.iter().filter(leads_here).collect();
+            let everywhere = |from: &[(String, String)]| {
+                let mut triggers = triggers.iter();
+                triggers.all(|trigger| self.hands_on(trigger, node, from))
+            };
+            let mut reaching: Vec<ReachingValue> = Vec::new();
+            for handed in before.iter().flat_map(|from| &from.hands) {
+                let name = &handed.here.name;
+                if reaching.iter().any(|known| known.here.name == *name) {
+                    continue;
+                }
+                let hand = before.iter().filter(|from| from.handed(name).is_some());
+                let from: Vec<(String, String)> =
+                    hand.map(|from| (from.key.clone(), name.clone())).collect();
+                if everywhere(&from) {
+                    let here = handed.here.clone();
+                    reaching.push(ReachingValue { here, from });
+                }
+            }
+            // Whom each trigger is about goes by the name of the first, where they differ in it.
+            let people = triggers.iter().map(|trigger| {
+                let person = trigger.person()?.here.name.clone();
+                Some((trigger.key.clone(), person))
+            });
+            if let Some(from) = people.collect::<Option<Vec<_>>>()
+                && let Some(person) = first.person()
+                && !(reaching.iter()).any(|known| known.here.name == person.here.name)
+            {
+                let here = person.here.clone();
+                reaching.push(ReachingValue { here, from });
+            }
+            reaching
+        })
+    }
+
+    /// The nodes that hand on what `node` reads by `name` as its wires now lead there: those that
+    /// did, and beside them whom each trigger that hands on none of it is about. None at all where
+    /// some way there hands nothing on, and as they were where no trigger leads there.
+    pub fn followed(&self, node: &PageNode, name: &str) -> Vec<(String, String)> {
+        let of_name = node.reads.iter().filter(|read| read.name == name);
+        let held = |read: &&ReadValue| {
+            let from = self.node(&read.from);
+            from.is_some_and(|from| from.handed(&read.value).is_some())
+        };
+        let mut from: Vec<(String, String)> = of_name
+            .filter(held)
+            .map(|read| (read.from.clone(), read.value.clone()))
+            .collect();
+        let triggers = self.begun_by(node);
+        if triggers.is_empty() || !self.known {
+            return from;
+        }
+        let is_someone = |(key, value): &(String, String)| {
+            let handed = self.node(key).and_then(|from| from.handed(value));
+            handed.is_some_and(HandedValue::is_someone)
+        };
+        let is_person = from.iter().any(is_someone) || self.people.contains(name);
+        from.retain(|(key, value)| {
+            let source = self.node(key);
+            source.is_some_and(|source| {
+                source.handed(value).is_some_and(|handed| handed.for_good)
+                    || self.after(source).contains(node.key.as_str())
+            })
+        });
+        for trigger in triggers {
+            if self.hands_on(trigger, node, &from) {
+                continue;
+            }
+            let person = trigger.person().filter(|_| is_person);
+            match trigger.handed(name).or(person) {
+                Some(value) => from.push((trigger.key.clone(), value.here.name.clone())),
+                None => {
+                    let reaching = self.reaching(node).iter();
+                    let mut named = reaching.filter(|known| known.here.name == name);
+                    return named
+                        .next()
+                        .map_or_else(Vec::new, |known| known.from.clone());
+                }
+            }
+        }
+        from
+    }
+}
+
 impl PageNode {
     /// The nodes it leads to, by its own dots first.
     pub fn leads_to(&self) -> impl Iterator<Item = &str> {
         let ways = self.dots.iter().chain(&self.ways);
         ways.filter_map(|(_, to)| to.as_deref())
+    }
+
+    /// Every way it goes on by, each a pointer from the node to where it says where that leads, with
+    /// the node it leads to.
+    pub fn wires(&self) -> impl Iterator<Item = (String, &str)> {
+        let own = self.dots.iter().map(|(dot, to)| (dot_at(dot), to));
+        let ways = self.ways.iter();
+        let ways = ways.map(|(at, to)| (way_at(&self.word, at), to));
+        own.chain(ways)
+            .filter_map(|(at, to)| Some((at, to.as_deref()?)))
+    }
+
+    fn handed(&self, value: &str) -> Option<&HandedValue> {
+        self.hands.iter().find(|handed| handed.here.name == value)
+    }
+
+    /// What it calls whom it is about, where it is about anyone.
+    fn person(&self) -> Option<&HandedValue> {
+        self.hands.iter().find(|handed| handed.is_someone())
+    }
+}
+
+/// Where the thing at `at` of what a node written with `word` says tells where it leads, as a
+/// pointer from the node.
+pub(super) fn way_at(word: &str, at: &str) -> String {
+    format!(
+        "/{}{at}/{}",
+        locate::escape(word),
+        field_name!(ScriptNode, to)
+    )
+}
+
+impl HandedValue {
+    fn of(handed: HandedOn) -> Option<HandedValue> {
+        let (on, for_good) = (handed.on, handed.is_for_good());
+        Some(HandedValue {
+            here: ValueHere::of(handed)?,
+            on,
+            for_good,
+        })
+    }
+
+    fn is_someone(&self) -> bool {
+        is_someone(&self.here)
     }
 }
 
@@ -292,6 +545,7 @@ fn page_node(
         ways: (node.ways().into_iter())
             .map(|(at, leads)| (at, to(leads)))
             .collect(),
+        read_names: node.read_names().map(str::to_owned).collect(),
         reads: (node.reads())
             .map(|(name, from, value)| ReadValue {
                 name: name.to_owned(),
@@ -300,6 +554,7 @@ fn page_node(
             })
             .collect(),
         hands: Vec::new(),
+        reaching: OnceLock::new(),
     }
 }
 
@@ -314,6 +569,16 @@ struct Handing<'a> {
 }
 
 impl Handing<'_> {
+    /// What the triggers a script of the thing can have may call whom they are about.
+    fn people(&self) -> HashSet<String> {
+        let (Some(content), Some(kind)) = (self.content, self.owner) else {
+            return HashSet::new();
+        };
+        let words = Vocabulary::get().trigger_names();
+        let about = words.filter_map(|word| about(content, word, kind, &self.facts));
+        about.map(|(name, _)| name).collect()
+    }
+
     fn by(&self, node: &ScriptNode) -> Vec<HandedOn> {
         let Some(content) = self.content else {
             return Vec::new();

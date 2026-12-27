@@ -180,13 +180,13 @@ fn a_step_of_a_script_is_told_by_the_nodes_it_changed() {
     assert_eq!(
         words(&editor),
         [
-            "bram · When talked to added and “Hello.” added",
+            "bram · When talked to · within 2 m added and “Hello.” added",
             "bram · “Bye” added",
             "bram · “Bye” → “So long”",
             "bram · “So long” removed",
             "bram · wait 1 s added",
             "bram · “Hello.” → “Hello, you.”",
-            "bram · When talked to leads to wait 1 s, wait 1 s leads to “Hello, you.” \
+            "bram · When talked to · within 2 m leads to wait 1 s, wait 1 s leads to “Hello, you.” \
              and “Hello, you.” ends",
             "bram · wait 1 s → wait 3 s",
             "bram · wait 3 s · name",

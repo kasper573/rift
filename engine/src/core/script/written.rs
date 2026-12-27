@@ -148,6 +148,12 @@ impl<'v> WrittenNode<'v> {
         ways.collect()
     }
 
+    /// The names it reads values by, those among them that no node hands on yet.
+    pub fn read_names(&self) -> impl Iterator<Item = &'v str> + use<'v> {
+        let reads = self.node.get(READS).and_then(Value::as_object);
+        reads.into_iter().flatten().map(|(name, _)| name.as_str())
+    }
+
     /// The values it reads: the name it reads each by, the node that hands it on and what that
     /// calls it.
     pub fn reads(&self) -> impl Iterator<Item = (&'v str, &'v str, &'v str)> + use<'v> {

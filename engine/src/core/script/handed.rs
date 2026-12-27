@@ -157,7 +157,8 @@ impl HandedOn {
         self.on.is_none_or(|on| dot == Some(on))
     }
 
-    pub(super) fn is_for_good(&self) -> bool {
+    /// Whether it is there whichever way the script came.
+    pub fn is_for_good(&self) -> bool {
         matches!(self.by, HandedBy::ForGood)
     }
 }

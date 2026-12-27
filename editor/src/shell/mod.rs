@@ -425,7 +425,8 @@ fn workspace(editor: &mut Editor, root: &mut egui::Ui) {
     shown::sections(&ctx, bar.inner);
     panel::divide(root, bar.response.rect, panel::Edge::Right);
     let over_page = lists::narrow(&ctx);
-    if lists::is_shown(editor, &ctx) && !over_page {
+    let has_room = !over_page && editor.whole_script().is_none();
+    if lists::is_shown(editor, &ctx) && has_room {
         list_panel(editor, root);
     }
     let page = root.available_rect_before_wrap();

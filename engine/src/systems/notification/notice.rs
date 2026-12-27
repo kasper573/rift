@@ -17,7 +17,7 @@ use crate::core::script::{
 use crate::core::text::TextFx;
 use crate::core::units::Seconds;
 use crate::systems::aim::{self as effects, AimedAll, Reaching, is_character};
-use crate::systems::dialogue::text::ScriptText;
+use crate::systems::dialogue::text::{LineTakes, ScriptText};
 use crate::systems::npc::{NPC_RUNNER, Npc, NpcDef, NpcId};
 
 const MOST_WORDS: usize = 30;
@@ -27,6 +27,7 @@ const MOST_WORDS: usize = 30;
 #[serde(deny_unknown_fields)]
 pub struct Notice {
     /// What it says, in at most 30 words, a value counting as one.
+    #[schemars(transform = LineTakes::Styles.marked())]
     pub text: ScriptText,
     /// Who tells it, and how it is drawn.
     #[serde(rename = "as")]
@@ -44,6 +45,7 @@ pub enum NoticeLook {
     /// Told by nobody, under a heading.
     Narration {
         /// What stands over the text.
+        #[schemars(transform = LineTakes::NoStyle.marked())]
         heading: ScriptText,
         /// The sound it comes with.
         #[schemars(transform = SchemaMark::Blank.with("no sound"))]
@@ -53,6 +55,7 @@ pub enum NoticeLook {
     /// A title across the screen.
     Intro {
         /// The words across the screen, moving as the one tag round all of them says.
+        #[schemars(transform = LineTakes::OneMotion.marked())]
         heading: ScriptText,
         /// The sound it comes with.
         #[schemars(transform = SchemaMark::Blank.with("no sound"))]

@@ -383,7 +383,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             Says::new(
                 "When talked to",
                 "A player talks to the creature.",
-                "When talked to",
+                "When talked to< · within {reach:m}>",
             ),
         );
 }

@@ -687,6 +687,17 @@ pub fn click(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
     ]
 }
 
+/// The wheel turned down over `at`.
+pub fn wheel_down(at: egui::Pos2) -> Vec<egui::Event> {
+    let down = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    };
+    vec![egui::Event::PointerMoved(at), down]
+}
+
 /// The frames of the pointer dragging what is at `from` to `to`.
 pub fn drag(from: egui::Pos2, to: egui::Pos2) -> [Vec<egui::Event>; 5] {
     let [over, press, _] = click(from);

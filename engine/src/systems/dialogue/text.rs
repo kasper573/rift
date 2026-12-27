@@ -10,6 +10,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use strum::{IntoStaticStr, VariantArray};
 
 use crate::core::content::text::written_in_scope;
 use crate::core::content::{RowCheck, SchemaMark, ThingRef};
@@ -147,6 +148,33 @@ impl ScriptText {
     /// Refuses, at `pointer`, a pause in words that show whole rather than typed out.
     pub fn check_unspoken(&self, pointer: &str, cx: &mut RowCheck) {
         self.text.check_unspoken(pointer, cx);
+    }
+}
+
+/// What words said somewhere can wear or hold, where not every style and pause: marked on the field
+/// that holds them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray, IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub enum LineTakes {
+    /// Every style and no pause, as the words show whole.
+    Styles,
+    /// One motion round all of them, and no pause.
+    OneMotion,
+    /// Neither a style nor a pause.
+    NoStyle,
+}
+
+impl LineTakes {
+    /// What `field` is marked with.
+    pub fn of(field: &serde_json::Value) -> Option<LineTakes> {
+        let marked = SchemaMark::LineTakes.text_on(field)?;
+        let mut all = LineTakes::VARIANTS.iter().copied();
+        all.find(|takes| <&'static str>::from(*takes) == marked)
+    }
+
+    /// Marks a field with it, as a derive's `transform`.
+    pub fn marked(self) -> impl FnMut(&mut Schema) {
+        SchemaMark::LineTakes.with(<&'static str>::from(self))
     }
 }
 

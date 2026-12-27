@@ -8,6 +8,7 @@ use engine::systems::actor::skeleton::MoveName;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{AreaDef, Place};
 use engine::systems::attention::AttentionMark;
+use engine::systems::dialogue::text::LineTakes;
 use engine::systems::item::sounds::ItemSoundsDef;
 use serde_json::{Map, Value};
 use strum::VariantArray;
@@ -92,8 +93,7 @@ fn of_shape(
     }
     if SchemaMark::Line.is_on(schema) && (value.is_null() || value.is_string()) {
         let source = value.as_str().unwrap_or_default().to_owned();
-        let key = cx.row_key.clone().unwrap_or_default();
-        return match crate::does::line::line(ui, cx, &key, path, &source) {
+        return match crate::does::line::line(ui, cx, path, &source, LineTakes::of(field)) {
             Some(typed) => {
                 *value = Some(typed).filter(|typed| !typed.is_empty()).into();
                 FormChange::at(path)

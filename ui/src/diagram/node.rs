@@ -8,12 +8,12 @@ use egui::{
 
 use super::gesture::{Held, Live};
 use super::path::Arrival;
-use super::view::{Asked, DiagramView, DotDrawn, EntryDrawn, NodeDrawn, NodeParts};
+use super::view::{Asked, DiagramView, DotDrawn, EntryDrawn, NodeDrawn, NodeParts, SeeBy};
 use super::wiring::Wiring;
 use super::{
     DiagramAct, DiagramDot, DiagramDotOf, DiagramDotPlace, DiagramDotShows, DiagramEnd,
     DiagramEntry, DiagramKey, DiagramNode, DiagramNodeLook, DiagramPart, DiagramPicked,
-    DiagramRows, HEAD, NodeDiagram, REMOVE, WAY_OF_VALUE, keyboard,
+    DiagramRows, DiagramZoom, HEAD, NodeDiagram, REMOVE, WAY_OF_VALUE, keyboard,
 };
 use crate::face::TextRole;
 use crate::glyph::Mark;
@@ -201,6 +201,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         if live.moved.is_empty() {
             self.pressed(canvas, view, &laid, acts);
         }
+        self.see_grown(canvas, view);
         laid
     }
 
@@ -228,7 +229,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         let now = if running { ", running" } else { "" };
         let said = format!("{} {}{now}", node.kind, node.words);
         response.widget_info(|| WidgetInfo::selected(WidgetType::Other, true, picked, &said));
-        keyboard::keep_keys(&response, false);
+        keyboard::keep_keys(&response, true);
         self.taken_hold_of(canvas, view, index, &response, acts);
 
         let under = canvas.painter().add(Shape::Noop);
@@ -245,10 +246,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
                 ))
                 .layout(Layout::top_down(Align::Min)),
         );
-        let grip = Rect::from_min_size(
-            Pos2::new(rect.left() + PAD, rect.top() + HEAD - GRIP.y / 2.0),
-            GRIP,
-        );
+        let grip = grip(rect, DiagramZoom(1.0));
         inside.horizontal_wrapped(|ui| {
             ui.add_space(GRIP_ROOM);
             ui.label(form::section_heading(node.kind));
@@ -558,7 +556,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
     fn pressed(
         &self,
         canvas: &Ui,
-        view: &DiagramView<N, D>,
+        view: &mut DiagramView<N, D>,
         laid: &Laid<D>,
         acts: &mut Vec<DiagramAct<N, D>>,
     ) {
@@ -582,11 +580,31 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         if let Some(node) = self.node_at(laid, at).filter(|_| reached && !on_dot) {
             let key = &self.nodes[node].key;
             if !self.is_picked(key) {
+                view.grows = Some(key.clone());
                 let alone = vec![key.clone()];
                 acts.push(DiagramAct::Pick(DiagramPicked::Nodes(alone)));
             }
         }
     }
+
+    /// Brings what a node shows only while it is picked into view. While the button is down that
+    /// would take what is pressed from under the pointer, and a node that is dragged stays where it
+    /// is let go.
+    fn see_grown(&self, canvas: &Ui, view: &mut DiagramView<N, D>) {
+        if view.held.is_some() {
+            view.grows = None;
+        }
+        let down = canvas.input(|input| input.pointer.any_down());
+        if let Some(node) = (view.grows).take_if(|node| !down && self.is_picked(node)) {
+            view.asked.push(Asked::See(node, SeeBy::Least));
+        }
+    }
+}
+
+/// What a node that is drawn in `node` at `zoom` is moved by.
+pub fn grip(node: Rect, zoom: DiagramZoom) -> Rect {
+    let into = Vec2::new(PAD, HEAD - GRIP.y / 2.0) * zoom.0;
+    Rect::from_min_size(node.min + into, GRIP * zoom.0)
 }
 
 /// How the name on a row of its own is written.

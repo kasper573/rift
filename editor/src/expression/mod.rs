@@ -96,6 +96,11 @@ impl Itself {
             Itself::Unsaid | Itself::Nobody => None,
         }
     }
+
+    /// The tree of the word it goes by.
+    pub(crate) fn tree(self) -> Option<Value> {
+        self.word().map(|word| words::Words::get().tree(word, []))
+    }
 }
 
 /// A value that is read by a name where a line stands.

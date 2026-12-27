@@ -1,13 +1,10 @@
-//! A formula typed on its line, and a line of a talk typed with its tags: what is offered as they
-//! are typed, and what is written of them.
+//! A formula typed on its line: what is offered as it is typed, and what is written of it.
 
 use editor::app::Editor;
-use editor::does::line::{Line, LinePart};
 use editor::expression::{self, Comes, Names, ValueHere, ValueIs};
 use editor::schema::{self, Nearby, SchemaKind};
 use editor::shown::ShownListRow;
 use engine::core::script::{ComesTo, Formula, Takes, ValueType, Vocabulary};
-use engine::core::text::{TextFx, TextInk};
 use serde_json::{Value, json};
 use testkit::{path, told};
 use ui::egui::{Key, Modifiers};
@@ -371,45 +368,4 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
         wrong.push("a time of day by itself doesn't say how it is asked for".to_owned());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-#[test]
-fn a_line_typed_with_a_brace_a_tag_and_a_contraction_is_said_as_typed() {
-    let plain = |text: &str| LinePart::Words {
-        text: text.to_owned(),
-        fx: Vec::new(),
-    };
-    let danger = |text: &str| LinePart::Words {
-        text: text.to_owned(),
-        fx: vec![TextFx::Ink(TextInk::Danger)],
-    };
-    for (typed, spans) in [
-        (
-            "Use { here <danger>now</danger>, don't wait",
-            vec![plain("Use { here "), danger("now"), plain(", don't wait")],
-        ),
-        (
-            "It's '{' they say'<danger>run</danger>",
-            vec![plain("It's '{' they say'"), danger("run")],
-        ),
-        (
-            "a < b > c, <b>bold</b>",
-            vec![plain("a < b > c, <b>bold</b>")],
-        ),
-        ("don'", vec![plain("don'")]),
-    ] {
-        let source = Line::typed(typed).source();
-        let read = Line::read(&source).unwrap_or_else(|wrong| {
-            panic!("{typed} is written as {source}, which doesn't read: {wrong}")
-        });
-        assert_eq!(read.0, spans, "{typed} as {source}");
-        assert_eq!(read.shown(), typed, "what the box shows of {source}");
-    }
-    let valued = Line::typed("Hello {name}, <slow>wait</slow><pause>0.5</pause>").source();
-    let read = Line::read(&valued).expect("it reads");
-    let named = read.0.iter().filter_map(|part| match part {
-        LinePart::Named { name, .. } => Some(name.as_str()),
-        _ => None,
-    });
-    assert_eq!(named.collect::<Vec<_>>(), ["name"], "{valued}");
 }

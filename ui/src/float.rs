@@ -87,16 +87,21 @@ const SYSTEM_ARROW: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(12.0, 20.0))
 /// takes, the pointer never lies over it.
 fn with_pointer(response: &Response) -> Rect {
     let gui = &response.ctx;
-    let mut widget = response.interact_rect;
-    if let Some(to_global) = gui.layer_transform_to_global(response.layer_id) {
-        widget = to_global * widget;
-    }
+    let widget = on_screen(gui, response.layer_id, response.interact_rect);
     let body = gui
         .data(|data| data.get_temp::<Rect>(Id::new(POINTER_BODY)))
         .unwrap_or(SYSTEM_ARROW);
     match gui.pointer_latest_pos() {
         Some(at) => widget.union(body.translate(at.to_vec2())),
         None => widget,
+    }
+}
+
+/// Where `rect` of `layer` is on screen: a layer may be moved and zoomed.
+pub fn on_screen(gui: &Context, layer: LayerId, rect: Rect) -> Rect {
+    match gui.layer_transform_to_global(layer) {
+        Some(to_global) => to_global * rect,
+        None => rect,
     }
 }
 

@@ -16,6 +16,9 @@ use crate::shell;
 /// How wide the panel stands, and how far it can be pulled.
 const PANEL: std::ops::RangeInclusive<f32> = 320.0..=560.0;
 
+/// The room the stage keeps beside a script that has that of the page.
+const LEAST_STAGE: f32 = 350.0;
+
 /// How much of the stage, from its foot, the drawer of every card stands over.
 const DRAWER_SHARE: f32 = 0.6;
 
@@ -32,23 +35,23 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     }
     height_import::advance(editor, ui.ctx(), &view_key);
     let importing = height_import::holds(editor, &view_key);
-    let column = ui::panel::resizable(
-        ui,
-        egui::Id::new("area panel"),
-        Edge::Right,
-        *PANEL.start(),
-        PANEL,
-        |ui| {
-            ui::panel::rest(ui, |ui| {
-                shell::region(ui, EditorRegion::Panel, ui.max_rect());
-                if importing {
-                    height_import::panel(editor, ui, &view_key);
-                } else {
-                    ui::panel::scrolled(ui, |ui| inspect::sidebar(editor, ui, &view_key));
-                }
-            });
-        },
-    );
+    let room = ui.available_width();
+    let (panel, wide, widths) = if editor.whole_script().is_some() {
+        let widest = (room - LEAST_STAGE).max(*PANEL.start());
+        ("area panel of a script", widest, *PANEL.start()..=widest)
+    } else {
+        ("area panel", *PANEL.start(), PANEL)
+    };
+    let column = ui::panel::resizable(ui, egui::Id::new(panel), Edge::Right, wide, widths, |ui| {
+        ui::panel::rest(ui, |ui| {
+            shell::region(ui, EditorRegion::Panel, ui.max_rect());
+            if importing {
+                height_import::panel(editor, ui, &view_key);
+            } else {
+                ui::panel::scrolled(ui, |ui| inspect::sidebar(editor, ui, &view_key));
+            }
+        });
+    });
     ui::panel::divide(ui, column.response.rect, Edge::Left);
     ui.shrink_clip_rect(ui.available_rect_before_wrap());
     let bare = |id: &'static str, high: f32, bottom: bool| {

@@ -1,12 +1,13 @@
 //! What a thing does, on its page: the routines it shares with others, how it fights by them, and
-//! its script, read from top to bottom from each of its triggers.
+//! its script, a diagram of what starts it and what follows what.
 
 mod boost;
 pub(crate) mod counted;
+mod diagram;
 pub mod field;
+mod following;
 mod kinds;
 pub mod line;
-mod nodes;
 mod ranks;
 mod routines;
 pub mod row;
@@ -41,13 +42,13 @@ use ui::egui::{self, Ui};
 use ui::sheet;
 
 pub(crate) use self::boost::{AmountUnit, BoostAmount, unit_at};
+pub(crate) use self::diagram::ScriptView;
 pub(crate) use self::kinds::{
     can_stand, fits_now, heading_at, new_way_to_fight, taken_at, terms_of,
 };
-pub(crate) use self::nodes::kinds_in;
 pub(crate) use self::ranks::RankUsers;
 pub(crate) use self::routines::handed;
-pub(crate) use self::script::{PageScript, is_node, node_of, step_at};
+pub(crate) use self::script::{PageScript, is_node, kinds_in, node_of, step_at};
 pub(crate) use self::strength::StatusGivers;
 pub(crate) use self::told::rows_told;
 use crate::day;
@@ -532,12 +533,13 @@ pub(crate) fn show(
     path: &str,
 ) -> FormChange {
     let mut changed = FormChange::default();
-    if !value.is_object() || starts_silent(cx, path) && does_nothing(value) {
+    if !value.is_object() {
         return changed;
     }
     let shape = schema::non_null(cx.root, shape);
     let routines = schema::property(shape, field_name!(Behaviour, routines));
-    if !routines.is_null() {
+    let is_silent = starts_silent(cx, path) && does_nothing(value);
+    if !routines.is_null() && !is_silent {
         headed(ui, cx, "What it does");
         let of_creature = path.is_empty() && cx.row_table.as_deref() == Some(NpcDef::TABLE);
         let mut apart = None;
@@ -548,13 +550,7 @@ pub(crate) fn show(
         }
         changed |= routines::routines(ui, cx, routines, value, path, apart);
     }
-    if has_nodes(value) {
-        headed(ui, cx, "Script");
-        if path.is_empty() {
-            nodes::may_do(ui, cx);
-        }
-        nodes::show(ui, cx, shape, value, path);
-    }
+    changed |= diagram::show(ui, cx, shape, value, path);
     if path.is_empty() && cx.row_table.as_deref() == Some(StatusEffectDef::TABLE) {
         strength::show(ui, cx);
     }
@@ -566,6 +562,30 @@ fn headed(ui: &mut Ui, cx: &mut FormCx, title: &str) {
     let top = ui.cursor().min;
     sheet::section(ui, title);
     forms::heading(cx, title, egui::Rect::from_min_size(top, forms::HEADING));
+}
+
+/// Draws the script of the part at `path` of the thing `value` in all the room there is.
+pub(crate) fn show_whole(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    root: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let shape = match path {
+        "" => Some(root),
+        path => schema::field_at(root, value, path),
+    };
+    let shape = shape.map(|shape| schema::non_null(root, shape));
+    match (shape, value.pointer_mut(path)) {
+        (Some(shape), Some(value)) => diagram::show_whole(ui, cx, shape, value, path),
+        _ => FormChange::default(),
+    }
+}
+
+/// The thing whose script stands at `at` of a file.
+pub(crate) fn thing_of_script(at: &str) -> Option<&str> {
+    at.strip_suffix(diagram::SCRIPT)
 }
 
 /// Whether the page of a thing of the kind says nothing of what it does until it does something.
@@ -582,6 +602,17 @@ fn does_nothing(value: &Value) -> bool {
 
 /// Whether the thing `value` has a script that holds anything.
 pub(crate) fn has_nodes(value: &Value) -> bool {
-    let script = value.pointer(field!(Behaviour, script));
-    script.is_some_and(|script| written_nodes(script).next().is_some())
+    script_in(value).is_some_and(|script| written_nodes(script).next().is_some())
+}
+
+/// The script of the thing `value`, as its file writes it.
+fn script_in(value: &Value) -> Option<&Value> {
+    value.pointer(field!(Behaviour, script))
+}
+
+/// Where the thing at `path` of a page, `value`, would have its script, where it has none and its
+/// page doesn't show one yet.
+pub(crate) fn lacks_script(cx: &FormCx, value: &Value, path: &str) -> Option<String> {
+    let at = format!("{path}{}", diagram::SCRIPT);
+    (!has_nodes(value) && !cx.is_brought(&at)).then_some(at)
 }

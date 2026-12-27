@@ -74,6 +74,10 @@ pub(super) fn fields(
     );
     let stands = creature && (next || life.at.is_some());
     let mut rest = vec![field!(Life, lives_on)];
+    // Its rounds are all that begin its script.
+    if life.waves.is_some() || life.script.is_some() {
+        rest.push(field!(Life, script));
+    }
     if harvested || life.on_water {
         rest.push(field!(Life, on_water));
     }
@@ -82,9 +86,6 @@ pub(super) fn fields(
     }
     if life.waves.is_none() {
         rest.push(field!(Life, waves));
-    }
-    if life.script.is_some() {
-        rest.push(field!(Life, script));
     }
     changed |= forms::of_type_only(ui, cx, life, path, &rest).is_some();
     if let Some(edit) = rounds {

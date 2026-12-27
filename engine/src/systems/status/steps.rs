@@ -54,7 +54,10 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
                 "Takes statuses off someone.",
                 "*remove* {statuses|every status} from *{who}*<, {count} of them>",
             )
-            .parts(&[("statuses", "<{status}>< of {kinds}><?harmful  that harm>")]),
+            .parts(&[(
+                "statuses",
+                "<{status}><any {kinds}><?harmful any that harm>",
+            )]),
         )
         .row::<BoostRow>(
             "boost",
@@ -94,7 +97,10 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
                 "Those statuses can't be put on.",
                 "*ward off* {statuses|every status}< when {when}>",
             )
-            .parts(&[("statuses", "<{status}>< of {kinds}><?harmful  that harm>")]),
+            .parts(&[(
+                "statuses",
+                "<{status}><any {kinds}><?harmful any that harm>",
+            )]),
         )
         .row::<BanRow>(
             "ban",

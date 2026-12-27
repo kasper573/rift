@@ -340,17 +340,17 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
     let came = stands(&editor);
     let wheel = egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, -60.0),
+        delta: egui::vec2(0.0, 60.0),
         modifiers: Modifiers::NONE,
         phase: egui::TouchPhase::Move,
     };
     let over = egui::Event::PointerMoved(came.center());
     low.frame(&mut editor, vec![over, wheel]);
     let turned = stands(&editor);
-    assert!(turned.top() < came.top() - 1.0, "the wheel turns the page");
+    assert!(turned.top() > came.top() + 1.0, "the wheel turns the page");
     low.frame(&mut editor, Vec::new());
     assert!(
-        stands(&editor).top() <= turned.top(),
+        stands(&editor).top() >= turned.top(),
         "which stays where it is turned to"
     );
 }

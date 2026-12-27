@@ -47,7 +47,7 @@ const LOOKS: &[(&str, &str, &str)] = &[
         phosphor::HAMMER,
         r#"{"title":"","books":[]}"#,
     ),
-    ("dialogue", phosphor::CHAT_TEXT, r#"{"text":""}"#),
+    ("dialogue", phosphor::CHAT_TEXT, "{}"),
     ("show_item", phosphor::PACKAGE, "{}"),
     ("take", phosphor::BACKPACK, r#"{"items":[{"item":""}]}"#),
     ("give", phosphor::GIFT, "{}"),
@@ -148,11 +148,18 @@ pub const COMES_TO: (&str, &str) = ("damage", "amount");
 pub const KEEPS_FOR_GOOD: (&str, &str) = ("keep", "for_good");
 /// The step that says a line and holds its answers.
 pub const SAYS: &str = "dialogue";
-/// The step that goes one way only while a condition holds, and those that offer a quest and take
-/// it back.
+/// The step that goes one way only while a condition holds.
 pub const BRANCHES_ON: &str = "if";
+/// The steps that offer a quest and take it back.
 pub const OFFERS: &str = "offer_quest";
 pub const HANDS_IN: &str = "hand_in";
+/// The step that goes one of its ways by chance, and the field of a way that says how likely.
+pub const BY_CHANCE: &str = "one_of";
+pub const SHARE: &str = "share";
+/// The fields of what says a line that its node shows whether or not it is picked.
+pub const SAID_IN_NODE: [&str; 2] = ["text", "answers"];
+/// The steps whose nodes only say which way the script goes.
+pub const ORDERS: [&str; 4] = [BRANCHES_ON, BY_CHANCE, "repeat", "run"];
 /// The triggers of a routine a creature fights from, the one among them that only answers an
 /// attack, the step that has it use its skills, the one that attacks, and the one that says how
 /// it stands to players with the field that says so.
@@ -181,6 +188,8 @@ pub fn fields_named() -> Vec<(&'static str, String)> {
         (COMES_TO.0, COMES_TO.1.to_owned()),
         (KEEPS_FOR_GOOD.0, KEEPS_FOR_GOOD.1.to_owned()),
         (ATTITUDE.0, ATTITUDE.1.to_owned()),
+        (SAYS, SAID_IN_NODE[0].to_owned()),
+        (SAYS, SAID_IN_NODE[1].to_owned()),
     ]
 }
 

@@ -6,18 +6,18 @@ use std::sync::{Arc, OnceLock};
 use engine::core::content::{Content, ContentFile, fields_file};
 use engine::core::text::{LineText, SpanInk, StyledLine, TextPiece};
 use engine::systems;
-use engine::systems::messages::{DeclaredMessage, Drawn, Messages, Phrase, tags};
+use engine::systems::dialogue::text::LineTakes;
+use engine::systems::messages::{DeclaredMessage, Drawn, Messages, Phrase};
 use serde_json::Value;
-use ui::egui::text::{CCursor, CCursorRange};
-use ui::egui::{self, Id, Rect, Sense, Ui, Vec2};
+use ui::egui::{self, Rect, Sense, Ui, Vec2};
 use ui::field::{Beside, FieldShown};
 use ui::glyph::{self, Mark};
 use ui::ink::Ground;
 use ui::{controls, face, field, input, sheet, theme, words};
 
 use crate::app::Editor;
+use crate::does::line::{self, LineBox, LineHolds, LineLook, LineNames};
 use crate::forms::{self, FieldOf, FormCx};
-use crate::keymap::EditorKey;
 use crate::mentions;
 use crate::project::ContentEdit;
 use crate::row_form;
@@ -28,7 +28,8 @@ use crate::shown;
 pub struct TextView {
     search: String,
     all: bool,
-    open: Option<OpenMessage>,
+    /// The message open above the list, by where its text stands.
+    open: Option<String>,
     listed: Option<(ListedFor, Arc<Vec<ListedMessage>>)>,
     samples: Samples,
 }
@@ -79,21 +80,6 @@ fn sample_of(content: &Content, argument: &str) -> Option<String> {
             .find(|name| !name.trim().is_empty())
     };
     first(argument).or_else(|| Some(format!("2 {}", first(argument.strip_suffix('s')?)?)))
-}
-
-/// The message open above the list, and what is typed over it.
-struct OpenMessage {
-    pointer: String,
-    typed: Option<TypedOver>,
-    /// The letters selected in its box, from the first to past the last.
-    selected: (usize, usize),
-}
-
-/// Words typed over a message and not taken yet, which stand while the game says what they were
-/// typed over.
-struct TypedOver {
-    held: String,
-    words: String,
 }
 
 /// What a list was worked out for.
@@ -165,13 +151,13 @@ fn page(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ours.then(|| place.pointer.clone())
     });
     if let Some(landed) = landed.filter(|landed| {
-        let open = view.open.as_ref().map(|open| &open.pointer);
+        let open = view.open.as_ref();
         known(editor.shapes)
             .iter()
             .any(|known| known.pointer == **landed)
             && open != Some(landed)
     }) {
-        view.open(&landed);
+        view.open = Some(landed);
     }
     let changed = {
         let shapes = editor.shapes;
@@ -205,14 +191,6 @@ fn page(editor: &mut Editor, ui: &mut Ui, key: &str) {
 }
 
 impl TextView {
-    fn open(&mut self, pointer: &str) {
-        self.open = Some(OpenMessage {
-            pointer: pointer.to_owned(),
-            typed: None,
-            selected: (0, 0),
-        });
-    }
-
     /// The message reworded and what it says now, where one was.
     fn show(&mut self, ui: &mut Ui, cx: &mut FormCx, value: &Value) -> Option<(String, String)> {
         input::search(ui, &mut self.search, "Words as they read in the game", None);
@@ -231,10 +209,12 @@ impl TextView {
         ui.add_space(4.0);
         self.samples.follow(cx);
         let mut said = None;
-        if let Some(open) = &mut self.open
-            && let Some(known) = all.iter().find(|known| known.pointer == open.pointer)
+        if let Some(open) = &self.open
+            && let Some(known) = all.iter().find(|known| known.pointer == *open)
         {
-            let (closed, reworded) = open.show(ui, cx, known, value, &self.samples);
+            let held = value.pointer(open).and_then(Value::as_str);
+            let held = held.unwrap_or_default();
+            let (closed, reworded) = open_message(ui, cx, known, held, &self.samples);
             said = reworded.map(|words| (known.pointer.clone(), words));
             if closed {
                 self.open = None;
@@ -262,7 +242,7 @@ impl TextView {
                 }
             });
         if let Some(known) = pressed {
-            self.open(&known.pointer);
+            self.open = Some(known.pointer.clone());
         }
         said
     }
@@ -359,165 +339,99 @@ impl ListedMessage {
     }
 }
 
-impl OpenMessage {
-    /// Whether it was closed, and what the message was made to say.
-    fn show(
-        &mut self,
-        ui: &mut Ui,
-        cx: &mut FormCx,
-        known: &KnownMessage,
-        value: &Value,
-        samples: &Samples,
-    ) -> (bool, Option<String>) {
-        let held = value.pointer(&known.pointer).and_then(Value::as_str);
-        let written = held.unwrap_or_default();
-        let project = cx.project;
-        let held = &*mentions::shown(project, written);
+/// The message `known` as it is typed over: whether it was closed, and what it was made to say.
+fn open_message(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    known: &KnownMessage,
+    held: &str,
+    samples: &Samples,
+) -> (bool, Option<String>) {
+    let at = known.pointer.as_str();
+    let mut closed = false;
+    let mut said = None;
+    let mut mark = None;
+    let framed = sheet::note(ui, egui::Margin::same(12), |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(theme::strong(schema::title(known.declared.name)));
+            ui.label(face::small_faint(schema::title(known.section)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                closed = glyph::button(ui, Mark::Cross, 12.0, theme::MUTED, "Close").clicked();
+            });
+        });
         let takes = known.declared.takes.iter();
-        // An argument is no thing of the game, whatever one is called.
-        let as_said: String = takes.map(|(name, _)| format!("{{{name}}}")).collect();
-        let as_said = as_said + written;
-        let standing = self.typed.take().filter(|typed| typed.held == held);
-        let mut words = standing.map_or_else(|| held.to_owned(), |typed| typed.words);
-        let mut closed = false;
-        let mut said = None;
-        let mut mark = None;
-        let framed = sheet::note(ui, egui::Margin::same(12), |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(theme::strong(schema::title(known.declared.name)));
-                ui.label(face::small_faint(schema::title(known.section)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    closed = glyph::button(ui, Mark::Cross, 12.0, theme::MUTED, "Close").clicked();
-                });
-            });
-            let id = Id::new(("message", &known.pointer));
-            if known.declared.drawn == Drawn::Line {
-                self.style_bar(ui, id, &mut words);
-            }
-            let edit = mentions::offering(ui, project, id, &mut words, |ui, words, holds| {
-                let edit = egui::TextEdit::multiline(words)
-                    .id(id)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .lock_focus(holds);
-                let edit = input::ringed(ui, |ui| edit.show(ui), |shown| &shown.response.response);
-                if let Some(range) = edit.state.cursor.char_range() {
-                    let [from, to] = range.sorted_cursors().map(|cursor| cursor.index.0);
-                    self.selected = (from, to);
-                }
-                edit.response.response
-            });
-            let typed = mentions::written(project, &words, &as_said);
-            let read = project.reader().within(|| known.declared.read(&typed));
-            if let Err(why) = &read {
-                field::refusal(ui, why);
-            }
-            if !known.declared.takes.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(face::small_faint("It takes"));
-                    for (name, _) in &known.declared.takes {
-                        if controls::marked(ui, Mark::Plus, *name).clicked() {
-                            let taken = format!("{{{name}}}");
-                            self.put(ui, id, &mut words, (&taken, ""));
-                        }
-                    }
-                });
-            }
-            if !known.about.is_empty() {
-                ui.label(face::small_faint(format!(
-                    "When it is said: {}",
-                    known.about
-                )));
-            }
-            ui::form::divider(ui, "as a player reads it");
-            if let (Ok(phrase), Some(content)) = (&read, &cx.content) {
-                let line = samples.line(&known.declared, phrase).styled(content);
-                ui.label(read_as(&line));
-            }
-            let sends = edit.has_focus()
-                && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter));
-            if (edit.lost_focus() || sends) && read.is_ok() && words != held {
-                let given_up = ui.input(|input| EditorKey::Cancel.pressed(input));
-                if given_up {
-                    words = held.to_owned();
-                } else {
-                    said = Some(typed.clone());
-                }
-            }
-            if own(cx, &known.pointer) {
-                let beneath = cx.laid.as_ref().and_then(|laid| {
-                    let (said, whose) = laid.beneath(&known.pointer)?;
-                    let whose = words::capitalised(whose);
-                    let said = mentions::shown(project, said.as_str()?);
-                    Some(format!("{whose} says: {said}"))
-                });
-                ui.horizontal(|ui| {
-                    let back = controls::marked(ui, Mark::Undo, field::BACK_TO_INHERITED);
-                    mark = Some(back.rect);
-                    if back.clicked() {
-                        cx.actions.push(forms::FormAction::BackToInherited {
-                            pointer: known.pointer.clone(),
-                        });
-                    }
-                    if let Some(beneath) = beneath {
-                        ui.label(face::small_faint(beneath));
-                    }
-                });
-            }
-        });
-        let rect = framed.response.rect;
-        told(ui, cx, known, (rect, mark), held);
-        self.typed = (words != held).then(|| TypedOver {
-            held: held.to_owned(),
-            words,
-        });
-        (closed, said)
-    }
-
-    /// The styles a line takes, each put round what is selected.
-    fn style_bar(&mut self, ui: &mut Ui, id: Id, words: &mut String) {
-        ui.horizontal_wrapped(|ui| {
-            let (from, to) = self.selected;
-            for (name, _) in tags::styles() {
-                let button = controls::button_if(ui, from < to, name);
-                if button
-                    .on_disabled_hover_text("Select the words to style")
-                    .clicked()
-                {
-                    let round = (&*format!("<{name}>"), &*format!("</{name}>"));
-                    self.put(ui, id, words, round);
-                }
-            }
-        });
-    }
-
-    /// Puts `before` and `after` round what is selected of `words`, in the place of it where there
-    /// is no `after`, and the caret behind them.
-    fn put(&mut self, ui: &Ui, id: Id, words: &mut String, (before, after): (&str, &str)) {
-        let letters: Vec<char> = words.chars().collect();
-        let to = self.selected.1.min(letters.len());
-        let from = self.selected.0.min(to);
-        let within: String = match after {
-            "" => String::new(),
-            _ => letters[from..to].iter().collect(),
+        let takes: Vec<(&'static str, String)> = takes
+            .map(|(name, holds)| (*name, holds.said(name)))
+            .collect();
+        let line = LineBox {
+            at,
+            look: LineLook::Field,
+            holds: match known.declared.drawn {
+                Drawn::Line => LineHolds::of(Some(LineTakes::Styles)),
+                Drawn::Plain => LineHolds::PLAIN,
+            },
+            names: LineNames::Given(&takes),
+            keys: &[],
         };
-        let put = format!("{before}{within}{after}");
-        let caret = from + put.chars().count();
-        let around = |letters: &[char]| letters.iter().collect::<String>();
-        *words = format!(
-            "{}{put}{}",
-            around(&letters[..from]),
-            around(&letters[to..])
-        );
-        self.selected = (caret, caret);
-        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
-            let caret = CCursorRange::one(CCursor::new(caret));
-            state.cursor.set_char_range(Some(caret));
-            state.store(ui.ctx(), id);
+        let shown = line.show(ui, cx, held);
+        let mut written = shown.written;
+        forms::error_line(ui, cx, at);
+        let reader = cx.project.reader();
+        let read = reader.within(|| known.declared.read(&shown.typed));
+        if cx.wrong_at(at).is_none()
+            && let Err(why) = &read
+        {
+            field::refusal(ui, why);
         }
-        ui.memory_mut(|memory| memory.request_focus(id));
-    }
+        if !takes.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(face::small_faint("It takes"));
+                for (name, says) in &takes {
+                    if controls::marked(ui, Mark::Plus, *name).clicked() {
+                        written = line::filled_in(ui, cx, (at, &shown.typed), says);
+                    }
+                }
+            });
+        }
+        if !known.about.is_empty() {
+            ui.label(face::small_faint(format!(
+                "When it is said: {}",
+                known.about
+            )));
+        }
+        ui::form::divider(ui, "as a player reads it");
+        if let (Ok(phrase), Some(content)) = (&read, &cx.content) {
+            let line = samples.line(&known.declared, phrase).styled(content);
+            ui.label(read_as(&line));
+        }
+        if let Some(written) = written {
+            match reader.within(|| known.declared.read(&written)) {
+                Ok(_) => said = Some(written),
+                Err(why) => cx.state.refuse(at, written, why),
+            }
+        }
+        if own(cx, at) {
+            let beneath = cx.laid.as_ref().and_then(|laid| {
+                let (said, whose) = laid.beneath(at)?;
+                let whose = words::capitalised(whose);
+                let said = mentions::shown(cx.project, said.as_str()?);
+                Some(format!("{whose} says: {said}"))
+            });
+            ui.horizontal(|ui| {
+                let back = controls::marked(ui, Mark::Undo, field::BACK_TO_INHERITED);
+                mark = Some(back.rect);
+                if back.clicked() {
+                    cx.back_to_inherited(at);
+                }
+                if let Some(beneath) = beneath {
+                    ui.label(face::small_faint(beneath));
+                }
+            });
+        }
+    });
+    told(ui, cx, known, (framed.response.rect, mark), held);
+    (closed, said)
 }
 
 fn said_plainly(line: &LineText, content: Option<&Content>) -> String {

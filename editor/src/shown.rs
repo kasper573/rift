@@ -9,7 +9,8 @@ use engine::core::content::DefaultUse;
 use engine::core::math::Pos;
 use engine::core::units::{Meters, Millis};
 use engine::systems::probe::EditorRegion;
-use ui::egui::{self, Context, Id, Pos2, Rect};
+use ui::egui::emath::TSTransform;
+use ui::egui::{self, Context, Id, Pos2, Rect, Ui};
 use ui::list_row::RowMarks;
 use ui::timeline::{RunHolds, RunRow, RunShown, TimelineHolds, TimelineRow, TimelineShown};
 
@@ -212,46 +213,84 @@ pub struct ShownListRow {
     pub marks: RowMarks,
 }
 
-/// The script of the thing on the page, its nodes in the order the page reads them.
+impl ShownField {
+    fn on_canvas(&mut self, canvas: TSTransform) {
+        let own = std::iter::once(&mut self.rect);
+        let marks = own.chain(&mut self.mark).chain(&mut self.offer);
+        marks.for_each(|rect| *rect = canvas * *rect);
+    }
+}
+
+impl ShownList {
+    fn on_canvas(&mut self, canvas: TSTransform) {
+        let rows = self.rows.iter_mut().flat_map(|row| {
+            let RowMarks { grip, copy, remove } = &mut row.marks;
+            let marks = grip.iter_mut().chain(copy).chain(remove);
+            std::iter::once(&mut row.rect).chain(marks)
+        });
+        rows.chain(&mut self.add)
+            .for_each(|rect| *rect = canvas * *rect);
+    }
+}
+
+/// The script of the thing on the page, as its diagram shows it.
 #[derive(Clone)]
 pub struct ShownScript {
     pub pointer: String,
+    /// The frame its diagram is drawn in.
+    pub rect: Rect,
+    /// Whether it has the whole window but for the preview.
+    pub whole: bool,
     pub nodes: Vec<ShownScriptNode>,
+    pub wires: Vec<ShownScriptWire>,
+    /// Where each bend of the picked wire is taken hold of.
+    pub bends: Vec<Pos2>,
 }
 
 #[derive(Clone)]
 pub struct ShownScriptNode {
     pub pointer: String,
-    /// What the page numbers it by.
-    pub number: usize,
     /// The word files write it with.
+    pub word: String,
+    /// What it is, at its head.
     pub kind: String,
     /// What its designer calls it.
     pub name: Option<String>,
     /// What it does, in a sentence.
     pub said: String,
-    /// The values it reads, each with where from.
+    /// The names it reads values by.
     pub reads: Vec<String>,
-    pub ways: Vec<ShownScriptWay>,
-    /// Whether the fields of what it does show.
-    pub open: bool,
-    pub refused: Option<String>,
+    /// The dots that show.
+    pub dots: Vec<ShownScriptDot>,
+    pub picked: bool,
     /// Whether a play of the page is at it.
     pub running: bool,
-    /// Where its sentence stands, a press on which opens and closes it.
+    pub refused: Option<String>,
+    /// What it is moved by.
+    pub grip: Rect,
     pub rect: Rect,
 }
 
 /// A way a node goes on by.
 #[derive(Clone)]
-pub struct ShownScriptWay {
-    /// Its dot, or where what it is a way of stands in what the node says.
+pub struct ShownScriptDot {
+    /// Where the node says where it leads, as a pointer from the node.
     pub way: String,
-    /// What it is called: nothing, where it is the only one.
     pub said: String,
-    /// The number of the node it leads to: none where the script ends there.
-    pub to: Option<usize>,
-    pub rect: Rect,
+    /// Where the node it leads to stands in the file: none where the script ends there.
+    pub to: Option<String>,
+    pub at: Pos2,
+}
+
+#[derive(Clone)]
+pub struct ShownScriptWire {
+    /// The node it leaves, the way it leaves that by and the node it leads to.
+    pub from: String,
+    pub way: String,
+    pub to: String,
+    /// Whether it leads back to where the script has been.
+    pub back: bool,
+    pub points: Vec<Pos2>,
 }
 
 /// A box an expression is typed in.
@@ -765,6 +804,43 @@ pub fn list(ctx: &Context, list: ShownList) {
 
 pub fn script(ctx: &Context, script: impl FnOnce() -> ShownScript) {
     thing(ctx, |thing| thing.scripts.push(script()));
+}
+
+/// Draws with `add` what stands on a canvas that is moved and zoomed: what it tells of itself stands
+/// where the window shows it.
+pub fn on_canvas<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let told = |ctx: &Context| {
+        with_pass(ctx, |pass| {
+            let thing = pass.thing.as_ref();
+            let fields = thing.map_or((0, 0), |thing| (thing.fields.len(), thing.lists.len()));
+            (fields, pass.formulas.len(), pass.talk_lines.len())
+        })
+    };
+    let ((fields, lists), formulas, lines) = told(ui.ctx());
+    let made = add(ui);
+    let Some(canvas) = ui.ctx().layer_transform_to_global(ui.layer_id()) else {
+        return made;
+    };
+    with_pass(ui.ctx(), |pass| {
+        if let Some(thing) = &mut pass.thing {
+            thing.fields[fields..]
+                .iter_mut()
+                .for_each(|field| field.on_canvas(canvas));
+            thing.lists[lists..]
+                .iter_mut()
+                .for_each(|list| list.on_canvas(canvas));
+        }
+        for formula in &mut pass.formulas[formulas..] {
+            formula.rect = canvas * formula.rect;
+            formula.help = canvas * formula.help;
+        }
+        for line in &mut pass.talk_lines[lines..] {
+            line.pauses
+                .iter_mut()
+                .for_each(|pause| *pause = canvas * *pause);
+        }
+    });
+    made
 }
 
 pub fn formula(ctx: &Context, formula: ShownFormula) {

@@ -26,7 +26,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             Says::new(
                 "Offer a quest",
                 "Shows the quest's card, with Accept and Decline.",
-                "*offer* {quest} to *{who}*;;<?asks the quest's card, with Accept and Decline>",
+                "*offer a quest:* {quest} to *{who}*",
             ),
         )
         .step::<HandInStep>(
@@ -35,7 +35,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             Says::new(
                 "Hand in a quest",
                 "Takes the quest back and gives its reward.",
-                "*hand in* {quest} for *{who}*",
+                "*hand in a quest:* {quest} for *{who}*",
             ),
         )
         .step::<FinishTaskStep>(

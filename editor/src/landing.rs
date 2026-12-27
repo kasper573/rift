@@ -145,6 +145,11 @@ impl PageLanding {
         self.only_out_of_sight = true;
     }
 
+    /// Whether the page has come to the place it was opened at.
+    pub(crate) fn has_arrived(&self) -> bool {
+        self.arrived
+    }
+
     pub(crate) fn leave(&mut self) {
         *self = PageLanding::default();
     }

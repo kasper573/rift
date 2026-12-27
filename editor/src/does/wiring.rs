@@ -1,15 +1,17 @@
 //! Edits of a script that keep it wired: a node added, or taken out from between those around it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use engine::core::content::locate::escape;
 use engine::core::content::{Content, ContentFile};
 use engine::core::script::{
-    Behaviour, Dot, Facts, HandedKind, Hands, NEXT, NodeDoes, NodeKey, RunnerKind, Script,
-    ScriptNode, ScriptOwner, Step, StepDef, Trigger, TriggerDef, ValueType, Vocabulary,
-    WrittenNode, dot_at, drop_stray_layout, read_at, written_nodes,
+    Behaviour, DiagramPos, Dot, Facts, HandedKind, Hands, NEXT, NodeDoes, NodeKey, NodeLayout,
+    RunnerKind, Script, ScriptNode, ScriptOwner, Step, StepDef, Trigger, TriggerDef, ValueType,
+    Vocabulary, WrittenNode, dot_at, drop_stray_layout, read_at, written_nodes,
 };
 use engine::systems::skill::{AreaFrom, SKILL_RUNNER, SkillDef, SkillTarget, Targeting};
 use engine::{field, field_name};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::script::facts_of;
@@ -17,6 +19,31 @@ use super::{has_nodes, row};
 use crate::forms::put_at;
 
 const READS_AT: &str = field!(ScriptNode, reads);
+/// Where the bends of a wire stand, in the layout of its node and beside where an answer or the like
+/// says where it leads alike.
+const BENDS_AT: &str = field!(NodeLayout, bends);
+
+fn layout_at(key: &str) -> String {
+    format!("{}/{}", field!(Script, layout), escape(key))
+}
+
+/// Where the bends of the wire that the way `dot` of the node at `from` leads by stand, as a pointer
+/// from the script.
+fn bends_at(from: &str, dot: &str) -> String {
+    let own = dot.strip_prefix(field!(ScriptNode, to));
+    match own.and_then(|own| own.strip_prefix('/')) {
+        Some(own) => format!("{}{BENDS_AT}/{own}", layout_at(from)),
+        None => {
+            let way = dot.strip_suffix(field!(ScriptNode, to)).unwrap_or(dot);
+            let nodes = field!(Script, nodes);
+            format!("{nodes}/{}{way}{BENDS_AT}", escape(from))
+        }
+    }
+}
+
+fn written(value: &impl serde::Serialize) -> Value {
+    serde_json::to_value(value).expect("whole numbers are written")
+}
 
 /// The script of a thing, as its file holds it, to be changed.
 pub(crate) struct Wiring<'v> {
@@ -84,6 +111,88 @@ impl<'v> Wiring<'v> {
         self.put(from, &dot_at(dot), Some(to.into()));
     }
 
+    /// Has the way `dot` of the node at `from`, a pointer from the node, lead straight to the node at
+    /// `to`: nowhere, where that is none.
+    pub fn wire(&mut self, from: &str, dot: &str, to: Option<&str>) {
+        self.bend(from, dot, &[]);
+        self.put(from, dot, to.map(Value::from));
+    }
+
+    /// Has the wire of the way `dot` of the node at `from` run through `bends`.
+    pub fn bend(&mut self, from: &str, dot: &str, bends: &[DiagramPos]) {
+        let written = (!bends.is_empty()).then(|| written(&bends));
+        put_at(self.script, &bends_at(from, dot), written);
+        let of_node = format!("{}{BENDS_AT}", layout_at(from));
+        let left = self.script.pointer(&of_node).and_then(Value::as_object);
+        if left.is_some_and(Map::is_empty) {
+            put_at(self.script, &of_node, None);
+        }
+    }
+
+    /// Has the node at `key` stand at `at` on the diagram.
+    pub fn place(&mut self, key: &str, at: DiagramPos) {
+        let place = format!("{}{}", layout_at(key), field!(NodeLayout, at));
+        put_at(self.script, &place, Some(written(&at)));
+    }
+
+    /// Takes the nodes at `keys` off, with every wire that led to them. What another read from one of
+    /// them it still reads by its name, from no node.
+    pub fn remove(&mut self, keys: &[String]) {
+        for key in keys {
+            self.nodes().and_then(|nodes| nodes.shift_remove(key));
+        }
+        let mut loose = Vec::new();
+        for (at, node) in written_nodes(self.script) {
+            let leads = node.leads().into_iter();
+            let gone = leads.filter(|(_, to)| keys.iter().any(|key| key == to));
+            loose.extend(gone.map(|(dot, _)| (at.to_owned(), dot)));
+        }
+        for (from, dot) in loose {
+            self.wire(&from, &dot, None);
+        }
+    }
+
+    /// Copies the nodes at `keys`, each leading to the copy of what it leads to, where that is copied
+    /// too, and else nowhere: the key of each with that of its copy.
+    pub fn copy(&mut self, keys: &[String]) -> Vec<(String, String)> {
+        let mut copies = Vec::new();
+        for key in keys {
+            let node = self.nodes().and_then(|nodes| nodes.get(key).cloned());
+            let copy = node.and_then(|node| self.add(node));
+            copies.extend(copy.map(|copy| (key.clone(), copy)));
+        }
+        let copied = |key: &str| copies.iter().find(|(from, _)| from == key);
+        let mut wires = Vec::new();
+        for (_, copy) in &copies {
+            let mut nodes = written_nodes(self.script);
+            let Some((_, node)) = nodes.find(|(at, _)| at == copy) else {
+                continue;
+            };
+            for (dot, to) in node.leads() {
+                let to = copied(to).map(|(_, copy)| copy.clone());
+                wires.push((copy.clone(), dot, to));
+            }
+        }
+        for (from, dot, to) in wires {
+            self.wire(&from, &dot, to.as_deref());
+        }
+        copies
+    }
+
+    /// Has the node at `key` read by `name` the values `from` tells of, each by the node that hands
+    /// it on.
+    pub fn read(&mut self, key: &str, name: &str, from: &[(String, String)]) {
+        let from = from.iter();
+        let from = from.map(|(node, value)| (node.clone(), Value::from(value.as_str())));
+        let at = format!("{READS_AT}/{}", escape(name));
+        self.put(key, &at, Some(Value::Object(from.collect())));
+    }
+
+    /// Has the node at `key` read nothing by `name`.
+    pub fn read_no_more(&mut self, key: &str, name: &str) {
+        self.put(key, &format!("{READS_AT}/{}", escape(name)), None);
+    }
+
     /// The last node of those that follow each other from the one at `from` when all goes well,
     /// with the dot it goes on by when it does: none where it has no such dot.
     pub fn end_of(&self, from: &str) -> (String, Option<&'static str>) {
@@ -102,6 +211,13 @@ impl<'v> Wiring<'v> {
                 None => return (at, Some(dot)),
             }
         }
+    }
+
+    /// The dot the node at `key` goes on by when all goes well, where it has one.
+    pub fn goes_on_by(&self, key: &str) -> Option<&'static str> {
+        let mut nodes = written_nodes(self.script);
+        let (_, node) = nodes.find(|(at, _)| *at == key)?;
+        goes_on_by(&node)
     }
 
     /// Adds `node` after all that is done when it goes well from the node at `from`: its key.
@@ -164,6 +280,23 @@ impl<'v> Wiring<'v> {
             self.take_out(&key);
         }
     }
+}
+
+/// Where the nodes of the written `script` stand, those of them it says it of.
+pub(super) fn places(script: &Value) -> HashMap<&str, DiagramPos> {
+    let layout = script.pointer(field!(Script, layout));
+    let layout = layout.and_then(Value::as_object).into_iter().flatten();
+    let at = |place: &Value| DiagramPos::deserialize(place.pointer(field!(NodeLayout, at))?).ok();
+    layout
+        .filter_map(|(key, place)| Some((key.as_str(), at(place)?)))
+        .collect()
+}
+
+/// The bends of the wire that the way `dot` of the node at `from` of the written `script` leads by.
+pub(super) fn bends(script: &Value, from: &str, dot: &str) -> Vec<DiagramPos> {
+    let bends = script.pointer(&bends_at(from, dot));
+    let bends = bends.and_then(|bends| Vec::deserialize(bends).ok());
+    bends.unwrap_or_default()
 }
 
 /// Takes what stands for nothing off the script of `thing`: the layout of what it no longer has,

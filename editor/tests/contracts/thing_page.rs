@@ -18,7 +18,7 @@ use ui::field::FieldState;
 use ui::glyph::phosphor;
 
 use crate::page::{Page, Sheet, file_of};
-use crate::support::{self, Frames, Window, click};
+use crate::support::{self, Frames, Window, click, wheel_down};
 use crate::valley::valley;
 
 const BASE: &str = "burning";
@@ -294,7 +294,7 @@ fn every_look_of_a_card_starts_as_one_the_game_takes() {
                 let offered = format!("{title}\n");
                 if !page.drawn.any(|text| text.starts_with(&offered)) {
                     let list = opens + egui::vec2(-50.0, 100.0);
-                    page.run(&mut editor, wheel_down(list));
+                    page.run(&mut editor, support::wheel_down(list));
                     page.settle(&mut editor);
                 }
             }
@@ -307,16 +307,6 @@ fn every_look_of_a_card_starts_as_one_the_game_takes() {
             page.settle(&mut editor);
         }
     }
-}
-
-fn wheel_down(at: egui::Pos2) -> Vec<egui::Event> {
-    let down = egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, -400.0),
-        modifiers: Modifiers::NONE,
-        phase: egui::TouchPhase::Move,
-    };
-    vec![egui::Event::PointerMoved(at), down]
 }
 
 #[test]
@@ -758,9 +748,9 @@ fn a_page_stays_where_it_was_scrolled_to_as_the_check_says_what_its_thing_needs(
     editor.open_path(&wolf);
     let page = window.frame(&mut editor, Vec::new()).leftmost("Strength");
     for _ in 0..20 {
-        window.frame(&mut editor, wheel_down(page));
+        window.frame(&mut editor, support::wheel_down(page));
     }
-    let said = |drawn: &support::Drawn| drawn.seen(&line(11)).map(|line| line.top());
+    let said = |drawn: &support::Drawn| drawn.seen("Script").map(|line| line.top());
     let stood = said(&window.frame(&mut editor, Vec::new()));
     assert!(stood.is_some(), "the end of the page is in view");
 
@@ -1489,13 +1479,13 @@ fn a_quests_card_shows_only_what_the_quest_has() {
     let mut editor = support::open(game, &scratch);
     let open = Page::of(&mut editor, "quest", "open");
     assert_eq!(
-        open.drawn.rect("Locked"),
+        open.drawn.rect("That it is locked"),
         None,
         "nobody is locked out of it"
     );
 
     let mut barred = Page::of(&mut editor, "quest", "barred");
-    barred.click_on(&mut editor, "Locked");
+    barred.click_on(&mut editor, "That it is locked");
     let shown = &barred.file(&mut editor)["reveal"];
     assert_eq!(*shown, json!(["gains", "locked"]));
     assert_eq!(support::refused(&mut editor), None);

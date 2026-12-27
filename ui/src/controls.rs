@@ -534,6 +534,8 @@ pub enum ComboPart {
 pub struct DrawnCombo {
     pub response: Response,
     pub picked: Option<usize>,
+    /// Whether its list is open.
+    pub open: bool,
 }
 
 /// What a [`search_combo`] says in words: what its field invites before a choice is made or as it
@@ -990,6 +992,8 @@ pub fn drag_handle(ui: &mut Ui, list: egui::Id, index: usize) -> Response {
 pub fn dropped_row(ui: &Ui, list: egui::Id, rows: &[(usize, Rect)]) -> Option<(usize, usize)> {
     let carried = drag::carried::<CarriedRow>(ui.ctx()).filter(|carried| carried.list == list)?;
     let pointer = ui.ctx().pointer_interact_pos()?;
+    let from_screen = ui.ctx().layer_transform_from_global(ui.layer_id());
+    let pointer = from_screen.map_or(pointer, |from_screen| from_screen * pointer);
     let (last, last_drawn) = *rows.last()?;
     let gap = ui.spacing().item_spacing.y / 2.0;
     let (before, line) = rows
@@ -1681,6 +1685,11 @@ fn shown_combo(
             typed: String::new(),
             lit: selected,
         };
+        // The key that opens the list is not also one that moves or picks in it.
+        ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, Key::Enter);
+            input.consume_key(egui::Modifiers::NONE, Key::ArrowDown);
+        });
     } else if response.clicked() {
         state.open = false;
     }
@@ -1804,8 +1813,13 @@ fn shown_combo(
     if !state.open {
         state.typed.clear();
     }
+    let open = state.open;
     ui.data_mut(|data| data.insert_temp(id, state));
-    DrawnCombo { response, picked }
+    DrawnCombo {
+        response,
+        picked,
+        open,
+    }
 }
 
 /// The places of the choices whose names hold what was typed, ignoring case: every one while

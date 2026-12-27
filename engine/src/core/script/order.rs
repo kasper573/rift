@@ -91,7 +91,7 @@ pub(super) fn scripting(vocabulary: &mut Vocabulary) {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IfStep {
-    #[schemars(transform = SchemaMark::Lacked.with("a condition"))]
+    #[schemars(title = "Condition", transform = SchemaMark::Lacked.with("a condition"))]
     pub holds: YesNoFormula,
 }
 

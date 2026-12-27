@@ -445,54 +445,75 @@ pub struct EditorFieldListRow {
     pub remove: Option<Rect<WindowPx>>,
 }
 
-/// The script of a thing, its nodes in the order its page has them: from each trigger in turn
-/// along the ways each node leads on by.
+/// The script of the thing on the page, as its diagram shows it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorScript {
     pub pointer: String,
+    /// The frame its diagram is drawn in.
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    /// Whether it has the whole window but for the preview.
+    pub whole: bool,
     pub nodes: Vec<EditorScriptNode>,
+    pub wires: Vec<EditorScriptWire>,
+    /// Where each bend of the picked wire is taken hold of.
+    #[schemars(with = "Vec<RectSchema>")]
+    pub bends: Vec<Rect<WindowPx>>,
 }
 
-/// A trigger or a step of a script.
+/// A trigger or a step of a script. What of it is out of the frame of its diagram has no area.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorScriptNode {
     pub pointer: String,
-    /// What the page numbers it by.
-    pub number: usize,
     /// The word files write it with.
+    pub word: String,
+    /// What it is, at its head.
     pub kind: String,
     /// What its designer calls it.
     pub name: Option<String>,
     /// What it does, in a sentence.
     pub said: String,
-    /// The values it reads, each with where from, in words.
+    /// The names it reads values by.
     pub reads: Vec<String>,
-    pub ways: Vec<EditorScriptWay>,
-    /// Whether the fields of what it does show.
-    pub open: bool,
-    /// Why the game refuses it as it stands.
-    pub refused: Option<String>,
+    /// The dots that show.
+    pub dots: Vec<EditorScriptDot>,
+    /// Whether it is picked, so that what it holds shows as fields.
+    pub picked: bool,
     /// Whether a play of the page is at it.
     pub running: bool,
-    /// Where its sentence stands, a press on which opens and closes it, with no area while that is
-    /// scrolled out of sight.
+    /// Why the game refuses it as it stands.
+    pub refused: Option<String>,
+    /// What it is moved by.
+    #[schemars(with = "RectSchema")]
+    pub grip: Rect<WindowPx>,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
 }
 
-/// A way a node of a script leads on by.
+/// A dot of a node: a way the script goes on by.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorScriptWay {
-    /// The name of the dot it leaves, or for an answer and the like the JSON pointer to that from
-    /// what the node says.
+pub struct EditorScriptDot {
+    /// Where the node says where it leads, as a JSON pointer from the node.
     pub way: String,
-    /// What it is called: nothing, where it is the only one.
+    /// What it is called.
     pub said: String,
-    /// The number of the node it leads to: none where the script ends there.
-    pub to: Option<usize>,
-    /// The number that leads there at a press, with no area where there is none in sight.
+    /// The JSON pointer of the node it leads to: none where the script ends there.
+    pub to: Option<String>,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
+}
+
+/// A wire between two nodes, told by their JSON pointers and the way it leaves the first by.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorScriptWire {
+    pub from: String,
+    pub way: String,
+    pub to: String,
+    /// Whether it leads back to where the script has been.
+    pub back: bool,
+    /// The middle of it, where a press picks it.
+    #[schemars(with = "RectSchema")]
+    pub middle: Rect<WindowPx>,
 }
 
 /// The chip that says what a thing is based on, and picks it.

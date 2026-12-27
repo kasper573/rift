@@ -42,6 +42,7 @@ pub mod raster;
 pub mod sheet;
 pub mod signature;
 pub mod slip;
+pub mod styled_text;
 pub mod suggest;
 pub mod tab_stop;
 pub mod tab_strip;

@@ -65,6 +65,8 @@ pub enum EditorKey {
     AxisZ,
     PlayPreview,
     NextCell,
+    AddAnswer,
+    AnswerFields,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray)]
@@ -73,6 +75,7 @@ pub enum KeyScope {
     Area,
     Body,
     Spreadsheet,
+    Talk,
 }
 
 impl KeyScope {
@@ -82,6 +85,7 @@ impl KeyScope {
             KeyScope::Area => "Area",
             KeyScope::Body => "Body",
             KeyScope::Spreadsheet => "Spreadsheet",
+            KeyScope::Talk => "Talk",
         }
     }
 
@@ -166,6 +170,16 @@ impl EditorKey {
         }
     }
 
+    /// Every chord the key is pressed by, for a field that hands them to it.
+    pub(crate) fn chords(self) -> Vec<KeyboardShortcut> {
+        match self.binding() {
+            Binding::Press(chords) => chords,
+            Binding::Arrows(modifiers) => chords_of(modifiers, &ARROWS),
+            Binding::Rows(modifiers) => chords_of(modifiers, &ROW_ARROWS),
+            Binding::Digits | Binding::Hold(_) | Binding::HoldKey(_) => Vec::new(),
+        }
+    }
+
     /// The key as a cap shows it.
     pub fn cap(self) -> KeyCap {
         KeyCap::text(self.name())
@@ -214,6 +228,7 @@ impl EditorKey {
             }
             StepBack | StepOn | GripMove | GripTurn | AxisX | AxisY | AxisZ => KeyScope::Body,
             NextCell => KeyScope::Spreadsheet,
+            AddAnswer | AnswerFields => KeyScope::Talk,
         }
     }
 
@@ -278,6 +293,8 @@ impl EditorKey {
             AxisZ => "keep the move or turn to its z axis",
             PlayPreview => "play or stop the preview",
             NextCell => "the next cell",
+            AddAnswer => "add an answer to the line",
+            AnswerFields => "open or close the fields of an answer",
         }
     }
 
@@ -350,6 +367,8 @@ impl EditorKey {
             AxisZ => press(plain, Key::Z),
             PlayPreview | PlayDay => press(plain, Key::F8),
             NextCell | NextHandle => press(plain, Key::Tab),
+            AddAnswer => press(command, Key::Enter),
+            AnswerFields => press(Modifiers::ALT, Key::Enter),
         }
     }
 }

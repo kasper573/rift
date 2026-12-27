@@ -512,6 +512,14 @@ fn chain() -> Page {
     Page::new(&steps, &[("a", "b"), ("b", "c")])
 }
 
+/// The chain with `key` so low that what it shows only while picked falls under the frame.
+fn at_the_foot(key: &str) -> Page {
+    let mut page = chain();
+    let low = page.rest().rect.bottom() - page.node(key).bottom();
+    page.step(key).at.y += low - 1.0;
+    page
+}
+
 /// Empty room of every page here.
 const EMPTY: Pos2 = Pos2::new(700.0, 600.0);
 
@@ -717,6 +725,15 @@ fn nodes_are_picked_moved_added_put_between_and_removed_by_the_mouse() {
     page.click_on("Remove");
     assert_eq!(page.wiring(), [("a", "c")], "what led in and out is joined");
     assert_eq!(page.steps.len(), 2);
+
+    let mut page = at_the_foot("c");
+    let at = page.node("c").center();
+    page.hold(at, at);
+    assert_eq!(page.node("c").center().x, at.x);
+    assert!(page.node("c").contains(at), "it stays under a held button");
+    page.let_go(at);
+    let foot = page.rest().rect.bottom();
+    assert!(page.node("c").bottom() < foot, "all it shows is in view");
 }
 
 /// A node let go on a wire goes on it, where it loses no wire by that.
@@ -800,6 +817,14 @@ fn nodes_are_walked_moved_added_and_removed_by_the_keys() {
     page.key(Key::Slash, Modifiers::COMMAND);
     let add = page.adding.clone().expect("a node is asked for");
     assert_eq!(add.from, None, "the diagram itself has the keys now");
+
+    let mut page = at_the_foot("c");
+    let at = page.node("b").center();
+    page.click(at);
+    page.plain(Key::ArrowRight);
+    assert_eq!(page.picked, nodes(&["c"]));
+    let foot = page.rest().rect.bottom();
+    assert!(page.node("c").bottom() < foot, "all it shows is in view");
 }
 
 #[test]
@@ -979,6 +1004,14 @@ fn the_keys_go_into_the_fields_of_a_node_and_out_again() {
         "back on the node, which the key now removes"
     );
 
+    let mut page = chain();
+    let at = page.grip("a");
+    page.click(at);
+    page.plain(Key::Escape);
+    assert_eq!(page.picked, Picked::default(), "out of the node");
+    page.plain(Key::ArrowRight);
+    assert_eq!(page.picked, nodes(&["a"]), "the diagram has the keys");
+
     let mut page = chain().with_ways("a", &["one", "two"]);
     page.wires[0].join.from.dot = "two";
     let two = page.dot("a", "two") - Vec2::new(60.0, 0.0);
@@ -994,6 +1027,24 @@ fn the_keys_go_into_the_fields_of_a_node_and_out_again() {
         nodes(&["b"]),
         "on from the row the keys were in"
     );
+
+    let mut page = at_the_foot("c").with_ways("c", &["one", "two"]);
+    let at = page.node("c").center();
+    page.click(at);
+    page.step("c").ways = &["one", "two", "3", "4", "5", "6", "7", "8"];
+    let foot = page.rest().rect.bottom();
+    assert!(
+        page.node("c").bottom() < foot,
+        "it is seen whole as it grows"
+    );
+    page.frame = DiagramFrame::AsTall { most: 200.0 };
+    for _ in 0..7 {
+        page.plain(Key::Tab);
+    }
+    let frame = page.rest().rect;
+    let (first, last) = (page.dot("c", "one"), page.dot("c", "8"));
+    assert!(!frame.contains(first), "there is no room for all of it");
+    assert!(frame.contains(last), "the field with the keys is in view");
 }
 
 #[test]
@@ -1404,6 +1455,24 @@ fn a_frame_is_as_tall_as_its_diagram_up_to_the_most_it_may_be() {
     let later = page.rest();
     assert_eq!(at_first.rect, later.rect, "from the first frame it shows");
     assert_eq!(at_first.nodes, later.nodes);
+}
+
+#[test]
+fn what_a_frame_that_grew_has_room_for_comes_into_view() {
+    let mut page = chain();
+    page.step("c").at.y = 400.0;
+    page.frame = DiagramFrame::AsTall { most: 300.0 };
+    page.rest();
+    let empty = Pos2::new(700.0, 280.0);
+    page.drag(empty, empty - Vec2::new(0.0, 150.0));
+    let shown = page.rest();
+    assert!(!shown.rect.contains_rect(page.node("a")));
+
+    page.frame = DiagramFrame::Whole;
+    let shown = page.rest();
+    for (key, rect) in &shown.nodes {
+        assert!(shown.rect.contains_rect(*rect), "{key} is in view");
+    }
 }
 
 #[test]

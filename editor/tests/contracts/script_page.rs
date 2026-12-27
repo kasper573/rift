@@ -1,112 +1,556 @@
-//! The script of a thing on its page: what it says of each node from each trigger on.
+//! The script of a thing on its page: a diagram its nodes are added, wired, arranged and worded on,
+//! each act of it written into the thing's file and taken back by undo.
 
+use editor::app::Editor;
 use editor::does::row;
 use editor::schema::{self, SchemaKind};
-use editor::shown::ShownScriptNode;
+use editor::shown::{ShownPickerRow, ShownScriptWire};
+use editor::tabs::EditorPage;
 use engine::core::script::{ScriptNode, Vocabulary, WhileRow};
 use serde_json::{Value, json};
-use testkit::{chain, dialogue, leads, path, script, told};
+use testkit::{chain, path, script, told};
+use ui::egui::{self, Key, Modifiers, Pos2};
 
-use crate::page::{Page, node};
+use crate::page::{Page, TallPage, node};
 use crate::support;
 
-/// A node as its page tells it: its number, what it does, what it reads, and what each way on is
-/// called and leads to.
-type ReadNode = (usize, String, Vec<String>, Vec<(String, Option<usize>)>);
+/// A creature called bram whose script begins as he is talked to and goes on by `steps`, one after
+/// another, on its page.
+fn page_of(steps: Value, scratch: &tempfile::TempDir) -> (Editor, Page) {
+    let talk = json!({ "when_talked_to": { "reach": 2.0 } });
+    let does = json!({ "script": chain(talk, steps) });
+    let game = support::game().resource("coin", 20).npc("bram", 8.0, does);
+    let mut editor = support::open(game, scratch);
+    let page = Page::of(&mut editor, "npc", "bram");
+    (editor, page)
+}
+
+/// bram takes a coin of whom talks to him, and waits.
+fn toll(scratch: &tempfile::TempDir) -> (Editor, Page) {
+    let coin = json!([{ "item": path("item", "coin") }]);
+    let steps = json!([
+        { "take": { "items": coin, "who": told("player") } },
+        { "wait": { "seconds": 4 } },
+    ]);
+    let talk = json!({ "when_talked_to": { "reach": 2.0 } });
+    let does = json!({ "script": chain(talk, steps) });
+    let game = support::game()
+        .item("coin", json!({}))
+        .npc("bram", 8.0, does);
+    let mut editor = support::open(game, scratch);
+    let page = Page::of(&mut editor, "npc", "bram");
+    (editor, page)
+}
+
+impl Page {
+    /// Picks the node written with `word` by its head.
+    fn pick_node(&mut self, editor: &mut Editor, word: &str) {
+        let head = node(&self.thing, word).rect.center_top() + egui::vec2(0.0, 18.0);
+        self.click(editor, head);
+    }
+
+    /// The dot by which the node written with `word` goes on by `way`.
+    fn dot(&self, word: &str, way: &str) -> Pos2 {
+        let dots = &node(&self.thing, word).dots;
+        let dot = dots.iter().find(|dot| dot.way == format!("/to/{way}"));
+        let shown = || dots.iter().map(|dot| &dot.way).collect::<Vec<_>>();
+        dot.unwrap_or_else(|| panic!("{word} shows its {way} among {:?}", shown()))
+            .at
+    }
+
+    /// The wire that leaves the node written with `word`.
+    fn wire(&self, word: &str) -> &ShownScriptWire {
+        let from = &node(&self.thing, word).pointer;
+        let mut wires = self.thing.scripts[0].wires.iter();
+        wires
+            .find(|wire| wire.from == *from)
+            .unwrap_or_else(|| panic!("a wire leaves {word}"))
+    }
+
+    /// Where the node at `key` of the file leads, by the names of its ways.
+    fn leads(&self, editor: &mut Editor, key: &str) -> Value {
+        self.file(editor)["script"]["nodes"][key]["to"].clone()
+    }
+
+    /// Takes back the last act, which leaves the file as it was `before`.
+    fn undo_to(&mut self, editor: &mut Editor, before: &Value) {
+        editor.undo();
+        self.settle(editor);
+        assert_eq!(self.file(editor), *before);
+    }
+}
+
+/// Halfway along the wire.
+fn middle(wire: &ShownScriptWire) -> Pos2 {
+    let parts = wire.points.windows(2).map(|part| (part[0], part[1]));
+    let long: f32 = parts.clone().map(|(from, to)| from.distance(to)).sum();
+    let mut left = long / 2.0;
+    for (from, to) in parts {
+        let part = from.distance(to);
+        if part >= left && part > 0.0 {
+            return from.lerp(to, left / part);
+        }
+        left -= part;
+    }
+    wire.points[0]
+}
 
 #[test]
-fn a_script_is_read_from_top_to_bottom_from_each_trigger_and_nothing_of_it_is_changed() {
+fn a_script_is_begun_and_grows_by_the_list_of_nodes() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let coins = json!([{ "item": path("item", "coin"), "count": 5 }]);
-    let pays = json!({ "take": { "items": coins, "who": told("player") } });
-    let asks = dialogue(
-        "Buy a round?",
-        json!([{ "label": "Here you go.", "to": "pays" }, { "label": "Never.", "to": "sulks" }]),
-    );
-    let mut sulks = json!({ "wait": { "seconds": 4 } });
-    sulks["name"] = json!("Sulks a while");
-    let talks = json!({ "script": script(json!({
-        "sulks": sulks,
-        "struck": { "when_attacked": {}, "to": { "next": "sulks" } },
-        "talk": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "asks" } },
-        "asks": asks,
-        "pays": leads(pays, json!({ "next": "thanks", "if_unable": "sulks" })),
-        "thanks": { "dialogue": { "text": "Cheers, <ref>mute.npc.json</ref>!" } },
-    })) });
-    let game = support::game()
-        .resource("coin", 20)
-        .npc("bram", 8.0, talks)
-        .npc("mute", 8.0, json!({ "name": "Mo" }));
+    let game = support::game().npc("bram", 8.0, json!({}));
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "npc", "bram");
-    let before = page.file(&mut editor);
+    let without = page.file(&mut editor);
+    page.add(&mut editor, "Script");
+    let list = page.picker.clone().expect("a script begins with the list");
+    assert_eq!(list.groups[0].0, "Triggers");
+    page.type_text(&mut editor, "When used");
+    let list = page.picker.clone().expect("the list");
+    let is_used = |row: &ShownPickerRow| row.name == "When used";
+    assert!(!list.rows.iter().any(is_used), "nobody uses a creature");
+    page.press(&mut editor, Key::A, Modifiers::COMMAND);
+    page.pick(&mut editor, "When talked to");
+    let begun = page.file(&mut editor);
+    assert!(begun["script"]["nodes"]["when_talked_to"].is_object());
 
-    let read = |page: &Page| -> Vec<ReadNode> {
-        let nodes = page.thing.scripts.iter().flat_map(|script| &script.nodes);
-        let told = |node: &ShownScriptNode| {
-            let ways = node.ways.iter().map(|way| (way.said.clone(), way.to));
-            let said = node.said.clone();
-            (node.number, said, node.reads.clone(), ways.collect())
-        };
-        nodes.map(told).collect()
-    };
-    let way = |said: &str, to: Option<usize>| (said.to_owned(), to);
-    let reads = |value: &str| vec![value.to_owned()];
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    page.press(&mut editor, Key::ArrowRight, Modifiers::COMMAND);
+    let list = page.picker.clone().expect("a way that leads nowhere asks");
+    assert_ne!(list.groups[0].0, "Triggers", "a wire leads to none");
+    page.pick(&mut editor, "Damage");
     assert_eq!(
-        read(&page),
-        [
-            (
-                1,
-                "When attacked".to_owned(),
-                Vec::new(),
-                vec![way("", Some(2))]
-            ),
-            (2, "wait 4 s".to_owned(), Vec::new(), vec![way("", None)]),
-            (
-                3,
-                "When talked to".to_owned(),
-                Vec::new(),
-                vec![way("", Some(4))]
-            ),
-            (
-                4,
-                "the narrator: “Buy a round?”".to_owned(),
-                Vec::new(),
-                vec![way("“Here you go.”", Some(5)), way("“Never.”", Some(2))]
-            ),
-            (
-                5,
-                "take 5 coin from player".to_owned(),
-                reads("player from 3"),
-                vec![way("next", Some(6)), way("if unable", Some(2))]
-            ),
-            (
-                6,
-                "“Cheers, Mo!”".to_owned(),
-                Vec::new(),
-                vec![way("", None)]
-            ),
-        ]
+        page.leads(&mut editor, "when_talked_to"),
+        json!({ "next": "damage" })
     );
-    let named = node(&page.thing, "wait").name.as_deref();
-    assert_eq!(named, Some("Sulks a while"));
+    let new = node(&page.thing, "damage").clone();
+    assert_eq!(
+        new.said, "damage player, by [   ]",
+        "it is for whom it is about"
+    );
+    assert!(new.picked);
+    assert!(page.thing.scripts[0].rect.contains_rect(new.rect));
+    let grown = page.file(&mut editor);
 
-    let wait = node(&page.thing, "wait").rect.center();
-    page.click(&mut editor, wait);
-    assert!(node(&page.thing, "wait").open, "it opens when pressed");
-    let seconds = |page: &Page| {
-        let mut lines = page.formulas.iter();
-        lines
-            .find(|line| line.pointer.ends_with("/wait/seconds"))
-            .cloned()
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    page.press(&mut editor, Key::ArrowLeft, Modifiers::NONE);
+    let damage = node(&page.thing, "damage").rect.center_top() + egui::vec2(0.0, 18.0);
+    page.drag(&mut editor, damage, damage, Modifiers::COMMAND);
+    page.press(&mut editor, Key::D, Modifiers::COMMAND);
+    assert_eq!(
+        page.leads(&mut editor, "when_talked_to_2"),
+        json!({ "next": "damage_2" }),
+        "copies lead to copies"
+    );
+    assert_eq!(
+        page.leads(&mut editor, "when_talked_to"),
+        json!({ "next": "damage" })
+    );
+    page.undo_to(&mut editor, &grown);
+
+    page.pick_node(&mut editor, "damage");
+    page.press(&mut editor, Key::Slash, Modifiers::COMMAND);
+    page.pick(&mut editor, "Wait");
+    let waits = page.file(&mut editor);
+    page.press(&mut editor, Key::A, Modifiers::COMMAND);
+    page.pick(&mut editor, "9");
+    let seconds = page.file(&mut editor)["script"]["nodes"]["wait"]["wait"]["seconds"].clone();
+    assert_eq!(seconds, json!(9), "its first field has the keys");
+
+    page.undo_to(&mut editor, &waits);
+    page.undo_to(&mut editor, &grown);
+    page.undo_to(&mut editor, &begun);
+    page.undo_to(&mut editor, &without);
+}
+
+#[test]
+fn a_new_node_is_about_the_one_a_script_belongs_to_where_nobody_else_is_told() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game().item("herb", json!({})), &scratch);
+    let mut page = Page::of(&mut editor, "item", "herb");
+    page.add(&mut editor, "Script");
+    page.pick(&mut editor, "When used");
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    page.press(&mut editor, Key::ArrowRight, Modifiers::COMMAND);
+    page.pick(&mut editor, "Heal");
+    assert_eq!(node(&page.thing, "heal").said, "heal user full");
+    assert_eq!(support::refused(&mut editor), None);
+}
+
+#[test]
+fn a_page_comes_to_the_script_begun_on_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game().npc("bram", 8.0, json!({})), &scratch);
+    let of = EditorPage::for_row("npc", &path("npc", "bram"));
+    let mut page = TallPage::in_window(&mut editor, of, egui::vec2(1500.0, 700.0));
+    for _ in 0..20 {
+        page.run(&mut editor, support::wheel_down(egui::pos2(700.0, 500.0)));
+    }
+    page.settle(&mut editor);
+    page.click_on(&mut editor, "Add");
+    page.type_text(&mut editor, "Script");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let window = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1500.0, 700.0));
+    let frame = page.thing.scripts[0].rect;
+    assert!(window.contains_rect(frame), "{frame:?}");
+    let list = page.picker.as_ref().expect("the list it begins with");
+    assert!(window.contains_rect(list.search), "{:?}", list.search);
+}
+
+#[test]
+fn a_way_a_node_goes_on_by_is_wired_by_its_dot() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (mut editor, mut page) = toll(&scratch);
+    let before = page.file(&mut editor);
+    page.pick_node(&mut editor, "take");
+    let unable = page.dot("take", "if_unable");
+    let onto = node(&page.thing, "wait").rect.center();
+    page.drag(&mut editor, unable, onto, Modifiers::NONE);
+    assert_eq!(
+        page.leads(&mut editor, "take"),
+        json!({ "next": "wait", "if_unable": "wait" })
+    );
+    page.undo_to(&mut editor, &before);
+
+    let unable = page.dot("take", "if_unable");
+    let nothing = page.thing.scripts[0].rect.right_bottom() - egui::vec2(40.0, 40.0);
+    page.drag(&mut editor, unable, nothing, Modifiers::NONE);
+    page.pick(&mut editor, "Call out");
+    assert_eq!(
+        page.leads(&mut editor, "take"),
+        json!({ "next": "wait", "if_unable": "call_out" })
+    );
+    page.pick_node(&mut editor, "when_talked_to");
+    page.dot("take", "if_unable");
+    page.undo_to(&mut editor, &before);
+}
+
+#[test]
+fn a_node_goes_between_two_and_its_neighbours_join_when_it_is_removed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (mut editor, mut page) = toll(&scratch);
+    let before = page.file(&mut editor);
+    page.pick_node(&mut editor, "take");
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(
+        page.leads(&mut editor, "when_talked_to"),
+        json!({ "next": "wait" })
+    );
+    page.undo_to(&mut editor, &before);
+
+    page.pick_node(&mut editor, "when_talked_to");
+    page.press(&mut editor, Key::Slash, Modifiers::COMMAND);
+    page.pick(&mut editor, "Call out");
+    assert_eq!(
+        page.leads(&mut editor, "when_talked_to"),
+        json!({ "next": "call_out" })
+    );
+    assert_eq!(
+        page.leads(&mut editor, "call_out"),
+        json!({ "next": "take" })
+    );
+    page.undo_to(&mut editor, &before);
+
+    let wire = middle(page.wire("take"));
+    page.click(&mut editor, wire);
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(page.leads(&mut editor, "take"), Value::Null);
+    let nothing = page.thing.scripts[0].rect.right_bottom() - egui::vec2(40.0, 40.0);
+    page.click(&mut editor, nothing);
+    let grip = node(&page.thing, "wait").grip.center();
+    let onto = middle(page.wire("when_talked_to"));
+    page.drag(&mut editor, grip, onto, Modifiers::NONE);
+    assert_eq!(
+        page.leads(&mut editor, "when_talked_to"),
+        json!({ "next": "wait" })
+    );
+    assert_eq!(page.leads(&mut editor, "wait"), json!({ "next": "take" }));
+}
+
+#[test]
+fn a_bent_wire_and_a_tidied_script_are_kept_in_the_file() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (mut editor, mut page) = toll(&scratch);
+    let before = page.file(&mut editor);
+    let wire = middle(page.wire("take"));
+    page.drag(
+        &mut editor,
+        wire,
+        wire + egui::vec2(0.0, 80.0),
+        Modifiers::NONE,
+    );
+    let bent = page.file(&mut editor);
+    let bends = &bent["script"]["layout"]["take"]["bends"]["next"];
+    assert_eq!(bends.as_array().map(Vec::len), Some(1), "{bent}");
+    page.click_on(&mut editor, "Tidy up");
+    let tidied = page.file(&mut editor);
+    assert_eq!(tidied["script"]["layout"]["take"]["bends"], Value::Null);
+    page.undo_to(&mut editor, &bent);
+    page.undo_to(&mut editor, &before);
+}
+
+#[test]
+fn a_node_two_triggers_lead_to_reads_whom_each_is_about() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let given = {
+        let coin = json!([{ "item": path("item", "coin") }]);
+        script(json!({
+            "talk": { "when_talked_to": {}, "to": { "next": "take" } },
+            "near": { "when_near": { "within": 4 }, "to": {} },
+            "take": { "take": { "items": coin, "who": told("player") } },
+        }))
     };
-    let line = seconds(&page).expect("what it says shows");
-    page.type_at(&mut editor, line.rect.center(), "9");
-    assert_eq!(seconds(&page).map(|line| line.text).as_deref(), Some("4"));
-    assert_eq!(page.file(&mut editor), before, "it is there to be read");
+    let does = json!({ "script": given });
+    let game = support::game()
+        .item("coin", json!({}))
+        .npc("bram", 8.0, does);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    let reads = |page: &Page, editor: &mut Editor| {
+        page.file(editor)["script"]["nodes"]["take"]["reads"]["player"].clone()
+    };
+    let from_talk = json!({ "talk": "player" });
+    assert_eq!(reads(&page, &mut editor), from_talk);
+    let dot = page.dot("when_near", "next");
+    let onto = node(&page.thing, "take").rect.center();
+    page.drag(&mut editor, dot, onto, Modifiers::NONE);
+    assert_eq!(
+        reads(&page, &mut editor),
+        json!({ "talk": "player", "near": "approacher" })
+    );
+    assert_eq!(support::refused(&mut editor), None);
+    let wire = middle(page.wire("when_near"));
+    page.click(&mut editor, wire);
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(reads(&page, &mut editor), from_talk);
+}
 
-    let mute = Page::of(&mut editor, "npc", "mute");
-    assert!(mute.drawn.rect("Script").is_none(), "{:?}", mute.drawn);
+#[test]
+fn a_node_is_moved_by_its_grip_and_by_keys_and_stays_there() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (mut editor, mut page) = page_of(json!([{ "wait": { "seconds": 4 } }]), &scratch);
+    let before = page.file(&mut editor);
+    assert_eq!(
+        before["script"]["layout"],
+        Value::Null,
+        "opening writes none"
+    );
+    let stands = |page: &Page| {
+        node(&page.thing, "wait").rect.min - node(&page.thing, "when_talked_to").rect.min
+    };
+    let at = stands(&page);
+    let grip = node(&page.thing, "wait").grip.center();
+    let by = egui::vec2(60.0, 90.0);
+    page.drag(&mut editor, grip, grip + by, Modifiers::NONE);
+    let moved = stands(&page);
+    let off = (moved - at - by).abs().max_elem();
+    assert!(off <= 5.0, "it stands on the grid nearest: {off} off");
+    let place = |page: &Page, editor: &mut Editor| {
+        page.file(editor)["script"]["layout"]["wait"]["at"].clone()
+    };
+    let dragged = place(&page, &mut editor);
+    page.press(&mut editor, Key::ArrowRight, Modifiers::ALT);
+    let by_key = place(&page, &mut editor);
+    assert_eq!(by_key[0].as_i64(), dragged[0].as_i64().map(|x| x + 10));
+
+    editor.undo();
+    editor.undo();
+    assert_eq!(page.file(&mut editor), before);
+    page.settle(&mut editor);
+    assert_eq!(stands(&page), at);
+}
+
+#[test]
+fn a_node_is_found_by_its_words_and_edited_where_it_stands() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (mut editor, mut page) = toll(&scratch);
+    let seconds = "/script/nodes/wait/wait/seconds";
+    let shows = |page: &Page| {
+        page.thing
+            .fields
+            .iter()
+            .any(|field| field.pointer == seconds)
+    };
+    assert!(
+        !shows(&page),
+        "a node nobody picked says what it holds in its head"
+    );
+    page.pick_node(&mut editor, "take");
+    page.press(&mut editor, Key::F, Modifiers::COMMAND);
+    page.type_text(&mut editor, "wait 4");
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    assert!(node(&page.thing, "wait").picked);
+    page.type_in(&mut editor, seconds, "7");
+    assert_eq!(page.file(&mut editor).pointer(seconds), Some(&json!(7)));
+    page.pick_node(&mut editor, "take");
+    assert!(!shows(&page));
+    assert_eq!(node(&page.thing, "wait").said, "wait 7 s");
+}
+
+#[test]
+fn a_script_goes_with_its_cross_and_has_the_window_while_asked() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (mut editor, mut page) = toll(&scratch);
+    let before = page.file(&mut editor);
+    let cross = ui::glyph::Mark::Cross.text(1.0).text().to_owned();
+    let heading = page.drawn.rect("Script").expect("its heading");
+    let mut drawn = page.drawn.0.iter();
+    let on_its_line = |(text, rect): &&(String, egui::Rect)| {
+        *text == cross && (rect.center().y - heading.center().y).abs() < 8.0
+    };
+    let cross = drawn
+        .find(on_its_line)
+        .expect("the cross of the script")
+        .1
+        .center();
+    page.click(&mut editor, cross);
+    assert_eq!(page.file(&mut editor)["script"], Value::Null);
+    assert!(page.thing.scripts.is_empty());
+    page.undo_to(&mut editor, &before);
+
+    let of = EditorPage::for_row("npc", &path("npc", "bram"));
+    let mut page = TallPage::in_window(&mut editor, of, egui::vec2(1500.0, 3000.0));
+    page.click_on(&mut editor, "Whole window");
+    let whole = &page.thing.scripts[0];
+    assert!(
+        whole.whole && whole.rect.width() > 1000.0,
+        "{:?}",
+        whole.rect
+    );
+    assert!(
+        page.thing.fields.is_empty(),
+        "nothing else of the page shows"
+    );
+    page.click_on(&mut editor, "Back to the page");
+    assert!(!page.thing.fields.is_empty());
+    assert_eq!(
+        page.thing
+            .scripts
+            .iter()
+            .filter(|script| script.whole)
+            .count(),
+        0
+    );
+}
+
+/// Whatever kind of thing an input names, a step that takes one of the kind lists the input before
+/// the game's own, and reads it from what hands it on once it is picked.
+#[test]
+fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
+    for (table, takes, word, body, field, fitting) in [
+        (
+            "command",
+            "item",
+            "give",
+            json!({}),
+            "item",
+            &["shown", "what"][..],
+        ),
+        (
+            "command",
+            "npc",
+            "spawn",
+            json!({ "spread": 1.0 }),
+            "npc",
+            &["what"],
+        ),
+        (
+            "command",
+            "status_effect",
+            "apply",
+            json!({ "for": 1 }),
+            "status",
+            &["what"],
+        ),
+        ("routine", "sound", "sound", json!({}), "sound", &["what"]),
+    ] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let (begins, inputs) = if table == "command" {
+            let shown = json!({ "name": "shown", "takes": "item" });
+            let what = json!({ "name": "what", "takes": takes });
+            ("when_sent", json!({ "inputs": [shown, what] }))
+        } else {
+            (
+                "when_started",
+                json!({ "asks": { "what": { "takes": takes } } }),
+            )
+        };
+        let mut thing = inputs;
+        thing["script"] = script(json!({
+            begins: { begins: {}, "to": { "next": word } },
+            word: { word: body },
+        }));
+        let game = support::game()
+            .resource("ore", 10)
+            .row(table, "asks", thing);
+        let mut editor = support::open_as_is(game, &scratch);
+        let mut page = Page::of(&mut editor, table, "asks");
+        page.pick_node(&mut editor, word);
+        page.click_on(&mut editor, "Choose…");
+        let open = page.picker.as_ref().expect("the list of what it takes");
+        let first = open.rows.iter();
+        let first = first.take_while(|row| row.group.as_deref() == Some("Inputs"));
+        let first: Vec<&str> = first.map(|row| row.name.as_str()).collect();
+        assert_eq!(first, fitting, "{takes}");
+        page.pick(&mut editor, "what");
+        let held = &page.file(&mut editor)["script"]["nodes"][word];
+        assert_eq!(held[word][field], told("what"), "{takes}");
+        assert!(
+            held["reads"]["what"].is_object() || table == "routine",
+            "{held}"
+        );
+    }
+}
+
+/// What an effect lets whoever shows it set is a line a formula is typed on, by the name the effect
+/// gives it.
+#[test]
+fn a_value_an_effect_takes_is_worked_out_by_the_step_that_shows_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let shows = json!({ "effect": path("effect", "slash"), "params": { "angle": 45 } });
+    let shows = json!([{ "show": { "play": shows, "at": told("player") } }]);
+    let does = json!({ "script": chain(json!({ "when_talked_to": {} }), shows) });
+    let game =
+        support::game()
+            .npc("bram", 8.0, does)
+            .vfx("slash")
+            .edit("effect", "slash", |slash| {
+                slash["params"] = json!({ "angle": 30.0, "tilt": 5.0 })
+            });
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    page.pick_node(&mut editor, "show");
+    for (value, typed) in [("angle", "level(player) * 10"), ("tilt", "2 * 10")] {
+        let at = format!("/play/params/{value}");
+        let mut lines = page.formulas.iter();
+        let line = lines.find(|line| line.pointer.ends_with(&at));
+        let line = line.unwrap_or_else(|| panic!("{value} is typed on a line: {:?}", page.drawn));
+        let (pointer, center) = (line.pointer.clone(), line.rect.center());
+        page.type_at(&mut editor, center, typed);
+        assert_eq!(support::refused(&mut editor), None, "{typed}");
+        let file = page.file(&mut editor);
+        let held = file.pointer(&pointer);
+        assert!(held.is_some_and(Value::is_object), "{typed}: {file}");
+    }
+}
+
+#[test]
+fn the_marks_of_a_talk_are_picked_from_the_games_by_what_they_are_called() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let talk = json!({ "when_talked_to": { "reach": 2.0, "marks": ["news"] } });
+    let does = json!({ "script": chain(talk, json!([testkit::said("Hello.")])) });
+    let mut editor = support::open(support::game().npc("bram", 8.0, does), &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    page.pick_node(&mut editor, "when_talked_to");
+    let marks = "/script/nodes/when_talked_to/when_talked_to/marks";
+    page.add_to(&mut editor, marks);
+    let list = page.thing.lists.iter().find(|list| list.pointer == marks);
+    let begun = list.expect("its marks").rows[1].said.clone();
+    page.click_on(&mut editor, &begun);
+    page.click_on(&mut editor, "Talking");
+    let file = page.file(&mut editor);
+    assert_eq!(file.pointer(marks), Some(&json!(["news", "talking"])));
+    assert_eq!(support::refused(&mut editor), None);
 }
 
 #[test]
@@ -141,6 +585,7 @@ fn a_node_that_asks_for_a_move_says_which_bodies_play_it() {
 
 #[test]
 fn every_node_and_row_has_an_icon_and_starts_as_its_kind_has_it() {
+    engine::systems::registry();
     let known = Vocabulary::get();
     let nodes = known.step_names().chain(known.trigger_names());
     let nodes = nodes.map(|word| (schema::of_type::<ScriptNode>(), word));

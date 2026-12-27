@@ -61,11 +61,13 @@ pub enum FieldRoom {
     /// A narrow column, for a box whose value is a name or an expression: it takes a line of its own
     /// under the label wherever the room beside the label would cut names short.
     Named,
+    /// A node of a diagram, as narrow as its fields can be: each stands beside its label.
+    Node,
 }
 
 impl FieldRoom {
     pub(crate) fn is_narrow(self) -> bool {
-        matches!(self, FieldRoom::Narrow | FieldRoom::Named)
+        matches!(self, FieldRoom::Narrow | FieldRoom::Named | FieldRoom::Node)
     }
 }
 
@@ -98,6 +100,7 @@ impl FieldRow<'_> {
             FieldRoom::Page => (PAGE_LABELS, PAGE_ASIDE),
             FieldRoom::Spread => (PAGE_LABELS, NARROW_ASIDE),
             FieldRoom::Narrow | FieldRoom::Named => (NARROW_LABELS, NARROW_ASIDE),
+            FieldRoom::Node => (NODE_LABELS, NARROW_ASIDE),
         };
         let beside_label = ui.available_width() - labels - aside - 2.0 * GAP;
         let above = self.room == FieldRoom::Named && beside_label < LEAST_NAME;
@@ -228,6 +231,7 @@ pub fn under_box<R>(ui: &mut Ui, room: FieldRoom, add: impl FnOnce(&mut Ui) -> R
     let labels = match room {
         FieldRoom::Page | FieldRoom::Spread => PAGE_LABELS,
         FieldRoom::Narrow | FieldRoom::Named => NARROW_LABELS,
+        FieldRoom::Node => NODE_LABELS,
     };
     ui.horizontal_top(|ui| {
         ui.add_space(labels + GAP);
@@ -595,6 +599,7 @@ fn back_to(ui: &mut Ui, words: &str, said: &str) -> Response {
 const PAGE_LABELS: f32 = 136.0;
 const PAGE_ASIDE: f32 = 176.0;
 const NARROW_LABELS: f32 = 104.0;
+const NODE_LABELS: f32 = 72.0;
 const NARROW_ASIDE: f32 = 18.0;
 const LEAST_BOX: f32 = 80.0;
 /// The least room a box that shows a name, with its icon and the way to its page, stands beside

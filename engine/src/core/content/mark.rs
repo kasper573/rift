@@ -70,6 +70,8 @@ pub enum SchemaMark {
     Joint,
     /// Words said as a line, which may stand between tags and name values.
     Line,
+    /// What a line can wear or hold, where not every style and pause.
+    LineTakes,
     /// What a thing that lacks the field is said to need, where the field's name isn't the name of
     /// something: *a thickness* for how *thick* it is.
     Lacked,
@@ -199,6 +201,7 @@ impl SchemaMark {
                 | SchemaMark::Explained
                 | SchemaMark::Lacked
                 | SchemaMark::Least
+                | SchemaMark::LineTakes
                 | SchemaMark::Once
                 | SchemaMark::Part
                 | SchemaMark::Prose

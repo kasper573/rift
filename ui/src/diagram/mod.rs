@@ -23,6 +23,7 @@ use egui::{Color32, Id, LayerId, Pos2, Rangef, Rect, Sense, Shape, Stroke, Ui, U
 use crate::{controls, ink, paint, theme};
 use gesture::Live;
 use node::Laid;
+pub use node::grip;
 use path::{Arrival, WirePath};
 use tidy::TidyNode;
 pub use view::{DiagramView, DiagramZoom};

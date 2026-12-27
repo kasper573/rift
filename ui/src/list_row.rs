@@ -74,7 +74,7 @@ impl ListRow<'_> {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if self.ordered {
                         let grip = controls::drag_handle(ui, self.list, self.index);
-                        if grip.clicked() {
+                        if grip.clicked() || grip.drag_started() {
                             focus(ui, self.list, self.index);
                         }
                         marks.grip = Some(grip.rect);
@@ -125,7 +125,7 @@ impl ListRow<'_> {
         if self.ordered {
             ui.vertical(|ui| {
                 let grip = controls::drag_handle(ui, self.list, self.index);
-                if grip.clicked() {
+                if grip.clicked() || grip.drag_started() {
                     focus(ui, self.list, self.index);
                 }
                 marks.grip = Some(grip.rect);

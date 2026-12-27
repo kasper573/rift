@@ -54,7 +54,7 @@ pub(crate) use self::terms::{EntryTerms, Floated, LentValue, OfferedField, PageT
 pub use self::values::metres;
 pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
-use crate::does::{BoostAmount, PageScript};
+use crate::does::{BoostAmount, PageScript, ScriptView};
 use crate::landing::{self, ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
@@ -98,7 +98,7 @@ pub struct FormCx<'a> {
     /// Whether what is drawn stands on a card.
     on_card: bool,
     /// Whether the fields being drawn are those of a node of a script.
-    in_node: bool,
+    pub(crate) in_node: bool,
     /// Whether what is drawn is a condition of the sky.
     pub(crate) of_the_sky: bool,
     /// The script whose nodes are being drawn.
@@ -134,9 +134,22 @@ impl<'a> FormCx<'a> {
     }
 
     fn lands(&mut self, ui: &Ui, path: &str, rect: egui::Rect) {
-        if let Some(key) = &self.row_key {
+        // What a node holds stands on its diagram, which brings the node in sight itself.
+        if let Some(key) = self.row_key.as_ref().filter(|_| !self.in_node) {
             self.state.landing.drawn(ui, key, path, rect);
         }
+    }
+
+    /// Has the part at `path` stay on the page though the thing states nothing of its own there.
+    pub(crate) fn keep_on_page(&mut self, path: &str) {
+        let folds = self.folds_at(path);
+        self.state.brought.insert(folds);
+    }
+
+    /// Has the part at `path` no longer stand on the page of a thing that states nothing there.
+    pub(crate) fn take_off_page(&mut self, path: &str) {
+        let folds = self.folds_at(path);
+        self.state.brought.remove(&folds);
     }
 
     /// Brings what was just put at `path` in sight, and marks it.
@@ -531,6 +544,8 @@ pub struct FormState {
     made_last: Option<MadeLast>,
     /// The fields brought onto the page in front though the thing states none of its own yet.
     brought: HashSet<String>,
+    /// The diagrams of the scripts shown, each by the thing and the place of its script.
+    pub(crate) scripts: HashMap<String, ScriptView>,
     /// The things made whose pages haven't been drawn yet.
     just_made: HashSet<String>,
     /// Whether the page in front is asked to open what its thing can be based on.
@@ -611,6 +626,7 @@ impl FormState {
         self.add_refused = None;
         self.made_last = None;
         self.brought.clear();
+        self.scripts.values_mut().for_each(ScriptView::leave);
     }
 
     /// Has the page of the thing just made at `path` begin with what its kind's pages do.
@@ -989,27 +1005,44 @@ pub(crate) fn offer_parts(
     add_part(ui, cx, &button, absent, picked, value)
 }
 
-/// The fields of `value`, what a node of a script says, as `object_without` draws them, to read
-/// and not to change.
-pub(crate) fn shown_fields(
+/// The fields of `value`, what a node of a script says, as `object_without` draws them.
+pub(crate) fn node_fields(
     ui: &mut Ui,
     cx: &mut FormCx,
     schema: &Value,
     value: &mut Value,
     path: &str,
-) {
+    hidden: &[&str],
+) -> FormChange {
     let schema = schema::non_null(cx.root, schema);
     if !matches!(schema::kind(cx.root, schema), SchemaKind::Object) {
-        return;
+        return node_value(ui, cx, schema, value, path);
     }
+    within_node(cx, |cx| object_without(ui, cx, schema, value, path, hidden))
+}
+
+/// The control of `value`, one a node of a script holds, without its label.
+pub(crate) fn node_value(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    within_node(cx, |cx| {
+        let changed = self::value(ui, cx, schema, value, path);
+        error_line(ui, cx, path);
+        changed
+    })
+}
+
+fn within_node<R>(cx: &mut FormCx, add: impl FnOnce(&mut FormCx) -> R) -> R {
     let around = std::mem::replace(&mut cx.in_node, true);
     cx.within += 1;
-    ui.add_enabled_ui(false, |ui| {
-        let mut left_alone = FormChange::default();
-        fields(ui, cx, schema, value, path, &[], &mut left_alone);
-    });
+    let made = add(cx);
     cx.within -= 1;
     cx.in_node = around;
+    made
 }
 
 /// How `value`, of the shape `schema`, reads in a few words.
@@ -1038,6 +1071,21 @@ pub(crate) struct AbsentPart {
 }
 
 impl AbsentPart {
+    /// The part called `title` at `path`, which the page shows empty until it is given something.
+    fn brought(title: &str, path: String) -> AbsentPart {
+        AbsentPart {
+            name: path.rsplit('/').next().unwrap_or_default().to_owned(),
+            title: title.to_owned(),
+            fresh: Value::Null,
+            others: Vec::new(),
+            begins_empty: true,
+            with: Vec::new(),
+            path,
+            asks: None,
+            waits: None,
+        }
+    }
+
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
@@ -1209,6 +1257,9 @@ pub(crate) fn fields(
     let elsewhere = does.iter().any(|name| hidden.contains(name));
     if !does.is_empty() && !elsewhere && cx.several.is_none() {
         *changed |= crate::does::show(ui, cx, schema, value, path);
+        if let Some(at) = crate::does::lacks_script(cx, value, path) {
+            absent.push(AbsentPart::brought("Script", at));
+        }
     }
     absent
 }
@@ -2531,6 +2582,7 @@ pub(crate) fn label_column(ui: &mut Ui, room: FieldRoom) -> Ui {
     let width = match room {
         FieldRoom::Page | FieldRoom::Spread => 138.0,
         FieldRoom::Narrow | FieldRoom::Named => 106.0,
+        FieldRoom::Node => 74.0,
     };
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, ui.spacing().interact_size.y),

@@ -25,16 +25,16 @@ use engine::systems::probe::{
     EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing,
     EditorPasteAnswer, EditorPastedName, EditorPicker, EditorPickerRow, EditorPlace,
     EditorPlayerButton, EditorPreview, EditorPreviewRun, EditorPreviewWay, EditorProblem,
-    EditorRegionShown, EditorScenery, EditorScript, EditorScriptNode, EditorScriptWay,
-    EditorSearch, EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown,
-    EditorSeveral, EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot,
-    EditorSounding, EditorSpell, EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance,
-    EditorStageMark, EditorStagePin, EditorStrip, EditorStripControl, EditorStripMark, EditorTab,
-    EditorTable, EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow,
-    EditorTalkLine, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
-    EditorTimelineRow, EditorTimelineSpan, EditorTree, EditorTreeRow, EditorTrees, EditorTryThis,
-    EditorWrongStretch, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
-    ProbeInterfacePlugin, ReadsUi,
+    EditorRegionShown, EditorScenery, EditorScript, EditorScriptDot, EditorScriptNode,
+    EditorScriptWire, EditorSearch, EditorSearchAnswer, EditorSearchBox, EditorSearchGroup,
+    EditorSectionShown, EditorSeveral, EditorSheetLine, EditorShelf, EditorSkillNode,
+    EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell, EditorSpellArrow, EditorSpells,
+    EditorStage, EditorStageGlance, EditorStageMark, EditorStagePin, EditorStrip,
+    EditorStripControl, EditorStripMark, EditorTab, EditorTable, EditorTableCell,
+    EditorTableColumn, EditorTableFilter, EditorTableRow, EditorTalkLine, EditorThing,
+    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTimelineSpan,
+    EditorTree, EditorTreeRow, EditorTrees, EditorTryThis, EditorWrongStretch, FrameSamples,
+    ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
@@ -683,30 +683,65 @@ fn editor_thing(ctx: &egui::Context, thing: ShownThing) -> EditorThing {
 }
 
 fn editor_script(ctx: &egui::Context, script: ShownScript) -> EditorScript {
+    let frame = script.rect;
+    let within = |rect: egui::Rect| in_sight(ctx, rect.intersect(frame));
+    let around = |at| within(egui::Rect::from_center_size(at, egui::Vec2::splat(DOT)));
     let nodes = script.nodes.into_iter().map(|node| EditorScriptNode {
         pointer: node.pointer,
-        number: node.number,
+        word: node.word,
         kind: node.kind,
         name: node.name,
         said: node.said,
         reads: node.reads,
-        ways: (node.ways.into_iter())
-            .map(|way| EditorScriptWay {
-                way: way.way,
-                said: way.said,
-                to: way.to,
-                rect: in_sight(ctx, way.rect),
+        dots: (node.dots.into_iter())
+            .map(|dot| EditorScriptDot {
+                way: dot.way,
+                said: dot.said,
+                to: dot.to,
+                rect: around(dot.at),
             })
             .collect(),
-        open: node.open,
-        refused: node.refused,
+        picked: node.picked,
         running: node.running,
-        rect: in_sight(ctx, node.rect),
+        refused: node.refused,
+        grip: within(node.grip),
+        rect: within(node.rect),
+    });
+    let wires = script.wires.into_iter().map(|wire| EditorScriptWire {
+        from: wire.from,
+        way: wire.way,
+        to: wire.to,
+        back: wire.back,
+        middle: around(middle_of(&wire.points)),
     });
     EditorScript {
         pointer: script.pointer,
+        rect: within(frame),
+        whole: script.whole,
         nodes: nodes.collect(),
+        wires: wires.collect(),
+        bends: script.bends.into_iter().map(around).collect(),
     }
+}
+
+/// How large a dot or a bend of a diagram is told to be.
+const DOT: f32 = 8.0;
+
+/// The point half way along the line through `points`.
+fn middle_of(points: &[egui::Pos2]) -> egui::Pos2 {
+    let long: f32 = points
+        .windows(2)
+        .map(|ends| ends[0].distance(ends[1]))
+        .sum();
+    let mut left = long / 2.0;
+    for ends in points.windows(2) {
+        let along = ends[0].distance(ends[1]);
+        if along >= left && along > 0.0 {
+            return ends[0].lerp(ends[1], left / along);
+        }
+        left -= along;
+    }
+    points.first().copied().unwrap_or(egui::Pos2::ZERO)
 }
 
 fn editor_model_card(ctx: &egui::Context, card: ShownModelCard) -> EditorModelCard {

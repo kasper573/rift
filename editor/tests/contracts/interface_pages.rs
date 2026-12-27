@@ -191,7 +191,7 @@ fn a_message_is_found_by_its_words_reworded_within_what_it_takes_and_put_back() 
             .any(|text| text.contains("{nothing}") && text != format!("{said} {{nothing}}")),
         "an argument it doesn't take is refused as it is typed"
     );
-    for _ in 0.." {nothing}".len() {
+    for _ in ["nothing", "the space before it"] {
         page.run(&mut editor, key(Key::Backspace, Modifiers::NONE));
     }
     page.run(&mut editor, vec![egui::Event::Text(" it".to_owned())]);

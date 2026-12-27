@@ -23,7 +23,7 @@ use ui::glyph::{self, Mark};
 use ui::{controls, face, ink, list_row, words};
 
 use super::wiring::{self, Wiring};
-use super::{nodes, routines, row, shape_of};
+use super::{routines, row, shape_of};
 use crate::app::Editor;
 use crate::forms::{
     self, FormAction, FormChange, FormCx, LaidFields, LentValue, OfferedField, PageTerms, Standing,
@@ -130,7 +130,7 @@ struct FightRoutines {
 /// The routines of the game that fight and those that use skills.
 fn fight_routines(cx: &FormCx) -> FightRoutines {
     let root = cx.shapes.shape_of(RoutineDef::TABLE);
-    let kinds = nodes::kinds_of(root, schema::resolve(root, root));
+    let kinds = super::script::kinds_of(root, schema::resolve(root, root));
     let mut found = FightRoutines {
         fighting: Vec::new(),
         use_skills: Vec::new(),

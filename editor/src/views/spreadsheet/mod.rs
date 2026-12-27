@@ -331,6 +331,7 @@ fn formula_box(
             },
             refused: draft.refused.is_some(),
             focus: !std::mem::replace(&mut draft.reached, true),
+            wraps: false,
         };
         let down = egui::Layout::top_down(egui::Align::Min);
         let field =

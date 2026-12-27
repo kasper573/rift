@@ -23,7 +23,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         Says::new(
             "Dialogue",
             "Says a line, and can offer answers.",
-            "<*{by}:* >“{text|…}”;;<{gesture}>",
+            "<*{by}:* >“{text|…}”",
         )
         .words(&[
             ("by", "narrator", "the narrator"),
@@ -104,12 +104,11 @@ pub struct OfferedAnswer {
     #[schemars(title = "Says")]
     pub label: ScriptText,
     /// What must hold for the player to pick it.
-    #[schemars(title = "Shown when")]
+    #[schemars(title = "Condition")]
     #[schemars(transform = SchemaMark::Blank.with("always"))]
     pub requires: Option<YesNoFormula>,
-    /// What the player sees of it before picking it: that it is there while locked, what it needs,
-    /// costs or gains.
-    #[schemars(title = "Shows")]
+    /// What the player is told of it before picking it.
+    #[schemars(title = "Tells")]
     #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reveal: Vec<ChoiceReveal>,

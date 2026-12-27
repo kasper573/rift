@@ -2,7 +2,7 @@
 //! a time and from the top again, with nothing written by it.
 
 use editor::app::Editor;
-use editor::shown::{self, ShownPlayer};
+use editor::shown::{self, ShownPlayer, ShownScript};
 use editor::views::npc;
 use engine::systems::input::map::{InputAction, InputBinding, InputMap};
 use serde_json::json;
@@ -16,6 +16,7 @@ struct Played {
     frames: Frames,
     key: String,
     player: ShownPlayer,
+    script: Option<ShownScript>,
     drawn: Drawn,
 }
 
@@ -25,6 +26,7 @@ impl Played {
             frames: Frames::new(egui::vec2(1600.0, 1000.0)),
             key,
             player: ShownPlayer::default(),
+            script: None,
             drawn: Drawn::default(),
         };
         played.after(editor, Vec::new());
@@ -39,6 +41,9 @@ impl Played {
             pass = shown::pass(ui.ctx());
         });
         self.player = pass.player.unwrap_or_default();
+        self.script = pass
+            .thing
+            .and_then(|thing| thing.scripts.into_iter().next());
     }
 
     /// Draws a frame of `events`, then those it takes for what they began to show.
@@ -81,6 +86,15 @@ impl Played {
         let talk = self.player.conversation.as_ref()?;
         let answers = talk.answers.iter().map(String::as_str).collect();
         Some((talk.speaker.as_str(), talk.line.as_str(), answers))
+    }
+
+    /// Whether the diagram has the node the play is at in view, marked.
+    fn shows_the_node(&self) -> bool {
+        let script = self.script.as_ref().expect("the script of the page");
+        let mut running = script.nodes.iter().filter(|node| node.running);
+        running
+            .next()
+            .is_some_and(|node| script.rect.contains_rect(node.rect))
     }
 
     /// The node the play is at, by its key.
@@ -142,6 +156,7 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_node_by_node_and_writes_nothin
     played.game_key(&mut editor, InputAction::Choice2);
     assert_eq!(played.said(), Some(("bram", "Bad.", vec![])));
     assert_eq!(played.node(), Some("bad"));
+    assert!(played.shows_the_node(), "however far on it stands");
 
     played.game_key(&mut editor, InputAction::Advance);
     assert_eq!(played.said(), None, "the talk is over after its last line");

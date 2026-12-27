@@ -27,6 +27,8 @@ pub struct Page {
     pub tree: Option<ShownSkillTree>,
     /// The boxes expressions are typed in that show.
     pub formulas: Vec<ShownFormula>,
+    /// The marks of the pauses in the lines that show.
+    pub pauses: Vec<egui::Rect>,
     /// Whether the page says its thing has problems.
     pub has_problems: bool,
     pub drawn: Drawn,
@@ -84,6 +86,7 @@ impl Page {
             picker: None,
             tree: None,
             formulas: Vec::new(),
+            pauses: Vec::new(),
             has_problems: false,
             drawn: Drawn::default(),
         };
@@ -113,6 +116,8 @@ impl Page {
         self.picker = pass.picker;
         self.tree = pass.skill_tree;
         self.formulas = pass.formulas;
+        let lines = pass.talk_lines.into_iter();
+        self.pauses = lines.flat_map(|line| line.pauses).collect();
         self.has_problems = pass.has_problems;
     }
 
@@ -268,7 +273,7 @@ impl Page {
 /// The node written with `word` of the script the page of `thing` shows, the first of them.
 pub fn node<'t>(thing: &'t ShownThing, word: &str) -> &'t ShownScriptNode {
     let mut nodes = thing.scripts.iter().flat_map(|script| &script.nodes);
-    nodes.find(|node| node.kind == word).unwrap_or_else(|| {
+    nodes.find(|node| node.word == word).unwrap_or_else(|| {
         let scripts = thing.scripts.iter().flat_map(|script| &script.nodes);
         let said: Vec<&str> = scripts.map(|node| node.said.as_str()).collect();
         panic!("no {word} among {said:?}")

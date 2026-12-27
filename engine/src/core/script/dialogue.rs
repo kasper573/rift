@@ -6,6 +6,7 @@ use strum::{IntoStaticStr, VariantArray};
 
 use super::expr::Expr;
 use super::{Arrow, ChoiceLabel, DialogueLine, ScriptEffect, ScriptFault, ScriptSite, Value};
+use crate::core::content::called;
 
 pub const MAX_LINES: usize = 16;
 pub const MAX_CHOICES: usize = 12;
@@ -61,6 +62,12 @@ pub struct Choice {
 )]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
+#[schemars(transform = called(&[
+    ("locked", "that it is locked"),
+    ("needs", "what it needs"),
+    ("costs", "what it costs"),
+    ("gains", "what it gains"),
+]))]
 pub enum ChoiceReveal {
     Locked,
     Needs,

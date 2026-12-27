@@ -341,6 +341,7 @@ pub(super) fn line(
         now: worked_out_now(ui, cx, (id, path), &names),
     };
     let wrong = !value.is_null() && cx.wrong_at(path).is_some();
+    let wraps = cx.in_node;
     let mut told = None;
     let typed = forms::kept_typed(ui, cx, id, &held, path, |ui, draft, refused| {
         let field = ExpressionField {
@@ -352,6 +353,7 @@ pub(super) fn line(
             },
             refused: refused || wrong,
             focus,
+            wraps,
         };
         let shown = field.show(ui, draft, &language);
         remember_offered(ui, id, &shown.offered);

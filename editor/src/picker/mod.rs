@@ -568,7 +568,11 @@ fn picked_in_chip(
     let id = ui.id().with(path).with("picker");
     let mut changed = false;
     {
-        let response = chip(ui, cx, source, pick, path, fitted);
+        // Of its own name, as what stands before it comes and goes with the pick, which would take
+        // the keyboard from it.
+        let own = egui::UiBuilder::new().id(id.with("chip"));
+        let response = ui.scope_builder(own, |ui| chip(ui, cx, source, pick, path, fitted));
+        let response = response.inner;
         if let Some(dragged) = response.dnd_hover_payload::<Dragged>() {
             let verdict = source.accepts(cx, &dragged);
             let (ink, text) = match &verdict {

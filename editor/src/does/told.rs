@@ -10,7 +10,7 @@ use engine::{field, field_name};
 use serde_json::Value;
 use ui::words;
 
-use super::{are_lasting, is_script, keyed, lasting_said, nodes, row, shape_of};
+use super::{are_lasting, is_script, keyed, kinds_in, lasting_said, row, shape_of};
 use crate::forms;
 use crate::project::Project;
 use crate::schema;
@@ -111,7 +111,7 @@ struct Rows<'f> {
 
 impl Telling<'_> {
     fn script(&self, shape: &Value, (was, now): (&Value, &Value)) -> Option<Vec<Change>> {
-        let kinds = nodes::kinds_in(self.root, shape);
+        let kinds = kinds_in(self.root, shape);
         let before: Vec<(&str, WrittenNode)> = written_nodes(was).collect();
         let after: Vec<(&str, WrittenNode)> = written_nodes(now).collect();
         let at = |nodes: &[(&str, WrittenNode)], key: &str| {

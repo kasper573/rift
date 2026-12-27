@@ -330,6 +330,24 @@ pub fn page_column(ui: &mut Ui, id: impl Hash + std::fmt::Debug, add: impl FnOnc
     ui.shrink_clip_rect(ui.available_rect_before_wrap());
 }
 
+/// Lays out with `add` what of a page has all the room but for what stands beside the page, which
+/// keeps no more than it needs.
+pub fn whole_column(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let room = ui.available_width();
+    let widest = (room - LEAST_BESIDE).max(LEAST_PAGE);
+    let column = resizable(
+        ui,
+        egui::Id::new("whole column"),
+        Edge::Left,
+        room - BESIDE_WHOLE,
+        LEAST_PAGE..=widest,
+        |ui| rest(ui, add),
+    );
+    divide(ui, column.response.rect, Edge::Right);
+    ui.shrink_clip_rect(ui.available_rect_before_wrap());
+}
+
+const BESIDE_WHOLE: f32 = 350.0;
 const PAGE_SHARE: f32 = 0.62;
 const LEAST_PAGE: f32 = 420.0;
 const LEAST_BESIDE: f32 = 280.0;

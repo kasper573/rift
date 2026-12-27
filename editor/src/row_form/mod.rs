@@ -49,7 +49,7 @@ use crate::play;
 use crate::project::{ContentEdit, Project};
 use crate::rows::new_thing_into;
 use crate::shown;
-use crate::tabs::EditorPage;
+use crate::tabs::{EditorPage, page_in_front};
 use crate::views::EditorViews;
 use crate::views::body::page;
 use crate::views::sheet as import_sheet;
@@ -96,6 +96,12 @@ pub(crate) fn page_after(
     key: &str,
     first: impl FnOnce(&mut Editor, &mut Ui),
 ) {
+    if editor.whole_script().is_some() {
+        panel::whole_column(ui, |ui| {
+            padded(ui, |ui| row_form(editor, ui, table, key));
+        });
+        return;
+    }
     panel::page_column(ui, "thing page", |ui| {
         padded(ui, |ui| show_row_after(editor, ui, table, key, first));
     });
@@ -124,6 +130,10 @@ fn show_row_after(
 ) {
     if editor.fields_json(key).is_none() {
         unread(editor, ui, key);
+        return;
+    }
+    if editor.whole_script().is_some() {
+        row_form(editor, ui, table, key);
         return;
     }
     head::show(editor, ui, table, key);
@@ -384,6 +394,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         return;
     };
     follow_rows(editor, key, &value);
+    let whole = editor.whole_script();
     let shapes = editor.shapes;
     let root = shapes.shape_of(table);
     let mut actions = Vec::new();
@@ -410,6 +421,10 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         });
         settles = cx.terms.settles;
         ui.push_id(("row", table, key), |ui| {
+            if let Some(thing) = &whole {
+                changed |= crate::does::show_whole(ui, &mut cx, root, &mut value, thing);
+                return;
+            }
             forms::error_line(ui, &mut cx, "");
             crate::does::under_name(ui, &cx);
             let hidden = drawn_apart(project, table, key);
@@ -460,7 +475,24 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     for action in actions {
         act(editor, action, table, key);
     }
-    crate::does::run::player(editor, ui, table, key, PlayerPlace::EndOfPage);
+    if whole.is_none() {
+        crate::does::run::player(editor, ui, table, key, PlayerPlace::EndOfPage);
+    }
+}
+
+impl Editor {
+    /// The part of the thing on the page in front whose script has the room of the list and of the
+    /// page, by where it stands in the thing's file: none while no script does.
+    pub(crate) fn whole_script(&self) -> Option<String> {
+        let front = page_in_front(self)?;
+        let (_, key) = front.row()?;
+        let mut scripts = self.form.scripts.iter();
+        scripts.find_map(|(at, view)| {
+            let within = at.strip_prefix(&key)?;
+            let thing = crate::does::thing_of_script(within)?;
+            view.whole.then(|| thing.to_owned())
+        })
+    }
 }
 
 /// What the page of the thing at `key` knows of its fields by its kind.

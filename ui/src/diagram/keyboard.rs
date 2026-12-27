@@ -6,8 +6,8 @@ use egui::{EventFilter, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Ui, Vec
 use super::view::{Asked, DiagramView, SeeBy};
 use super::wiring::{Lead, Wiring};
 use super::{
-    DiagramAct, DiagramAdd, DiagramDotOf, DiagramDotPlace, DiagramJoin, DiagramKey, DiagramPicked,
-    HEAD, Laid, NodeDiagram, STEP,
+    DiagramAct, DiagramAdd, DiagramDotOf, DiagramDotPlace, DiagramFrame, DiagramJoin, DiagramKey,
+    DiagramPicked, HEAD, Laid, NodeDiagram, STEP,
 };
 use crate::{keys, menu};
 
@@ -64,13 +64,8 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
                 return Some(FocusPlace::Bend(*lead, bend));
             }
         }
-        let field = keys::drawn(ui.ctx(), id)?;
-        if field.layer_id.id != self.id.with("canvas") {
-            return None;
-        }
-        let at = field.rect.center();
-        let node = self.node_at(laid, at)?;
-        let down = at.y - laid.nodes[node].rect.top();
+        let (node, field) = self.field_with_keys(ui, laid)?;
+        let down = field.center().y - laid.nodes[node].rect.top();
         let beside = laid.nodes[node].parts.dots.iter();
         let beside = beside.filter(|dot| dot.row.span() > 0.0 && dot.row.contains(down));
         let dot = beside.last().and_then(|dot| {
@@ -78,6 +73,33 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
             dots.position(|own| own.key == dot.key)
         });
         Some(FocusPlace::Inside(node, dot))
+    }
+
+    /// The field in a node that has the keys, with that node.
+    fn field_with_keys(&self, ui: &Ui, laid: &Laid<D>) -> Option<(usize, Rect)> {
+        let id = ui.memory(|memory| memory.focused())?;
+        let field = keys::drawn(ui.ctx(), id)?;
+        let is_here = field.layer_id.id == self.id.with("canvas");
+        let node = is_here.then(|| self.node_at(laid, field.rect.center()))??;
+        Some((node, field.rect))
+    }
+
+    /// Keeps the field that has the keys in view as they go from one to another and as what is
+    /// typed makes its node larger, with as much of the node as there is room for. A view the hand
+    /// moved since stays where it was put, and what is clicked where it was as it is let go.
+    fn follow_keys(&self, ui: &Ui, view: &mut DiagramView<N, D>, laid: &Laid<D>) {
+        if ui.input(|input| input.pointer.any_down() || input.pointer.any_released()) {
+            return;
+        }
+        let at = self.field_with_keys(ui, laid);
+        let at = at.map(|(node, field)| (laid.nodes[node].rect, field));
+        if view.keys_at != at
+            && let Some((node, field)) = at
+        {
+            view.see(node, SeeBy::Least);
+            view.see(field, SeeBy::Least);
+        }
+        view.keys_at = at;
     }
 
     pub(super) fn keyboard(
@@ -88,8 +110,11 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         laid: &Laid<D>,
         acts: &mut Vec<DiagramAct<N, D>>,
     ) {
-        let place = self.focus_place(ui, wiring, laid);
         let nothing_has_keys = ui.memory(|memory| memory.focused().is_none());
+        // One with all the room there is needs no press on it first.
+        let is_all = nothing_has_keys && self.frame == DiagramFrame::Whole;
+        let place = self.focus_place(ui, wiring, laid);
+        let place = place.or(is_all.then_some(FocusPlace::Ground));
         if nothing_has_keys
             && view.renaming.is_none()
             && ui.input(|input| keys::pressed(input, keys::CANCEL))
@@ -101,6 +126,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         if menu::any_open(ui.ctx()) {
             return;
         }
+        self.follow_keys(ui, view, laid);
         view.inside = match place {
             Some(FocusPlace::Inside(node, _)) => Some(self.nodes[node].key.clone()),
             _ => None,
@@ -203,8 +229,9 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
                     };
                     view.see(laid.nodes[node].rect, SeeBy::Least);
                     give_keys(ui, self.node_id(&key));
-                    let alone = DiagramPicked::Nodes(vec![key]);
+                    let alone = DiagramPicked::Nodes(vec![key.clone()]);
                     if *self.picked != alone {
+                        view.grows = Some(key);
                         acts.push(DiagramAct::Pick(alone));
                     }
                 }
@@ -264,6 +291,9 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         }
         if delete(ui) {
             self.remove(ui, wiring, &with_it, acts);
+        } else if taken(ui, Modifiers::NONE, Key::Escape) {
+            acts.push(DiagramAct::Pick(DiagramPicked::default()));
+            give_keys(ui, self.id);
         }
     }
 

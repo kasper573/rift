@@ -21,7 +21,7 @@ use ui::going_on::Ways;
 use super::boost::AmountUnit;
 use super::field::FieldLanguage;
 use super::wiring::{self, Wiring};
-use super::{Held, are_lasting, held, is_script, keyed, nodes, row, script, shape_of};
+use super::{Held, are_lasting, held, is_script, keyed, kinds_in, row, script, shape_of};
 use crate::expression::{self, Itself, Names};
 use crate::project::Project;
 use crate::relative::{is_relative, number_typed};
@@ -77,7 +77,7 @@ pub(crate) fn rows_in_field(
         things,
     };
     if is_script(root, field) {
-        return finding.under_triggers(nodes::kinds_in(root, field));
+        return finding.under_triggers(kinds_in(root, field));
     }
     match schema::item_of(root, field).filter(|rows| are_lasting(root, rows)) {
         Some(rows) => {
@@ -112,7 +112,7 @@ pub(crate) fn said_of_nodes(
     (shape, value): (&Value, &Value),
     owner: Option<RunnerKind>,
 ) -> Vec<String> {
-    let kinds = nodes::kinds_in(root, shape);
+    let kinds = kinds_in(root, shape);
     let said = written_nodes(value).filter_map(|(_, node)| {
         let shape = shape_of(root, kinds, node.word)?;
         let whole = row::lay(project, root, node.word, (shape, node.body), owner).words();
@@ -189,7 +189,7 @@ impl CountedRow {
 
     fn shape<'r>(&self, root: &'r Value, field: &'r Value) -> Option<&'r Value> {
         let kinds = match self.under {
-            Some(_) => nodes::kinds_in(root, field),
+            Some(_) => kinds_in(root, field),
             None => schema::item_of(root, field)?,
         };
         shape_of(root, kinds, self.word)
@@ -454,6 +454,7 @@ impl CountedRow {
             },
             refused,
             focus: false,
+            wraps: false,
         };
         field.show(ui, typed, &language).line
     }

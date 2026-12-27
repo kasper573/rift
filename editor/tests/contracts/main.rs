@@ -55,6 +55,7 @@ mod stage_probe;
 mod support;
 mod tables;
 mod tabs;
+mod talk;
 mod terrain_tools;
 mod thing_page;
 mod thumbnails;
