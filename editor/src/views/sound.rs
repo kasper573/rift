@@ -89,7 +89,9 @@ pub fn listen(
     sky: &ShownSky,
     pick: impl Fn(&ZoneSource) -> Option<SourcePick>,
 ) {
-    let area = area::load(content, area_id);
+    let Some(area) = area::loaded(content, area_id) else {
+        return;
+    };
     let hearing = content.built::<GameSettings>().hearing;
     let hush = area.hush(content, area.seen_inside(at));
     let around = HeardAround::of(area, content, at.pos);

@@ -405,7 +405,12 @@ impl Content {
     /// This content with `value` built into it too, all else shared with it.
     pub(crate) fn with_built<T: Any + Send + Sync>(&self, value: T) -> Content {
         let mut built = self.0.built.clone();
-        built.insert(TypeId::of::<T>(), BuiltValue::untold(value));
+        let was = built.get(&TypeId::of::<T>());
+        let value = BuiltValue {
+            told: was.and_then(|was| was.told),
+            ..BuiltValue::untold(value)
+        };
+        built.insert(TypeId::of::<T>(), value);
         Content(Arc::new(Loaded {
             tables: self.0.tables.clone(),
             built,

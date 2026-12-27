@@ -415,7 +415,7 @@ pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
         "the scene as its files hold it",
         || {
             pictured(editor, bundle);
-            AreaSnapshot::for_bundle(editor, bundle).filter(|shown| !shown.behind)
+            AreaSnapshot::for_bundle(editor, bundle).filter(|shown| !shown.behind && shown.mapped())
         },
     );
     let now = editor.project.as_ref().map(|project| project.files.step());

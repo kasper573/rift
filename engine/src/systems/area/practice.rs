@@ -5,8 +5,8 @@
 use std::sync::{Arc, LazyLock};
 
 use super::{
-    AreaDef, AreaId, AreaLight, Areas, MadeGround, ReliefLimits, TerrainDef, TerrainId, UPRIGHT,
-    Weather, WeatherDef,
+    AreaDef, AreaId, AreaLight, AreaStanding, Areas, MadeGround, ReliefLimits, TerrainDef,
+    TerrainId, UPRIGHT, Weather, WeatherDef,
 };
 use crate::core::content::{Content, GameText, NameForms};
 use crate::core::ground::{
@@ -59,7 +59,7 @@ const DARK: Rgba = Rgba(0x6080_46ff);
 
 /// `content` with a practice ground laid beside what it holds, every id of it standing for what
 /// it stood for: as it is where the game has no terrain to say what a step sounds like.
-pub fn with_practice_ground(content: &Content, _: &OffFrame) -> Content {
+pub fn with_practice_ground(content: &Content, off: &OffFrame) -> Content {
     let Some(underfoot) = content.table::<TerrainDef>().rows().next() else {
         return content.clone();
     };
@@ -111,12 +111,12 @@ pub fn with_practice_ground(content: &Content, _: &OffFrame) -> Content {
         warmth: WarmthMap::climates(size),
     };
     let (content, id) = content.with_row("/practice/ground.area", def);
-    let areas = content.built::<Areas>().with_one_after(id);
+    let areas = content.built::<Areas>();
+    let areas = areas.with(id, AreaStanding::after(&content, None, Vec::new()));
     let content = content
         .with_built(areas)
         .with_built(PracticeGround { area: id, tiles });
-    super::loaded(&content, id);
-    content
+    super::standing_again(&content, &[id], off)
 }
 
 impl PracticeGround {

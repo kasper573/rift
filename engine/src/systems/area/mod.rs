@@ -79,7 +79,7 @@ pub use weather::{
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
 
@@ -113,7 +113,6 @@ use crate::core::ground::{
     TileKey, TileVersion, UpperFloor, WarmthMap, frozen_over, painted_over,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::par;
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::script::Scripts;
 use crate::core::spatial::SpatialIndex;
@@ -706,26 +705,36 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut G
     }
 }
 
-/// What each area of the game is once it stands, by the area's index.
+/// Each area of the game as it last stood, by the area's index.
+#[derive(Clone)]
 pub struct Areas(Vec<Arc<AreaStanding>>);
 
 impl Areas {
-    /// These areas and that of `id` after them, which stands once something asks for it.
-    fn with_one_after(&self, id: AreaId) -> Areas {
+    /// These areas with that of `id` as `standing`, after them all where it is a new one.
+    fn with(&self, id: AreaId, standing: AreaStanding) -> Areas {
         let mut areas = self.0.clone();
-        areas.resize_with(id.index() + 1, Arc::default);
+        if areas.len() <= id.index() {
+            areas.resize_with(id.index() + 1, Arc::default);
+        }
+        areas[id.index()] = Arc::new(standing);
         Areas(areas)
     }
 }
 
-/// An area as it stands: worked out by the load that made the content, and in content that has
-/// followed its files since, once something asks for it.
+/// An area as it last stood, and what it is yet to stand as where the content has come to say
+/// otherwise since.
 #[derive(Default)]
 struct AreaStanding {
-    flattened: OnceLock<Vec<Flattened>>,
-    stands: OnceLock<StandingArea>,
-    /// The area as it last stood, until this one is worked out.
-    before: Mutex<Option<LastStood>>,
+    stood: Option<Arc<StandingArea>>,
+    behind: Option<AreaBehind>,
+}
+
+/// An area the content says otherwise of than it stands.
+struct AreaBehind {
+    /// The modules of its scene as the content lays them, before they stand on its ground.
+    flattened: Vec<Flattened>,
+    /// The content it last stood in, none where it never did.
+    stood_in: Option<Content>,
 }
 
 /// What an area's scene lays, standing on its ground, and the area it makes: none of one that
@@ -736,72 +745,66 @@ struct StandingArea {
     area: Option<Arc<Area>>,
 }
 
-/// An area as it stood in the content it was worked out in.
-type LastStood = (Content, Arc<AreaStanding>);
-
 impl AreaStanding {
     fn of(stands: StandingArea) -> Arc<AreaStanding> {
         Arc::new(AreaStanding {
-            stands: OnceLock::from(stands),
-            ..AreaStanding::default()
+            stood: Some(Arc::new(stands)),
+            behind: None,
         })
     }
 
-    /// The area still to be worked out, where `last` is how it stood in `content`.
-    fn after(content: &Content, last: &Arc<AreaStanding>) -> Arc<AreaStanding> {
-        let before = match last.stands.get() {
-            Some(_) => Some((content.clone(), last.clone())),
-            None => last.last_stood().clone(),
-        };
-        Arc::new(AreaStanding {
-            before: Mutex::new(before),
-            ..AreaStanding::default()
-        })
-    }
-
-    fn last_stood(&self) -> MutexGuard<'_, Option<LastStood>> {
-        let before = self.before.lock();
-        before.unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The modules of the scene flattened, before they stand on the area's ground.
-    fn flattened(&self, content: &Content, id: AreaId) -> &[Flattened] {
-        par::made_once(&self.flattened, || {
-            let def = content.table::<AreaDef>().get(id);
-            def.map_or_else(Vec::new, |def| flattened_scene(content, def, &|_| true))
-        })
-    }
-
-    fn stands(&self, content: &Content, id: AreaId) -> &StandingArea {
-        if let Some(stands) = self.stands.get() {
-            return stands;
+    /// The area the content comes to lay as `flattened`, where `last` is how it stood in `was`.
+    fn after(
+        was: &Content,
+        last: Option<&AreaStanding>,
+        flattened: Vec<Flattened>,
+    ) -> AreaStanding {
+        let stood = last.and_then(|last| last.stood.clone());
+        let stood_in = last.and_then(|last| last.last_stood(was));
+        AreaStanding {
+            behind: Some(AreaBehind {
+                flattened,
+                stood_in: stood_in.map(|(content, _)| content.clone()),
+            }),
+            stood,
         }
-        let stands = par::made_once(&self.stands, || {
-            let placed = self.flattened(content, id).to_vec();
-            let last = self.last_stood().clone();
-            let before = last.as_ref().and_then(|(earlier, last)| {
-                let last = last.stands.get()?;
-                AreaBefore::of(earlier, id.path(content), last)
-            });
-            let stood = (content.table::<AreaDef>().get(id))
-                .and_then(|def| stand_on_ground(content, def, placed, before.as_ref()));
-            let Some((mut area, placed)) = stood else {
-                return StandingArea {
-                    placed: self.flattened(content, id).to_vec(),
-                    area: None,
-                };
-            };
-            if let Some(scripts) = content.try_built::<Scripts>() {
-                area.warps = warp::warps_of(scripts, id, &placed);
-            }
-            StandingArea {
-                placed,
-                area: Some(Arc::new(area)),
-            }
+    }
+
+    /// How the area last stood and the content it stood in, where this is how it stands in
+    /// `content`.
+    fn last_stood<'a>(&'a self, content: &'a Content) -> Option<(&'a Content, &'a StandingArea)> {
+        let stood_in = match &self.behind {
+            Some(behind) => behind.stood_in.as_ref()?,
+            None => content,
+        };
+        Some((stood_in, self.stood.as_ref()?))
+    }
+
+    /// The area at `id` standing as `content` says, worked out from how it last stood.
+    fn again(&self, content: &Content, id: AreaId) -> Option<Arc<AreaStanding>> {
+        let behind = self.behind.as_ref()?;
+        let before = self
+            .last_stood(content)
+            .and_then(|(earlier, last)| AreaBefore::of(earlier, id.path(content), last));
+        let stood = (content.table::<AreaDef>().get(id)).and_then(|def| {
+            stand_on_ground(content, def, behind.flattened.clone(), before.as_ref())
         });
-        // How it last stood holds a whole game, which nothing asks of from here on.
-        drop(self.last_stood().take());
-        stands
+        let stands = match stood {
+            Some((mut area, placed)) => {
+                if let Some(scripts) = content.try_built::<Scripts>() {
+                    area.warps = warp::warps_of(scripts, id, &placed);
+                }
+                StandingArea {
+                    placed,
+                    area: Some(Arc::new(area)),
+                }
+            }
+            None => StandingArea {
+                placed: behind.flattened.clone(),
+                area: None,
+            },
+        };
+        Some(AreaStanding::of(stands))
     }
 }
 
@@ -815,29 +818,42 @@ pub fn behind(content: &Content) -> impl Iterator<Item = AreaId> {
     areas.filter(|area| is_behind(content, *area))
 }
 
+/// `content` with those of `areas` that are behind standing as it says.
+pub fn standing_again(content: &Content, areas: &[AreaId], _: &OffFrame) -> Content {
+    let again = |&id: &AreaId| Some((id, standing(content, id)?.again(content, id)?));
+    let stood: Vec<(AreaId, Arc<AreaStanding>)> = areas.par_iter().filter_map(again).collect();
+    if stood.is_empty() {
+        return content.clone();
+    }
+    let mut areas = content.built::<Areas>().clone();
+    for (id, standing) in stood {
+        areas.0[id.index()] = standing;
+    }
+    content.with_built(areas)
+}
+
 /// Whether `area` is yet to stand as `content` has it.
 pub fn is_behind(content: &Content, area: AreaId) -> bool {
-    standing(content, area).is_some_and(|standing| standing.stands.get().is_none())
+    standing(content, area).is_some_and(|standing| standing.behind.is_some())
 }
 
-/// The modules of the scene of `area` flattened, each where its file lays it: what is asked of them
-/// before the area stands.
-pub fn flattened(content: &Content, area: AreaId) -> &[Flattened] {
-    standing(content, area).map_or(&[], |standing| standing.flattened(content, area))
-}
-
-/// What the scene of `area` lays, for what asks nothing of how high anything stands: that alone
-/// takes the area's ground, which is worked out once something shows the area.
+/// The modules of the scene of `area` as `content` lays them, whether or not they stand so yet: what
+/// goes by the rows and scripts of `content` asks this, and nothing of how high anything stands.
 pub fn laid(content: &Content, area: AreaId) -> &[Flattened] {
-    standing(content, area).map_or(&[], |standing| match standing.stands.get() {
-        Some(stands) => &stands.placed,
-        None => standing.flattened(content, area),
-    })
+    let Some(standing) = standing(content, area) else {
+        return &[];
+    };
+    match &standing.behind {
+        Some(behind) => &behind.flattened,
+        None => placed(content, area),
+    }
 }
 
-/// What the scene of `area` lays, standing on its ground.
+/// What the scene of `area` lays, standing on its ground, as it last stood: each at its place in
+/// the area [`loaded`] gives.
 pub fn placed(content: &Content, area: AreaId) -> &[Flattened] {
-    standing(content, area).map_or(&[], |standing| &standing.stands(content, area).placed)
+    let stood = standing(content, area).and_then(|standing| standing.stood.as_ref());
+    stood.map_or(&[], |stood| &stood.placed)
 }
 
 pub fn modules(content: &Content, area: AreaId) -> impl Iterator<Item = &LaidModule> {
@@ -881,10 +897,10 @@ pub fn npcs(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
         })
 }
 
-/// The objects of `area` its scripts make warps, each with its index among the area's placed
+/// The objects of `area` its scripts make warps, each with its index among the area's laid
 /// modules.
 pub fn warping_objects(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef)> {
-    warping_among(content, area, placed(content, area))
+    warping_among(content, area, laid(content, area))
 }
 
 /// The objects among `modules`, those of `area`, its scripts make warps, each with its index: for
@@ -1686,10 +1702,10 @@ pub fn load(content: &Content, area: AreaId) -> &Area {
     shared(content, area)
 }
 
-/// The area at `area` when it can be built, to keep beside the content it came from.
+/// The area at `area` as it last stood, where it could be built, to keep beside the content it came
+/// from.
 pub fn loaded(content: &Content, area: AreaId) -> Option<&Arc<Area>> {
-    let standing = standing(content, area)?;
-    standing.stands(content, area).area.as_ref()
+    standing(content, area)?.stood.as_ref()?.area.as_ref()
 }
 
 /// The area as `load` gives it, to keep beside the content it came from.
@@ -1894,7 +1910,7 @@ pub fn bare_stage(content: &Content) -> Option<Picture> {
 
 /// The picture of `pictured`, drawing the module nodes `kept`. A saved group is pictured with
 /// its foot at the middle of flat ground of its own. An area with every node kept is the one
-/// that loaded.
+/// that stands.
 pub fn picture(
     content: &Content,
     pictured: Pictured,
@@ -1902,6 +1918,7 @@ pub fn picture(
     off: &OffFrame,
 ) -> Option<Picture> {
     if let (Pictured::Area(id), Kept::All) = (pictured, kept)
+        && !is_behind(content, id)
         && let Some(area) = loaded(content, id)
     {
         return Some(Picture {
@@ -2290,15 +2307,17 @@ fn flatten_all(loading: &mut Loading) {
     }
     let standing = placed.into_iter().map(|flattened| {
         Arc::new(AreaStanding {
-            flattened: OnceLock::from(flattened),
-            ..AreaStanding::default()
+            stood: None,
+            behind: Some(AreaBehind {
+                flattened,
+                stood_in: None,
+            }),
         })
     });
     loading.built(Areas(standing.collect()));
 }
 
-/// Has every area that may differ stand again once something asks for it, the others standing as
-/// they do.
+/// Lays the scene of every area that may differ as it is to stand, the others standing as they do.
 fn stand_again(loading: &mut Loading) {
     let content = loading.content();
     let differing: HashSet<AreaId> = loading
@@ -2309,11 +2328,19 @@ fn stand_again(loading: &mut Loading) {
     let stood = &content.built::<Areas>().0;
     let was = loading.followed().unwrap_or(&content);
     let areas = content.table::<AreaDef>();
-    let standing = areas.by_id(|id| match stood.get(id.index()) {
-        Some(standing) if !differing.contains(&id) => standing.clone(),
-        Some(last) => AreaStanding::after(was, last),
-        None => Arc::default(),
-    });
+    let rows: Vec<(AreaId, &AreaDef)> = areas.iter().collect();
+    let laid_anew = |(id, def): (AreaId, &AreaDef)| {
+        let last = stood.get(id.index());
+        if last.is_some() && !differing.contains(&id) {
+            return None;
+        }
+        let flattened = flattened_scene(&content, def, &|_| true);
+        let last = last.map(Arc::as_ref);
+        Some((id, Arc::new(AreaStanding::after(was, last, flattened))))
+    };
+    let laid: HashMap<AreaId, Arc<AreaStanding>> =
+        rows.into_par_iter().filter_map(laid_anew).collect();
+    let standing = areas.by_id(|id| laid.get(&id).unwrap_or_else(|| &stood[id.index()]).clone());
     loading.built(Areas(standing));
 }
 
@@ -2416,7 +2443,7 @@ fn build_all(loading: &mut Loading) {
     // An area that can't be built still places what its scene lays, which the rules about what
     // an area holds judge it by.
     let mut areas: Vec<StandingArea> = content.table::<AreaDef>().by_id(|id| StandingArea {
-        placed: flattened(&content, id).to_vec(),
+        placed: laid(&content, id).to_vec(),
         area: None,
     });
     let mut rechecked: Vec<Rechecked> = areas.iter().map(|_| Rechecked::Whole).collect();
@@ -2442,13 +2469,14 @@ fn build_all(loading: &mut Loading) {
             }
         };
         let Some(bodies) = bodies else {
-            areas[id.index()].placed = flattened(&content, id).to_vec();
+            areas[id.index()].placed = self::laid(&content, id).to_vec();
             continue;
         };
         let before = earlier.as_ref().and_then(|earlier| {
             let path = id.path(&content);
             let was = standing(earlier, earlier.by_path::<AreaDef>(path)?)?;
-            AreaBefore::of(earlier, path, was.stands.get()?)
+            let (stood_in, stood) = was.last_stood(earlier)?;
+            AreaBefore::of(stood_in, path, stood)
         });
         let laid = modules.iter().map(|placed| &placed.module);
         let ground = def.ground(&content, laid, before.as_ref());

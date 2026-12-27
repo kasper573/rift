@@ -17,11 +17,11 @@ impl BuiltOfRows for Areas {
         let mut pieces = BTreeMap::new();
         for id in content.table::<AreaDef>().ids() {
             let path = id.path(content);
-            let Some(standing) = standing(content, id) else {
+            let stood = standing(content, id).and_then(|standing| standing.stood.as_ref());
+            let Some(stands) = stood else {
                 pieces.insert(path.to_owned(), "stands nowhere".to_owned());
                 continue;
             };
-            let stands = standing.stands(content, id);
             for (index, placed) in stands.placed.iter().enumerate() {
                 pieces.insert(format!("{path}: module {index}"), told_module(placed));
             }

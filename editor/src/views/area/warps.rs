@@ -238,7 +238,8 @@ impl WarpPlan {
                 let loaded = content
                     .by_path::<AreaDef>(path)
                     .ok_or_else(|| format!("{} doesn't load", title_of_file(path)))?;
-                let there = area::load(&content, loaded);
+                let there = area::loaded(&content, loaded)
+                    .ok_or_else(|| format!("{} doesn't stand yet", title_of_file(path)))?;
                 let start = (project.settings().ok())
                     .filter(|settings| reader.path_of(settings.start.area) == Some(path.as_str()))
                     .map_or_else(|| middle_of(&there_def), |settings| settings.start.at);
@@ -256,7 +257,7 @@ impl WarpPlan {
             None => {
                 let here = content
                     .by_path::<AreaDef>(bundle)
-                    .map(|loaded| area::load(&content, loaded));
+                    .and_then(|loaded| area::loaded(&content, loaded));
                 let warp = Rect::new(
                     self.at - Offset::new(size.width / 2.0, size.width / 2.0),
                     Size::new(size.width, size.width),

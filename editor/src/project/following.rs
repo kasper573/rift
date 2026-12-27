@@ -13,7 +13,6 @@ use engine::core::timeline;
 use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask};
 use engine::systems::area::practice::with_practice_ground;
 use engine::systems::area::{self, AreaDef, AreaId};
-use rayon::prelude::*;
 
 use super::files::content_holding;
 use super::naming::{NamedFiles, SceneDone, scene_rows};
@@ -267,7 +266,7 @@ impl Project {
             return;
         }
         let caught_up = move |off: &OffFrame| {
-            let content = standing_again(&content, &areas, off);
+            let content = area::standing_again(&content, &areas, off);
             let of = staged;
             let staged = with_practice_ground(&content, off);
             CaughtUp {
@@ -333,7 +332,8 @@ impl Bringing {
                 let in_sight = scenes.iter();
                 let in_sight =
                     in_sight.filter_map(|(bundle, _)| held.content.by_path::<AreaDef>(bundle));
-                held.content = standing_again(&held.content, &in_sight.collect::<Vec<_>>(), off);
+                held.content =
+                    area::standing_again(&held.content, &in_sight.collect::<Vec<_>>(), off);
                 let staged = with_practice_ground(&held.content, off);
                 (Some(held), staged)
             }
@@ -388,12 +388,4 @@ fn to_picture<'s>(scenes: impl Iterator<Item = (&'s String, &'s SceneShown)>) ->
     scenes
         .map(|(bundle, shown)| (bundle.clone(), shown.hidden.clone()))
         .collect()
-}
-
-/// `content` with `areas` standing as it has them.
-fn standing_again(content: &Content, areas: &[AreaId], _: &OffFrame) -> Content {
-    areas.par_iter().for_each(|area| {
-        area::loaded(content, *area);
-    });
-    content.clone()
 }

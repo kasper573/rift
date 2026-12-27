@@ -32,7 +32,7 @@ use engine::systems::liquid::LIQUID;
 use engine::systems::registry;
 use rayon::prelude::*;
 use serde_json::{Value, json};
-use testkit::{BoxedNode, Game, box_footprint, box_glb, drawn_seed, path, plain_png};
+use testkit::{BoxedNode, Game, all_standing, box_footprint, box_glb, drawn_seed, path, plain_png};
 
 use crate::scenery::{client_of, housed, pictured, restand, settle, stand};
 use crate::scenery_shown::{HandedOver, Shown};
@@ -751,7 +751,7 @@ impl Edited {
         });
         assert!(followed.left.is_empty(), "{:?} stand", followed.left);
 
-        let (restood, missing) = self.here.take_in(followed.content);
+        let (restood, missing) = self.here.take_in(all_standing(&followed.content));
         self.beside.stand_anew(loaded);
         let shown = self.beside.shown();
         let taken = Taken {

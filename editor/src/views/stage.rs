@@ -10,7 +10,7 @@ use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos};
 use engine::core::render::WorldPlace;
 use engine::core::units::{Degrees, HourOfDay, Meters, Radians};
-use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask};
+use engine::core::work::{WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::practice::PRACTICE_SIZE;
 use engine::systems::area::{self, Kept, Picture, Pictured, Weather};
 use ui::egui::{self, Color32, Pos2, Rect, Stroke, Ui, UiBuilder};
@@ -33,7 +33,7 @@ use super::area::viewport::{
     AlwaysShows, Ghost, PlayedEffect, Request, StageClip, StageLayers, StandingActor, StandingProp,
 };
 use crate::app::Editor;
-use crate::project::{Project, awaited};
+use crate::project::Project;
 use crate::stage::live::LiveShown;
 
 /// How fast a stage turns on its own.
@@ -94,9 +94,8 @@ impl StagePicture {
                 self.made = Some((of, area::bare_stage(&content).map(Arc::new)));
             } else if self.making.is_none() {
                 let picture =
-                    move |off: &OffFrame| area::picture(&content, pictured, Kept::All, off);
-                let making = project.work.work_out_on(awaited(), &STANDING, picture);
-                self.making = Some((of, making));
+                    off_frame(move |off| area::picture(&content, pictured, Kept::All, off));
+                self.making = Some((of, project.work.spawn(&STANDING, picture)));
             }
         }
         match &self.made {

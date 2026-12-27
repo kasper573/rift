@@ -22,7 +22,7 @@ use engine::systems::emote::EmoteRow;
 use engine::systems::{load_making, registry};
 use rayon::prelude::*;
 use serde_json::{Value, json};
-use testkit::{drawn_seed, held_otherwise, one_of_each, path, png};
+use testkit::{all_standing, drawn_seed, held_otherwise, one_of_each, path, png};
 
 /// Edits of every type are made one upon another, among edits of any other: of the values, the lines
 /// and the places in a list its files hold, and of whole things, taken out, copied or called
@@ -67,7 +67,7 @@ fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
     let reader = FolderReader::new(registry(), Arc::new(now));
     let changed = [RULES_FILE.to_owned()];
     let followed = wait_for(|off| reader.following(&before, &changed, Vec::new(), |_| None, off));
-    let after = followed.content;
+    let after = all_standing(&followed.content);
 
     let named = |content: &Content| {
         let emotes = content.table::<EmoteRow>().rows();
@@ -284,7 +284,12 @@ fn followed(
     } else {
         reader.check(&changed).read
     };
-    wait_for(|off| reader.following(content, &changed, read, |_| None, off))
+    let Followed { content, left } =
+        wait_for(|off| reader.following(content, &changed, read, |_| None, off));
+    Followed {
+        content: all_standing(&content),
+        left,
+    }
 }
 
 /// A game whoever works on it has in hand.

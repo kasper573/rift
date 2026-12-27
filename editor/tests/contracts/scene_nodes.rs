@@ -1046,6 +1046,20 @@ fn a_place_is_picked_at_its_edge_and_not_by_the_ground_inside_it() {
         Some("/0"),
         "its edge picks the place"
     );
+
+    let widened = nodes::change_scene(&mut editor, &area(), |scene| {
+        nodes::restructure(scene, |tree| {
+            tree.append(vec![SceneNode::Group(Default::default())])
+        });
+        Some("Add a folder".to_owned())
+    });
+    assert!(widened);
+    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("a scene");
+    assert_eq!(
+        snapshot.hit(Pos::new(2.2, 3.5)).as_deref(),
+        Some("/0"),
+        "and still does on the frame something else of the scene changes"
+    );
 }
 
 /// Inside a building a click picks what is set where it lands: the door in the middle of a wall,

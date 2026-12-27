@@ -9,10 +9,11 @@ use engine::core::ground::{
 use engine::core::math::Pos;
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use engine::core::work::wait_for;
+use engine::systems::area::scene::scene_file;
 use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::{self, AreaDef, PropPlacement};
 use serde_json::{Value, json};
-use testkit::{Game, Map, box_glb, path, round_footprint};
+use testkit::{Game, Map, all_standing, box_glb, path, round_footprint};
 
 /// The ground the wood grows on: two tiles side by side, the western turf and the eastern wood.
 const WIDE: u32 = 512;
@@ -497,7 +498,7 @@ fn an_area_that_follows_an_edit_of_it_stands_as_one_loaded_with_it() {
         let followed =
             wait_for(|off| reader.following(&content, &changed, Vec::new(), |_| None, off));
         assert!(followed.left.is_empty(), "{what}: {:?}", followed.left);
-        content = followed.content;
+        content = all_standing(&followed.content);
         let (grown, ground) = stands(&content);
         let (grown_anew, ground_anew) = stands(&edited.load());
         assert!(grown == grown_anew, "{what}: something else grows");
@@ -551,8 +552,37 @@ fn an_area_keeps_where_bodies_walk_while_only_what_lives_there_is_edited() {
         let followed =
             wait_for(|off| reader.following(&content, &changed, Vec::new(), |_| None, off));
         assert!(followed.left.is_empty(), "{what}: {:?}", followed.left);
-        assert_eq!(wood(&followed.content).walks_held(), held, "{what} edited");
+        let content = all_standing(&followed.content);
+        assert_eq!(wood(&content).walks_held(), held, "{what} edited");
     }
+}
+
+/// Whoever asks for an area whose files changed has it as it last stood, until it is stood again: a
+/// view asks on its frame. What asked before goes on with what it was given.
+#[test]
+fn an_area_whose_files_changed_stands_as_it_did_until_it_is_stood_again() {
+    let bare = |scene: &mut Value| *scene = json!([]);
+    let edited = woodland().edit_scene("wood", bare);
+    let was = woodland().load();
+    let reader = FolderReader::new(edited.registry(), Arc::new(edited.folder()));
+    let changed = [scene_file(&path("area", "wood"))];
+    let followed = wait_for(|off| reader.following(&was, &changed, Vec::new(), |_| None, off));
+    let content = followed.content;
+    let wood = content.by_path::<AreaDef>(&path("area", "wood"));
+    let wood = wood.expect("the wood");
+    let stands = |content: &Content| area::shared(content, wood).clone();
+
+    assert!(area::is_behind(&content, wood) && area::laid(&content, wood).is_empty());
+    assert!(Arc::ptr_eq(&stands(&content), &stands(&was)));
+    assert!(
+        !area::placed(&content, wood).is_empty(),
+        "as the area given has it"
+    );
+
+    let again = all_standing(&content);
+    assert!(!area::is_behind(&again, wood) && area::placed(&again, wood).is_empty());
+    assert!(stands(&again).placed_props().next().is_none());
+    assert!(Arc::ptr_eq(&stands(&content), &stands(&was)));
 }
 
 /// Turf to the west, a wood to the east whose terrain grows a stand of trees, and a rock placed

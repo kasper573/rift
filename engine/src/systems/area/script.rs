@@ -383,7 +383,7 @@ fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
         .collect();
     for (id, _) in loading.rows::<AreaDef>(content) {
         let key = id.path(content);
-        let placed = super::flattened(content, id);
+        let placed = super::laid(content, id);
         let whole_area = |site: ScriptSite| Behaving {
             content,
             row: OwnerRow::of_area(id),

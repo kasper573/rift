@@ -982,6 +982,9 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     let content = project.content.clone().ok_or("the folder does not load")?;
     let generation = project.content_generation;
     let (area_id, near) = area_for(&content, owner).ok_or("no area to run in")?;
+    if area::is_behind(&content, area_id) {
+        return Err("the last edit is still being taken in".to_owned());
+    }
     let clock = WallClock {
         now: NOON,
         reset: UtcHour::MIDNIGHT,
@@ -1118,9 +1121,9 @@ fn area_for(content: &Content, owner: &RunOwner) -> Option<(AreaId, Pos<Meters>)
             let near = match (owner.row.kind, owner.row.object) {
                 (OBJECT_RUNNER, Some(index)) => match &placed.get(index as usize)?.module {
                     LaidModule::Object(object) => object.shape.bounds().center(),
-                    _ => area::load(content, area).center(),
+                    _ => area::loaded(content, area)?.center(),
                 },
-                _ => area::load(content, area).center(),
+                _ => area::loaded(content, area)?.center(),
             };
             Some((area, near))
         }

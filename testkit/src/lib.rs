@@ -32,7 +32,7 @@ pub use game::{
     body_clips, box_border, box_footprint, character_stats, letters, path, piece_file,
     round_footprint, stats, still_liquid, strewn_over,
 };
-pub use held::{held_otherwise, named_in_vain};
+pub use held::{all_standing, held_otherwise, named_in_vain};
 pub use interface::{CHARACTER_SELECT_AREA, mark};
 pub use players::{confer, saved_as};
 pub use script::{chain, dialogue, hunting, leads, said, script, told};

@@ -1,15 +1,18 @@
-//! Whether two contents of one game hold the same.
+//! What a content holds: whether two of one game hold the same, and one with all of it standing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::core::content::{Content, ContentFile, ModelRef};
+use engine::core::work::wait_for;
 use engine::systems::actor::BodyDef;
 use engine::systems::area::prop::PropDef;
+use engine::systems::area::{self, AreaDef, AreaId};
 use engine::systems::registry;
 
 /// What `other` holds otherwise than `loaded`, value by value, but what it keeps beyond what a load
 /// makes.
 pub fn held_otherwise(loaded: &Content, other: &Content) -> Vec<String> {
+    let other = &all_standing(other);
     let mut differs = drawn_otherwise(loaded, other, |prop: &PropDef| prop.model.as_ref());
     differs.extend(drawn_otherwise(loaded, other, |body: &BodyDef| {
         body.model.drawn()
@@ -88,4 +91,10 @@ fn drawn_otherwise<Row: ContentFile>(
         (drawn != here).then(|| format!("{path}: a load draws it as {drawn:?}, this as {here:?}"))
     });
     differs.collect()
+}
+
+/// `content` with every area of it standing as it says.
+pub fn all_standing(content: &Content) -> Content {
+    let areas: Vec<AreaId> = content.ids::<AreaDef>().collect();
+    wait_for(|off| area::standing_again(content, &areas, off))
 }

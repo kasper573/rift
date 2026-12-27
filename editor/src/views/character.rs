@@ -697,7 +697,7 @@ fn apply_moment(
     let beside_party = moment.party(sheet, parties, quest).and_then(|party| {
         let (content, _) = parties?;
         let home = party.at?;
-        let there = area::load(content, home.area);
+        let there = area::loaded(content, home.area)?;
         let spacing = there.bodies.spacing();
         let beside = there
             .walk()
