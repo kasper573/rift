@@ -10,6 +10,7 @@ use editor::tabs::EditorPage;
 use engine::core::content::{ContentFile, fields_file};
 use engine::core::math::Rgb;
 use engine::core::units::{Celsius, Seconds};
+use engine::core::work::wait_for;
 use engine::systems::area::terrain::TerrainDef;
 use engine::systems::area::weather::{SpellLength, WeatherDef};
 use engine::systems::area::{TERRAIN_STAGE, rain};
@@ -459,7 +460,8 @@ fn stretch_asked_for(editor: &Editor) -> (f32, f32) {
     let asked = editor.views.area.viewports.asked();
     let asked = asked.last().expect("the preview asks for its stage");
     let middle = TERRAIN_STAGE.bounds().center();
-    (asked.rained, rain::snow_share(&asked.picture.area, middle))
+    let snow = wait_for(|off| rain::snow_share(asked.picture.area.whole(off), middle));
+    (asked.rained, snow)
 }
 
 /// A terrain's preview lies dry, soaked or under snow as picked, and its stage is asked for the

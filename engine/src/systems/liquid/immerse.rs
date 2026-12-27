@@ -59,7 +59,7 @@ impl Planner for Immerse {
                 if !movement::afoot(world, body) {
                     return None;
                 }
-                let lying = area.immersed_on(content, at)?;
+                let lying = area::AreaReads::in_world(world, area).immersed_on(content, at)?;
                 let at = at.pos;
                 let liquid = lying.liquid.get(content);
                 let carries: Vec<(StatusEffectId, Seconds)> = liquid
@@ -68,7 +68,7 @@ impl Planner for Immerse {
                     .filter(|immersion| lying.depth > immersion.deeper_than)
                     .map(|immersion| (immersion.status, immersion.lasts))
                     .collect();
-                let push = area
+                let push = area::AreaReads::in_world(world, area)
                     .carries_at(content, at)
                     .map(|carries| carries * f64::from(passed.0));
                 (!carries.is_empty() || push.is_some()).then_some(Soaked {

@@ -7,13 +7,13 @@ use bevy::prelude::*;
 
 use super::follow_sky;
 use super::told::written;
-use crate::core::ground::Heightfield;
+use crate::core::ground::HeightReads;
 use crate::core::math::Rng;
 use crate::core::render::RenderOrigin;
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::render::world::lights::Lamp;
 use crate::core::units::Meters;
-use crate::systems::area::{Area, PointLightDef};
+use crate::systems::area::{Area, PointLightDef, reads};
 
 /// All that a thing standing by itself is stood as.
 pub(super) trait StandsAlone: PartialEq {
@@ -166,11 +166,11 @@ pub(super) struct LightStands {
 }
 
 impl LightStands {
-    pub(super) fn of(area: &Area, heights: &Heightfield, index: usize) -> LightStands {
+    pub(super) fn of(area: &Area, heights: HeightReads<'_>, index: usize) -> LightStands {
         let light = &area.lights[index];
         LightStands {
             ground: heights.height_at(light.at),
-            housed: area.housing_at(light.at, light.height),
+            housed: reads::housing(&area.stood_on, heights, (light.at, light.height)),
             light: light.clone(),
         }
     }

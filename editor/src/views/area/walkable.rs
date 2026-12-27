@@ -134,7 +134,7 @@ fn trace_chunk(area: &Area, at: WalkChunkAt) -> WalkTrace {
     let outline = contours::outline(side, &|x, y| clear[(y * side + x) as usize], &|x, y| {
         first + Offset::new(x * CELL.0, y * CELL.0)
     });
-    let mut steep = area.too_steep(at.rect());
+    let mut steep = area.at_hand().too_steep(at.rect());
     // A cell on the edge between two chunks is told by the one that holds its middle.
     steep.retain(|(cell, _)| WalkChunkAt::holding(cell.center()) == at);
     WalkTrace { outline, steep }

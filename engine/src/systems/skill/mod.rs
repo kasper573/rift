@@ -58,7 +58,7 @@ use crate::core::vfx::{PlayedVfx, SiteKind, VfxId};
 use crate::systems::actor::model::Declared;
 use crate::systems::actor::skeleton::MoveName;
 use crate::systems::area::sky::SkyOver;
-use crate::systems::area::{self, AreaTag, ReachEnd};
+use crate::systems::area::{self, AreaReads, AreaTag, ReachEnd};
 use crate::systems::class::{self, NodeKey, SkillPoints, SkillTree};
 use crate::systems::combat::Regard;
 use crate::systems::crafting::{self, RecipeKey};
@@ -1481,7 +1481,8 @@ fn lands_on(world: &World, user: Entity, footprint: &PlacedShape, listed: &Liste
         at: listed.stands(),
         over: movement::top_of(world, listed.entity),
     };
-    area.apart(laid, there.at) <= footprint.reach() && area.sees(from, there, SkyOver::of(world))
+    let on = AreaReads::in_world(world, area);
+    on.apart(laid, there.at) <= footprint.reach() && on.sees(from, there, SkyOver::of(world))
 }
 
 /// The ground a use covers, laid as its targeting lays it toward the aimed point.

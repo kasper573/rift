@@ -17,7 +17,7 @@ use engine::core::ground::{
 };
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Bytes, Degrees, GROUND_ORIGIN, MeterPos, Meters};
-use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::{
     Area, AreaDef, LaidModule, Numbered, Picture, Pictured, PlayedGround, ReliefLimits, TerrainId,
 };
@@ -433,13 +433,16 @@ impl Stroke {
         let ready = stamped(ready);
         let mut laid = self.laid();
         let what = self.what;
-        self.laying = Some(self.work.spawn(&LAYING, async move {
-            for dab in ready {
-                laid.apply(what, &dab);
-            }
-            let shown = laid.played();
-            (laid, shown)
-        }));
+        self.laying = Some(self.work.spawn(
+            &LAYING,
+            off_frame(move |off| {
+                for dab in ready {
+                    laid.apply(what, &dab);
+                }
+                let shown = laid.played(off);
+                (laid, shown)
+            }),
+        ));
         false
     }
 
@@ -569,6 +572,7 @@ pub(super) fn ground_ahead<'a>(
     on: Arc<PlayedOn>,
     modules: impl IntoIterator<Item = &'a LaidModule>,
     shaped: bool,
+    off: &OffFrame,
 ) -> Option<Option<StrokeTerrain>> {
     let loaded = &on.area;
     let ahead = AreaDef {
@@ -587,7 +591,7 @@ pub(super) fn ground_ahead<'a>(
     if lies_alike && !shaped {
         return Some(None);
     }
-    let played = ahead.played_ground(&on.content, modules, (loaded, &on.picture));
+    let played = ahead.played_ground(&on.content, modules, (loaded, &on.picture), off);
     let ground = Arc::new(played.keeping(&on.content, &PlayedGround::of(&on.picture.area)));
     read_tops(&ground);
     Some(Some(shown_terrain(next_revision(), ground, &on.content)))
@@ -626,7 +630,7 @@ pub(super) struct Laid {
 impl Laid {
     /// The ground as it is played over the files' ground as laid: none while the content the
     /// view shows lacks a terrain or a liquid the stroke lays.
-    pub(super) fn played(&self) -> Option<PlayedGround> {
+    pub(super) fn played(&self, off: &OffFrame) -> Option<PlayedGround> {
         let area = AreaDef {
             heights: (*self.heights).clone(),
             paint: (*self.paint).clone(),
@@ -639,7 +643,7 @@ impl Laid {
         let on = (&self.played.area, &*self.played.picture);
         let modules = (self.played.picture.placed.iter()).map(|placed| &placed.module);
         let content = &self.played.content;
-        Some((area.played_ground(content, modules, on)).keeping(content, &self.shown))
+        Some((area.played_ground(content, modules, on, off)).keeping(content, &self.shown))
     }
 
     /// Applies `dab` of a stroke laying `what`, over ground read already.

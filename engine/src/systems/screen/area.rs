@@ -286,12 +286,14 @@ fn play_area_soundscape(
         let cell = (at.x.floor(), at.y.floor());
         let held = around
             .as_ref()
-            .is_some_and(|held| held.area == area_id && held.cell == cell);
+            .is_some_and(|held| held.known && held.area == area_id && held.cell == cell);
         if !held {
+            let heard = HeardAround::of(area, &content, at);
             *around = Some(HeardAt {
                 area: area_id,
                 cell,
-                heard: HeardAround::of(area, &content, at),
+                heard,
+                known: !area.missed_any(),
             });
         }
     }
@@ -312,10 +314,11 @@ fn play_area_soundscape(
 }
 
 /// The ground and the liquids heard round the listener, worked out again as the listener steps
-/// into another of the ground's metre cells.
+/// into another of the ground's metre cells, and until all the ground asked about is known.
 struct HeardAt {
     area: AreaId,
     cell: (f64, f64),
+    known: bool,
     heard: HeardAround,
 }
 

@@ -28,7 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use super::origin::{OriginMoved, RenderOrigin, WorldRay};
 use crate::core::geometry::TurnedBox;
-use crate::core::ground::{GroundGrid, Heightfield, Level, LiquidSurface, StoodOn, UpperFloor};
+use crate::core::ground::{
+    GroundReads, HeightReads, Heightfield, Level, LiquidSurface, StoodOn, UpperFloor,
+};
 use crate::core::gui;
 use crate::core::math::{Pos, Rect, Rgb};
 use crate::core::render::video::VideoPreferences;
@@ -89,7 +91,7 @@ impl Orbit {
     /// smoothly as the ground lies when the orbit moves over it.
     pub fn least_pitch_over(
         &self,
-        heights: &Heightfield,
+        heights: HeightReads<'_>,
         origin: &RenderOrigin,
         clearance: Meters,
     ) -> Radians {
@@ -115,7 +117,7 @@ impl Orbit {
 
     /// Whether the line of sight passes over the ground of `heights` all the way from what it
     /// looks at to the eye, as the ground lies between its samples.
-    fn clears(&self, heights: &Heightfield, origin: &RenderOrigin, clearance: Meters) -> bool {
+    fn clears(&self, heights: HeightReads<'_>, origin: &RenderOrigin, clearance: Meters) -> bool {
         let clearance = clearance.0.min(self.distance.0 / 2.0) as f32;
         let along = self.eye() - Vec3::Y * clearance - self.target;
         let length = along.length();
@@ -143,7 +145,7 @@ impl Shot {
 
     /// The shot with its eye raised clear of the ground of `heights`, so it never draws the
     /// ground from under it.
-    pub fn over(self, heights: &Heightfield, origin: &RenderOrigin) -> Shot {
+    pub fn over(self, heights: HeightReads<'_>, origin: &RenderOrigin) -> Shot {
         let ground = heights.height_at(origin.ground_pos(self.eye)).0;
         Shot {
             eye: self
@@ -754,7 +756,7 @@ impl CameraRig {
     /// so it never shows the ground from under it.
     pub fn stand_over(
         &mut self,
-        heights: &Heightfield,
+        heights: HeightReads<'_>,
         origin: &RenderOrigin,
         dt: Seconds,
         preferences: &CameraPreferences,
@@ -1080,7 +1082,8 @@ impl GroundHeights {
     /// How high what stands at `at` stands: on the ground, on a deck laid over it, or on a
     /// liquid walked on as ground is where one lies over it.
     pub fn height_at(&self, at: Pos<Meters>) -> Meters {
-        self.stood.stood_at(&self.heights, &self.liquid, at)
+        self.stood
+            .stood_at(self.heights.at_hand(), self.liquid.at_hand(), at)
     }
 
     /// How high what a body on `storey` stands on at `at` lies: the ground's storey as
@@ -1088,17 +1091,13 @@ impl GroundHeights {
     /// climb between two.
     pub fn height_on(&self, at: Pos<Meters>, storey: Storey) -> Meters {
         self.stood
-            .height_on(&self.heights, &self.liquid, at, storey)
+            .height_on(self.heights.at_hand(), self.liquid.at_hand(), at, storey)
     }
 
     /// How high what lies open to the sky at `at` stands: the liquid where it covers the ground.
     pub fn surface_at(&self, at: Pos<Meters>) -> Meters {
-        Meters(
-            self.heights
-                .height_at(at)
-                .0
-                .max(self.liquid.height_at(at).0),
-        )
+        let ground = self.heights.at_hand().height_at(at);
+        Meters(ground.0.max(self.liquid.at_hand().height_at(at).0))
     }
 
     /// Where the ray, told from `origin`, meets what is stood on within `reach`, if it does
@@ -1113,13 +1112,14 @@ impl GroundHeights {
     ) -> Option<(Pos<Meters>, Storey)> {
         let ray = origin.ray(ray);
         let span = reach.along(ray, over(self.bounds, ray));
-        let ground = reach_along(&self.heights, ray, span, f64::INFINITY)?;
+        let (heights, liquid) = (self.heights.at_hand(), self.liquid.at_hand());
+        let ground = reach_along(heights, ray, span, f64::INFINITY)?;
         // A liquid walked on is ground to whoever points at it: the ray stops on it.
         let walked = self.stood.walks_liquid().then_some(()).and_then(|()| {
-            let along = reach_along(&self.liquid, ray, span, f64::INFINITY)?;
+            let along = reach_along(liquid, ray, span, f64::INFINITY)?;
             let at = ray.landing(along);
-            let stood = self.stood.under_decks(&self.heights, &self.liquid, at);
-            (along < ground && stood > self.heights.height_at(at)).then_some(along)
+            let stood = self.stood.under_decks(heights, liquid, at);
+            (along < ground && stood > heights.height_at(at)).then_some(along)
         });
         let under = walked.unwrap_or(ground);
         // And so is a deck, which the ray stops on before anything under it.
@@ -1149,8 +1149,8 @@ impl GroundHeights {
     ) -> Option<Pos<Meters>> {
         let ray = origin.ray(ray);
         let span = reach.along(ray, over(self.bounds, ray));
-        let ground = reach_along(&self.heights, ray, span, f64::INFINITY)?;
-        let along = reach_along(&self.liquid, ray, span, f64::INFINITY)
+        let ground = reach_along(self.heights.at_hand(), ray, span, f64::INFINITY)?;
+        let along = reach_along(self.liquid.at_hand(), ray, span, f64::INFINITY)
             .map_or(ground, |liquid| liquid.min(ground));
         Some(ray.landing(along))
     }
@@ -1196,7 +1196,7 @@ impl PointerReach {
 /// The ground point a ray lands on: where it first comes down to the ground within `bounds`,
 /// however far along it that is.
 pub fn ground_hit(
-    heights: &Heightfield,
+    heights: HeightReads<'_>,
     bounds: Rect<Meters>,
     ray: WorldRay,
 ) -> Option<Pos<Meters>> {
@@ -1208,7 +1208,7 @@ pub fn ground_hit(
 /// the ray than a pixel of the lens takes in there, so a point picked from far off reads the
 /// ground its view draws rather than making the finest ground under it.
 pub fn ground_hit_through(
-    heights: &Heightfield,
+    heights: HeightReads<'_>,
     bounds: Rect<Meters>,
     ray: WorldRay,
     lens: Lens,
@@ -1221,7 +1221,7 @@ pub fn ground_hit_through(
 /// How far along a ray it first comes down to `heights` within `span` of it, read no finer than
 /// where a metre across is `told` wide.
 fn reach_along<T: Level>(
-    heights: &GroundGrid<T>,
+    heights: GroundReads<'_, T>,
     ray: WorldRay,
     span: (f64, f64),
     told: f64,
@@ -1241,9 +1241,13 @@ fn over(bounds: Rect<Meters>, ray: WorldRay) -> (f64, f64) {
 
 /// The part of `span` along a ray in which it runs no higher than the highest ground, nor,
 /// heading down, lower than the lowest.
-fn among_heights<T: Level>(heights: &GroundGrid<T>, ray: WorldRay, span: (f64, f64)) -> (f64, f64) {
+fn among_heights<T: Level>(
+    heights: GroundReads<'_, T>,
+    ray: WorldRay,
+    span: (f64, f64),
+) -> (f64, f64) {
     let (origin, direction) = (ray.origin, ray.direction);
-    let relief = heights.relief();
+    let relief = heights.grid().relief();
     let (from, mut to) = between(
         span,
         f64::NEG_INFINITY,
@@ -1413,7 +1417,7 @@ pub(super) fn stand_over_ground(
     if let (Some(mut rig), Some(ground)) = (rig, ground) {
         let mut standing = *rig;
         standing.stand_over(
-            &ground.heights,
+            ground.heights.at_hand(),
             &origin,
             Seconds(time.delta_secs()),
             &preferences,

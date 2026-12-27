@@ -6,6 +6,7 @@ use engine::core::ground::{
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
+use engine::core::work::NoFrames;
 use engine::systems::area::prop::{PropDef, Scatter, SizeRange, Strewn};
 use engine::systems::area::scenery::expand::{
     LaidChunk, PaintChunk, SceneryChunk, StrewnCover, patch_strewn_in, strewn_in,
@@ -209,6 +210,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     let cover = StrewnCover { slot: 1, seed: 9 };
     let (warmth, made) = (WarmthMap::climates(GROUND), MadeTerrains::default());
     let liquid = LiquidSurface::new(GROUND, HEIGHTS);
+    let waits = NoFrames::default();
     let laid = |paint| LaidGround {
         paint,
         heights: &heights,
@@ -216,12 +218,17 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         liquid: &liquid,
         made: &made,
     };
-    let strewn = strewn_in(&LaidChunk::of(laid(&paint), chunk), cover, &spread, None);
+    let strewn = strewn_in(
+        &LaidChunk::of(laid(&paint), chunk, waits.off()),
+        cover,
+        &spread,
+        None,
+    );
     assert!(!strewn.is_empty(), "the chunk's painted cells strew copies");
     assert_eq!(
         strewn,
         strewn_in(
-            &LaidChunk::of(laid(&elsewhere), chunk),
+            &LaidChunk::of(laid(&elsewhere), chunk, waits.off()),
             cover,
             &spread,
             None
@@ -236,7 +243,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     assert_ne!(
         strewn,
         strewn_in(
-            &LaidChunk::of(laid(&paint), chunk),
+            &LaidChunk::of(laid(&paint), chunk, waits.off()),
             StrewnCover { seed: 10, ..cover },
             &spread,
             None,
@@ -250,7 +257,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         seed: 4,
     });
     let drifted = strewn_in(
-        &LaidChunk::of(laid(&paint), chunk),
+        &LaidChunk::of(laid(&paint), chunk, waits.off()),
         cover,
         &spread,
         Some(&drifts),

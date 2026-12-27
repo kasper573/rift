@@ -335,14 +335,14 @@ fn take_up(world: &mut World, waiting: bool) {
     let anchors = held_ground.anchors.clone();
     let content = world.resource::<Content>().clone();
     let area_id = world.resource::<WorldArea>().0;
-    world.resource_mut::<HeldGround>().holding = Some(par::begin_beside(move || {
+    world.resource_mut::<HeldGround>().holding = Some(par::begin_beside(move |off| {
         let area = area::load(&content, area_id);
         let mut held: Vec<Hold> = chunks
             .par_iter()
             .map(|&chunk| Hold {
                 chunk,
                 ground: area.hold_ground(chunk.rect()),
-                offered: population::ground_of(&content, area_id, chunk),
+                offered: population::ground_of(&content, area_id, chunk, off),
             })
             .collect();
         held.sort_by_key(|hold| anchors.iter().map(|anchor| anchor.apart(hold.chunk)).min());

@@ -36,7 +36,7 @@ use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, MetersPerSec, Millimeters, Radians, Seconds, Storey};
 use crate::systems::actor::{Action, Actor, ActorModel, appearance, held, set_facing};
 use crate::systems::area::sky::SkyOver;
-use crate::systems::area::{Area, AreaWalk, FoundWay, Goer};
+use crate::systems::area::{Area, AreaReads, AreaWalk, FoundWay, Goer};
 use crate::systems::mount::{self, Travels};
 use crate::systems::npc::Npc;
 use crate::systems::player::{conn_player, may_command};
@@ -690,7 +690,7 @@ fn wading_share(world: &World, entity: Entity) -> f32 {
     }
     let content = world.resource::<Content>();
     match (area::of_in(content, world, entity), standing(world, entity)) {
-        (Some(area), Some(at)) => area.pace_at(content, at),
+        (Some(area), Some(at)) => AreaReads::in_world(world, area).pace_at(content, at),
         _ => 1.0,
     }
 }

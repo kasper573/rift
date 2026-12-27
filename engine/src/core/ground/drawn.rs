@@ -284,7 +284,7 @@ impl DrawnLiquids {
 
     /// Whether what the files say of the surface at the finest `(column, row)` is dry.
     fn dry_in_files(&self, column: u32, row: u32) -> bool {
-        self.surface.value_at(0, column, row).is_dry()
+        self.surface.reads().value_at(0, column, row).is_dry()
     }
 }
 

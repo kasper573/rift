@@ -14,6 +14,7 @@ use engine::core::render::camera::{Lens, ground_hit};
 use engine::core::render::world::gpu::arena::ModelSize;
 use engine::core::render::{GroundHeights, Pointed, RenderOrigin};
 use engine::core::units::{Degrees, MeterSize, Meters};
+use engine::core::work::NoFrames;
 use engine::systems::area;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
@@ -66,11 +67,13 @@ fn ground_read_the_same_way_costs_the_same_however_large_its_area_and_far_out_th
         for step in 0..400 {
             heights.height_at(Pos::new(corner + 150.0 + f64::from(step), corner + 600.0));
         }
+        let waits = NoFrames::default();
         let above = Pos::new(corner + 300.0, corner + 300.0);
         let origin = RenderOrigin::around(above);
         let heading = Dir3::new(Vec3::new(0.6, -0.3, 0.7)).expect("a heading");
         let ray = Ray3d::new(origin.world_point(above, Meters(60.0)), heading);
-        ground_hit(heights, size.bounds(), origin.ray(ray)).expect("the ray lands");
+        ground_hit(heights.whole(waits.off()), size.bounds(), origin.ray(ray))
+            .expect("the ray lands");
         (heights.top(), heights.held())
     };
     let (small_top, small) = cost(SMALL, 0);
@@ -360,9 +363,9 @@ fn pointing_asks_the_ground_only_where_the_character_may_act_however_far_the_cam
             unread,
             field.heights.held().blocks - asked,
         );
-        (found, past, asked, field.heights.top())
+        (found, past, asked)
     };
-    let (found, past, small, small_top) = cost(SMALL, 0);
+    let (found, past, small) = cost(SMALL, 0);
     assert_eq!(
         found,
         (Some((2000, 0)), Some((2000, 0))),
@@ -373,17 +376,13 @@ fn pointing_asks_the_ground_only_where_the_character_may_act_however_far_the_cam
         (None, false, true, 0),
         "ground farther off than the character may act is pointed at, claimed and read by nobody"
     );
-    let (found_far_out, past_far_out, large, large_top) = cost(LARGE, FAR);
+    let (found_far_out, past_far_out, large) = cost(LARGE, FAR);
     assert_eq!(
         (found_far_out, past_far_out),
         (found, past),
         "the same in an area a million times the size"
     );
-    assert_eq!(
-        large,
-        small + usize::from(large_top - small_top),
-        "the same blocks of ground worked out, and one more over the scene for each level more"
-    );
+    assert_eq!(large, small, "the same blocks of ground worked out");
 }
 
 /// What a server holds for a player is that player's share, the same wherever they stand and

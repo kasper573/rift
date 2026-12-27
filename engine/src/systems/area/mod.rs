@@ -21,6 +21,7 @@ pub mod practice;
 pub mod prop;
 pub mod query;
 pub mod rain;
+mod reads;
 pub mod recheck;
 pub mod render;
 pub mod scene;
@@ -61,6 +62,7 @@ pub use prop::{
     Footprint, PropDef, PropId, PropPlacement, PropStance, Scatter, SizeRange, StrewClearing,
     Strewn,
 };
+pub use reads::AreaReads;
 pub use scene::SceneNode;
 pub use script::{AREA_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps};
 pub use snap::SnapSurfaces;
@@ -108,9 +110,9 @@ use crate::core::derived::{self, DerivedKey};
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{
     Air, FreezingLiquids, GroundGrid, GroundSize, GroundValue, Groundwork, Groundworks,
-    Heightfield, KeptGround, LaidGround, LiquidMap, LiquidSurface, MAX_TERRAINS, MIN_SIDE,
-    MadeTerrains, PaintMap, RainMap, Relief, SAMPLES_PER_METER, StoodOn, TILE_SIDE, TileAt,
-    TileKey, TileVersion, UpperFloor, WarmthMap, frozen_over, painted_over,
+    HeightReads, Heightfield, KeptGround, LaidGround, LiquidMap, LiquidSurface, MAX_TERRAINS,
+    MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief, SAMPLES_PER_METER, StoodOn, TILE_SIDE,
+    TileAt, TileKey, TileVersion, UpperFloor, WarmthMap, frozen_over, painted_over,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::render::world::gpu::arena::Housed;
@@ -120,7 +122,7 @@ use crate::core::units::{
     CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GroundCell, MeterSize, Meters, Storey,
     StoreyPos,
 };
-use crate::core::work::OffFrame;
+use crate::core::work::{OffFrame, wait_for};
 use crate::systems::GameSettings;
 use crate::systems::area::scenery::expand::SceneryChunk;
 use crate::systems::area::sky::SkyTable;
@@ -547,6 +549,7 @@ impl AreaDef {
         content: &Content,
         modules: impl IntoIterator<Item = &'a LaidModule>,
         (was, picture): (&AreaDef, &Picture),
+        off: &OffFrame,
     ) -> PlayedGround {
         let before = AreaBefore {
             content,
@@ -554,7 +557,7 @@ impl AreaDef {
             modules: &picture.placed,
             area: &picture.area,
         };
-        let ground = self.ground(content, modules, Some(&before));
+        let ground = self.ground(content, modules, Some(&before), off);
         PlayedGround {
             terrains: ground.terrains,
             heights: ground.heights,
@@ -590,6 +593,7 @@ impl AreaDef {
         content: &Content,
         modules: impl IntoIterator<Item = &'a LaidModule>,
         before: Option<&AreaBefore>,
+        off: &OffFrame,
     ) -> Ground {
         let terrains = self.terrains.in_order();
         let (liquids, liquid_map) = self.lying_liquids(content);
@@ -620,7 +624,7 @@ impl AreaDef {
             before.lends(content, &area.rain, &bare.rain);
             before.lends(content, &area.warmth, &bare.warmth);
         }
-        bare.with_laid(content, modules, before)
+        bare.with_laid(content, modules, before, off)
     }
 
     /// The liquids that lie on the area and which lies where, as it is played: each lying as the
@@ -781,13 +785,13 @@ impl AreaStanding {
     }
 
     /// The area at `id` standing as `content` says, worked out from how it last stood.
-    fn again(&self, content: &Content, id: AreaId) -> Option<Arc<AreaStanding>> {
+    fn again(&self, content: &Content, id: AreaId, off: &OffFrame) -> Option<Arc<AreaStanding>> {
         let behind = self.behind.as_ref()?;
         let before = self
             .last_stood(content)
             .and_then(|(earlier, last)| AreaBefore::of(earlier, id.path(content), last));
         let stood = (content.table::<AreaDef>().get(id)).and_then(|def| {
-            stand_on_ground(content, def, behind.flattened.clone(), before.as_ref())
+            stand_on_ground(content, def, behind.flattened.clone(), before.as_ref(), off)
         });
         let stands = match stood {
             Some((mut area, placed)) => {
@@ -819,8 +823,8 @@ pub fn behind(content: &Content) -> impl Iterator<Item = AreaId> {
 }
 
 /// `content` with those of `areas` that are behind standing as it says.
-pub fn standing_again(content: &Content, areas: &[AreaId], _: &OffFrame) -> Content {
-    let again = |&id: &AreaId| Some((id, standing(content, id)?.again(content, id)?));
+pub fn standing_again(content: &Content, areas: &[AreaId], off: &OffFrame) -> Content {
+    let again = |&id: &AreaId| Some((id, standing(content, id)?.again(content, id, off)?));
     let stood: Vec<(AreaId, Arc<AreaStanding>)> = areas.par_iter().filter_map(again).collect();
     if stood.is_empty() {
         return content.clone();
@@ -1136,58 +1140,6 @@ impl Area {
         }
     }
 
-    /// The liquid lying at `at` and how deep it stands there: none on dry ground.
-    pub fn lying_at(&self, at: Pos<Meters>) -> Option<LiquidLying> {
-        let depth = self.liquid.depth_at(&self.heights, at);
-        if depth.0 <= 0.0 {
-            return None;
-        }
-        let liquid = *self.liquids.get(usize::from(self.liquid_map.at(at)))?;
-        Some(LiquidLying { liquid, depth })
-    }
-
-    /// The liquid a body on foot at `at` on the ground's storey stands in: none on dry ground,
-    /// on a deck laid over the liquid, nor on a liquid walked on as ground is.
-    pub fn immersed(&self, content: &Content, at: Pos<Meters>) -> Option<LiquidLying> {
-        self.lying_at(at)
-            .filter(|lying| lying.liquid.get(content).footing() != Footing::Solid)
-            .filter(|_| self.stood_on.deck_at(at).is_none())
-    }
-
-    /// The liquid a body on foot standing at `at` stands in: none over the ground's storey,
-    /// nor on the rise of a climb.
-    pub fn immersed_on(&self, content: &Content, at: StoreyPos) -> Option<LiquidLying> {
-        if !at.storey.is_ground() || self.rise_under(at).is_some() {
-            return None;
-        }
-        self.immersed(content, at.pos)
-    }
-
-    /// The storey a prop placed in the area stands on: that of the highest floor over the
-    /// ground lying where it stands that its foot stands no lower than, the ground's without.
-    pub fn storey_of(&self, placed: &PropPlacement) -> Storey {
-        floor_under(&self.stood_on, &self.heights, (placed.at, placed.rise))
-            .map_or(Storey::GROUND, |floor| floor.storey)
-    }
-
-    /// How high what a body stands on at `at` lies: the ground, a deck laid over it, or the
-    /// surface of a liquid walked on as ground is where one lies over it.
-    pub fn stood_at(&self, at: Pos<Meters>) -> Meters {
-        self.stood_on.stood_at(&self.heights, &self.liquid, at)
-    }
-
-    /// The share of its pace a body on foot standing at `at` keeps: all of it on a floor or a
-    /// deck, and on the ground what the liquid it wades leaves it. What a climb leaves of it is
-    /// the walk's along the climb to tell.
-    pub fn pace_at(&self, content: &Content, at: impl Into<StoreyPos>) -> f32 {
-        let at = at.into();
-        if !at.storey.is_ground() || self.stood_on.deck_at(at.pos).is_some() {
-            return 1.0;
-        }
-        self.immersed_on(content, at)
-            .map_or(1.0, |immersed| immersed.pace_kept(content))
-    }
-
     /// The outlines within `rect` of the ground the walls of its scene stand on.
     pub(super) fn blocks_within(
         &self,
@@ -1200,51 +1152,14 @@ impl Area {
 
     /// The stretches of the edge of the deck at `deck` among those stood on that no body
     /// crosses.
-    pub(super) fn rails_of(&self, deck: usize) -> &[[Pos<Meters>; 2]] {
-        self.deck_rails[deck].get_or_init(|| walk::rails(self, deck))
+    pub(super) fn rails_of(&self, deck: usize, off: &OffFrame) -> &[[Pos<Meters>; 2]] {
+        self.deck_rails[deck].get_or_init(|| walk::rails(self.whole(off), deck))
     }
 
     /// Whether any liquid of the area does anything to whoever stands in it: gives a status
     /// effect, or carries them along.
     pub fn liquids_act(&self) -> bool {
         self.liquids_act
-    }
-
-    /// Which way and how fast the liquid lying at `at` runs, in metres a second east and south:
-    /// down the fall of its surface, as fast as the liquid runs down a fall that steep. None
-    /// where none lies, or it lies still.
-    pub fn flow_at(&self, content: &Content, at: Pos<Meters>) -> Option<Offset<Meters>> {
-        let lying = self.lying_at(at)?;
-        let liquid = lying.liquid.get(content);
-        let flow = liquid.flow?;
-        let level = |at: Pos<Meters>| self.liquid.surface_over(&self.heights, at);
-        let here = level(at)?;
-        let reach = TileKey::spacing(0).0;
-        let falls = |east: f64, south: f64| {
-            let ahead = level(at + Offset::new(east, south)).unwrap_or(here);
-            let behind = level(at - Offset::new(east, south)).unwrap_or(here);
-            (behind.0 - ahead.0) / (2.0 * reach)
-        };
-        let down = Offset::new(falls(reach, 0.0), falls(0.0, reach));
-        let fall = down.length();
-        (fall > 0.0).then(|| down * (flow.speed(liquid.viscosity, fall).0.0 / fall))
-    }
-
-    /// How fast the liquid lying at `at` carries whoever stands in it there, in metres a second
-    /// east and south: as much of its flow as it carries a body along, the less the shallower
-    /// it is waded. None where nothing carries.
-    pub fn carries_at(&self, content: &Content, at: Pos<Meters>) -> Option<Offset<Meters>> {
-        let lying = self.immersed(content, at)?;
-        let liquid = lying.liquid.get(content);
-        let carries = liquid
-            .flow
-            .map(|flow| flow.carries)
-            .filter(|carries| *carries > 0.0)?;
-        let deep = match liquid.footing() {
-            Footing::Waded(wading) => (lying.depth.0 / wading.deepest.0).clamp(0.0, 1.0),
-            Footing::Solid | Footing::Barred => 1.0,
-        };
-        Some(self.flow_at(content, at)? * (f64::from(carries) * deep))
     }
 
     /// What the liquid the area's map names `index` is to whoever goes on it: one nobody goes on
@@ -1259,70 +1174,13 @@ impl Area {
             })
     }
 
-    /// Whether liquid that isn't walked on as ground is lies at `at`.
-    pub fn waded_at(&self, at: Pos<Meters>) -> bool {
-        self.lying_at(at).is_some()
-            && self.afoot_in(self.liquid_map.at(at)).footing != Footing::Solid
-    }
-
     pub fn safe(&self, at: Pos<Meters>) -> bool {
         self.safe.iter().any(|ground| ground.holds(at))
-    }
-
-    /// The share of the downpour that falls at `at`, 0 none to 1 all of it.
-    pub fn rain_share(&self, at: Pos<Meters>) -> f32 {
-        self.rain.share_at(at, rain::RAIN_CELL) as f32
-    }
-
-    /// How warm the air lies over the ground at `at`, read at the coarsest levels whose samples lie
-    /// no farther apart than `spacing`: none in an area that says nothing of its air.
-    pub fn warmth_at(&self, at: Pos<Meters>, spacing: Meters) -> Option<Celsius> {
-        let air = self.air?;
-        Some(air.warmth(
-            self.warmth.warmth_at(at, spacing),
-            self.heights.height_at_spacing(at, spacing),
-        ))
-    }
-
-    /// The region `at` of the area's weather, and the climate its course runs in: the
-    /// air's warmth over its ground and its share of the downpour, as its middle has them over a
-    /// stretch as wide as a few of the region's own.
-    pub fn weather_region(&self, at: WeatherRegion) -> ClimateRegion {
-        let bounds = self.size.bounds();
-        let middle = self.weather.region_middle(at, bounds);
-        let wide = self
-            .weather
-            .patches
-            .map_or(bounds.width().max(bounds.height()), |wide| wide.0);
-        let spacing = Meters(wide / REGION_READS);
-        ClimateRegion {
-            at,
-            climate: RegionClimate {
-                warmth: self.warmth_at(middle, spacing),
-                wetness: self
-                    .rain
-                    .is_said()
-                    .then(|| self.rain.share_at(middle, spacing) as f32),
-            },
-        }
     }
 
     /// Where everyone walks on the area's ground.
     pub fn walk(&self) -> AreaWalk<'_> {
         self.walk_for(false, false)
-    }
-
-    /// The metre cells reaching into `rect` whose ground is too steep for anyone to climb, each
-    /// with how steep it is.
-    pub fn too_steep(&self, rect: Rect<Meters>) -> Vec<(CellPos, Degrees)> {
-        walk::too_steep(self, rect)
-    }
-
-    /// How steep the ground round `at` is where it is too steep for anyone to climb.
-    pub fn too_steep_at(&self, at: Pos<Meters>) -> Option<Degrees> {
-        let cell = self.size.grid().cell_under(at)?;
-        let found = self.too_steep(Rect::new(cell.center(), Size::zero()));
-        found.first().map(|(_, slope)| *slope)
     }
 
     /// Where an actor goes: on the ground or, flying, through the air, each kept out of the safe
@@ -1391,16 +1249,6 @@ impl Area {
             .unwrap_or(Housed::NOWHERE)
     }
 
-    /// The part of a building `placed` stands in, by the floor it stands on.
-    pub fn housing(&self, placed: &PropPlacement) -> Housed {
-        self.housing_at(placed.at, placed.rise)
-    }
-
-    /// The part of a building what lies `over` the ground at `at` is in, by the floor under it.
-    pub fn housing_at(&self, at: Pos<Meters>, over: Meters) -> Housed {
-        housing(&self.stood_on, &self.heights, (at, over))
-    }
-
     /// The props placed one by one in the area's scene.
     pub fn placed_props(&self) -> impl Iterator<Item = &PropPlacement> {
         self.prop_sources.iter().filter_map(|module| match module {
@@ -1461,29 +1309,6 @@ impl Area {
             .map(|footprint| self.footprints[footprint].clone())
             .chain(scattered)
             .collect()
-    }
-
-    /// How high the tallest prop of its storey taking up what is stood on at `at` stands
-    /// there, as its model tells it; none where no footprint of the storey covers the point.
-    pub fn top_over(&self, content: &Content, at: StoreyPos) -> Option<Meters> {
-        let StoreyPos { pos: at, storey } = at;
-        self.footprints_within(Rect::new(at, Size::zero()))
-            .into_iter()
-            .filter(|obstacle| {
-                inside_outline(&obstacle.outline, at) && self.storey_of(&obstacle.placed) == storey
-            })
-            .filter_map(|obstacle| {
-                let model = obstacle.placed.prop.get(content).info(content)?;
-                let stands = self
-                    .snap_surfaces
-                    .stand((&self.heights, &self.liquid), &obstacle.placed);
-                let local = stands.into_model(at, stands.foot).xz();
-                let height = model.top.over(local)?;
-                Some(Meters(
-                    stands.out_of_model(Vec3::new(local.x, height, local.y)).y,
-                ))
-            })
-            .max_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     /// Whether the top tiles of every ground of the area are in memory already.
@@ -1582,30 +1407,6 @@ impl Area {
         Some(&self.populations[at])
     }
 
-    /// What a foot put down by a body standing at `at` sounds like: over the ground's storey
-    /// the floor laid there, and on it the deck laid there where it says, else the liquid's
-    /// surface where liquid stands over the ground, and else the terrain painting most of the
-    /// cell.
-    pub fn footstep_at(&self, at: impl Into<StoreyPos>) -> Option<&SfxId> {
-        let StoreyPos { pos: at, storey } = at.into();
-        if !storey.is_ground() {
-            return self.floor_footstep(at, storey);
-        }
-        let cell = self.size.grid().cell_under(at)?;
-        if let Some((deck, _)) = self.stood_on.deck_at(at) {
-            return Some(
-                self.deck_steps[deck]
-                    .as_ref()
-                    .unwrap_or_else(|| &self.underfoot_of(self.laid().dominant(cell)).footstep),
-            );
-        }
-        let wading = self
-            .wading
-            .get(usize::from(self.liquid_map.at(at)))
-            .filter(|_| self.liquid.depth_at(&self.heights, at).0 > 0.0);
-        Some(wading.unwrap_or_else(|| &self.underfoot_of(self.laid().dominant(cell)).footstep))
-    }
-
     /// How much of the ground within `reach` of `at` each of the area's terrains covers, 0 none
     /// to 1 all of it, by its index among them.
     pub fn ground_shares(&self, at: Pos<Meters>, reach: Meters) -> Vec<f32> {
@@ -1659,39 +1460,6 @@ impl Area {
     fn underfoot_of(&self, index: u8) -> &walk::Underfoot {
         &self.underfoot[usize::from(index).min(self.underfoot.len() - 1)]
     }
-}
-
-/// How far under a floor the foot of a prop may stand and the prop still stand on the floor.
-const STANDS_WITHIN: f64 = 0.25;
-
-/// The floor over the ground what lies `over` what is stood on at `at` on the ground's storey
-/// stands on: the highest lying there that it lies no lower than, none for what is on the
-/// ground's storey.
-fn floor_under<'a>(
-    stood: &'a StoodOn,
-    heights: &Heightfield,
-    (at, over): (Pos<Meters>, Meters),
-) -> Option<&'a UpperFloor> {
-    let mut round = stood
-        .floors_within(Rect::from_points([at]))
-        .filter(|floor| inside_outline(&floor.outline, at))
-        .peekable();
-    round.peek()?;
-    let under = stood
-        .deck_at(at)
-        .map_or_else(|| heights.height_at(at), |(_, deck)| deck.height_at(at));
-    let foot = under.0 + over.0;
-    round
-        .filter(|floor| floor.height.0 <= foot + STANDS_WITHIN)
-        .max_by_key(|floor| floor.storey)
-}
-
-/// The part of a building what lies `over` the ground at `at` is in: the storey of the floor
-/// under it, where a building's roof or storeys lie over that floor.
-fn housing(stood: &StoodOn, heights: &Heightfield, placed: (Pos<Meters>, Meters)) -> Housed {
-    floor_under(stood, heights, placed)
-        .and_then(|floor| Some(Housed::on(floor.under?, floor.storey.0)))
-        .unwrap_or(Housed::NOWHERE)
 }
 
 /// How many readings of the ground a reach holds at the least, so a terrain's share of the ground
@@ -1950,7 +1718,7 @@ pub fn picture(
             };
             let flattening = group::flatten_group(content, id, GROUP_FOOT, keep, &mut errors);
             let laid = flattening.modules.iter().map(|placed| &placed.module);
-            (ground.with_laid(content, laid, None), flattening)
+            (ground.with_laid(content, laid, None, off), flattening)
         }
         Pictured::Weather(id) => {
             let mut ground = Ground {
@@ -2051,7 +1819,7 @@ pub fn picture(
             let onto = stage(BUILT_STAGE);
             let flattening = group::flatten_kept(content, &sample, onto, keep, &mut errors);
             let laid = flattening.modules.iter().map(|placed| &placed.module);
-            (ground.with_laid(content, laid, None), flattening)
+            (ground.with_laid(content, laid, None, off), flattening)
         }
         Pictured::Prop(id) => {
             let ground = Ground {
@@ -2072,18 +1840,18 @@ pub fn picture(
             (ground, flattening)
         }
     };
-    stood_on(content, ground, flattening)
+    stood_on(content, ground, flattening, off)
 }
 
 /// The picture of `def` as an area of `content`, though it need not be one that loaded, drawing
 /// the module nodes `kept`.
-pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept, _: &OffFrame) -> Option<Picture> {
+pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept, off: &OffFrame) -> Option<Picture> {
     let keep: &dyn Fn(&[&str]) -> bool = match kept {
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,
     };
     let modules = flattened_scene(content, def, keep);
-    let (area, placed) = stand_on_ground(content, def, modules, None)?;
+    let (area, placed) = stand_on_ground(content, def, modules, None, off)?;
     Some(Picture {
         area: Arc::new(area),
         placed,
@@ -2110,11 +1878,12 @@ fn stand_on_ground(
     def: &AreaDef,
     mut modules: Vec<Flattened>,
     before: Option<&AreaBefore>,
+    off: &OffFrame,
 ) -> Option<(Area, Vec<Flattened>)> {
-    stand_from_ground(&def.heights, &mut modules);
+    stand_from_ground(def.heights.whole(off), &mut modules);
     let laid = modules.iter().map(|placed| &placed.module);
-    let ground = def.ground(content, laid, before);
-    stand(content, &ground, modules, before)
+    let ground = def.ground(content, laid, before, off);
+    stand(content, &ground, modules, before, off)
 }
 
 /// The picture of what is flattened, standing on `ground`.
@@ -2122,10 +1891,11 @@ fn stood_on(
     content: &Content,
     ground: Ground,
     mut flattening: group::Flattening,
+    off: &OffFrame,
 ) -> Option<Picture> {
     flattening.dress(content, ground.light.sun.map(|sun| sun.azimuth));
-    stand_from_ground(&ground.heights, &mut flattening.modules);
-    let (area, placed) = stand(content, &ground, flattening.modules, None)?;
+    stand_from_ground(ground.heights.whole(off), &mut flattening.modules);
+    let (area, placed) = stand(content, &ground, flattening.modules, None, off)?;
     Some(Picture {
         area: Arc::new(area),
         placed,
@@ -2139,14 +1909,15 @@ fn stand(
     ground: &Ground,
     mut modules: Vec<Flattened>,
     before: Option<&AreaBefore>,
+    off: &OffFrame,
 ) -> Option<(Area, Vec<Flattened>)> {
-    let decks = laid::LaidDecks::of(content, ground, &modules);
-    stand_on_storeys(ground, &decks.stood, &mut modules);
+    let decks = laid::LaidDecks::of(content, ground, &modules, off);
+    stand_on_storeys(ground, &decks.stood, &mut modules, off);
     let defs = region_defs(&modules);
     let regions = (before.and_then(|before| before.regions(&defs)))
         .unwrap_or_else(|| Arc::new(Regions::of(&defs).0));
     let bodies = Bodies::of(content)?;
-    let area = build_area(content, ground, bodies, &modules, decks, regions);
+    let area = build_area(content, ground, bodies, &modules, (decks, regions), off);
     if let Some(before) = before {
         before.lends_grown(content, &area);
     }
@@ -2362,7 +2133,7 @@ fn follow_skies(loading: &mut Loading) {
 
 /// Lays what copies of saved groups bring at the heights their files give, which count from the
 /// ground of `heights` under the foot of the copy.
-fn stand_from_ground(heights: &Heightfield, modules: &mut [Flattened]) {
+fn stand_from_ground(heights: HeightReads<'_>, modules: &mut [Flattened]) {
     for placed in modules {
         let Some(foot) = placed.foot else {
             continue;
@@ -2384,7 +2155,9 @@ fn stand_on_storeys(
     ground: &Ground,
     stood: &StoodOn,
     modules: &mut [Flattened],
+    off: &OffFrame,
 ) -> Vec<(usize, LaidFault)> {
+    let heights = ground.heights.whole(off);
     let mut faults = Vec::new();
     for (index, placed) in modules.iter_mut().enumerate() {
         let (Some(stands), Some(at)) = (placed.stands, placed.module.anchor()) else {
@@ -2421,14 +2194,14 @@ fn stand_on_storeys(
                 ));
                 continue;
             };
-            let under = deck.unwrap_or_else(|| ground.heights.height_at(at));
+            let under = deck.unwrap_or_else(|| heights.height_at(at));
             Meters(floor.height.0 + stands.lift.0 - under.0)
         };
         match &mut placed.module {
             LaidModule::Prop(prop) => prop.rise = over,
             LaidModule::Object(object) => object.rise = over,
             LaidModule::Light(light) => {
-                let raised = deck.map_or(0.0, |deck| deck.0 - ground.heights.height_at(at).0);
+                let raised = deck.map_or(0.0, |deck| deck.0 - heights.height_at(at).0);
                 light.height = Meters(light.height.0 + over.0 - stands.lift.0 + raised);
             }
             _ => {}
@@ -2438,6 +2211,10 @@ fn stand_on_storeys(
 }
 
 fn build_all(loading: &mut Loading) {
+    wait_for(|off| build_all_off(loading, off));
+}
+
+fn build_all_off(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
     let earlier = loading.earlier().cloned();
     // An area that can't be built still places what its scene lays, which the rules about what
@@ -2452,7 +2229,7 @@ fn build_all(loading: &mut Loading) {
     let mut sky = SkyTable::default();
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let mut modules = std::mem::take(&mut areas[id.index()].placed);
-        stand_from_ground(&def.heights, &mut modules);
+        stand_from_ground(def.heights.whole(off), &mut modules);
         let laid = check_modules(&content, SceneOf::Area(id), &modules, &mut sky);
         for (file, error) in laid {
             if reported.insert((file.clone(), error.pointer.clone())) {
@@ -2479,11 +2256,11 @@ fn build_all(loading: &mut Loading) {
             AreaBefore::of(stood_in, path, stood)
         });
         let laid = modules.iter().map(|placed| &placed.module);
-        let ground = def.ground(&content, laid, before.as_ref());
+        let ground = def.ground(&content, laid, before.as_ref(), off);
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, &modules, &mut check);
-        let decks = laid::LaidDecks::of(&content, &ground, &modules);
-        for (index, fault) in stand_on_storeys(&ground, &decks.stood, &mut modules) {
+        let decks = laid::LaidDecks::of(&content, &ground, &modules, off);
+        for (index, fault) in stand_on_storeys(&ground, &decks.stood, &mut modules, off) {
             check.error(
                 module_pointer(&modules[index], fault.field),
                 fault.rule,
@@ -2491,7 +2268,7 @@ fn build_all(loading: &mut Loading) {
                 fault.expected,
             );
         }
-        let mut area = build_area(&content, &ground, bodies, &modules, decks, regions);
+        let mut area = build_area(&content, &ground, bodies, &modules, (decks, regions), off);
         if let Some(before) = &before {
             before.lends_grown(&content, &area);
         }
@@ -2515,8 +2292,8 @@ fn build_all(loading: &mut Loading) {
         }
         if again.anything() {
             check_footing(&content, id, &area, &modules, &again, &mut check);
-            check_lived(&content, &area, &modules, &again, &mut check);
-            check_used(&content, &area, &modules, &again, &mut check);
+            check_lived(&content, area.whole(off), &modules, &again, &mut check);
+            check_used(&content, area.whole(off), &modules, &again, &mut check);
         }
         rechecked[id.index()] = again;
         let scene = scene_file(id.path(&content));
@@ -2900,14 +2677,16 @@ impl Ground {
         content: &Content,
         modules: impl IntoIterator<Item = &'a LaidModule>,
         before: Option<&AreaBefore>,
+        off: &OffFrame,
     ) -> Ground {
         let modules: Vec<&LaidModule> = modules.into_iter().collect();
         // A way grades and paints only what lies dry of it.
-        let depth = |at: Pos<Meters>| self.liquid.depth_at(&self.heights, at).0;
+        let (heights, liquid) = (self.heights.whole(off), self.liquid.whole(off));
+        let depth = |at: Pos<Meters>| liquid.depth_at(heights, at).0;
         let floor_levels: Vec<Groundwork> = modules
             .iter()
             .filter(|module| matches!(module, LaidModule::Floor(_)))
-            .flat_map(|module| laid::groundwork(content, &self.heights, module, &depth))
+            .flat_map(|module| laid::groundwork(content, heights, module, &depth))
             .collect();
         let floored = Groundworks::over(&self.heights, &floor_levels)
             .map_or_else(|| self.heights.clone(), |worked| worked.heights());
@@ -2937,7 +2716,7 @@ impl Ground {
             .par_iter()
             .map(|module| {
                 (
-                    laid::groundwork(content, &floored, module, &depth),
+                    laid::groundwork(content, floored.whole(off), module, &depth),
                     laid::terrains(content, module, &depth),
                 )
             })
@@ -3019,9 +2798,10 @@ fn build_area(
     ground: &Ground,
     bodies: Bodies,
     modules: &[Flattened],
-    mut decks: laid::LaidDecks,
-    regions: Arc<Regions>,
+    (mut decks, regions): (laid::LaidDecks, Arc<Regions>),
+    off: &OffFrame,
 ) -> Area {
+    let (heights, liquid) = (ground.heights.whole(off), ground.liquid.whole(off));
     let mut modules_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
     let mut spawners: Vec<(u32, Stocked)> = Vec::new();
     let mut populations: Vec<ThickPopulation> = Vec::new();
@@ -3073,8 +2853,8 @@ fn build_area(
     let stands = Stands::of(content, &ground.terrains);
     let on = LaidOn {
         content,
-        heights: &ground.heights,
-        liquid: &ground.liquid,
+        heights,
+        liquid,
         stood: &decks.stood,
         max_slope: ground.steepest_walk,
     };
@@ -3105,7 +2885,7 @@ fn build_area(
             })
             .flatten()
             .chain(stands.kinds()),
-        (&ground.heights, &ground.liquid),
+        (heights, liquid),
         cleared,
     );
     strew_clearing.leave_out(grown_left_out(ground, &stands, &strew_clearing));
@@ -3222,7 +3002,7 @@ fn build_area(
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
                 brought_by.push(index as u32);
-                let foot = building.foot(ground.built_on());
+                let foot = building.foot(ground.built_on().whole(off));
                 let nth = over_ground.buildings.len() as u32;
                 let stood = building.stand(content, foot, nth, |at| Meters(on.under(at)));
                 laid_blocks.extend(building.blocks(content, 0));
@@ -3275,12 +3055,12 @@ fn build_area(
         let kind = placed.prop.get(content);
         if let Some(light) = light {
             let over = match kind.stands {
-                PropStance::Afloat => ground.liquid.depth_at(&ground.heights, placed.at),
+                PropStance::Afloat => liquid.depth_at(heights, placed.at),
                 PropStance::Ground | PropStance::Snap => decks
                     .stood
                     .deck_at(placed.at)
                     .map_or(Meters(0.0), |(_, deck)| {
-                        deck.height_at(placed.at) - ground.heights.height_at(placed.at)
+                        deck.height_at(placed.at) - heights.height_at(placed.at)
                     }),
             };
             lights.push(light.carried(placed, Meters(over.0 + placed.rise.0)));
@@ -3324,9 +3104,7 @@ fn build_area(
         decks.stood.clone(),
     );
     let mut carvings = Carvings::of(content, sourced_props.iter().copied(), |placed| {
-        snap_surfaces
-            .stand((&ground.heights, &ground.liquid), placed)
-            .foot
+        snap_surfaces.stand((heights, liquid), placed).foot
     });
     for (source, prop, cut) in cut_to_fit {
         carvings.cut(source, prop, cut);
@@ -3359,7 +3137,7 @@ fn build_area(
             |(source, module)| match (set_in_walls.get(&source), module) {
                 (Some(housed), _) => *housed,
                 (None, LaidModule::Prop(placed)) => {
-                    housing(&decks.stood, &ground.heights, (placed.at, placed.rise))
+                    reads::housing(&decks.stood, heights, (placed.at, placed.rise))
                 }
                 (None, _) => Housed::NOWHERE,
             },
@@ -4111,11 +3889,12 @@ fn check_laid(ground: &Ground, area: &Area, modules: &[Flattened], check: &mut R
 /// needs.
 fn check_lived(
     content: &Content,
-    area: &Area,
+    on: AreaReads<'_>,
     modules: &[Flattened],
     again: &Rechecked,
     check: &mut RowCheck,
 ) {
+    let area = on.area();
     let near = walk_reach(area);
     for placed in modules {
         let LaidModule::Population(lives) = &placed.module else {
@@ -4138,7 +3917,7 @@ fn check_lived(
                     (f64::from(look % across) + 0.5) * step.width,
                     (f64::from(look / across) + 0.5) * step.height,
                 );
-            population.suits(area, &ground, at)
+            population.suits(on, &ground, at)
         });
         if !lived {
             check.flaw(
@@ -4155,11 +3934,12 @@ fn check_lived(
 /// stands over, and a way a prop standing on it closes from side to side.
 fn check_used(
     content: &Content,
-    area: &Area,
+    on: AreaReads<'_>,
     modules: &[Flattened],
     again: &Rechecked,
     check: &mut RowCheck,
 ) {
+    let area = on.area();
     let near = walk_reach(area);
     let spacing = area.bodies.spacing().0.max(CELL.0);
     let (standing, grounds): (Vec<&PropPlacement>, Vec<Rect<Meters>>) = modules
@@ -4194,8 +3974,8 @@ fn check_used(
                         if !inside_outline(&floor.outline, at) {
                             return None;
                         }
-                        let lying = area.lying_at(at)?;
-                        let over = area.heights.height_at(at).0 + lying.depth.0 - floor.height.0;
+                        let lying = on.lying_at(at)?;
+                        let over = on.heights.height_at(at).0 + lying.depth.0 - floor.height.0;
                         (over > FLOODED.0).then_some((over, lying.liquid))
                     })
                     .max_by(|a, b| a.0.total_cmp(&b.0));

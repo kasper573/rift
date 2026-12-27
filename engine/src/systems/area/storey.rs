@@ -313,7 +313,7 @@ impl Storeys {
 
     /// Whether nothing the area holds stands in any line of reach: no building, no floor over
     /// the ground and no wall that stops everything.
-    fn shuts_no_line(&self) -> bool {
+    pub(super) fn shuts_no_line(&self) -> bool {
         self.buildings.is_empty() && self.walls.is_empty() && self.footsteps.is_empty()
     }
 
@@ -392,13 +392,6 @@ pub(super) fn sight_walls(on: &LaidOn, run: &WallRun, gaps: &[WallGap]) -> Vec<S
 const INDEX_CELL: Meters = Meters(16.0);
 
 impl Area {
-    /// How high what a body on `storey` stands on at `at` lies: the ground, a deck or a liquid
-    /// walked on for the ground's storey, a floor for one above, and a climb for a body on one.
-    pub fn height_at(&self, at: Pos<Meters>, storey: Storey) -> Meters {
-        self.stood_on
-            .height_on(&self.heights, &self.liquid, at, storey)
-    }
-
     /// Whether anything of `storey` lies at `at` to stand on: the ground's storey lies
     /// everywhere, one above it only where one of its floors does.
     pub fn floored(&self, at: Pos<Meters>, storey: Storey) -> bool {
@@ -482,26 +475,6 @@ impl Area {
             .into_iter()
             .chain(floored)
             .max_by(|a, b| a.0.total_cmp(&b.0))
-    }
-
-    /// Whether what stands at `from` reaches what stands at `to` from no farther than `range`:
-    /// near enough, a storey's height counted, with a clear line between the two under the sky
-    /// of `sky`.
-    pub fn reaches(&self, from: ReachEnd, to: ReachEnd, range: Meters, sky: SkyOver) -> bool {
-        self.apart(from.at, to.at) <= range && self.sees(from, to, sky)
-    }
-
-    /// Whether the line between what stands at `from` and what stands at `to` is clear of
-    /// everything built, under the sky of `sky`.
-    pub fn sees(&self, from: ReachEnd, to: ReachEnd, sky: SkyOver) -> bool {
-        if self.storeys.shuts_no_line() {
-            return true;
-        }
-        let end = |end: ReachEnd| {
-            let stood = self.height_at(end.at.pos, end.at.storey);
-            (end.at.pos, Meters(stood.0 + end.over.0))
-        };
-        self.clear_line(end(from), end(to), sky)
     }
 
     /// Whether nothing built stands in the straight line between two points, each as high over

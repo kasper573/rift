@@ -707,6 +707,6 @@ fn height_of(world: &World, at: StoreyPos) -> Meters {
         .and_then(|me| area::of(world, me))
         .map_or_else(
             || render::surface_height(world, at.pos),
-            |area| area.height_at(at.pos, at.storey),
+            |area| area.at_hand().height_at(at.pos, at.storey),
         )
 }

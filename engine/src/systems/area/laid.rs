@@ -13,11 +13,12 @@ use super::{Ground, LaidModule, read_side_by_side};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::ground::{
-    Deck, Groundwork, Heightfield, LaidPaint, LaysGroundwork, PaintedOver, StoodOn, UpperFloor,
+    Deck, Groundwork, HeightReads, LaidPaint, LaysGroundwork, PaintedOver, StoodOn, UpperFloor,
     WalkedLiquids,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::units::{Meters, Storey};
+use crate::core::work::OffFrame;
 use crate::systems::build::{Climb, LaidClimb, LaidFault, LaidOn, LaidWork, WallGap};
 use crate::systems::liquid::Footing;
 use crate::systems::way::{Way, WayDeck, WaySection};
@@ -47,7 +48,7 @@ pub(super) struct LaidDecks {
 /// where liquid stands as deep as `depth` tells.
 pub(super) fn groundwork(
     content: &Content,
-    floored: &Heightfield,
+    floored: HeightReads<'_>,
     module: &LaidModule,
     depth: &(dyn Fn(Pos<Meters>) -> f64 + Sync),
 ) -> Vec<Groundwork> {
@@ -168,7 +169,12 @@ pub(super) fn paint(
 impl LaidDecks {
     /// What `modules` lay for bodies to stand on over `ground`, beside the liquids walked on as
     /// ground is.
-    pub(super) fn of(content: &Content, ground: &Ground, modules: &[Flattened]) -> LaidDecks {
+    pub(super) fn of(
+        content: &Content,
+        ground: &Ground,
+        modules: &[Flattened],
+        off: &OffFrame,
+    ) -> LaidDecks {
         let walked = WalkedLiquids::of(
             &ground.liquid_map,
             ground
@@ -187,12 +193,12 @@ impl LaidDecks {
         let bare = StoodOn::default();
         let on = LaidOn {
             content,
-            heights: &ground.heights,
-            liquid: &ground.liquid,
+            heights: ground.heights.whole(off),
+            liquid: ground.liquid.whole(off),
             stood: &bare,
             max_slope: ground.steepest_walk,
         };
-        let built_on = ground.built_on();
+        let built_on = ground.built_on().whole(off);
         let nth_buildings: Vec<u32> = modules
             .iter()
             .scan(0, |buildings, placed| {
@@ -257,7 +263,12 @@ impl LaidDecks {
         // A climb's ends lie as high as what is stood on there, which no climb changes.
         let floored = grounded.clone().with_storeys(floors.clone(), Vec::new());
         let stood_at = |at: Pos<Meters>, storey: Storey| {
-            floored.height_on(&ground.heights, &ground.liquid, at, storey)
+            floored.height_on(
+                ground.heights.whole(off),
+                ground.liquid.whole(off),
+                at,
+                storey,
+            )
         };
         let risen: HashMap<usize, Climb> = (modules.iter().enumerate())
             .filter_map(|(index, placed)| match &placed.module {

@@ -342,10 +342,27 @@ impl Work {
 }
 
 /// Held only while something is worked out off the frame, so whatever takes one is never worked out
-/// on a frame: a view has none to give. [`off_frame`], [`Work::thread`], [`Work::work_out_on`] and
-/// [`wait_for`] alone make one. Whoever holds one works out here what it needs, rather than hand it
-/// out and wait for it.
-pub struct OffFrame(());
+/// on a frame: a view has none to give. [`off_frame`], [`Work::thread`], [`Work::work_out_on`],
+/// [`wait_for`], [`NoFrames`] and [`begin_beside`](super::par::begin_beside) alone make one. Whoever
+/// holds one works out here what it needs, rather than hand it out and wait for it.
+pub struct OffFrame(pub(super) ());
+
+/// Kept by a world that has no frames to hold up, as a server's is, so what it plays may work out
+/// what it lacks on the spot where a world that draws frames makes do.
+#[derive(Resource)]
+pub struct NoFrames(OffFrame);
+
+impl NoFrames {
+    pub fn off(&self) -> &OffFrame {
+        &self.0
+    }
+}
+
+impl Default for NoFrames {
+    fn default() -> NoFrames {
+        NoFrames(OffFrame(()))
+    }
+}
 
 /// What `make` comes to, for a pool to work out: `work.spawn(&KIND, off_frame(|off| ..))`, or any
 /// other of the ways [`Work`] hands a future off the frame.

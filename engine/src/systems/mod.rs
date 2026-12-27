@@ -195,6 +195,7 @@ pub fn area_state(world: &mut World, content: &Content) {
     use bevy_ecs::message::MessageRegistry;
 
     insert_content(world, content);
+    world.init_resource::<crate::core::work::NoFrames>();
     world.init_resource::<Instances>();
     world.init_resource::<player::Players>();
     world.init_resource::<player::Connected>();

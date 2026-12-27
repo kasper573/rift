@@ -18,6 +18,7 @@ use editor::views::area::kinds::{Armed, ReadyCard};
 use engine::core::content::{Content, ContentFile, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Meters, WindowPx};
+use engine::core::work::wait_for;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::{AreaDef, AreaId, TerrainDef};
 use engine::systems::build::{BuildingDef, FloorDef};
@@ -765,7 +766,7 @@ impl DryLand {
             area: self.area,
             at,
         };
-        let answer = answers.answer(&self.content, &question);
+        let answer = wait_for(|off| answers.answer(&self.content, &question, off));
         let (liquid, _) = with_content(ContentScope::of(&self.content), || {
             serde_json::from_str::<ProbeLiquid>(&answer)
         });

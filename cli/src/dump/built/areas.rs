@@ -14,6 +14,7 @@ use engine::core::geometry::corners;
 use engine::core::ground::{GroundGrid, GroundValue};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters, Storey};
+use engine::core::work::wait_for;
 use engine::systems::area::scene::SCENE_FILE;
 use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::sky::SkyCondition;
@@ -622,9 +623,11 @@ fn sky(content: &Content, when: &Option<SkyCondition>) -> io::Result<Option<Valu
 
 impl Prop {
     fn of(content: &Content, area: &Area, placed: &PropPlacement) -> Prop {
-        let stands = area
-            .snap_surfaces
-            .stand((&area.heights, &area.liquid), placed);
+        let (stands, storey) = wait_for(|off| {
+            let on = area.whole(off);
+            let stands = area.snap_surfaces.stand((on.heights, on.liquid), placed);
+            (stands, on.storey_of(placed))
+        });
         let leans = stands.rotation.x != 0.0 || stands.rotation.z != 0.0;
         Prop {
             prop: placed.prop.path(content).to_owned(),
@@ -634,7 +637,7 @@ impl Prop {
             yaw: placed.yaw.into(),
             leaning: leans.then(|| each(stands.rotation.to_array())),
             scale: placed.scale.into(),
-            storey: area.storey_of(placed),
+            storey,
         }
     }
 }

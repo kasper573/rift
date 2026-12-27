@@ -684,7 +684,7 @@ fn roamed(content: &Content, area: AreaId, module: &LaidModule) -> Place {
     let ground = lives.within.ground(bounds);
     let walk = laid.walk();
     let lived_on = |at: &Pos<Meters>| {
-        bounds.contains(*at) && lives.population.suits(laid, &ground, *at) && walk.walkable(*at)
+        bounds.contains(*at) && laid.suits(&lives.population, &ground, *at) && walk.walkable(*at)
     };
     let found = LOOKS_ACROSS.iter().find_map(|&looks| {
         let apart = bounds.width().max(bounds.height()) / f64::from(looks);

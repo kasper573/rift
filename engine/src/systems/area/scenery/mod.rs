@@ -72,7 +72,9 @@ use super::{
 use crate::core::aged::AgedHold;
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHashes};
-use crate::core::ground::{Heightfield, HeldTiles, LiquidMap, LiquidSurface, PaintMap};
+use crate::core::ground::{
+    HeightReads, Heightfield, HeldTiles, LiquidMap, LiquidSurface, PaintMap,
+};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb, Rng, Size};
 use crate::core::render::camera::{ShownStoreys, WorldPicture};
@@ -106,7 +108,6 @@ use crate::core::render::{CameraRig, Look, View, camera};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, MeterSize, Meters};
-use crate::core::vfx::VfxShaderId;
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::render as vfx_render;
 use crate::core::vfx::shader::ShaderUse;
@@ -220,6 +221,7 @@ pub fn spawn(
     area: &Arc<Area>,
     layers: RenderLayers,
 ) -> Scenery {
+    vfx_render::hold_shaders(world, content);
     let heavens = HeavensBuffer::holding(&Heavens::clear(world.resource::<Look>()));
     let heavens = world.resource_mut::<Assets<ShaderBuffer>>().add(heavens);
     let root = world
@@ -283,6 +285,7 @@ pub fn spawn(
         shortfalls: Shortfalls::default(),
         loading: HashMap::default(),
         worked_out: HashSet::default(),
+        reading_missed: None,
         restanding: None,
     };
     world.resource_mut::<Streams>().0.insert(root, streaming);
@@ -405,14 +408,22 @@ pub fn view_from(world: &mut World, scenery: Scenery, sight: Sight) {
         if !moved {
             return;
         }
-        let nearest = nearest_ground(&sight, &streaming.heights);
-        if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
-            clipmap.follow(sight.at, nearest);
-            if ground_shortfall(&clipmap).any() {
-                streaming.unsettle();
-            }
-        }
+        follow_sight(world, streaming);
     });
+}
+
+/// Has the ground follow the sight, by how near the eyes come to it as far as is at hand.
+fn follow_sight(world: &mut World, streaming: &mut Streaming) {
+    let Some(sight) = streaming.sight else {
+        return;
+    };
+    let nearest = nearest_ground(&sight, streaming.heights.at_hand());
+    if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
+        clipmap.follow(sight.at, nearest);
+        if ground_shortfall(&clipmap).any() {
+            streaming.unsettle();
+        }
+    }
 }
 
 /// Tells `scenery` where the bodies of its area stand, for its doors to swing out of their way.
@@ -435,9 +446,9 @@ pub fn seen_through(world: &mut World, scenery: Scenery, view: View) {
 /// How near the ground any eye of `sight` may come: as high as they stand over the ground they
 /// look at, less as far as the ground between rises over it. Eyes too low for it to matter how
 /// the ground lies are as near as they stand high, and read nothing of the ground.
-fn nearest_ground(sight: &Sight, heights: &Heightfield) -> Meters {
+fn nearest_ground(sight: &Sight, heights: HeightReads<'_>) -> Meters {
     let eyes = sight.eyes;
-    let layout = ClipmapLayout::of(heights.size(), WINDOW_SAMPLES);
+    let layout = ClipmapLayout::of(heights.grid().size(), WINDOW_SAMPLES);
     if eyes.lowest < layout.coarsens_past() {
         return eyes.lowest;
     }
@@ -553,7 +564,7 @@ impl Aside {
 /// stand alike: the props of every chunk where none moved, came or went, the ground and what
 /// grows on it wherever its tiles hold what they held, its liquids, and the lights while none
 /// changed. What both stand alike is worked out off the frame, and until it is, the scenery stands
-/// what it stood, as it does until a shader the new one is drawn by is compiled. An area being
+/// what it stood. An area being
 /// worked out comes to stand whatever is asked for meanwhile, and the one asked for by then is
 /// worked out next: however fast they follow one another, the scenery goes on after them. A ground
 /// laid over the area's stays until another is laid. What is made of a thing beyond the area that
@@ -575,26 +586,17 @@ pub fn restand(
             return Restood::Stood;
         }
         let Some(mut restanding) = streaming.restanding.take() else {
-            streaming.restanding = Some(Restanding::begin(streaming, content, area));
+            streaming.restanding = Some(Restanding::begin(world, streaming, content, area));
             return Restood::Standing;
         };
         let latest = Arc::ptr_eq(&restanding.area, area);
-        let drawn_by = match restanding.making.made() {
+        match restanding.making.made() {
             None => {
                 streaming.restanding = Some(restanding);
                 return Restood::Standing;
             }
             Some(None) => return Restood::Anew,
-            Some(Some(worked_out)) => &worked_out.drawn_by,
-        };
-        if !ready(world, &restanding.content, drawn_by.iter().copied()) {
-            // The world holds the shaders of one content: those of an earlier never come.
-            streaming.restanding = Some(if latest {
-                restanding
-            } else {
-                Restanding::begin(streaming, content, area)
-            });
-            return Restood::Standing;
+            Some(Some(_)) => {}
         }
         let Restanding {
             content: of,
@@ -608,7 +610,7 @@ pub fn restand(
         if latest {
             return Restood::Stood;
         }
-        streaming.restanding = Some(Restanding::begin(streaming, content, area));
+        streaming.restanding = Some(Restanding::begin(world, streaming, content, area));
         Restood::Between
     })
 }
@@ -627,7 +629,13 @@ struct Restanding {
 }
 
 impl Restanding {
-    fn begin(streaming: &Streaming, content: &Content, area: &Arc<Area>) -> Restanding {
+    fn begin(
+        world: &mut World,
+        streaming: &Streaming,
+        content: &Content,
+        area: &Arc<Area>,
+    ) -> Restanding {
+        vfx_render::hold_shaders(world, content);
         let earlier = Earlier::of(streaming);
         let (of, comes) = (content.clone(), area.clone());
         let working_out = off_frame(move |off| Restand::of(earlier, &of, &comes, off));
@@ -726,8 +734,6 @@ struct Restand {
     changed: Vec<Rect<Meters>>,
     /// What the instances are stood by.
     made: Made,
-    /// The shaders it is drawn by.
-    drawn_by: HashSet<VfxShaderId>,
     /// The ground under all that stands by itself near the view, which is stood on it on the frame.
     under_alone: AgedHold,
     /// Where each of the prop sources stood stands among those to stand, where it stands alike.
@@ -839,9 +845,6 @@ impl Restand {
             resting,
             otherwise,
             made: Made::of(content, area, &earlier.instances),
-            drawn_by: made_from::drawn_by(content, now)
-                .map(|drawn_by| drawn_by.shader)
-                .collect(),
             ground: Grids {
                 heights,
                 paint,
@@ -950,17 +953,6 @@ impl Restand {
         work::drop_off_thread((replaced, self.under_alone));
         streaming.unsettle();
     }
-}
-
-/// Whether every shader `area` of `content` is drawn by is compiled, so the scenery can stand
-/// whole: the shaders follow the content into the world a frame behind it.
-pub fn shaders_ready(world: &World, content: &Content, area: &Area) -> bool {
-    let drawn_by = made_from::drawn_by(content, SceneryParts::of(area));
-    ready(world, content, drawn_by.map(|drawn_by| drawn_by.shader))
-}
-
-fn ready(world: &World, content: &Content, shaders: impl IntoIterator<Item = VfxShaderId>) -> bool {
-    (shaders.into_iter()).all(|shader| vfx_render::shader_ready(world, content, shader))
 }
 
 /// Whether any scenery an eye looks at has yet to stand what its sight takes in.
@@ -1280,6 +1272,8 @@ struct Streaming {
     loading: HashMap<Chunk, WorkTask<()>>,
     /// The chunks of ground worked out since, the latest of them.
     worked_out: HashSet<Chunk>,
+    /// The ground reads at hand found missing, being worked out.
+    reading_missed: Option<WorkTask<()>>,
     /// The area it is coming to stand in place of the one it stands, being worked out.
     restanding: Option<Restanding>,
 }
@@ -1347,13 +1341,13 @@ impl Streaming {
     /// How the prop at `index` of those that act does, as `content`, the one the world holds,
     /// tells it, on as much of its ground as is at hand.
     fn acts(&self, content: &Content, index: usize) -> Acts {
-        let ground = (&self.heights.at_hand(), &self.liquid.at_hand());
+        let ground = (self.heights.at_hand(), self.liquid.at_hand());
         Acts::of(content, (&self.content, &self.area), ground, index)
     }
 
     /// How the light at `index` stands, on as much of its ground as is at hand.
     fn light(&self, index: usize) -> LightStands {
-        LightStands::of(&self.area, &self.heights.at_hand(), index)
+        LightStands::of(&self.area, self.heights.at_hand(), index)
     }
 
     /// Whether streaming has nothing to do until the sight moves.
@@ -1375,15 +1369,37 @@ const PLACEMENT_CELL: Meters = Meters(32.0);
 const PARTS_TAKEN_DOWN_PER_FRAME: usize = 2000;
 
 fn stream(world: &mut World) {
-    if world.resource::<Streams>().0.values().all(Streaming::idle) {
-        return;
-    }
     world.resource_scope(|world, mut streams: Mut<Streams>| {
         for (&root, streaming) in streams.bypass_change_detection().0.iter_mut() {
-            replan(world, streaming);
-            stream_plan(world, root, streaming);
+            read_missed(world, streaming);
+            if !streaming.idle() {
+                replan(world, streaming);
+                stream_plan(world, root, streaming);
+            }
         }
     });
+}
+
+/// Has the ground that reads at hand found missing worked out off the frame, whoever read it, and
+/// what the scenery told by it told again once it is.
+fn read_missed(world: &mut World, streaming: &mut Streaming) {
+    if let Some(task) = streaming.reading_missed.take() {
+        if let Err(task) = Handoff::of(world).take(task) {
+            streaming.reading_missed = Some(task);
+            return;
+        }
+        follow_sight(world, streaming);
+    }
+    let (heights, liquid) = (&streaming.heights, &streaming.liquid);
+    if heights.missed_any() || liquid.missed_any() || streaming.area.missed_any() {
+        let (heights, liquid) = (heights.clone(), liquid.clone());
+        let area = streaming.area.clone();
+        streaming.reading_missed = Some(streaming.work.spawn(&READING_TILES, async move {
+            heights.work_out_missed();
+            liquid.work_out_missed();
+            area.work_out_missed();
+        }));
+    }
 }
 
 /// Plans for the sight anew once it has moved out of the steps the plan was made for, letting go
@@ -1415,7 +1431,10 @@ fn replan(world: &mut World, streaming: &mut Streaming) {
         return;
     }
     let heights = streaming.heights.clone();
-    let task = (streaming.work).spawn(&PLANNING, async move { planner.plan(sight, &heights) });
+    let task = (streaming.work).spawn(
+        &PLANNING,
+        off_frame(move |off| planner.plan(sight, heights.whole(off))),
+    );
     streaming.planning = Some((sight, task));
     if let Some(mut work) = world.get_resource_mut::<FrameWork>() {
         work.plans += 1;
@@ -1513,7 +1532,7 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
 /// are wide, as `heights` reads: at hand on the frame, which makes do with a level above where
 /// the one asked for isn't in memory, and in full off it, so that what is worked out there from
 /// the ground holds once the ground is read in.
-pub(super) fn held_heights(heights: &Heightfield, bounds: Rect<Meters>) -> (Meters, Meters) {
+pub(super) fn held_heights(heights: HeightReads<'_>, bounds: Rect<Meters>) -> (Meters, Meters) {
     let spacing = Meters(bounds.size.width.max(bounds.size.height).max(1.0));
     let height = heights.height_at_spacing(bounds.center(), spacing);
     (height, height)
@@ -1859,7 +1878,7 @@ pub fn light(
         .map(GlobalTransform::translation);
     let ground = eye.map_or(Meters(0.0), |eye| {
         let under = origin.ground_pos(eye);
-        held_heights(&area.heights.at_hand(), Rect::new(under, Size::zero())).0
+        held_heights(area.heights.at_hand(), Rect::new(under, Size::zero())).0
     });
     let shone = lights_at(area, weather, daylight, look);
     let landed = shone.map(|lights| lights.landed(&air, ground, &look.sky));
@@ -2281,7 +2300,7 @@ fn rehang_sky(
 
 /// Paints the sky that hangs over `scenery` as `look` says, on its dome and in its picture alike.
 fn repaint_dome(world: &mut World, content: &Content, look: &ShaderUse, scenery: &Scenery) {
-    let Some(shader) = vfx_render::compiled_shader(world, look.shader) else {
+    let Some(shader) = vfx_render::compiled_shader(world, content, look.shader) else {
         return;
     };
     let params = look.uniform(content);
@@ -2314,7 +2333,7 @@ fn spawn_dome(
     look: &ShaderUse,
     root: Entity,
 ) -> Option<Entity> {
-    let shader = vfx_render::compiled_shader(world, look.shader)?;
+    let shader = vfx_render::compiled_shader(world, content, look.shader)?;
     let params = look.uniform(content);
     let material = SkyMaterial {
         site: SiteUniform::default(),
@@ -2421,7 +2440,7 @@ fn spawn_fall(
     shells: &[Meters],
     root: Entity,
 ) -> Option<Entity> {
-    let compiled = vfx_render::compiled_shader(world, drawn_by.shader)?;
+    let compiled = vfx_render::compiled_shader(world, content, drawn_by.shader)?;
     let params = drawn_by.uniform(content);
     let material = RainMaterial {
         site: SiteUniform::default(),

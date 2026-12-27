@@ -14,7 +14,7 @@ use super::stood::{BuiltKey, BuiltMass, BuiltPiece, BuiltShape};
 use super::{Along, StandsAlong, WallCrest};
 use crate::core::carve::Opening;
 use crate::core::content::{Content, ContentScope, with_content};
-use crate::core::ground::{Deck, Heightfield, LiquidSurface, StoodOn, TileKey};
+use crate::core::ground::{Deck, HeightReads, LiquidReads, StoodOn, TileKey};
 use crate::core::math::{Offset, Pos};
 use crate::core::render::origin::COARSEST_STEP;
 use crate::core::render::world::gpu::arena::Housed;
@@ -27,8 +27,8 @@ use crate::systems::area::prop::PropPlacement;
 #[derive(Clone, Copy)]
 pub struct LaidOn<'a> {
     pub content: &'a Content,
-    pub heights: &'a Heightfield,
-    pub liquid: &'a LiquidSurface,
+    pub heights: HeightReads<'a>,
+    pub liquid: LiquidReads<'a>,
     pub stood: &'a StoodOn,
     /// How steep a slope of the ground still walks.
     pub max_slope: Degrees,

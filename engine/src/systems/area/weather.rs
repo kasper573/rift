@@ -23,7 +23,7 @@ use crate::core::units::{
 use crate::core::vfx::ShaderUse;
 use crate::systems::area::heavens::NEAREST_SHELL;
 use crate::systems::area::sky::{self, Sky};
-use crate::systems::area::{Area, AreaId};
+use crate::systems::area::{AreaId, AreaReads};
 use crate::systems::launch::{ServerDay, ServerDaylight};
 use crate::systems::liquid::ripples::{RIPPLE_CELL, RippleSource};
 use crate::systems::{GameSettings, WorldArea};
@@ -656,38 +656,40 @@ pub struct Courses {
 const COURSES_KEPT: usize = 64;
 
 impl Courses {
-    /// The weather at `at` over `area` at `now` on `course`: the weather of each region round it,
+    /// The weather at `at` over the area read at `now` on `course`: the weather of each region round it,
     /// its course walked on to `now`, blended by how near their middles lie; the spell held
     /// everywhere on a held course.
     pub fn weather_at(
         &mut self,
-        area: &Area,
+        on: AreaReads<'_>,
         course: TimeCourse<usize>,
         now: UnixMillis,
         at: Pos<Meters>,
     ) -> Weather {
-        area.weather
+        on.area()
+            .weather
             .regions_round(at)
-            .blend(|region| self.region_weather(area, course, now, region))
+            .blend(|region| self.region_weather(on, course, now, region))
     }
 
-    /// How cloud covers the sky over the ground of `area` at `now` on `course`, as far as `reach`
+    /// How cloud covers the sky over the ground of the area read at `now` on `course`, as far as `reach`
     /// round `around`: each region's own cover at its middle, blended between them as the weather
     /// is, so every stretch of ground is covered as the weather over it has it.
     pub fn cloud_cover(
         &mut self,
-        area: &Area,
+        on: AreaReads<'_>,
         course: TimeCourse<usize>,
         now: UnixMillis,
         around: Pos<Meters>,
         reach: Meters,
     ) -> CloudCover {
-        let Some(wide) = area
+        let Some(wide) = on
+            .area()
             .weather
             .patches
             .filter(|_| matches!(course, TimeCourse::Since(_)))
         else {
-            return self.weather_at(area, course, now, around).cloud_cover();
+            return self.weather_at(on, course, now, around).cloud_cover();
         };
         let middles = |at: f64, origin: f64| {
             let place = |value: f64| (value - origin) / wide.0 - 0.5;
@@ -704,7 +706,7 @@ impl Courses {
         self.covered = regions.len();
         let covers = regions
             .into_iter()
-            .map(|region| self.region_weather(area, course, now, region).cover())
+            .map(|region| self.region_weather(on, course, now, region).cover())
             .collect();
         let middle = |index: i64, origin: f64| origin + (index as f64 + 0.5) * wide.0;
         CloudCover {
@@ -718,26 +720,26 @@ impl Courses {
         }
     }
 
-    /// The weather over `region` of `area` at `now` on `course`, its course walked on to `now`;
+    /// The weather over `region` of the area read at `now` on `course`, its course walked on to `now`;
     /// the spell held everywhere on a held course.
     pub fn region_weather(
         &mut self,
-        area: &Area,
+        on: AreaReads<'_>,
         course: TimeCourse<usize>,
         now: UnixMillis,
         region: WeatherRegion,
     ) -> Weather {
         if let TimeCourse::Held(spell) = course {
-            return area.weather.held(spell);
+            return on.area().weather.held(spell);
         }
-        let along = self.along(area, course, now, region);
-        area.weather.weather_at(along, now)
+        let along = self.along(on, course, now, region);
+        on.area().weather.weather_at(along, now)
     }
 
     /// The spell under way over the region nearest `at`, by its place among the weather's spells.
     pub fn spell_at(
         &mut self,
-        area: &Area,
+        on: AreaReads<'_>,
         course: TimeCourse<usize>,
         now: UnixMillis,
         at: Pos<Meters>,
@@ -745,8 +747,8 @@ impl Courses {
         match course {
             TimeCourse::Held(spell) => spell,
             TimeCourse::Since(_) => {
-                let region = area.weather.region_holding(at);
-                self.along(area, course, now, region)
+                let region = on.area().weather.region_holding(at);
+                self.along(on, course, now, region)
                     .map_or(0, |along| along.spell())
             }
         }
@@ -754,15 +756,23 @@ impl Courses {
 
     fn along(
         &mut self,
-        area: &Area,
+        on: AreaReads<'_>,
         course: TimeCourse<usize>,
         now: UnixMillis,
         region: WeatherRegion,
     ) -> Option<SpellCourse> {
-        let region = area.weather_region(region);
-        let along =
-            area.weather
-                .course_at(course, now, self.walked.get(&region.at).copied(), &region)?;
+        let known = on.knows_region(region);
+        let region = on.weather_region(region);
+        let along = on.area().weather.course_at(
+            course,
+            now,
+            self.walked.get(&region.at).copied(),
+            &region,
+        )?;
+        // A course walked on by a climate only made do with would keep what it came to by it.
+        if !known {
+            return Some(along);
+        }
         if self.walked.len() >= COURSES_KEPT + self.covered && !self.walked.contains_key(&region.at)
         {
             self.walked.clear();
@@ -825,7 +835,7 @@ pub fn spell_now(world: &mut World, area: AreaId, at: Pos<Meters>) -> Option<usi
     let course = world.resource::<WeatherClock>().0?;
     let content = world.resource::<Content>().clone();
     let shown = super::shared(&content, area);
-    Some(courses_of(world, area).spell_at(shown, course, now, at))
+    Some(courses_of(world, area).spell_at(shown.at_hand(), course, now, at))
 }
 
 /// The weather at `at` over the area `area` at the server's moment on the course the server runs
@@ -840,8 +850,8 @@ pub fn weather_now(world: &mut World, area: AreaId, at: Pos<Meters>) -> (Weather
     };
     let middle = shown.size.bounds().center();
     let courses = courses_of(world, area);
-    let here = courses.weather_at(shown, course, now, at);
-    let prevailing = courses.weather_at(shown, course, now, middle);
+    let here = courses.weather_at(shown.at_hand(), course, now, at);
+    let prevailing = courses.weather_at(shown.at_hand(), course, now, middle);
     (here, prevailing.wind)
 }
 
@@ -859,7 +869,7 @@ pub fn cloud_cover_now(
     let (Some(now), Some(course)) = (server_now(world), world.resource::<WeatherClock>().0) else {
         return shown.weather.first().cloud_cover();
     };
-    courses_of(world, area).cloud_cover(shown, course, now, around, reach)
+    courses_of(world, area).cloud_cover(shown.at_hand(), course, now, around, reach)
 }
 
 fn courses_of(world: &mut World, area: AreaId) -> &mut Courses {
@@ -889,21 +899,21 @@ impl ServerSky {
         self.weather.as_ref()
     }
 
-    /// The weather at `at` over `area`, the area the world serves, at `now` on `course`.
+    /// The weather at `at` over the area the world serves, as it is read, at `now` on `course`.
     pub fn weather_at(
         &self,
-        area: &Area,
+        on: AreaReads<'_>,
         course: Option<TimeCourse<usize>>,
         now: UnixMillis,
         at: Pos<Meters>,
     ) -> Weather {
         match course {
-            None => area.weather.first(),
+            None => on.area().weather.first(),
             Some(course) => self
                 .courses
                 .lock()
                 .expect("the sky's courses")
-                .weather_at(area, course, now, at),
+                .weather_at(on, course, now, at),
         }
     }
 
@@ -931,13 +941,17 @@ pub fn turn_sky(world: &mut World) {
         Some(TimeCourse::Since(began)) => Some(began),
         Some(TimeCourse::Held(_)) | None => None,
     };
-    let mut sky = world.resource_mut::<ServerSky>();
-    if sky.began != began {
-        *sky = ServerSky { began, ..default() };
-    }
-    let weather = sky.weather_at(area, course, now, area.size.bounds().center());
-    sky.clouds.blown(weather.wind.blowing(), seconds, &look);
-    sky.weather = Some(weather);
+    let middle = area.size.bounds().center();
+    let weather = world.resource_scope(|world, mut sky: Mut<ServerSky>| {
+        if sky.began != began {
+            *sky = ServerSky { began, ..default() };
+        }
+        let on = AreaReads::in_world(world, area);
+        let weather = sky.weather_at(on, course, now, middle);
+        sky.clouds.blown(weather.wind.blowing(), seconds, &look);
+        sky.weather = Some(weather);
+        weather
+    });
     let cycle = content.built::<GameSettings>().daylight.as_ref();
     let hour = cycle
         .zip(world.get_resource::<DayClock>().and_then(|clock| clock.0))

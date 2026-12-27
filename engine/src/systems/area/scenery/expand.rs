@@ -2,7 +2,8 @@
 //! area's content alone: a worker works any chunk out on its own, and the same seeds place the
 //! same props and copies on every machine, whichever chunks they are worked out by.
 
-use crate::core::ground::{ClumpField, Heightfield, LaidGround, SAMPLES_PER_METER};
+use crate::core::ground::{ClumpField, HeightReads, LaidGround, SAMPLES_PER_METER};
+use crate::core::work::OffFrame;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -415,7 +416,7 @@ pub struct StrewnCover {
 /// The terrains laid over a chunk of the paint, cell by cell: worked out once for every piece
 /// strewn there, since laying a chunk costs far more than strewing a piece over it.
 pub struct LaidChunk<'a> {
-    heights: &'a Heightfield,
+    heights: HeightReads<'a>,
     chunk: PaintChunk,
     columns: u32,
     rows: u32,
@@ -424,7 +425,7 @@ pub struct LaidChunk<'a> {
 
 impl<'a> LaidChunk<'a> {
     /// `chunk` as `laid` lays it: nothing of a chunk past the ground.
-    pub fn of(laid: LaidGround<'a>, chunk: PaintChunk) -> LaidChunk<'a> {
+    pub fn of(laid: LaidGround<'a>, chunk: PaintChunk, off: &'a OffFrame) -> LaidChunk<'a> {
         let (across, down) = laid.paint.pixels();
         let first = chunk.first_cell();
         let (columns, rows) = (
@@ -437,7 +438,7 @@ impl<'a> LaidChunk<'a> {
             laid.block_at(0, (i64::from(first.0), i64::from(first.1)), columns, rows)
         };
         LaidChunk {
-            heights: laid.heights,
+            heights: laid.heights.whole(off),
             chunk,
             columns,
             rows,

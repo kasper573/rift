@@ -12,7 +12,7 @@ use bevy::math::DVec3;
 use bevy::platform::collections::HashSet;
 
 use super::distance_to;
-use crate::core::ground::Heightfield;
+use crate::core::ground::HeightReads;
 use crate::core::math::{Pos, Rect};
 use crate::core::render::camera::{CameraFraming, Lens};
 use crate::core::spatial::SpatialIndex;
@@ -200,7 +200,7 @@ pub(super) struct Seen {
 }
 
 impl Seen {
-    pub(super) fn of(sight: Sight, heights: &Heightfield) -> Seen {
+    pub(super) fn of(sight: Sight, heights: HeightReads<'_>) -> Seen {
         let at = sight.at;
         let middle = heights.height_at(at).0;
         let half = PLAN_CELL.0 / 2.0;
@@ -398,7 +398,7 @@ pub(super) struct NearPlan {
 pub(super) const KEEP_SHARE: f64 = 1.25;
 
 impl Planner {
-    pub(super) fn plan(&self, sight: Sight, heights: &Heightfield) -> Plan {
+    pub(super) fn plan(&self, sight: Sight, heights: HeightReads<'_>) -> Plan {
         let seen = Seen::of(sight, heights);
         Plan {
             lights: plan_near(&self.lights, &seen, |index| self.area.lights[index].at),

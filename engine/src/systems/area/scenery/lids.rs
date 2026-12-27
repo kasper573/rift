@@ -12,6 +12,7 @@ use crate::core::content::gltf::ModelTop;
 use crate::core::math::Rect;
 use crate::core::render::world::lids::{GroundLids, StoodModel};
 use crate::core::units::{MeterSize, Meters};
+use crate::core::work::OffFrame;
 use crate::systems::area::prop::PropId;
 use crate::systems::area::{Area, LaidModule, PropPlacement};
 
@@ -22,6 +23,7 @@ pub(super) fn lids_over(
     filed: &SourcesByChunk,
     lying: &SharedGround,
     stretch: Rect<Meters>,
+    off: &OffFrame,
 ) -> GroundLids {
     let ground = area.size.bounds();
     let reach = lying.resting.reach().0;
@@ -50,10 +52,10 @@ pub(super) fn lids_over(
                 .entry(placed.prop)
                 .or_insert_with(|| Some(placed.prop.get(content).info(content)?.top.clone()))
                 .clone()?;
-            let stands = area.snap_surfaces.stand(lying.surfaces(), &placed);
+            let stands = area.snap_surfaces.stand(lying.surfaces(off), &placed);
             Some(StoodModel::placed(&stands, top))
         })
-        .chain(area.snap_surfaces.floors_over(lying.surfaces(), stretch))
+        .chain(area.snap_surfaces.floors_over(lying.surfaces(off), stretch))
         .filter(|model| model.ground().intersects(&stretch))
         .collect();
     let masses = area

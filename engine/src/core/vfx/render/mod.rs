@@ -21,6 +21,7 @@ pub use site::{
 
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bevy::asset::uuid::Uuid;
@@ -31,7 +32,7 @@ use bevy::shader::Shader;
 use bevy::sprite_render::Material2dPlugin;
 use bevy_hanabi::HanabiPlugin;
 
-use super::{CompiledVfxShaders, VfxShaderId, standing};
+use super::{CompiledVfxShader, CompiledVfxShaders, VfxShaderId, standing};
 use crate::core::content::Content;
 use crate::core::render::camera::CameraShake;
 use crate::core::render::sample::FrameWork;
@@ -107,53 +108,60 @@ impl Plugin for VfxRenderPlugin {
     }
 }
 
-/// The shader a row compiles to for the content now loaded, once the client has built it.
-pub fn compiled_shader(world: &World, shader: VfxShaderId) -> Option<Handle<Shader>> {
-    world
-        .get_resource::<VfxShaders>()?
-        .by_id
-        .get(&shader)
-        .cloned()
+/// The shader a row compiles to in `content`, once this world holds it ([`hold_shaders`]).
+pub fn compiled_shader(
+    world: &World,
+    content: &Content,
+    shader: VfxShaderId,
+) -> Option<Handle<Shader>> {
+    let compiled = content.built::<CompiledVfxShaders>().0.get(&shader)?;
+    let drawn_with = named(compiled.name());
+    let shaders = world.get_resource::<VfxShaders>()?;
+    (shaders.compiled.contains_key(&drawn_with.id())).then_some(drawn_with)
 }
 
-/// Whether what draws with `shader` in this world draws with it as `content` compiled it: the
-/// shaders follow the content into the world a frame behind it.
-pub fn shader_ready(world: &World, content: &Content, shader: VfxShaderId) -> bool {
-    let compiled = &content.built::<CompiledVfxShaders>().0;
-    let compiled = compiled.get(&shader).map(|compiled| named(compiled.name()));
-    compiled.is_some() && compiled_shader(world, shader) == compiled
+/// Has this world hold every shader `content` compiled for as long as anything holds that content,
+/// whatever content the world is given since: what stands of a content is drawn by its own
+/// shaders. Lets go of those of contents nothing holds any longer.
+pub fn hold_shaders(world: &mut World, content: &Content) {
+    if !world.contains_resource::<VfxShaders>() {
+        return;
+    }
+    world.resource_scope(|world, mut shaders: Mut<VfxShaders>| {
+        let mut assets = world.resource_mut::<Assets<Shader>>();
+        for compiled in content.built::<CompiledVfxShaders>().0.values() {
+            let id = named(compiled.name()).id();
+            let holders = shaders.compiled.entry(id).or_insert_with(|| {
+                assets
+                    .insert(id, compiled.asset().clone())
+                    .expect("a uuid asset id never goes stale");
+                Vec::new()
+            });
+            let held = Arc::downgrade(compiled);
+            if !holders.iter().any(|holder| holder.ptr_eq(&held)) {
+                holders.push(held);
+            }
+        }
+        shaders.compiled.retain(|id, holders| {
+            holders.retain(|holder| holder.strong_count() > 0);
+            if holders.is_empty() {
+                assets.remove(*id);
+            }
+            !holders.is_empty()
+        });
+    });
 }
 
+/// The shaders this world holds, each with those of the contents holding it that compile to its
+/// text.
 #[derive(Resource, Default)]
 struct VfxShaders {
-    by_id: HashMap<VfxShaderId, Handle<Shader>>,
+    compiled: HashMap<AssetId<Shader>, Vec<Weak<CompiledVfxShader>>>,
 }
 
-fn load_shaders(
-    content: Res<Content>,
-    mut shaders: ResMut<VfxShaders>,
-    mut assets: ResMut<Assets<Shader>>,
-) {
-    let by_id: HashMap<VfxShaderId, Handle<Shader>> = content
-        .built::<CompiledVfxShaders>()
-        .0
-        .iter()
-        .map(|(id, compiled)| {
-            let shader = named(compiled.name());
-            if !assets.contains(shader.id()) {
-                assets
-                    .insert(shader.id(), compiled.asset().clone())
-                    .expect("a uuid asset id never goes stale");
-            }
-            (*id, shader)
-        })
-        .collect();
-    for gone in shaders.by_id.values() {
-        if !by_id.values().any(|kept| kept == gone) {
-            assets.remove(gone.id());
-        }
-    }
-    shaders.by_id = by_id;
+fn load_shaders(world: &mut World) {
+    let content = world.resource::<Content>().clone();
+    hold_shaders(world, &content);
 }
 
 /// The handle of the shader asset named `name`.

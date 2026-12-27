@@ -4,6 +4,8 @@
 //! A prop may have the game draw some of its materials in place of that look, each named by its
 //! material: in pictures of the game's own, by a shader of the game's, or both.
 
+use std::sync::Arc;
+
 use bevy::asset::{AssetPath, RenderAssetUsages, embedded_path};
 use bevy::ecs::system::SystemParam;
 use bevy::ecs::system::SystemState;
@@ -30,6 +32,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::gpu::clearing::CLEARING_BUFFER;
+use super::gpu::upload;
 use super::shine::SHINE_BUFFER;
 use crate::core::assets;
 use crate::core::render::Look;
@@ -504,6 +507,8 @@ struct Pictured {
 enum PictureState {
     Reading(Handle<Image>),
     Scaling(WorkTask<Option<Image>>),
+    /// Waits for a frame whose budget for the GPU holds it.
+    Scaled(Image),
     Ready(Handle<Image>),
     Unreadable,
 }
@@ -556,46 +561,79 @@ pub fn material_picture(
                 },
             );
         }
+        let is_reading = |known: &Pictured| matches!(known.state, PictureState::Reading(_));
+        if pictures.pictures.get(&key).is_some_and(is_reading) {
+            pictures.scale_read(world, path);
+        }
         let Some(known) = pictures.pictures.get_mut(&key) else {
             return PictureRead::Waiting;
         };
         let state = &mut known.state;
+        if let PictureState::Scaling(scaling) = state
+            && let Some(done) = check_ready(scaling)
+        {
+            *state = match done {
+                Some(scaled) => PictureState::Scaled(scaled),
+                None => {
+                    warn!("the picture {path} of a material can't be scaled");
+                    PictureState::Unreadable
+                }
+            };
+        }
+        if let PictureState::Scaled(scaled) = state
+            && upload::spend(world, scaled.data.as_ref().map_or(0, Vec::len))
+        {
+            let scaled = std::mem::take(scaled);
+            let picture = world.resource_mut::<Assets<Image>>().add(scaled);
+            *state = PictureState::Ready(picture);
+        }
         match state {
             PictureState::Reading(reading) => {
-                let read = world.resource::<Assets<Image>>().get(&*reading).cloned();
-                if let Some(read) = read {
-                    let scaling = world
-                        .resource::<Work>()
-                        .spawn(&SCALING, async move { scaled(read, kind, largest) });
-                    *state = PictureState::Scaling(scaling);
-                } else if world
-                    .resource::<AssetServer>()
+                let failed = (world.resource::<AssetServer>())
                     .load_state(&*reading)
-                    .is_failed()
-                {
-                    warn!("the picture {path} of a material can't be read");
-                    *state = PictureState::Unreadable;
-                    return PictureRead::Unreadable;
+                    .is_failed();
+                if !failed {
+                    return PictureRead::Waiting;
                 }
-                PictureRead::Waiting
+                warn!("the picture {path} of a material can't be read");
+                *state = PictureState::Unreadable;
+                PictureRead::Unreadable
             }
-            PictureState::Scaling(scaling) => match check_ready(scaling) {
-                None => PictureRead::Waiting,
-                Some(Some(scaled)) => {
-                    let picture = world.resource_mut::<Assets<Image>>().add(scaled);
-                    *state = PictureState::Ready(picture.clone());
-                    PictureRead::Ready(picture)
-                }
-                Some(None) => {
-                    warn!("the picture {path} of a material can't be scaled");
-                    *state = PictureState::Unreadable;
-                    PictureRead::Unreadable
-                }
-            },
+            PictureState::Scaling(_) | PictureState::Scaled(_) => PictureRead::Waiting,
             PictureState::Ready(picture) => PictureRead::Ready(picture.clone()),
             PictureState::Unreadable => PictureRead::Unreadable,
         }
     })
+}
+
+impl MaterialPictures {
+    /// Has the picture at `path` scaled once it is read, for everything it is asked for as. It is
+    /// taken from the assets rather than copied: a picture is many megabytes.
+    fn scale_read(&mut self, world: &mut World, path: &str) {
+        let mut reading: Vec<(PictureKind, &mut Pictured)> = (self.pictures.iter_mut())
+            .filter(|((at, _), known)| {
+                at == path && matches!(known.state, PictureState::Reading(_))
+            })
+            .map(|((_, kind), known)| (*kind, known))
+            .collect();
+        let Some((_, first)) = reading.first() else {
+            return;
+        };
+        let PictureState::Reading(handle) = &first.state else {
+            return;
+        };
+        let Some(read) = world.resource_mut::<Assets<Image>>().remove(handle) else {
+            return;
+        };
+        let read = Arc::new(read);
+        let work = world.resource::<Work>();
+        for (kind, known) in &mut reading {
+            let (read, kind, largest) = (read.clone(), *kind, known.largest);
+            known.state = PictureState::Scaling(work.spawn(&SCALING, async move {
+                scaled(Arc::unwrap_or_clone(read), kind, largest)
+            }));
+        }
+    }
 }
 
 /// `read`, halved until it is no more than `largest` pixels across where that is given, with

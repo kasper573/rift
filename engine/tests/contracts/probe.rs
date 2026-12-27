@@ -8,6 +8,7 @@ use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::sample::{GpuReport, RenderReport};
 use engine::core::render::{CameraPreferences, CameraRig, GroundHeights, RenderOrigin, Shot};
 use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds, Storey, StoreyPos};
+use engine::core::work::wait_for;
 use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::held_ground;
@@ -170,7 +171,7 @@ fn a_driver_finds_the_games_things_through_the_probe() {
 }
 
 fn ask<Answer: DeserializeOwned>(content: &Content, question: &ProbeGameQuestion) -> Answer {
-    let line = GameAnswers::default().answer(content, question);
+    let line = wait_for(|off| GameAnswers::default().answer(content, question, off));
     with_content(ContentScope::of(content), || serde_json::from_str(&line))
         .0
         .unwrap_or_else(|error| panic!("an unreadable answer {line}: {error}"))
@@ -293,6 +294,8 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     sim.world.init_resource::<PointedItem>();
     sim.world.init_resource::<RenderOrigin>();
     let valley = area::shared(sim.content(), sim.id::<AreaDef>("valley")).clone();
+    valley.heights.warm(valley.size.bounds());
+    valley.liquid.warm(valley.size.bounds());
     sim.world.insert_resource(GroundHeights {
         heights: valley.heights.clone(),
         liquid: valley.liquid.clone(),

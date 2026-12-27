@@ -7,6 +7,7 @@ use engine::core::math::Pos;
 use engine::core::render::world::clouds::{CLOUD_TILE, CloudCover, CloudSheet, Cover};
 use engine::core::time::{TimeCourse, UnixMillis};
 use engine::core::units::{Celsius, Meters, Seconds};
+use engine::core::work::NoFrames;
 use engine::systems::area::rain::{rain_at, snow_share};
 use engine::systems::area::stages;
 use engine::systems::area::weather::Lightning;
@@ -238,23 +239,25 @@ fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets
             .by_path::<AreaDef>(&path("area", "fells"))
             .expect("the fells"),
     );
+    let waits = NoFrames::default();
+    let on = fells.whole(waits.off());
     let (west, middle, east) = (
         Pos::new(64.0, 64.0),
         Pos::new(350.0, 64.0),
         Pos::new(470.0, 64.0),
     );
     assert_eq!(
-        snow_share(fells, west),
+        snow_share(on, west),
         1.0,
         "where the air lies colder than the bound, all of it falls as snow"
     );
-    let mixed = snow_share(fells, middle);
+    let mixed = snow_share(on, middle);
     assert!(
         (mixed - 0.5).abs() < 0.05,
         "halfway through the mixing, half of it falls as snow: {mixed}"
     );
     assert_eq!(
-        snow_share(fells, east),
+        snow_share(on, east),
         0.0,
         "past the mixing, all of it falls as rain"
     );
@@ -278,6 +281,7 @@ fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets
 #[test]
 fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_spell_pours_where_the_rain_map_lets_it()
  {
+    let waits = NoFrames::default();
     let content = Game::new()
         .area("vale", &Map::open(256, 256), json!([]))
         .hero("vale", 8.0, 8.0)
@@ -326,14 +330,28 @@ fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_s
                 let fallen = sheet.reading().height().0 - vale.heights.height_at(wet).0;
                 let upwind = DVec2::new(wet.x, wet.y) - DVec2::from(lean) * fallen;
                 let under = (upwind - DVec2::from(drift)) / CLOUD_TILE.0;
-                let rain = rain_at(vale, &weather, &sheet.reading(), drift, lean, wet);
+                let rain = rain_at(
+                    vale.whole(waits.off()),
+                    &weather,
+                    &sheet.reading(),
+                    drift,
+                    lean,
+                    wet,
+                );
                 let water = sheet.reading().water(under);
                 assert!(
                     (rain - pour * water).abs() < 1e-4,
                     "where the rain map lets all of it fall, it rains as hard as the spell pours under the water of the cloud it falls from, upwind by as far as the wind carries it down from the clouds: {rain} under {water} of a {pour} downpour leaning {lean}"
                 );
                 assert_eq!(
-                    rain_at(vale, &weather, &sheet.reading(), drift, lean, dry),
+                    rain_at(
+                        vale.whole(waits.off()),
+                        &weather,
+                        &sheet.reading(),
+                        drift,
+                        lean,
+                        dry
+                    ),
                     0.0,
                     "where the rain map lets none fall, it never rains"
                 );

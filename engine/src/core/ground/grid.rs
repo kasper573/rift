@@ -16,6 +16,7 @@ use rayon::prelude::*;
 
 use super::blocks::{BLOCK_AGES, BLOCK_MARGIN, BLOCK_PIXELS, BLOCK_SHIFT, Block, BlockKey, Blocks};
 use super::cache::{Cache, DRAWN, SAID};
+use super::reads::{GroundReader, GroundReads};
 use super::tile::{Tile, next_revision};
 use super::values::{Level, MadePoint, Value};
 use super::worked::{TileSource, TileWorker, WorkedEarlier, WorkedFrom, WorkedGround, WorkedTile};
@@ -31,6 +32,7 @@ use crate::core::par;
 use crate::core::units::{
     Bytes, CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters,
 };
+use crate::core::work::OffFrame;
 
 /// A grid of values over the ground. Copies share what they read, and what they keep in memory,
 /// until one of them changes a value: it then keeps what it reads apart from the rest.
@@ -237,111 +239,6 @@ impl SaidTiles {
             }
         }
         Some(WorkedFrom::told(&hasher, kept))
-    }
-}
-
-/// Reads a grid's values as [`GroundGrid::index`] does, keeping hold of the block it read last, so
-/// reads that fall near one another look it up once.
-pub struct GroundReader<'a, T: Value> {
-    ground: &'a GroundGrid<T>,
-    held: Option<(BlockKey, Arc<Block<T>>)>,
-    /// How many blocks the finest level is across and down.
-    blocks: (u32, u32),
-}
-
-impl<T: Value> GroundReader<'_, T> {
-    pub fn index(&mut self, column: u32, row: u32) -> T {
-        let (column, row) = self.ground.clamp(column, row);
-        let (key, x, y) = BlockKey::holding::<T>(0, (column, row), self.blocks);
-        match self.block(key) {
-            Some(block) => block.at(x, y),
-            None => self.ground.value_above(0, column, row),
-        }
-    }
-
-    /// The value of `level` at `(column, row)`, as [`GroundGrid::value_at`] reads it.
-    pub fn value_at(&mut self, level: u8, column: u32, row: u32) -> T {
-        let blocks = self.ground.blocks_at(level);
-        let (key, x, y) = BlockKey::holding::<T>(level, (column, row), blocks);
-        match self.block(key) {
-            Some(block) => block.at(x, y),
-            None => self.ground.value_above(level, column, row),
-        }
-    }
-
-    /// The block at `key`: none where a ground read at hand hasn't got it.
-    fn block(&mut self, key: BlockKey) -> Option<&Block<T>> {
-        if self.held.as_ref().is_none_or(|(held, _)| *held != key) {
-            self.held = self.ground.block_at_hand(key).map(|block| (key, block));
-        }
-        self.held.as_ref().map(|(_, block)| &**block)
-    }
-}
-
-impl<T: Level> GroundReader<'_, T> {
-    /// The highest any of the samples from `low` to `high` reach, both included.
-    pub(super) fn highest_in(&mut self, low: (u32, u32), high: (u32, u32)) -> T {
-        let (low, high) = self.ground.within(low, high);
-        let (across, down) = self.blocks;
-        let first = |low: u32, count: u32| (low >> BLOCK_SHIFT).min(count - 1);
-        let last = |low: u32, high: u32, count: u32| {
-            // A block holds the first sample of the next one too, so a span that ends on a
-            // seam ends in the block before it.
-            (high.saturating_sub(u32::from(high > low)) >> BLOCK_SHIFT).min(count - 1)
-        };
-        let mut highest = None;
-        for row in first(low.1, down)..=last(low.1, high.1, down) {
-            for column in first(low.0, across)..=last(low.0, high.0, across) {
-                let key = BlockKey {
-                    level: 0,
-                    column,
-                    row,
-                };
-                let from = key.first();
-                let within = |low: u32, high: u32, from: u32| {
-                    (
-                        low.max(from) - from,
-                        high.min(from + Block::<T>::SIDE - 1) - from,
-                    )
-                };
-                let (left, right) = within(low.0, high.0, from.0);
-                let (upper, lower) = within(low.1, high.1, from.1);
-                let value = match self.block(key) {
-                    Some(block) => block.highest((left, upper), (right, lower)),
-                    None => self.ground.bounds_above(key).1,
-                };
-                highest = highest.max(Some(value));
-            }
-        }
-        highest.unwrap_or(T::BLANK)
-    }
-}
-
-impl<T: Level> GroundReader<'_, T> {
-    /// Sample `(column, row)`, as [`GroundGrid::sample`] reads it.
-    pub fn sample(&mut self, column: u32, row: u32) -> Meters {
-        millimeters(self.index(column, row))
-    }
-
-    /// The height at `at`, between the samples around it, as [`GroundGrid::height_at`] reads it.
-    pub fn height_at(&mut self, at: Pos<Meters>) -> Meters {
-        let (x, y) = self.ground.sample_space(at);
-        let (column, row) = (x.floor(), y.floor());
-        let (u, v) = (x - column, y - row);
-        let (column, row) = (column.max(0.0) as u32, row.max(0.0) as u32);
-        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-        let mut height = |column: u32, row: u32| f64::from(self.index(column, row).millimeters());
-        let top_left = height(column, row);
-        let top_right = height(column + 1, row);
-        let bottom_left = height(column, row + 1);
-        let bottom_right = height(column + 1, row + 1);
-        Meters(
-            lerp(
-                lerp(top_left, top_right, u),
-                lerp(bottom_left, bottom_right, u),
-                v,
-            ) / 1000.0,
-        )
     }
 }
 
@@ -1452,12 +1349,6 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
-    /// The finest value at `(column, row)`, the nearest one past the edge.
-    pub fn index(&self, column: u32, row: u32) -> T {
-        let (column, row) = self.clamp(column, row);
-        self.value_at(0, column, row)
-    }
-
     /// Reads the top tile into memory whole, for those who draw the ground a tile at a time.
     pub fn read_top(&self) -> Result<(), ContentProblem> {
         if self.top_read() {
@@ -1548,26 +1439,46 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
-    /// The value of `level` at its `(column, row)`, the nearest within the level.
-    pub fn value_at(&self, level: u8, column: u32, row: u32) -> T {
-        let (key, x, y) = BlockKey::holding::<T>(level, (column, row), self.blocks_at(level));
-        match self.block_at_hand(key) {
-            Some(block) => block.at(x, y),
-            None => self.value_above(level, column, row),
-        }
+    /// The ground read at hand, a point at a time: a read works nothing out. Where the block it
+    /// reads isn't in memory it reads the nearest level above that is, bare ground where nothing
+    /// of it is, and the block is noted for [`GroundGrid::work_out_missed`]. For whoever can't
+    /// wait (a frame), and makes do with the ground coarser until someone beside it has worked the
+    /// rest out.
+    pub fn at_hand(&self) -> GroundReads<'_, T> {
+        GroundReads::new(self, true)
     }
 
-    /// This ground read at hand: a read of it a point at a time works nothing out. Where the
-    /// block it reads isn't in memory it reads the nearest level above whose block is, and the
-    /// block is noted for [`GroundGrid::work_out_missed`]. For whoever reads the ground many
-    /// times a second and can't wait (a view picking and drawing over it), and makes do with it
-    /// coarser until someone beside it has worked the rest out. Reads of whole tiles and of
-    /// stretches wait as ever.
-    pub fn at_hand(&self) -> GroundGrid<T> {
+    /// The ground read whole, a point at a time: what isn't in memory is worked out by the read,
+    /// which is why nobody gets one on a frame.
+    pub fn whole<'g>(&'g self, _: &'g OffFrame) -> GroundReads<'g, T> {
+        GroundReads::new(self, false)
+    }
+
+    /// This ground with its reads that name neither door at hand.
+    pub fn kept_at_hand(&self) -> GroundGrid<T> {
         GroundGrid {
             at_hand: true,
             ..self.clone()
         }
+    }
+
+    pub(super) fn reads(&self) -> GroundReads<'_, T> {
+        GroundReads::new(self, self.at_hand)
+    }
+
+    /// The finest value at `(column, row)`, the nearest one past the edge.
+    pub fn index(&self, column: u32, row: u32) -> T {
+        self.reads().index(column, row)
+    }
+
+    /// The value of `level` at its `(column, row)`, the nearest within the level.
+    pub fn value_at(&self, level: u8, column: u32, row: u32) -> T {
+        self.reads().value_at(level, column, row)
+    }
+
+    /// A reader of values near one another, for many reads at once.
+    pub fn reader(&self) -> GroundReader<'_, T> {
+        self.reads().reader()
     }
 
     /// Whether reads at hand of this ground found blocks missing that nobody has worked out yet.
@@ -1584,17 +1495,8 @@ impl<T: Value> GroundGrid<T> {
         });
     }
 
-    /// A reader of values near one another, for many reads at once.
-    pub fn reader(&self) -> GroundReader<'_, T> {
-        GroundReader {
-            ground: self,
-            held: None,
-            blocks: self.blocks_at(0),
-        }
-    }
-
     /// How many blocks `level` is across and down.
-    fn blocks_at(&self, level: u8) -> (u32, u32) {
+    pub(super) fn blocks_at(&self, level: u8) -> (u32, u32) {
         let (across, down) = self.size.tiles_at(level);
         let per_tile = TILE_PIXELS / BLOCK_PIXELS;
         (across * per_tile, down * per_tile)
@@ -1624,79 +1526,9 @@ impl<T: Value> GroundGrid<T> {
         })
     }
 
-    /// The block at `key` where a read has it: worked out where it isn't in memory, but in a
-    /// ground read at hand, which notes it as missed instead and has none. The coarsest level is
-    /// worked out in either: it is one tile, and what every level under it falls back on.
-    fn block_at_hand(&self, key: BlockKey) -> Option<Arc<Block<T>>> {
-        if let Some(block) = self.held_block(key) {
-            return Some(block);
-        }
-        if key.level >= self.top() {
-            return Some(self.top_at_hand(key));
-        }
-        if !self.at_hand {
-            return Some(self.block_of(key));
-        }
-        let mut missed = lock(&self.missed);
-        if missed.len() < MOST_MISSED {
-            missed.insert(key);
-        }
-        None
-    }
-
-    /// The nearest block in memory over the block at `key`, level by level, and the coarsest
-    /// level's, worked out, where none is.
-    fn block_above(&self, key: BlockKey) -> (BlockKey, Arc<Block<T>>) {
-        let mut key = key;
-        loop {
-            let (across, down) = self.blocks_at(key.level + 1);
-            key = BlockKey {
-                level: key.level + 1,
-                column: (key.column >> 1).min(across - 1),
-                row: (key.row >> 1).min(down - 1),
-            };
-            if let Some(block) = self.held_block(key) {
-                return (key, block);
-            }
-            if key.level >= self.top() {
-                return (key, self.top_at_hand(key));
-            }
-        }
-    }
-
-    /// What a read at hand makes do with for the value `(column, row)` of `level`, whose block
-    /// isn't in memory: the value itself where the tile holding it is in memory as it is drawn,
-    /// or else what the nearest level above has in memory nearest it, as a tile or a block; the
-    /// coarsest level's, worked out, where none has.
-    fn value_above(&self, level: u8, column: u32, row: u32) -> T {
-        let (mut level, mut column, mut row) = (level, column, row);
-        loop {
-            let (tile, x, y) = self.locate(level, column, row);
-            if let Some(value) = self.cache.with(tile, |tile| tile.at(x, y)) {
-                return value;
-            }
-            let blocks = self.blocks_at(level);
-            if level >= self.top() {
-                let (key, x, y) = BlockKey::holding::<T>(level, (column, row), blocks);
-                return self.top_at_hand(key).at(x, y);
-            }
-            (level, column, row) = (level + 1, column >> 1, row >> 1);
-            let (key, x, y) = BlockKey::holding::<T>(level, (column, row), self.blocks_at(level));
-            if let Some(block) = self.held_block(key) {
-                return block.at(x, y);
-            }
-        }
-    }
-
-    /// The lowest and the highest the nearest block in memory over the block at `key` holds in
-    /// it and around it.
-    fn bounds_above(&self, key: BlockKey) -> (T, T) {
-        self.block_above(key).1.extremes_around()
-    }
-
     /// The block at `key` in memory: this ground's own, or what the earlier load it took in from
     /// holds there that reads the same here.
-    fn held_block(&self, key: BlockKey) -> Option<Arc<Block<T>>> {
+    pub(super) fn held_block(&self, key: BlockKey) -> Option<Arc<Block<T>>> {
         if let Some(block) = self.blocks.get(key) {
             return Some(block);
         }
@@ -1707,28 +1539,64 @@ impl<T: Value> GroundGrid<T> {
         Some(block)
     }
 
-    /// The block at `key` of the coarsest level, as a read of this ground has it: worked out
-    /// where it isn't in memory, but for a read at hand, which makes do with it as it was last in
-    /// memory and notes it missed.
-    fn top_at_hand(&self, key: BlockKey) -> Arc<Block<T>> {
+    /// The value at `(column, row)` of `level` where the tile holding it is in memory whole.
+    pub(super) fn drawn_value(&self, level: u8, column: u32, row: u32) -> Option<T> {
+        let (tile, x, y) = self.locate(level, column, row);
+        self.cache.with(tile, |tile| tile.at(x, y))
+    }
+
+    /// Whether a finer tile of a file or an edit lies under the tile at `key`.
+    pub(super) fn is_over_said(&self, key: TileKey) -> bool {
+        self.over_said.contains(&key)
+    }
+
+    /// The block at `key` of the coarsest level as memory has it, working nothing out: as it
+    /// reads now, cut from the top tile where that is there whole, else as it was last there.
+    pub(super) fn top_in_memory(&self, key: BlockKey) -> Option<Arc<Block<T>>> {
         if let Some(block) = self.held_block(key) {
             let mut last = lock(&self.last_top);
             if last.get(&key).is_none_or(|last| !Arc::ptr_eq(last, &block)) {
                 last.insert(key, block.clone());
             }
-            return block;
+            return Some(block);
         }
-        if self.at_hand
-            && let Some(last) = lock(&self.last_top).get(&key).cloned()
-        {
-            lock(&self.missed).insert(key);
-            return last;
+        let drawn = self.cache.with(self.top_key(), |tile| {
+            let (last_column, last_row) = self.last_at(key.level);
+            let (column, row) = key.first();
+            let side = Block::<T>::SIDE + 2 * BLOCK_MARGIN;
+            let along = |first: u32, step: u32, last: u32| {
+                (first + step).saturating_sub(BLOCK_MARGIN).min(last)
+            };
+            let padded: Vec<T> = (0..side)
+                .flat_map(|down| (0..side).map(move |across| (across, down)))
+                .map(|(across, down)| {
+                    tile.at(
+                        along(column, across, last_column),
+                        along(row, down, last_row),
+                    )
+                })
+                .collect();
+            Arc::new(Block::of(&padded))
+        });
+        if let Some(block) = drawn {
+            self.blocks.insert(key, block.clone());
+            lock(&self.last_top).insert(key, block.clone());
+            return Some(block);
         }
-        self.block_of(key)
+        self.miss(key);
+        lock(&self.last_top).get(&key).cloned()
+    }
+
+    /// Notes that a read at hand found no block at `key` in memory.
+    pub(super) fn miss(&self, key: BlockKey) {
+        let mut missed = lock(&self.missed);
+        if missed.len() < MOST_MISSED || key.level >= self.top() {
+            missed.insert(key);
+        }
     }
 
     /// The block at `key` as its level finally reads there, worked out where it isn't at hand.
-    fn block_of(&self, key: BlockKey) -> Arc<Block<T>> {
+    pub(super) fn block_of(&self, key: BlockKey) -> Arc<Block<T>> {
         if let Some(block) = self.held_block(key) {
             return block;
         }
@@ -2178,7 +2046,7 @@ impl<T: Value> GroundGrid<T> {
 
     /// The tile of `level` holding its value `(column, row)`, and where in the tile it lies:
     /// past the last tile, in the last.
-    fn locate(&self, level: u8, column: u32, row: u32) -> (TileKey, u32, u32) {
+    pub(super) fn locate(&self, level: u8, column: u32, row: u32) -> (TileKey, u32, u32) {
         let (across, down) = self.size.tiles_at(level);
         let along = |at: u32, count: u32| {
             let tile = (at >> TILE_SHIFT).min(count - 1);
@@ -2191,13 +2059,13 @@ impl<T: Value> GroundGrid<T> {
     }
 
     /// The finest value at `(column, row)`, cut to the ground.
-    fn clamp(&self, column: u32, row: u32) -> (u32, u32) {
+    pub(super) fn clamp(&self, column: u32, row: u32) -> (u32, u32) {
         let (last_column, last_row) = self.last();
         (column.min(last_column), row.min(last_row))
     }
 
     /// The last finest value across and down within the ground.
-    fn last(&self) -> (u32, u32) {
+    pub(super) fn last(&self) -> (u32, u32) {
         let (columns, rows) = if T::SAMPLED {
             self.size.samples()
         } else {
@@ -3209,48 +3077,28 @@ impl<T: Level> GroundGrid<T> {
 
     /// Sample `(column, row)`, the nearest past the edge.
     pub fn sample(&self, column: u32, row: u32) -> Meters {
-        millimeters(self.index(column, row))
+        self.reads().sample(column, row)
     }
 
     /// The height at `at`, between the samples around it.
     pub fn height_at(&self, at: Pos<Meters>) -> Meters {
-        self.reader().height_at(at)
+        self.reads().height_at(at)
     }
 
-    /// The height at `at`, between the samples around it at the coarsest level whose samples lie
-    /// no farther apart than `spacing`: what a reader that needs no finer detail reads, making no
-    /// finer tile.
+    /// The height [`GroundReads::height_at_spacing`] reads.
     pub fn height_at_spacing(&self, at: Pos<Meters>, spacing: Meters) -> Meters {
-        let level = (0..=self.top())
-            .rev()
-            .find(|&level| TileKey::spacing(level).0 <= spacing.0)
-            .unwrap_or(0);
-        let step = TileKey::spacing(level).0;
-        let (last_column, last_row) = self.last_at(level);
-        let x = ((at.x - GROUND_ORIGIN.x) / step).max(0.0);
-        let y = ((at.y - GROUND_ORIGIN.y) / step).max(0.0);
-        let (column, row) = (x.floor(), y.floor());
-        let (u, v) = (x - column, y - row);
-        let height = |column: f64, row: f64| {
-            let value = self.value_at(
-                level,
-                (column as u32).min(last_column),
-                (row as u32).min(last_row),
-            );
-            f64::from(value.millimeters())
-        };
-        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-        Meters(
-            lerp(
-                lerp(height(column, row), height(column + 1.0, row), u),
-                lerp(
-                    height(column, row + 1.0),
-                    height(column + 1.0, row + 1.0),
-                    u,
-                ),
-                v,
-            ) / 1000.0,
-        )
+        self.reads().height_at_spacing(at, spacing)
+    }
+
+    /// Where a ray meets the ground, as [`GroundReads::first_under`] tells it.
+    pub fn first_under(
+        &self,
+        origin: bevy::math::DVec3,
+        direction: bevy::math::DVec3,
+        from: f64,
+        to: f64,
+    ) -> Option<f64> {
+        self.reads().first_under(origin, direction, from, to)
     }
 
     /// The steepest slope between neighbouring samples under each metre cell of the `size` cells
@@ -3293,71 +3141,6 @@ impl<T: Level> GroundGrid<T> {
             })
             .collect()
     }
-
-    /// The samples from `low` to `high` cut to the ground, `low` no further than `high`.
-    fn within(&self, low: (u32, u32), high: (u32, u32)) -> ((u32, u32), (u32, u32)) {
-        let (last_column, last_row) = self.last();
-        let high = (high.0.min(last_column), high.1.min(last_row));
-        ((low.0.min(high.0), low.1.min(high.1)), high)
-    }
-
-    /// At least as high, in metres, as the ground stands anywhere over the block of `level` at
-    /// `(column, row)`, the nearest block past the edge: the highest the level holds there and
-    /// around it, and as much again as finer levels may make of it. Without bound where a finer
-    /// level says anything under the block's tile, which the level alone doesn't tell, and past
-    /// the coarsest level.
-    pub(super) fn highest_over(&self, level: u32, (column, row): (i64, i64)) -> f64 {
-        let Some(level) = u8::try_from(level)
-            .ok()
-            .filter(|level| *level <= self.top())
-        else {
-            return f64::INFINITY;
-        };
-        let (across, down) = self.blocks_at(level);
-        let block = |at: i64, count: u32| at.clamp(0, i64::from(count) - 1) as u32;
-        let key = BlockKey {
-            level,
-            column: block(column, across),
-            row: block(row, down),
-        };
-        let tile_shift = TILE_SHIFT - BLOCK_SHIFT;
-        if level > 0
-            && self.over_said.contains(&TileKey {
-                level,
-                column: key.column >> tile_shift,
-                row: key.row >> tile_shift,
-            })
-        {
-            return f64::INFINITY;
-        }
-        let (lowest, highest) = match self.block_at_hand(key) {
-            Some(block) => block.extremes_around(),
-            None => self.bounds_above(key),
-        };
-        let (lowest, highest) = (
-            f64::from(lowest.millimeters()),
-            f64::from(highest.millimeters()),
-        );
-        let finer = if level == 0 {
-            0.0
-        } else {
-            let detail = f64::from(self.relief.detail) / 500.0;
-            let roughness = f64::from(self.relief.roughness) / 1000.0;
-            let spacing = TileKey::spacing(level).0 * 1000.0;
-            (highest - lowest) * (MADE_OVERSHOOT + detail)
-                + roughness * spacing * ROUGH_LEVELS * (1.0 + MADE_OVERSHOOT + detail)
-        };
-        (highest + finer) / 1000.0
-    }
-
-    fn sample_space(&self, at: Pos<Meters>) -> (f64, f64) {
-        let (last_column, last_row) = self.last();
-        let x = ((at.x - GROUND_ORIGIN.x) * f64::from(SAMPLES_PER_METER))
-            .clamp(0.0, f64::from(last_column));
-        let y = ((at.y - GROUND_ORIGIN.y) * f64::from(SAMPLES_PER_METER))
-            .clamp(0.0, f64::from(last_row));
-        (x, y)
-    }
 }
 
 impl GroundGrid<super::GroundHeight> {
@@ -3377,13 +3160,18 @@ impl GroundGrid<super::LiquidLevel> {
         !self.is_said()
     }
 
-    /// How deep the liquid stands over `ground` at `at`: nothing where the ground is dry.
+    /// The depth [`GroundReads::depth_at`] reads.
     pub fn depth_at(&self, ground: &super::Heightfield, at: Pos<Meters>) -> Meters {
-        Meters((self.height_at(at).0 - ground.height_at(at).0).max(0.0))
+        self.reads().depth_at(ground.reads(), at)
+    }
+
+    /// The surface [`GroundReads::surface_over`] reads.
+    pub fn surface_over(&self, ground: &super::Heightfield, at: Pos<Meters>) -> Option<Meters> {
+        self.reads().surface_over(ground.reads(), at)
     }
 
     /// How deep the liquid stands over `ground` at the middle of each metre cell of the `size`
-    /// cells from `origin`, row by row, as [`GroundGrid::depth_at`] tells it there: each middle
+    /// cells from `origin`, row by row, as [`GroundReads::depth_at`] tells it there: each middle
     /// lies on a sample.
     pub fn depths_in(
         &self,
@@ -3408,25 +3196,6 @@ impl GroundGrid<super::LiquidLevel> {
                 Meters(depth.max(0) as f64 / 1000.0)
             })
             .collect()
-    }
-
-    /// How high the liquid's surface stands at `at` where it stands over `ground`: none where the
-    /// ground is dry.
-    pub fn surface_over(&self, ground: &super::Heightfield, at: Pos<Meters>) -> Option<Meters> {
-        let surface = self.height_at(at);
-        (surface.0 > ground.height_at(at).0).then_some(surface)
-    }
-
-    /// [`GroundGrid::surface_over`] as the liquid and the ground lie at the coarsest level whose
-    /// samples lie no farther apart than `spacing`, making no finer tile of either.
-    pub fn surface_over_spacing(
-        &self,
-        ground: &super::Heightfield,
-        at: Pos<Meters>,
-        spacing: Meters,
-    ) -> Option<Meters> {
-        let surface = self.height_at_spacing(at, spacing);
-        (surface.0 > ground.height_at_spacing(at, spacing).0).then_some(surface)
     }
 }
 
@@ -3489,8 +3258,7 @@ impl GroundGrid<u8> {
 
     /// The index at the half metre under `at`.
     pub fn at(&self, at: Pos<Meters>) -> u8 {
-        let (column, row) = self.pixel_at(at);
-        self.index(column, row)
+        self.reads().at(at)
     }
 
     /// The indices the tiles `among` that a file or edit holds name, reading every one of those.
@@ -3563,24 +3331,6 @@ impl GroundGrid<super::RainShare> {
     pub fn resized(&self, size: GroundSize) -> GroundGrid<super::RainShare> {
         resized(self, size)
     }
-
-    /// The share of the downpour at `at`, read at the coarsest level whose pixels lie no farther
-    /// apart than `spacing`, so a reader that needs no finer share makes no finer tile.
-    pub fn share_at(&self, at: Pos<Meters>, spacing: Meters) -> f64 {
-        if !self.is_said() {
-            return super::RainShare::ALL.share();
-        }
-        let level = (0..=self.top())
-            .rev()
-            .find(|&level| TileKey::spacing(level).0 <= spacing.0)
-            .unwrap_or(0);
-        let step = TileKey::spacing(level).0;
-        let (last_column, last_row) = self.last_at(level);
-        let column = ((at.x - GROUND_ORIGIN.x) / step).floor().max(0.0) as u32;
-        let row = ((at.y - GROUND_ORIGIN.y) / step).floor().max(0.0) as u32;
-        self.value_at(level, column.min(last_column), row.min(last_row))
-            .share()
-    }
 }
 
 impl GroundGrid<super::AirWarmth> {
@@ -3604,32 +3354,6 @@ impl GroundGrid<super::AirWarmth> {
     /// new edge is cut, and new ground is made from the levels above.
     pub fn resized(&self, size: GroundSize) -> GroundGrid<super::AirWarmth> {
         resized(self, size)
-    }
-
-    /// How warm the air lies at the sea's level at `at`, read at the coarsest level whose pixels
-    /// lie no farther apart than `spacing`, so a reader that needs no finer warmth makes no finer
-    /// tile; none where the climate's own warmth holds.
-    pub fn warmth_at(&self, at: Pos<Meters>, spacing: Meters) -> Option<Celsius> {
-        self.reader().warmth_at(at, spacing)
-    }
-}
-
-impl GroundReader<'_, super::AirWarmth> {
-    /// How warm the air lies at the sea's level at `at`, as [`GroundGrid::warmth_at`] reads it.
-    pub fn warmth_at(&mut self, at: Pos<Meters>, spacing: Meters) -> Option<Celsius> {
-        if !self.ground.is_said() {
-            return None;
-        }
-        let level = (0..=self.ground.top())
-            .rev()
-            .find(|&level| TileKey::spacing(level).0 <= spacing.0)
-            .unwrap_or(0);
-        let step = TileKey::spacing(level).0;
-        let (last_column, last_row) = self.ground.last_at(level);
-        let column = ((at.x - GROUND_ORIGIN.x) / step).floor().max(0.0) as u32;
-        let row = ((at.y - GROUND_ORIGIN.y) / step).floor().max(0.0) as u32;
-        self.value_at(level, column.min(last_column), row.min(last_row))
-            .celsius()
     }
 }
 
@@ -3699,10 +3423,6 @@ fn over(keys: impl IntoIterator<Item = TileKey>, top: u8) -> HashSet<TileKey> {
     over
 }
 
-fn millimeters<T: Level>(value: T) -> Meters {
-    Meters(f64::from(value.millimeters()) / 1000.0)
-}
-
 /// Work on tiles one reader at a time each: the first reader to want a tile works it out, and the
 /// rest wait for it rather than working it out again. A reader working on a tile only ever waits
 /// for the turns of tiles that a reader of those never waits on in turn: reading a tile waits on
@@ -3735,17 +3455,6 @@ impl Turns {
         worked
     }
 }
-/// How far over the highest of the values it lies between a level made from them may rise, in
-/// shares of how far those values differ, every finer level together: the four-point rule
-/// overshoots by up to an eighth of it at each level, each level half as much as the one above.
-const MADE_OVERSHOOT: f64 = 0.3;
-
-/// How far over the values it lies between a level made from them may rise by the ground's
-/// roughness, in shares of the roughness of how far apart those values lie, every finer level
-/// together: each level lifts by up to the roughness of its own spacing, half the last's, and
-/// what one lifts the next makes more of by its overshoot and detail.
-const ROUGH_LEVELS: f64 = 2.0;
-
 /// How many of a level's values past one of them the ground made from it lies, every finer level
 /// together: each level reads three of its own values past what it is made from, half as far in
 /// the values of the level above at each level down.

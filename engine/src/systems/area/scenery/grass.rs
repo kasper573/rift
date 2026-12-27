@@ -23,6 +23,7 @@ use crate::core::render::world::gpu::grass::{
 use crate::core::render::world::gpu::upload;
 use crate::core::units::Meters;
 use crate::core::work::WorkTask;
+use crate::core::work::off_frame;
 
 /// What the scenery grows of its covers' blades: the pieces that grow them, what the GPU holds of
 /// them, the cells being sown and those sown waiting for room in a frame's budget, the cells grown
@@ -221,7 +222,7 @@ fn wanted_cells(streaming: &Streaming, seen: &Seen, quality: GrassQuality) -> Wa
         if distance_to(bounds, at) > reach {
             continue;
         }
-        let (low, high) = super::held_heights(&at_hand, bounds);
+        let (low, high) = super::held_heights(at_hand, bounds);
         let from_eye = seen.over(bounds, low, high);
         for (piece, range) in ranges.iter().enumerate() {
             let piece = piece as u32;
@@ -254,9 +255,9 @@ fn sowing(
     let filed = area.sources_by_chunk.clone();
     let pieces = streaming.grass.pieces.clone();
     let ground = ground.clone();
-    async move {
-        let lids = lids_over((&content, &area), &filed, &ground, cell.bounds());
-        let laid = GrassGround::of(cell, ground.laid(&area));
+    off_frame(move |off| {
+        let lids = lids_over((&content, &area), &filed, &ground, cell.bounds(), off);
+        let laid = GrassGround::of(cell, ground.laid(&area), off);
         SownCell::of(laid, &pieces[piece as usize], &lids)
-    }
+    })
 }

@@ -7,6 +7,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, mpsc};
 
+use super::work::OffFrame;
+
 /// Starts the pool every parallel pass runs on, with a worker for every hardware thread the
 /// process may use: a tick chases pointers through its worlds, and the two threads of a core
 /// get more of that done than one. `RAYON_NUM_THREADS` chooses otherwise. A pool started
@@ -133,11 +135,13 @@ pub fn on_every_thread<R: Send>(work: impl FnOnce() -> R + Send) -> R {
 /// job there is long and reads a great deal of ground, and with more workers at it at once,
 /// whatever else the machine runs that can't wait (the frames of a client played on the same
 /// machine) is held up for as long as the job runs.
-pub fn begin_beside<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> BesideJob<R> {
+pub fn begin_beside<R: Send + 'static>(
+    work: impl FnOnce(&OffFrame) -> R + Send + 'static,
+) -> BesideJob<R> {
     let (done, taken) = mpsc::sync_channel(1);
     Beside::get().begin(Box::new(move || {
         // Whoever began the job may be gone by the time it is done, its world with it.
-        let _ = done.send(work());
+        let _ = done.send(work(&OffFrame(())));
     }));
     BesideJob(Mutex::new(taken))
 }

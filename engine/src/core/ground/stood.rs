@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use bevy::math::{DVec2, DVec3};
 
-use super::{Heightfield, LiquidSurface, WalkedLiquids};
+use super::{HeightReads, LiquidReads, WalkedLiquids};
 use crate::core::geometry::inside_outline;
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::{MeterPos, Meters, Storey};
@@ -296,8 +296,8 @@ impl StoodOn {
     /// down to the ground.
     pub fn height_on(
         &self,
-        heights: &Heightfield,
-        surface: &LiquidSurface,
+        heights: HeightReads<'_>,
+        surface: LiquidReads<'_>,
         at: Pos<Meters>,
         storey: Storey,
     ) -> Meters {
@@ -396,8 +396,8 @@ impl StoodOn {
     /// surface of a liquid walked on where one stands over the ground, else the ground.
     pub fn stood_at(
         &self,
-        heights: &Heightfield,
-        surface: &LiquidSurface,
+        heights: HeightReads<'_>,
+        surface: LiquidReads<'_>,
         at: Pos<Meters>,
     ) -> Meters {
         match self.deck_at(at) {
@@ -409,8 +409,8 @@ impl StoodOn {
     /// How high what a body would stand on at `at` lies were no deck laid there.
     pub fn under_decks(
         &self,
-        heights: &Heightfield,
-        surface: &LiquidSurface,
+        heights: HeightReads<'_>,
+        surface: LiquidReads<'_>,
         at: Pos<Meters>,
     ) -> Meters {
         WalkedLiquids::stood_at(self.liquids.as_ref(), heights, surface, at)

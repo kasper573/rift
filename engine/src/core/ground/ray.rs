@@ -6,23 +6,23 @@
 use bevy::math::DVec3;
 
 use super::blocks::BLOCK_SHIFT;
-use super::{GroundGrid, GroundReader, Level, SAMPLES_PER_METER, TILE_PIXELS};
+use super::{GroundReader, GroundReads, Level, SAMPLES_PER_METER, TILE_PIXELS};
 use crate::core::units::GROUND_ORIGIN;
 
-impl<T: Level> GroundGrid<T> {
+impl<T: Level> GroundReads<'_, T> {
     /// How far along the ray from `origin` heading `direction` it first lies at or under the
-    /// heights, as [`GroundGrid::height_at`] reads them between the samples, from `from` to `to`
+    /// heights, as [`GroundReads::height_at`] reads them between the samples, from `from` to `to`
     /// along it. Past the grid's edge the heights carry on as they stand at the edge.
-    pub fn first_under(&self, origin: DVec3, direction: DVec3, from: f64, to: f64) -> Option<f64> {
+    pub fn first_under(self, origin: DVec3, direction: DVec3, from: f64, to: f64) -> Option<f64> {
         self.first_under_as_told(origin, direction, (from, to), f64::INFINITY)
     }
 
-    /// [`GroundGrid::first_under`] against the heights read no finer than a view tells them from
+    /// [`GroundReads::first_under`] against the heights read no finer than a view tells them from
     /// the ray's origin: so far along the ray that a metre across is `told` wide, the ground is
     /// met between the samples of the coarsest level that lie no farther apart than a width of
     /// one. A ray from far off then reads the ground its view draws, and makes none finer.
     pub fn first_under_as_told(
-        &self,
+        self,
         origin: DVec3,
         direction: DVec3,
         (from, to): (f64, f64),
@@ -45,7 +45,7 @@ impl<T: Level> GroundGrid<T> {
             ),
         };
         let finest_tile = TILE_PIXELS.trailing_zeros();
-        let top = finest_tile + u32::from(self.top());
+        let top = finest_tile + u32::from(self.grid().top());
         let across = direction.length() * per_metre / told;
         let mut reader = self.reader();
         let mut level = top;
@@ -57,10 +57,10 @@ impl<T: Level> GroundGrid<T> {
             let met = (t * across)
                 .log2()
                 .floor()
-                .clamp(0.0, f64::from(self.top())) as u32;
+                .clamp(0.0, f64::from(self.grid().top())) as u32;
             if level <= met {
                 let hit = if level == 0 {
-                    let (columns, rows) = self.samples();
+                    let (columns, rows) = self.grid().samples();
                     let last = (columns.saturating_sub(1), rows.saturating_sub(1));
                     let height = |column, row| reader.sample(column, row).0;
                     cell_hit(height, (0, last), &ray, node, (t, exit))
@@ -70,7 +70,7 @@ impl<T: Level> GroundGrid<T> {
                     };
                     cell_hit(
                         height,
-                        (level, self.last_at(level as u8)),
+                        (level, self.grid().last_at(level as u8)),
                         &ray,
                         node,
                         (t, exit),
@@ -106,13 +106,13 @@ impl<T: Level> GroundGrid<T> {
     /// At least as high as the samples of the block `node` at `level` reach, in metres: exactly,
     /// as `reader` reads them, for a block no wider than a block of the finest level, and as the
     /// coarser level whose block it is bounds it for a wider one.
-    fn block_highest(&self, reader: &mut GroundReader<'_, T>, node: (i64, i64), level: u32) -> f64 {
+    fn block_highest(self, reader: &mut GroundReader<'_, T>, node: (i64, i64), level: u32) -> f64 {
         if level > BLOCK_SHIFT {
             return self.highest_over(level - BLOCK_SHIFT, node);
         }
         let side = 1i64 << level;
         let sample = |at: i64, count: u32| at.clamp(0, i64::from(count.saturating_sub(1))) as u32;
-        let (columns, rows) = self.samples();
+        let (columns, rows) = self.grid().samples();
         let low = (sample(node.0 * side, columns), sample(node.1 * side, rows));
         let high = (
             sample(node.0 * side + side, columns),

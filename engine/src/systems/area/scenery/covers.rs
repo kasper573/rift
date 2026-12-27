@@ -13,7 +13,6 @@ use crate::core::content::Content;
 use crate::core::geometry::{PlacedShape, Shape};
 use crate::core::ground::ClumpField;
 use crate::core::math::Pos;
-use crate::core::render::RenderOrigin;
 use crate::core::render::world::cover::{self, CoverMaterial, StrewnPiece};
 use crate::core::render::world::gpu::draw::{GroundSheet, SheetOver};
 use crate::core::render::world::gpu::grass::{BladeShape, GrassPiece};
@@ -160,14 +159,11 @@ fn cover_layers(
         let Some(litter) = &ground.litter else {
             continue;
         };
-        let Some(shader) = vfx_render::compiled_shader(world, litter.drawn_by.shader) else {
+        let Some(shader) = vfx_render::compiled_shader(world, content, litter.drawn_by.shader)
+        else {
             continue;
         };
-        let frame = SiteFrame::of_area(
-            &site,
-            |at| area.heights.height_at(at),
-            world.resource::<RenderOrigin>(),
-        );
+        let frame = SiteFrame::of_area(&site);
         let run = Run {
             progress: 0.0,
             time: Seconds(0.0),

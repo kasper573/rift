@@ -9,7 +9,8 @@ use std::sync::Arc;
 use super::laid::Air;
 use super::worked::{TileWindow, TileWorker, WorkedFrom};
 use super::{
-    Heightfield, Level, LiquidMap, LiquidSurface, SaidTiles, TILE_PIXELS, TileKey, WarmthMap,
+    GroundReads, HeightReads, Level, LiquidMap, LiquidReads, LiquidSurface, SaidTiles, TILE_PIXELS,
+    TileKey, WarmthMap,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::units::{Celsius, Meters};
@@ -43,8 +44,8 @@ impl WalkedLiquids {
     /// stands over the ground there, and the ground everywhere else.
     pub fn stood_at(
         walked: Option<&WalkedLiquids>,
-        heights: &Heightfield,
-        surface: &LiquidSurface,
+        heights: HeightReads<'_>,
+        surface: LiquidReads<'_>,
         at: Pos<Meters>,
     ) -> Meters {
         let ground = heights.height_at(at);
@@ -52,14 +53,14 @@ impl WalkedLiquids {
             return ground;
         };
         match surface.surface_over(heights, at) {
-            Some(level) if walked.lies_at(at) => level,
+            Some(level) if walked.lies_at(surface.beside(&walked.map), at) => level,
             _ => ground,
         }
     }
 
-    fn lies_at(&self, at: Pos<Meters>) -> bool {
+    fn lies_at(&self, map: GroundReads<'_, u8>, at: Pos<Meters>) -> bool {
         self.walked
-            .get(usize::from(self.map.at(at)))
+            .get(usize::from(map.at(at)))
             .is_some_and(|walked| *walked)
     }
 }

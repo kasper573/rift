@@ -31,7 +31,7 @@ use crate::systems::aim::is_character;
 use crate::systems::area::ReachEnd;
 use crate::systems::area::sky::SkyOver;
 use crate::systems::area::vfx::{self, Delivery};
-use crate::systems::area::{self, Area};
+use crate::systems::area::{self, Area, AreaReads};
 use crate::systems::messages::{self, messages};
 use crate::systems::notification::pop::{PopShader, PopSubject};
 use crate::systems::notification::{self};
@@ -242,7 +242,10 @@ pub fn landing(
     let point = |step: usize| start.toward(aim.pos, Meters(stride * step as f64));
     let step_up = area.step().0;
     let fits = |at: StoreyPos| {
-        let rise = area.height_at(at.pos, at.storey).0 - from.y;
+        let rise = AreaReads::in_world(world, area)
+            .height_at(at.pos, at.storey)
+            .0
+            - from.y;
         finder.field(at.storey).walkable(at.pos)
             && rise <= way.up.0.max(step_up)
             && way.down.is_none_or(|down| -rise <= down.0)
@@ -267,7 +270,7 @@ pub fn landing(
         DisplaceTravel::Air { arc, .. } => (1..=steps).rev().find_map(|step| {
             storeys.iter().find_map(|&storey| {
                 let at = StoreyPos::new(point(step), storey);
-                let landed = area.height_at(at.pos, storey).0;
+                let landed = AreaReads::in_world(world, area).height_at(at.pos, storey).0;
                 let line = Line::over(
                     (content, world),
                     area,
@@ -286,7 +289,7 @@ pub fn landing(
             (1..=steps).rev().find_map(|step| {
                 storeys.iter().find_map(|&storey| {
                     let at = StoreyPos::new(point(step), storey);
-                    let landed = area.height_at(at.pos, storey).0;
+                    let landed = AreaReads::in_world(world, area).height_at(at.pos, storey).0;
                     let seen = !clear
                         || Line::over(
                             (content, world),
@@ -310,7 +313,7 @@ const LEAP_CLEARS: usize = 8;
 /// and between two ends of one storey nothing standing on that storey is as tall as the line.
 pub fn clear_between(world: &World, area: &Area, from: ReachEnd, to: ReachEnd) -> bool {
     let content = world.resource::<Content>();
-    if !area.sees(from, to, SkyOver::of(world)) {
+    if !AreaReads::in_world(world, area).sees(from, to, SkyOver::of(world)) {
         return false;
     }
     if from.at.storey != to.at.storey {
@@ -320,7 +323,11 @@ pub fn clear_between(world: &World, area: &Area, from: ReachEnd, to: ReachEnd) -
     let steps = (reach.0 / STEP.0).ceil().max(1.0) as usize;
     let stride = reach.0 / steps as f64;
     let point = |step: usize| from.at.pos.toward(to.at.pos, Meters(stride * step as f64));
-    let height = |end: ReachEnd| area.height_at(end.at.pos, end.at.storey).0;
+    let height = |end: ReachEnd| {
+        AreaReads::in_world(world, area)
+            .height_at(end.at.pos, end.at.storey)
+            .0
+    };
     let line = Line::over(
         (content, world),
         area,
@@ -342,7 +349,9 @@ pub fn standing(world: &World, mover: Entity) -> Option<DVec3> {
     let area = area::of(world, mover)?;
     Some(DVec3::new(
         at.pos.x,
-        area.height_at(at.pos, at.storey).0,
+        AreaReads::in_world(world, area)
+            .height_at(at.pos, at.storey)
+            .0,
         at.pos.y,
     ))
 }
@@ -569,7 +578,8 @@ impl Taking {
         let landed = landing(world, mover, self.to, way)?;
         let landing = landed.pos;
         let from = standing(world, mover)?;
-        let ground = area::of(world, mover)?.height_at(landing, landed.storey);
+        let ground =
+            AreaReads::in_world(world, area::of(world, mover)?).height_at(landing, landed.storey);
         let start = Pos::new(from.x, from.z);
         let facing = match (self.face, self.by) {
             (Some(face), _) => Some(facing_from(landing, face)),
@@ -671,8 +681,9 @@ impl<'a> Line<'a> {
                     .into_iter()
                     .filter(|&storey| area.floored(at, storey))
                     .map(|storey| {
-                        let ground = area.height_at(at, storey).0;
-                        area.top_over(content, StoreyPos::new(at, storey))
+                        let ground = AreaReads::in_world(world, area).height_at(at, storey).0;
+                        AreaReads::in_world(world, area)
+                            .top_over(content, StoreyPos::new(at, storey))
                             .map_or(ground, |top| ground.max(top.0))
                     })
                     .fold(f64::MIN, f64::max)

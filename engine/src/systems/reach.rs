@@ -7,7 +7,7 @@ use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters};
 use crate::systems::area::sky::SkyOver;
 use crate::systems::area::transition::Crossing;
-use crate::systems::area::{self, ReachEnd};
+use crate::systems::area::{self, AreaReads, ReachEnd};
 use crate::systems::interact::Interactive;
 use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{self, Aim, Approach, ApproachPlan, Berths};
@@ -147,14 +147,16 @@ pub fn apart(world: &World, one: Entity, other: Entity) -> Option<Meters> {
         movement::standing(world, one)?,
         movement::standing(world, other)?,
     );
-    Some(area::of(world, one)?.apart(from, to))
+    Some(AreaReads::in_world(world, area::of(world, one)?).apart(from, to))
 }
 
 /// Whether the line between two actors of one area is clear of everything built: no wall, no
 /// floor and no roof stands in it.
 pub fn clear(world: &World, one: Entity, other: Entity) -> bool {
     match (end(world, one), end(world, other), area::of(world, one)) {
-        (Some(from), Some(to), Some(area)) => area.sees(from, to, SkyOver::of(world)),
+        (Some(from), Some(to), Some(area)) => {
+            AreaReads::in_world(world, area).sees(from, to, SkyOver::of(world))
+        }
         _ => false,
     }
 }
@@ -217,7 +219,7 @@ pub fn lapse(world: &World, player: Entity, tether: Option<&Tether>) -> Option<L
     let tether = tether?;
     let near = || {
         let (at, area) = (movement::standing(world, player)?, area::of(world, player)?);
-        Some(area.apart(at, tether.from) <= tether.range)
+        Some(AreaReads::in_world(world, area).apart(at, tether.from) <= tether.range)
     };
     let within = stat::stands(world, tether.to)
         && area::same_area(world, player, tether.to)

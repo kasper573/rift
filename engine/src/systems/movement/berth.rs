@@ -12,7 +12,7 @@ use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, MetersPerSec};
 use crate::systems::actor::Hitbox;
 use crate::systems::area::sky::SkyOver;
-use crate::systems::area::{self, Area, AreaClimb, AreaId, AreaTag, AreaWalk, ReachEnd};
+use crate::systems::area::{self, AreaClimb, AreaId, AreaReads, AreaTag, AreaWalk, ReachEnd};
 
 /// What an approach ends beside.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,7 +53,7 @@ impl Aim {
     /// What `entity` aims at as it sees it.
     fn sight(self, world: &World, entity: Entity) -> Option<Sight<'_>> {
         let sight = Sight {
-            area: area::of(world, entity),
+            area: area::of(world, entity).map(|area| AreaReads::in_world(world, area)),
             sky: SkyOver::of(world),
             eye: top_of(world, entity),
             origin: StoreyPos::ground(Pos::origin()),
@@ -486,7 +486,7 @@ fn halt_if(world: &mut World, entity: Entity, halt: bool) {
 
 struct Sight<'a> {
     /// The area the approach is in, whose storeys and buildings a reach counts.
-    area: Option<&'a Area>,
+    area: Option<AreaReads<'a>>,
     sky: SkyOver<'a>,
     /// How high over what the approacher stands on its line of reach begins.
     eye: Meters,

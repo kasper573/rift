@@ -28,6 +28,7 @@ mod groundwork;
 mod laid;
 mod painted;
 mod ray;
+mod reads;
 mod shore;
 mod stood;
 mod tile;
@@ -42,14 +43,14 @@ pub use drawn::{BODY_REACH, DrawnBody, DrawnLiquid, DrawnLiquids, Hollow, Hollow
 pub use fall::{LiquidFalls, fall_margin};
 pub use frozen::{FreezingLiquids, WalkedLiquids, frozen_over};
 pub use grid::{
-    GroundGrid, GroundHeld, GroundReader, GroundWindow, HeldTiles, KeptGround, SaidTiles,
-    TileVersion,
+    GroundGrid, GroundHeld, GroundWindow, HeldTiles, KeptGround, SaidTiles, TileVersion,
 };
 pub use groundwork::{
     BedPoint, Channel, GROUNDWORK_REACH, Groundwork, Groundworks, LaysGroundwork,
 };
 pub use laid::{Air, LaidGround, MadeTerrainRule, MadeTerrains};
 pub use painted::{LaidPaint, PaintedOver, painted_over};
+pub use reads::{GroundReader, GroundReads, HeightReads, LiquidReads};
 pub use shore::shore_distances;
 pub use stood::{ClimbEnd, ClimbLine, Deck, DeckRamp, StoodOn, UpperFloor};
 pub use values::{

@@ -47,7 +47,12 @@ impl ShownLiquids {
 
     /// Which of the liquids the map names at `at`.
     pub(super) fn lying(&self, at: Pos<Meters>) -> u8 {
-        self.map.at(at)
+        self.map.at_hand().at(at)
+    }
+
+    /// Whether every place asked about so far was told as its map has it.
+    pub(super) fn told(&self) -> bool {
+        !self.map.missed_any()
     }
 
     /// Which of the liquids that ripple the map names at `at`.

@@ -246,7 +246,7 @@ fn shot(world: &mut World) -> Option<Shot> {
 
 fn over_ground(world: &World, shot: Shot) -> Shot {
     match world.get_resource::<GroundHeights>() {
-        Some(ground) => shot.over(&ground.heights, world.resource::<RenderOrigin>()),
+        Some(ground) => shot.over(ground.heights.at_hand(), world.resource::<RenderOrigin>()),
         None => shot,
     }
 }

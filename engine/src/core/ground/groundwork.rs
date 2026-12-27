@@ -14,7 +14,9 @@ use std::sync::{Arc, OnceLock};
 use bevy::math::DVec2;
 
 use super::worked::{PieceTold, PiecesApart, TileWindow, TileWorker, WorkedFrom};
-use super::{GroundHeight, Heightfield, Level, SAMPLES_PER_METER, TILE_PIXELS, TileKey};
+use super::{
+    GroundHeight, HeightReads, Heightfield, Level, SAMPLES_PER_METER, TILE_PIXELS, TileKey,
+};
 use crate::core::content::Content;
 use crate::core::geometry::{inside_outline, sides_crossing};
 use crate::core::math::{Pos, Rect, Size};
@@ -102,7 +104,7 @@ pub struct BedPoint {
 /// What a module of a scene lays on the ground, given the ground it stands on: as the files
 /// hold it, with the floors laid on it worked in.
 pub trait LaysGroundwork {
-    fn groundwork(&self, content: &Content, floored: &Heightfield) -> Vec<Groundwork>;
+    fn groundwork(&self, content: &Content, floored: HeightReads<'_>) -> Vec<Groundwork>;
 }
 
 /// A ground's heights with groundwork worked in.
@@ -861,7 +863,7 @@ impl Graded {
             let lies: Vec<f64> = (0..self.line.stations())
                 .map(|station| {
                     let (at, _) = self.line.at(self.line.station_along(station));
-                    self.files.height_at(Pos::new(at.x, at.y)).0
+                    self.files.reads().height_at(Pos::new(at.x, at.y)).0
                 })
                 .collect();
             let step = |station: usize| {
@@ -1025,7 +1027,7 @@ impl Channel {
                 ends: self.line.length(),
                 short: false,
             };
-            let height = |at: DVec2| self.files.height_at(Pos::new(at.x, at.y)).0;
+            let height = |at: DVec2| self.files.reads().height_at(Pos::new(at.x, at.y)).0;
             for station in 0..stations {
                 let along = self.line.station_along(station);
                 let (at, across) = self.line.at(along);

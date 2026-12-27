@@ -420,13 +420,7 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
     }
     app.finish();
     app.cleanup();
-    assert!(
-        settle(&mut app, Duration::from_secs(120), |app| {
-            let world = app.world();
-            scenery::shaders_ready(world, world.resource::<Content>(), &area)
-        }),
-        "the shaders compile"
-    );
+    app.update();
     let world = app.world_mut();
     let middle = Pos::new(FIELD / 2.0, FIELD / 2.0);
     let eye = ORIGIN.world_point(

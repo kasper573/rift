@@ -48,7 +48,7 @@ use crate::core::units::{MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, 
 use crate::systems::actor::held::{self, Held};
 use crate::systems::actor::{self, Action, Actor, ActorModel, Appearance, BodySize, LookDef, Pose};
 use crate::systems::area::sky::SkyOver;
-use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd, Resident};
+use crate::systems::area::{self, Area, AreaId, AreaReads, AreaTag, ReachEnd, Resident};
 use crate::systems::combat::{self, Attitude, Dead, Died};
 use crate::systems::identity::{GlobalId, Names};
 use crate::systems::interact::Interactive;
@@ -708,7 +708,12 @@ impl Planner for ApproachWatchers {
                             at: listed.stands(),
                             over: movement::top_of(world, listed.entity),
                         };
-                        area.reaches(watcher.looks, there, watcher.reach, SkyOver::of(world))
+                        AreaReads::in_world(world, area).reaches(
+                            watcher.looks,
+                            there,
+                            watcher.reach,
+                            SkyOver::of(world),
+                        )
                     }
                     None => listed.at.distance(at) <= watcher.reach,
                 };

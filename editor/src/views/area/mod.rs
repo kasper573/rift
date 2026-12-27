@@ -1461,7 +1461,7 @@ fn stand_spot(
     let stand = |npc, at, facing, pose| standing(frame, npc, at, facing, pose);
     let stand_prop = |placed: PropPlacement| Ghost {
         prop: placed.prop,
-        place: (area.snap_surfaces).stand((&area.heights, &area.liquid), &placed),
+        place: (area.snap_surfaces).stand((area.heights.at_hand(), area.liquid.at_hand()), &placed),
     };
     let rig = |standing: Option<Standing>| {
         standing.map_or(CastMade::Nothing, |standing| {

@@ -20,9 +20,10 @@ use crate::core::geometry::inside_outline;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::time;
 use crate::core::units::{Meters, PerSquareKm, Seconds, Storey};
+use crate::core::work::OffFrame;
 use crate::systems::area::PropId;
 use crate::systems::area::sky::{self, SkyCondition};
-use crate::systems::area::{self, Area, AreaId, TerrainId, Wild};
+use crate::systems::area::{self, Area, AreaId, AreaReads, TerrainId, Wild};
 use crate::systems::liquid::LiquidId;
 use crate::systems::npc::{self, Npc, NpcId, Roams};
 use crate::systems::resource::{self, ResourceAfloat};
@@ -198,7 +199,14 @@ impl Population {
     /// Whether one of it may be put down at `at` of `area`, where the terrain `terrain` of the
     /// area's lies: on what it lives on, within `ground`, and in the building the ground was laid
     /// in, or in none when it was laid under the open sky.
-    fn lives_at(&self, area: &Area, ground: &LivedGround, at: Pos<Meters>, terrain: u8) -> bool {
+    fn lives_at(
+        &self,
+        on: AreaReads<'_>,
+        ground: &LivedGround,
+        at: Pos<Meters>,
+        terrain: u8,
+    ) -> bool {
+        let area = on.area();
         if !ground.holds(at) {
             return false;
         }
@@ -214,17 +222,17 @@ impl Population {
                 .terrains
                 .get(usize::from(terrain))
                 .is_some_and(|terrain| terrains.contains(terrain)),
-            Some(LivesOn::Liquids(liquids)) => area
+            Some(LivesOn::Liquids(liquids)) => on
                 .lying_at(at)
                 .is_some_and(|lying| liquids.contains(&lying.liquid)),
-            Some(LivesOn::Water) => area.waded_at(at),
+            Some(LivesOn::Water) => on.waded_at(at),
         }
     }
 
     /// Whether one of it may be put down at `at` of `area`, as [`Self::lives_at`] tells with the
     /// terrain read there.
-    pub fn suits(&self, area: &Area, ground: &LivedGround, at: Pos<Meters>) -> bool {
-        self.lives_at(area, ground, at, area.laid().at(at))
+    pub fn suits(&self, on: AreaReads<'_>, ground: &LivedGround, at: Pos<Meters>) -> bool {
+        self.lives_at(on, ground, at, on.area().laid().at(at))
     }
 }
 
@@ -413,8 +421,9 @@ struct Offered {
 
 /// What `chunk`'s ground offers the populations the area `area_id` lays by their thickness, read
 /// of its laid paint: each point it is looked at read once, however many populations look there.
-pub fn ground_of(content: &Content, area_id: AreaId, chunk: Chunk) -> LivedOnChunk {
+pub fn ground_of(content: &Content, area_id: AreaId, chunk: Chunk, off: &OffFrame) -> LivedOnChunk {
     let area = area::load(content, area_id);
+    let on = area.whole(off);
     let Some(chunk_ground) = chunk.rect().intersection(&area.ground_size().bounds()) else {
         return LivedOnChunk(Vec::new());
     };
@@ -437,7 +446,7 @@ pub fn ground_of(content: &Content, area_id: AreaId, chunk: Chunk) -> LivedOnChu
             let population = &laid.population;
             let lived = looks
                 .iter()
-                .filter(|look| population.lives_at(area, &laid.ground, look.at, look.terrain))
+                .filter(|look| population.lives_at(on, &laid.ground, look.at, look.terrain))
                 .count();
             (lived > 0).then_some(Offered {
                 lives: laid.module,
@@ -816,7 +825,7 @@ fn live(world: &mut World, area: &Area, chunk: Chunk, place: u32, watching: &[Po
     };
     let what = share.of(population).what;
     let suits = |world: &World, at: Pos<Meters>| {
-        population.suits(area, &laid.ground, at)
+        population.suits(AreaReads::in_world(world, area), &laid.ground, at)
             && match what {
                 Spawns::Resource { resource } => resource::room_at(world, resource, at, area_id),
                 Spawns::Npc { .. } => true,

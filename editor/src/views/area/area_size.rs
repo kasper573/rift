@@ -141,7 +141,9 @@ fn covered(
         .filter(|found| matches!(found.module, AreaModule::Group(_)))
         .filter_map(|SceneModule { pointer, module }| {
             let copy = SceneNode::module(rescoped(&module, reader.scope(), &to).ok()?);
-            let laid = stands.laid_in_hand(content, std::slice::from_ref(&copy));
+            let laid = stands
+                .at_hand()
+                .laid_in_hand(content, std::slice::from_ref(&copy));
             Some((pointer, copy_bounds(&laid).into_values().next()?))
         })
         .collect()

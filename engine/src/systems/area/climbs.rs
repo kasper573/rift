@@ -129,21 +129,6 @@ impl Area {
         })
     }
 
-    /// How far apart two bodies stand, as what reaches from one to the other measures it: over
-    /// the ground alone for two on one storey, and with how much higher one stands than the
-    /// other for two on different storeys, or with one on the rise of a climb.
-    pub fn apart(&self, a: StoreyPos, b: StoreyPos) -> Meters {
-        let over = a.pos.distance_to(b.pos);
-        let level = a.storey == b.storey
-            && (self.storeys.climbs.is_empty()
-                || (self.rise_under(a).is_none() && self.rise_under(b).is_none()));
-        if level {
-            return Meters(over);
-        }
-        let rise = self.height_at(a.pos, a.storey).0 - self.height_at(b.pos, b.storey).0;
-        Meters(over.hypot(rise))
-    }
-
     /// A walk from `from` to `to`: over the field of each storey it leads over and along the
     /// climbs between them that `goer` takes. None when no walk the game lets one be leads
     /// there.

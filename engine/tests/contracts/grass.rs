@@ -16,6 +16,7 @@ use engine::core::render::world::gpu::grass::{
 };
 use engine::core::render::world::lids::{GroundLids, StoodMass, StoodModel};
 use engine::core::units::{GROUND_ORIGIN, Meters};
+use engine::core::work::wait_for;
 use testkit::HEIGHTS;
 
 /// Wider than a cell and not a whole number of them, so a cell runs past the ground's edge.
@@ -347,7 +348,7 @@ fn sown(
     piece: &GrassPiece,
     lids: &GroundLids,
 ) -> Vec<SownCell> {
-    let ground = |&cell: &GrassCell| GrassGround::of(cell, laid);
+    let ground = |&cell: &GrassCell| wait_for(|off| GrassGround::of(cell, laid, off));
     (cells.iter().map(ground))
         .map(|ground| SownCell::of(ground, piece, lids))
         .collect()

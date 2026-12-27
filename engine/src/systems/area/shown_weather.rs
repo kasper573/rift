@@ -175,9 +175,8 @@ pub(crate) fn tread(sources: TreadSources, mut treading: ResMut<Treading>) {
                 limbs,
                 liquid: afloat.map(|afloat| afloat.level.0 as f32).or_else(|| {
                     let ground = ground.as_ref()?;
-                    let surface = ground
-                        .liquid
-                        .surface_over(&ground.heights, origin.ground_pos(stands));
+                    let surface = (ground.liquid.at_hand())
+                        .surface_over(ground.heights.at_hand(), origin.ground_pos(stands));
                     surface.map(|surface| surface.0 as f32)
                 }),
                 put: positions.get(rider(entity)).ok().map(Position::put),

@@ -617,7 +617,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     };
     let harvested = matches!(what, LifeKind::Prop(_));
     if gesture.is_click() {
-        if !harvested && let Some(slope) = cx.area.too_steep_at(at) {
+        if !harvested && let Some(slope) = cx.area.at_hand().too_steep_at(at) {
             return Err(Refused::because(format!(
                 "Too steep to stand on here ({:.0}°)",
                 slope.0

@@ -108,7 +108,9 @@ fn struck(world: &World, rng: &mut Rng) -> Option<Vec<Struck>> {
             {
                 continue;
             }
-            let Some(level) = ground.liquid.surface_over(&ground.heights, on_ground) else {
+            let Some(level) =
+                (ground.liquid.at_hand()).surface_over(ground.heights.at_hand(), on_ground)
+            else {
                 continue;
             };
             let point = Vec3::new(at.x, level.0 as f32, at.y);

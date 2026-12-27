@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use engine::core::content::Content;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::Meters;
-use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, off_frame};
 use engine::systems::area::{Area, AreaDef, AreaModule};
 use engine::systems::region::Whereabouts;
 use ui::controls::CONTROL_HEIGHT;
@@ -295,11 +295,14 @@ impl GroundTold {
         if !answers && !self.asking.swap(true, Ordering::AcqRel) {
             let (area, content, names) = (area.clone(), content.clone(), names.clone());
             let (answer, asking) = (self.answered.clone(), self.asking.clone());
-            work.spawn(&TELLING, async move {
-                let told = told_of(&area, &content, &names, ground);
-                *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some((asked, told));
-                asking.store(false, Ordering::Release);
-            })
+            work.spawn(
+                &TELLING,
+                off_frame(move |off| {
+                    let told = told_of(&area, &content, &names, ground, off);
+                    *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some((asked, told));
+                    asking.store(false, Ordering::Release);
+                }),
+            )
             .detach();
         }
         answered.map(|(_, told)| told)
@@ -316,11 +319,14 @@ fn told_of(
     content: &Content,
     names: &HashMap<String, String>,
     ground: Pos<Meters>,
+    off: &OffFrame,
 ) -> String {
     let round = area.bodies.radius.0;
-    let steep = area.too_steep(Rect::new(ground, Size::zero()).inflate(round, round));
+    let steep = area
+        .whole(off)
+        .too_steep(Rect::new(ground, Size::zero()).inflate(round, round));
     let steepest = steep.iter().map(|(_, slope)| slope.0).reduce(f32::max);
-    let lying = area.lying_at(ground);
+    let lying = area.whole(off).lying_at(ground);
     let mut what = if area.walk().walkable(ground) {
         "walkable".to_owned()
     } else if let Some(slope) = steepest {

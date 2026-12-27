@@ -61,7 +61,7 @@ pub struct Probed {
 
 /// Answers the driver at `driver`, a frame after each question.
 pub fn install(app: &mut App, driver: SocketAddr) {
-    let socket = ProbeSocket::<EditorFrameQuestion>::connect(driver, |_| {
+    let socket = ProbeSocket::<EditorFrameQuestion>::connect(driver, |_, _| {
         Err("the editor's probe doesn't answer that".to_owned())
     });
     app.insert_non_send(EditorProbe {

@@ -4,6 +4,7 @@ use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::script::Value as Recalled;
 use engine::core::units::{MeterPos, Meters, Seconds, Storey};
+use engine::core::work::wait_for;
 use engine::systems::actor::BodyDef;
 use engine::systems::area::Place;
 use engine::systems::area::prop::PropDef;
@@ -784,7 +785,7 @@ fn asked<Answer: serde::de::DeserializeOwned>(
     question: &ProbeGameQuestion,
 ) -> Answer {
     use engine::core::content::{ContentScope, with_content};
-    let line = GameAnswers::default().answer(content, question);
+    let line = wait_for(|off| GameAnswers::default().answer(content, question, off));
     with_content(ContentScope::of(content), || serde_json::from_str(&line))
         .0
         .unwrap_or_else(|error| panic!("an unreadable answer {line}: {error}"))

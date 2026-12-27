@@ -289,10 +289,12 @@ fn rising_from_the_eye(height: f64) -> GroundHeights {
         width: 16,
         height: 16,
     };
+    let heights = Heightfield::from_fn(size, HEIGHTS, |_, row| {
+        Meters(height + 8.0 - f64::from(row) / f64::from(SAMPLES_PER_METER))
+    });
+    heights.warm(size.bounds());
     GroundHeights {
-        heights: Heightfield::from_fn(size, HEIGHTS, |_, row| {
-            Meters(height + 8.0 - f64::from(row) / f64::from(SAMPLES_PER_METER))
-        }),
+        heights,
         liquid: LiquidSurface::dry(size, HEIGHTS),
         stood: Default::default(),
         bounds: size.bounds(),

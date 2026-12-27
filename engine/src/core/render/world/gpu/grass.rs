@@ -66,6 +66,7 @@ use crate::core::render::world::cover::CoverMaterial;
 use crate::core::render::world::lids::{CardShape, GroundLids, UprightCard};
 use crate::core::render::world::lod::GRAIN_PIXELS;
 use crate::core::units::{GROUND_ORIGIN, Meters};
+use crate::core::work::OffFrame;
 
 pub struct GrassPlugin;
 
@@ -216,7 +217,7 @@ pub struct GrassGround {
 
 impl GrassGround {
     /// The ground `cell` grows on, as `laid` lays it.
-    pub fn of(cell: GrassCell, laid: LaidGround) -> GrassGround {
+    pub fn of(cell: GrassCell, laid: LaidGround, off: &OffFrame) -> GrassGround {
         let (columns, rows) = laid.paint.pixels();
         let (first_column, first_row) = cell.first_pixel();
         let laid_out = laid.block_at(
@@ -238,7 +239,7 @@ impl GrassGround {
                 }
             })
             .collect();
-        let heights = laid.heights;
+        let heights = laid.heights.whole(off);
         let sample = 1.0 / SAMPLES_PER_METER as f64;
         let heights = (0..GRASS_HEIGHT_SIDE)
             .flat_map(|row| (0..GRASS_HEIGHT_SIDE).map(move |column| (column, row)))

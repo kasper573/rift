@@ -17,7 +17,7 @@ use bevy::render::render_resource::{
 use bevy::shader::Shader;
 
 use super::lod::GRAIN_PIXELS;
-use crate::core::ground::{Heightfield, SAMPLES_PER_METER};
+use crate::core::ground::{HeightReads, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rng};
 use crate::core::units::{GROUND_ORIGIN, Meters, Radians};
 use crate::core::vfx::uniform::{ParamsUniform, SiteUniform, VfxShaderKey};
@@ -132,7 +132,7 @@ pub const CHUNK_CELLS: u32 = 16;
 /// A chunk of the paint: `columns` and `rows` of half-metre cells from the cell at `first`, each
 /// painted `share(column, row)` of the material, 0 to 1.
 pub struct Patch<'a> {
-    pub heights: &'a Heightfield,
+    pub heights: HeightReads<'a>,
     pub first: (u32, u32),
     pub columns: u32,
     pub rows: u32,

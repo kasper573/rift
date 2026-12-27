@@ -17,7 +17,7 @@ use super::told::written;
 use crate::core::assets;
 use crate::core::content::gltf::GltfInfo;
 use crate::core::content::{Content, FileHashes, ImageRef};
-use crate::core::ground::{Heightfield, LiquidSurface};
+use crate::core::ground::{HeightReads, LiquidReads};
 use crate::core::math::Pos;
 use crate::core::render::video::{PropDetail, VideoPreferences};
 use crate::core::render::world::gpu::arena::{Housed, ModelVertex};
@@ -32,10 +32,10 @@ use crate::core::units::Meters;
 use crate::core::vfx::render::{self as vfx_render, DrawnElsewhere, SiteExtent};
 use crate::core::vfx::standing::StandingVfx;
 use crate::core::work::{Work, WorkTask};
-use crate::systems::area::Area;
 use crate::systems::area::material::{MaterialDef, MaterialId};
 use crate::systems::area::prop::{PropDef, PropEffect, PropId};
 use crate::systems::area::sky::SkyNow;
+use crate::systems::area::{Area, reads};
 use crate::systems::build::{BuiltPart, BuiltShape};
 use crate::systems::liquid::ripples::{RippleSource, RippleSpot};
 
@@ -265,7 +265,7 @@ impl Acts {
     pub(super) fn of(
         now: &Content,
         (was, area): (&Content, &Area),
-        ground: (&Heightfield, &LiquidSurface),
+        ground: (HeightReads<'_>, LiquidReads<'_>),
         index: usize,
     ) -> Acts {
         let placed = &area.acting[index];
@@ -283,7 +283,7 @@ impl Acts {
         let coated = prop.filter(|_| vfx().any(|vfx| vfx.coats()));
         Acts {
             stands: area.snap_surfaces.stand(ground, placed),
-            housed: area.housing(placed),
+            housed: reads::housing(&area.stood_on, ground.0, (placed.at, placed.rise)),
             extent: info.map_or(
                 SiteExtent {
                     footprint: Vec2::ONE,
@@ -485,7 +485,7 @@ pub fn compiled_look(
     };
     let shader = match &material.drawn_by {
         Some(drawn_by) => Some((
-            vfx_render::compiled_shader(world, drawn_by.shader)?,
+            vfx_render::compiled_shader(world, content, drawn_by.shader)?,
             drawn_by.uniform(content),
         )),
         None => None,

@@ -62,7 +62,7 @@ pub fn uncompiled(content: &Content, look: Look) -> Vec<UncompiledShader> {
         world.resource::<Assets<Shader>>().iter().collect();
     let asked: Vec<(VfxShaderId, AssetId<Shader>)> = content
         .ids::<VfxShaderDef>()
-        .filter_map(|id| Some((id, compiled_shader(world, id)?.id())))
+        .filter_map(|id| Some((id, compiled_shader(world, content, id)?.id())))
         .collect();
     // A cache compiles one shader at a time, so each core takes a share of the shaders into a
     // cache of its own.

@@ -17,7 +17,6 @@ use super::super::{BodyShape, SiteKind};
 use super::repaint;
 use crate::core::geometry::{PlacedShape, Shape};
 use crate::core::math::Pos;
-use crate::core::render::RenderOrigin;
 use crate::core::render::present::PRESENT_LAYER;
 use crate::core::units::{Meters, Radians, Seconds};
 
@@ -40,8 +39,8 @@ pub struct SiteFrame {
 /// Where a site stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SitePlace {
-    /// On the ground at a point of the world, `footprint` metres across.
-    World { at: Vec3, footprint: Vec2 },
+    /// On the ground, `footprint` metres across.
+    World { footprint: Vec2 },
     /// On the presented frame, `center` window pixels from its middle with y up.
     Screen { center: Vec2 },
 }
@@ -164,12 +163,8 @@ pub fn hide(world: &mut World, piece: Entity) {
 
 impl SiteFrame {
     /// The patch an area site is drawn on, around its footprint's outline, with the footprint on
-    /// it, laid on ground `ground` high.
-    pub fn of_area(
-        footprint: &PlacedShape,
-        ground: impl Fn(Pos<Meters>) -> Meters,
-        told_from: &RenderOrigin,
-    ) -> SiteFrame {
+    /// it.
+    pub fn of_area(footprint: &PlacedShape) -> SiteFrame {
         let (center, size) = bounds(&footprint.outline());
         let size = size.max(DVec2::ONE);
         let min = center - size / 2.0;
@@ -191,11 +186,9 @@ impl SiteFrame {
                 (BodyShape::Line, Vec2::new(length.0 as f32, width.0 as f32))
             }
         };
-        let at = Pos::new(center.x, center.y);
         SiteFrame {
             kind: SiteKind::Area,
             place: SitePlace::World {
-                at: told_from.world_point(at, ground(at)),
                 footprint: size.as_vec2(),
             },
             size: size.as_vec2() * TEXELS_PER_METER,
@@ -230,7 +223,7 @@ impl SiteFrame {
     /// over the pixels to a metre.
     pub fn metres(&self) -> Vec2 {
         match self.place {
-            SitePlace::World { footprint, .. } => footprint,
+            SitePlace::World { footprint } => footprint,
             SitePlace::Screen { .. } => self.size / TEXELS_PER_METER,
         }
     }

@@ -16,6 +16,7 @@ use engine::core::ground::{
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
+use engine::core::work::NoFrames;
 use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement};
 use engine::systems::player;
 use serde_json::{Value, json};
@@ -222,11 +223,13 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
         .ground("hill", &hill())
         .load();
     let hill_area = area::load(&content, area_id(&content, "hill"));
+    let waits = NoFrames::default();
+    let on = hill_area.whole(waits.off());
     let stands = |index: usize| {
         let placed = hill_area.placed_props().nth(index).expect("a placed prop");
         hill_area
             .snap_surfaces
-            .stand((&hill_area.heights, &hill_area.liquid), placed)
+            .stand((on.heights, on.liquid), placed)
     };
     let slope = Vec3::new(-0.5, 1.0, 0.0).normalize();
     for (index, foot, up, case) in [
@@ -290,13 +293,15 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
             )
             .load();
         let hill_area = area::load(&content, area_id(&content, "hill"));
+        let waits = NoFrames::default();
+        let on = hill_area.whole(waits.off());
 
         let standing: Vec<f32> = hill_area
             .placed_props()
             .map(|placed| {
                 hill_area
                     .snap_surfaces
-                    .stand((&hill_area.heights, &hill_area.liquid), placed)
+                    .stand((on.heights, on.liquid), placed)
                     .foot
                     .0 as f32
             })
@@ -453,11 +458,13 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
         )
         .load();
     let meadow = area::load(&content, area_id(&content, "meadow"));
+    let waits = NoFrames::default();
+    let on = meadow.whole(waits.off());
     let lying: Vec<(Rect<Meters>, Meters, Meters, Meters)> = meadow
         .fogs
         .iter()
         .map(|laid| {
-            let floor = laid.bank.floor(&meadow.heights, &meadow.liquid);
+            let floor = laid.bank.floor(on.heights, on.liquid);
             (
                 laid.bank.over.bounds(),
                 laid.bank.sight,
@@ -691,20 +698,42 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
     let ground = Heightfield::from_fn(size, HEIGHTS, rising);
     let at = Pos::new(GROUND_ORIGIN.x + 300.3, GROUND_ORIGIN.y + 40.7);
     let under = Rect::new(at, Size::zero());
-    let seen = ground.at_hand();
 
+    // Ground still in its files reads as ground nobody said anything of, its coarsest level no
+    // more read or worked out by that than any other.
+    let played = game()
+        .area(
+            "rise",
+            &Map::open(size.width as usize, size.height as usize),
+            json!([]),
+        )
+        .ground("rise", &exact)
+        .load();
+    let filed = &area_id(&played, "rise").get(&played).heights;
+    assert_eq!(filed.at_hand().height_at(at), Meters(0.0));
+    assert!(!filed.top_read() && filed.held().blocks == 0);
+    assert!(filed.missed_any(), "the read noted nothing as missed");
+    filed.work_out_missed();
+    assert_eq!(filed.at_hand().height_at(at), exact.height_at(at));
+
+    let seen = ground.at_hand();
+    // With its coarsest level in memory, as a view of it has before it shows it.
+    ground.read_top().expect("the top tile reads");
     let coarse = seen.height_at(at);
     assert!(!ground.is_warm(under), "the read worked the ground out");
-    assert!(seen.missed_any(), "the read noted nothing as missed");
+    assert!(seen.grid().missed_any(), "the read noted nothing as missed");
     assert!(
         (coarse.0 - exact.height_at(at).0).abs() < 0.5,
         "a coarser level tells about how high the ground lies: {coarse:?}"
     );
 
-    seen.work_out_missed();
+    seen.grid().work_out_missed();
     assert!(ground.is_warm(under), "what was missed is at hand");
     assert_eq!(seen.height_at(at), exact.height_at(at));
-    assert!(!seen.missed_any(), "a read that found its ground missed it");
+    assert!(
+        !seen.grid().missed_any(),
+        "a read that found its ground missed it"
+    );
 
     // Ground that keeps what the ground above held but where an edit raised a corner holds
     // nothing of the levels over the corner: read at hand, it makes do with the coarsest level
@@ -731,8 +760,8 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
         held,
         "the ray worked out the levels over the edit"
     );
-    assert!(seen.missed_any(), "the ray noted nothing as missed");
-    seen.work_out_missed();
+    assert!(seen.grid().missed_any(), "the ray noted nothing as missed");
+    seen.grid().work_out_missed();
     assert_eq!(
         seen.first_under(above, down, 0.0, 200.0),
         Heightfield::from_fn(size, HEIGHTS, raised_by).first_under(above, down, 0.0, 200.0),
@@ -752,7 +781,7 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
     let seen = again.at_hand();
     assert_eq!(seen.height_at(later), exact.height_at(later));
     assert!(
-        !seen.missed_any(),
+        !seen.grid().missed_any(),
         "the later load misses what the earlier worked out after it began"
     );
 
@@ -772,8 +801,8 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
         held,
         "the ray worked out the levels over the edit of a ground loaded again"
     );
-    assert!(seen.missed_any(), "the ray noted nothing as missed");
-    seen.work_out_missed();
+    assert!(seen.grid().missed_any(), "the ray noted nothing as missed");
+    seen.grid().work_out_missed();
     assert_eq!(
         seen.first_under(above, down, 0.0, 200.0),
         Heightfield::from_fn(size, HEIGHTS, raised_by).first_under(above, down, 0.0, 200.0),
@@ -1434,6 +1463,7 @@ fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
     let laid_block = laid.block_at(level, first(cold_line), columns, rows);
     let wet_line = 16.5 * said_spacing;
     let (_, wet_first) = first(wet_line);
+    let waits = NoFrames::default();
     let rain_block: Vec<bool> = (0..rows)
         .flat_map(|row| (0..columns).map(move |column| (column, row)))
         .map(|(column, row)| {
@@ -1441,7 +1471,7 @@ fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
                 GROUND_ORIGIN.x + (f64::from(column) + 0.5) * spacing,
                 GROUND_ORIGIN.y + (wet_first as f64 + f64::from(row) + 0.5) * spacing,
             );
-            rain.share_at(at, Meters(spacing)) >= 0.5
+            rain.whole(waits.off()).share_at(at, Meters(spacing)) >= 0.5
         })
         .collect();
     for (what, past) in [

@@ -13,7 +13,7 @@ use bevy::platform::collections::HashMap;
 use super::distance_to;
 use super::expand::{ChunkSpan, SceneryChunk, SourcesByChunk};
 use super::plan::Seen;
-use crate::core::ground::{Heightfield, LaidGround, TileKey};
+use crate::core::ground::{HeightReads, LaidGround, TileKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::camera::Lens;
 use crate::core::render::world::gpu::arena::ModelSize;
@@ -201,7 +201,7 @@ pub(super) struct Cut {
 pub(super) fn wanted_nodes(
     ground: Rect<Meters>,
     seen: &Seen,
-    heights: &Heightfield,
+    heights: HeightReads<'_>,
     horizon: f64,
     most: usize,
 ) -> Cut {
@@ -277,7 +277,7 @@ pub(super) fn wanted_nodes(
 pub(super) fn due(
     node: SceneryNode,
     ground: Rect<Meters>,
-    (seen, heights): (&Seen, &Heightfield),
+    (seen, heights): (&Seen, HeightReads<'_>),
     (horizon, split_over): (f64, f64),
 ) -> bool {
     if distance_to(node.bounds(ground), seen.at()) > horizon {
@@ -807,7 +807,7 @@ impl Urgent {
         node: SceneryNode,
         ground: Rect<Meters>,
         seen: &Seen,
-        heights: &Heightfield,
+        heights: HeightReads<'_>,
         lead: Meters,
     ) -> Urgent {
         Urgent {
@@ -847,7 +847,7 @@ fn urgency(
     node: SceneryNode,
     ground: Rect<Meters>,
     seen: &Seen,
-    heights: &Heightfield,
+    heights: HeightReads<'_>,
     lead: Meters,
 ) -> f64 {
     let bounds = node.bounds(ground);

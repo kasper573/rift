@@ -36,7 +36,9 @@ use crate::core::assets;
 use crate::core::content::load::FileHashes;
 use crate::core::content::{Content, ImageRef};
 use crate::core::derived::DerivedKey;
-use crate::core::ground::{Heightfield, LaidGround, LiquidSurface, PaintMap};
+use crate::core::ground::{
+    HeightReads, Heightfield, LaidGround, LiquidReads, LiquidSurface, PaintMap,
+};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::render::camera::Lens;
@@ -61,7 +63,7 @@ use crate::core::render::{RenderOrigin, WorldPlace};
 use crate::core::units::StoreyPos;
 use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters, Storey};
 use crate::core::vfx::shader::CompiledVfxShaders;
-use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use crate::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use crate::systems::area::carve::CutModel;
 use crate::systems::area::material::{MaterialDef, MaterialId};
 use crate::systems::area::prop::{PropDef, PropId, Scatter};
@@ -1075,9 +1077,12 @@ fn pick(world: &mut World, streaming: &mut Streaming, picked_for: &PickedFor) ->
         let copies = instances.copies.clone();
         let largest = largest_extent(instances);
         let nodes = picked_for.budget.nodes;
-        let task = streaming.work.spawn(&PICKING, async move {
-            wanted_lots(&heights, &copies, largest, (&seen, ground), nodes)
-        });
+        let task = streaming.work.spawn(
+            &PICKING,
+            off_frame(move |off| {
+                wanted_lots(heights.whole(off), &copies, largest, (&seen, ground), nodes)
+            }),
+        );
         instances.picking = Some((picked_for.clone(), task));
     }
     let waiting = Shortfall {
@@ -1113,9 +1118,8 @@ fn stand_lots(
     // What is missing is told by the sight itself: its reach and its horizon, without what a
     // plan adds ahead of them.
     let largest = largest_extent(&streaming.instances);
-    let at_hand = streaming.heights.at_hand();
     let now = streaming.sight.map(|sight| {
-        let mut now = Seen::of(sight, &at_hand);
+        let mut now = Seen::of(sight, streaming.heights.at_hand());
         now.reach = sight.reach;
         now.whole = sight.reach;
         let horizon = tree_reach(sight.horizon, largest, sight.lens).unwrap_or(sight.reach);
@@ -1199,7 +1203,7 @@ fn stand_lots(
         let in_view = match (lot, &view) {
             (Lot::Node(node), Some((view, origin))) if node.level > 0 => {
                 let bounds = lot.bounds(ground);
-                let (low, high) = held_heights(&at_hand, bounds);
+                let (low, high) = held_heights(streaming.heights.at_hand(), bounds);
                 let spare = bounds.size.width + largest.map_or(0.0, |largest| largest.0);
                 view.may_see(
                     origin.world_point(bounds.min(), Meters(low.0 - spare)),
@@ -1211,7 +1215,12 @@ fn stand_lots(
         let asked_for = in_view
             && match lot {
                 Lot::Node(node) => now.as_ref().is_none_or(|(now, horizon)| {
-                    tree::due(node, ground, (now, &at_hand), (*horizon, split_over))
+                    tree::due(
+                        node,
+                        ground,
+                        (now, streaming.heights.at_hand()),
+                        (*horizon, split_over),
+                    )
                 }),
                 Lot::Copies(..) => {
                     taken_in.is_none_or(|reaches| reaches.copies_over(lot.bounds(ground)))
@@ -1451,7 +1460,7 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
     let ground = streaming.area.size.bounds();
     let keep = plan.seen.reach.0 * KEEP_SHARE;
     let largest = largest_extent(&streaming.instances);
-    let heights = &streaming.heights.at_hand();
+    let heights = streaming.heights.at_hand();
     let instances = &streaming.instances;
     let strewn: HashSet<SceneryChunk> = (instances.wanted.iter())
         .filter(|_| !instances.stale.is_empty())
@@ -1546,7 +1555,7 @@ struct Picked {
 /// than that. With no horizon set, the tree reaches as far as the lens still draws the largest
 /// prop the area stands, `largest` across.
 fn wanted_lots(
-    heights: &Heightfield,
+    heights: HeightReads<'_>,
     copies: &CopyRows,
     largest: Option<Meters>,
     (seen, ground): (&Seen, Rect<Meters>),
@@ -1635,7 +1644,7 @@ fn nearest_first(
 /// for nothing. Where the area stands no prop, everything may show.
 fn shown(
     largest: Option<Meters>,
-    heights: &Heightfield,
+    heights: HeightReads<'_>,
     seen: &Seen,
     bounds: Rect<Meters>,
     share: f64,
@@ -2023,37 +2032,36 @@ fn expansion(
     let cuts = streaming.instances.made.cuts.clone();
     let leafed = streaming.instances.made.leafed.clone();
     let lens = seen.lens();
-    async move {
-        match lot {
-            Lot::Node(node) => match node.chunk() {
-                Some(chunk) => props_expanded(
-                    &area,
-                    &filed,
-                    &lying,
-                    (ground, chunk),
-                    &extents,
-                    (&built, &cuts, &leafed),
-                ),
-                None => node_expanded(
-                    &area,
-                    &filed,
-                    &lying,
-                    (ground, node),
-                    &extents,
-                    Thinning::of(node.level, lens, budget.props),
-                    (&built, &cuts, &leafed),
-                ),
-            },
-            Lot::Copies(chunk, detail) => {
-                let ground = Ground {
-                    laid: lying.laid(&area),
-                    bounds: ground,
-                    lids: &|stretch| lids_over((&content, &area), &filed, &lying, stretch),
-                };
-                copies_expanded(&ground, &copies, chunk, (lens, detail), anchor)
-            }
+    off_frame(move |off| match lot {
+        Lot::Node(node) => match node.chunk() {
+            Some(chunk) => props_expanded(
+                &area,
+                &filed,
+                &lying,
+                (ground, chunk),
+                &extents,
+                (&built, &cuts, &leafed),
+                off,
+            ),
+            None => node_expanded(
+                &area,
+                &filed,
+                (&lying, off),
+                (ground, node),
+                &extents,
+                Thinning::of(node.level, lens, budget.props),
+                (&built, &cuts, &leafed),
+            ),
+        },
+        Lot::Copies(chunk, detail) => {
+            let ground = Ground {
+                laid: lying.laid(&area),
+                bounds: ground,
+                lids: &|stretch| lids_over((&content, &area), &filed, &lying, stretch, off),
+            };
+            copies_expanded(&ground, &copies, chunk, (lens, detail), anchor, off)
         }
-    }
+    })
 }
 
 /// The ground as it stands when work on it is set out, shared by all the work set out then: each
@@ -2084,8 +2092,8 @@ impl SharedGround {
     }
 
     /// The heights and the liquid what stands on the ground rests on.
-    pub(super) fn surfaces(&self) -> (&Heightfield, &LiquidSurface) {
-        (&self.heights, &self.liquid)
+    pub(super) fn surfaces<'g>(&'g self, off: &'g OffFrame) -> (HeightReads<'g>, LiquidReads<'g>) {
+        (self.heights.whole(off), self.liquid.whole(off))
     }
 
     /// What the stands of `area`, the area it is of, grow in `chunk`.
@@ -2104,6 +2112,7 @@ fn props_expanded(
     (ground, chunk): (Rect<Meters>, SceneryChunk),
     extents: &HashMap<PropId, ModelSize>,
     (built, cuts, leafed): (&BuiltRows, &CutRows, &HashMap<PropId, Arc<str>>),
+    off: &OffFrame,
 ) -> Expanded {
     let anchor = chunk.bounds(ground).origin;
     let crowds = Crowds::new(area, filed, extents);
@@ -2124,7 +2133,7 @@ fn props_expanded(
             .zip(&drawn)
             .map(|(shown, drawn)| {
                 prop_record(
-                    area.snap_surfaces.stand(lying.surfaces(), &shown.placed),
+                    area.snap_surfaces.stand(lying.surfaces(off), &shown.placed),
                     (shown, drawn.id()),
                     (anchor, area.housing_of(shown.source)),
                 )
@@ -2149,7 +2158,7 @@ fn props_expanded(
 fn node_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    lying: &SharedGround,
+    (lying, off): (&SharedGround, &OffFrame),
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
@@ -2168,8 +2177,8 @@ fn node_expanded(
     let stands = |placed: &PropPlacement| match node.ground_spacing() {
         Some(spacing) => area
             .snap_surfaces
-            .stand_from_afar(lying.surfaces(), placed, spacing),
-        None => area.snap_surfaces.stand(lying.surfaces(), placed),
+            .stand_from_afar(lying.surfaces(off), placed, spacing),
+        None => area.snap_surfaces.stand(lying.surfaces(off), placed),
     };
     let drawn: Vec<Drawn> = shown
         .iter()
@@ -2274,6 +2283,7 @@ fn copies_expanded(
     chunk: SceneryChunk,
     (lens, detail): (Lens, Detail),
     anchor: Pos<Meters>,
+    off: &OffFrame,
 ) -> Expanded {
     let bounds = chunk.bounds(ground.bounds);
     let pixels_per_meter = lens.pixels_per_meter(detail.distance());
@@ -2282,7 +2292,7 @@ fn copies_expanded(
     let shown = |piece: &CopyPiece| detail.distance().0 <= lens.shown_within(piece.largest()).0;
     let (laid, lids): (Vec<LaidChunk>, Option<GroundLids>) =
         if copies.strewn().any(|(_, piece)| shown(piece)) {
-            let laid = paint_chunks(bounds).map(|paint| LaidChunk::of(ground.laid, paint));
+            let laid = paint_chunks(bounds).map(|paint| LaidChunk::of(ground.laid, paint, off));
             (laid.collect(), Some((ground.lids)(bounds)))
         } else {
             (Vec::new(), None)

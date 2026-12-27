@@ -1083,7 +1083,8 @@ fn what_is_in_hand_would_stand_as_it_does_once_laid() {
     let bare = street(&[]);
     let area = bare.by_path::<AreaDef>(&path("area", "town"));
     let placed = area::placed(&bare, area.expect("the town"));
-    let held = standing(&bare).in_hand(&bare, placed, nodes);
+    let ground = standing(&bare);
+    let held = wait_for(|off| ground.whole(off).in_hand(&bare, placed, nodes));
 
     let where_built = |piece: &BuiltPiece| (piece.shape.key, piece.at, piece.yaw, piece.foot);
     assert_eq!(

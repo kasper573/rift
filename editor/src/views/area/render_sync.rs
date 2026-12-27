@@ -88,8 +88,7 @@ impl StandingScene {
     /// Stands `area` as the scene now pictures it, in place of what stood for an earlier picture:
     /// what of it came to stand by now. What was set out to stand comes to, whatever is pictured
     /// since, so a picture between may stand first; one that takes in what stood waits on what the
-    /// two stand alike being worked out, one stood anew on its shaders and on its showing what the
-    /// view does.
+    /// two stand alike being worked out, one stood anew on its showing what the view does.
     pub fn stand(&mut self, world: &mut World, area: &Arc<Area>, content: &Content) -> Stands {
         if let Some(coming) = self.coming.take() {
             if scenery::shows_view(world, coming.scenery) {
@@ -119,9 +118,6 @@ impl StandingScene {
                 Restood::Standing => return Stands::AsBefore,
                 Restood::Anew => {}
             }
-        }
-        if !scenery::shaders_ready(world, content, area) {
-            return Stands::AsBefore;
         }
         let scenery = scenery::spawn(
             world,

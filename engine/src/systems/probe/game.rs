@@ -13,12 +13,13 @@ use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::geometry::Shape;
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::units::{Degrees, MeterPos, MeterSize, Meters, Seconds, SquareKm, StoreyPos};
+use crate::core::work::OffFrame;
 use crate::systems::GameSettings;
 use crate::systems::actor::stance::{self, StanceId};
 use crate::systems::actor::{BodyDef, BodyId};
 use crate::systems::area::Place;
 use crate::systems::area::terrain::TerrainId;
-use crate::systems::area::{self, AreaDef, AreaId, LaidModule, PropId, PropPlacement};
+use crate::systems::area::{self, AreaDef, AreaId, AreaReads, LaidModule, PropId, PropPlacement};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
 use crate::systems::interface::InterfaceIcon;
@@ -478,9 +479,14 @@ pub struct GameAnswers {
 }
 
 impl GameAnswers {
-    pub fn answer(&mut self, content: &Content, question: &ProbeGameQuestion) -> String {
+    pub fn answer(
+        &mut self,
+        content: &Content,
+        question: &ProbeGameQuestion,
+        off: &OffFrame,
+    ) -> String {
         let (answer, _) = with_content(ContentScope::of(content), || {
-            answer_in_scope(content, question, self)
+            answer_in_scope(content, question, self, off)
         });
         answer.to_string()
     }
@@ -490,12 +496,13 @@ fn answer_in_scope(
     content: &Content,
     question: &ProbeGameQuestion,
     answers: &mut GameAnswers,
+    off: &OffFrame,
 ) -> Value {
     match question {
         ProbeGameQuestion::Game => match &answers.game {
             Some((known, answer)) if known.is(content) => answer.clone(),
             _ => {
-                let answer = json(&game(content));
+                let answer = json(&game(content, off));
                 answers.game = Some((content.clone(), answer.clone()));
                 answer
             }
@@ -503,7 +510,7 @@ fn answer_in_scope(
         ProbeGameQuestion::Batch { questions } => Value::Array(
             questions
                 .iter()
-                .map(|question| answer_in_scope(content, question, answers))
+                .map(|question| answer_in_scope(content, question, answers, off))
                 .collect(),
         ),
         &ProbeGameQuestion::Walkable { area, riding, at } => {
@@ -539,9 +546,11 @@ fn answer_in_scope(
         }
         &ProbeGameQuestion::Safe { area, at } => json(&area::load(content, area).safe(at)),
         &ProbeGameQuestion::Pictured { area, at } => json(&pictured(content, area, at)),
-        &ProbeGameQuestion::Liquid { area, at } => json(&liquid(content, area, at)),
+        &ProbeGameQuestion::Liquid { area, at } => json(&liquid(content, area, at, off)),
         &ProbeGameQuestion::Terrain { area, at } => json(&terrain(content, area, at)),
-        &ProbeGameQuestion::Standing { area, within } => json(&standing(content, area, within)),
+        &ProbeGameQuestion::Standing { area, within } => {
+            json(&standing(content, area, within, off))
+        }
     }
 }
 
@@ -549,7 +558,7 @@ fn json(value: &impl Serialize) -> Value {
     serde_json::to_value(value).expect("a serializable answer")
 }
 
-fn game(content: &Content) -> ProbeGame {
+fn game(content: &Content, off: &OffFrame) -> ProbeGame {
     let inputs = InputMap::new(content);
     ProbeGame {
         initial_spawn: content.built::<GameSettings>().start,
@@ -561,7 +570,7 @@ fn game(content: &Content) -> ProbeGame {
         walk_distance_cap: content.built::<GameSettings>().walk_distance_cap,
         areas: content
             .ids::<AreaDef>()
-            .map(|area| area_of(content, area))
+            .map(|area| area_of(content, area, off))
             .collect(),
         bindings: <InputAction as strum::VariantArray>::VARIANTS
             .iter()
@@ -635,7 +644,7 @@ fn npc_of(content: &Content, npc: NpcId) -> ProbeNpc {
     }
 }
 
-fn area_of(content: &Content, id: AreaId) -> ProbeArea {
+fn area_of(content: &Content, id: AreaId, off: &OffFrame) -> ProbeArea {
     let area = area::load(content, id);
     let residents = area::modules(content, id)
         .filter_map(|module| match module {
@@ -695,7 +704,8 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
                 prop: placement.prop,
                 at: placement.at,
                 tall: Meters(
-                    (f64::from(top) * f64::from(placement.scale) + over_ground(area, placement).0)
+                    (f64::from(top) * f64::from(placement.scale)
+                        + over_ground(area.whole(off), placement).0)
                         .max(0.0),
                 ),
                 fades: prop.fade,
@@ -765,15 +775,15 @@ fn walk(content: &Content, id: AreaId, riding: Option<BodyId>) -> Option<area::A
     }
 }
 
-fn liquid(content: &Content, id: AreaId, at: Pos<Meters>) -> ProbeLiquid {
+fn liquid(content: &Content, id: AreaId, at: Pos<Meters>, off: &OffFrame) -> ProbeLiquid {
     let area = area::load(content, id);
-    let lying = area.lying_at(at);
+    let on = area.whole(off);
     ProbeLiquid {
-        ground: area.heights.height_at(at),
-        liquid: lying.map(|lying| lying.liquid),
-        surface: area.liquid.surface_over(&area.heights, at),
-        depth: area.liquid.depth_at(&area.heights, at),
-        pace: area.pace_at(content, at),
+        ground: on.heights.height_at(at),
+        liquid: on.lying_at(at).map(|lying| lying.liquid),
+        surface: on.liquid.surface_over(on.heights, at),
+        depth: on.liquid.depth_at(on.heights, at),
+        pace: on.pace_at(content, at),
     }
 }
 
@@ -782,7 +792,12 @@ fn terrain(content: &Content, id: AreaId, at: Pos<Meters>) -> Option<TerrainId> 
     area.terrains.get(usize::from(area.laid().at(at))).copied()
 }
 
-fn standing(content: &Content, id: AreaId, within: Rect<Meters>) -> Option<Vec<ProbeStanding>> {
+fn standing(
+    content: &Content,
+    id: AreaId,
+    within: Rect<Meters>,
+    off: &OffFrame,
+) -> Option<Vec<ProbeStanding>> {
     if within.area() / 1_000_000.0 > f64::from(STANDING_ASKED_AT_MOST.0) {
         return None;
     }
@@ -815,7 +830,9 @@ fn standing(content: &Content, id: AreaId, within: Rect<Meters>) -> Option<Vec<P
                 yaw: placed.yaw,
                 scale: placed.scale,
                 across: Meters(f64::from(across) * scale),
-                tall: Meters((f64::from(top) * scale + over_ground(area, &placed).0).max(0.0)),
+                tall: Meters(
+                    (f64::from(top) * scale + over_ground(area.whole(off), &placed).0).max(0.0),
+                ),
             }
         })
         .collect();
@@ -830,10 +847,9 @@ fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {
 }
 
 /// How far over the ground under its middle `placed`'s foot stands in `area`.
-fn over_ground(area: &area::Area, placed: &PropPlacement) -> Meters {
-    let foot = area
-        .snap_surfaces
-        .stand((&area.heights, &area.liquid), placed)
+fn over_ground(on: AreaReads<'_>, placed: &PropPlacement) -> Meters {
+    let foot = (on.area().snap_surfaces)
+        .stand((on.heights, on.liquid), placed)
         .foot;
-    Meters(foot.0 - area.heights.height_at(placed.at).0)
+    Meters(foot.0 - on.heights.height_at(placed.at).0)
 }

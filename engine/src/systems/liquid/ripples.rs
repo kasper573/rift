@@ -727,7 +727,7 @@ pub(crate) fn stir(
     let lies = (field.corner, origin.at());
     if liquids.is_changed() || *surveyed != Some(lies) {
         field.survey(|point| liquids.rippling(ground_at(point)));
-        *surveyed = Some(lies);
+        *surveyed = liquids.told().then_some(lies);
     }
     waded.retain(|entity, _| treading.0.iter().any(|body| body.entity == *entity));
     for body in &treading.0 {
@@ -747,9 +747,8 @@ pub(crate) fn stir(
         waded.insert(body.entity, now);
     }
     let level_at = |point: Vec2| {
-        let surface = ground
-            .liquid
-            .surface_over(&ground.heights, ground_at(point));
+        let surface =
+            (ground.liquid.at_hand()).surface_over(ground.heights.at_hand(), ground_at(point));
         surface.map(|surface| surface.0 as f32)
     };
     for (placed, spot) in &spots {

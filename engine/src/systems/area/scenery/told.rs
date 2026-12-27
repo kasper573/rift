@@ -61,6 +61,7 @@ impl Streaming {
             view: _,
             loading: _,
             worked_out: _,
+            reading_missed: _,
             restanding: _,
         } = self;
         let mut told = vec![

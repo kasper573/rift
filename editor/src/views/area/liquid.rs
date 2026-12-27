@@ -14,7 +14,7 @@ use engine::core::ground::{
 };
 use engine::core::math::Pos;
 use engine::core::units::Meters;
-use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use engine::core::work::{Work, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::{AreaDef, PlayedGround};
 use engine::systems::liquid::LiquidId;
 
@@ -311,14 +311,17 @@ impl Flood {
             return false;
         };
         let mut laid = self.stroke.laid();
-        self.running = Some(self.stroke.work.spawn(&FLOODING, async move {
-            let until = Instant::now() + A_RUN;
-            front.spread(|| Instant::now() < until);
-            laid.liquid = front.liquid.clone();
-            laid.liquid_map = front.liquid_map.clone();
-            let shown = laid.played();
-            (front, shown)
-        }));
+        self.running = Some(self.stroke.work.spawn(
+            &FLOODING,
+            off_frame(move |off| {
+                let until = Instant::now() + A_RUN;
+                front.spread(|| Instant::now() < until);
+                laid.liquid = front.liquid.clone();
+                laid.liquid_map = front.liquid_map.clone();
+                let shown = laid.played(off);
+                (front, shown)
+            }),
+        ));
         false
     }
 

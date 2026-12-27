@@ -8,6 +8,7 @@ use super::{Area, AreaDef, Areas, UnderLaid, standing};
 use crate::core::content::{BuiltOfRows, Content, pieces_of};
 use crate::core::math::{Pos, Rect};
 use crate::core::units::{MeterSize, Meters};
+use crate::core::work::wait_for;
 
 /// How many stretches of an area are read along each of its sides.
 const READ_ALONG: u32 = 12;
@@ -139,26 +140,33 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         .collect();
     let walk = area.walk();
     let finest = Meters(0.0);
-    let ground = spots.iter().map(|&at| {
-        let under = under.as_ref().map(|under| {
-            let UnderLaid { files, floored } = under;
-            (files.height_at(at), floored.height_at(at))
-        });
-        let lies = (
-            heights.height_at(at),
-            under,
-            paint.at(at),
-            liquid.surface_over(heights, at),
-            liquid_map.at(at),
-        );
-        (
-            lies,
-            rain.share_at(at, finest),
-            warmth.warmth_at(at, finest),
-            walk.walkable(at),
-        )
+    let ground: Vec<_> = wait_for(|off| {
+        spots
+            .iter()
+            .map(|&at| {
+                let under = under.as_ref().map(|under| {
+                    let UnderLaid { files, floored } = under;
+                    (
+                        files.whole(off).height_at(at),
+                        floored.whole(off).height_at(at),
+                    )
+                });
+                let lies = (
+                    heights.whole(off).height_at(at),
+                    under,
+                    paint.whole(off).at(at),
+                    liquid.whole(off).surface_over(heights.whole(off), at),
+                    liquid_map.whole(off).at(at),
+                );
+                (
+                    lies,
+                    rain.whole(off).share_at(at, finest),
+                    warmth.whole(off).warmth_at(at, finest),
+                    walk.walkable(at),
+                )
+            })
+            .collect()
     });
-    let ground: Vec<_> = ground.collect();
     let grown: Vec<_> = SceneryChunk::all(bounds)
         .map(|chunk| area.grown_in(chunk).to_vec())
         .collect();

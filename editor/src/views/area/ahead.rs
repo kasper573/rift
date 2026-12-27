@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentScope, FolderReader, rescoped};
-use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::{Flattened, InHand, LaidModule, Picture, Pictured, SceneNode};
 
 use super::brush::{self, PlayedOn};
@@ -136,7 +136,10 @@ impl Ahead {
         };
         self.begun = Some((now.step, stood.step));
         let (was, now, stood) = (was.clone(), now.clone(), stood.clone());
-        self.working = Some(work.spawn(&SHOWING_AHEAD, async move { stood.shown(&was, &now) }));
+        self.working = Some(work.spawn(
+            &SHOWING_AHEAD,
+            off_frame(move |off| stood.shown(&was, &now, off)),
+        ));
     }
 }
 
@@ -195,9 +198,9 @@ impl Stood {
     }
 
     /// What `now` holds otherwise than `was`, which this is the picture of.
-    fn shown(&self, was: &Read, now: &Read) -> Shown {
+    fn shown(&self, was: &Read, now: &Read, off: &OffFrame) -> Shown {
         let changed = now.doc.changed_from(&now.reader, &was.doc, &was.reader);
-        let area = &self.picture.area;
+        let area = self.picture.area.whole(off);
         let to = ContentScope::of(&self.content);
         let come: Vec<SceneNode> = (changed.come.iter())
             .filter_map(|module| rescoped(module.module, now.reader.scope(), &to).ok())
@@ -218,7 +221,8 @@ impl Stood {
                 let stays = (self.picture.placed.iter()).filter(|placed| !goes(placed));
                 let modules = stays.chain(&laid).map(|placed| &placed.module);
                 let on = PlayedOn::over(self, &now.reader);
-                let ground = on.map(|on| brush::ground_ahead(area, Arc::new(on), modules, shaped));
+                let ground =
+                    on.map(|on| brush::ground_ahead(area, Arc::new(on), modules, shaped, off));
                 match ground {
                     Some(Some(ground)) => (ground, true),
                     _ => (None, false),

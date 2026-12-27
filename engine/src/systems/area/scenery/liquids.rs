@@ -64,7 +64,7 @@ pub(super) fn sheets(
             height: Meters(bounds.size.height),
         },
     };
-    let frame = SiteFrame::of_area(&site, |at| area.heights.height_at(at), &origin);
+    let frame = SiteFrame::of_area(&site);
     let run = Run {
         progress: 0.0,
         time: Seconds(0.0),
@@ -74,7 +74,7 @@ pub(super) fn sheets(
         let def = id.get(content);
         let (Ok(slot), Some(shader)) = (
             u8::try_from(slot),
-            vfx_render::compiled_shader(world, def.drawn_by.shader),
+            vfx_render::compiled_shader(world, content, def.drawn_by.shader),
         ) else {
             continue;
         };

@@ -354,6 +354,7 @@ const WAITERS: &[Waiter] = &[
     waiter("engine", CULL, "read", None),
     waiter("engine", GRASS, "read", None),
     waiter("engine", "systems/launch.rs", "start_game_server", Some(3)),
+    waiter("engine", "systems/area/told.rs", "told", None),
     waiter("engine", "systems/save/mod.rs", "hear", None),
     waiter("engine", "systems/save/mod.rs", "save_all", Some(3)),
     waiter("editor", "inbox.rs", "recv", Some(0)),
@@ -370,8 +371,27 @@ const WAITERS: &[Waiter] = &[
     waiter("editor", PROJECT, "settle_unverified", Some(0)),
     waiter("editor", PROJECT, "write_out", Some(0)),
     waiter("editor", PROJECT, "outside_changes", Some(1)),
+    // What of an area is worked out over its ground whole, for its load and for whoever first asks.
+    waiter("engine", "systems/area/mod.rs", "build_all", Some(1)),
+    waiter("engine", "systems/area/walk.rs", "chunk", None),
+    waiter("engine", "systems/area/prop.rs", "depth_at", None),
+    // The area read a point at a time over its ground whole.
+    waiter("engine", AREA_READS, "height_at", None),
+    waiter("engine", AREA_READS, "sees", None),
+    waiter("engine", AREA_READS, "suits", None),
+    waiter("engine", AREA_READS, "lying_at", None),
+    waiter("engine", AREA_READS, "immersed", None),
+    waiter("engine", AREA_READS, "stood_at", None),
+    waiter("engine", AREA_READS, "pace_at", None),
+    waiter("engine", AREA_READS, "flow_at", None),
+    waiter("engine", AREA_READS, "warmth_at", None),
+    waiter("engine", AREA_READS, "weather_region", None),
+    waiter("engine", AREA_READS, "housing", None),
+    waiter("engine", AREA_READS, "housing_at", None),
+    waiter("engine", AREA_READS, "footstep_at", None),
 ];
 
+const AREA_READS: &str = "systems/area/reads.rs";
 const CULL: &str = "core/render/world/gpu/cull.rs";
 const GRASS: &str = "core/render/world/gpu/grass.rs";
 const FOLLOWING: &str = "project/following.rs";

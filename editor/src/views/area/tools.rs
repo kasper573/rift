@@ -631,7 +631,7 @@ pub(super) fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Optio
         prop: placed.prop,
         place: area
             .snap_surfaces
-            .stand((&area.heights, &area.liquid), &placed),
+            .stand((area.heights.at_hand(), area.liquid.at_hand()), &placed),
     })
 }
 
@@ -1060,7 +1060,7 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
 /// What holds the ground at `at` with groundwork of its own, so a brush shapes nothing there:
 /// the floor, way or building, by the path of its node in the scene.
 fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
-    let (content, ground) = (&frame.content, &frame.area().heights);
+    let (content, ground) = (&frame.content, frame.area().heights.at_hand());
     frame.picture.placed.iter().find_map(|placed| {
         let work = match &placed.module {
             LaidModule::Floor(floor) => floor.groundwork(content, ground),

@@ -256,24 +256,6 @@ impl MadeOtherwise {
     }
 }
 
-/// Everything the scenery of an area of `parts` is drawn by, for `content` to have compiled.
-pub(super) fn drawn_by<'a>(
-    content: &'a Content,
-    parts: SceneryParts<'a>,
-) -> impl Iterator<Item = &'a ShaderUse> {
-    let covers = litters(content, parts.terrains).map(|litter| &litter.drawn_by);
-    let liquids = (parts.liquids.iter()).map(|liquid| &liquid.get(content).drawn_by);
-    let rain = parts.weather.rain.iter().map(|rain| &rain.drawn_by);
-    let snow = parts.weather.snow.iter().map(|snow| &snow.drawn_by);
-    let dressing = (parts.prop_kinds.iter()).flat_map(|prop| prop.get(content).materials.values());
-    let materials = dressing.filter_map(|material| material.get(content).drawn_by.as_ref());
-    (covers.chain(liquids))
-        .chain(parts.light.dome_drawn())
-        .chain(rain)
-        .chain(snow)
-        .chain(materials)
-}
-
 /// What falls out of the sky as it is drawn: what draws it, on shells how far off the eye.
 type FallDrawn<'a> = (&'a ShaderUse, &'a [Meters]);
 

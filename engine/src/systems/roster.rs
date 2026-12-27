@@ -19,7 +19,7 @@ use crate::core::tick::{Cached, Planner};
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::area::sky::SkyOver;
-use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd};
+use crate::systems::area::{self, Area, AreaId, AreaReads, AreaTag, ReachEnd};
 use crate::systems::combat::Attackers;
 use crate::systems::item::ItemId;
 use crate::systems::movement::steps::spot;
@@ -255,7 +255,7 @@ fn scanned<'w>(
             return None;
         }
         let distance = match scan.built {
-            Some(area) => area.apart(scan.stands, listed.stands()),
+            Some(area) => AreaReads::in_world(world, area).apart(scan.stands, listed.stands()),
             None => scan.from.distance(listed.at),
         };
         if distance > within {
@@ -271,7 +271,11 @@ fn scanned<'w>(
                             at: listed.stands(),
                             over: movement::top_of(world, listed.entity),
                         };
-                        area.sees(scan.looks(), there, SkyOver::of(world))
+                        AreaReads::in_world(world, area).sees(
+                            scan.looks(),
+                            there,
+                            SkyOver::of(world),
+                        )
                     })
             }
             None => !listed.presence,

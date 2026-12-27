@@ -2,6 +2,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 use engine::core::content::LoadPurpose;
+use engine::core::work::wait_for;
 use engine::systems::probe;
 
 use crate::folder;
@@ -16,7 +17,7 @@ pub fn run(game: &Path) {
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let question = probe::read_question(&content, &line)
             .unwrap_or_else(|error| panic!("asked {line}: {error}"));
-        let answer = answers.answer(&content, &question);
+        let answer = wait_for(|off| answers.answer(&content, &question, off));
         writeln!(out, "{answer}").expect("stdout takes answers");
         out.flush().expect("stdout takes answers");
     }

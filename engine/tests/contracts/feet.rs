@@ -188,6 +188,7 @@ fn walk(across: f32, along: f32, most_roll: f32, pace: f32, stops: Option<usize>
         let z = row as f64 / SAMPLES_PER_METER as f64 - 32.0;
         Meters(4.0 + x * f64::from(across) + z * f64::from(along))
     });
+    heights.warm(SIZE.bounds());
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, TransformPlugin, JointLayersPlugin))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(

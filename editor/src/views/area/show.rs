@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bevy::tasks::futures::check_ready;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters, StoreyPos};
-use engine::core::work::{WorkKind, WorkStep, WorkTask};
+use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::GameSettings;
 use engine::systems::area::group::Flattened;
 use engine::systems::area::soundscape::ZoneSource;
@@ -104,7 +104,7 @@ fn surveyed_about(area: &Area, target: Pos<Meters>, longest: Meters) -> Option<R
 
 /// Asks the ground of `area`, or the `stretch` of it, at a lattice of points: how much of it is
 /// steeper than its steepest walk, and which parts of what can be walked no walk joins.
-fn survey(area: &Area, stretch: Option<Rect<Meters>>) -> WalkSurvey {
+fn survey(area: &Area, stretch: Option<Rect<Meters>>, off: &OffFrame) -> WalkSurvey {
     let whole = stretch.unwrap_or_else(|| Rect::new(Pos::new(0.0, 0.0), area.size));
     let (from, size) = (whole.origin, whole.size);
     let step = (size.width.max(size.height) / SURVEY_POINTS as f64).max(1.0);
@@ -121,7 +121,7 @@ fn survey(area: &Area, stretch: Option<Rect<Meters>>) -> WalkSurvey {
         for column in 0..across {
             let along = |nth: usize| (nth as f64 + 0.5) * step;
             let at = Pos::new(from.x + along(column), from.y + along(row));
-            if let Some(slope) = area.too_steep_at(at) {
+            if let Some(slope) = area.whole(off).too_steep_at(at) {
                 steep += 1;
                 if steepest.is_none_or(|(most, _)| slope > most) {
                     steepest = Some((slope, at));
@@ -182,8 +182,10 @@ impl Surveyed {
         if self.asked != asked && self.asking.is_none() {
             let area = area.clone();
             self.asked = asked;
-            self.asking =
-                Some(editor_work.spawn(&SURVEYING, async move { survey(&area, stretch) }));
+            self.asking = Some(editor_work.spawn(
+                &SURVEYING,
+                off_frame(move |off| survey(&area, stretch, off)),
+            ));
         }
         if let Some(task) = &mut self.asking
             && let Some(answer) = check_ready(task)

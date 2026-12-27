@@ -1161,16 +1161,17 @@ pub fn cue_sounds(
     let stepped = crossed.iter().any(|cue| cue.step);
     let footstep = ground
         .filter(|_| stepped)
-        .and_then(|ground| ground.footstep_at(at));
+        .and_then(|ground| ground.at_hand().footstep_at(at));
     let sounds = crossed
         .iter()
         .filter_map(|cue| match &landing {
             Some(landing) => cue.apex.then_some(landing),
             None => cue.sound.as_ref(),
         })
+        .copied()
         .chain(footstep)
         .map(|id| PlaySfx {
-            id: *id,
+            id,
             place: SfxPlace::World(at.pos),
         })
         .collect();

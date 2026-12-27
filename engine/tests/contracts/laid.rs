@@ -3,6 +3,7 @@ use engine::core::content::Content;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::units::{GroundCell, MeterSize, Meters};
+use engine::core::work::{NoFrames, wait_for};
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::{self, Area, AreaDef, LaidModule};
 use serde_json::{Value, json};
@@ -172,7 +173,7 @@ fn a_slab_is_stood_on_over_whatever_lies_under_it() {
     );
     assert_eq!(
         yard.footstep_at(on_pier),
-        Some(&content.by_path(&path("sound", "creak")).expect("the creak")),
+        Some(content.by_path(&path("sound", "creak")).expect("the creak")),
         "a step on it sounds as its kind says"
     );
     let walk = yard.walk();
@@ -188,9 +189,11 @@ fn a_slab_is_stood_on_over_whatever_lies_under_it() {
         .placed_props()
         .find(|placed| placed.prop.path(&content) == path("prop", "crate"))
         .expect("the crate");
+    let waits = NoFrames::default();
+    let on = yard.whole(waits.off());
     assert_eq!(
         yard.snap_surfaces
-            .stand((&yard.heights, &yard.liquid), stood)
+            .stand((on.heights, on.liquid), stood)
             .foot
             .0,
         deck,
@@ -367,15 +370,17 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
         walk.walkable(Pos::new(14.0, 16.0)) && !walk.walkable(Pos::new(14.0, 10.0)),
         "the wall it passes through stands open where it passes"
     );
-    let steep = yard_laid.too_steep(yard_laid.size.bounds());
+    let steep = wait_for(|off| yard_laid.whole(off).too_steep(yard_laid.size.bounds()));
     assert!(
         !steep.is_empty() && (steep.iter()).all(|(cell, _)| !walk.walkable(cell.center())),
         "nobody walks the banks, told as too steep: {steep:?}"
     );
     assert!(
-        (6..=44).all(|x| yard_laid
-            .too_steep_at(Pos::new(f64::from(x), 16.0))
-            .is_none()),
+        (6..=44).all(|x| wait_for(|off| {
+            let ground = yard_laid.whole(off);
+            ground.too_steep_at(Pos::new(f64::from(x), 16.0))
+        })
+        .is_none()),
         "ground a deck or steps carry bodies over is not told as too steep"
     );
     let gate = yard_laid

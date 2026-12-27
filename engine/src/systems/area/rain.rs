@@ -32,7 +32,8 @@ use crate::core::render::WorldPlace;
 use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudReading, CloudSheet};
 use crate::core::time::{TimeCourse, UnixMillis, WallClock, WeatherClock};
 use crate::core::units::{MeterSize, Meters};
-use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use crate::core::work::{NoFrames, OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
+use crate::systems::area::AreaReads;
 use crate::systems::{GameSettings, WorldArea};
 
 /// What shelters the ground from the rain worked out, and laid round where it falls.
@@ -176,24 +177,24 @@ pub struct Shelter {
 /// the fall to it only tells which cloud the rain comes from, and a field of cells read at
 /// their finest would make a block of the finest ground for every one of them.
 pub fn rain_at(
-    area: &Area,
+    on: AreaReads<'_>,
     weather: &Weather,
     sheet: &CloudReading,
     drift: Vec2,
     lean: Vec2,
     at: Pos<Meters>,
 ) -> f32 {
-    let ground = area.heights.height_at_spacing(at, RAIN_CELL);
+    let ground = on.heights.height_at_spacing(at, RAIN_CELL);
     let fallen = (sheet.height().0 - ground.0).max(0.0);
     let source = DVec2::new(at.x, at.y) - DVec2::from(lean) * fallen;
     let under = (source - DVec2::from(drift)) / CLOUD_TILE.0;
-    weather.rain * sheet.water_under(under, weather.cover()) * area.rain_share(at)
+    weather.rain * sheet.water_under(under, weather.cover()) * on.rain_share(at)
 }
 
 /// How much of what falls at `at` in `area` falls as snow, 0 none to 1 all of it, by how warm the
 /// air lies there.
-pub fn snow_share(area: &Area, at: Pos<Meters>) -> f32 {
-    match (&area.weather.snow, area.warmth_at(at, RAIN_CELL)) {
+pub fn snow_share(on: AreaReads<'_>, at: Pos<Meters>) -> f32 {
+    match (&on.area().weather.snow, on.warmth_at(at, RAIN_CELL)) {
         (Some(snowfall), Some(warmth)) => snowfall.share(warmth),
         _ => 0.0,
     }
@@ -206,6 +207,8 @@ pub fn snow_share(area: &Area, at: Pos<Meters>) -> f32 {
 pub fn falling_on(world: &World, at: Pos<Meters>) -> f32 {
     let content = world.resource::<Content>();
     let area = super::shared(content, world.resource::<WorldArea>().0);
+    let off = world.resource::<NoFrames>().off();
+    let on = area.whole(off);
     let sky = world.resource::<ServerSky>();
     let (Some(_), Some(rainfall)) = (sky.weather(), &area.weather.rain) else {
         return 0.0;
@@ -217,15 +220,15 @@ pub fn falling_on(world: &World, at: Pos<Meters>) -> f32 {
         .get_resource::<WeatherClock>()
         .and_then(|clock| clock.0);
     let now = world.resource::<WallClock>().now;
-    let weather = sky.weather_at(area, course, now, middle);
+    let weather = sky.weather_at(on, course, now, middle);
     if weather.rain <= 0.0 {
         return 0.0;
     }
     let look = content.built::<GameSettings>().look.clouds;
     let clouds = CloudReading::clear(look);
     let lean = rainfall.lean(weather.wind.blowing());
-    let rain = rain_at(area, &weather, &clouds, sky.drift(), lean, middle)
-        * (1.0 - snow_share(area, middle));
+    let rain =
+        rain_at(on, &weather, &clouds, sky.drift(), lean, middle) * (1.0 - snow_share(on, middle));
     if rain <= 0.0 {
         return 0.0;
     }
@@ -233,8 +236,8 @@ pub fn falling_on(world: &World, at: Pos<Meters>) -> f32 {
         .resource::<ServerShelters>()
         .0
         .get_or_init(|| Shelters::of(content, area));
-    let stood = DVec3::new(at.x, area.stood_at(at).0, at.y);
-    if kept_off(stood, lean, |ground| shelters.top_over(ground)) {
+    let stood = DVec3::new(at.x, on.stood_at(at).0, at.y);
+    if kept_off(stood, lean, |ground| shelters.top_over(ground, off)) {
         0.0
     } else {
         rain
@@ -502,8 +505,9 @@ struct LaidRain {
 }
 
 impl RainJob {
-    fn lay(mut self) -> LaidRain {
+    fn lay(mut self, off: &OffFrame) -> LaidRain {
         let area = self.area.clone();
+        let on = area.whole(off);
         let snowfall = area.weather.snow.as_ref();
         let mut known: HashMap<WeatherRegion, Weather> = HashMap::new();
         let mut field = HashMap::with_capacity(RAIN_SIDE * RAIN_SIDE);
@@ -517,22 +521,21 @@ impl RainJob {
                     None => self.weather,
                     Some(sky) => area.weather.regions_round(center).blend(|region| {
                         *known.entry(region).or_insert_with(|| {
-                            sky.courses
-                                .region_weather(&area, sky.course, sky.now, region)
+                            sky.courses.region_weather(on, sky.course, sky.now, region)
                         })
                     }),
                 };
                 let falls = rain_at(
-                    &area,
+                    on,
                     &weather,
                     &self.clouds,
                     self.drift,
                     self.rainfall.lean(weather.wind.blowing()),
                     center,
                 );
-                let snowy = snow_share(&area, center);
+                let snowy = snow_share(on, center);
                 let (rain, snow) = (falls * (1.0 - snowy), falls * snowy);
-                let share = area.rain_share(center);
+                let share = on.rain_share(center);
                 let lain = |falls: f32| (falls / STORM_RAIN).min(1.0);
                 let (wetness, cover) = match &self.before {
                     LainBefore::Field(was) => match was.get(&at) {
@@ -647,8 +650,8 @@ impl Shelters {
 
     /// How high the tallest of what shelters stands over the ground point `ground`; none where
     /// nothing stands over it.
-    fn top_over(&self, ground: Pos<Meters>) -> Option<f32> {
-        self.reaching(Rect::new(ground, Size::zero()))
+    fn top_over(&self, ground: Pos<Meters>, off: &OffFrame) -> Option<f32> {
+        self.reaching(Rect::new(ground, Size::zero()), off)
             .iter()
             .flat_map(|chunk| chunk.iter())
             .filter_map(|sheltering| sheltering.top_over(ground))
@@ -673,19 +676,19 @@ impl Shelters {
     }
 
     /// The props sheltering any of `window`, a chunk of them at a time.
-    fn reaching(&self, window: Rect<Meters>) -> Vec<Arc<[Sheltering]>> {
+    fn reaching(&self, window: Rect<Meters>, off: &OffFrame) -> Vec<Arc<[Sheltering]>> {
         if self.kinds.is_empty() {
             return Vec::new();
         }
         let ground = self.area.size.bounds();
         SceneryChunk::within(ground, window.inflate(self.reach, self.reach))
             .iter()
-            .map(|chunk| self.in_chunk(chunk))
+            .map(|chunk| self.in_chunk(chunk, off))
             .collect()
     }
 
     /// The props sheltering in `chunk`.
-    fn in_chunk(&self, chunk: SceneryChunk) -> Arc<[Sheltering]> {
+    fn in_chunk(&self, chunk: SceneryChunk, off: &OffFrame) -> Arc<[Sheltering]> {
         if let Some(found) = self.chunks.get(&chunk) {
             return found;
         }
@@ -701,13 +704,12 @@ impl Shelters {
                     .map(|grown| grown.placed.clone())
                     .collect::<Vec<_>>(),
             );
+        let on = area.whole(off);
         let found: Arc<[Sheltering]> = standing
             .filter_map(|placed| {
                 let model = self.kinds.get(&placed.prop)?;
                 Some(Sheltering {
-                    stance: area
-                        .snap_surfaces
-                        .stand((&area.heights, &area.liquid), &placed),
+                    stance: area.snap_surfaces.stand((on.heights, on.liquid), &placed),
                     low: model.low,
                     high: model.high,
                     top: model.top.clone(),
@@ -824,7 +826,7 @@ impl FallingRain {
         self.laying = Some(
             world
                 .resource::<Work>()
-                .refine(&RAINING, async move { job.lay() }),
+                .refine(&RAINING, off_frame(move |off| job.lay(off))),
         );
     }
 
@@ -868,16 +870,19 @@ impl FallingRain {
         let span = SHELTER_CELL.0 * SHELTER_SIDE as f64;
         let window = Rect::new(corner, Size::new(span, span));
         let shelters = shelters.clone();
-        let laying = world.resource::<Work>().spawn(&SHELTERING, async move {
-            let mut tops = vec![OPEN_TOP; SHELTER_SIDE * SHELTER_SIDE];
-            for chunk in shelters.reaching(window) {
-                for sheltering in chunk.iter() {
-                    sheltering.lay(&mut tops, corner);
+        let laying = world.resource::<Work>().spawn(
+            &SHELTERING,
+            off_frame(move |off| {
+                let mut tops = vec![OPEN_TOP; SHELTER_SIDE * SHELTER_SIDE];
+                for chunk in shelters.reaching(window, off) {
+                    for sheltering in chunk.iter() {
+                        sheltering.lay(&mut tops, corner);
+                    }
                 }
-            }
-            shelters.lay_built(&mut tops, corner);
-            (corner, tops)
-        });
+                shelters.lay_built(&mut tops, corner);
+                (corner, tops)
+            }),
+        );
         self.sheltering = Some(laying);
     }
 

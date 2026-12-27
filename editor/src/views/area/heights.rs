@@ -12,7 +12,7 @@ use engine::core::ground::{
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{CellPos, Degrees, GROUND_ORIGIN, GridSize, GroundCell, Meters};
 use engine::core::work::OffFrame;
-use engine::systems::area::{self, Area, AreaDef, AreaModule};
+use engine::systems::area::{self, AreaDef, AreaModule, AreaReads};
 use image::{DynamicImage, ImageFormat};
 use rayon::prelude::*;
 
@@ -378,7 +378,7 @@ impl HeightReview {
         (content, reader): (&Content, &FolderReader),
         picture: &HeightPicture,
         settings: &HeightSettings,
-        stood: Option<&Area>,
+        stood: Option<AreaReads<'_>>,
     ) -> HeightReview {
         let extent = HeightExtent::of(area, picture, settings);
         let mut review = HeightReview {
@@ -420,7 +420,7 @@ pub fn review(
     let stood = (content.by_path::<AreaDef>(bundle))
         .and_then(|id| laid(id.get(&content), picture, settings))
         .and_then(|laid| area::picture_of(&content, &laid, area::Kept::All, off));
-    let stood = stood.as_ref().map(|picture| picture.area.as_ref());
+    let stood = stood.as_ref().map(|picture| picture.area.whole(off));
     let of = (&content, reader.as_ref());
     Ok(HeightReview::of(&area, of, picture, settings, stood))
 }
@@ -594,7 +594,8 @@ impl<'a> Laying<'a> {
 }
 
 /// How steep the steepest of `ground` of `area` is, and the share of it bodies can't climb.
-fn steepness(area: &Area, ground: Rect<Meters>) -> (Degrees, f64) {
+fn steepness(on: AreaReads<'_>, ground: Rect<Meters>) -> (Degrees, f64) {
+    let area = on.area();
     let cells = |low: f64, high: f64| {
         let (first, last) = ((low + 0.5).floor() as i32, (high + 0.5).floor() as i32);
         let step = ((f64::from(last - first) / STEEP_CELLS).ceil() as usize).max(1);
@@ -611,8 +612,7 @@ fn steepness(area: &Area, ground: Rect<Meters>) -> (Degrees, f64) {
                 .fold((0.0f32, 0usize), |(most, steep), column| {
                     let cell = CellPos::new(column, row);
                     let slope = (area.heights.steepest_in(cell, GridSize::new(1, 1)))[0];
-                    let barred =
-                        slope > area.max_slope && area.too_steep_at(cell.center()).is_some();
+                    let barred = slope > area.max_slope && on.too_steep_at(cell.center()).is_some();
                     (most.max(slope.0), steep + usize::from(barred))
                 })
         })

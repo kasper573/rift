@@ -719,6 +719,7 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
 
     let content = sim.content().clone();
     let town = standing_in(&content);
+    town.heights.warm(town.size.bounds());
     let ground = GroundHeights {
         heights: town.heights.clone(),
         liquid: town.liquid.clone(),
@@ -1013,6 +1014,7 @@ fn a_move_by_a_skill_lands_where_its_mover_could_walk_within_its_reach() {
 
     let content = sim.content().clone();
     let town = standing_in(&content);
+    town.heights.warm(town.size.bounds());
     sim.world.insert_resource(GroundHeights {
         heights: town.heights.clone(),
         liquid: town.liquid.clone(),

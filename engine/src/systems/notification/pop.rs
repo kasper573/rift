@@ -485,7 +485,7 @@ impl Pops {
             }
             let drawn = window
                 .zip(origin(world, pop.actor))
-                .zip(compiled_shader(world, pop.shader));
+                .zip(compiled_shader(world, &content, pop.shader));
             let Some(((window, origin), compiled)) = drawn else {
                 for piece in pieces.into_iter().flatten() {
                     hide(world, piece);

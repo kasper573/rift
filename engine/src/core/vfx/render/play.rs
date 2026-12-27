@@ -457,7 +457,7 @@ const ON_SURFACE: f32 = 1.0;
 const ON_GROUND: f32 = 2.0;
 
 fn draw_shape(world: &mut World, cx: &Cx, mesh: &ShaderLayer, local: Seconds, life: f32) {
-    let Some(shader) = compiled_shader(world, mesh.shader) else {
+    let Some(shader) = compiled_shader(world, cx.content, mesh.shader) else {
         clear(world, cx.entity, cx.index);
         return;
     };
@@ -695,7 +695,7 @@ fn draw_coat(
     life: f32,
     local: Seconds,
 ) {
-    let Some(compiled) = compiled_shader(world, coat.shader) else {
+    let Some(compiled) = compiled_shader(world, cx.content, coat.shader) else {
         clear(world, cx.entity, cx.index);
         return;
     };
@@ -776,7 +776,7 @@ fn draw_ground(
     life: f32,
     local: Seconds,
 ) {
-    let Some(compiled) = compiled_shader(world, ground.shader) else {
+    let Some(compiled) = compiled_shader(world, cx.content, ground.shader) else {
         clear(world, cx.entity, cx.index);
         return;
     };

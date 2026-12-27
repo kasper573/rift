@@ -636,11 +636,9 @@ fn step(world: &mut World) {
         let taking = &mut *taking;
         match &mut taking.stage {
             Stage::Empty => {
-                if let Some((bodies, stood)) = set_up(world, &content, &taking.shot, &taking.image)
-                {
-                    taking.stage = Stage::Standing { bodies, frames: 0 };
-                    taking.stood = Some(stood);
-                }
+                let (bodies, stood) = set_up(world, &content, &taking.shot, &taking.image);
+                taking.stage = Stage::Standing { bodies, frames: 0 };
+                taking.stood = Some(stood);
             }
             Stage::Standing { bodies, frames } => {
                 let mut all = true;
@@ -789,22 +787,18 @@ fn done(world: &mut World, stood_after_frames: Option<u32>) {
     world.write_message(AppExit::Success);
 }
 
-/// Stands the shot's area and its bodies and points the camera, once the area's cover shaders are
-/// compiled.
+/// Stands the shot's area and its bodies and points the camera.
 fn set_up(
     world: &mut World,
     content: &Content,
     shot: &Shot,
     image: &Handle<Image>,
-) -> Option<(Vec<Body>, Stood)> {
+) -> (Vec<Body>, Stood) {
     let area_id = content
         .by_path::<AreaDef>(&shot.area)
         .unwrap_or_else(|| panic!("no area {}", shot.area));
     let picture = wait_for(|off| area::picture(content, Pictured::Area(area_id), Kept::All, off))
         .unwrap_or_else(|| panic!("{} does not picture", shot.area));
-    if !scenery::shaders_ready(world, content, &picture.area) {
-        return None;
-    }
     let look = *world.resource::<Look>();
     let view = shot.arrive.map_or(shot.view, |arrive| arrive.from);
     origin::move_origin(world, RenderOrigin::around(view.looked_at()));
@@ -858,7 +852,7 @@ fn set_up(
         .iter()
         .map(|standing| standing.stand(world, content, &picture.area.heights))
         .collect();
-    Some((bodies, stood))
+    (bodies, stood)
 }
 
 /// Tells the scenery where the view stands and how far around it to stand.

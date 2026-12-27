@@ -1,11 +1,12 @@
 use bevy::prelude::*;
 use engine::core::ground::{
-    GroundSize, Heightfield, LiquidFalls, SAMPLES_PER_METER, shore_distances,
+    GroundSize, HeightReads, Heightfield, LiquidFalls, SAMPLES_PER_METER, shore_distances,
 };
 use engine::core::render::world::cover::{Patch, Place, Spread, strew_places};
 use engine::core::render::world::liquid::{SHORE_BACK, SHORE_REACH};
 use engine::core::render::world::lod::GRAIN_PIXELS;
 use engine::core::units::{GROUND_ORIGIN, Meters};
+use engine::core::work::NoFrames;
 use testkit::HEIGHTS;
 
 const SIZE: GroundSize = GroundSize {
@@ -29,7 +30,7 @@ fn slope() -> Heightfield {
     })
 }
 
-fn patch<'a>(heights: &'a Heightfield, share: &'a dyn Fn(u32, u32) -> f32) -> Patch<'a> {
+fn patch<'a>(heights: HeightReads<'a>, share: &'a dyn Fn(u32, u32) -> f32) -> Patch<'a> {
     let (columns, rows) = SIZE.paint_pixels();
     Patch {
         heights,
@@ -136,6 +137,8 @@ fn liquid_tells_how_far_it_lies_from_the_shoreline_where_the_ground_comes_throug
 #[test]
 fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
     let heights = slope();
+    let waits = NoFrames::default();
+    let ground = heights.whole(waits.off());
     let full = |_: u32, _: u32| 1.0;
     let spread = Spread {
         piece: 1,
@@ -143,7 +146,7 @@ fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
         size: (0.5, 2.0),
         color: (DARK, LIGHT),
     };
-    let places = strew_places(&patch(&heights, &full), &spread, 3);
+    let places = strew_places(&patch(ground, &full), &spread, 3);
     let whole = (SIZE.width * SIZE.height) as f32;
     assert!(
         (places.len() as f32 - whole).abs() <= whole * 0.1,
@@ -172,12 +175,12 @@ fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
         "each copy has a seed of its own"
     );
     assert_eq!(
-        strew_places(&patch(&heights, &full), &spread, 3),
+        strew_places(&patch(ground, &full), &spread, 3),
         places,
         "the same seed strews alike"
     );
     let half = |column: u32, _: u32| if column < 16 { 1.0 } else { 0.0 };
-    let painted = strew_places(&patch(&heights, &half), &spread, 3);
+    let painted = strew_places(&patch(ground, &half), &spread, 3);
     assert!(
         !painted.is_empty()
             && painted
@@ -190,6 +193,8 @@ fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
 #[test]
 fn a_packed_crowd_seen_from_afar_thins_to_a_copy_a_grain_covering_as_much() {
     let heights = slope();
+    let waits = NoFrames::default();
+    let ground = heights.whole(waits.off());
     let full = |_: u32, _: u32| 1.0;
     let spread = Spread {
         piece: 1,
@@ -197,7 +202,7 @@ fn a_packed_crowd_seen_from_afar_thins_to_a_copy_a_grain_covering_as_much() {
         size: (1.0, 1.0),
         color: (DARK, LIGHT),
     };
-    let places = strew_places(&patch(&heights, &full), &spread, 3);
+    let places = strew_places(&patch(ground, &full), &spread, 3);
     let extent = 0.5;
     let packed = 1.5 * GRAIN_PIXELS / extent;
     let apart = packed / spread.per_square_meter.sqrt();
@@ -205,7 +210,7 @@ fn a_packed_crowd_seen_from_afar_thins_to_a_copy_a_grain_covering_as_much() {
         spread.told_apart(extent, packed * 2.0) && !spread.told_apart(extent, packed),
         "copies wide enough to tell apart but packed closer than the grain aren't told apart"
     );
-    let thinned = strew_places(&patch(&heights, &full), &spread.grained(extent, packed), 3);
+    let thinned = strew_places(&patch(ground, &full), &spread.grained(extent, packed), 3);
     let covered =
         |places: &[Place]| -> f32 { places.iter().map(|place| place.scale.powi(2)).sum() };
     let cover_share = covered(&thinned) / covered(&places);

@@ -201,10 +201,10 @@ pub fn install(app: &mut App, driver: std::net::SocketAddr) {
     let socket = socket::ProbeSocket::connect(driver, {
         let game = game.clone();
         let mut answers = GameAnswers::default();
-        move |line| {
+        move |line, off| {
             let content = loaded(&game);
             let question = read_question(&content, line)?;
-            Ok(answers.answer(&content, &question))
+            Ok(answers.answer(&content, &question, off))
         }
     });
     app.insert_non_send(Probe {
@@ -1590,6 +1590,7 @@ fn drawn_body(world: &World, entity: Entity, view: Option<&ProbeView>) -> Option
                 .map_or(Meters(0.0), |tag| {
                     area::load(world.resource::<Content>(), tag.area)
                         .heights
+                        .at_hand()
                         .height_at(drawn)
                 })
         },

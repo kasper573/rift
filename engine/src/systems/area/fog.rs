@@ -9,14 +9,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::{ContentProblem, Loading};
 use crate::core::geometry::GroundPiece;
-use crate::core::ground::{Heightfield, LiquidSurface};
+use crate::core::ground::{HeightReads, Heightfield, LiquidReads, LiquidSurface};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rgb};
 use crate::core::render::RenderOrigin;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::haze::{HazeBank, HazeBox, HazeShape};
 use crate::core::units::Meters;
-use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask, off_frame};
 use crate::systems::GameSettings;
 use crate::systems::area::group::SceneOf;
 use crate::systems::area::sky::SkyCondition;
@@ -125,7 +125,7 @@ impl FogBank {
     /// The lowest that `ground` and `liquid` lie within the bank, as near as a walk along its edge
     /// and across it at every `FLOOR_STEPS`th of its width and its length finds, read no finer
     /// than the walk's step.
-    pub fn floor(&self, ground: &Heightfield, liquid: &LiquidSurface) -> Meters {
+    pub fn floor(&self, ground: HeightReads<'_>, liquid: LiquidReads<'_>) -> Meters {
         let bounds = self.over.bounds();
         let (low, size) = (bounds.min(), bounds.size);
         let step = Meters(size.width.min(size.height) / f64::from(FLOOR_STEPS));
@@ -176,12 +176,13 @@ impl LaidFog {
             },
             Lying::Unasked => {
                 let (bank, ground, liquid) = (self.bank.clone(), ground.clone(), liquid.clone());
-                *lying = Lying::Working(work.spawn(&LAYING, async move {
-                    FogLie {
-                        floor: bank.floor(&ground, &liquid),
+                *lying = Lying::Working(work.spawn(
+                    &LAYING,
+                    off_frame(move |off| FogLie {
+                        floor: bank.floor(ground.whole(off), liquid.whole(off)),
                         shape: HazeShape::of(&bank.over),
-                    }
-                }));
+                    }),
+                ));
                 None
             }
         }

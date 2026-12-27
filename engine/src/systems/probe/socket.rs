@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use bevy::app::AppExit;
 use serde::de::DeserializeOwned;
 
+use crate::core::work::{OffFrame, service, wait_for};
+
 /// The driver asks with a line and waits for its answer: a frame after it answers a question of
 /// `Q`, and any other line is answered on the socket's own thread.
 pub struct ProbeSocket<Q> {
@@ -31,7 +33,7 @@ impl<Q: DeserializeOwned + Send + 'static> ProbeSocket<Q> {
     /// driver is at fault then, and nothing it asks after that is heard.
     pub fn connect(
         driver: SocketAddr,
-        mut otherwise: impl FnMut(&str) -> Result<String, String> + Send + 'static,
+        mut otherwise: impl FnMut(&str, &OffFrame) -> Result<String, String> + Send + 'static,
     ) -> ProbeSocket<Q> {
         let stream = TcpStream::connect(driver)
             .unwrap_or_else(|error| panic!("the probe's driver at {driver}: {error}"));
@@ -47,7 +49,7 @@ impl<Q: DeserializeOwned + Send + 'static> ProbeSocket<Q> {
         let (ask, asked) = channel();
         let ended = Arc::new(OnceLock::new());
         let (thread_answers, ends) = (answers.clone(), ended.clone());
-        crate::core::work::service(move || {
+        service(move || {
             let mut questions = BufReader::new(questions);
             let mut line = String::new();
             // A line cut short is the driver's last: it hung up within it.
@@ -59,7 +61,7 @@ impl<Q: DeserializeOwned + Send + 'static> ProbeSocket<Q> {
                             return;
                         }
                     }
-                    Err(_) => match otherwise(asked) {
+                    Err(_) => match wait_for(|off| otherwise(asked, off)) {
                         Ok(answer) => thread_answers.give(&answer),
                         Err(why) => {
                             bevy::log::error!("the probe's driver asked {asked}: {why}");

@@ -223,7 +223,7 @@ impl OrbitCamera {
             eye: orbit.eye(),
             target: orbit.target,
         }
-        .over(heights, &origin)
+        .over(heights.at_hand(), &origin)
         .transform()
     }
 
@@ -351,7 +351,7 @@ impl AreaCanvas {
     }
 
     pub fn new(screen: ERect, camera: OrbitCamera, area: Arc<Area>) -> AreaCanvas {
-        let ground = area.heights.at_hand();
+        let ground = area.heights.kept_at_hand();
         let transform = camera.transform(&ground);
         let view = view_from(
             transform,
@@ -469,7 +469,7 @@ impl AreaCanvas {
         let on_floor = self.floor.as_ref().and_then(|floor| floor.hit(ray));
         on_floor.or_else(|| {
             ground_hit_through(
-                &self.ground,
+                self.ground.at_hand(),
                 self.area.size.bounds().inflate(0.5, 0.5),
                 ray,
                 self.view.lens(),

@@ -249,7 +249,7 @@ pub(super) fn advance(editor: &mut Editor, ctx: &egui::Context, view_key: &str) 
                     let keep = |path: &[&str]| flags.keep(path);
                     area::picture_of(&content, &area, area::Kept::Only(&keep), off)
                 });
-            let stood = laid.as_ref().map(|laid| laid.area.as_ref());
+            let stood = laid.as_ref().map(|laid| laid.area.whole(off));
             let review = HeightReview::of(&read, (&content, &reader), picture, settings, stood);
             Preview {
                 review,

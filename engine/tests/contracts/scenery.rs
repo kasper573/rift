@@ -137,14 +137,14 @@ fn held(app: &App) -> Held {
     }
 }
 
-/// A client's world drawing `game`'s field, written to `folder`, its shaders compiled.
+/// A client's world drawing `game`'s field, written to `folder`.
 fn client(game: Game, folder: &Path) -> (App, Arc<Area>) {
     let (content, area) = picture(game, folder);
-    (client_of(&content, &area, folder), area)
+    (client_of(&content, folder), area)
 }
 
-/// A client's world to draw `area` of `content`, a game kept in `folder`, in, its shaders compiled.
-pub fn client_of(content: &Content, area: &Area, folder: &Path) -> App {
+/// A client's world to draw areas of `content`, a game kept in `folder`, in.
+pub fn client_of(content: &Content, folder: &Path) -> App {
     let mut app = App::new();
     engine::core::assets::serve_folder(&mut app, folder);
     app.add_plugins((
@@ -174,10 +174,7 @@ pub fn client_of(content: &Content, area: &Area, folder: &Path) -> App {
     .insert_resource(content.clone());
     app.finish();
     app.cleanup();
-    settle(&mut app, |app| {
-        let world = app.world();
-        scenery::shaders_ready(world, world.resource::<Content>(), area)
-    });
+    app.update();
     app
 }
 
@@ -231,8 +228,7 @@ pub fn settle(app: &mut App, done: impl FnMut(&mut App) -> bool) {
 
 /// A run of edits, each made while the scenery works out the one before, shows every one of them in
 /// its turn and ends on the last: none keeps the scenery from the others, however fast they come.
-/// Only one drawn by code the world has since replaced is passed over, for the last, as the world
-/// holds the shaders of one game alone.
+/// Each is drawn by its own code, the world going on with the edits after it meanwhile.
 #[test]
 fn a_run_of_edits_shows_each_in_turn_and_ends_on_the_last() {
     let field = |at: u32, code: u32| {
@@ -278,8 +274,40 @@ fn a_run_of_edits_shows_each_in_turn_and_ends_on_the_last() {
         }
         shown
     };
-    assert_eq!(shown_of(false), [0, 1, 2, 3]);
-    assert_eq!(shown_of(true), [3]);
+    for recoded in [false, true] {
+        assert_eq!(shown_of(recoded), [0, 1, 2, 3], "recoded: {recoded}");
+    }
+}
+
+/// A scenery comes to stand by the shaders of its own game, though the world goes on to a game
+/// without them before it has: an edit that stands it anew is shown whatever is edited next.
+#[test]
+fn a_scenery_comes_to_stand_by_its_own_games_shaders_whatever_the_world_goes_on_to() {
+    let [folder, next] = [(); 2].map(|()| tempfile::tempdir().expect("a scratch folder"));
+    let house = json!({
+        "type": "building", "building": path("building", "house"),
+        "at": { "x": 8.0, "y": 4.0 },
+        "storeys": [{
+            "rooms": [[[0, 0], [16, 0], [16, 12], [0, 12]]],
+            "openings": [{ "at": [8, 0] }],
+        }],
+    });
+    let (mut app, area) = client(housed(json!([house])), folder.path());
+    let bare = strewn_field(SOWN, &Map::open(128, 16), json!([]));
+    let (without, _) = picture(bare, next.path());
+    let content = app.world().resource::<Content>().clone();
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    app.insert_resource(without);
+    let sight = overhead(Pos::new(12.0, 8.0), Meters(64.0), 10.0);
+    scenery::view_from(app.world_mut(), stood, sight);
+    settle(&mut app, |app| {
+        !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+    });
+    assert_eq!(scenery::shortfalls(app.world()).total().missing, 0);
+    assert!(
+        scenery::arena_props(app.world(), stood) > 0,
+        "the house stands"
+    );
 }
 
 /// What stands of an area follows the view: its props and the copies its covers strew stand in

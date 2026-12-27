@@ -43,7 +43,7 @@ pub fn liquids_heard(area: &Area, content: &Content, at: Pos<Meters>) -> Vec<Liq
     // Whoever stands in a liquid hears it from where they stand, however the spots lie.
     for spot in std::iter::once(at).chain(looks) {
         let apart = spot.distance_to(at);
-        let Some(lying) = area.lying_at(spot) else {
+        let Some(lying) = area.at_hand().lying_at(spot) else {
             continue;
         };
         let Some((liquid, sounds)) = sounding.iter().find(|(liquid, _)| *liquid == lying.liquid)
@@ -53,7 +53,7 @@ pub fn liquids_heard(area: &Area, content: &Content, at: Pos<Meters>) -> Vec<Liq
         if apart > sounds.reach.0 {
             continue;
         }
-        let running = sounds.running.is_some() && area.flow_at(content, spot).is_some();
+        let running = sounds.running.is_some() && area.at_hand().flow_at(content, spot).is_some();
         if !running && sounds.still.is_none() {
             continue;
         }

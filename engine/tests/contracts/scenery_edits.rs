@@ -13,8 +13,8 @@ use engine::core::content::{
     Content, ContentRegistry, FolderReader, LoadPurpose, MadeBefore, MemoryFolder, fields_file,
     load_making, table_of, version,
 };
-use engine::core::ground::{self, Heightfield, LiquidSurface};
-use engine::core::math::{Pos, Rng};
+use engine::core::ground::{self, Heightfield, LiquidSurface, RainMap};
+use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::render::world::gpu::impostor::{AtlasKey, LookFromAbove, PlanFromAbove};
 use engine::core::render::world::gpu::kind::KindSeenFromAbove;
 use engine::core::render::world::sky::Daylight;
@@ -27,7 +27,7 @@ use engine::systems::area::scenery::{self, PropKinds, Restood, ShapedGround};
 use engine::systems::area::sky::{Sky, SkyNow};
 use engine::systems::area::stages::{COVER, PROP, RAIN, SKY};
 use engine::systems::area::weather::Wind;
-use engine::systems::area::{Area, LaidModule, PropDef};
+use engine::systems::area::{self, Area, LaidModule, PropDef};
 use engine::systems::liquid::LIQUID;
 use engine::systems::registry;
 use rayon::prelude::*;
@@ -283,6 +283,32 @@ fn what_a_node_set_aside_stands_is_drawn_no_more_and_never_again_where_an_edit_t
         let apart = shown.apart(&Viewed::of(&here.content, disk.path()).shown());
         assert!(apart.is_empty(), "{apart:#?}");
     }
+}
+
+/// Ground a frame reads that isn't at hand is worked out beside the frames by the scenery that
+/// stands on it, whoever read it, so the same read tells it as it is a while after.
+#[test]
+fn ground_read_before_it_is_at_hand_is_put_right_by_the_scenery_on_it() {
+    let disk = tempfile::tempdir().expect("a folder for the game");
+    let size = ground::GroundSize {
+        width: 128,
+        height: ground::MIN_SIDE,
+    };
+    let sheltered = RainMap::from_fn(size, |column, _| f64::from(column % 2));
+    let game = rested(json!([])).tiles("field", area::RAIN, &sheltered);
+    game.write_to(disk.path());
+    let mut here = Viewed::of(&game.load(), disk.path());
+    let area = here.area.clone();
+    let spot = Pos::new(LAMP, 8.0);
+    let under = Rect::new(spot, Size::zero());
+    assert!(
+        !area.rain.is_warm(under),
+        "nothing asked for that ground yet"
+    );
+    area.at_hand().rain_share(spot);
+    settle(&mut here.app, |_| area.rain.is_warm(under));
+    let whole = wait_for(|off| area.whole(off).rain_share(spot));
+    assert_eq!(area.at_hand().rain_share(spot), whole);
 }
 
 /// A field's ground, flat but raised `over` a stretch along its middle.
@@ -778,7 +804,7 @@ struct Viewed {
 impl Viewed {
     fn of(content: &Content, disk: &Path) -> Viewed {
         let area = pictured(content);
-        let mut app = client_of(content, &area, disk);
+        let mut app = client_of(content, disk);
         let handed = HandedOver::of(&mut app);
         hold(&mut app, content);
         let stood = stand(&mut app, &area);
@@ -843,10 +869,6 @@ impl Viewed {
 
     fn stand_in_place(&mut self, area: &Arc<Area>) {
         self.area = area.clone();
-        let content = &self.content;
-        settle(&mut self.app, |app| {
-            scenery::shaders_ready(app.world(), content, area)
-        });
         scenery::despawn(self.app.world_mut(), self.stood);
         self.stood = stand(&mut self.app, area);
     }

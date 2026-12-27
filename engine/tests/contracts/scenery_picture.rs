@@ -2222,13 +2222,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     }
     app.finish();
     app.cleanup();
-    assert!(
-        settle(&mut app, Duration::from_secs(120), |app| {
-            let world = app.world();
-            scenery::shaders_ready(world, world.resource::<Content>(), &area)
-        }),
-        "the shaders compile"
-    );
+    app.update();
     let world = app.world_mut();
     let mut image = Image::new_target_texture(SIDE, SIDE, TextureFormat::Rgba8UnormSrgb, None);
     image.sampler = ImageSampler::linear();

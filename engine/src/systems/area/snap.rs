@@ -14,7 +14,7 @@ use bevy::prelude::*;
 
 use crate::core::content::gltf::ModelTop;
 use crate::core::content::{Content, pieces_of};
-use crate::core::ground::{Heightfield, LiquidSurface, StoodOn};
+use crate::core::ground::{HeightReads, LiquidReads, StoodOn};
 use crate::core::math::{Pos, Rect};
 use crate::core::render::WorldPlace;
 use crate::core::render::world::lids::{StoodFace, StoodModel};
@@ -96,7 +96,7 @@ impl SnapSurfaces {
     /// one that snaps rests on what lies under its model.
     pub fn stand(
         &self,
-        (heights, liquid): (&Heightfield, &LiquidSurface),
+        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
         placed: &PropPlacement,
     ) -> WorldPlace {
         let laid = self.laid((heights, liquid), placed);
@@ -139,7 +139,7 @@ impl SnapSurfaces {
     /// ground of `heights` under the liquid of `liquid`.
     pub fn floors_over(
         &self,
-        (heights, liquid): (&Heightfield, &LiquidSurface),
+        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
         stretch: Rect<Meters>,
     ) -> impl Iterator<Item = StoodModel> {
         (self.index.within(stretch)).map(move |index| {
@@ -180,7 +180,7 @@ impl SnapSurfaces {
     /// or not, so standing it there makes no finer tile of either.
     pub fn stand_from_afar(
         &self,
-        (heights, liquid): (&Heightfield, &LiquidSurface),
+        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
         placed: &PropPlacement,
         spacing: Meters,
     ) -> WorldPlace {
@@ -203,7 +203,7 @@ impl SnapSurfaces {
     /// looking up under it; and never under the ground.
     fn rest_at(
         &self,
-        (heights, liquid): (&Heightfield, &LiquidSurface),
+        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
         ground: DVec2,
         foot: f64,
     ) -> f64 {
@@ -243,7 +243,7 @@ impl SnapSurfaces {
     /// above the liquid's surface there for a prop afloat.
     fn laid(
         &self,
-        (heights, liquid): (&Heightfield, &LiquidSurface),
+        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
         placed: &PropPlacement,
     ) -> Meters {
         let under = self.under(heights, placed.at);
@@ -256,7 +256,7 @@ impl SnapSurfaces {
     }
 
     /// How high what a prop standing at `at` stands on lies: a deck laid there, or the ground.
-    fn under(&self, heights: &Heightfield, at: Pos<Meters>) -> Meters {
+    fn under(&self, heights: HeightReads<'_>, at: Pos<Meters>) -> Meters {
         match self.decks.deck_at(at) {
             Some((_, deck)) => deck.height_at(at),
             None => heights.height_at(at),

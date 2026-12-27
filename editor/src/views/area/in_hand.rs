@@ -34,7 +34,7 @@ pub(super) fn of<'a>(editor: &Editor, view_key: &str, frame: &'a AreaFrame) -> &
         if nodes.is_empty() {
             return InHand::default();
         }
-        (frame.area()).in_hand(&frame.content, &frame.picture.placed, &nodes)
+        (frame.area().at_hand()).in_hand(&frame.content, &frame.picture.placed, &nodes)
     })
 }
 
@@ -96,7 +96,7 @@ pub(super) fn corners(frame: &AreaFrame, held: &InHand) -> Vec<egui::Pos2> {
 /// Where a prop not laid yet stands on the ground of the area.
 fn stands(frame: &AreaFrame, placed: &PropPlacement) -> WorldPlace {
     let area = frame.area();
-    (area.snap_surfaces).stand((&area.heights, &area.liquid), placed)
+    (area.snap_surfaces).stand((area.heights.at_hand(), area.liquid.at_hand()), placed)
 }
 
 fn place_of(piece: &BuiltPiece) -> WorldPlace {

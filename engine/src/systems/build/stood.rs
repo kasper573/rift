@@ -22,7 +22,7 @@ use crate::core::audio::playback::SfxId;
 use crate::core::carve::CarveAxis;
 use crate::core::content::{Content, ContentScope, RowCheck, serial, with_content};
 use crate::core::ground::{
-    ClimbEnd, ClimbLine, Deck, Groundwork, Heightfield, LaysGroundwork, UpperFloor,
+    ClimbEnd, ClimbLine, Deck, Groundwork, HeightReads, LaysGroundwork, UpperFloor,
 };
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::render::world::gpu::arena::Housed;
@@ -406,7 +406,7 @@ impl LaidBuilding {
 
     /// How high its ground floor lies on ground of `floored` heights: where it says, or else as
     /// high as that ground under its middle.
-    pub fn foot(&self, floored: &Heightfield) -> Meters {
+    pub fn foot(&self, floored: HeightReads<'_>) -> Meters {
         self.base
             .unwrap_or_else(|| floored.height_at(self.middle()))
     }
@@ -1664,7 +1664,7 @@ fn span(outline: &[DVec2]) -> (DVec2, DVec2) {
 /// shell its ground storey's rooms make, and comes back to the ground as it lay over the skirt
 /// of its kind's floor.
 impl LaysGroundwork for LaidBuilding {
-    fn groundwork(&self, content: &Content, floored: &Heightfield) -> Vec<Groundwork> {
+    fn groundwork(&self, content: &Content, floored: HeightReads<'_>) -> Vec<Groundwork> {
         let plan = BuildingPlan::of(content, self);
         let height = self.foot(floored);
         let skirt = plan.def.floor.get(content).skirt;

@@ -45,6 +45,7 @@ use engine::core::units::{
 };
 use engine::core::vfx::standing::StandingVfx;
 use engine::core::vfx::{VfxDef, VfxId};
+use engine::core::work::NoFrames;
 use engine::systems::actor::Hitbox;
 use engine::systems::actor::held::{HandsAtWork, Held, ToolInHand};
 use engine::systems::actor::render::{self, Puppet, RenderActor};
@@ -182,6 +183,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liq
         let east = f64::from(column) / f64::from(SAMPLES_PER_METER);
         Meters(if east < shore { 2.0 } else { -5.0 })
     });
+    heights.warm(size.bounds());
     let content = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
         .hero("field", 2.0, 2.0)
@@ -437,6 +439,7 @@ fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
 /// Over rough ground it glides: it keeps over the ground without following every bump of it.
 #[test]
 fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
+    let waits = NoFrames::default();
     let heights = hill();
     let preferences = &CameraPreferences::default();
     let beside = Pos::new(16.0, 6.0);
@@ -466,7 +469,12 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
         for zoomed_out in [false, true] {
             let mut rig = asked_of(beside, turned, zoomed_out);
             let asked = rig.eye();
-            rig.stand_over(&heights, &ORIGIN, Seconds(1.0 / 60.0), preferences);
+            rig.stand_over(
+                heights.whole(waits.off()),
+                &ORIGIN,
+                Seconds(1.0 / 60.0),
+                preferences,
+            );
             let eye = rig.eye();
             assert!(
                 cleared(rig.target(), eye),
@@ -489,7 +497,12 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
             rig.look_at(&ORIGIN, open, heights.height_at(open) + Meters(1.0));
             rig.turn(Degrees(away - turned));
             rig.ease(Seconds(60.0), preferences);
-            rig.stand_over(&heights, &ORIGIN, Seconds(60.0), preferences);
+            rig.stand_over(
+                heights.whole(waits.off()),
+                &ORIGIN,
+                Seconds(60.0),
+                preferences,
+            );
             let asked = asked_of(open, away, zoomed_out).eye();
             assert!(
                 rig.eye().abs_diff_eq(asked, 1e-3),
@@ -517,7 +530,7 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
         );
         let height = rough.height_at(at) + Meters(1.0);
         rig.look_at(&ORIGIN, at, height);
-        rig.stand_over(&rough, &ORIGIN, frame, preferences);
+        rig.stand_over(rough.whole(waits.off()), &ORIGIN, frame, preferences);
         let eye = rig.eye();
         assert!(
             over(rig.target(), eye)
@@ -531,7 +544,7 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
             pitch: framing.lowest_pitch.radians(),
             distance: framing.zooms.middle,
         };
-        let held = following.least_pitch_over(&rough, &ORIGIN, Meters(1.0));
+        let held = following.least_pitch_over(rough.whole(waits.off()), &ORIGIN, Meters(1.0));
         followed.push(following.pitch.0.max(held.0));
     }
     let roughest = |pitches: &[f32]| {
@@ -553,6 +566,7 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
 
 #[test]
 fn the_pointer_ray_lands_where_the_ground_shows() {
+    let waits = NoFrames::default();
     let heights = hill();
     let bounds = SIZE.bounds();
     let spots = [
@@ -573,10 +587,14 @@ fn the_pointer_ray_lands_where_the_ground_shows() {
                 .unwrap_or_else(|| {
                     panic!("{name} is in view with the camera turned {turned}° tilted {tilted}°")
                 });
-            let landed =
-                ground_hit(&heights, bounds, ORIGIN.ray(view.ray(shown))).unwrap_or_else(|| {
-                    panic!("the ray through {name} lands, turned {turned}° tilted {tilted}°")
-                });
+            let landed = ground_hit(
+                heights.whole(waits.off()),
+                bounds,
+                ORIGIN.ray(view.ray(shown)),
+            )
+            .unwrap_or_else(|| {
+                panic!("the ray through {name} lands, turned {turned}° tilted {tilted}°")
+            });
             assert!(
                 landed.distance(at) < Meters(0.05),
                 "pointing at {name} turned {turned}° landed {landed:?}, not {at:?}"
@@ -596,7 +614,7 @@ fn the_pointer_ray_lands_where_the_ground_shows() {
         let ground = ORIGIN.world_point(at, lowland.height_at(at));
         let eye = ground + Vec3::new(60.0, 2400.0, 40.0);
         let ray = Ray3d::new(eye, Dir3::new(ground - eye).expect("a heading"));
-        let landed = ground_hit(&lowland, bounds, ORIGIN.ray(ray))
+        let landed = ground_hit(lowland.whole(waits.off()), bounds, ORIGIN.ray(ray))
             .unwrap_or_else(|| panic!("the ray from far above {name} lands"));
         assert!(
             landed.distance(at) < Meters(0.05),
@@ -607,6 +625,7 @@ fn the_pointer_ray_lands_where_the_ground_shows() {
 
 #[test]
 fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
+    let waits = NoFrames::default();
     // Three tiles by two of rolling ground, read from its files as play reads it.
     let size = GroundSize {
         width: 600,
@@ -659,7 +678,7 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
 
     let agree = |heights: &Heightfield, held: &str| {
         for ray in &rays {
-            let found = ground_hit(heights, bounds, ORIGIN.ray(*ray));
+            let found = ground_hit(heights.whole(waits.off()), bounds, ORIGIN.ray(*ray));
             let marched = marched(heights, bounds, *ray);
             match (found, marched) {
                 (Some(found), Some(marched)) => assert!(
@@ -1840,7 +1859,6 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_liq
     };
     let footstep = area::load(&content, field)
         .footstep_at(walker)
-        .copied()
         .expect("the field's ground has a footstep");
     let of = |at: Pos<Meters>| -> Vec<SfxId> {
         heard

@@ -15,7 +15,7 @@ use crate::core::content::{
     fields_file, pieces_of, serial, without_extension,
 };
 use crate::core::geometry::{Capsule, corners, inside_outline};
-use crate::core::ground::{Heightfield, LiquidSurface};
+use crate::core::ground::{HeightReads, Heightfield, LiquidReads, LiquidSurface};
 use crate::core::math::{Offset, Pos, Rect, Rgb, Rng, Size, smoothstep};
 use crate::core::render::world::gpu::arena::ColorVariety;
 use crate::core::script::behaviour::behaving;
@@ -23,6 +23,7 @@ use crate::core::script::{Behaving, Bind, Facts, OwnerRow, ScriptSite, Vocabular
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters, Seconds};
 use crate::core::vfx::VfxPlay;
+use crate::core::work::wait_for;
 use crate::systems::area::automatic::{SKIP_REACH, nearest_pieces};
 use crate::systems::area::lighting::{self, PointLightDef};
 use crate::systems::area::material::MaterialId;
@@ -1147,7 +1148,7 @@ impl StrewClearing {
         content: &Content,
         placed: impl IntoIterator<Item = &'a PropPlacement>,
         strewn: impl IntoIterator<Item = PropId>,
-        (heights, liquid): (&Heightfield, &LiquidSurface),
+        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
         laid: Vec<Vec<Pos<Meters>>>,
     ) -> StrewClearing {
         let taken: Vec<Vec<Pos<Meters>>> = placed
@@ -1172,7 +1173,8 @@ impl StrewClearing {
             taken,
             index,
             strewn,
-            ground: (!liquid.is_dry()).then(|| (heights.clone(), liquid.clone())),
+            ground: (!liquid.grid().is_dry())
+                .then(|| (heights.grid().clone(), liquid.grid().clone())),
             left_out: Vec::new(),
         }
     }
@@ -1185,10 +1187,9 @@ impl StrewClearing {
     /// Whether a prop strewn at `placed` grows there: clear of the ground taken, and where liquid
     /// lies over the ground, only as `wades` lets it.
     pub fn lets_grow(&self, placed: &PropPlacement, wades: &Wades) -> bool {
-        let depth = self.ground.as_ref().and_then(|(heights, liquid)| {
-            liquid
-                .surface_over(heights, placed.at)
-                .map(|surface| Meters(surface.0 - heights.height_at(placed.at).0))
+        let depth = self.depth_at(|heights, liquid| {
+            let surface = liquid.surface_over(heights, placed.at)?;
+            Some(Meters(surface.0 - heights.height_at(placed.at).0))
         });
         wades.grows(placed.at, depth) && self.keeps_clear(placed)
     }
@@ -1201,12 +1202,23 @@ impl StrewClearing {
         wades: &Wades,
         spacing: Meters,
     ) -> bool {
-        let depth = self.ground.as_ref().and_then(|(heights, liquid)| {
-            liquid
-                .surface_over_spacing(heights, placed.at, spacing)
-                .map(|surface| Meters(surface.0 - heights.height_at_spacing(placed.at, spacing).0))
+        let depth = self.depth_at(|heights, liquid| {
+            let surface = liquid.surface_over_spacing(heights, placed.at, spacing)?;
+            Some(Meters(
+                surface.0 - heights.height_at_spacing(placed.at, spacing).0,
+            ))
         });
         wades.grows(placed.at, depth) && self.keeps_clear(placed)
+    }
+
+    /// How deep the liquid stands where something grows, as `read` reads it: whole, since what
+    /// grows is worked out once and kept, whoever first asks for it.
+    fn depth_at(
+        &self,
+        read: impl FnOnce(HeightReads<'_>, LiquidReads<'_>) -> Option<Meters>,
+    ) -> Option<Meters> {
+        let (heights, liquid) = self.ground.as_ref()?;
+        wait_for(|off| read(heights.whole(off), liquid.whole(off)))
     }
 
     /// The footprint of `prop`, where patches or stands strew it.

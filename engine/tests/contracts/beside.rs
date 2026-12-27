@@ -7,7 +7,7 @@ use rayon::prelude::*;
 #[test]
 fn work_begun_beside_the_tick_runs_to_its_end_however_much_is_begun_at_once() {
     let jobs: Vec<_> = (0..JOBS)
-        .map(|job| par::begin_beside(move || deep(job)))
+        .map(|job| par::begin_beside(move |_| deep(job)))
         .collect();
     let done: Vec<u64> = jobs.into_iter().map(|job| job.wait()).collect();
     let expected: Vec<u64> = (0..JOBS).map(|job| job + PARTS * (PARTS - 1) / 2).collect();
