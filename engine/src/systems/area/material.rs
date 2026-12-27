@@ -103,6 +103,11 @@ impl MaterialDef {
         let drawn_by = self.drawn_by.as_ref();
         drawn_by.map_or(Meters(0.0), |drawn_by| drawn_by.reach(content))
     }
+
+    /// Whether its shader moves the shape it is on from moment to moment.
+    pub fn moves(&self, content: &Content) -> bool {
+        (self.drawn_by.as_ref()).is_some_and(|drawn_by| drawn_by.shader.get(content).moves())
+    }
 }
 
 impl ContentFile for MaterialDef {

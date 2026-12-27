@@ -47,8 +47,6 @@ struct Prop {
     half_x: f32,
     half_y: f32,
     half_z: f32,
-    impostor_command: u32,
-    proxy_command: u32,
     // How translucent its materials are at most, which lights its leaves from behind as the
     // model's are lit.
     translucency: f32,

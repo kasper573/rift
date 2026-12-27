@@ -1282,6 +1282,59 @@ fn a_vfx_shader_is_held_to_its_source_its_parameters_and_the_layers_that_fill_th
 }
 
 #[test]
+fn a_shader_that_moves_the_prop_it_draws_says_how_far() {
+    let drawn = "fn vfx(uv: vec2<f32>) -> vec4<f32> {\n    return sample(uv);\n}\n";
+    let swaying = |by: &str| {
+        format!(
+            "{drawn}fn sway(world: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {{\n    return {by};\n}}\n"
+        )
+    };
+    let load = |reach: Option<&str>, code: &str| {
+        let mut fields = json!({
+            "stage": "prop",
+            "params": { "spread": { "default": 0.0, "min": 0.0, "max": 1.0 } },
+        });
+        if let Some(reach) = reach {
+            fields["reach"] = json!(reach);
+        }
+        Game::new().shader_with("swaying", fields, code).try_load()
+    };
+    let still = [
+        "world",
+        "world + vec3<f32>(params.spread, 0.0, 0.0) * tint().r",
+    ];
+    for by in still {
+        if let Err(report) = load(None, &swaying(by)) {
+            panic!("{by} moves nothing: {report}");
+        }
+    }
+    let by_a_helper = format!(
+        "{}fn lifted(world: vec3<f32>) -> vec3<f32> {{\n    return world + vec3<f32>(0.0, sin(weather.time), 0.0);\n}}\n",
+        swaying("lifted(world)")
+    );
+    let moving = [
+        swaying("world + vec3<f32>(sin(weather.time), 0.0, 0.0)"),
+        swaying("world + vec3<f32>(sin(globals.time), 0.0, 0.0)"),
+        swaying("world + vec3<f32>(wind_lean(world.xz), 0.0)"),
+        by_a_helper,
+    ];
+    for code in &moving {
+        let report = load(None, code).err().expect("a moving shader is refused");
+        let error = (report.errors.iter())
+            .find(|error| error.problem.rule == "shader doesn't say how far it moves")
+            .unwrap_or_else(|| panic!("told that it moves untold: {report}"));
+        assert!(
+            matches!(error.at, ErrorPlace::Text { .. }),
+            "at the function that moves it: {:?}",
+            error.at
+        );
+        if let Err(report) = load(Some("spread"), code) {
+            panic!("a shader that says how far it moves loads: {report}");
+        }
+    }
+}
+
+#[test]
 fn a_whole_game_has_its_settings_and_something_in_every_slot_that_can_do_the_slots_job() {
     let report = Game::new()
         .remove(SETTINGS_FILE)

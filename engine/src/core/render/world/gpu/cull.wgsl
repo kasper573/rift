@@ -85,6 +85,8 @@ struct CullView {
     clears: u32,
     // How far the subject reaches out from its middle line.
     subject_girth: f32,
+    // How far the lamp whose shadows the view is of shines, in metres: 0 for every other view.
+    range: f32,
 }
 
 
@@ -122,8 +124,6 @@ struct Prop {
     half_x: f32,
     half_y: f32,
     half_z: f32,
-    impostor_command: u32,
-    proxy_command: u32,
     translucency: f32,
     // How far its instances vary in brightness, as a share of its own, and in hue, in radians.
     brightness: f32,
@@ -407,10 +407,10 @@ fn count_instance(index: u32) {
         }
     }
     if sighted.impostor > 0.0 {
-        atomicAdd(&commands.commands[prop.impostor_command].instance_count, 1u);
+        atomicAdd(&commands.commands[impostors_command()].instance_count, 1u);
     }
     if sighted.proxy > 0.0 {
-        atomicAdd(&commands.commands[prop.proxy_command].instance_count, 1u);
+        atomicAdd(&commands.commands[proxies_command()].instance_count, 1u);
     }
 }
 
@@ -434,11 +434,20 @@ fn list_instance(index: u32) {
         }
     }
     if sighted.impostor > 0.0 {
-        list_in(prop.impostor_command, listing(index, sighted.scale, clearing, sighted.impostor * shown));
+        list_in(impostors_command(), listing(index, sighted.scale, clearing, sighted.impostor * shown));
     }
     if sighted.proxy > 0.0 {
-        list_in(prop.proxy_command, listing(index, sighted.scale, clearing, sighted.proxy * shown));
+        list_in(proxies_command(), listing(index, sighted.scale, clearing, sighted.proxy * shown));
     }
+}
+
+// The commands drawing every impostor and every box: the last two.
+fn impostors_command() -> u32 {
+    return arrayLength(&commands.commands) - 2u;
+}
+
+fn proxies_command() -> u32 {
+    return arrayLength(&commands.commands) - 1u;
 }
 
 fn list_in(command: u32, listed: vec4<u32>) {
@@ -733,8 +742,12 @@ fn turned(turn: vec4<f32>, way: vec3<f32>) -> vec3<f32> {
     return way + 2.0 * cross(turn.xyz, cross(turn.xyz, way) + turn.w * way);
 }
 
-// Whether a sphere about `center`, `radius` across, reaches into the view's frustum.
+// Whether a sphere about `center`, `radius` across, reaches into the view's frustum, and for a
+// lamp's view into the lamp's range.
 fn in_frustum(center: vec3<f32>, radius: f32) -> bool {
+    if view.range > 0.0 && distance(center, view.eye) >= view.range + radius {
+        return false;
+    }
     for (var plane = 0u; plane < 6u; plane++) {
         var beyond = radius;
         if plane == 4u {

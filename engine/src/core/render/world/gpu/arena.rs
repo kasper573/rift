@@ -612,6 +612,10 @@ pub enum InstanceChange {
         chunk: u64,
     },
     Moved {
+        chunk: u64,
+        /// The instance as it stood and as it stands now, told from the chunk's anchor.
+        stood: InstanceRecord,
+        record: InstanceRecord,
         offset: u64,
         bytes: Arc<[u8]>,
     },
@@ -641,6 +645,8 @@ pub struct DressedProp {
     pub fades: bool,
     /// How far its shaders draw past its model at most, in the model's metres.
     pub overhang: Meters,
+    /// Whether any of its shaders moves it from moment to moment.
+    pub moves: bool,
     /// How translucent its materials are at most.
     pub translucency: f32,
     /// The atlas it is drawn from afar as a picture of, none for a cover's copy.
@@ -665,16 +671,27 @@ pub struct ColorVariety {
 }
 
 /// What a chunk's instances are, as culling reads them: the box their places fill from its
-/// anchor, the largest scale among them, and each prop among them with its model and how many
-/// instances it has.
+/// anchor, the largest scale among them, and each prop among them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChunkContents {
     pub low: Vec3,
     pub high: Vec3,
     pub largest_scale: f32,
-    pub props: Vec<(u32, ModelKey, u32)>,
+    pub props: Vec<PropInChunk>,
     /// The corner of the ground the chunk's instances are told from.
     pub anchor: Pos<Meters>,
+}
+
+/// A prop among a chunk's instances: its model, how many instances it has there, the box their
+/// places fill from the chunk's anchor, and the largest scale among them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropInChunk {
+    pub prop: u32,
+    pub model: ModelKey,
+    pub instances: u32,
+    pub low: Vec3,
+    pub high: Vec3,
+    pub largest_scale: f32,
 }
 
 impl ChunkContents {
@@ -684,7 +701,7 @@ impl ChunkContents {
         model_of: impl Fn(u32) -> ModelKey,
         anchor: Pos<Meters>,
     ) -> ChunkContents {
-        let mut props: Vec<(u32, ModelKey, u32)> = Vec::new();
+        let mut props: Vec<PropInChunk> = Vec::new();
         let mut place_of: HashMap<u32, usize> = HashMap::new();
         let mut low = Vec3::INFINITY;
         let mut high = Vec3::NEG_INFINITY;
@@ -694,13 +711,22 @@ impl ChunkContents {
             low = low.min(at);
             high = high.max(at);
             largest_scale = largest_scale.max(record.scale);
-            match place_of.get(&record.prop) {
-                Some(&place) => props[place].2 += 1,
-                None => {
-                    place_of.insert(record.prop, props.len());
-                    props.push((record.prop, model_of(record.prop), 1));
-                }
-            }
+            let place = *place_of.entry(record.prop).or_insert_with(|| {
+                props.push(PropInChunk {
+                    prop: record.prop,
+                    model: model_of(record.prop),
+                    instances: 0,
+                    low: at,
+                    high: at,
+                    largest_scale: 0.0,
+                });
+                props.len() - 1
+            });
+            let held = &mut props[place];
+            held.instances += 1;
+            held.low = held.low.min(at);
+            held.high = held.high.max(at);
+            held.largest_scale = held.largest_scale.max(record.scale);
         }
         ChunkContents {
             low,
@@ -708,6 +734,34 @@ impl ChunkContents {
             largest_scale,
             props,
             anchor,
+        }
+    }
+
+    /// Where each prop stands in the chunk.
+    fn stands(&self) -> impl Iterator<Item = Restood> + '_ {
+        self.props.iter().map(|held| Restood {
+            prop: held.prop,
+            anchor: self.anchor,
+            low: held.low,
+            high: held.high,
+            largest_scale: held.largest_scale,
+        })
+    }
+
+    /// Whether the boxes hold where `record` stands, told from the anchor.
+    fn reach_round(&self, record: &InstanceRecord) -> bool {
+        let at = Vec3::from_array(record.position);
+        (self.props.iter())
+            .filter(|held| held.prop == record.prop)
+            .all(|held| at.clamp(held.low, held.high) == at)
+    }
+
+    /// Grows the boxes to hold where `record` stands too.
+    fn grow_round(&mut self, record: &InstanceRecord) {
+        let at = Vec3::from_array(record.position);
+        (self.low, self.high) = (self.low.min(at), self.high.max(at));
+        for held in (self.props.iter_mut()).filter(|held| held.prop == record.prop) {
+            (held.low, held.high) = (held.low.min(at), held.high.max(at));
         }
     }
 }
@@ -781,16 +835,20 @@ impl InstanceArena {
         }))
     }
 
-    /// Stands the `instance`th of `chunk`'s instances as `record` has it, shown as far as it
-    /// was: the change that writes it, none for an instance the chunk doesn't hold.
+    /// Stands the `instance`th of `chunk`'s instances, which stood as `stood` has it, as `record`
+    /// does, shown as far as it was: the change that writes it, none for an instance the chunk
+    /// doesn't hold.
     pub fn moved(
         &self,
         chunk: u64,
         instance: u32,
-        record: &InstanceRecord,
+        [stood, record]: [&InstanceRecord; 2],
     ) -> Option<InstanceChange> {
         let (block, count, slot) = self.chunks.get(&chunk)?.as_ref()?;
         (instance < *count).then(|| InstanceChange::Moved {
+            chunk,
+            stood: *stood,
+            record: *record,
             offset: u64::from(block.offset + instance) * InstanceRecord::BYTES,
             bytes: bytemuck::bytes_of(&record.in_slab(*slot)).into(),
         })
@@ -873,6 +931,10 @@ pub struct GpuInstances {
     /// How many times what the arena draws has changed: a prop come or gone, its model or its
     /// dressing. Chunks coming and going among props already held leave it.
     pub drawn_changes: u64,
+    /// Where instances came into the views, went out of them or moved this frame.
+    pub restood: Vec<Restood>,
+    /// The props that draw another model or are dressed otherwise since this frame.
+    pub redressed: HashSet<u32>,
     pending: Vec<SlabWrite>,
     capacity: u64,
 }
@@ -885,6 +947,30 @@ struct SlabWrite {
     placed: bool,
 }
 
+/// Where instances of a prop stand otherwise than the frame before: the box their places fill from
+/// the anchor they are told from, and the largest scale among them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Restood {
+    pub prop: u32,
+    pub anchor: Pos<Meters>,
+    pub low: Vec3,
+    pub high: Vec3,
+    pub largest_scale: f32,
+}
+
+impl Restood {
+    fn at(record: &InstanceRecord, anchor: Pos<Meters>) -> Restood {
+        let at = Vec3::from_array(record.position);
+        Restood {
+            prop: record.prop,
+            anchor,
+            low: at,
+            high: at,
+            largest_scale: record.scale,
+        }
+    }
+}
+
 /// How many instances of a prop an arena's chunks hold, and the model they draw.
 pub struct HeldProp {
     pub model: ModelKey,
@@ -893,11 +979,18 @@ pub struct HeldProp {
 
 impl GpuInstances {
     fn hold(&mut self, contents: &ChunkContents) {
-        for &(prop, model, instances) in contents.props.iter().filter(|held| held.2 > 0) {
+        for &PropInChunk {
+            prop,
+            model,
+            instances,
+            ..
+        } in &contents.props
+        {
             match self.props.entry(prop) {
                 std::collections::btree_map::Entry::Vacant(vacant) => {
                     vacant.insert(HeldProp { model, instances });
                     self.drawn_changes += 1;
+                    self.redressed.insert(prop);
                 }
                 std::collections::btree_map::Entry::Occupied(mut occupied) => {
                     let held = occupied.get_mut();
@@ -905,6 +998,7 @@ impl GpuInstances {
                     if held.model != model {
                         held.model = model;
                         self.drawn_changes += 1;
+                        self.redressed.insert(prop);
                     }
                 }
             }
@@ -912,13 +1006,13 @@ impl GpuInstances {
     }
 
     fn let_go(&mut self, contents: &ChunkContents) {
-        for &(prop, _, instances) in &contents.props {
-            let Some(held) = self.props.get_mut(&prop) else {
+        for gone in &contents.props {
+            let Some(held) = self.props.get_mut(&gone.prop) else {
                 continue;
             };
-            held.instances = held.instances.saturating_sub(instances);
+            held.instances = held.instances.saturating_sub(gone.instances);
             if held.instances == 0 {
-                self.props.remove(&prop);
+                self.props.remove(&gone.prop);
                 self.drawn_changes += 1;
             }
         }
@@ -953,6 +1047,8 @@ impl Default for GpuInstances {
             dressed: HashMap::new(),
             changes: 0,
             drawn_changes: 0,
+            restood: Vec::new(),
+            redressed: HashSet::new(),
             pending: Vec::new(),
             capacity: 0,
         }
@@ -1174,6 +1270,8 @@ pub struct ModelArena {
     pub vertices: Slab,
     pub indices: Slab,
     pub changes: u64,
+    /// The models come, gone or made anew since this frame.
+    pub remade: HashSet<ModelKey>,
     incoming: Vec<(ModelKey, Option<Arc<PreparedModel>>)>,
 }
 
@@ -1192,6 +1290,7 @@ impl Default for ModelArena {
                 &SLABS,
             ),
             changes: 0,
+            remade: HashSet::new(),
             incoming: Vec::new(),
         }
     }
@@ -1444,6 +1543,9 @@ pub(super) fn write_models(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
 ) {
+    if !arena.remade.is_empty() {
+        arena.remade.clear();
+    }
     if arena.incoming.is_empty() {
         return;
     }
@@ -1453,9 +1555,11 @@ pub(super) fn write_models(
         vertices,
         indices,
         incoming,
+        remade,
         ..
     } = &mut *arena;
     let incoming = std::mem::take(incoming);
+    remade.extend(incoming.iter().map(|(id, _)| *id));
     let mut writes = Vec::new();
     for (id, model) in &incoming {
         match model {
@@ -1498,6 +1602,10 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
             .bypass_change_detection()
             .0,
     );
+    for arena in arenas.0.values_mut() {
+        arena.restood.clear();
+        arena.redressed.clear();
+    }
     for (scenery, change) in changes {
         match change {
             InstanceChange::Placed {
@@ -1512,6 +1620,9 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
             } => {
                 let arena = arenas.0.entry(scenery).or_default();
                 arena.hold(&contents);
+                if shown {
+                    arena.restood.extend(contents.stands());
+                }
                 let replaced = arena.chunks.insert(
                     chunk,
                     GpuChunk {
@@ -1523,6 +1634,9 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                     },
                 );
                 if let Some(replaced) = replaced {
+                    if replaced.shown {
+                        arena.restood.extend(replaced.contents.stands());
+                    }
                     arena.let_go(&replaced.contents);
                 }
                 arena.changes += 1;
@@ -1533,8 +1647,26 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                 });
                 arena.capacity = arena.capacity.max(capacity);
             }
-            InstanceChange::Moved { offset, bytes } => {
+            InstanceChange::Moved {
+                chunk,
+                stood,
+                record,
+                offset,
+                bytes,
+            } => {
                 if let Some(arena) = arenas.0.get_mut(&scenery) {
+                    if let Some(held) = arena.chunks.get_mut(&chunk) {
+                        let anchor = held.contents.anchor;
+                        if held.shown {
+                            arena
+                                .restood
+                                .extend([stood, record].map(|at| Restood::at(&at, anchor)));
+                        }
+                        if !held.contents.reach_round(&record) {
+                            Arc::make_mut(&mut held.contents).grow_round(&record);
+                            arena.changes += 1;
+                        }
+                    }
                     arena.pending.push(SlabWrite {
                         offset,
                         bytes,
@@ -1547,6 +1679,7 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                     && let Some(held) = arena.chunks.get_mut(&chunk)
                 {
                     held.shown = true;
+                    arena.restood.extend(held.contents.stands());
                     arena.changes += 1;
                 }
             }
@@ -1554,6 +1687,9 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                 if let Some(arena) = arenas.0.get_mut(&scenery)
                     && let Some(removed) = arena.chunks.remove(&chunk)
                 {
+                    if removed.shown {
+                        arena.restood.extend(removed.contents.stands());
+                    }
                     arena.let_go(&removed.contents);
                     arena.changes += 1;
                 }
@@ -1561,12 +1697,14 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
             InstanceChange::Dressed { prop, dressed } => {
                 let arena = arenas.0.entry(scenery).or_default();
                 arena.dressed.insert(prop, dressed);
+                arena.redressed.insert(prop);
                 arena.changes += 1;
                 arena.drawn_changes += 1;
             }
             InstanceChange::Undressed { prop } => {
                 if let Some(arena) = arenas.0.get_mut(&scenery) {
                     arena.dressed.remove(&prop);
+                    arena.redressed.insert(prop);
                     arena.changes += 1;
                     arena.drawn_changes += 1;
                 }

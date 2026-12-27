@@ -8,7 +8,7 @@ use super::shown_weather::{LIMBS_PER_TREAD, RIPPLE_WINDOW, TREADS};
 use crate::core::render::world::sky::AIR_WAYS;
 use crate::core::vfx::shader::{CLOCK_CHECK, site_prelude};
 use crate::core::vfx::stage::{BLANK_VFX, main_defs, main_pass, prepass_defs, with_defs};
-use crate::core::vfx::{ShaderPass, Stage, StageKind, StageSpec, Stages};
+use crate::core::vfx::{MovingShape, ShaderPass, Stage, StageKind, StageSpec, Stages};
 
 /// A shader the cover a terrain grows or lies under runs in.
 pub const COVER: Stage = Stage::registered(&StageSpec {
@@ -19,6 +19,7 @@ pub const COVER: Stage = Stage::registered(&StageSpec {
     check_header: cover_check_header,
     prelude: site_prelude,
     required: &["vfx", "sway"],
+    moving: None,
     blank: concat!(
         "fn vfx(uv: vec2<f32>) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n",
         "fn sway(world: vec3<f32>, tip: f32) -> vec3<f32> {\n    return world;\n}\n"
@@ -53,6 +54,10 @@ pub const PROP: Stage = Stage::registered(&StageSpec {
     check_header: prop_check_header,
     prelude: site_prelude,
     required: &["vfx", "sway"],
+    moving: Some(MovingShape {
+        placed_by: "sway",
+        passing_read_by: "read_weather",
+    }),
     blank: concat!(
         "fn vfx(uv: vec2<f32>) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n",
         "fn sway(world: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {\n    return world;\n}\n"
@@ -81,6 +86,7 @@ pub const SKY: Stage = Stage::registered(&StageSpec {
     check_header: sky_check_header,
     prelude: site_prelude,
     required: &["vfx"],
+    moving: None,
     blank: BLANK_VFX,
     wesl: true,
     names: &[
@@ -113,6 +119,7 @@ pub const RAIN: Stage = Stage::registered(&StageSpec {
     check_header: rain_check_header,
     prelude: site_prelude,
     required: &["vfx"],
+    moving: None,
     blank: BLANK_VFX,
     wesl: true,
     names: &[],

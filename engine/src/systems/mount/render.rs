@@ -17,6 +17,7 @@ use crate::core::content::Content;
 use crate::core::interpolate::RenderValueSystems;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::BodiesOnJoints;
+use crate::core::render::world::RenderProgress;
 use crate::core::render::world::afloat::{Aboard, Afloat};
 use crate::core::render::world::body::Body;
 use crate::core::render::{CameraRigSystems, facing_rotation, ground_height, surface_height};
@@ -52,9 +53,9 @@ impl Plugin for MountRenderPlugin {
     }
 }
 
-/// Where a body of every mount's look waits for its rider, far under the world: drawn there, out
-/// of every view, so whatever its first draw prepares is ready before a rider takes it, which a
-/// body kept hidden would only prepare on its first frame in sight.
+/// Where a body of every mount's look waits for its rider, far under the world: drawn there
+/// once, out of sight, so whatever its first draw prepares is ready before a rider takes it, which
+/// a body kept hidden would only prepare on its first frame in sight.
 #[derive(Component)]
 struct Stable;
 
@@ -65,6 +66,12 @@ const STABLE_DEPTH: f32 = 10_000.0;
 /// area, and touches nothing of the world.
 #[derive(Component)]
 pub(crate) struct Stalled;
+
+/// A body in the [`Stable`] still to be drawn whole once, which it is by every view and every
+/// light's however far off it stands, and how many frames had been drawn when it was first given
+/// to them whole.
+#[derive(Component, Default)]
+struct Readying(Option<u64>);
 
 /// The body of the mount a rider rides, which stands where its rider does.
 #[derive(Component)]
@@ -335,11 +342,38 @@ fn untie(world: &mut World, look: BodyId) -> Option<Entity> {
         .collect();
     waiting.sort_by_key(|(_, drawn)| !drawn);
     let (stalled, _) = *waiting.first()?;
-    world.entity_mut(stalled).remove::<(Stalled, ChildOf)>();
+    world
+        .entity_mut(stalled)
+        .remove::<(Stalled, Readying, ChildOf)>();
     for part in descendants(world, stalled) {
         world.entity_mut(part).remove::<NoFrustumCulling>();
     }
     Some(stalled)
+}
+
+/// Has the body `stalled` drawn until it has been drawn whole, all its first draw prepares ready,
+/// and by no view from then on.
+fn ready(world: &mut World, stalled: Entity) {
+    let whole = world.get::<Body>(stalled).is_some_and(Body::drawn);
+    let progress = world.get_resource::<RenderProgress>().cloned();
+    let Some(mut readying) = world.get_mut::<Readying>(stalled) else {
+        return;
+    };
+    let readied = whole && progress.is_none_or(|progress| progress.drawn_since(&mut readying.0));
+    let meshes: Vec<Entity> = descendants(world, stalled)
+        .into_iter()
+        .filter(|part| world.get::<Mesh3d>(*part).is_some())
+        .collect();
+    for mesh in meshes {
+        if readied {
+            world.entity_mut(mesh).remove::<NoFrustumCulling>();
+        } else if world.get::<NoFrustumCulling>(mesh).is_none() {
+            world.entity_mut(mesh).insert(NoFrustumCulling);
+        }
+    }
+    if readied {
+        world.entity_mut(stalled).remove::<Readying>();
+    }
 }
 
 /// Keeps a body of every mount's look waiting in the stable, and none of a look no mount has.
@@ -370,16 +404,7 @@ fn restock(world: &mut World, content: &Content) {
         }
     }
     for (stalled, _) in &waiting {
-        let meshes: Vec<Entity> = descendants(world, *stalled)
-            .into_iter()
-            .filter(|part| {
-                world.get::<Mesh3d>(*part).is_some()
-                    && world.get::<NoFrustumCulling>(*part).is_none()
-            })
-            .collect();
-        for mesh in meshes {
-            world.entity_mut(mesh).insert(NoFrustumCulling);
-        }
+        ready(world, *stalled);
     }
     for look in looks {
         if waiting.iter().any(|(_, waits)| *waits == look) {
@@ -387,6 +412,7 @@ fn restock(world: &mut World, content: &Content) {
         }
         world.spawn((
             Stalled,
+            Readying::default(),
             Appearance::of(look),
             Actor {
                 facing: Radians(0.0),

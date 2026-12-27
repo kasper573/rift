@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
 use super::uniform::{MAX_PATH_POINTS, ParamsUniform, ShaderValue};
-use super::{ParamValue, Stage, Stages};
+use super::{MovingShape, ParamValue, Stage, Stages};
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, ContentProblem, ErrorPlace, FileShape, FileWriter,
     InOrder, Loading, PartSpec, Parts, RowCheck, SchemaMark, fields_file,
@@ -269,7 +269,17 @@ impl CompiledVfxShader {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShaderError {
     pub place: ErrorPlace,
+    pub fault: ShaderFault,
     pub message: String,
+}
+
+/// What a shader is refused for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShaderFault {
+    /// Its code doesn't compile as its stage asks.
+    Code,
+    /// It moves the shape it draws, and names no number that says how far.
+    MovesUntold,
 }
 
 impl ParamKind {
@@ -432,20 +442,45 @@ impl VfxShaderDef {
             if !source.contains(&format!("fn {required}(")) {
                 return Err(ShaderError {
                     place: ErrorPlace::WholeFile,
+                    fault: ShaderFault::Code,
                     message: format!("no {required} function"),
                 });
             }
         }
         let checked = self.composed(&(self.stage.spec().check_header)(), source);
         let own_lines = source.lines().count();
-        validate(&checked).map_err(|error| ShaderError {
+        let moving = self.stage.spec().moving;
+        let moves = validate(&checked, moving).map_err(|error| ShaderError {
             place: match error.place {
                 ErrorPlace::Text { line, .. } if line > own_lines => ErrorPlace::WholeFile,
                 place => place,
             },
             ..error
         })?;
+        if let Some(MovingShape { placed_by, .. }) = moving
+            && moves
+            && !self.moves()
+        {
+            let named = format!("fn {placed_by}(");
+            let line = source.lines().position(|line| line.contains(&named));
+            return Err(ShaderError {
+                place: line.map_or(ErrorPlace::WholeFile, |line| ErrorPlace::Text {
+                    line: line + 1,
+                    column: 1,
+                }),
+                fault: ShaderFault::MovesUntold,
+                message: format!(
+                    "{placed_by} moves the shape with the time or the weather, and no reach says how far"
+                ),
+            });
+        }
         Ok(self.compose(source))
+    }
+
+    /// Whether it moves the shape it draws from moment to moment: one that names no number for how
+    /// far is refused where it does.
+    pub fn moves(&self) -> bool {
+        self.reach.is_some()
     }
 }
 
@@ -595,6 +630,15 @@ pub fn compile_all(loading: &mut Loading) {
                 let shader = CompiledVfxShader::of(path, composed, def.stage.composes_wesl());
                 compiled.insert(id, shader);
             }
+            Err(error) if error.fault == ShaderFault::MovesUntold => loading.file_error(
+                fields_file(path),
+                error.place,
+                ContentProblem::new(
+                    "shader doesn't say how far it moves",
+                    error.message,
+                    "reach, in the comment that opens the file, naming the one of its numbers that says how many metres it moves the shape at most",
+                ),
+            ),
             Err(error) => {
                 let defining = def.stage.spec().required.join(", ");
                 let undeclared = error
@@ -734,8 +778,10 @@ fn layout(params: &InOrder<ShaderParam>) -> Vec<ParamSlot> {
 /// Parses and validates a composed shader as the GPU driver would, headless, once per text: a
 /// folder loads again on every edit in the editor, its shaders mostly as they were, and naga's
 /// parse and validation of one outweighs the rest of its load.
-fn validate(composed: &str) -> Result<(), ShaderError> {
-    static VALIDATED: LazyLock<Mutex<HashMap<blake3::Hash, Result<(), ShaderError>>>> =
+///
+/// Tells whether the shader moves the shape it draws, where `moving` says how one of its stage may.
+fn validate(composed: &str, moving: Option<MovingShape>) -> Result<bool, ShaderError> {
+    static VALIDATED: LazyLock<Mutex<HashMap<blake3::Hash, Result<bool, ShaderError>>>> =
         LazyLock::new(Mutex::default);
     let key = blake3::hash(composed.as_bytes());
     let known = VALIDATED
@@ -744,7 +790,7 @@ fn validate(composed: &str) -> Result<(), ShaderError> {
         .get(&key)
         .cloned();
     known.unwrap_or_else(|| {
-        let validated = validate_now(composed);
+        let validated = validate_now(composed, moving);
         VALIDATED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -753,20 +799,35 @@ fn validate(composed: &str) -> Result<(), ShaderError> {
     })
 }
 
-fn validate_now(composed: &str) -> Result<(), ShaderError> {
+fn validate_now(composed: &str, moving: Option<MovingShape>) -> Result<bool, ShaderError> {
     let module = naga::front::wgsl::parse_str(composed).map_err(|error| ShaderError {
         place: place(error.location(composed)),
+        fault: ShaderFault::Code,
         message: error.message().to_owned(),
     })?;
     let mut validator = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
     );
-    validator.validate(&module).map_err(|error| ShaderError {
+    let info = validator.validate(&module).map_err(|error| ShaderError {
         place: place(error.location(composed)),
+        fault: ShaderFault::Code,
         message: chain(error.as_inner()),
     })?;
-    Ok(())
+    // What a function uses, the functions it calls use too.
+    let uses = |name: &str| {
+        (module.functions.iter())
+            .find(|(_, function)| function.name.as_deref() == Some(name))
+            .map(|(function, _)| {
+                (module.global_variables.iter())
+                    .map(|(global, _)| global)
+                    .filter(|&global| !info[function][global].is_empty())
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default()
+    };
+    Ok(moving
+        .is_some_and(|moving| !uses(moving.placed_by).is_disjoint(&uses(moving.passing_read_by))))
 }
 
 fn place(location: Option<naga::SourceLocation>) -> ErrorPlace {

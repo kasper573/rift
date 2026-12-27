@@ -13,7 +13,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::RenderLayers;
@@ -21,10 +21,12 @@ use bevy::core_pipeline::mip_generation::experimental::depth::{
     DepthPyramidDummyTexture, DownsampleDepthPipelines, ViewDepthPyramid,
 };
 use bevy::core_pipeline::{Core3d, Core3dSystems};
+use bevy::ecs::system::SystemParam;
+use bevy::light::CascadeShadowConfig;
 use bevy::math::{Affine3A, Vec3A};
 use bevy::pbr::{
-    EARLY_SHADOW_PASS, ExtractedDirectionalLight, LightEntity, ViewLightEntities,
-    per_view_shadow_pass, shared_shadow_pass,
+    EARLY_SHADOW_PASS, ExtractedDirectionalLight, ExtractedPointLight, LightEntity,
+    ViewLightEntities, per_view_shadow_pass, shared_shadow_pass,
 };
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -34,27 +36,30 @@ use bevy::render::render_resource::binding_types::{
     storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayout, BindGroupLayoutEntries, BindingResource, Buffer,
-    BufferDescriptor, BufferInitDescriptor, BufferUsages, CommandEncoder, ComputePassDescriptor,
-    ComputePipeline, DrawIndexedIndirectArgs, MapMode, PipelineCache, PipelineCompilationOptions,
+    BindGroupEntries, BindGroupId, BindGroupLayout, BindGroupLayoutEntries, BindingResource,
+    Buffer, BufferDescriptor, BufferUsages, CommandEncoder, ComputePassDescriptor, ComputePipeline,
+    DrawIndexedIndirectArgs, MapMode, PipelineCache, PipelineCompilationOptions,
     PipelineLayoutDescriptor, RawComputePipelineDescriptor, ShaderModuleDescriptor, ShaderSource,
     ShaderStages, ShaderType, StorageBuffer, TextureSampleType, TextureView, UniformBuffer,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::renderer::{
+    RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue, ViewQuery,
+};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::TextureCache;
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
-use bevy::shape::HalfSpace;
+use bevy::shape::{HalfSpace, ViewFrustum};
 use bevy::tasks::futures::check_ready;
 
+use super::super::shadow_views::{FacesToDraw, Stamp, UnseenFace};
 use super::arena::{
     self, BOX_INDICES, ColorVariety, ExtractedPropArena, GpuChunk, GpuInstances, Housed,
     InstanceArenas, InstanceRecord, ModelArena, ModelKey, PlacedModel, QUAD_INDICES,
 };
 use super::clearing::{self, BodySpan, Clearing, FollowedBody, FramedWhole};
 use super::impostor::{self, AtlasKey, ImpostorAtlas, ImpostorKeys};
-use super::kept::{self, KeptBindGroup};
+use super::kept::{self, KeptBindGroup, KeptBuffer};
 use crate::core::math::Pos;
 use crate::core::render::camera::ShownStoreys;
 use crate::core::render::camera::{CameraFocus, FEWEST_PIXELS, NEAR_PLANE};
@@ -105,6 +110,10 @@ impl Plugin for PropCullPlugin {
                         .before(RenderSystems::Queue),
                     prepare_occlusion.in_set(RenderSystems::PrepareBindGroups),
                 ),
+            )
+            .add_systems(
+                RenderGraph,
+                cull_lamps_props.in_set(RenderGraphSystems::Begin),
             )
             .add_systems(
                 Core3d,
@@ -181,25 +190,26 @@ pub struct CullView {
     chunks_seen: u32,
     clears: u32,
     subject_girth: f32,
+    range: f32,
 }
 
 impl CullView {
-    /// The view through `clip_from_world` from `eye`, `pixels_at_a_meter` the pixels a metre spans
-    /// a metre off it, or wherever it lies where `orthographic`; a light's view keeps what lies
-    /// behind its near half-space, whose shadows still fall into what it sees.
+    /// The view through `frustum` from `eye`, `pixels_at_a_meter` the pixels a metre spans a metre
+    /// off it, or wherever it lies where `orthographic`; a sun's view keeps what lies behind its
+    /// near half-space, whose shadows still fall into what it sees.
     pub fn new(
         frustum: &Frustum,
         eye: Vec3,
         pixels_at_a_meter: f32,
         orthographic: bool,
-        light: bool,
+        sun: bool,
     ) -> CullView {
         CullView {
             planes: frustum.half_spaces.map(|half_space| half_space.normal_d()),
             eye,
             pixels_at_a_meter,
             orthographic: u32::from(orthographic),
-            test_near: u32::from(!light),
+            test_near: u32::from(!sun),
             casting_sine: 0.0,
             floor: 0.0,
             seen_through: [Vec4::ZERO; 6],
@@ -229,6 +239,7 @@ impl CullView {
             chunks_seen: 0,
             clears: 0,
             subject_girth: 0.0,
+            range: 0.0,
         }
     }
 
@@ -308,26 +319,51 @@ impl CullView {
         }
     }
 
-    /// The view an extracted view culls through, a light's when `light` names the lowest ground
-    /// its shadows fall on: through `frustum`, a light's with the near half-space its projection
-    /// puts there (see [`lit_frustum`]).
-    pub fn of(view: &ExtractedView, frustum: &Frustum, light: Option<Meters>) -> CullView {
+    /// The view an extracted view culls through, `frustum` its own.
+    pub fn of(view: &ExtractedView, frustum: &Frustum) -> CullView {
+        CullView::looking(view, frustum, false)
+    }
+
+    /// The view `view` casts the shadows of `light` through, `frustum` as bevy gives it, and the
+    /// frustum it culls to: `light`'s own (see [`ShadowLight::frustum`]).
+    pub fn casting(
+        view: &ExtractedView,
+        frustum: &Frustum,
+        light: &ShadowLight,
+    ) -> (CullView, Frustum) {
+        let frustum = light.frustum(view, frustum);
+        let culled = match light {
+            ShadowLight::Sun { floor, seen } => {
+                let culled =
+                    CullView::looking(view, &frustum, true).lit_from(sun_sine(view), *floor);
+                match seen {
+                    Some(seen) => {
+                        culled.seen_through(&seen.frustum, view.world_from_view.forward().as_vec3())
+                    }
+                    None => culled,
+                }
+            }
+            ShadowLight::Lamp { range } => CullView {
+                range: range.0 as f32,
+                ..CullView::looking(view, &frustum, false)
+            },
+        };
+        (culled, frustum)
+    }
+
+    fn looking(view: &ExtractedView, frustum: &Frustum, sun: bool) -> CullView {
         let orthographic = view.clip_from_view.w_axis.w == 1.0;
         let pixels_at_a_meter = view.viewport.w as f32 / 2.0 * view.clip_from_view.y_axis.y;
-        let culled = CullView::new(
+        CullView::new(
             frustum,
             view.world_from_view.translation(),
             pixels_at_a_meter,
             orthographic,
-            light.is_some(),
-        );
-        match light {
-            Some(floor) => culled.lit_from(sun_sine(view), floor),
-            None => culled,
-        }
+            sun,
+        )
     }
 
-    /// A light's view whose sun stands `sine` of the way up the sky, over ground no lower than
+    /// A sun's view, the sun standing `sine` of the way up the sky, over ground no lower than
     /// `floor`: a caster farther toward the sun than its top stands over that ground, over the
     /// sine, throws its shadow short of what the view sees, so the view leaves it out, as far as
     /// the near half-space those casters lie behind tells. The ground under a caster may lie
@@ -344,8 +380,8 @@ impl CullView {
         }
     }
 
-    /// A light's view casting only what throws its shadow into `seen`, what the view its shadows
-    /// are seen through sees of them, the shadows falling the way of `falls`: a light's own
+    /// A sun's view casting only what throws its shadow into `seen`, what the view its shadows
+    /// are seen through sees of them, the shadows falling the way of `falls`: a sun's own
     /// frustum is a box about that, and holds much whose shadow never reaches it. A shadow is
     /// read softened, so what throws one within [`SOFTENED_TEXELS`] of `seen` casts too.
     pub fn seen_through(self, seen: &Frustum, falls: Vec3) -> CullView {
@@ -358,32 +394,25 @@ impl CullView {
         }
     }
 
-    /// A light's `view` through `lit`, its frustum, over ground no lower than `floor`, its
-    /// shadows seen through `seen` where one view alone sees them.
-    pub fn lit(
-        view: &ExtractedView,
-        lit: &Frustum,
-        floor: Meters,
-        seen: Option<&Frustum>,
-    ) -> CullView {
-        let culled = CullView::of(view, lit, Some(floor));
-        match seen {
-            Some(seen) => culled.seen_through(seen, view.world_from_view.forward().as_vec3()),
-            None => culled,
-        }
-    }
-
     /// Whether what stands within `bounds` may show through `frustum`, the view's own: for a
     /// light's view, whether it may throw its shadow into what the view shows.
     pub fn reaches(&self, frustum: &Frustum, bounds: &Aabb) -> bool {
         let top = bounds.max().y;
         let casting = casting_frustum(frustum, self.casting_from(top));
         casting.intersects_obb(bounds, &Affine3A::IDENTITY, self.intersect_near(), true)
+            && self.shines_on(bounds)
             && self.casts_into_sight(
                 Vec3::from(bounds.center),
                 Vec3::from(bounds.half_extents).length(),
                 top,
             )
+    }
+
+    /// Whether anything within `bounds` stands in the range of the lamp the view is of: always for
+    /// every other view. The corners of a face's frustum lie far past the range its sides end at.
+    fn shines_on(&self, bounds: &Aabb) -> bool {
+        let nearest = Vec3A::from(self.eye).clamp(bounds.min(), bounds.max());
+        self.range <= 0.0 || nearest.distance(Vec3A::from(self.eye)) < self.range
     }
 
     fn intersect_near(&self) -> bool {
@@ -426,13 +455,90 @@ pub fn sun_sine(view: &ExtractedView) -> f32 {
     view.world_from_view.back().y
 }
 
-/// A light's `frustum` with the near half-space its orthographic projection puts there. The
-/// frustum bevy derives from a reversed-depth orthographic projection holds no near half-space
-/// (its fifth lies twice the far depth off), so that every caster behind a cascade casts into it;
-/// a cull that bounds those casters needs the plane.
+/// A light a view casts shadows of, by what bounds the casters whose shadows anyone sees.
+#[derive(Clone, Copy, Debug)]
+pub enum ShadowLight {
+    /// A light so far off that its rays run side by side: its shadows fall over ground no lower
+    /// than `floor`, and are `seen` through one camera's view where they are cast for one alone.
+    Sun {
+        floor: Meters,
+        seen: Option<ShadowsSeen>,
+    },
+    /// A light shining from where it stands on nothing farther off than `range`: what stands
+    /// farther casts no shadow on anything it lights.
+    Lamp { range: Meters },
+}
+
+/// What a camera sees of the shadows cast for it, and where its eye stands.
+#[derive(Clone, Copy, Debug)]
+pub struct ShadowsSeen {
+    pub frustum: Frustum,
+    pub eye: Vec3,
+}
+
+impl ShadowLight {
+    /// The frustum of `view`, which casts the light's shadows, holding the casters it bounds,
+    /// from `frustum` as bevy gives it: a lamp's ends at its range, where bevy gives every face of
+    /// the lamp's shadow cube the far half-space of the way the lamp itself is turned, which
+    /// leaves all but one of them without an end.
+    pub fn frustum(&self, view: &ExtractedView, frustum: &Frustum) -> Frustum {
+        let mut frustum = lit_frustum(&clip_from_world_of(view), frustum);
+        if let ShadowLight::Lamp { range } = *self {
+            let gaze = view.world_from_view.forward().as_vec3();
+            let along = gaze.dot(view.world_from_view.translation());
+            frustum.half_spaces[ViewFrustum::FAR_PLANE_IDX] =
+                HalfSpace::new((-gaze).extend(along + range.0 as f32));
+        }
+        frustum
+    }
+}
+
+/// The lights the render world casts shadows of.
+#[derive(SystemParam)]
+pub struct ShadowLights<'w, 's> {
+    floors: Res<'w, LitFloors>,
+    suns: Query<'w, 's, &'static ExtractedDirectionalLight>,
+    lamps: Query<'w, 's, &'static ExtractedPointLight>,
+}
+
+impl ShadowLights<'_, '_> {
+    /// The light `view` casts the shadows of as `light`, its sun's shadows falling no lower than
+    /// `lowest` where it holds no ground, seen by one of `cameras`: none for a lamp no longer lit.
+    pub fn cast_by<'a>(
+        &self,
+        view: &ExtractedView,
+        light: &LightEntity,
+        lowest: Meters,
+        cameras: impl Iterator<Item = (&'a ExtractedView, &'a Frustum)>,
+    ) -> Option<ShadowLight> {
+        match *light {
+            LightEntity::Directional {
+                light_entity,
+                cascade_index,
+            } => Some(ShadowLight::Sun {
+                floor: self.floors.of(view.retained_view_entity).unwrap_or(lowest),
+                seen: self.suns.get(light_entity).ok().and_then(|sun| {
+                    shadows_seen(view, &sun.cascade_shadow_config, cascade_index, cameras)
+                }),
+            }),
+            LightEntity::Point { light_entity, .. } | LightEntity::Spot { light_entity } => {
+                let lamp = self.lamps.get(light_entity).ok()?;
+                Some(ShadowLight::Lamp {
+                    range: Meters(f64::from(lamp.range)),
+                })
+            }
+        }
+    }
+}
+
+/// A light's `frustum` with the near half-space its projection puts there. The frustum bevy
+/// derives from a reversed-depth orthographic projection holds no near half-space (its fifth lies
+/// twice the far depth off), so that every caster behind a cascade casts into it; a cull that
+/// bounds those casters needs the plane.
 pub fn lit_frustum(clip_from_world: &Mat4, frustum: &Frustum) -> Frustum {
     let mut frustum = *frustum;
-    frustum.half_spaces[4] = HalfSpace::new(clip_from_world.row(3) - clip_from_world.row(2));
+    frustum.half_spaces[ViewFrustum::NEAR_PLANE_IDX] =
+        HalfSpace::new(clip_from_world.row(3) - clip_from_world.row(2));
     frustum
 }
 
@@ -442,27 +548,18 @@ pub fn clip_from_world_of(view: &ExtractedView) -> Mat4 {
 }
 
 /// How many texels past a shadow's edge a view still reads it, softened.
-const SOFTENED_TEXELS: f32 = 3.0;
+pub const SOFTENED_TEXELS: f32 = 3.0;
 
-/// The view the shadows of a light's `view` are seen through, for a light that casts into
-/// cascades, each for one camera: of the camera's among `cameras`, what it sees of them, the
-/// depths along its gaze its cascade shades, from where the cascade before it has handed over in
-/// full to where its own bound ends (a cascade's own frustum is a box about that, far larger),
-/// and where its eye stands.
-pub fn shadows_seen<'a>(
+/// What is seen of the shadows a sun's `view` casts into the cascade `cascade_index` of
+/// `cascades`, each for one camera: of the camera's among `cameras`, the depths along its gaze
+/// the cascade shades, from where the cascade before it has handed over in full to where its own
+/// bound ends (a cascade's own frustum is a box about that, far larger).
+fn shadows_seen<'a>(
     view: &ExtractedView,
-    light: &LightEntity,
-    suns: &Query<&ExtractedDirectionalLight>,
+    cascades: &CascadeShadowConfig,
+    cascade_index: usize,
     mut cameras: impl Iterator<Item = (&'a ExtractedView, &'a Frustum)>,
-) -> Option<(Frustum, Vec3)> {
-    let LightEntity::Directional {
-        light_entity,
-        cascade_index,
-    } = *light
-    else {
-        return None;
-    };
-    let cascades = &suns.get(light_entity).ok()?.cascade_shadow_config;
+) -> Option<ShadowsSeen> {
     let (camera, frustum) = cameras.find(|(camera, _)| {
         Some(camera.retained_view_entity.main_entity) == view.retained_view_entity.auxiliary_entity
     })?;
@@ -475,7 +572,7 @@ pub fn shadows_seen<'a>(
     let mut seen = *frustum;
     seen.half_spaces[4] = HalfSpace::new(gaze.extend(-gaze.dot(eye) - near));
     seen.half_spaces[5] = HalfSpace::new((-gaze).extend(gaze.dot(eye) + far));
-    Some((seen, eye))
+    Some(ShadowsSeen { frustum: seen, eye })
 }
 
 /// `frustum` with its near half-space moved `beyond` metres back, so a light's view keeps the
@@ -490,8 +587,7 @@ pub fn casting_frustum(frustum: &Frustum, beyond: f32) -> Frustum {
 }
 
 /// What a scenery's arena draws, as the kernel reads it: for each prop by its place among the
-/// content's props, the sphere round its model, its parts and the commands drawing its impostor
-/// and its box; each part's levels, finest first;
+/// content's props, the sphere round its model and its parts; each part's levels, finest first;
 /// each level's command; and the commands as they start each frame, with nothing drawn by them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DrawTable {
@@ -501,10 +597,11 @@ pub struct DrawTable {
     pub commands: Vec<DrawCommand>,
     /// The parts drawn, each in its material, with its levels' commands among `commands`.
     pub buckets: Vec<DrawBucket>,
-    /// The commands drawing the props' impostors, one a prop drawn, and those drawing their
-    /// boxes, in the same order, among `commands`.
-    pub impostors: Range<u32>,
-    pub proxies: Range<u32>,
+    /// The command drawing every prop's impostors, and the one drawing every prop's boxes, the
+    /// last two of `commands`: each one shape whatever it stands in for, so one command draws
+    /// all of it however many props a view shows.
+    pub impostors: u32,
+    pub proxies: u32,
     /// The atlas each prop is drawn from afar by, by its place among `props`: none for a prop
     /// drawn by nothing or as its mesh alone.
     pub atlases: Vec<Option<ImpostorKeys>>,
@@ -525,8 +622,6 @@ pub struct PropDraw {
     pub half_x: f32,
     pub half_y: f32,
     pub half_z: f32,
-    pub impostor_command: u32,
-    pub proxy_command: u32,
     /// How translucent its materials are at most, which its impostor is lit by.
     pub translucency: f32,
     /// How far its instances vary in brightness, as a share of its own, and in hue, in radians,
@@ -647,8 +742,6 @@ impl DrawTable {
                 half_x: half.x,
                 half_y: half.y,
                 half_z: half.z,
-                impostor_command: 0,
-                proxy_command: 0,
                 translucency: drawn.translucency,
                 brightness: drawn.variety.brightness,
                 hue: drawn.variety.hue.0.to_radians(),
@@ -681,18 +774,12 @@ impl DrawTable {
                 });
             }
         }
-        let first_impostor = table.commands.len() as u32;
-        for (prop, _) in &props {
-            table.props[*prop as usize].impostor_command = table.commands.len() as u32;
+        if !props.is_empty() {
+            table.impostors = table.commands.len() as u32;
             table.commands.push(Shapes::QUAD);
-        }
-        let first_proxy = table.commands.len() as u32;
-        for (prop, _) in &props {
-            table.props[*prop as usize].proxy_command = table.commands.len() as u32;
+            table.proxies = table.commands.len() as u32;
             table.commands.push(Shapes::BOX);
         }
-        table.impostors = first_impostor..first_proxy;
-        table.proxies = first_proxy..table.commands.len() as u32;
         table
     }
 
@@ -859,16 +946,18 @@ impl GpuDrawTable {
     }
 
     /// Tells the kernel which props the impostor atlas holds a picture of, at which layer, and at
-    /// which what glows of them, as `layer_of` says, once the atlas's `round` differs from the one told before.
+    /// which what glows of them, as `layer_of` says, once the atlas's `round` differs from the one
+    /// told before: the props whose pictures lie elsewhere than they did, by their place in the
+    /// table.
     pub fn place_impostors(
         &mut self,
         device: &RenderDevice,
         queue: &RenderQueue,
         round: u64,
         layer_of: impl Fn(AtlasKey) -> Option<u32>,
-    ) {
+    ) -> Vec<u32> {
         if self.impostors_after == Some(round) {
-            return;
+            return Vec::new();
         }
         let placed = |key: Option<AtlasKey>| key.and_then(&layer_of).map_or(0, |layer| layer + 1);
         let layers: Vec<UVec2> = self
@@ -881,6 +970,12 @@ impl GpuDrawTable {
                 UVec2::new(placed(whole), placed(glow))
             })
             .collect();
+        let told = self.impostors.get();
+        let moved = (0..)
+            .zip(&layers)
+            .filter(|&(prop, layer)| *layer != told.get(prop as usize).copied().unwrap_or_default())
+            .map(|(prop, _)| prop)
+            .collect();
         self.impostors.set(if layers.is_empty() {
             vec![UVec2::ZERO]
         } else {
@@ -888,6 +983,7 @@ impl GpuDrawTable {
         });
         self.impostors.write_buffer(device, queue);
         self.impostors_after = Some(round);
+        moved
     }
 
     /// The props' bindings the stages read beside the instances: the props and their impostor
@@ -915,16 +1011,32 @@ pub struct ViewCull {
     occluding: Option<KeptBindGroup>,
     /// Whether the lit passes draw what the prepass's depth leaves of the listings this frame.
     occludes: bool,
-    /// The props standing in the chunks the view sees, by their place in the table: no other's
-    /// listings draw anything in it.
+    /// The props standing in the chunks the view sees, by their place in the table.
     props_seen: HashSet<u32>,
+    /// Which props, by their place in the table, stand where the view reaches: no other's
+    /// listings draw anything in it.
+    props_reached: Vec<bool>,
     /// The view the chunks seen were worked out through, but for what it changes from frame to
-    /// frame without changing what it sees, and how many times the arena's chunks had changed
-    /// then: a chunk placed, shown or let go since changes what the view sees too.
-    seen_through: Option<(CullView, u64)>,
+    /// frame without changing what it sees.
+    seen_through: Option<CullView>,
     chunks_seen: u32,
     instances_seen: u32,
     sighting: Sighting,
+    /// What the listings are culled from.
+    culled_from: Option<CulledFrom>,
+    /// Whether the listings are still to be culled from it: they stand from frame to frame, so a
+    /// view that sees what it saw culls nothing anew.
+    due: AtomicBool,
+    /// How what stands where the view reaches looks in it, and the view it looks so through.
+    looks: Stamp,
+    looked_through: Option<CullView>,
+}
+
+/// What a view's listings are culled from: the view, and the buffers bound.
+#[derive(Clone, Copy, PartialEq)]
+struct CulledFrom {
+    view: CullView,
+    bound: BindGroupId,
 }
 
 /// Which working-out of what a view sees its cull holds: a new one whenever the props it sees
@@ -955,11 +1067,47 @@ impl ViewCull {
             occluding: None,
             occludes: false,
             props_seen: HashSet::new(),
+            props_reached: Vec::new(),
             seen_through: None,
             chunks_seen: 0,
             instances_seen: 0,
             sighting: Sighting::new(),
+            culled_from: None,
+            due: AtomicBool::new(true),
+            looks: Stamp::next(),
+            looked_through: None,
         }
+    }
+
+    /// The view drawing what `table` does in place of the table before it, which `self` drew:
+    /// culled anew, and looking as it did but for the props that changed.
+    fn drawing(&self, device: &RenderDevice, table: &GpuDrawTable) -> ViewCull {
+        ViewCull {
+            props_reached: self.props_reached.clone(),
+            looks: self.looks,
+            looked_through: self.looked_through,
+            ..ViewCull::new(device, table)
+        }
+    }
+
+    /// How what stands where the view reaches looks in it.
+    pub fn looks(&self) -> Stamp {
+        self.looks
+    }
+
+    /// Tells that the view is seen through `view` now, and whether anything it reaches has
+    /// `changed`: it looks as it did where neither differs.
+    fn look(&mut self, view: CullView, changed: bool) {
+        if changed || self.looked_through != Some(view) {
+            self.looks = Stamp::next();
+            self.looked_through = Some(view);
+        }
+    }
+
+    /// Has the view culled anew though it sees the same chunks, as when what stands in them has
+    /// moved.
+    pub fn cull_again(&mut self) {
+        *self.due.get_mut() = true;
     }
 
     /// Whether the view sees any chunk the prop at `prop` in the table stands in.
@@ -967,11 +1115,21 @@ impl ViewCull {
         self.props_seen.contains(&prop)
     }
 
-    /// Whether the chunks the view sees are still those it sees through `view` of an arena whose
-    /// chunks have changed `changes` times: whether they were worked out through a view that sees
-    /// what it sees, of the chunks the arena holds now.
-    pub fn sees_through(&self, view: &CullView, changes: u64) -> bool {
-        self.seen_through == Some((view.sight(), changes))
+    /// Whether any instance of the prop at `prop` in the table may stand where the view reaches.
+    pub fn reaches(&self, prop: u32) -> bool {
+        self.props_reached.get(prop as usize) == Some(&true)
+    }
+
+    /// Whether anything may stand where the view reaches: a view with nothing in it draws
+    /// nothing.
+    pub fn reaches_any(&self) -> bool {
+        self.instances_seen > 0
+    }
+
+    /// Whether the chunks the view sees are still those it sees through `view`, while nothing in
+    /// its reach has changed: whether they were worked out through a view that sees what it sees.
+    pub fn sees_through(&self, view: &CullView) -> bool {
+        self.seen_through == Some(view.sight())
     }
 
     /// How many chunks the view sees, and how many instances they hold.
@@ -1094,8 +1252,7 @@ impl ViewCull {
 
     /// Culls the chunks `seen` of the instances `records` holds through `view` this frame, `shown`
     /// holding how far each shows for being lifted off and `anchors` where each chunk's anchor
-    /// lies from the views' origin: the chunks of an arena whose chunks have changed `changes`
-    /// times.
+    /// lies from the views' origin.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -1106,7 +1263,7 @@ impl ViewCull {
         records: &Buffer,
         shown: &Buffer,
         anchors: &Buffer,
-        (seen, changes): (SeenChunks, u64),
+        seen: SeenChunks,
         view: CullView,
     ) {
         if u64::from(seen.listed) * DRAWN_BYTES > self.drawn.size() {
@@ -1118,7 +1275,8 @@ impl ViewCull {
             self.sighting = Sighting::new();
         }
         self.props_seen = seen.props;
-        self.seen_through = Some((view.sight(), changes));
+        self.props_reached = seen.reached;
+        self.seen_through = Some(view.sight());
         self.chunks_seen = seen.spans.len() as u32;
         self.instances_seen = seen.instances;
         let chunks = if seen.spans.is_empty() {
@@ -1151,7 +1309,7 @@ impl ViewCull {
         };
         let uniform = self.view.get_or_insert_with(|| UniformBuffer::from(view));
         kept::hold_uniform(uniform, view, device, queue);
-        self.bind_group = Some(KeptBindGroup::kept_or_made(
+        let bind_group = KeptBindGroup::kept_or_made(
             self.bind_group.take(),
             device,
             "prop cull",
@@ -1172,34 +1330,58 @@ impl ViewCull {
                     .expect("a table written when made"),
                 anchors.as_entire_binding(),
             )),
-        ));
+        );
+        let from = CulledFrom {
+            view,
+            bound: bind_group.group().id(),
+        };
+        // A lift moves what it lifts a step further each time the view is culled.
+        if view.lift_step > 0.0 || self.culled_from != Some(from) {
+            *self.due.get_mut() = true;
+        }
+        self.culled_from = Some(from);
+        self.bind_group = Some(bind_group);
     }
 
-    /// Starts every command anew and culls the chunks seen into them: counted, placed and listed,
-    /// each pass over once the one before is through.
-    pub fn encode(&self, kernel: &CullKernel, table: &GpuDrawTable, encoder: &mut CommandEncoder) {
-        encoder.copy_buffer_to_buffer(&table.starts, 0, &self.commands, 0, self.commands.size());
-        let Some(bind_group) = self
-            .bind_group
-            .as_ref()
-            .map(KeptBindGroup::group)
-            .filter(|_| self.groups > 0)
-        else {
+    /// Starts every command of each of `culls` anew and culls the chunks its view sees into them,
+    /// but for those that hold what their view sees already: counted, placed and listed, each
+    /// pass over all of them once the one before is through.
+    pub fn encode<'a>(
+        culls: impl IntoIterator<Item = (&'a ViewCull, &'a GpuDrawTable)>,
+        kernel: &CullKernel,
+        encoder: &mut CommandEncoder,
+    ) {
+        let mut culled = Vec::new();
+        for (cull, table) in culls {
+            if !cull.due.swap(false, Ordering::Relaxed) {
+                continue;
+            }
+            let commands = &cull.commands;
+            encoder.copy_buffer_to_buffer(&table.starts, 0, commands, 0, commands.size());
+            if let Some(bind_group) = &cull.bind_group
+                && cull.groups > 0
+            {
+                culled.push((bind_group.group(), cull.groups));
+            }
+        }
+        if culled.is_empty() {
             return;
-        };
-        for (label, pipeline, groups) in [
-            ("prop cull count", &kernel.count, self.groups),
-            ("prop cull place", &kernel.place, 1),
-            ("prop cull list", &kernel.list, self.groups),
+        }
+        for (label, pipeline, once) in [
+            ("prop cull count", &kernel.count, false),
+            ("prop cull place", &kernel.place, true),
+            ("prop cull list", &kernel.list, false),
         ] {
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some(label),
                 timestamp_writes: None,
             });
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
-            let (columns, rows) = spread(groups);
-            pass.dispatch_workgroups(columns, rows, 1);
+            for &(bind_group, groups) in &culled {
+                pass.set_bind_group(0, bind_group, &[]);
+                let (columns, rows) = spread(if once { 1 } else { groups });
+                pass.dispatch_workgroups(columns, rows, 1);
+            }
         }
     }
 
@@ -1305,6 +1487,9 @@ pub struct SeenChunks {
     pub spans: Vec<UVec4>,
     /// The props standing in the chunks, by their place in the table.
     pub props: HashSet<u32>,
+    /// Which props, by their place in the table, stand where the view reaches: a chunk holds many
+    /// that stand elsewhere in it.
+    pub reached: Vec<bool>,
     /// How many instances the chunks hold together.
     pub instances: u32,
     pub listed: u32,
@@ -1321,38 +1506,38 @@ pub fn seen_chunks(
 ) -> SeenChunks {
     let mut listed = 0;
     let mut props = HashSet::new();
-    let mut seen: Vec<(u64, UVec4)> = chunks
-        .iter()
-        .filter(|(_, chunk)| chunk.shown)
-        .filter(|(_, chunk)| {
-            let reach = chunk
-                .contents
-                .props
-                .iter()
-                .map(|(prop, _, _)| table.radius_of(*prop))
-                .fold(0.0, f32::max)
-                * chunk.contents.largest_scale;
-            let from = anchor_offset(chunk.contents.anchor, origin);
-            let low = chunk.contents.low + from - Vec3::splat(reach);
-            let high = chunk.contents.high + from + Vec3::splat(reach);
-            view.reaches(frustum, &Aabb::from_min_max(low, high))
-        })
-        .map(|(&key, chunk)| {
-            for &(prop, _, instances) in &chunk.contents.props {
-                listed += instances * table.listings_of(prop);
-                props.insert(prop);
+    let mut reached = vec![false; table.props.len()];
+    let reaches =
+        |low: Vec3, high: Vec3, reach: f32| view.reaches(frustum, &grown((low, high), reach));
+    let mut seen: Vec<(u64, UVec4)> = Vec::new();
+    for (&key, chunk) in chunks.iter().filter(|(_, chunk)| chunk.shown) {
+        let contents = &chunk.contents;
+        let from = anchor_offset(contents.anchor, origin);
+        let widest = (contents.props.iter())
+            .map(|held| table.radius_of(held.prop))
+            .fold(0.0, f32::max);
+        if !reaches(
+            contents.low + from,
+            contents.high + from,
+            widest * contents.largest_scale,
+        ) {
+            continue;
+        }
+        let mut any = false;
+        for held in &contents.props {
+            props.insert(held.prop);
+            let reach = table.radius_of(held.prop) * held.largest_scale;
+            if reach > 0.0 && reaches(held.low + from, held.high + from, reach) {
+                any = true;
+                listed += held.instances * table.listings_of(held.prop);
+                reached[held.prop as usize] = true;
             }
-            (
-                key,
-                UVec4::new(
-                    (chunk.offset / InstanceRecord::BYTES) as u32,
-                    chunk.instances,
-                    0,
-                    0,
-                ),
-            )
-        })
-        .collect();
+        }
+        if any {
+            let first = (chunk.offset / InstanceRecord::BYTES) as u32;
+            seen.push((key, UVec4::new(first, chunk.instances, 0, 0)));
+        }
+    }
     seen.sort_by_key(|(key, _)| *key);
     let mut instances = 0;
     let spans = seen
@@ -1366,12 +1551,40 @@ pub fn seen_chunks(
     SeenChunks {
         spans,
         props,
+        reached,
         instances,
         listed,
     }
 }
 
-/// The lowest ground each light's view holds, for the views that hold any: a shadow the view
+/// The box from `low` to `high`, `by` metres larger every way.
+fn grown((low, high): (Vec3, Vec3), by: f32) -> Aabb {
+    let around = Vec3::splat(by);
+    Aabb::from_min_max(low - around, high + around)
+}
+
+/// The boxes the models of the instances of `arena` that stand otherwise than the frame before
+/// fill, told from `origin`, each prop reaching `radius_of` round where it stands.
+fn restood(arena: &GpuInstances, radius_of: impl Fn(u32) -> f32, origin: Pos<Meters>) -> Vec<Aabb> {
+    (arena.restood.iter())
+        .filter_map(|stood| {
+            let reach = radius_of(stood.prop) * stood.largest_scale;
+            let from = anchor_offset(stood.anchor, origin);
+            (reach > 0.0).then(|| grown((stood.low + from, stood.high + from), reach))
+        })
+        .collect()
+}
+
+/// The props of `arena` that look otherwise than the frame before wherever they stand: dressed
+/// otherwise or drawing another model, or one of `models` made anew.
+fn redressed(arena: &GpuInstances, models: &ModelArena) -> HashSet<u32> {
+    let remade = (arena.props.iter())
+        .filter(|(_, held)| models.remade.contains(&held.model))
+        .map(|(&prop, _)| prop);
+    arena.redressed.iter().copied().chain(remade).collect()
+}
+
+/// The lowest ground each sun's view holds, for the views that hold any: a shadow the view
 /// shows falls no lower. An area's ground may lie far lower elsewhere, and a caster's shadow
 /// bounded by that reaches much farther than any ground near it lets it fall.
 #[derive(Resource, Default)]
@@ -1406,7 +1619,7 @@ pub struct SceneryCull {
     made_after: Option<(u64, u64)>,
     /// Where each chunk's anchor lies from the views' origin, by its place among the arena's
     /// anchors, as told for the arena's changes and the origin they were told for.
-    pub anchors: Option<Buffer>,
+    pub anchors: Option<KeptBuffer>,
     anchored_for: Option<(u64, Pos<Meters>)>,
     pub views: HashMap<RetainedViewEntity, ViewCull>,
 }
@@ -1495,10 +1708,9 @@ pub(super) fn prepare_culls(
     clearing: Res<Clearing>,
     video: Res<VideoPreferences>,
     mut culls: ResMut<PropCulls>,
-    floors: Res<LitFloors>,
     sceneries: Query<(&MainEntity, &ExtractedPropArena)>,
-    views: Query<CulledView>,
-    suns: Query<&ExtractedDirectionalLight>,
+    views: Query<CulledView, Without<UnseenFace>>,
+    lights: ShadowLights,
     origin: Res<RenderOrigin>,
     (counts, progress): (Option<Res<DrawnViews>>, Res<RenderProgress>),
 ) {
@@ -1517,27 +1729,48 @@ pub(super) fn prepare_culls(
             continue;
         };
         let cull = culls.0.entry(main.id()).or_default();
+        let mut redressed = redressed(arena, &models);
         let changes = (arena.drawn_changes, models.changes);
+        let mut before = None;
         if cull.made_after != Some(changes) {
-            cull.table = GpuDrawTable::new(&device, &queue, draw_table(arena, &models));
+            let made = GpuDrawTable::new(&device, &queue, draw_table(arena, &models));
+            before = std::mem::replace(&mut cull.table, made);
             cull.made_after = Some(changes);
-            cull.views.clear();
+            if let (Some(table), Some(before)) = (&mut cull.table, &before) {
+                table.impostors.set(before.impostors.get().clone());
+                for view in cull.views.values_mut() {
+                    *view = view.drawing(&device, table);
+                }
+            }
         }
         if cull.anchored_for != Some((arena.changes, origin)) {
-            cull.anchors = Some(anchors_buffer(&device, &arena.chunks, origin));
+            cull.anchors = Some(anchors_buffer(
+                cull.anchors.take(),
+                (&device, &queue),
+                &arena.chunks,
+                origin,
+            ));
             cull.anchored_for = Some((arena.changes, origin));
         }
         if let (Some(table), Some(atlas)) = (&mut cull.table, atlas.as_deref()) {
-            table.place_impostors(&device, &queue, atlas.round, |key| atlas.layers.slot(key));
+            redressed.extend(
+                table.place_impostors(&device, &queue, atlas.round, |key| atlas.layers.slot(key)),
+            );
         }
         let (Some(table), Some(records), Some(shares), Some(anchors)) = (
             &cull.table,
             arena.slab.buffer(),
             arena.shown.buffer(),
-            &cull.anchors,
+            cull.anchors.as_ref().map(KeptBuffer::buffer),
         ) else {
+            cull.views.clear();
             continue;
         };
+        let radius_of = |prop| {
+            let before = (before.as_ref()).map_or(0.0, |before| before.table.radius_of(prop));
+            table.table.radius_of(prop).max(before)
+        };
+        let restood = restood(arena, radius_of, origin);
         let mut shown = HashSet::new();
         let most = video.view_distance.most_props_a_node();
         for (view, frustum, layers, focus, of_light) in &views {
@@ -1545,22 +1778,26 @@ pub(super) fn prepare_culls(
                 continue;
             }
             let light = of_light.is_some();
-            let lit = light.then(|| lit_frustum(&clip_from_world_of(view), frustum));
-            let frustum = lit.as_ref().unwrap_or(frustum);
-            let mut culled = match of_light {
+            let (mut culled, frustum) = match of_light {
                 Some(of_light) => {
-                    let floor = (floors.of(view.retained_view_entity)).unwrap_or(drawn.floor);
                     let cameras = (views.iter()).map(|(camera, seen, ..)| (camera, seen));
-                    let seen = shadows_seen(view, of_light, &suns, cameras);
-                    let culled =
-                        CullView::lit(view, frustum, floor, seen.as_ref().map(|seen| &seen.0));
-                    match seen {
-                        Some((_, eye)) => culled.crowded(eye, most),
-                        None => culled,
-                    }
+                    let Some(cast) = lights.cast_by(view, of_light, drawn.floor, cameras) else {
+                        continue;
+                    };
+                    let (culled, frustum) = CullView::casting(view, frustum, &cast);
+                    let culled = match cast {
+                        ShadowLight::Sun {
+                            seen: Some(seen), ..
+                        } => culled.crowded(seen.eye, most),
+                        _ => culled,
+                    };
+                    (culled, frustum)
                 }
-                None => CullView::of(view, frustum, None)
-                    .crowded(view.world_from_view.translation(), most),
+                None => {
+                    let culled = CullView::of(view, frustum)
+                        .crowded(view.world_from_view.translation(), most);
+                    (culled, *frustum)
+                }
             };
             if !light {
                 culled = culled
@@ -1586,24 +1823,26 @@ pub(super) fn prepare_culls(
                 .views
                 .entry(view.retained_view_entity)
                 .or_insert_with(|| ViewCull::new(&device, table));
-            if view_cull.sees_through(&culled, arena.changes) {
+            let stirred = (restood.iter()).any(|stood| culled.reaches(&frustum, stood));
+            let reaches_redressed =
+                |view_cull: &ViewCull| redressed.iter().any(|&prop| view_cull.reaches(prop));
+            // One let go of its model is reached no more.
+            let reached_redressed = reaches_redressed(view_cull);
+            if !stirred && view_cull.sees_through(&culled) {
                 view_cull.refresh(
                     &device, &queue, &kernel, table, records, shares, anchors, culled,
                 );
             } else {
-                let seen = seen_chunks(&arena.chunks, &table.table, frustum, &culled, origin);
+                let seen = seen_chunks(&arena.chunks, &table.table, &frustum, &culled, origin);
                 view_cull.update(
-                    &device,
-                    &queue,
-                    &kernel,
-                    table,
-                    records,
-                    shares,
-                    anchors,
-                    (seen, arena.changes),
-                    culled,
+                    &device, &queue, &kernel, table, records, shares, anchors, seen, culled,
                 );
             }
+            let changed = stirred || reached_redressed || reaches_redressed(view_cull);
+            if changed {
+                view_cull.cull_again();
+            }
+            view_cull.look(culled, changed);
             if let Some(counts) = &counts {
                 let (chunks_seen, instances_seen) = view_cull.seen();
                 counts.count(
@@ -1801,11 +2040,11 @@ fn occlude_props(
     }
 }
 
-/// Culls every scenery the view shows, and what each of the view's lights casts shadows of,
+/// Culls every scenery a camera shows, and what each of the suns it is lit by casts shadows of,
 /// before anything of the view or its shadows is drawn: the props the view itself draws counted
 /// among the render diagnostics.
 fn cull_props(
-    view: ViewQuery<(&ExtractedView, Option<&ViewLightEntities>)>,
+    view: ViewQuery<(&ExtractedView, Option<&ViewLightEntities>), Without<LightEntity>>,
     lights: Query<&ExtractedView, With<LightEntity>>,
     kernel: Option<Res<CullKernel>>,
     culls: Res<PropCulls>,
@@ -1815,42 +2054,67 @@ fn cull_props(
         return;
     };
     let (seen, view_lights) = view.into_inner();
-    let shadows: Vec<RetainedViewEntity> = view_lights
+    let shadows = view_lights
         .into_iter()
         .flat_map(|view_lights| view_lights.lights.iter())
         .filter_map(|&light| lights.get(light).ok())
-        .map(|light| light.retained_view_entity)
-        .collect();
-    let culled_here = |cull: &&SceneryCull| {
-        cull.table.is_some()
-            && std::iter::once(&seen.retained_view_entity)
-                .chain(&shadows)
-                .any(|view| cull.views.contains_key(view))
+        .map(|light| (light.retained_view_entity, true));
+    let views = std::iter::once((seen.retained_view_entity, false)).chain(shadows);
+    encode_culls(&culls, views, &kernel, &mut ctx);
+}
+
+/// Culls what the lamps' faces drawn this frame cast shadows of, all of them together before any
+/// view is drawn.
+pub fn cull_lamps_props(
+    to_draw: Res<FacesToDraw>,
+    faces: Query<(&ExtractedView, &LightEntity)>,
+    kernel: Option<Res<CullKernel>>,
+    culls: Res<PropCulls>,
+    mut ctx: RenderContext,
+) {
+    let Some(kernel) = kernel else {
+        return;
     };
-    if !culls.0.values().any(|cull| culled_here(&cull)) {
+    let spots = (faces.iter()).filter(|(_, light)| matches!(light, LightEntity::Spot { .. }));
+    let faces = (to_draw.faces.iter())
+        .filter_map(|&face| faces.get(face).ok())
+        .chain(spots)
+        .map(|(face, _)| (face.retained_view_entity, true));
+    encode_culls(&culls, faces, &kernel, &mut ctx);
+}
+
+/// Culls every scenery for each of `views`, each with whether it is a light's, and counts what
+/// each draws among the render diagnostics.
+fn encode_culls(
+    culls: &PropCulls,
+    views: impl Iterator<Item = (RetainedViewEntity, bool)>,
+    kernel: &CullKernel,
+    ctx: &mut RenderContext,
+) {
+    let culled: Vec<(&ViewCull, &GpuDrawTable, bool)> = views
+        .flat_map(|(view, light)| {
+            culls
+                .0
+                .values()
+                .filter_map(move |cull| Some((cull.views.get(&view)?, cull.table.as_ref()?, light)))
+        })
+        .collect();
+    if culled.is_empty() {
         return;
     }
     let recorder = ctx.diagnostic_recorder();
     let recorder = recorder.as_deref();
     let encoder = ctx.command_encoder();
     let span = recorder.map(|recorder| recorder.time_span(encoder, PROP_CULL));
-    for cull in culls.0.values() {
-        let Some(table) = &cull.table else {
-            continue;
-        };
-        if let Some(culled) = cull.views.get(&seen.retained_view_entity) {
-            culled.encode(&kernel, table, encoder);
-            if let Some(recorder) = recorder {
+    let both = culled.iter().map(|&(culled, table, _)| (culled, table));
+    ViewCull::encode(both, kernel, encoder);
+    if let Some(recorder) = recorder {
+        for (culled, _, light) in culled {
+            if light {
+                recorder.record_u32(encoder, &culled.commands.slice(0..4), PROPS_CAST);
+            } else {
                 recorder.record_u32(encoder, &culled.commands.slice(0..4), PROPS_DRAWN);
                 recorder.record_u32(encoder, &culled.commands.slice(4..8), PROPS_COARSER);
-            }
-        }
-        for light in &shadows {
-            if let Some(culled) = cull.views.get(light) {
-                culled.encode(&kernel, table, encoder);
-                if let Some(recorder) = recorder {
-                    recorder.record_u32(encoder, &culled.commands.slice(0..4), PROPS_CAST);
-                }
             }
         }
     }
@@ -1862,15 +2126,18 @@ fn cull_props(
 /// Where the anchor of each of `chunks` lies from `origin`, east and south, by its place among
 /// the arena's anchors.
 pub fn anchors_buffer(
-    device: &RenderDevice,
+    kept: Option<KeptBuffer>,
+    (device, queue): (&RenderDevice, &RenderQueue),
     chunks: &HashMap<u64, GpuChunk>,
     origin: Pos<Meters>,
-) -> Buffer {
+) -> KeptBuffer {
+    // Room to grow into: a buffer made anew has every view that binds it cull again.
     let places = chunks
         .values()
         .map(|chunk| chunk.anchor as usize + 1)
         .max()
-        .unwrap_or(1);
+        .unwrap_or(1)
+        .next_power_of_two();
     let mut bytes = vec![0u8; places * ANCHOR_BYTES];
     for chunk in chunks.values() {
         let from = anchor_offset(chunk.contents.anchor, origin);
@@ -1878,11 +2145,14 @@ pub fn anchors_buffer(
         let fields = [from.x.to_le_bytes(), from.z.to_le_bytes()];
         bytes[at..at + ANCHOR_BYTES].copy_from_slice(&fields.concat());
     }
-    device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("prop anchors"),
-        contents: &bytes,
-        usage: BufferUsages::STORAGE,
-    })
+    KeptBuffer::holding(
+        kept,
+        device,
+        queue,
+        "prop anchors",
+        BufferUsages::STORAGE,
+        &bytes,
+    )
 }
 
 /// The bytes an anchor takes on the GPU: how far east and south of the origin it lies.

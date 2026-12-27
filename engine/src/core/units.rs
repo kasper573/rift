@@ -255,6 +255,7 @@ pub struct SquareKm(pub f32);
 pub struct HourOfDay(pub f32);
 
 impl HourOfDay {
+    pub const MIDNIGHT: HourOfDay = HourOfDay(0.0);
     pub const NOON: HourOfDay = HourOfDay(12.0);
 
     /// The hour the clock shows `hours` after midnight, however many days that is.

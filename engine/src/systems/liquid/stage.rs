@@ -16,6 +16,7 @@ pub const LIQUID: Stage = Stage::registered(&StageSpec {
     check_header,
     prelude: site_prelude,
     required: &["vfx"],
+    moving: None,
     blank: BLANK_VFX,
     wesl: true,
     names: &[

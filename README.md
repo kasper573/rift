@@ -323,6 +323,7 @@ would, through the program's own bindings, confirming each input through the pro
 | `combat` | Fights staged at the game's crowd place. |
 | `map` | The map opened, zoomed out as far as it goes and dragged about, then zoomed in as far as it goes and dragged about. |
 | `ui-storm` | Every tab of the menu opened and swept, then the interface dragged, scrolled and typed into. |
+| `night` | A walk from the game's spawn past the lights nearest it at midnight, then fights staged from the light nearest the game's crowd place. |
 | `players` | Fifty other players walking about the game's spawn, in view. |
 | `editor-open` | The editor's opening, until the area the game starts in stands in view. |
 | `editor-camera` | The stage of that area turned, panned, and flicked in and out. |
@@ -347,10 +348,10 @@ would, through the program's own bindings, confirming each input through the pro
 
 A scenario the game has nothing to play with is left out: `walk` without open ground to walk to,
 `crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
-`journey` without walkable ground, `ride` and `fly` without such a mount, `editor-paint` and
-`editor-liquid` without a terrain or a liquid, `editor-pack` without a creature, `editor-strew`
-without a prop, `editor-draw` without a floor, a way or a building, `editor-drag-built` without a
-building, `editor-switch` without another area.
+`journey` without walkable ground, `ride` and `fly` without such a mount, `night` without a clock or
+a light to walk past, `editor-paint` and `editor-liquid` without a terrain or a liquid,
+`editor-pack` without a creature, `editor-strew` without a prop, `editor-draw` without a floor, a
+way or a building, `editor-drag-built` without a building, `editor-switch` without another area.
 
 These flags choose what runs:
 

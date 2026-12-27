@@ -33,14 +33,14 @@ use bevy::mesh::{
     Mesh, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts, PrimitiveTopology, VertexBufferLayout,
 };
 use bevy::pbr::{
-    ExtractedDirectionalLight, LightEntity, LightKeyCache, MATERIAL_BIND_GROUP_INDEX,
-    MaterialFragmentShader, MaterialPipeline, MaterialVertexShader, MeshPipeline, MeshPipelineKey,
-    PreparedMaterial, PrepassPipeline, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
+    LightEntity, LightKeyCache, MATERIAL_BIND_GROUP_INDEX, MaterialFragmentShader,
+    MaterialPipeline, MaterialVertexShader, MeshPipeline, MeshPipelineKey, PreparedMaterial,
+    PrepassPipeline, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
     SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup, Shadow, ShadowBatchSetKey, ShadowBinKey,
     Transmissive3d, ViewKeyCache, ViewKeyPrepassCache, alpha_mode_pipeline_key,
     init_prepass_pipeline,
 };
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::erased_render_asset::ErasedRenderAssets;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
@@ -72,6 +72,7 @@ use bevy::render::view::{ExtractedView, RetainedViewEntity};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 
+use super::super::shadow_views::{Look, Stamp, StillCasters, UnseenFace};
 use super::canopy::{CANOPY_EXTENT_MAX, CANOPY_SIDE_MAX};
 use super::clipmap::{
     ClipmapLayout, ClipmapShown, ClipmapTexture, GpuClipmap, GroundClipmap, SampleRect,
@@ -193,10 +194,11 @@ impl Plugin for GroundDrawPlugin {
             .add_systems(
                 Render,
                 (
-                    lay_grounds
+                    (lay_grounds.before(cull::prepare_culls), prepare_grounds)
+                        .chain()
                         .after(RenderSystems::PrepareViews)
-                        .before(cull::prepare_culls),
-                    (prepare_grounds, bind_grounds, bind_sheets)
+                        .before(RenderSystems::Queue),
+                    (bind_grounds, bind_sheets)
                         .chain()
                         .in_set(RenderSystems::PrepareBindGroups),
                     (queue_lit, queue_prepass, queue_shadows, queue_sheets)
@@ -358,6 +360,18 @@ struct LaidPiece {
     triangles: u64,
     terrains: PaintNames,
     liquids: PaintNames,
+    relief: Arc<Relief>,
+}
+
+/// What the ground drawn of a piece takes its shape from: the parts of it drawn, the readings of
+/// the ground it lies by, and the edges it morphs toward where any of it does.
+#[derive(Debug, PartialEq, Eq)]
+struct Relief {
+    parts: Vec<SampleRect>,
+    level: u8,
+    read: Option<Stamp>,
+    morphs_onto: [Option<Stamp>; 4],
+    morphs: Option<SampleRect>,
 }
 
 /// A terrain's levels and pieces on the GPU, and which pieces each view draws.
@@ -367,6 +381,8 @@ struct GroundBuffers {
     /// and how far the player has the view reach.
     laid_for: Option<(Arc<ClipmapShown>, Pos<Meters>, ViewDistance)>,
     laid: Vec<LaidPiece>,
+    /// Which laying of the levels and the pieces stands.
+    laying: Stamp,
     /// The cells along a piece's side.
     cells: u32,
     /// The lowest ground the pieces span.
@@ -379,7 +395,47 @@ struct GroundBuffers {
     ground: UniformBuffer<TerrainGround>,
     /// The instances each view draws, among `pieces`: of the ground, and of each sheet.
     views: HashMap<RetainedViewEntity, Range<u32>>,
+    /// The pieces each light's view was found to reach.
+    cast: HashMap<RetainedViewEntity, CastPieces>,
     sheet_views: HashMap<RetainedViewEntity, Vec<Range<u32>>>,
+}
+
+/// The pieces a light's view reaches, by their place among those laid, the view and the laying
+/// they were found through, the ground they draw, and how it looks: as it did for as long as the
+/// view reaches the same ground, wherever else it is laid anew.
+struct CastPieces {
+    through: cull::CullView,
+    laying: Stamp,
+    reached: Vec<usize>,
+    reliefs: Vec<Arc<Relief>>,
+    looks: Stamp,
+}
+
+impl CastPieces {
+    fn found(
+        laid: &[LaidPiece],
+        laying: Stamp,
+        (culled, lit): (cull::CullView, &Frustum),
+        was: Option<CastPieces>,
+    ) -> CastPieces {
+        let reached: Vec<usize> = (laid.iter().enumerate())
+            .filter(|(_, piece)| culled.reaches(lit, &piece.bounds))
+            .map(|(at, _)| at)
+            .collect();
+        let reliefs: Vec<Arc<Relief>> = (reached.iter())
+            .map(|&at| laid[at].relief.clone())
+            .collect();
+        let looks = was
+            .filter(|was| was.through == culled && was.reliefs == reliefs)
+            .map_or_else(Stamp::next, |was| was.looks);
+        CastPieces {
+            through: culled,
+            laying,
+            reached,
+            reliefs,
+            looks,
+        }
+    }
 }
 
 /// What a sheet tells its shader of itself: its colour, which of the area's terrains it lies
@@ -811,7 +867,7 @@ fn grid_layout() -> VertexBufferLayout {
 }
 
 /// Lays each terrain's levels and pieces on the GPU as they change, and tells the lowest ground
-/// each light's view holds, before the props' casters are bounded by it.
+/// each sun's view holds, before the props' casters are bounded by it.
 #[allow(clippy::too_many_arguments)]
 fn lay_grounds(
     mut commands: Commands,
@@ -822,7 +878,12 @@ fn lay_grounds(
     mut grid: ResMut<GroundGrid>,
     mut floors: ResMut<cull::LitFloors>,
     mut grounds: Query<(Entity, &ExtractedGround, Option<&mut GroundBuffers>)>,
-    lights: Query<(&ExtractedView, &Frustum, Option<&RenderLayers>), With<LightEntity>>,
+    lights: Query<(
+        &ExtractedView,
+        &Frustum,
+        Option<&RenderLayers>,
+        &LightEntity,
+    )>,
 ) {
     floors.clear();
     for (entity, ground, buffers) in &mut grounds {
@@ -839,8 +900,10 @@ fn lay_grounds(
             &queue,
         );
         grid.make(buffers.cells, &device, &queue);
-        for (view, frustum, layers) in &lights {
-            if !layers.unwrap_or_default().intersects(&ground.layers) {
+        for (view, frustum, layers, light) in &lights {
+            if !matches!(light, LightEntity::Directional { .. })
+                || !layers.unwrap_or_default().intersects(&ground.layers)
+            {
                 continue;
             }
             let lit = cull::lit_frustum(&cull::clip_from_world_of(view), frustum);
@@ -858,21 +921,28 @@ fn lay_grounds(
     }
 }
 
+/// The views of the cameras, and those of the lights whose shadows any of them sees.
+type SeeingViews<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ExtractedView,
+        &'static Frustum,
+        Option<&'static RenderLayers>,
+        Option<&'static LightEntity>,
+    ),
+    Without<UnseenFace>,
+>;
+
 /// Tells the pieces each view draws: those whose bounds lie in its frustum, of the terrains its
 /// layers show.
 fn prepare_grounds(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     counts: Option<Res<DrawnViews>>,
-    floors: Res<cull::LitFloors>,
+    lights: cull::ShadowLights,
     mut grounds: Query<(&ExtractedGround, &mut GroundBuffers), With<GpuClipmap>>,
-    views: Query<(
-        &ExtractedView,
-        &Frustum,
-        Option<&RenderLayers>,
-        Option<&LightEntity>,
-    )>,
-    suns: Query<&ExtractedDirectionalLight>,
+    views: SeeingViews,
 ) {
     for (ground, buffers) in &mut grounds {
         let buffers = buffers.into_inner();
@@ -880,29 +950,42 @@ fn prepare_grounds(
         buffers.sheet_views.clear();
         buffers.pieces.clear();
         let piece_triangles = u64::from(buffers.cells).pow(2) * 2;
+        let mut cast = HashSet::new();
         for (view, frustum, layers, of_light) in &views {
             if !layers.unwrap_or_default().intersects(&ground.layers) {
                 continue;
             }
             let light = of_light.is_some();
-            let casting = of_light.map(|of_light| {
-                let lit = cull::lit_frustum(&cull::clip_from_world_of(view), frustum);
-                let floor = floors
-                    .of(view.retained_view_entity)
-                    .unwrap_or(Meters(f64::from(buffers.lowest)));
-                let cameras = (views.iter()).map(|(camera, seen, ..)| (camera, seen));
-                let seen = cull::shadows_seen(view, of_light, &suns, cameras);
-                let seen = seen.as_ref().map(|(seen, _)| seen);
-                (cull::CullView::lit(view, &lit, floor, seen), lit)
-            });
-            let seen: Vec<&LaidPiece> = buffers
-                .laid
-                .iter()
-                .filter(|piece| match &casting {
-                    Some((culled, lit)) => culled.reaches(lit, &piece.bounds),
-                    None => frustum.intersects_obb(&piece.bounds, &Affine3A::IDENTITY, true, false),
-                })
-                .collect();
+            let casting = match of_light {
+                Some(of_light) => {
+                    let lowest = Meters(f64::from(buffers.lowest));
+                    let cameras = (views.iter()).map(|(camera, seen, ..)| (camera, seen));
+                    let Some(cast) = lights.cast_by(view, of_light, lowest, cameras) else {
+                        continue;
+                    };
+                    Some(cull::CullView::casting(view, frustum, &cast))
+                }
+                None => None,
+            };
+            let seen: Vec<&LaidPiece> = match casting {
+                Some((culled, lit)) => {
+                    cast.insert(view.retained_view_entity);
+                    let (laid, laying) = (&buffers.laid, buffers.laying);
+                    let held = buffers.cast.remove(&view.retained_view_entity);
+                    let pieces = match held {
+                        Some(held) if held.through == culled && held.laying == laying => held,
+                        was => CastPieces::found(laid, laying, (culled, &lit), was),
+                    };
+                    let seen = pieces.reached.iter().map(|&at| &laid[at]).collect();
+                    buffers.cast.insert(view.retained_view_entity, pieces);
+                    seen
+                }
+                None => (buffers.laid.iter())
+                    .filter(|piece| {
+                        frustum.intersects_obb(&piece.bounds, &Affine3A::IDENTITY, true, false)
+                    })
+                    .collect(),
+            };
             let first = buffers.pieces.len() as u32;
             for piece in &seen {
                 buffers.pieces.extend(piece.parts.iter().copied());
@@ -958,6 +1041,7 @@ fn prepare_grounds(
                 .sheet_views
                 .insert(view.retained_view_entity, sheets);
         }
+        buffers.cast.retain(|view, _| cast.contains(view));
         if buffers.pieces.is_empty() {
             buffers.pieces.push(GroundPiece::default());
         }
@@ -1016,6 +1100,7 @@ impl GroundBuffers {
         GroundBuffers {
             laid_for: None,
             laid: Vec::new(),
+            laying: Stamp::next(),
             cells: 0,
             lowest: 0.0,
             levels: StorageBuffer::default(),
@@ -1023,6 +1108,7 @@ impl GroundBuffers {
             pieces_written: Vec::new(),
             ground: UniformBuffer::default(),
             views: HashMap::default(),
+            cast: HashMap::default(),
             sheet_views: HashMap::default(),
         }
     }
@@ -1044,6 +1130,7 @@ impl GroundBuffers {
         }
         self.laid_for = Some((shown.clone(), origin, distance));
         self.laid.clear();
+        self.laying = Stamp::next();
         let Some(layout) = shown.layout else {
             return;
         };
@@ -1137,6 +1224,14 @@ impl GroundBuffers {
                         .collect(),
                     terrains: told.terrains,
                     liquids: told.liquids,
+                    relief: Arc::new(Relief {
+                        level: level.level,
+                        read: told.read,
+                        morphs_onto: told.morphs_onto,
+                        morphs: (told.morphs_onto.iter().any(Option::is_some))
+                            .then_some(level.morphs),
+                        parts,
+                    }),
                 });
             }
         }
@@ -1294,15 +1389,25 @@ impl Queued {
     }
 }
 
-type Grounds<'w, 's> = Query<'w, 's, (Entity, &'static MainEntity, &'static GroundBuffers)>;
+type Grounds<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static MainEntity,
+        &'static GroundBuffers,
+        &'static GpuClipmap,
+        Option<&'static GroundBindings>,
+    ),
+>;
 
 /// Each terrain `view` draws pieces of, by its entity in the render world and in the main
 /// world.
 fn shown_in(grounds: &Grounds, view: &ExtractedView) -> Vec<(Entity, MainEntity)> {
     grounds
         .iter()
-        .filter(|(_, _, buffers)| buffers.views.contains_key(&view.retained_view_entity))
-        .map(|(entity, &main, _)| (entity, main))
+        .filter(|(_, _, buffers, ..)| buffers.views.contains_key(&view.retained_view_entity))
+        .map(|(entity, &main, ..)| (entity, main))
         .collect()
 }
 
@@ -1413,6 +1518,7 @@ fn queue_shadows(
     keys: Res<LightKeyCache>,
     views: Query<&ExtractedView, With<LightEntity>>,
     grounds: Grounds,
+    mut still: ResMut<StillCasters>,
     mut queued: Local<Queued>,
 ) {
     let Some(pipeline) = pipeline else {
@@ -1435,6 +1541,15 @@ fn queue_shadows(
             },
         );
         let shown = shown_in(&grounds, view);
+        let drawn = cache.get_render_pipeline(id).is_some();
+        for (_, &main, buffers, _, bindings) in &grounds {
+            if let Some(cast) = buffers.cast.get(&view.retained_view_entity)
+                && drawn
+                && bindings.is_some_and(|bindings| bindings.ground.is_some())
+            {
+                still.tell(view.retained_view_entity, main, [Look::Of(cast.looks)]);
+            }
+        }
         queued.queue(phase, view.retained_view_entity, id, &shown, || {
             (
                 ShadowBatchSetKey {

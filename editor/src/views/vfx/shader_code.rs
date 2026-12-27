@@ -41,6 +41,7 @@ pub fn show(
     if let Err(ShaderError {
         place: ErrorPlace::Text { line, .. },
         message,
+        ..
     }) = &verdict
         && let Some(row) = line
             .checked_sub(over + 1)
@@ -77,6 +78,7 @@ pub fn show(
 fn verdict(ui: &Ui, id: egui::Id, def: &VfxShaderDef, draft: &str) -> Result<(), ShaderError> {
     let mut hasher = DefaultHasher::new();
     draft.hash(&mut hasher);
+    def.reach.hash(&mut hasher);
     for (name, param) in def.params.iter() {
         name.hash(&mut hasher);
         param.kind().label().hash(&mut hasher);

@@ -44,6 +44,9 @@ pub struct StageSpec {
     pub prelude: fn() -> String,
     /// The functions a shader of the stage must define.
     pub required: &'static [&'static str],
+    /// How a shader of the stage may move the shape it draws, for a stage whose shaders say how
+    /// far they do: whoever draws the shape bounds it by that, and draws again what may move.
+    pub moving: Option<MovingShape>,
     /// A shader of the stage that defines them all and draws nothing.
     pub blank: &'static str,
     /// Whether the composed shader is WESL, importing the engine's own shader libraries, rather
@@ -54,6 +57,15 @@ pub struct StageSpec {
     pub names: &'static [&'static str],
     /// The passes the stage's shaders draw in, each with the defs its pipeline compiles it under.
     pub passes: fn() -> Vec<ShaderPass>,
+}
+
+/// The function of a shader that places each point of the shape it draws, and the function of its
+/// stage's header that reads all that differs from one moment to the next: a shape is moved by a
+/// shader whose first reads any of what the second does.
+#[derive(Clone, Copy, Debug)]
+pub struct MovingShape {
+    pub placed_by: &'static str,
+    pub passing_read_by: &'static str,
 }
 
 /// How the engine draws a stage's shaders.
@@ -91,6 +103,7 @@ impl Stage {
         check_header: effect_check_header,
         prelude: effect_prelude,
         required: &["fx"],
+        moving: None,
         blank: BLANK_FX,
         wesl: true,
         names: &[
@@ -107,6 +120,7 @@ impl Stage {
         check_header: present_quad_header,
         prelude: site_prelude,
         required: &["vfx"],
+        moving: None,
         blank: BLANK_VFX,
         wesl: false,
         names: &["site", "params", "sample"],

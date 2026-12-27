@@ -2,7 +2,7 @@
 //! own bindings at the places and tabs the game lends them.
 
 use engine::core::content::Content;
-use engine::core::units::{Degrees, Meters, Seconds, Storey};
+use engine::core::units::{Degrees, HourOfDay, Meters, Seconds, Storey};
 use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::input::map::InputAction;
@@ -245,7 +245,59 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
             script,
         ));
     }
-    let spawn = content.built::<GameSettings>().start;
+    let GameSettings {
+        start: spawn,
+        daylight,
+        ..
+    } = content.built::<GameSettings>();
+    let spawn = *spawn;
+    let lit = places::past_the_lights(content, spawn, HourOfDay::MIDNIGHT);
+    if daylight.is_some() && !lit.is_empty() {
+        let mut script = Vec::new();
+        let mut from = spawn;
+        for at in lit {
+            for leg in places::legs(content, from, at) {
+                script.push(Step::Stage(Staging::Walk {
+                    to: leg,
+                    storey: Storey::GROUND,
+                }));
+                script.push(Step::Wait(Cond::AtRest));
+            }
+            from = Place::ground(spawn.area, at);
+        }
+        // Foes may crowd where no light shines, and a fight in the dark draws no lamp's shadows.
+        let fight_from = (slots.crowd_place)
+            .and_then(|crowd| places::nearest_light(content, crowd, HourOfDay::MIDNIGHT));
+        if let Some(by_a_light) = fight_from {
+            script.push(Step::Stage(Staging::Place { place: by_a_light }));
+            script.push(Step::Wait(Cond::Arrived(by_a_light)));
+            script.push(Step::Wait(Cond::Stood));
+            script.push(Step::Repeat {
+                times: FIGHTS,
+                steps: vec![
+                    Step::Stage(Staging::Fight),
+                    Step::Wait(Cond::Seconds(FIGHT)),
+                ],
+            });
+        }
+        script.push(Step::Stage(Staging::Place { place: spawn }));
+        script.push(Step::Wait(Cond::Arrived(spawn)));
+        script.push(Step::Wait(Cond::Stood));
+        scenarios.push(scenario(
+            "night",
+            Class::Busy,
+            vec![
+                Staging::Place { place: spawn },
+                Staging::Day {
+                    hour: HourOfDay::MIDNIGHT,
+                    turning: false,
+                },
+            ],
+            settled(),
+            Scenario::LEAST,
+            script,
+        ));
+    }
     let mut players = scenario(
         "players",
         Class::Busy,

@@ -2286,10 +2286,9 @@ pub(super) fn swing_doors(
             let turned = &turned;
             standing.leaves.iter().filter_map(move |leaf| {
                 let source = standing.sources[leaf.instance as usize]?;
-                let angle = *turned.get(&source)?;
-                instances
-                    .arena
-                    .moved(key, leaf.instance, &leaf.swung(angle))
+                let Turned { from, to } = *turned.get(&source)?;
+                let swings = [&leaf.swung(from), &leaf.swung(to)];
+                instances.arena.moved(key, leaf.instance, swings)
             })
         })
         .collect();
@@ -2316,6 +2315,13 @@ impl StoodLeaf {
             ..self.shut
         }
     }
+}
+
+/// How far a door's leaf stood turned from shut, and stands now.
+#[derive(Clone, Copy)]
+struct Turned {
+    from: f32,
+    to: f32,
 }
 
 /// The doors of an area bodies go through, and how far each leaf stands turned from shut.
@@ -2447,13 +2453,12 @@ impl Doors {
     /// Turns every leaf as `bodies` stand: out of the way of the nearest body within its door's
     /// reach, the farther the nearer it comes, a right angle once it is half as near, on the
     /// side it began to turn to until it is shut again, and shut where no body is near or the
-    /// sky doesn't hold `holds` of the door's condition. Tells each leaf that turned, with how
-    /// far it stands turned now.
+    /// sky doesn't hold `holds` of the door's condition. Tells each leaf that turned.
     fn turn(
         &mut self,
         bodies: &[StoreyPos],
         holds: impl Fn(&SkyCondition) -> bool,
-    ) -> HashMap<u32, f32> {
+    ) -> HashMap<u32, Turned> {
         let mut nearest: HashMap<u32, (f64, f64)> = HashMap::default();
         for body in bodies {
             for source in self.by_cell.get(&cell_of(body.pos)).into_iter().flatten() {
@@ -2496,7 +2501,11 @@ impl Doors {
             } else {
                 self.turned.insert(source, wanted);
             }
-            changed.insert(source, wanted);
+            let turned = Turned {
+                from: stood,
+                to: wanted,
+            };
+            changed.insert(source, turned);
         }
         changed
     }
@@ -2727,6 +2736,7 @@ fn built_dress(world: &mut World, streaming: &Streaming, row: u32) -> Option<Dre
         materials: materials.into_iter().map(Handle::untyped).collect(),
         fades: true,
         overhang,
+        moves: drawn_in.iter().any(|material| material.moves(content)),
         translucency: looks
             .iter()
             .map(|look| look.translucency)
@@ -2817,6 +2827,7 @@ fn prop_dress(
         shadows,
         fades: def.fade,
         overhang,
+        moves: (def.materials.values()).any(|material| material.get(content).moves(content)),
         translucency,
         impostor,
         variety: def.varies.unwrap_or_default(),
@@ -3002,6 +3013,7 @@ fn copy_dress(
         materials,
         fades: false,
         overhang: Meters(0.0),
+        moves: true,
         translucency: 0.0,
         impostor: None,
         variety: ColorVariety::default(),

@@ -1,28 +1,34 @@
 use std::collections::{HashMap, HashSet};
+use std::f32::consts::FRAC_PI_2;
 
-use bevy::camera::primitives::{Aabb, Frustum, Sphere};
+use bevy::camera::primitives::{Aabb, CUBE_MAP_FACES, CubemapFrusta, Frustum, Sphere};
 use bevy::camera::{CameraProjection, OrthographicProjection, PerspectiveProjection};
+use bevy::light::update_point_light_frusta;
 use bevy::math::Affine3A;
+use bevy::math::proj::perspective_infinite_reverse;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     BufferUsages, Extent3d, TexelCopyBufferLayout, TextureDescriptor, TextureDimension,
     TextureFormat, TextureUsages,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::view::{ExtractedView, RetainedViewEntity};
 use bevy::shape::{HalfSpace, ViewFrustum};
 use engine::core::ground::GroundSize;
 use engine::core::math::{Pos, Rng};
 use engine::core::render::camera::Lens;
 use engine::core::render::world::gpu::arena::{
     ColorVariety, GpuChunk, Housed, InstanceArena, InstanceChange, InstanceRecord, LevelRange,
-    ModelKey, ModelSize, PartMaterial, PartRanges, PlacedModel,
+    ModelKey, ModelSize, PartMaterial, PartRanges, PlacedModel, PropInChunk,
 };
 use engine::core::render::world::gpu::clearing::{self, BodySpan};
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
-    IMPOSTOR_PIXELS, ListedInstance, ViewCull, anchors_buffer, lit_frustum, seen_chunks,
+    IMPOSTOR_PIXELS, ListedInstance, ShadowLight, ViewCull, anchors_buffer, lit_frustum,
+    seen_chunks,
 };
 use engine::core::render::world::gpu::impostor::{AtlasKey, ImpostorKeys, atlas_key};
+use engine::core::render::world::gpu::kept::KeptBuffer;
 use engine::core::render::world::gpu::slab::{SLABS, Slab};
 use engine::core::render::world::lod::SPLIT_SHARE;
 use engine::core::units::{Degrees, MeterSize, Meters};
@@ -114,23 +120,27 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
             .contents
             .props
             .iter()
-            .filter(|(prop, _, _)| *prop < MODELLED)
-            .map(|&(prop, _, instances)| {
-                (
-                    prop,
-                    DrawnProp {
-                        model: model_id(prop),
-                        placed: &models[prop as usize],
-                        instances,
-                        dressed: true,
-                        fades: fades(prop),
-                        overhang: 0.0,
-                        translucency: 0.0,
-                        impostor: None,
-                        variety: ColorVariety::default(),
-                    },
-                )
-            })
+            .filter(|held| held.prop < MODELLED)
+            .map(
+                |&PropInChunk {
+                     prop, instances, ..
+                 }| {
+                    (
+                        prop,
+                        DrawnProp {
+                            model: model_id(prop),
+                            placed: &models[prop as usize],
+                            instances,
+                            dressed: true,
+                            fades: fades(prop),
+                            overhang: 0.0,
+                            translucency: 0.0,
+                            impostor: None,
+                            variety: ColorVariety::default(),
+                        },
+                    )
+                },
+            )
     }));
     let kernel = CullKernel::new(&device);
     let gpu_table = GpuDrawTable::new(&device, &queue, table.clone()).expect("a table to draw");
@@ -380,7 +390,7 @@ fn culled_of(
         .map(|normal| HalfSpace::new(normal.extend(1.0e5))),
     });
     let view = CullView::new(&everywhere, eye, PIXELS_AT_A_METER, false, false).crowded(eye, most);
-    let anchors = anchors_buffer(device, &chunks, ORIGIN);
+    let anchors = anchors_buffer(None, (device, queue), &chunks, ORIGIN);
     let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
     shown.fit(device, queue, (first + records.len()) as u64 * 4);
     shown.write(
@@ -398,12 +408,12 @@ fn culled_of(
             &gpu_table,
             instances_buffer,
             shown.buffer().expect("the shares shown written"),
-            &anchors,
-            (seen_chunks(&chunks, &table, &everywhere, &view, ORIGIN), 0),
+            anchors.buffer(),
+            seen_chunks(&chunks, &table, &everywhere, &view, ORIGIN),
             view,
         );
         let mut encoder = device.create_command_encoder(&default());
-        culled.encode(&kernel, &gpu_table, &mut encoder);
+        ViewCull::encode([(&culled, &gpu_table)], &kernel, &mut encoder);
         queue.submit([encoder.finish()]);
     }
     (culled, first)
@@ -500,7 +510,7 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
     let seen = seen_chunks(chunks, table, &frustum, &view, ORIGIN);
     let mut culled = ViewCull::new(device, gpu_table);
     let instances = slab.buffer().expect("the instances written");
-    let anchors = anchors_buffer(device, chunks, ORIGIN);
+    let anchors = anchors_buffer(None, (device, queue), chunks, ORIGIN);
     let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
     shown.fit(device, queue, records.len() as u64 * 4);
     shown.write(queue, 0, &1.0f32.to_le_bytes().repeat(records.len()));
@@ -523,15 +533,12 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         gpu_table,
         instances,
         shown.buffer().expect("the shares shown written"),
-        &anchors,
-        (
-            seen_chunks(chunks, table, &everywhere, &overview, ORIGIN),
-            0,
-        ),
+        anchors.buffer(),
+        seen_chunks(chunks, table, &everywhere, &overview, ORIGIN),
         overview,
     );
     let mut encoder = device.create_command_encoder(&default());
-    culled.encode(kernel, gpu_table, &mut encoder);
+    ViewCull::encode([(&culled, gpu_table)], kernel, &mut encoder);
     queue.submit([encoder.finish()]);
     culled.update(
         device,
@@ -540,8 +547,8 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         gpu_table,
         instances,
         shown.buffer().expect("the shares shown written"),
-        &anchors,
-        (seen, 0),
+        anchors.buffer(),
+        seen,
         {
             let cleared = view.clearing(subject_at(subject));
             match clears {
@@ -552,7 +559,7 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         .lifting(Housed::on(INSIDE.0, INSIDE.1), STEP),
     );
     let mut encoder = device.create_command_encoder(&default());
-    culled.encode(kernel, gpu_table, &mut encoder);
+    ViewCull::encode([(&culled, gpu_table)], kernel, &mut encoder);
     queue.submit([encoder.finish()]);
     let read = culled.read(device, queue);
 
@@ -1086,22 +1093,26 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
         );
     }
     let table = DrawTable::of(chunks.values().flat_map(|chunk| {
-        chunk.contents.props.iter().map(|&(prop, _, instances)| {
-            (
-                prop,
-                DrawnProp {
-                    model: model_id(prop),
-                    placed: &model,
-                    instances,
-                    dressed: prop < UNDRESSED_WITH_IMPOSTOR,
-                    fades: false,
-                    overhang: 0.0,
-                    translucency: 0.0,
-                    impostor: Some(ImpostorKeys::of(atlas_of(prop), false)),
-                    variety: ColorVariety::default(),
-                },
-            )
-        })
+        chunk.contents.props.iter().map(
+            |&PropInChunk {
+                 prop, instances, ..
+             }| {
+                (
+                    prop,
+                    DrawnProp {
+                        model: model_id(prop),
+                        placed: &model,
+                        instances,
+                        dressed: prop < UNDRESSED_WITH_IMPOSTOR,
+                        fades: false,
+                        overhang: 0.0,
+                        translucency: 0.0,
+                        impostor: Some(ImpostorKeys::of(atlas_of(prop), false)),
+                        variety: ColorVariety::default(),
+                    },
+                )
+            },
+        )
     }));
     let kernel = CullKernel::new(&device);
     let mut gpu_table = GpuDrawTable::new(&device, &queue, table.clone()).expect("a table to draw");
@@ -1117,7 +1128,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
     let records = near.len() + 1;
     shown.fit(&device, &queue, records as u64 * 4);
     shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(records));
-    let anchors = anchors_buffer(&device, &chunks, ORIGIN);
+    let anchors = anchors_buffer(None, (&device, &queue), &chunks, ORIGIN);
     culled.update(
         &device,
         &queue,
@@ -1125,12 +1136,12 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
         &gpu_table,
         slab.buffer().expect("the instances written"),
         shown.buffer().expect("the shares shown written"),
-        &anchors,
-        (seen, 0),
+        anchors.buffer(),
+        seen,
         view,
     );
     let mut encoder = device.create_command_encoder(&default());
-    culled.encode(&kernel, &gpu_table, &mut encoder);
+    ViewCull::encode([(&culled, &gpu_table)], &kernel, &mut encoder);
     queue.submit([encoder.finish()]);
     let read = culled.read(&device, &queue);
 
@@ -1222,12 +1233,12 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
             &gpu_table,
             slab.buffer().expect("the instances written"),
             shown.buffer().expect("the shares shown written"),
-            &anchors,
-            (seen, 0),
+            anchors.buffer(),
+            seen,
             view.handing_over_at(2.0 * IMPOSTOR_PIXELS, focus),
         );
         let mut encoder = device.create_command_encoder(&default());
-        culled.encode(&kernel, &gpu_table, &mut encoder);
+        ViewCull::encode([(&culled, &gpu_table)], &kernel, &mut encoder);
         queue.submit([encoder.finish()]);
         let read = culled.read(&device, &queue);
         let got = drawn_by(&read, near_first);
@@ -1248,22 +1259,6 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
 fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
     let gpu = crate::gpu::exclusive();
     let (device, queue) = gpu.device();
-    let model = PlacedModel {
-        bounds: Aabb {
-            center: Vec3::new(0.0, 1.0, 0.0).into(),
-            half_extents: Vec3::ONE.into(),
-        },
-        parts: vec![PartRanges {
-            material: PartMaterial::Gltf(None),
-            first_vertex: 0,
-            vertices: 100,
-            levels: vec![LevelRange {
-                first_index: 0,
-                indices: 300,
-                strays: 0.0,
-            }],
-        }],
-    };
     let sine: f32 = 0.5;
     let sun = Vec3::new(0.0, sine, -(1.0 - sine * sine).sqrt()).normalize();
     let eye = Vec3::new(0.0, 0.0, 0.0) + sun * 20.0;
@@ -1285,114 +1280,31 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
     let lowest = 0.0;
     let toward_sun = Vec3::new(sun.x, 0.0, sun.z).normalize();
     let on_the_near_plane = Vec3::new(0.0, lowest, eye.dot(sun) / sun.z);
-    let caster_at = |behind: f32, up: f32| InstanceRecord {
-        position: (on_the_near_plane + toward_sun * (behind / toward_sun.dot(sun)) + Vec3::Y * up)
-            .to_array(),
-        yaw: 0.0,
-        scale: 1.0,
-        prop: DRESSED_WITH_IMPOSTOR,
-        seed: 0,
-        lean: [0.0, 0.0],
-        housed: Housed::NOWHERE,
+    let caster_at = |behind: f32, up: f32| {
+        on_the_near_plane + toward_sun * (behind / toward_sun.dot(sun)) + Vec3::Y * up
     };
-    let top = 2.0;
+    let top = CASTER_TOP;
     let reach = top / sine;
     let hill = 10.0;
-    let casters = [
-        caster_at(reach * 0.5, 0.0),
-        caster_at(reach * 3.0, 0.0),
-        caster_at(reach * 3.0, hill),
-    ];
-    let mut arena = InstanceArena::new(ROOM);
-    let mut slab = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
-    let Some(InstanceChange::Placed {
-        anchor,
-        offset,
-        bytes,
-        instances,
-        capacity,
-        contents,
-        ..
-    }) = arena
-        .insert(0, &casters, model_id, (ORIGIN, true))
-        .expect("room for the casters")
-    else {
-        panic!("the casters placed");
-    };
-    slab.fit(&device, &queue, capacity);
-    slab.write(&queue, offset, &bytes);
-    let first = (offset / InstanceRecord::BYTES) as u32;
-    let chunks = HashMap::from([(
-        0,
-        GpuChunk {
-            offset,
-            instances,
-            anchor,
-            contents,
-            shown: true,
-        },
-    )]);
-    let table = DrawTable::of(chunks.values().flat_map(|chunk| {
-        chunk.contents.props.iter().map(|&(prop, _, instances)| {
-            (
-                prop,
-                DrawnProp {
-                    model: model_id(prop),
-                    placed: &model,
-                    instances,
-                    dressed: true,
-                    fades: false,
-                    overhang: 0.0,
-                    translucency: 0.0,
-                    impostor: None,
-                    variety: ColorVariety::default(),
-                },
-            )
-        })
-    }));
-    let kernel = CullKernel::new(&device);
-    let gpu_table = GpuDrawTable::new(&device, &queue, table.clone()).expect("a table to draw");
-    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
-    shown.fit(&device, &queue, casters.len() as u64 * 4);
-    shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(casters.len()));
-    let anchors = anchors_buffer(&device, &chunks, ORIGIN);
-    let listed = |view: CullView| -> Vec<u32> {
-        let seen = seen_chunks(&chunks, &table, &frustum, &view, ORIGIN);
-        let mut culled = ViewCull::new(&device, &gpu_table);
-        culled.update(
-            &device,
-            &queue,
-            &kernel,
-            &gpu_table,
-            slab.buffer().expect("the instances written"),
-            shown.buffer().expect("the shares shown written"),
-            &anchors,
-            (seen, 0),
-            view,
-        );
-        let mut encoder = device.create_command_encoder(&default());
-        culled.encode(&kernel, &gpu_table, &mut encoder);
-        queue.submit([encoder.finish()]);
-        let read = culled.read(&device, &queue);
-        let mut listed: Vec<u32> = read
-            .commands
-            .iter()
-            .flat_map(|region| &read.listed[region.start as usize..region.end as usize])
-            .map(|listed| listed.record)
-            .collect();
-        listed.sort_unstable();
-        listed.dedup();
-        listed
-    };
+    let casters = Casters::standing(
+        &device,
+        &queue,
+        &[
+            caster_at(reach * 0.5, 0.0),
+            caster_at(reach * 3.0, 0.0),
+            caster_at(reach * 3.0, hill),
+        ],
+    );
+    let listed = |view: CullView| casters.listed(&frustum, view);
     let at_the_rim = CullView::new(&frustum, eye, PIXELS_AT_A_METER, true, true);
     assert_eq!(
         listed(at_the_rim),
-        vec![first, first + 1, first + 2],
+        vec![0, 1, 2],
         "a light at the horizon keeps every caster behind it"
     );
     assert_eq!(
         listed(at_the_rim.lit_from(sine, Meters(f64::from(lowest)))),
-        vec![first, first + 2],
+        vec![0, 2],
         "a light up the sky keeps the casters whose shadows reach it, the one up a hill among them, and leaves out the one on the low ground whose shadow falls short"
     );
     let near = on_the_near_plane.z;
@@ -1413,9 +1325,312 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
                 .lit_from(sine, Meters(f64::from(lowest)))
                 .seen_through(&past_the_short_shadow, -sun)
         ),
-        vec![first + 2],
+        vec![2],
         "a light whose shadows a camera sees casts only what throws its shadow into what the camera sees: the caster up the hill, whose long shadow reaches there, and not the near one, whose shadow ends short of it"
     );
+}
+
+/// A lamp's shadows are cast by what stands within its range alone, whichever way of it a caster
+/// stands, off its corners too, and however the lamp is turned: past the range it lights nothing for a shadow to fall
+/// on, so neither the props nor the pieces of ground there are drawn into its shadow maps. A sun
+/// lights as far as its view sees, so the same casters all throw their shadows into it.
+#[test]
+fn a_lamps_views_cast_only_what_stands_within_its_range() {
+    let gpu = crate::gpu::exclusive();
+    let (device, queue) = gpu.device();
+    let range = Meters(12.0);
+    let lamp_at = Vec3::new(40.0, 6.0, -25.0);
+    let turned = Quat::from_rotation_y(0.7);
+    let views = lamp_views(
+        range,
+        Transform::from_translation(lamp_at).with_rotation(turned),
+    );
+    let ways = [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::NEG_Z,
+    ];
+    let stands: Vec<(Vec3, bool)> = ways
+        .iter()
+        .flat_map(|way| {
+            [(0.5, true), (3.0, false), (40.0, false)]
+                .map(|(share, within)| (lamp_at + *way * (share * range.0 as f32), within))
+        })
+        .collect();
+    let corners = [-1.0, 1.0].into_iter().flat_map(|x| {
+        [-1.0, 1.0]
+            .into_iter()
+            .flat_map(move |y| [-1.0, 1.0].map(|z| turned * Vec3::new(x, y, z).normalize()))
+    });
+    let stands: Vec<(Vec3, bool)> = stands
+        .into_iter()
+        .chain(corners.flat_map(|way| {
+            [(0.5, true), (1.4, false)]
+                .map(|(share, within)| (lamp_at + way * (share * range.0 as f32), within))
+        }))
+        .collect();
+    let within: Vec<u32> = (0..)
+        .zip(&stands)
+        .filter_map(|(index, (_, within))| within.then_some(index))
+        .collect();
+    let spots: Vec<Vec3> = stands.iter().map(|(at, _)| *at).collect();
+    let casters = Casters::standing(&device, &queue, &spots);
+    let ground: Vec<Aabb> = spots
+        .iter()
+        .map(|at| Aabb::from_min_max(at - Vec3::new(2.0, 0.1, 2.0), at + Vec3::new(2.0, 0.1, 2.0)))
+        .collect();
+    let cast_into = |views: &[(ExtractedView, Frustum)], light: ShadowLight| {
+        let mut props = HashSet::new();
+        let mut pieces = HashSet::new();
+        for (view, frustum) in views {
+            let (culled, frustum) = CullView::casting(view, frustum, &light);
+            props.extend(casters.listed(&frustum, culled));
+            pieces.extend(
+                (0..)
+                    .zip(&ground)
+                    .filter_map(|(index, piece)| culled.reaches(&frustum, piece).then_some(index)),
+            );
+        }
+        let sorted = |held: HashSet<u32>| {
+            let mut held: Vec<u32> = held.into_iter().collect();
+            held.sort_unstable();
+            held
+        };
+        (sorted(props), sorted(pieces))
+    };
+
+    let (props, pieces) = cast_into(&views, ShadowLight::Lamp { range });
+    assert_eq!(props, within, "the props a lamp casts shadows of");
+    assert_eq!(
+        pieces, within,
+        "the pieces of ground a lamp casts shadows of"
+    );
+
+    let overhead = sun_view_over(lamp_at, Meters(50.0 * range.0));
+    let everywhere: Vec<u32> = (0..spots.len() as u32).collect();
+    let (props, pieces) = cast_into(
+        &[overhead],
+        ShadowLight::Sun {
+            floor: Meters(-50.0 * range.0),
+            seen: None,
+        },
+    );
+    assert_eq!(props, everywhere, "the props a sun casts shadows of");
+    assert_eq!(
+        pieces, everywhere,
+        "the pieces of ground a sun casts shadows of"
+    );
+}
+
+/// The six views that cast the shadows of a lamp of `range` standing at `stands`, one a face of
+/// its shadow cube, and their frusta, as bevy lays them.
+fn lamp_views(range: Meters, stands: Transform) -> Vec<(ExtractedView, Frustum)> {
+    let lamp = PointLight {
+        range: range.0 as f32,
+        shadow_maps_enabled: true,
+        ..default()
+    };
+    let clip_from_view = perspective_infinite_reverse(FRAC_PI_2, 1.0, lamp.shadow_map_near_z);
+    let mut world = World::new();
+    let lit = world
+        .spawn((lamp, GlobalTransform::from(stands), ViewVisibility::VISIBLE))
+        .id();
+    world
+        .run_system_cached(update_point_light_frusta)
+        .expect("the lamp's frusta laid");
+    let frusta = world.get::<CubemapFrusta>(lit).expect("the lamp's frusta");
+    CUBE_MAP_FACES
+        .iter()
+        .zip(frusta.iter())
+        .map(|(face, frustum)| {
+            let faces =
+                Transform::from_translation(stands.translation).looking_to(face.target, face.up);
+            (shadow_view(faces, clip_from_view), *frustum)
+        })
+        .collect()
+}
+
+/// The view a sun straight over `middle` casts its shadows through, taking in `reach` round it,
+/// and its frustum.
+fn sun_view_over(middle: Vec3, reach: Meters) -> (ExtractedView, Frustum) {
+    let reach = reach.0 as f32;
+    let stands =
+        Transform::from_translation(middle + Vec3::Y * reach).looking_to(Vec3::NEG_Y, Vec3::Z);
+    let clip_from_view = OrthographicProjection {
+        near: 0.0,
+        far: 2.0 * reach,
+        area: Rect::new(-reach, -reach, reach, reach),
+        ..OrthographicProjection::default_3d()
+    }
+    .get_clip_from_view();
+    let clip_from_world = clip_from_view * stands.to_matrix().inverse();
+    let frustum = Frustum(ViewFrustum::from_clip_from_world(&clip_from_world));
+    (shadow_view(stands, clip_from_view), frustum)
+}
+
+fn shadow_view(stands: Transform, clip_from_view: Mat4) -> ExtractedView {
+    ExtractedView {
+        retained_view_entity: RetainedViewEntity::new(Entity::PLACEHOLDER.into(), None, 0),
+        clip_from_view,
+        world_from_view: stands.into(),
+        clip_from_world: None,
+        target_format: TextureFormat::Depth32Float,
+        viewport: UVec4::new(0, 0, SHADOW_SIDE, SHADOW_SIDE),
+        color_grading: default(),
+        invert_culling: false,
+    }
+}
+
+const SHADOW_SIDE: u32 = 1024;
+
+/// Casters a light's views list, each a block two metres across standing on its spot.
+struct Casters<'a> {
+    device: &'a RenderDevice,
+    queue: &'a RenderQueue,
+    kernel: CullKernel,
+    table: DrawTable,
+    gpu_table: GpuDrawTable,
+    chunks: HashMap<u64, GpuChunk>,
+    records: Slab,
+    shown: Slab,
+    anchors: KeptBuffer,
+    first: u32,
+}
+
+/// How high a caster's top stands over its spot.
+const CASTER_TOP: f32 = 2.0;
+
+impl<'a> Casters<'a> {
+    fn standing(device: &'a RenderDevice, queue: &'a RenderQueue, spots: &[Vec3]) -> Casters<'a> {
+        let model = PlacedModel {
+            bounds: Aabb {
+                center: Vec3::new(0.0, CASTER_TOP / 2.0, 0.0).into(),
+                half_extents: Vec3::ONE.into(),
+            },
+            parts: vec![PartRanges {
+                material: PartMaterial::Gltf(None),
+                first_vertex: 0,
+                vertices: 100,
+                levels: vec![LevelRange {
+                    first_index: 0,
+                    indices: 300,
+                    strays: 0.0,
+                }],
+            }],
+        };
+        let casters: Vec<InstanceRecord> = spots
+            .iter()
+            .map(|at| InstanceRecord {
+                position: at.to_array(),
+                yaw: 0.0,
+                scale: 1.0,
+                prop: DRESSED_WITH_IMPOSTOR,
+                seed: 0,
+                lean: [0.0, 0.0],
+                housed: Housed::NOWHERE,
+            })
+            .collect();
+        let mut arena = InstanceArena::new(ROOM);
+        let mut records = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
+        let Some(InstanceChange::Placed {
+            anchor,
+            offset,
+            bytes,
+            instances,
+            capacity,
+            contents,
+            ..
+        }) = arena
+            .insert(0, &casters, model_id, (ORIGIN, true))
+            .expect("room for the casters")
+        else {
+            panic!("the casters placed");
+        };
+        records.fit(device, queue, capacity);
+        records.write(queue, offset, &bytes);
+        let first = (offset / InstanceRecord::BYTES) as u32;
+        let chunks = HashMap::from([(
+            0,
+            GpuChunk {
+                offset,
+                instances,
+                anchor,
+                contents,
+                shown: true,
+            },
+        )]);
+        let table = DrawTable::of(chunks.values().flat_map(|chunk| {
+            chunk.contents.props.iter().map(
+                |&PropInChunk {
+                     prop, instances, ..
+                 }| {
+                    (
+                        prop,
+                        DrawnProp {
+                            model: model_id(prop),
+                            placed: &model,
+                            instances,
+                            dressed: true,
+                            fades: false,
+                            overhang: 0.0,
+                            translucency: 0.0,
+                            impostor: None,
+                            variety: ColorVariety::default(),
+                        },
+                    )
+                },
+            )
+        }));
+        let gpu_table = GpuDrawTable::new(device, queue, table.clone()).expect("a table to draw");
+        let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
+        shown.fit(device, queue, casters.len() as u64 * 4);
+        shown.write(queue, 0, &1.0f32.to_le_bytes().repeat(casters.len()));
+        Casters {
+            device,
+            queue,
+            kernel: CullKernel::new(device),
+            table,
+            gpu_table,
+            anchors: anchors_buffer(None, (device, queue), &chunks, ORIGIN),
+            chunks,
+            records,
+            shown,
+            first,
+        }
+    }
+
+    /// The casters `view` lists through `frustum`, each by its place among the spots.
+    fn listed(&self, frustum: &Frustum, view: CullView) -> Vec<u32> {
+        let seen = seen_chunks(&self.chunks, &self.table, frustum, &view, ORIGIN);
+        let mut culled = ViewCull::new(self.device, &self.gpu_table);
+        culled.update(
+            self.device,
+            self.queue,
+            &self.kernel,
+            &self.gpu_table,
+            self.records.buffer().expect("the instances written"),
+            self.shown.buffer().expect("the shares shown written"),
+            self.anchors.buffer(),
+            seen,
+            view,
+        );
+        let mut encoder = self.device.create_command_encoder(&default());
+        ViewCull::encode([(&culled, &self.gpu_table)], &self.kernel, &mut encoder);
+        self.queue.submit([encoder.finish()]);
+        let read = culled.read(self.device, self.queue);
+        let mut listed: Vec<u32> = read
+            .commands
+            .iter()
+            .flat_map(|region| &read.listed[region.start as usize..region.end as usize])
+            .map(|listed| listed.record - self.first)
+            .collect();
+        listed.sort_unstable();
+        listed.dedup();
+        listed
+    }
 }
 
 /// What a command draws an instance by, and how far the instance has faded into it.
@@ -1431,9 +1646,9 @@ enum Drawn {
 
 impl Drawn {
     fn by(table: &DrawTable, command: u32) -> Drawn {
-        if table.impostors.contains(&command) {
+        if table.impostors == command {
             Drawn::Impostor
-        } else if table.proxies.contains(&command) {
+        } else if table.proxies == command {
             Drawn::Box
         } else {
             Drawn::Model
@@ -1541,7 +1756,7 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
     let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
     shown.fit(&device, &queue, records.len() as u64 * 4);
     shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(records.len()));
-    let anchors = anchors_buffer(&device, &chunks, ORIGIN);
+    let anchors = anchors_buffer(None, (&device, &queue), &chunks, ORIGIN);
     let depth_of = |distance: f32| {
         let clip = lens() * Vec4::new(0.0, 0.0, -distance, 1.0);
         clip.z / clip.w
@@ -1588,8 +1803,8 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
             &gpu_table,
             slab.buffer().expect("the instances written"),
             shown.buffer().expect("the shares shown written"),
-            &anchors,
-            (seen.clone(), 0),
+            anchors.buffer(),
+            seen.clone(),
             view,
         );
         culled.occlude_with(
@@ -1601,7 +1816,7 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
             lens(),
         );
         let mut encoder = device.create_command_encoder(&default());
-        culled.encode(&kernel, &gpu_table, &mut encoder);
+        ViewCull::encode([(&culled, &gpu_table)], &kernel, &mut encoder);
         culled.encode_occlusion(&kernel, &gpu_table, &mut encoder);
         queue.submit([encoder.finish()]);
         let read = culled.read(&device, &queue);

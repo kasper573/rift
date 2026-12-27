@@ -25,6 +25,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_world::{RenderEntity, SyncToRenderWorld};
 use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
 
+use super::super::shadow_views::Stamp;
 use super::canopy::{CANOPY_BANDS, CANOPY_TEXEL_SAMPLES, Canopy};
 use super::surface::{self, standing, surface_levels, surface_shapes, wet};
 use super::upload::{UploadBudget, UploadPlugin};
@@ -103,13 +104,17 @@ pub struct SampleRect {
 }
 
 /// What a piece of a level tells of its ground: how low and how high it lies, the liquid over it
-/// counted in, in metres, and which terrains paint it and which liquids lie on it.
+/// counted in, in metres, which terrains paint it and which liquids lie on it, and which readings
+/// of the ground its layer holds of it: its own, and those of the pieces of the level above that
+/// it morphs onto.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PieceTold {
     pub low: f32,
     pub high: f32,
     pub terrains: PaintNames,
     pub liquids: PaintNames,
+    pub read: Option<Stamp>,
+    pub morphs_onto: [Option<Stamp>; 4],
 }
 
 /// What is drawn of a clipmap: each level drawn, from the finest, every one up to the coarsest,
@@ -1063,6 +1068,7 @@ impl Read<'_> {
             } else {
                 PaintNames::default()
             },
+            ..PieceTold::default()
         }
     }
 }
@@ -1317,7 +1323,10 @@ impl Laid {
                     None => 0,
                 };
                 for (place, told) in places.zip(band.pieces.into_iter().flatten()) {
-                    state.pieces[piece_slot(place)] = told;
+                    state.pieces[piece_slot(place)] = PieceTold {
+                        read: Some(Stamp::next()),
+                        ..told
+                    };
                 }
                 writes.extend(band.writes.into_iter().map(ClipmapWrite::Texels));
                 changed = Some(changed.unwrap_or(0) + samples);
@@ -1365,7 +1374,7 @@ impl Laid {
                 if let Some(above) = above.filter(|_| !inside) {
                     // A piece that morphs takes heights of the level above.
                     let coarse = &self.levels[usize::from(above)];
-                    for corner in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    for (nth, corner) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
                         let beside = (
                             (place.0 + corner.0).div_euclid(2),
                             (place.1 + corner.1).div_euclid(2),
@@ -1377,6 +1386,7 @@ impl Laid {
                             let over = coarse.pieces[piece_slot(beside)];
                             told.low = told.low.min(over.low);
                             told.high = told.high.max(over.high);
+                            told.morphs_onto[nth] = over.read;
                         }
                     }
                 }
@@ -1429,16 +1439,16 @@ fn write_clipmaps(
     mut commands: Commands,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut clipmaps: Query<(Entity, &mut ClipmapWrites, Option<&GpuClipmap>)>,
+    mut clipmaps: Query<(Entity, &mut ClipmapWrites, Option<&mut GpuClipmap>)>,
     mut uploaded: ResMut<UploadedBytes>,
 ) {
-    for (entity, mut writes, held) in &mut clipmaps {
+    for (entity, mut writes, mut held) in &mut clipmaps {
         let mut laid: Option<GpuClipmap> = None;
         for write in writes.0.drain(..) {
             match write {
                 ClipmapWrite::Lay(layout) => laid = Some(GpuClipmap::new(&device, layout)),
                 ClipmapWrite::Texels(write) => {
-                    let Some(clipmap) = laid.as_ref().or(held) else {
+                    let Some(clipmap) = laid.as_mut().or(held.as_deref_mut()) else {
                         continue;
                     };
                     clipmap.write(&queue, &write);

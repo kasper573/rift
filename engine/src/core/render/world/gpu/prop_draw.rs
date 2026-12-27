@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{RenderAssetUsages, UntypedAssetId};
 use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::core_3d::{AlphaMask3d, CORE_3D_DEPTH_FORMAT, Transparent3d};
 use bevy::core_pipeline::prepass::{
@@ -71,6 +71,7 @@ use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewUniformOffset};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 
+use super::super::shadow_views::{DrawnInPart, Look, Stamp, StillCasters};
 use super::arena::{
     ExtractedPropArena, GpuInstances, Housed, InstanceArenas, InstanceRecord, LevelRange,
     ModelArena,
@@ -207,14 +208,50 @@ struct PropBindings {
     /// The impostor atlas, bound where a part's material would be, and how often it had grown
     /// when it was bound.
     atlas: Option<(u64, BindGroup)>,
+    /// The materials the parts kept draw with, as they were last prepared.
+    materials: HashMap<UntypedAssetId, Prepared>,
+    /// Those of them prepared anew or gone since the views drew last.
+    renewed: HashSet<UntypedAssetId>,
 }
 
-/// A part a view draws: its pipeline, its material's bind group, and its levels' commands.
+/// A material as it was last prepared, which bevy tells by the properties it makes for it each
+/// time, and how it looks.
+struct Prepared {
+    properties: Arc<MaterialProperties>,
+    looks: Stamp,
+}
+
+/// A part a view draws: the prop it is of, none for what stands in for any, its pipeline, its
+/// material's bind group, and its levels' commands.
 struct PartDraw {
+    prop: Option<u32>,
+    looks: PartLooks,
     pipeline: CachedRenderPipelineId,
     material: BindGroup,
     first_command: u32,
     commands: u32,
+}
+
+/// What a part takes the shape of its shadow from, beside the instances it draws.
+#[derive(Clone, Copy)]
+enum PartLooks {
+    /// Its shader moves it from moment to moment.
+    Moving,
+    Material(Stamp),
+    /// It stands in for props, whose views tell when what stands in for them changes.
+    StandingIn,
+}
+
+impl PartDraw {
+    /// Whether the view `culled` is of may draw any instance of it.
+    fn reached_by(&self, culled: &ViewCull) -> bool {
+        self.prop.is_none_or(|prop| culled.reaches(prop))
+    }
+
+    /// The order that has the parts drawn alike follow one another.
+    fn binds_before(&self, other: &PartDraw) -> Ordering {
+        (self.pipeline.cmp(&other.pipeline)).then(self.material.id().cmp(&other.material.id()))
+    }
 }
 
 /// How well a part hides what is drawn after it. A stage that drops pixels of its own is tested
@@ -235,8 +272,7 @@ impl Occluding {
         let size = |radius: f32| radius.max(f32::MIN_POSITIVE).log2().floor() as i32;
         (size(other.radius).cmp(&size(self.radius)))
             .then(other.solid.cmp(&self.solid))
-            .then(part.pipeline.cmp(&other_part.pipeline))
-            .then(part.material.id().cmp(&other_part.material.id()))
+            .then_with(|| part.binds_before(other_part))
     }
 }
 
@@ -496,7 +532,7 @@ fn bind_props(
         let (Some(records), Some((props, layers)), Some(anchors)) = (
             arenas.0.get(scenery).and_then(|arena| arena.slab.buffer()),
             cull.table.as_ref().and_then(|table| table.prop_bindings()),
-            &cull.anchors,
+            cull.anchors.as_ref().map(KeptBuffer::buffer),
         ) else {
             continue;
         };
@@ -828,11 +864,32 @@ fn bake_parts<'a>(
     Some(parts)
 }
 
-/// Forgets what the views drew last frame, for the queues to say what they draw this frame.
-fn forget_drawn(mut bindings: ResMut<PropBindings>) {
-    let PropBindings { drawn, kept, .. } = &mut *bindings;
+/// Forgets what the views drew last frame, for the queues to say what they draw this frame, and
+/// notes which of the materials they drew with are no longer as they were.
+fn forget_drawn(
+    mut bindings: ResMut<PropBindings>,
+    prepared: Res<ErasedRenderAssets<PreparedMaterial>>,
+) {
+    let PropBindings {
+        drawn,
+        kept,
+        materials,
+        renewed,
+        ..
+    } = &mut *bindings;
     kept.retain(|key, _| drawn.contains_key(key));
     drawn.clear();
+    renewed.clear();
+    if prepared.is_changed() {
+        materials.retain(|id, was| {
+            let stands = (prepared.get(*id))
+                .is_some_and(|now| Arc::ptr_eq(&now.properties, &was.properties));
+            if !stands {
+                renewed.insert(*id);
+            }
+            stands
+        });
+    }
 }
 
 /// Writes where the props clear round the camera's subject this frame.
@@ -912,7 +969,6 @@ impl PropQueue<'_, '_> {
         let Some(pipeline) = pipeline.as_mut() else {
             return Vec::new();
         };
-        let materials_changed = materials.is_changed();
         let workings = Workings {
             cache,
             materials,
@@ -944,27 +1000,35 @@ impl PropQueue<'_, '_> {
             let key = (scenery, view, pass);
             let from = DrawnFrom {
                 sighting: seen.sighting(),
+                pass,
                 view_key,
                 light,
                 everything,
                 atlas: workings.atlas.as_ref().map(BindGroup::id),
             };
             let kept = (bindings.kept.get(&key)).filter(|kept| {
-                !materials_changed
-                    && kept.from == from
+                kept.from == from
+                    && kept.materials.is_disjoint(&bindings.renewed)
                     && (kept.groups.iter()).all(|group| group.current(allocators))
             });
             let parts = match kept {
                 Some(kept) => kept.parts.clone(),
                 None => {
-                    let (parts, groups) =
-                        workings.work_out(pipeline, table, arena, seen, &from, pass);
+                    let (parts, drawn_with) = workings.work_out(
+                        pipeline,
+                        table,
+                        arena,
+                        seen,
+                        &from,
+                        &mut bindings.materials,
+                    );
                     let parts: Arc<[PartDraw]> = parts.into();
-                    match groups {
-                        Some(groups) => {
+                    match drawn_with {
+                        Some(DrawnWith { groups, materials }) => {
                             let kept = KeptParts {
                                 from,
                                 groups,
+                                materials,
                                 parts: parts.clone(),
                             };
                             bindings.kept.insert(key, kept);
@@ -984,6 +1048,29 @@ impl PropQueue<'_, '_> {
         }
         queued
     }
+
+    /// How `scenery` looks in a light's `view`, told for a view that draws all of it now and none
+    /// of whose parts looks otherwise on its own.
+    fn still_in(&self, view: RetainedViewEntity, scenery: MainEntity) -> Option<Vec<Look>> {
+        let culled = self.culls.0.get(&scenery.id())?.views.get(&view)?;
+        let mut looks = vec![Look::Of(culled.looks())];
+        if !culled.reaches_any() {
+            return Some(looks);
+        }
+        let kept = (self.bindings.kept).get(&(scenery.id(), view, PropPass::Depth))?;
+        for part in kept.parts.iter().filter(|part| part.reached_by(culled)) {
+            let pipeline = self.cache.get_render_pipeline(part.pipeline)?;
+            looks.push(Look::DrawnBy(pipeline.id()));
+            match part.looks {
+                PartLooks::Moving => return None,
+                PartLooks::Material(material) => looks.push(Look::Of(material)),
+                PartLooks::StandingIn => {}
+            }
+        }
+        looks.sort_unstable();
+        looks.dedup();
+        Some(looks)
+    }
 }
 
 /// What the queues work out the parts a view draws from, but for the pipelines.
@@ -997,8 +1084,9 @@ struct Workings<'a> {
 
 impl Workings<'_> {
     /// The parts `seen` draws of the scenery `arena` and `table` hold in `pass`, in the order they
-    /// are drawn, and the material bind groups they draw with; no bind groups where any part
-    /// is left out this frame, as what is drawn then is drawn only until it comes.
+    /// are drawn, and what they draw with, their materials as they are prepared told to
+    /// `prepared_so_far`; nothing to draw with where any part is left out this frame, as what is
+    /// drawn then is drawn only until it comes.
     fn work_out(
         &self,
         pipeline: &mut PropPipeline,
@@ -1006,15 +1094,16 @@ impl Workings<'_> {
         arena: &GpuInstances,
         seen: &ViewCull,
         from: &DrawnFrom,
-        pass: PropPass,
-    ) -> (Vec<PartDraw>, Option<Vec<BoundGroup>>) {
-        let (view_key, light) = (from.view_key, from.light);
+        prepared_so_far: &mut HashMap<UntypedAssetId, Prepared>,
+    ) -> (Vec<PartDraw>, Option<DrawnWith>) {
+        let (view_key, light, pass) = (from.view_key, from.light, from.pass);
         let whole = Cell::new(true);
         let left_out = || {
             whole.set(false);
             self.progress.left_out();
         };
         let mut groups = HashSet::new();
+        let mut materials = HashSet::new();
         let props = &table.table().props;
         let mut parts: Vec<(Occluding, PartDraw)> = table
             .table()
@@ -1066,7 +1155,21 @@ impl Workings<'_> {
                     radius: props[bucket.prop as usize].radius,
                     solid: prepared.properties.alpha_mode == AlphaMode::Opaque,
                 };
+                materials.insert(material.id());
+                let material_looks = prepared_so_far
+                    .entry(material.id())
+                    .or_insert_with(|| Prepared {
+                        properties: prepared.properties.clone(),
+                        looks: Stamp::next(),
+                    })
+                    .looks;
                 let part = PartDraw {
+                    prop: Some(bucket.prop),
+                    looks: if dressed.moves {
+                        PartLooks::Moving
+                    } else {
+                        PartLooks::Material(material_looks)
+                    },
                     pipeline: id,
                     material: bound,
                     first_command: bucket.commands.start,
@@ -1075,13 +1178,20 @@ impl Workings<'_> {
                 Some((occluding, part))
             })
             .collect();
-        parts.sort_by(|(one, part), (other, other_part)| one.before(part, other, other_part));
+        // A light's view fills only depth, so what its parts cost is their bindings.
+        parts.sort_by(|(one, part), (other, other_part)| {
+            if light {
+                part.binds_before(other_part)
+            } else {
+                one.before(part, other, other_part)
+            }
+        });
         let mut parts: Vec<PartDraw> = parts.into_iter().map(|(_, part)| part).collect();
         if let Some(atlas) = &self.atlas {
             let table = table.table();
             let singled = matches!(pass, PropPass::Ids | PropPass::Marks);
-            for (proxy, commands) in [(false, &table.impostors), (true, &table.proxies)] {
-                if commands.is_empty() || (proxy && singled) {
+            for (proxy, command) in [(false, table.impostors), (true, table.proxies)] {
+                if proxy && singled {
                     continue;
                 }
                 let Some(id) = pipeline.specialize_impostors(self.cache, view_key, pass, proxy)
@@ -1090,26 +1200,32 @@ impl Workings<'_> {
                     continue;
                 };
                 parts.push(PartDraw {
+                    prop: None,
+                    looks: PartLooks::StandingIn,
                     pipeline: id,
                     material: atlas.clone(),
-                    first_command: commands.start,
-                    commands: commands.len() as u32,
+                    first_command: command,
+                    commands: 1,
                 });
             }
         } else {
             left_out();
         }
-        let groups = whole.get().then(|| groups.into_iter().collect());
-        (parts, groups)
+        let drawn_with = whole.get().then(|| DrawnWith {
+            groups: groups.into_iter().collect(),
+            materials,
+        });
+        (parts, drawn_with)
     }
 }
 
 /// What the parts a view draws of a scenery in a pass were worked out from, but for the
-/// materials: what the view sees, its key, whether it is a light's, whether the clearing takes
+/// materials: what the view sees, the pass, the view's key, whether it is a light's, whether the clearing takes
 /// everything, and the impostor atlas's bind group.
 #[derive(PartialEq)]
 struct DrawnFrom {
     sighting: Sighting,
+    pass: PropPass,
     view_key: MeshPipelineKey,
     light: bool,
     everything: bool,
@@ -1122,7 +1238,14 @@ struct DrawnFrom {
 struct KeptParts {
     from: DrawnFrom,
     groups: Vec<BoundGroup>,
+    materials: HashSet<UntypedAssetId>,
     parts: Arc<[PartDraw]>,
+}
+
+/// The materials parts draw with, and the bind groups those are bound in.
+struct DrawnWith {
+    groups: Vec<BoundGroup>,
+    materials: HashSet<UntypedAssetId>,
 }
 
 /// A material bind group parts draw with: the allocator of the material's kind, the group
@@ -1226,6 +1349,7 @@ fn queue_shadows(
     mut phases: ResMut<ViewBinnedRenderPhases<Shadow>>,
     keys: Res<LightKeyCache>,
     views: Query<&ExtractedView, With<LightEntity>>,
+    mut still: ResMut<StillCasters>,
     mut queued: Local<Queued>,
 ) {
     let draw_function = draws.read().id::<DrawPropDepth>();
@@ -1239,6 +1363,11 @@ fn queue_shadows(
             continue;
         };
         let drawn = queue.drawn(view.retained_view_entity, key, PropPass::Depth, true, false);
+        for &(_, main, _) in &drawn {
+            if let Some(looks) = queue.still_in(view.retained_view_entity, main) {
+                still.tell(view.retained_view_entity, main, looks);
+            }
+        }
         queued.queue(phase, view.retained_view_entity, &drawn, |pipeline| {
             (
                 ShadowBatchSetKey {
@@ -1911,6 +2040,7 @@ impl<P: PhaseItem, D: DrawnPass> RenderCommand<P> for DrawProps<D> {
         SRes<ModelArena>,
         SRes<PipelineCache>,
         SRes<RenderProgress>,
+        SRes<DrawnInPart>,
     );
     type ViewQuery = Read<ExtractedView>;
     type ItemQuery = ();
@@ -1919,7 +2049,7 @@ impl<P: PhaseItem, D: DrawnPass> RenderCommand<P> for DrawProps<D> {
         item: &P,
         view: ROQueryItem<'w, '_, Self::ViewQuery>,
         _: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
-        (bindings, culls, models, cache, progress): SystemParamItem<'w, '_, Self::Param>,
+        (bindings, culls, models, cache, progress, in_part): SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
         let (bindings, culls, models, cache, progress) = (
@@ -1939,14 +2069,19 @@ impl<P: PhaseItem, D: DrawnPass> RenderCommand<P> for DrawProps<D> {
             models.indices.buffer(),
         ) else {
             progress.left_out();
+            in_part.tell(view);
             return RenderCommandResult::Skip;
         };
+        if !culled.reaches_any() {
+            return RenderCommandResult::Success;
+        }
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
         pass.set_bind_group(INSTANCE_GROUP, instances.group(), &[]);
-        for part in parts.iter() {
+        for part in parts.iter().filter(|part| part.reached_by(culled)) {
             let Some(drawn) = cache.get_render_pipeline(part.pipeline) else {
                 progress.awaiting(cache.get_render_pipeline_state(part.pipeline));
+                in_part.tell(view);
                 continue;
             };
             pass.set_render_pipeline(drawn);
@@ -2080,7 +2215,7 @@ impl SingledProps<'_> {
         let (Some(culled), Some((props, layers)), Some(anchors)) = (
             cull.views.get(&view),
             cull.table.as_ref().and_then(|table| table.prop_bindings()),
-            &cull.anchors,
+            cull.anchors.as_ref().map(KeptBuffer::buffer),
         ) else {
             return;
         };
@@ -2131,7 +2266,7 @@ impl SingledProps<'_> {
         pass.set_bind_group(0, Some(&**seen), &[offset.offset]);
         pass.set_bind_group(1, Some(&*self.view.empty_bind_group), &[]);
         pass.set_bind_group(INSTANCE_GROUP as u32, Some(&**instances.group()), &[]);
-        for part in parts.iter() {
+        for part in parts.iter().filter(|part| part.reached_by(culled)) {
             let Some(pipeline) = self.cache.get_render_pipeline(part.pipeline) else {
                 self.progress
                     .awaiting(self.cache.get_render_pipeline_state(part.pipeline));

@@ -6,9 +6,10 @@ use engine::core::ground::TILE_SIDE;
 use engine::core::math::{Pos, Rect};
 use engine::core::render::transition::ScreenTransitionPhase;
 use engine::core::script::{OwnerRow, Scripts};
-use engine::core::units::{MeterPos, Meters};
+use engine::core::units::{HourOfDay, MeterPos, Meters};
 use engine::systems::actor::BodyId;
 use engine::systems::area;
+use engine::systems::area::sky::{Sky, SkyNow};
 use engine::systems::area::{LaidModule, Place};
 use engine::systems::interact::Interactive;
 use engine::systems::mount::{self, Travels};
@@ -205,6 +206,60 @@ pub fn journey(content: &Content, area: area::AreaId) -> Vec<Place> {
 
 /// How many places a journey passes through.
 const JOURNEY_PLACES: usize = 16;
+
+/// A walk from `from` past the lights that shine in its area at `hour`: from each of the places
+/// they stand at that a short walk reaches on to the nearest left, as far round as [`LIT_PLACES`]
+/// of them.
+pub fn past_the_lights(content: &Content, from: Place, hour: HourOfDay) -> Vec<Pos<Meters>> {
+    let ground = area::load(content, from.area).walk();
+    let mut lit = lit_places(content, from.area, hour);
+    let mut walk = Vec::new();
+    let mut at = from.at;
+    while walk.len() < LIT_PLACES && !lit.is_empty() {
+        lit.sort_by(|a, b| at.distance(*b).0.total_cmp(&at.distance(*a).0));
+        let Some(next) = lit.pop() else {
+            break;
+        };
+        if ground.connects_within(at, next, around(at, next)) {
+            walk.push(next);
+            at = next;
+        }
+    }
+    walk
+}
+
+/// How many lit places a walk by night goes past.
+const LIT_PLACES: usize = 8;
+
+/// The place nearest `to` a light of its area shines at, at `hour`.
+pub fn nearest_light(content: &Content, to: Place, hour: HourOfDay) -> Option<Place> {
+    lit_places(content, to.area, hour)
+        .into_iter()
+        .min_by(|a, b| to.at.distance(*a).0.total_cmp(&to.at.distance(*b).0))
+        .map(|at| Place::ground(to.area, at))
+}
+
+/// The walkable ground by each light that shines in `area` at `hour`.
+fn lit_places(content: &Content, area: area::AreaId, hour: HourOfDay) -> Vec<Pos<Meters>> {
+    let ground = area::load(content, area).walk();
+    let sky = Sky {
+        hour: Some(hour),
+        ..Sky::default()
+    };
+    let now = SkyNow::under(content, sky);
+    area::modules(content, area)
+        .filter_map(|module| match module {
+            LaidModule::Prop(prop) => {
+                let light = prop.prop.get(content).light.as_ref()?;
+                Some((prop.at, light.when.as_ref()))
+            }
+            LaidModule::Light(light) => Some((light.at, light.when.as_ref())),
+            _ => None,
+        })
+        .filter(|(_, when)| now.share(*when) > 0.0)
+        .filter_map(|(at, _)| ground.nearest(at))
+        .collect()
+}
 
 /// Where the modules `area` authors stand on its ground: each placed thing's spot, a shape's middle.
 fn authored_spots(content: &Content, area: area::AreaId) -> Vec<Pos<Meters>> {

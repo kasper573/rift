@@ -22,7 +22,7 @@ pub use shader::{
     BodyShape, CompiledVfxShader, CompiledVfxShaders, ParamKind, ShaderError, ShaderParam,
     ShaderUse, SiteKind, VfxShaderDef, VfxShaderId, names_read, prelude_names,
 };
-pub use stage::{ShaderPass, Stage, StageKind, StageSpec, Stages};
+pub use stage::{MovingShape, ShaderPass, Stage, StageKind, StageSpec, Stages};
 
 use std::collections::{BTreeMap, HashMap};
 

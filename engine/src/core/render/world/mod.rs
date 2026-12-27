@@ -24,9 +24,11 @@ pub mod outline;
 pub mod paint;
 pub mod plumb;
 pub mod rig_clip;
+pub mod shadow_views;
 pub mod shine;
 pub mod sky;
 pub mod sky_picture;
+pub mod still_meshes;
 pub mod terrain;
 pub mod veil;
 
@@ -155,7 +157,11 @@ impl Plugin for WorldScenePlugin {
             layers::JointLayersPlugin,
             veil::MeshVeilPlugin,
         ))
-        .add_plugins(outline::OutlineScenePlugin)
+        .add_plugins((
+            outline::OutlineScenePlugin,
+            still_meshes::StillMeshesPlugin,
+            shadow_views::ShadowViewsPlugin,
+        ))
         // Every camera draws clear glass over a copy of what it has drawn behind the pane, which
         // the pane bends.
         .register_required_components::<Camera3d, ScreenSpaceTransmission>()

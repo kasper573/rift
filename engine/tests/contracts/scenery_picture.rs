@@ -1,21 +1,29 @@
 use engine::systems::area::stages::{COVER, PROP};
+use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::app::PluginsState;
+use bevy::asset::uuid::Uuid;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
+use bevy::core_pipeline::Core3d;
 use bevy::image::ImageSampler;
 use bevy::math::DVec3;
 use bevy::prelude::*;
+use bevy::render::batching::gpu_preprocessing::GpuPreprocessingSupport;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
+use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::render::{Render, RenderApp};
 use bevy::window::{ExitCondition, PrimaryWindow, WindowResolution};
 use engine::core::audio::playback::Listener;
 use engine::core::content::Content;
 use engine::core::ground::{
-    GroundHeight, GroundSize, Heightfield, LiquidLevel, LiquidSurface, Relief, TileKey,
+    GroundHeight, GroundSize, Heightfield, LiquidLevel, LiquidSurface, Relief, SAMPLES_PER_METER,
+    TileKey,
 };
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng, smoothstep};
@@ -23,21 +31,28 @@ use engine::core::os::Profile;
 use engine::core::render::RenderOrigin;
 use engine::core::render::camera::{self, Lens};
 use engine::core::render::origin::{self, ORIGIN_REACH};
+use engine::core::render::sample::{DrawnViews, FrameSamplingPlugin, FrameWork};
 use engine::core::render::video::{
     GrassQuality, PropDetail, Quality, ShadowQuality, VideoPreferences,
 };
 use engine::core::render::world::clouds::CloudDrift;
 use engine::core::render::world::gpu::clearing::{BodySpan, Clearing, FollowedBody};
 use engine::core::render::world::gpu::pick::{self, Outline, Picking};
+use engine::core::render::world::lights::Lamp;
+use engine::core::render::world::material::WorldMaterial;
+use engine::core::render::world::shadow_views::{LAMP_SHADOW_MAPS, SOFTENED_SHARE};
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::terrain::PICTURE_STRETCH;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::render::{CameraRig, Shot, WorldCamera};
+use engine::core::time::{ServerClock, UnixMillis};
 use engine::core::units::StoreyPos;
-use engine::core::units::{Degrees, Meters, Storey};
-use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::core::units::{Degrees, GROUND_ORIGIN, Meters, Seconds, Storey};
+use engine::core::vfx::Stage;
+use engine::core::vfx::render::VfxRenderPlugin;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, Restood, SceneryPlugin, ShowsProp, Sight};
+use engine::systems::area::sky::SkyNow;
 use engine::systems::area::{self, Area, AreaDef, PropDef};
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin, RidgedMulti};
 use serde_json::json;
@@ -776,10 +791,482 @@ fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_sh
     assert_eq!(framing, frame, "the frame round it as it was");
 }
 
+/// A lamp's shadows fall as what stands round it casts them, and are drawn into its shadow maps
+/// only as that changes: shut, the door of a house with a lamp in it keeps the ground before it
+/// dark, and open it lets the light out; and once the door stands still, either way, none of the
+/// lamp's shadow maps is drawn again, though the picture shows the shadows still, until the door
+/// or the lamp moves. Bodies that stand on either side of the lamp each cast theirs.
+// Where the graphics card itself counts what it draws, a map's count can be taken for another's
+// and its bodies lost; the engine has a software card count nothing, so there none can be.
+#[test]
+fn a_lamps_shadows_follow_what_casts_them_and_are_drawn_only_as_it_changes() {
+    let gpu = crate::gpu::exclusive();
+    let before_it = Pos::new(DOOR.x, DOOR.y + 1.8);
+    let ground = ORIGIN.world_point(before_it, Meters(0.0));
+    let eye = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y + 8.0), Meters(5.0));
+    let mut staged = stage(&gpu, at_night(doored()), eye, ground, plain_video());
+    let within = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y - 2.0), Meters(1.2));
+    let lamp = shining(staged.app.world_mut(), within, Meters(12.0));
+    let mut shown = |lamp_at: Vec3, bodies: &[StoreyPos]| {
+        let world = staged.app.world_mut();
+        world
+            .entity_mut(lamp)
+            .insert(Transform::from_translation(lamp_at));
+        scenery::bodies_stand(world, staged.stood, bodies);
+        let mut drawn_anew = false;
+        assert!(
+            settle(&mut staged.app, Duration::from_secs(120), |app| {
+                let anew = lamp_maps(app).drawn;
+                drawn_anew |= anew > 0;
+                drawn_anew && anew == 0 && !world::readying(app.world_mut())
+            }),
+            "the lamp's shadow maps are drawn anew, and then no more"
+        );
+        for _ in 0..8 {
+            staged.app.update();
+            assert_eq!(
+                lamp_maps(&staged.app).drawn,
+                0,
+                "a lamp whose shadows nothing changes draws none of them again"
+            );
+        }
+        luminance(staged.shoot().around(ground, 4))
+    };
+    let shut = shown(within, &[]);
+    let opener = StoreyPos::ground(Pos::new(DOOR.x, DOOR.y + 0.6));
+    let open = shown(within, &[opener]);
+    assert!(
+        open > shut * 2.0 + 10.0,
+        "the open door lets the light out: {open} against {shut}"
+    );
+    let shut_again = shown(within, &[]);
+    assert!(
+        (shut_again - shut).abs() < 3.0,
+        "and shut keeps it in again: {shut_again} against {shut}"
+    );
+    let outside = shown(ground + Vec3::Y * 2.0, &[]);
+    assert!(
+        outside > shut * 2.0 + 10.0,
+        "a lamp taken out of the house lights the ground before it: {outside} against {shut}"
+    );
+
+    let beside = [-1.0, 1.0].map(|side| ground + Vec3::X * side * 2.2);
+    let lit = beside.map(|at| luminance(staged.shoot().around(at, 3)));
+    let world = staged.app.world_mut();
+    let slab = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::new(0.1, 6.0, 2.0));
+    let paint = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+    for side in [-1.0, 1.0] {
+        world.spawn((
+            Mesh3d(slab.clone()),
+            MeshMaterial3d(paint.clone()),
+            Transform::from_translation(ground + Vec3::X * side),
+        ));
+    }
+    stand_whole(&mut staged.app);
+    let shaded = beside.map(|at| luminance(staged.shoot().around(at, 3)));
+    assert!(
+        lit.iter()
+            .zip(&shaded)
+            .all(|(lit, shaded)| lit > &(shaded * 2.0 + 10.0)),
+        "what is no prop casts its shadow too, whichever way of the lamp it stands: {shaded:?} against {lit:?}"
+    );
+    if !staged.counts_on_the_card.load(Ordering::Relaxed) {
+        eprintln!(
+            "not checked here: that no lamp's map takes another's count of meshes, as the graphics \
+             card counts none of what it draws"
+        );
+    }
+}
+
+/// A lamp's shadow maps are drawn again only as what stands within the lamp's reach changes, and
+/// then only those that hold it: a door swung, a lasting effect and swaying reeds out of its
+/// reach have none drawn, a door swung within it has some drawn but not all, and reeds swaying
+/// within it have theirs drawn every frame. A mesh of no prop stands still as a prop does.
+/// A shader that never comes, of something out of its reach, costs it nothing.
+#[test]
+fn a_lamps_shadow_maps_are_drawn_again_only_where_what_they_hold_changes() {
+    let gpu = crate::gpu::exclusive();
+    let near = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y + 6.5), Meters(1.2));
+    let eye = ORIGIN.world_point(Pos::new(16.0, 38.0), Meters(26.0));
+    let middle = ORIGIN.world_point(Pos::new(16.0, 16.0), Meters(0.0));
+    let mut staged = stage(&gpu, yard(), eye, middle, plain_video());
+    let app = &mut staged.app;
+    let mut clock = ServerClock::default();
+    clock.record(UnixMillis(0), Seconds(0.0));
+    app.insert_resource(clock).init_resource::<SkyNow>();
+    let lamp = shining(app.world_mut(), near, Meters(8.0));
+    drawn_until_still(app);
+
+    let reach = |door: Pos<Meters>| StoreyPos::ground(Pos::new(door.x, door.y + 0.6));
+    scenery::bodies_stand(app.world_mut(), staged.stood, &[reach(FAR_DOOR)]);
+    let effects = frames(app, 8, |app| {
+        assert_eq!(
+            lamp_maps(app).drawn,
+            0,
+            "a door swung out of a lamp's reach has none of its shadows drawn again"
+        );
+        app.world().resource::<FrameWork>().vfx_writes
+    });
+    assert!(
+        effects.iter().all(|&painted| painted > 0),
+        "an effect plays on all the while: {effects:?}"
+    );
+
+    scenery::bodies_stand(
+        app.world_mut(),
+        staged.stood,
+        &[reach(FAR_DOOR), reach(DOOR)],
+    );
+    let swung = drawn_until_still(app);
+    assert!(
+        swung.drawn > 0 && swung.drawn < swung.tested,
+        "a door swung within a lamp's reach has the maps that hold it drawn again, and no other: \
+         {swung:?}"
+    );
+
+    let world = app.world_mut();
+    let mesh = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::new(0.2, 0.2, 0.2));
+    let paint = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+    let hung = near + Vec3::NEG_Y * 0.8;
+    let block = world
+        .spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(paint),
+            Transform::from_translation(hung),
+        ))
+        .id();
+    assert!(
+        drawn_until_still(app).drawn > 0,
+        "a mesh that comes to stand by a lamp casts into its maps, and then stands still in them"
+    );
+    let aside = Transform::from_translation(hung + Vec3::X * 0.3);
+    app.world_mut().entity_mut(block).insert(aside);
+    let moved = drawn_until_still(app);
+    assert!(
+        moved.drawn > 0 && moved.drawn < moved.tested,
+        "moved, it has only the maps that hold it drawn again: {moved:?}"
+    );
+
+    for rewritten in [rewrite_every::<WorldMaterial>, rewrite_every::<Mesh>] {
+        rewritten(app.world_mut());
+        assert!(
+            drawn_until_still(app).drawn > 0,
+            "what is written anew is drawn anew, and then stands still again"
+        );
+    }
+
+    let by_the_reeds = ORIGIN.world_point(REEDS, Meters(3.0));
+    app.world_mut()
+        .entity_mut(lamp)
+        .insert(Transform::from_translation(by_the_reeds));
+    stand_whole(app);
+    let swaying = frames(app, 8, |app| lamp_maps(app).drawn);
+    assert!(
+        swaying.iter().all(|&drawn| drawn > 0),
+        "what sways within a lamp's reach has its shadow drawn every frame: {swaying:?}"
+    );
+
+    app.world_mut()
+        .entity_mut(lamp)
+        .insert(Transform::from_translation(near));
+    drawn_until_still(app);
+    let world = app.world_mut();
+    let mut unmade = (world.resource::<Assets<WorldMaterial>>().iter())
+        .map(|(_, material)| material.clone())
+        .next()
+        .expect("what the houses are drawn in");
+    unmade.extension.shader = Some(Handle::Uuid(Uuid::from_u128(1), PhantomData));
+    let mesh = world.resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+    let paint = world.resource_mut::<Assets<WorldMaterial>>().add(unmade);
+    let far_off = ORIGIN.world_point(REEDS, Meters(5.0));
+    world.spawn((
+        Mesh3d(mesh),
+        MeshMaterial3d(paint),
+        Transform::from_translation(far_off),
+    ));
+    let drawn = frames(app, 40, |app| lamp_maps(app).drawn);
+    assert!(
+        world::on_its_way(app.world_mut()).compiling > 0,
+        "what would draw the mesh is never made"
+    );
+    assert!(
+        drawn.iter().all(|&drawn| drawn == 0),
+        "a mesh out of a lamp's reach whose shader never comes has none of its shadows drawn \
+         again: {drawn:?}"
+    );
+}
+
+/// Writes every asset of a kind anew, as it was.
+fn rewrite_every<A: Asset>(world: &mut World) {
+    let mut assets = world.resource_mut::<Assets<A>>();
+    let ids: Vec<_> = assets.ids().collect();
+    for id in ids {
+        let _: Option<&mut A> = assets.get_mut(id).as_deref_mut();
+    }
+}
+
+/// What the lamps' faces are drawn by holds of the bevy the engine is built on: a light's view
+/// is readied for its meshes by the systems run for each face, and a lamp's shadow is softened no
+/// farther to a side than the engine reckons. Bevy promises neither, and the shadows of a bevy
+/// that does otherwise may go missing only on some graphics cards.
+#[test]
+fn bevy_readies_and_softens_a_lamps_shadows_as_the_engine_reckons() {
+    let gpu = crate::gpu::exclusive();
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>()
+            // Run beside the app, the render world can't be read from it.
+            .disable::<PipelinedRenderingPlugin>()
+            .set(gpu.renderer()),
+    );
+    while app.plugins_state() != PluginsState::Ready {
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+    let world = app.sub_app_mut(RenderApp).world_mut();
+    let mut drawing = world
+        .resource_mut::<Schedules>()
+        .remove(Core3d)
+        .expect("a camera's schedule");
+    drawing.initialize(world).expect("a schedule that can run");
+    let mut readied_by: Vec<String> = drawing
+        .systems()
+        .expect("a schedule made ready")
+        .map(|(_, system)| system.name().to_string())
+        .filter(|name| {
+            name.starts_with("bevy_pbr::render::gpu_preprocess")
+                || name.starts_with("bevy_pbr::render::light")
+        })
+        .filter_map(|name| {
+            let whole = name.split('<').next()?;
+            whole.rsplit("::").next().map(str::to_owned)
+        })
+        .collect();
+    readied_by.sort();
+    readied_by.dedup();
+    assert_eq!(
+        readied_by,
+        [
+            "allocate_uniforms",
+            "early_gpu_preprocess",
+            "early_prepass_build_indirect_parameters",
+            "late_gpu_preprocess",
+            "late_prepass_build_indirect_parameters",
+            "main_build_indirect_parameters",
+            "per_view_shadow_pass",
+            "shared_shadow_pass",
+            "unpack_bins",
+        ],
+        "a lamp's faces are to be readied by whatever else bevy readies a light's view by now"
+    );
+
+    let mut sampling = String::new();
+    assert!(
+        settle(&mut app, Duration::from_secs(60), |app| {
+            let shaders = app.world().resource::<Assets<Shader>>();
+            let softening = (shaders.iter())
+                .map(|(_, shader)| shader.source.as_str())
+                .find(|source| source.contains("const POINT_SHADOW_SCALE"));
+            sampling = softening.unwrap_or_default().to_owned();
+            softening.is_some()
+        }),
+        "bevy brings the shader it softens a lamp's shadows with"
+    );
+    let after = |text: &str| {
+        let at = sampling.find(text).expect("what softens a lamp's shadow") + text.len();
+        &sampling[at..]
+    };
+    let number = |text: &str| -> f32 { text.trim().parse().expect("a number") };
+    let scale = after("const POINT_SHADOW_SCALE: f32 =")
+        .split(';')
+        .next()
+        .map(number)
+        .expect("how far it is softened");
+    let farthest = after("const D3D_SAMPLE_POINT_POSITIONS: array<vec2<f32>, 8> = array(")
+        .split(");")
+        .next()
+        .expect("where it is read")
+        .split("vec2(")
+        .filter_map(|point| point.split_once(')')?.0.split_once(','))
+        .map(|(x, y)| Vec2::new(number(x), number(y)).length())
+        .fold(0.0, f32::max);
+    assert!(
+        farthest > 0.0 && scale * farthest <= SOFTENED_SHARE,
+        "a lamp's shadow is read {} of its distance to a side, past the {SOFTENED_SHARE} reckoned",
+        scale * farthest
+    );
+}
+
+/// The shadows a lamp casts are whole in the first picture it comes into, the ground's among them:
+/// the camera turned in one step from facing away, where none of the lamp's maps are drawn, to a
+/// lamp behind a ridge sees the ridge's shadow at once, as it does a while later. And each lamp's
+/// maps hold its own shadows whichever lamps are lit or put out beside it.
+#[test]
+fn a_lamps_shadows_are_whole_as_it_comes_into_view_and_as_other_lamps_come_and_go() {
+    let gpu = crate::gpu::exclusive();
+    let eye = ORIGIN.world_point(Pos::new(16.0, 34.0), Meters(14.0));
+    let toward = ORIGIN.world_point(Pos::new(16.0, 16.0), Meters(0.0));
+    let mut staged = stage(&gpu, ridged(), eye, toward, plain_video());
+    // The smoothing jitters each frame's view by a step of its own; held still, two pictures of
+    // one view are drawn alike.
+    staged
+        .app
+        .world_mut()
+        .entity_mut(staged.camera)
+        .remove::<TemporalAntiAliasing>();
+    let behind = ORIGIN.world_point(Pos::new(12.0, RIDGE - 4.0), Meters(1.0));
+    shining(staged.app.world_mut(), behind, Meters(14.0));
+    drawn_until_still(&mut staged.app);
+    let facing = staged.shoot().pixels;
+    let shaded = |staged: &mut Staged| {
+        let picture = staged.shoot();
+        let at = |y: f64| {
+            let ground = ORIGIN.world_point(Pos::new(12.0, y), Meters(0.0));
+            luminance(picture.around(ground, 2))
+        };
+        (at(RIDGE - 7.0), at(RIDGE + 3.0))
+    };
+    let (lit, shade) = shaded(&mut staged);
+    assert!(
+        lit > shade * 2.0 + 10.0,
+        "the ridge shades the ground behind it from the lamp: {shade} against {lit}"
+    );
+
+    let turn = |staged: &mut Staged, toward: Vec3| {
+        staged
+            .app
+            .world_mut()
+            .entity_mut(staged.camera)
+            .insert(Transform::from_translation(eye).looking_at(toward, Vec3::Y));
+    };
+    turn(&mut staged, eye + Vec3::Z * 10.0);
+    let away = frames(&mut staged.app, 4, lamp_maps);
+    assert!(
+        away.iter().skip(1).all(|maps| maps.tested == 0),
+        "none of a lamp's maps are drawn while no camera sees what they light: {away:?}"
+    );
+    turn(&mut staged, toward);
+    let first = staged.shoot().pixels;
+    assert!(
+        apart(&first, &facing) < 0.5,
+        "the first picture shows the lamp's shadows whole: {} off the settled one",
+        apart(&first, &facing)
+    );
+
+    let world = staged.app.world_mut();
+    let others = [Pos::new(24.0, RIDGE + 6.0), Pos::new(6.0, RIDGE + 6.0)]
+        .map(|at| shining(world, ORIGIN.world_point(at, Meters(1.0)), Meters(5.0)));
+    drawn_until_still(&mut staged.app);
+    staged.app.world_mut().entity_mut(others[0]).despawn();
+    drawn_until_still(&mut staged.app);
+    staged.app.world_mut().entity_mut(others[1]).despawn();
+    frames(&mut staged.app, 2, |_| ());
+    let alone = staged.shoot().pixels;
+    assert!(
+        apart(&alone, &facing) < 0.5,
+        "a lamp whose neighbours came and went casts the shadows it cast alone: {} off",
+        apart(&alone, &facing)
+    );
+}
+
+/// How many of the lamps' shadow maps that light anything the latest frame showed there are, and
+/// how many of them it drew anew.
+#[derive(Clone, Copy, Debug, Default)]
+struct LampMaps {
+    tested: u32,
+    drawn: u32,
+}
+
+fn lamp_maps(app: &App) -> LampMaps {
+    let views = app.world().resource::<DrawnViews>().latest();
+    (views.iter())
+        .find(|drawn| drawn.what == LAMP_SHADOW_MAPS)
+        .map_or_else(LampMaps::default, |drawn| LampMaps {
+            tested: drawn.tested,
+            drawn: drawn.drawn,
+        })
+}
+
+/// Runs `app` `count` frames, and what `tell` told after each.
+fn frames<T>(app: &mut App, count: usize, tell: impl Fn(&App) -> T) -> Vec<T> {
+    (0..count)
+        .map(|_| {
+            app.update();
+            tell(app)
+        })
+        .collect()
+}
+
+/// Runs `app` until its lamps' shadow maps, drawn anew for what just changed, are drawn no more:
+/// the most drawn in one of its frames, of how many.
+#[track_caller]
+fn drawn_until_still(app: &mut App) -> LampMaps {
+    let mut most = LampMaps::default();
+    assert!(
+        settle(app, Duration::from_secs(120), |app| {
+            let maps = lamp_maps(app);
+            if maps.drawn > most.drawn {
+                most = maps;
+            }
+            most.drawn > 0 && maps.drawn == 0 && !world::readying(app.world_mut())
+        }),
+        "the lamps' shadow maps are drawn anew, and then no more: {most:?}, then {:?}",
+        lamp_maps(app)
+    );
+    let after = frames(app, 8, |app| lamp_maps(app).drawn);
+    assert!(
+        after.iter().all(|&drawn| drawn == 0),
+        "lamps whose shadows nothing changes have none of them drawn again: {after:?}"
+    );
+    most
+}
+
+/// A white lamp shining as far as `reach` from `at`, casting shadows.
+fn shining(world: &mut World, at: Vec3, reach: Meters) -> Entity {
+    let lamp = Lamp {
+        color: Color::WHITE,
+        intensity: 60.0,
+        radius: reach,
+        flicker: 0.0,
+        shadows_from: Some(Meters(0.1)),
+        aura: None,
+    }
+    .spawn(world, 0.0);
+    world
+        .entity_mut(lamp)
+        .insert(Transform::from_translation(at));
+    lamp
+}
+
+/// How far apart two pictures are, as the root of the mean square of what their colours differ by.
+fn apart(one: &[u8], other: &[u8]) -> f64 {
+    let squares: f64 = (one.iter().zip(other))
+        .map(|(a, b)| f64::from(a.abs_diff(*b)).powi(2))
+        .sum();
+    (squares / one.len() as f64).sqrt()
+}
+
 /// The field standing whole before a camera whose picture is read back: the app, kept so what
 /// it holds can be asked, and the game's folder, kept for as long as the app reads it.
 struct Staged {
     app: App,
+    counts_on_the_card: Arc<AtomicBool>,
     camera: Entity,
     image: Handle<Image>,
     stood: scenery::Scenery,
@@ -1552,7 +2039,12 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     .insert_resource(Rng::new(testkit::drawn_seed()))
     .insert_resource(Handoff::NextFrame)
     .insert_resource(Profile(profile.path().to_path_buf()))
-    .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
+    .add_plugins((
+        WorldScenePlugin,
+        VfxRenderPlugin,
+        SceneryPlugin,
+        FrameSamplingPlugin,
+    ))
     .insert_resource(testkit::look())
     .insert_resource(content.clone())
     .insert_resource(video)
@@ -1565,6 +2057,12 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
         taken.0.push((read.entity, read.data.clone()));
     });
+    let counts_on_the_card = Arc::new(AtomicBool::new(false));
+    let counts = counts_on_the_card.clone();
+    app.sub_app_mut(RenderApp)
+        .add_systems(Render, move |support: Res<GpuPreprocessingSupport>| {
+            counts.store(support.is_culling_supported(), Ordering::Relaxed);
+        });
     while app.plugins_state() != PluginsState::Ready {
         bevy::tasks::tick_global_task_pools_on_main_thread();
     }
@@ -1626,6 +2124,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     stand_whole(&mut app);
     Staged {
         app,
+        counts_on_the_card,
         camera,
         image,
         stood,
@@ -1637,14 +2136,16 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
 /// Runs `app` until its scenery has stood whole for two frames running.
 fn stand_whole(app: &mut App) {
     let mut stood_before = false;
+    let stood = settle(app, Duration::from_secs(240), |app| {
+        let stood = !scenery::standing(app.world_mut()) && !world::readying(app.world_mut());
+        let seen_whole = stood && stood_before;
+        stood_before = stood;
+        seen_whole
+    });
     assert!(
-        settle(app, Duration::from_secs(240), |app| {
-            let stood = !scenery::standing(app.world_mut()) && !world::readying(app.world_mut());
-            let seen_whole = stood && stood_before;
-            stood_before = stood;
-            seen_whole
-        }),
-        "the scenery stands whole"
+        stood,
+        "the scenery stands whole, nothing of it on its way: {}",
+        world::on_its_way(app.world_mut())
     );
 }
 
@@ -1882,16 +2383,110 @@ const DOOR: Pos<Meters> = Pos::new(16.0, 14.0);
 
 /// A field with a house of grey stone on it, a red door bodies go through in its south wall.
 fn doored() -> Game {
+    housed(&[DOOR], &[])
+}
+
+/// Where in [`yard`] the door of the house far from the first stands, the reeds, and what an effect
+/// plays on.
+const FAR_DOOR: Pos<Meters> = Pos::new(5.0, 28.0);
+const REEDS: Pos<Meters> = Pos::new(26.0, 26.0);
+const SMOKES: Pos<Meters> = Pos::new(16.0, 30.0);
+
+/// A field at night with two houses as [`doored`]'s, reeds the time sways, and a hearth an effect
+/// that never ends plays on.
+fn yard() -> Game {
+    let thing = |prop: &str, at: Pos<Meters>| json!({ "type": "thing", "prop": path("prop", prop), "at": { "x": at.x, "y": at.y } });
+    let game = housed(
+        &[DOOR, FAR_DOOR],
+        &[thing("reeds", REEDS), thing("hearth", SMOKES)],
+    );
+    at_night(game)
+        .shader_with(
+            "swaying",
+            json!({
+                "stage": "prop",
+                "reach": "spread",
+                "params": { "spread": { "default": 0.2, "min": 0.0, "max": 1.0 } },
+            }),
+            "fn vfx(uv: vec2<f32>) -> vec4<f32> {\n    return vec4<f32>(albedo().rgb * light(), 1.0);\n}\nfn sway(world: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {\n    return world + vec3<f32>(params.spread * sin(weather.time), 0.0, 0.0);\n}\n",
+        )
+        .row(
+            "material",
+            "swaying",
+            json!({ "drawn_by": { "shader": path("shader", "swaying") } }),
+        )
+        .prop_of(
+            "reeds",
+            box_glb(Vec3::new(0.4, 2.0, 0.4), "paint", [0.0, 1.0, 0.0, 1.0]),
+            json!({ "footprint": [], "materials": { "paint": path("material", "swaying") } }),
+        )
+        .shader_of(
+            "smoke",
+            Stage::EFFECT,
+            "fn fx(i: FxIn) -> vec4<f32> {\n    return vec4<f32>(0.0, 0.0, 1.0, 1.0);\n}\n",
+        )
+        .row(
+            "effect",
+            "smoke",
+            json!({ "layers": [{
+                "type": "shader",
+                "shader": path("shader", "smoke"),
+                "on": { "type": "sphere" },
+                "blend": "alpha",
+            }] }),
+        )
+        .prop_of(
+            "hearth",
+            box_glb(Vec3::splat(0.5), "paint", [0.0, 0.0, 0.0, 1.0]),
+            json!({
+                "footprint": [],
+                "effects": [{ "play": { "effect": path("effect", "smoke") } }],
+            }),
+        )
+}
+
+/// How far south the ridge across [`ridged`] runs, how high it stands and how far it slopes.
+const RIDGE: f64 = 16.0;
+const RIDGE_HIGH: f64 = 2.5;
+const RIDGE_SLOPES: f64 = 1.5;
+
+/// A field at night with a ridge across it from east to west.
+fn ridged() -> Game {
+    let size = GroundSize {
+        width: FIELD as u32,
+        height: FIELD as u32,
+    };
+    let heights = Heightfield::from_fn(size, testkit::HEIGHTS, |_, row| {
+        let y = f64::from(row) / f64::from(SAMPLES_PER_METER) + GROUND_ORIGIN.y;
+        Meters(RIDGE_HIGH * (1.0 - (y - RIDGE).abs() / RIDGE_SLOPES).max(0.0))
+    });
+    at_night(open(json!([])).ground("field", &heights))
+}
+
+/// `game`, its field lit by nothing but what stands on it.
+fn at_night(game: Game) -> Game {
+    game.edit("area", "field", |row| {
+        row["light"]["sun"] = json!(null);
+        row["light"]["ambient"] = json!([0, 0, 0]);
+    })
+}
+
+/// A field with a house of grey stone at each of `doors`, a red door bodies go through in its
+/// south wall there, and with `others` among them.
+fn housed(doors: &[Pos<Meters>], others: &[serde_json::Value]) -> Game {
     let stone = path("material", "stone");
-    open(json!([{
-        "type": "building",
-        "building": path("building", "house"),
-        "at": { "x": DOOR.x - 4.0, "y": DOOR.y - 4.0 },
-        "storeys": [{
-            "rooms": [[[0, 0], [16, 0], [16, 8], [0, 8]]],
-            "openings": [{ "at": [8, 8] }],
-        }],
-    }]))
+    let houses = doors.iter().map(|door| {
+        json!({
+            "type": "building",
+            "building": path("building", "house"),
+            "at": { "x": door.x - 4.0, "y": door.y - 4.0 },
+            "storeys": [{
+                "rooms": [[[0, 0], [16, 0], [16, 8], [0, 8]]],
+                "openings": [{ "at": [8, 8] }],
+            }],
+        })
+    });
+    open(houses.chain(others.iter().cloned()).collect())
     .shader_on("stone", PROP)
     .row(
         "material",
