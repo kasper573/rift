@@ -432,7 +432,10 @@ impl Bundle for AreaDef {
     }
 
     fn read_parts(&mut self, parts: &mut Parts) {
-        scene::read(&mut self.scene, parts);
+        match parts.stood::<AreaDef>(scene::SCENE_FILE) {
+            Some(stood) => self.scene = stood.scene.clone(),
+            None => scene::read(&mut self.scene, parts),
+        }
         self.heights = Heightfield::flat(self.size, self.relief());
         self.paint = PaintMap::plain(self.size);
         self.liquid = LiquidSurface::dry(self.size, self.relief());

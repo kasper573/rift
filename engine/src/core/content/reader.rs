@@ -940,7 +940,7 @@ impl FolderReader {
             scope,
             under: &self.under(loader, path, scope),
         };
-        reads.file(loader, self.rechecks(loader.name(), path), path)
+        reads.file(loader, self.rechecks(loader.name(), path), path, None)
     }
 
     /// What `layers` state, for a file about to be written with other fields than those it reads

@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use schemars::generate::SchemaSettings;
@@ -136,6 +137,14 @@ impl std::fmt::Debug for StoredPart {
     }
 }
 
+/// A bundle's row as content holds it, for its type to take from it what its files hold still.
+pub(super) struct StoodRow<'a> {
+    pub row: Arc<dyn Any + Send + Sync>,
+    pub names: Arc<RowNames>,
+    /// The files that changed since it was read.
+    pub changed: &'a BTreeSet<String>,
+}
+
 /// The parts of one bundle as the loader found them, for its type to read with its fields.
 pub struct Parts<'a> {
     bundle: &'a str,
@@ -144,6 +153,7 @@ pub struct Parts<'a> {
     scope: &'a ContentScope,
     thorough: bool,
     base: Option<(&'a str, &'a [String])>,
+    stood: Option<StoodRow<'a>>,
     errors: Vec<LoadError>,
     indexes: Vec<(String, Arc<JsonIndex>)>,
     names: RowNames,
@@ -166,6 +176,7 @@ impl<'a> Parts<'a> {
             scope,
             thorough,
             base: None,
+            stood: None,
             errors: Vec::new(),
             indexes: Vec::new(),
             names: RowNames::default(),
@@ -180,6 +191,21 @@ impl<'a> Parts<'a> {
             base: Some((base, files)),
             ..self
         }
+    }
+
+    /// The parts of the bundle content holds as `stood`.
+    pub(super) fn once_stood(self, stood: Option<StoodRow<'a>>) -> Parts<'a> {
+        Parts { stood, ..self }
+    }
+
+    /// The bundle as content holds it, where the JSON part at `part` is the file it was read from:
+    /// what that part holds, and all it names, is then as it was.
+    pub fn stood<Row: ContentFile>(&mut self, part: &str) -> Option<Arc<Row>> {
+        let file = self.path(part);
+        let stood = self.stood.as_ref();
+        let stood = stood.filter(|stood| !stood.changed.contains(&file))?;
+        let row = stood.row.clone().downcast::<Row>().ok()?;
+        self.names.take_part_of(&stood.names, &file).then_some(row)
     }
 
     /// The parts of what the thing is based on, where it is based on another: what is wrong with

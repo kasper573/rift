@@ -70,6 +70,15 @@ impl RowNames {
         self.parts.insert(file, NamesRead::of(leaves));
     }
 
+    /// Takes in what `file`, a part of the row's bundle, names as `before` tells, where it does.
+    pub(super) fn take_part_of(&mut self, before: &RowNames, file: &str) -> bool {
+        let named = before.parts.get(file).cloned();
+        named.is_some_and(|named| {
+            self.parts.insert(file.to_owned(), named);
+            true
+        })
+    }
+
     /// These, once `file`, a part of the row's bundle, came to name `now` and nothing else, what it
     /// didn't name before being read in `scope`.
     pub fn with_part(&self, file: &str, scope: &ContentScope, now: &[Reference]) -> RowNames {

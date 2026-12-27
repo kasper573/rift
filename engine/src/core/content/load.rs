@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::asset::AssetKind;
 use super::based::{Laid, Layer, Lays};
 use super::built::{BuiltOfRows, pieces_of};
-use super::bundle::{Bundle, PartSpec, Parts};
+use super::bundle::{Bundle, PartSpec, Parts, StoodRow};
 use super::called::{NamedKind, PlacesOf, ThingNames};
 use super::check::{RowCheck, RowError};
 use super::files::{
@@ -2040,7 +2040,10 @@ impl Following<'_> {
             .map(|(loader, path)| {
                 let row = match self.read.get(path).filter(|_| same_ids) {
                     Some(row) => Ok(row.clone()),
-                    None => read_whole(loader, path, reads.file(loader, false, path)),
+                    None => {
+                        let stood = self.stood(loader, path);
+                        read_whole(loader, path, reads.file(loader, false, path, stood))
+                    }
                 };
                 ((loader.name(), path.to_owned()), row)
             })
@@ -2070,6 +2073,20 @@ impl Following<'_> {
         }
         unfit.or_fit_naming(taken.names())?;
         Ok(taken)
+    }
+
+    /// How the thing at `path` stands in the content, where that is as its files had it and reads no
+    /// otherwise by now.
+    fn stood(&self, loader: &dyn TableLoader, path: &str) -> Option<StoodRow<'_>> {
+        let file = (loader.name(), path.to_owned());
+        if self.otherwise.contains(&file) || self.content.stood_in().contains(path) {
+            return None;
+        }
+        Some(StoodRow {
+            row: self.content.read_row(loader.row_type(), path)?,
+            names: self.content.try_built::<RowsRead>()?.names_of(&file)?,
+            changed: &self.changed,
+        })
     }
 
     /// The rows that the list `file`, read as `row`, keeps: nothing where one of them goes by no
@@ -2829,7 +2846,7 @@ impl Loading {
                         scope,
                         under: &under,
                     };
-                    FileRead::Parsed(Box::new(reads.file(loader, thorough, &path)))
+                    FileRead::Parsed(Box::new(reads.file(loader, thorough, &path, None)))
                 }
             };
             (index, path, read)
@@ -3777,8 +3794,15 @@ pub(super) struct Reads<'r> {
 }
 
 impl Reads<'_> {
-    /// The content file at `path` read, laid and parsed by `loader`, with the parts of its bundle.
-    pub fn file(&self, loader: &dyn TableLoader, thorough: bool, path: &str) -> ParsedFile {
+    /// The content file at `path` read, laid and parsed by `loader`, with the parts of its bundle,
+    /// which content holds as `stood`.
+    pub fn file(
+        &self,
+        loader: &dyn TableLoader,
+        thorough: bool,
+        path: &str,
+        stood: Option<StoodRow>,
+    ) -> ParsedFile {
         let own = LayerFile::read(self.root.as_ref(), &fields_file(path), loader.heads());
         let own = Arc::new(own);
         let layers = match self.under.lay(loader, self.scope, path, own.clone()) {
@@ -3795,7 +3819,8 @@ impl Reads<'_> {
         let mut parsed = parse_laid(&layers, loader, &name, self.scope);
         if let Some(row) = parsed.row.as_mut() {
             let parts = self.listing.parts.get(path).map_or(&[][..], Vec::as_slice);
-            let mut reader = Parts::new(path, parts, self.root, self.scope, thorough);
+            let reader = Parts::new(path, parts, self.root, self.scope, thorough);
+            let mut reader = reader.once_stood(stood);
             if let Some(base) = &layers.own.header.based_on {
                 let parts = self.listing.parts.get(base).map_or(&[][..], Vec::as_slice);
                 reader = reader.based_on(base, parts);

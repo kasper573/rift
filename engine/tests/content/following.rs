@@ -7,7 +7,7 @@ use std::sync::Arc;
 use engine::core::content::files::{SETTINGS, table_of};
 use engine::core::content::{
     Content, FileShape, FolderReader, Followed, LoadPurpose, MadeBefore, MemoryFolder, RULES_FILE,
-    SETTINGS_FILE, default_file,
+    SETTINGS_FILE, default_file, fields_file,
 };
 use engine::core::math::Rng;
 use engine::core::script::Scripts;
@@ -86,6 +86,28 @@ fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
         let same = was.iter().zip(is).all(|(was, is)| Arc::ptr_eq(was, is));
         assert!(was.len() == is.len() && same, "{owner:?}");
     }
+}
+
+/// A scene is read again only once its own file changed, however large it is and whatever else of its
+/// area did.
+#[test]
+fn an_area_that_changed_otherwise_holds_the_scene_it_was_read_with() {
+    let files = one_of_each().folder();
+    let before = loaded(&files, None).expect("the game loads");
+    let area = before.ids::<AreaDef>().next().expect("an area");
+    let config = fields_file(area.path(&before));
+    let mut now = files.clone();
+    let fields = now.files.get_mut(&config).expect("its fields");
+    let mut own: Value = serde_json::from_slice(fields).expect("json");
+    own["name"] = json!("Elsewhere");
+    *fields = own.to_string().into_bytes().into();
+
+    let Followed { content, left } = followed(&before, (&files, &now), true);
+
+    assert!(left.is_empty(), "{left:?}");
+    let [was, is] = [&before, &content].map(|content| area.get(content));
+    assert_eq!(is.name.to_string(), "Elsewhere");
+    assert!(Arc::ptr_eq(&was.scene, &is.scene));
 }
 
 /// What breaks a rule it is held to on its own, by its files or by what its type's default file
