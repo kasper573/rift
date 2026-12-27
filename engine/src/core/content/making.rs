@@ -25,7 +25,7 @@ use super::load::{
 };
 use super::reader::FolderReader;
 use super::report::{ContentProblem, LoadError, LoadReport, MISSING_FILE, Weight};
-use super::rows::{ListedNames, read_rules, row_at, row_pointer, rules_with};
+use super::rows::{ListedNames, read_rules, row_at, row_pointer, rules_with, words_in};
 use super::table::Content;
 
 /// Loads the game in `folder` for whoever makes it, as [`super::load_again`] does for whoever plays
@@ -226,7 +226,7 @@ fn held(kept: KeptFrom, gaps: &[LoadError]) -> LoadReport {
 struct StandingIn {
     registry: &'static ContentRegistry,
     folder: PatchedFolder,
-    /// The rows taken out of the rules.
+    /// The rows taken out of the rules, and those that went with the file of their list.
     rows_out: HashSet<FileKey>,
     earlier: Option<Content>,
     /// The files that name each file.
@@ -365,8 +365,37 @@ impl StandingIn {
             self.folder.left_out.insert(file.1.clone());
         }
         self.listed = None;
-        self.naming
-            .extend(self.named_by.get(file).into_iter().flatten().cloned());
+        let naming = self.named_by.get(file).into_iter().flatten();
+        let naming: Vec<FileKey> = naming
+            .filter(|naming| !self.is_row_of(naming, file))
+            .cloned()
+            .collect();
+        self.naming.extend(naming);
+        self.rows_gone(file, |_, _| false);
+    }
+
+    /// Whether `row` is a row of the list the file `list` keeps.
+    fn is_row_of(&self, row: &FileKey, list: &FileKey) -> bool {
+        self.registry.shape_of(row.0) == Some(FileShape::RowOf(list.0))
+    }
+
+    /// Marks what names a row of the list the file `list` keeps to be read without that, for each
+    /// row that `stays`, asked by its type and its word, denies.
+    fn rows_gone(&mut self, list: &FileKey, stays: impl Fn(&str, &str) -> bool) {
+        let rows = self.named_by.get(list).into_iter().flatten();
+        let gone: Vec<FileKey> = rows
+            .filter(|row| self.is_row_of(row, list) && !stays(row.0, &row.1))
+            .filter(|row| !self.rows_out.contains(*row))
+            .cloned()
+            .collect();
+        if !gone.is_empty() {
+            self.listed = None;
+        }
+        for row in gone {
+            let naming = self.named_by.get(&row).into_iter().flatten().cloned();
+            self.naming.extend(naming);
+            self.rows_out.insert(row);
+        }
     }
 
     fn is_listed(&self, file: &FileKey) -> bool {
@@ -619,6 +648,10 @@ impl StandingIn {
             if brought.is_empty() && less {
                 self.touched.insert(file.clone());
                 self.changed = true;
+                let folder = self.folder.clone();
+                self.rows_gone(file, |table, word| {
+                    words_in(&folder, part, table).contains(word)
+                });
                 return true;
             }
             let at: Vec<String> = brought
@@ -650,7 +683,7 @@ impl StandingIn {
     /// Where the rules list the row `file`: nowhere for a file of its own.
     fn place_of(&self, file: &FileKey) -> Option<String> {
         let row = self.is_listed(file).then_some(file)?;
-        let names = ListedNames::read(self.registry, &self.folder).of(row.0);
+        let names = ListedNames::of_rules(self.registry, &self.folder).of(row.0);
         Some(row_pointer(row.0, names.id_at(&row.1)? as usize))
     }
 
@@ -678,7 +711,7 @@ impl StandingIn {
                     (path, header)
                 })
                 .collect();
-            let named = ListedNames::read(registry, root.as_ref());
+            let named = ListedNames::read(registry, root.as_ref(), &listing);
             let scope = listing_scope(registry, &root, &listing, headers, &named);
             (listing, scope)
         });

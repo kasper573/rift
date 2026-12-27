@@ -7,8 +7,8 @@ use engine::core::content::id::LeafKind;
 use engine::core::content::locate::escape;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    FolderReader, RULES_FILE, Reference, SETTINGS_FILE, SchemaMark, Worded, fields_file,
-    row_pointer, table_of, with_content,
+    FolderReader, Reference, SETTINGS_FILE, SchemaMark, Worded, fields_file, row_pointer, table_of,
+    with_content,
 };
 use engine::core::script::{Script, written_nodes};
 use engine::field;
@@ -92,7 +92,7 @@ pub(super) struct HeldRow {
 
 #[derive(PartialEq)]
 pub(super) enum Held {
-    /// A content file or a row of the rules, by its path.
+    /// A content file or a row of a list, by its path.
     Thing(String),
     /// A picture, a sound or another media file, by its path.
     Media(String),
@@ -139,7 +139,12 @@ impl FileEntries {
         let shape = table.map_or(&shapes.settings, |table| shapes.shape_of(table));
         let mut reading = Reading::new(reader, shape, &references);
         if let Value::Object(fields) = &*json {
-            reading.fields("", fields);
+            // The rows it lists are found by themselves.
+            let rows = table.and_then(rules::kept_in);
+            let own = fields
+                .iter()
+                .filter(|(name, _)| rows != Some(name.as_str()));
+            reading.fields("", own);
         }
         entries.name = table
             .and_then(|table| registry().shown_name(reader.scope(), table, &json))
@@ -148,18 +153,20 @@ impl FileEntries {
         entries
     }
 
-    /// Every row of the game's rules, each a thing of its own.
-    pub fn read_rules(
+    /// Every row of the lists `file` keeps, the rules or a file of a type whose files keep some,
+    /// each a thing of its own.
+    pub fn read_listed(
         reader: &FolderReader,
         files: &ProjectFiles,
         shapes: &SchemaShapes,
+        file: &str,
     ) -> Vec<FileEntries> {
-        let (Some(text), Some(json)) = (files.text(RULES_FILE), files.json(RULES_FILE)) else {
+        let (Some(text), Some(json)) = (files.text(file), files.json(file)) else {
             return Vec::new();
         };
-        let stamp = files.stamp_of(RULES_FILE);
-        let references = registry().references(reader, RULES_FILE, &text);
-        let mut from = vec![(RULES_FILE.to_owned(), stamp)];
+        let stamp = files.stamp_of(file);
+        let references = registry().references(reader, file, &text);
+        let mut from = vec![(file.to_owned(), stamp)];
         from.extend(names_from(reader, files, &text));
         let mut read = Vec::new();
         for ty in registry().file_types() {
@@ -167,9 +174,12 @@ impl FileEntries {
             let Some(named) = named.filter(|_| rules::lists(ty.table)) else {
                 continue;
             };
-            for id in 0..named.len() {
-                let at = row_pointer(ty.table, id);
-                let (Some(word), Some(row)) = (named.path(id as u32), json.pointer(&at)) else {
+            for index in 0.. {
+                let at = row_pointer(ty.table, index);
+                let Some(row) = json.pointer(&at) else {
+                    break;
+                };
+                let Some(word) = named.row_listed(file, index) else {
                     continue;
                 };
                 let shape = shapes.shape_of(ty.table);
@@ -182,7 +192,7 @@ impl FileEntries {
                     reading.fields(&at, &worded.own);
                 }
                 let mut entries = FileEntries {
-                    file: RULES_FILE.to_owned(),
+                    file: file.to_owned(),
                     at,
                     thing: rules::path_of(ty.table, word),
                     from: from.clone(),
@@ -307,7 +317,11 @@ impl<'a> Reading<'a> {
     }
 
     /// Reads the fields of what is at `pointer`, a thing of its own.
-    fn fields(&mut self, pointer: &str, fields: &Map<String, Value>) {
+    fn fields<'v>(
+        &mut self,
+        pointer: &str,
+        fields: impl IntoIterator<Item = (&'v String, &'v Value)>,
+    ) {
         for (name, value) in fields {
             let field = schema::property(self.root, name);
             if SchemaMark::Identity.is_on(field) || SchemaMark::Word.is_on(field) {

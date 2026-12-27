@@ -211,9 +211,11 @@ fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done)
                 table: of,
                 path,
                 name,
+                home,
             } => {
                 let places = own_places(several, &plain_pointer(&path));
-                if let Err(error) = new_thing_into(editor, &of, &name, &places) {
+                let made = new_thing_into(editor, &of, &name, home.as_ref(), &places);
+                if let Err(error) = made {
                     editor.warn(error);
                 }
             }

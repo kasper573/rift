@@ -312,6 +312,7 @@ pub struct SnapshotMemory {
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[schemars(transform = SchemaMark::Start.with(true))]
 pub enum MemoryValue {
     Bool(bool),
     Int(i64),

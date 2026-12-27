@@ -22,7 +22,7 @@ use super::load::{
     listing_scope, parse_settings, parse_value,
 };
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight};
-use super::rows::{ListedNames, arranged_rules, read_rules};
+use super::rows::{ListedNames, arranged_rules, lists_rows, read_rules};
 use super::table::{Content, ContentFile};
 use super::text::with_references;
 
@@ -121,7 +121,7 @@ impl FolderReader {
                 (path, header)
             })
             .collect();
-        let named = ListedNames::read(registry, folder.as_ref());
+        let named = ListedNames::read(registry, folder.as_ref(), &listing);
         let scope = listing_scope(registry, &folder, &listing, headers, &named);
         FolderReader {
             registry,
@@ -155,13 +155,16 @@ impl FolderReader {
     }
 
     /// The scope of this reader's paths once the files at `changed` hold what `folder` does, where
-    /// that changes the header of any of them, or what the rules name.
+    /// that changes the header of any of them, or what a list names.
     fn restated(&self, folder: &dyn ContentFolder, changed: &[String]) -> Option<ContentScope> {
         let scope = &self.listed.scope;
-        let rules = changed
+        let listed = changed
             .iter()
-            .any(|file| file == RULES_FILE)
-            .then(|| scope.listing_rows(&ListedNames::read(self.registry, folder)));
+            .any(|file| lists_rows(self.registry, file))
+            .then(|| {
+                let named = ListedNames::read(self.registry, folder, &self.listed.listing);
+                scope.listing_rows(&named)
+            });
         let restated: Vec<(String, Header)> = changed
             .iter()
             .filter_map(|file| {
@@ -176,9 +179,9 @@ impl FolderReader {
             })
             .collect();
         if restated.is_empty() {
-            return rules;
+            return listed;
         }
-        Some(rules.as_ref().unwrap_or(scope).restating(&restated))
+        Some(listed.as_ref().unwrap_or(scope).restating(&restated))
     }
 
     /// What reads `folder`, which holds this reader's folder's paths but for the parts of bundles
@@ -261,8 +264,10 @@ impl FolderReader {
         if self.listed.scope.id_of::<Row>(path).is_none() || scope.id_of::<Row>(path).is_none() {
             return Err(vec![missing(path, Row::TABLE)]);
         }
-        if loader.shape() == FileShape::Row {
-            return self.read_listed(path, scope);
+        match loader.shape() {
+            FileShape::Row => return self.read_listed(path, scope),
+            FileShape::RowOf(lists) => return self.read_in_list(lists, path, scope),
+            _ => {}
         }
         let mut parsed = self.parse_in(loader, path, scope);
         if parsed.gapped
@@ -330,6 +335,26 @@ impl FolderReader {
             rules.errors
         };
         whole(row, errors, RULES_FILE)
+    }
+
+    /// The row whose word is `word`, of the list a file of the type `lists` keeps.
+    fn read_in_list<Row: ContentFile>(
+        &self,
+        lists: &str,
+        word: &str,
+        scope: &ContentScope,
+    ) -> Result<Row, Unreadable> {
+        let place = self.listed.scope.files_named(Row::TABLE).and_then(|names| {
+            let place = names.listed_at(names.id_at(word)?)?;
+            Some((self.registry.loader_named(lists)?, place))
+        });
+        let Some((loader, place)) = place else {
+            return Err(vec![missing(word, Row::TABLE)]);
+        };
+        let parsed = self.parse_in(loader, &place.file, scope);
+        let list = read_whole(parsed.row, parsed.errors, &place.file)?;
+        let row = loader.rows_of(list.as_ref()).into_iter().nth(place.index);
+        whole(row.map(|(_, row)| row), Vec::new(), &place.file)
     }
 
     /// `json` read as a `T`, its references resolved among the folder's paths: the fields of a file

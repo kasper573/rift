@@ -9,6 +9,7 @@ pub mod item;
 pub mod letters;
 pub mod look;
 pub mod look_paste;
+pub(crate) mod memories;
 pub mod navigation;
 pub mod npc;
 pub(crate) mod own_row;
@@ -88,6 +89,7 @@ pub struct EditorViews {
     pub interface: interface::InterfaceView,
     pub text: text::TextView,
     pub look: look::LookViews,
+    pub(crate) memories: memories::MemoriesView,
     pub item: ViewMap<item::ItemView>,
     pub vfx: vfx::VfxViews,
     pub controls: controls::ControlsView,

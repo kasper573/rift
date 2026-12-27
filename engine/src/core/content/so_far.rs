@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::files::{FileShape, fields_file, fields_text, table_of, with_fields};
+use super::files::{fields_file, fields_text, table_of, with_fields};
 use super::identity::apart;
 use super::load::{ContentFolder, WithoutLines, within};
 use super::locate::escape;
@@ -36,7 +36,7 @@ impl FolderReader {
     /// where another file is to state what lacks.
     pub fn read_so_far<Row: ContentFile>(&self, path: &str) -> Option<ReadSoFar<Row>> {
         let loader = self.registry.loader_of::<Row>()?;
-        if loader.shape() == FileShape::Row {
+        if loader.shape().is_row() {
             return None;
         }
         let file = fields_file(path);

@@ -59,6 +59,9 @@ pub(super) fn every_field(shapes: &'static SchemaShapes) -> &'static [FieldEntry
         for list in lists::LISTS {
             for &table in list.kinds() {
                 of_kind(shapes, list, table, &mut found);
+                if let Some(rows) = rules::kept_in(table) {
+                    of_kind(shapes, list, rows, &mut found);
+                }
             }
         }
         found
@@ -75,7 +78,9 @@ fn of_kind(
     let mut within = vec![list.section.title().to_owned()];
     match table {
         Messages::TABLE => within.push("Text".to_owned()),
-        _ if rules::lists(table) => within.extend(["Rules".to_owned(), rules::title(table)]),
+        _ if rules::TABLES.contains(&table) => {
+            within.extend(["Rules".to_owned(), rules::title(table)])
+        }
         _ => within.push(list.title.to_owned()),
     }
     let kind = Gathering {
@@ -141,11 +146,20 @@ const UNSHOWN: &str = "content_version";
 
 impl SearchedField {
     /// Where the field is filled for every thing of its kind: the settings, the catalog of what
-    /// the game says, the first row of the kind's list in the rules, or the kind's default file. None for a kind that has no such file.
+    /// the game says, the first row of the kind's list in the rules or of any of its lists, or the
+    /// kind's default file. None for a kind that has no such file.
     pub(crate) fn place(&self, project: &Project) -> Option<PagePlace> {
         let file = match self.table {
             None => SETTINGS_FILE.to_owned(),
             Some(Messages::TABLE) => project.files.paths_of(Messages::TABLE).into_iter().next()?,
+            Some(table) if rules::kept_by(table).is_some() => {
+                let first = project.names_of(table).into_iter().next()?;
+                let row = rules::place(project, table, &first)?;
+                return Some(PagePlace {
+                    pointer: format!("{}{}", row.pointer, self.pointer()),
+                    ..row
+                });
+            }
             Some(table) if rules::lists(table) => {
                 return Some(PagePlace {
                     file: RULES_FILE.to_owned(),

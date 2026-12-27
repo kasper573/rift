@@ -335,7 +335,7 @@ pub(crate) fn wrong_in_the_world(project: &Project) -> Vec<(LoadError, Weighs)> 
 /// about a media file is about the thing that names the file, where one does.
 pub(crate) fn thing_of(project: &Project, error: &LoadError, weighs: Weighs) -> String {
     if error.file == RULES_FILE
-        && let Some((row, _)) = rules::split(project, error.at.pointer())
+        && let Some((row, _)) = rules::split(project, &error.file, error.at.pointer())
     {
         return row;
     }
@@ -358,7 +358,7 @@ pub(crate) fn thing_of(project: &Project, error: &LoadError, weighs: Weighs) -> 
 /// Where in the thing it is about `error` is.
 fn place_in_thing<'e>(project: &Project, error: &'e LoadError) -> &'e str {
     let pointer = error.at.pointer();
-    let row = (error.file == RULES_FILE).then(|| rules::split(project, pointer));
+    let row = (error.file == RULES_FILE).then(|| rules::split(project, &error.file, pointer));
     row.flatten().map_or(pointer, |(_, within)| within)
 }
 
@@ -926,7 +926,7 @@ fn names_missing(error: &LoadError) -> Option<String> {
     named.then(|| missing.to_owned())
 }
 
-/// The table of the rules `error` tells has no row called `missing`.
+/// The table `error` tells has no row called `missing`.
 fn table_wanted(error: &LoadError, missing: &str) -> Option<&'static str> {
     let kinds = registry().file_types();
     let mut tables = kinds.iter().map(|kind| kind.table);
@@ -940,12 +940,8 @@ fn table_wanted(error: &LoadError, missing: &str) -> Option<&'static str> {
 
 /// What the row of `table` that goes by `word` is called.
 fn row_name(project: &Project, table: &str, word: &str) -> String {
-    let rules = project.files.json(RULES_FILE);
-    let named = rules.zip(rules::place(project, table, word));
-    let reader = project.reader();
-    let name = named.and_then(|(rules, place)| {
-        registry().shown_name(reader.scope(), table, rules.pointer(&place.pointer)?)
-    });
+    let row = rules::row_in(project, table, word);
+    let name = row.and_then(|row| registry().shown_name(project.reader().scope(), table, &row));
     name.filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| word.to_owned())
 }

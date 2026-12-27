@@ -39,6 +39,8 @@ pub struct Deletion {
     paths: Vec<String>,
     /// Every content file and media file that goes with them, with what each was called.
     gone: Vec<(String, String)>,
+    /// Every row of the lists that files among those keep, by its path.
+    rows: Vec<String>,
     /// How many places named what went, each by itself.
     named: usize,
     /// How many steps stood once it was deleted: none where it couldn't be.
@@ -115,7 +117,7 @@ impl Deletion {
 
     /// Whether another thing can stand in for what went: it is all of one kind, and was named.
     pub(crate) fn replaceable(&self) -> bool {
-        self.named > 0 && self.sort().is_some()
+        self.named > 0 && self.rows.is_empty() && self.sort().is_some()
     }
 
     /// Everything of the kind of what goes that stays.
@@ -302,13 +304,17 @@ impl Deletion {
     /// What goes with `paths`, before anything is done about what names it.
     fn of(project: &Project, names: &Names, paths: Vec<String>) -> Deletion {
         let gone = gone_with(&project.files.index(), &paths);
-        let named = named_from_outside(project, &gone).len();
+        let rows = gone.iter().flat_map(|path| rules::rows_of(project, path));
+        let rows: Vec<String> = rows.collect();
+        let every: Vec<String> = gone.iter().chain(&rows).cloned().collect();
+        let named = named_from_outside(project, &every).len();
         let called = |path: String| {
             let name = thing_name(project, names, &path);
             (path, name)
         };
         Deletion {
             gone: gone.into_iter().map(called).collect(),
+            rows,
             paths,
             named,
             applied: None,
@@ -316,7 +322,13 @@ impl Deletion {
     }
 
     fn holds(&self, path: &str) -> bool {
-        self.gone.iter().any(|(gone, _)| gone == path)
+        self.every().any(|gone| gone == path)
+    }
+
+    /// The paths of all that goes, files and rows.
+    fn every(&self) -> impl Iterator<Item = &str> {
+        let files = self.gone.iter().map(|(path, _)| path.as_str());
+        files.chain(self.rows.iter().map(String::as_str))
     }
 }
 
@@ -331,7 +343,7 @@ fn plan_deletion(
 ) -> Result<DeletionPlan, Refused> {
     let deletion = Deletion::of(project, names, paths.to_vec());
     let mut edit = ContentEdit::new(format!("Delete {}", deletion.title()));
-    let gone: Vec<String> = deletion.gone.iter().map(|(path, _)| path.clone()).collect();
+    let gone: Vec<String> = deletion.every().map(str::to_owned).collect();
     let mut lines = Vec::new();
     let mut by_file: BTreeMap<&str, Vec<&ContentUsage>> = BTreeMap::new();
     let usages = named_from_outside(project, &gone);
@@ -369,7 +381,7 @@ fn plan_deletion(
     for path in paths {
         if rules::row_of(path).is_some() {
             rules::remove(&mut edit, project, path)
-                .ok_or_else(|| Refused::told("the rules don't read"))?;
+                .ok_or_else(|| Refused::told("the list it is in doesn't read"))?;
             continue;
         }
         for entry in files_at(project, path) {

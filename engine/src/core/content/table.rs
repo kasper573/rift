@@ -14,18 +14,18 @@ use super::based::Laid;
 use super::check::RowCheck;
 use super::files::{FileShape, GameFiles};
 use super::id::{ContentId, ContentScope, ScopeTable, ScopeTables};
-use super::identity::{FileNames, Header};
+use super::identity::{FileNames, Header, RowPlace};
 use super::load::{ParseError, parse_value};
 
 /// A type of content file: what its files hold, named `<name>.<TABLE>.json`, or kept as bundles
 /// `<name>.<TABLE>/` when the type implements `Bundle`, or as the rows of the list `<TABLE>` of the
-/// game's rules.
+/// game's rules or of each file of a [`RowList`].
 pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync + 'static {
     const TABLE: &'static str;
     /// What one of them is called, where `TABLE` is a word for many: what a player is told is gone.
     const ONE: &'static str = Self::TABLE;
-    /// `FileShape::Bundle` exactly when the type implements `Bundle`, and `FileShape::Row` for a type
-    /// the game's rules list.
+    /// `FileShape::Bundle` exactly when the type implements `Bundle`, `FileShape::Row` for a type the
+    /// game's rules list, and `FileShape::RowOf` for the rows of a [`RowList`].
     const SHAPE: FileShape = FileShape::Json;
     /// Whether every file is in use by being there, offered to pick from rather than named by
     /// another file.
@@ -82,6 +82,20 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
     /// Reads, in the scope the file was just parsed in, what it holds as plain JSON for another
     /// file to read later, so the files named there count as this file's references.
     fn read_held(&self) {}
+}
+
+/// A type each file of which keeps a list of the rows of another, under the name of that one's table.
+/// The game holds the rows of all of them as one table, so what names a row says nothing of its list.
+pub trait RowList: ContentFile {
+    type Row: ListedRow;
+
+    fn rows(&self) -> &[Self::Row];
+}
+
+/// A row of the lists of a [`RowList`], which states what it goes by among its own fields, marked as
+/// [`Worded`](super::Worded) marks them.
+pub trait ListedRow: ContentFile + Clone {
+    fn word(&self) -> &str;
 }
 
 /// A type of content file that carries a name: the one a player reads it by, or for content no
@@ -191,6 +205,11 @@ impl<Row: ContentFile> Table<Row> {
 
     pub fn id_of(&self, path: &str) -> Option<ContentId<Row>> {
         self.files.id_at(path).map(ContentId::new)
+    }
+
+    /// Where the row of `id` is listed: nowhere for a file.
+    pub fn listed_at(&self, id: ContentId<Row>) -> Option<&RowPlace> {
+        self.files.listed_at(id.raw())
     }
 
     /// The file the file of `id` is based on.

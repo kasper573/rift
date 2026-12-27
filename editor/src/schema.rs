@@ -198,8 +198,8 @@ pub fn keyed_row<'a>(
 }
 
 /// The one of `alternatives` that is told by the one field it can't be without, which `value`
-/// holds: what says by it what it is is of that kind whatever it still lacks. Every other field of
-/// `value` is one it has.
+/// holds, with the one value that field may have where it may have but one: what says by it what
+/// it is is of that kind whatever it still lacks. Every other field of `value` is one it has.
 fn said_by_key<'a>(
     root: &'a Value,
     alternatives: &[&'a Value],
@@ -211,7 +211,9 @@ fn said_by_key<'a>(
             return false;
         };
         let has = |field: &String| !property(kind, field).is_null();
-        fields.contains_key(word) && fields.keys().all(has)
+        let only = property(kind, word).get("const");
+        let told = fields.get(word);
+        told.is_some_and(|told| only.is_none_or(|only| only == told)) && fields.keys().all(has)
     };
     let kinds = alternatives.iter().copied().map(|kind| resolve(root, kind));
     let mut said = kinds.filter(is_said);
@@ -1121,6 +1123,7 @@ impl<'a> Nearby<'a> {
 pub fn template(root: &Value, schema: &Value, nearby: Nearby) -> Value {
     let example = || schema.get("examples")?.get(0);
     let start = SchemaMark::Start.on(schema);
+    let start = start.or_else(|| SchemaMark::Start.on(resolve(root, schema)));
     if let Some(start) = start.or_else(|| schema.get("default")).or_else(example) {
         return start.clone();
     }

@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::core::content::{AssetKind, STARTER_DIR, parent_of, table_of};
+use engine::core::content::{AssetKind, ContentFile, STARTER_DIR, parent_of, table_of};
+use engine::systems::memory::MemoryListDef;
 use engine::systems::registry;
 use ui::egui::{self, Ui, Vec2};
 use ui::menu;
@@ -313,6 +314,14 @@ impl<'a> ListRows<'a> {
         stated().unwrap_or_else(|| title_of_file(id))
     }
 
+    /// The type of the rows each thing listed keeps a list of, where they do.
+    fn rows_kept(&self) -> Option<&'static str> {
+        match self.list.holds {
+            ListedThings::Kind(table) => rules::kept_in(table),
+            _ => None,
+        }
+    }
+
     /// The list of the things that start from the file at `id`, in the list of those files.
     fn defaulted(&self, id: &str) -> Option<&'static EditorList> {
         if self.list.holds != ListedThings::Defaults {
@@ -500,6 +509,8 @@ pub(super) fn new_label(list: &EditorList) -> String {
 pub(crate) fn new_name(list: &EditorList) -> String {
     match list.holds {
         ListedThings::Media(_) => format!("Import {}…", with_article(list.one)),
+        // The title over it says of what.
+        ListedThings::Kind(MemoryListDef::TABLE) => "New list".to_owned(),
         _ => format!("New {}", list.one),
     }
 }
@@ -580,6 +591,11 @@ impl TreeSource for ListRows<'_> {
             row.detail = words::thousands(rows);
             row.count = Some(rows);
         }
+        if self.rows_kept().is_some() {
+            let rows = rules::rows_of(self.project, id).len();
+            row.detail = words::thousands(rows);
+            row.count = Some(rows);
+        }
         if let ListedThings::Kind(table) = self.list.holds {
             row.under = world::told_in_lists(self.project, table, id);
         }
@@ -656,6 +672,22 @@ impl TreeSource for ListRows<'_> {
             many => format!("{} things", many.len()),
         };
         Ok(format!("Move {what} into {into}"))
+    }
+
+    fn takes(&self, carried: &Dragged, id: &str) -> Option<Result<String, String>> {
+        let Dragged::Row { table, key } = carried else {
+            return None;
+        };
+        let rows = self.rows_kept().filter(|rows| rows == table)?;
+        if self.is_folder(id) {
+            return None;
+        }
+        let row = rules::path_of(rows, key);
+        let (name, into) = (rules::name_of(self.project, rows, key), self.name(id));
+        Some(match rules::list_of(self.project, &row) {
+            Some(list) if list == id => Err(format!("already in {into}")),
+            _ => Ok(format!("Move {name} to {into}")),
+        })
     }
 
     fn ordered(&self) -> bool {

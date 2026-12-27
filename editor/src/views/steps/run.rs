@@ -41,15 +41,18 @@ use engine::systems::skill::using::{self, ReadyingSkill, SkillUseWay};
 use engine::systems::window::WindowStep;
 use engine::systems::{self, GameSettings, TICK_HZ};
 use ui::egui::{self, RichText, Ui};
+use ui::face::TextRole;
 use ui::glyph::Mark;
 use ui::input::{InputField, NumberField};
-use ui::{controls, draft, form, theme};
+use ui::{controls, draft, form, ink, theme};
 
 use super::session::PlayAsk;
 use crate::app::Editor;
 use crate::does;
 use crate::keymap::EditorKey;
+use crate::memories::{MemoryList, UsedMemories};
 use crate::names::title_of_file;
+use crate::project::files::content_holding;
 use crate::reaches::{item_reach, quest_reach};
 use crate::scene_graph;
 use crate::shown::{ShownConversation, ShownPlayerButton};
@@ -643,24 +646,27 @@ fn starts_from(
         let said = said_of(editor, &setup.memories, "none", |name, _| name.to_owned());
         several(ui, ("play-memories", &owner.label), said, wide(ui), |ui| {
             let near = reaches.iter().filter_map(Reach::downcast_ref::<Remembers>);
-            let near = near.map(|Remembers(memory)| memory.path(&content).to_owned());
-            for key in listed(near, &setup.memories, content.table::<MemoryDef>().paths()) {
-                let Some(id) = content.by_path::<MemoryDef>(&key) else {
-                    continue;
-                };
-                ui.horizontal(|ui| {
-                    let kind = id.get(&content).holds.value_type();
-                    let set = setup.memories.get(&key).cloned();
-                    let changed = memory_box(ui, &key, kind, set.clone());
-                    ui.label(editor.name_of(&key));
-                    if let Some(value) = changed {
-                        setup.memories.insert(key.clone(), value);
-                    }
-                    let forgets = set.is_some() && controls::remove(ui, "Forget it").clicked();
-                    if forgets {
-                        setup.memories.remove(&key);
-                    }
-                });
+            let near: Vec<&str> = near
+                .map(|Remembers(memory)| memory.path(&content))
+                .collect();
+            for list in lists_of_setup(editor, owner, &near) {
+                ui.label(TextRole::Band.widget_text(&list.name, ink::RUBRIC));
+                for memory in &list.memories {
+                    let key = &memory.word;
+                    ui.horizontal(|ui| {
+                        let kind = memory.holds.value_type();
+                        let set = setup.memories.get(key).cloned();
+                        let changed = memory_box(ui, (key, &memory.name), kind, set.clone());
+                        ui.label(memory.name.as_str());
+                        if let Some(value) = changed {
+                            setup.memories.insert(key.clone(), value);
+                        }
+                        let forgets = set.is_some() && controls::remove(ui, "Forget it").clicked();
+                        if forgets {
+                            setup.memories.remove(key);
+                        }
+                    });
+                }
             }
         });
     });
@@ -722,6 +728,24 @@ fn starts_from(
     }
 }
 
+/// The lists of the memories that can be set before `owner` plays: those its page uses first, then
+/// those of the memories it comes to elsewhere, as by a routine it shares, which are the `near`.
+fn lists_of_setup(editor: &Editor, owner: &RunOwner, near: &[&str]) -> Vec<MemoryList> {
+    let Some(project) = &editor.project else {
+        return Vec::new();
+    };
+    let page = content_holding(&owner.file).unwrap_or(&owner.file);
+    let used = UsedMemories::of(project, page);
+    let mut lists = used.lists_first(project);
+    lists.retain(|list| !list.memories.is_empty());
+    let comes_to = |list: &MemoryList| {
+        let mut words = list.memories.iter().map(|memory| memory.word.as_str());
+        used.uses(list) || words.any(|word| near.contains(&word))
+    };
+    lists.sort_by_key(|list| !comes_to(list));
+    lists
+}
+
 /// A box that says `said` and opens a list in which several things can be set.
 fn several(
     ui: &mut Ui,
@@ -773,7 +797,7 @@ fn listed<V>(
 /// The box a memory of `kind` is set in before a play, and what it was set to just now.
 fn memory_box(
     ui: &mut Ui,
-    key: &str,
+    (key, name): (&str, &str),
     kind: ValueType,
     set: Option<ScriptValue>,
 ) -> Option<ScriptValue> {
@@ -781,7 +805,7 @@ fn memory_box(
     match (kind, value) {
         (ValueType::Boolean, value) => {
             let mut on = value.truthy();
-            let ticked = controls::tick(ui, key, &mut on).changed();
+            let ticked = controls::tick(ui, name, &mut on).changed();
             ticked.then_some(ScriptValue::Bool(on))
         }
         (ValueType::Text, value) => {

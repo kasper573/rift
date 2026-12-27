@@ -1,9 +1,10 @@
 //! The types whose content is too small for a file of its own: each keeps its rows as a list of the
-//! game's rules, one file at the game's root. A row goes by its word, which files name it by and
-//! which never changes, and saves name it by its identity, as they do a file.
+//! game's rules, one file at the game's root, or as the lists that the files of another type keep,
+//! as many as the game likes. A row goes by its word, which files name it by whichever list it is in
+//! and which never changes, and saves name it by its identity, as they do a file.
 
 use std::any::Any;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
@@ -12,9 +13,9 @@ use schemars::{JsonSchema, Schema, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::files::{FileShape, RULES_FILE};
+use super::files::{FileShape, Listing, RULES_FILE, table_of};
 use super::id::{ContentScope, nearest, with_content};
-use super::identity::{FileNames, Header, Heads, ID};
+use super::identity::{FileNames, Heads, ID, NamedInList, RowPlace};
 use super::layers::LayerFile;
 use super::load::{
     ContentFolder, ContentRegistry, FileKey, ParseError, TableLoader, parse_listed, shape_problem,
@@ -46,25 +47,34 @@ pub struct Worded<Own> {
 pub(super) struct ListedNames(HashMap<&'static str, Arc<FileNames>>);
 
 impl ListedNames {
-    /// What the rules in `folder` name their rows. A list that doesn't read names none: reading it
-    /// as its type tells what is wrong with it.
-    pub fn read(registry: &ContentRegistry, folder: &dyn ContentFolder) -> ListedNames {
-        let lists = folder
-            .read(RULES_FILE)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
-            .unwrap_or_default();
-        let named = row_lists(registry).filter_map(|loader| {
-            let rows = lists.get(loader.name())?.as_array()?;
-            let names = rows.iter().map(|row| {
-                let named = NamedRow::deserialize(row).unwrap_or_default();
-                let header = Header {
-                    id: named.id,
-                    based_on: None,
-                };
-                (named.word, header)
+    /// What the rules in `folder`, and the files among `listing` that keep lists, name their rows.
+    /// A list that doesn't read names none: reading it as its type tells what is wrong with it.
+    pub fn read(
+        registry: &ContentRegistry,
+        folder: &dyn ContentFolder,
+        listing: &Listing,
+    ) -> ListedNames {
+        let ListedNames(mut named) = ListedNames::of_rules(registry, folder);
+        for loader in registry.row_loaders() {
+            let FileShape::RowOf(lists) = loader.shape() else {
+                continue;
+            };
+            let files = listing.paths_of(lists).into_iter();
+            let rows = files.flat_map(|file| {
+                let lists = lists_in(folder, &file);
+                rows_in(&lists, loader.name(), &file)
             });
-            Some((loader.name(), Arc::new(FileNames::in_order(names))))
+            named.insert(loader.name(), Arc::new(FileNames::among_lists(rows)));
+        }
+        ListedNames(named)
+    }
+
+    /// What the rules in `folder` name their rows.
+    pub fn of_rules(registry: &ContentRegistry, folder: &dyn ContentFolder) -> ListedNames {
+        let lists = lists_in(folder, RULES_FILE);
+        let named = row_lists(registry).map(|loader| {
+            let rows = rows_in(&lists, loader.name(), RULES_FILE);
+            (loader.name(), Arc::new(FileNames::in_order(rows)))
         });
         ListedNames(named.collect())
     }
@@ -72,6 +82,48 @@ impl ListedNames {
     pub fn of(&self, table: &str) -> Arc<FileNames> {
         self.0.get(table).cloned().unwrap_or_default()
     }
+}
+
+/// Whether `file` lists rows: the rules, or a file of a type that keeps a list of another's.
+pub(super) fn lists_rows(registry: &ContentRegistry, file: &str) -> bool {
+    let mut lists = registry
+        .row_loaders()
+        .iter()
+        .filter_map(|loader| match loader.shape() {
+            FileShape::RowOf(lists) => Some(lists),
+            _ => None,
+        });
+    file == RULES_FILE || lists.any(|lists| table_of(file) == Some(lists))
+}
+
+fn lists_in(folder: &dyn ContentFolder, file: &str) -> Map<String, Value> {
+    let read = folder.read(file).ok();
+    read.and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// The rows of the list of `table` among `lists`, what `file` holds, as it names them.
+fn rows_in(lists: &Map<String, Value>, table: &str, file: &str) -> Vec<NamedInList> {
+    let rows = lists.get(table).and_then(Value::as_array);
+    let rows = rows.into_iter().flatten().enumerate();
+    rows.map(|(index, row)| {
+        let named = NamedRow::deserialize(row).unwrap_or_default();
+        NamedInList {
+            word: named.word,
+            id: named.id,
+            place: RowPlace {
+                file: file.to_owned(),
+                index,
+            },
+        }
+    })
+    .collect()
+}
+
+/// The words of the rows of the list of `table` that `file` in `folder` keeps.
+pub(super) fn words_in(folder: &dyn ContentFolder, file: &str, table: &str) -> HashSet<String> {
+    let rows = rows_in(&lists_in(folder, file), table, file);
+    rows.into_iter().map(|row| row.word).collect()
 }
 
 /// Only what a row goes by, all else it holds read past.
@@ -83,7 +135,7 @@ pub(super) struct NamedRow {
     id: Option<String>,
 }
 
-/// Where the row at `index` of the list of `table` is in the rules.
+/// Where the row at `index` of the list of `table` is in the file that keeps the list.
 pub fn row_pointer(table: &str, index: usize) -> String {
     format!("/{table}/{index}")
 }
@@ -177,11 +229,7 @@ pub(super) fn read_rules(
                 errors.push(error_at(&index, &format!("{pointer}/{ID}"), problem));
             }
             if !words.insert(named.word.clone()) {
-                let problem = ContentProblem::new(
-                    "word twice",
-                    format!("{:?}", named.word),
-                    "a word no other row of the table goes by",
-                );
+                let problem = word_twice(&named.word);
                 errors.push(error_at(&index, &format!("{pointer}/{WORD}"), problem));
             }
             read.rows.push(ReadListed {
@@ -221,12 +269,7 @@ fn read_row(
     };
     read.file.1.clone_from(&worded.word);
     let mut errors: Vec<LoadError> = Vec::new();
-    if !is_word(&worded.word) {
-        let problem = ContentProblem::new(
-            "not a word",
-            format!("{:?}", worded.word),
-            "1 to 64 of a to z, 0 to 9, _ and -",
-        );
+    if let Some(problem) = no_word(&worded.word) {
         errors.push(error_at(index, &format!("{pointer}/{WORD}"), problem));
     }
     let own = Value::Object(worded.own);
@@ -265,7 +308,7 @@ pub(super) fn row_at(
     let mut steps = pointer.split('/').skip(1);
     let loader = registry.loader_named(steps.next()?)?;
     let at = steps.next()?.parse().ok()?;
-    let names = ListedNames::read(registry, folder).of(loader.name());
+    let names = ListedNames::of_rules(registry, folder).of(loader.name());
     Some((loader.name(), names.path(at)?.to_owned()))
 }
 
@@ -278,7 +321,7 @@ pub(super) fn rules_with(
     own: Option<Value>,
 ) -> Option<Value> {
     let mut rules: Value = serde_json::from_slice(&folder.read(RULES_FILE).ok()?).ok()?;
-    let names = ListedNames::read(registry, folder).of(table);
+    let names = ListedNames::of_rules(registry, folder).of(table);
     let id = names.id_at(word)?;
     let rows = rules.pointer_mut(&format!("/{table}"))?.as_array_mut()?;
     match own {
@@ -412,6 +455,26 @@ pub fn word_for(name: &str, taken: &[String]) -> String {
 }
 
 const WORD_LENGTH: usize = 64;
+
+/// What is wrong with a row going by `word`, where nothing may.
+pub(super) fn no_word(word: &str) -> Option<ContentProblem> {
+    (!is_word(word)).then(|| {
+        ContentProblem::new(
+            "not a word",
+            format!("{word:?}"),
+            "1 to 64 of a to z, 0 to 9, _ and -",
+        )
+    })
+}
+
+/// What is wrong with a row going by `word`, which another of its type goes by.
+pub(super) fn word_twice(word: &str) -> ContentProblem {
+    ContentProblem::new(
+        "word twice",
+        format!("{word:?}"),
+        "a word no other row of the table goes by",
+    )
+}
 
 fn is_word(word: &str) -> bool {
     (1..=WORD_LENGTH).contains(&word.len()) && word.chars().all(|c| word_char(c) || c == '-')

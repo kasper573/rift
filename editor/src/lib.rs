@@ -21,6 +21,7 @@ mod left_wrong;
 pub mod lists;
 pub mod make;
 mod meant;
+mod memories;
 pub mod mentions;
 pub mod messages;
 pub mod modal;

@@ -36,12 +36,15 @@ pub const NAME_RULE: &str = "1 to 64 of a to z, 0 to 9, _ and -, not starting wi
 
 /// How a content file of a type is kept: one `<name>.<type>.json`, or a bundle folder
 /// `<name>.<type>/` of its `config.json` and the parts its type declares. A type too small for that
-/// keeps each as a row of a list of the game's rules, whose name is the row's word.
+/// keeps each as a row of a list, whose name is the row's word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileShape {
     Json,
     Bundle,
+    /// A row of the list the game's rules keep of the type.
     Row,
+    /// A row of the list that a file of this other type keeps, whichever of its files that is.
+    RowOf(&'static str),
     /// One media file `<name>.<type>.<ext>`, and beside it `<name>.<type>.json` where it states
     /// anything. Its path is `<name>.<type>`, whichever its extension.
     Media(AssetKind),
@@ -56,8 +59,13 @@ impl FileShape {
         match self {
             FileShape::Media(kind) => kind.extensions(),
             FileShape::Source(extensions) => extensions,
-            FileShape::Json | FileShape::Bundle | FileShape::Row => &[],
+            FileShape::Json | FileShape::Bundle | FileShape::Row | FileShape::RowOf(_) => &[],
         }
+    }
+
+    /// Whether a thing of the shape is a row of a list rather than files of its own.
+    pub fn is_row(self) -> bool {
+        matches!(self, FileShape::Row | FileShape::RowOf(_))
     }
 
     /// Whether the path of a thing of the shape leaves out the extension of its files.
@@ -259,6 +267,14 @@ pub fn classify(
                 "row kept as a file",
                 format!("file {name}"),
                 format!("a row of {table} in {RULES_FILE}"),
+            )),
+            Some(FileType {
+                shape: FileShape::RowOf(list),
+                ..
+            }) => Err(ContentProblem::new(
+                "row kept as a file",
+                format!("file {name}"),
+                format!("a row of {table} in a file of the type {list}"),
             )),
             Some(ty) if ty.shape.leaves_extension_out() => content_named(stem, name, ty, ty.shape),
             Some(ty) => Err(ContentProblem::new(
@@ -462,7 +478,7 @@ pub fn content_path(folder: &str, name: &str, table: &str, shape: FileShape) -> 
         FileShape::Bundle | FileShape::Media(_) | FileShape::Source(_) => {
             format!("{name}.{table}")
         }
-        FileShape::Row => return name.to_owned(),
+        FileShape::Row | FileShape::RowOf(_) => return name.to_owned(),
     };
     match folder {
         "" => file,

@@ -163,6 +163,12 @@ impl Page {
         self.settle(editor);
     }
 
+    /// Where the control that a screen reader calls `name` stands.
+    pub fn called(&mut self, editor: &mut Editor, name: &str) -> egui::Rect {
+        let (show, table, keys) = (self.show, self.table, &self.keys);
+        self.frames.called(name, |ui| show(editor, ui, table, keys))
+    }
+
     pub fn field(&self, pointer: &str) -> &ShownField {
         let field = self
             .thing

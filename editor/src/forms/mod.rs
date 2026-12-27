@@ -38,10 +38,10 @@ use ui::{controls, face, form, input, menu, panel, sheet, theme};
 
 use self::followed::FollowedRows;
 use self::lists::AskedFirst;
-pub(crate) use self::lists::ListEdit;
 pub(crate) use self::lists::{
     EntryAt, EntryPart, IN_LINE_GAP, OwnEntries, OwnLook, REMOVES, entry_of, sentence_in,
 };
+pub(crate) use self::lists::{ListEdit, NEW_ENTRY};
 pub(crate) use self::numbered::{NumberedAct, NumberedRow, NumberedTable, Numbers};
 pub(crate) use self::several::{SeveralEdits, SeveralThings, plain_pointer, put_at};
 pub(crate) use self::stacks::{read as read_stacks, said as said_stacks};
@@ -58,6 +58,7 @@ use crate::does::{BoostAmount, PageScript, ScriptView};
 use crate::landing::{self, ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
+use crate::rules::ListHome;
 use crate::schema::{self, SchemaKind, SchemaShapes};
 use crate::shown::{self, ShownField};
 use crate::thumbs;
@@ -845,11 +846,13 @@ pub enum FormAction {
     },
     /// Plays the sound at this path as the game plays it.
     Hear(String),
-    /// Makes a thing of `table` called `name` and names it at `path`.
+    /// Makes a thing of `table` called `name` and names it at `path`: in the list `home`, for a row
+    /// of one of the lists a designer makes.
     NewRow {
         table: String,
         path: String,
         name: String,
+        home: Option<ListHome>,
     },
     /// Makes an empty set of letters, called `name` where one was typed, names it at `path` and
     /// opens its page.

@@ -8,6 +8,7 @@ mod files;
 mod groups;
 mod identity;
 mod image;
+mod lists;
 mod load_errors;
 mod look;
 mod media;

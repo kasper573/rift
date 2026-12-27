@@ -10,7 +10,7 @@ use editor::tabs::{EditorPage, page_in_front};
 use editor::thing_menu::ThingAction;
 use editor::tree::TreeRow;
 use editor::views::area::nodes;
-use engine::core::content::{SETTINGS, default_file, fields_file, table_of};
+use engine::core::content::{FileShape, SETTINGS, default_file, fields_file, table_of};
 use engine::systems::area::AreaModule;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
@@ -71,9 +71,13 @@ fn names(rows: &[(String, TreeRow)]) -> Vec<&str> {
 #[test]
 fn every_kind_of_a_game_stands_in_exactly_one_list_and_every_section_has_lists() {
     for kind in registry().file_types() {
+        let table = match registry().shape_of(kind.table) {
+            Some(FileShape::RowOf(lists)) => lists,
+            _ => kind.table,
+        };
         let holding: Vec<&str> = LISTS
             .iter()
-            .filter(|list| list.kinds().contains(&kind.table))
+            .filter(|list| list.kinds().contains(&table))
             .map(|list| list.title)
             .collect();
         assert_eq!(holding.len(), 1, "{} stands in {holding:?}", kind.table);

@@ -29,6 +29,8 @@ pub enum PickRowThen {
         /// The folder a new group of a typed name is made in.
         above: String,
     },
+    /// Moves rows into the list picked, or into a new one of the name typed.
+    MoveToList(Vec<String>),
     /// Has what named the things deleted name the one picked.
     UseInstead(Deletion),
     /// Has `thing` name the file picked instead of `missing`.

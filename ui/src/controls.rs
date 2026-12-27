@@ -191,6 +191,14 @@ pub fn dropdown(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     )
 }
 
+/// How wide the button [`dropdown`] draws is.
+pub fn dropdown_width(ui: &Ui, text: &str) -> f32 {
+    let font = TextRole::Button.font_id();
+    let painter = ui.painter();
+    let text = painter.layout_no_wrap(text.to_owned(), font, ink::INK);
+    text.size().x + BUTTON_MARK + MARK_GAP + 2.0 * BUTTON_PADDING.x
+}
+
 pub fn dropdown_primary(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     button_look(
         ui,

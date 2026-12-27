@@ -24,6 +24,7 @@ mod keymap;
 mod letters;
 mod lists;
 mod look_views;
+mod memories;
 mod mentions;
 mod messages;
 mod models;

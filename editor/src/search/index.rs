@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use engine::core::content::{FolderReader, RULES_FILE, table_of};
+use engine::core::content::{FolderReader, table_of};
 use engine::core::work::{WorkKind, WorkStep};
 use rayon::prelude::*;
 use ui::words;
@@ -50,7 +50,7 @@ impl ThingKind {
         Some(ThingKind::new((*one).to_owned(), title))
     }
 
-    /// The kind of the rows of `table` in the rules.
+    /// The kind of the rows of `table`.
     fn listed(table: &str) -> ThingKind {
         ThingKind::new(rules::one(table), &schema::title(table))
     }
@@ -107,7 +107,8 @@ impl GameIndex {
                 (searched.file, entries)
             })
             .collect();
-        entries.extend(rules_of(files, reader, shapes, last));
+        let keeping = files.paths().filter(|file| rules::keeps_rows(file));
+        entries.extend(keeping.flat_map(|file| listed_in(files, reader, shapes, last, file)));
         let bases = bases_of(files, reader);
         let names = names_of(files, &bases, &entries);
         GameIndex {
@@ -171,14 +172,14 @@ impl GameIndex {
         changed.into_iter().chain(of_changed).collect()
     }
 
-    /// The rows of the rules, each by its path.
+    /// The rows of every list, each by its path.
     pub fn listed(&self) -> impl Iterator<Item = &str> {
         let paths = self.entries.keys().map(String::as_str);
         paths.filter(|path| rules::row_of(path).is_some())
     }
 
-    /// Where the rules list the row that goes by `path`.
-    pub fn place_in_rules(&self, path: &str) -> Option<PagePlace> {
+    /// Where the row that goes by `path` is listed.
+    pub fn place_listed(&self, path: &str) -> Option<PagePlace> {
         let entries = self.entries.get(path)?;
         Some(PagePlace {
             file: entries.file.clone(),
@@ -201,18 +202,22 @@ impl GameIndex {
     }
 }
 
-fn rules_of(
+/// The rows of the lists `file` keeps, each by its path.
+fn listed_in(
     files: &ProjectFiles,
     reader: &FolderReader,
     shapes: &SchemaShapes,
     last: Option<&GameIndex>,
+    file: &str,
 ) -> Vec<(String, Arc<FileEntries>)> {
     let before = last.into_iter().flat_map(|last| last.entries.values());
-    let before: Vec<&Arc<FileEntries>> = before.filter(|held| held.file == RULES_FILE).collect();
+    let is_row =
+        |held: &&Arc<FileEntries>| held.file == file && rules::row_of(&held.thing).is_some();
+    let before: Vec<&Arc<FileEntries>> = before.filter(is_row).collect();
     let rows = match before.first() {
         Some(row) if row.stand(files) => before.into_iter().cloned().collect(),
         _ => {
-            let read = FileEntries::read_rules(reader, files, shapes);
+            let read = FileEntries::read_listed(reader, files, shapes, file);
             read.into_iter().map(Arc::new).collect::<Vec<_>>()
         }
     };

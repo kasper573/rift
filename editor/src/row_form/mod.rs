@@ -26,6 +26,7 @@ use engine::systems::build::BuildingDef;
 use engine::systems::class::ClassDef;
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::ItemDef;
+use engine::systems::memory::MemoryListDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::registry;
@@ -56,8 +57,8 @@ use crate::views::sheet as import_sheet;
 use crate::views::sound;
 use crate::views::vfx::page::EFFECT_FIELDS;
 use crate::views::{
-    character, class, item, letters, look, recipe_book, shop, skill, spreadsheet, status, vfx,
-    world,
+    character, class, item, letters, look, memories, recipe_book, shop, skill, spreadsheet, status,
+    vfx, world,
 };
 
 /// The widest a page's fields are laid out: any wider, and what stands beside a box strays from it.
@@ -476,6 +477,10 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         act(editor, action, table, key);
     }
     if whole.is_none() {
+        match table {
+            MemoryListDef::TABLE => memories::of_list(editor, ui, key),
+            _ => memories::on_page(editor, ui, key),
+        }
         crate::does::run::player(editor, ui, table, key, PlayerPlace::EndOfPage);
     }
 }
@@ -599,6 +604,9 @@ type TypedWrite = Box<dyn FnOnce(&mut Editor)>;
 /// comes to the form only while what is wrong is in it, so that no card comes and goes on the page
 /// as a value elsewhere on it is filled in.
 fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
+    if table == MemoryListDef::TABLE {
+        return field_names!(MemoryListDef, name, memories).to_vec();
+    }
     if registry().default_of(key).is_some() {
         return Vec::new();
     }
@@ -739,9 +747,11 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
             table: into_table,
             path,
             name,
+            home,
         } => {
             let place = (key.to_owned(), forms::plain_pointer(&path));
-            if let Err(error) = new_thing_into(editor, &into_table, &name, &[place]) {
+            let made = new_thing_into(editor, &into_table, &name, home.as_ref(), &[place]);
+            if let Err(error) = made {
                 editor.warn(error);
             }
         }

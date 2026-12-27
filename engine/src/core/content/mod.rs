@@ -46,7 +46,7 @@ pub use id::{
     ContentId, ContentScope, EnteredContent, enter_content, nearest, rescoped, with_content,
     written_id,
 };
-pub use identity::{BASED_ON, FileNames, Filed, Header, identified};
+pub use identity::{BASED_ON, FileNames, Filed, Header, RowPlace, identified};
 pub use load::{
     BundlePartLists, CheckedFiles, ContentFolder, ContentRegistry, FileHash, FileHashes,
     FileVersion, FileWriter, FilesystemFolder, FolderEntry, JsonPart, LoadFlaws, LoadPurpose,
@@ -65,7 +65,8 @@ pub use saved::{MissingFile, SavedList, SetAside};
 pub use so_far::ReadSoFar;
 pub use stated_once::StatedOnce;
 pub use table::{
-    AnyTable, Content, ContentBuilder, ContentFile, ContentNames, NamedContent, ReadRow, Table,
+    AnyTable, Content, ContentBuilder, ContentFile, ContentNames, ListedRow, NamedContent, ReadRow,
+    RowList, Table,
 };
 pub use text::{FormWord, GameText, NameForms, ThingRef, references_in, with_references};
 pub use version::ContentVersion;

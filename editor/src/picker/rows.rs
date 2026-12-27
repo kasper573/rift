@@ -13,12 +13,15 @@ use engine::systems::skill::SkillDef;
 use serde_json::Value;
 use ui::words;
 
-use super::{Chosen, Dragged, PickSource, PickedKey, PickerCandidate, PickerCategory, PickerNew};
-use crate::forms::{FormAction, FormCx, SeveralThings, name_in, plain_pointer};
+use super::{
+    Chosen, Dragged, PickSource, PickedKey, PickedLists, PickerCandidate, PickerCategory, PickerNew,
+};
+use crate::forms::{FormAction, FormCx, NEW_ENTRY, SeveralThings, name_in, plain_pointer};
 use crate::icons::{self, KindIcon};
+use crate::memories::{self, UsedMemories};
 use crate::schema::{self, SchemaKind};
 use crate::views::area::placement;
-use crate::{lists, make, rows};
+use crate::{does, lists, make, rows};
 
 /// The things of one or more kinds.
 pub struct RowSource {
@@ -101,6 +104,18 @@ impl RowSource {
         called.map(|(_, called)| called.as_str())
     }
 
+    /// The words that may be picked besides things, as what the list offers.
+    fn or_words_listed(&self, cx: &FormCx) -> Vec<PickerCandidate> {
+        let fit = (self.words.iter()).filter(|(word, _)| does::fits_now(cx, &self.path, word));
+        fit.map(|(word, called)| PickerCandidate {
+            pick: PickedKey::new(self.kind(), word.as_str()),
+            name: called.clone(),
+            folder: self.words_under.clone(),
+            note: None,
+        })
+        .collect()
+    }
+
     fn spoken(&self) -> String {
         let ones = self.tables.iter().map(|table| lists::one_of_kind(table));
         ones.collect::<Vec<_>>().join(" or ")
@@ -140,15 +155,7 @@ impl PickSource for RowSource {
     }
 
     fn candidates(&self, cx: &FormCx) -> Vec<PickerCandidate> {
-        let words = (self.words.iter())
-            .filter(|(word, _)| crate::does::fits_now(cx, &self.path, word))
-            .map(|(word, called)| PickerCandidate {
-                pick: PickedKey::new(self.kind(), word.as_str()),
-                name: called.clone(),
-                folder: self.words_under.clone(),
-                note: None,
-            });
-        let mut listed: Vec<PickerCandidate> = words.collect();
+        let mut listed = self.or_words_listed(cx);
         for table in &self.tables {
             let keys = cx.project.names_of(table).into_iter();
             for key in keys.filter(|key| fits(cx, table, &self.path, key)) {
@@ -167,6 +174,13 @@ impl PickSource for RowSource {
         self.word(pick).is_some()
     }
 
+    fn lists(&self, cx: &FormCx) -> Option<PickedLists> {
+        let [table] = self.tables.as_slice() else {
+            return None;
+        };
+        (table == MemoryDef::TABLE).then(|| memory_lists(self, cx))
+    }
+
     fn news(&self, cx: &FormCx, typed: &str) -> Option<PickerNew> {
         let table = self.tables.first()?;
         let takes = |shape: &Value, at: &Value| {
@@ -176,10 +190,15 @@ impl PickSource for RowSource {
             };
             match schema::kind(shape, schema::non_null(shape, at)) {
                 SchemaKind::Array(items) => of(items),
+                SchemaKind::Map(_) => {
+                    schema::keyed_table(schema::non_null(shape, at)) == Some(table)
+                }
                 _ => of(at),
             }
         };
-        if !self.makes || !named_in_a_file(cx, &self.path, takes) {
+        // One more of a map goes by its own name there, so the map is what takes it.
+        let path = self.path.strip_suffix(NEW_ENTRY).unwrap_or(&self.path);
+        if !self.makes || !named_in_a_file(cx, path, takes) {
             return None;
         }
         let one = lists::one_of_kind(table);
@@ -187,8 +206,9 @@ impl PickSource for RowSource {
             label: new_label(&one, typed),
             gives: Some(Chosen::New(FormAction::NewRow {
                 table: table.clone(),
-                path: self.path.clone(),
+                path: path.to_owned(),
                 name: called(table, typed),
+                home: None,
             })),
         })
     }
@@ -229,6 +249,38 @@ impl PickSource for RowSource {
             key: pick.key.clone(),
         })
     }
+}
+
+/// Every memory under the list that keeps it, those the page uses before the others.
+fn memory_lists(source: &RowSource, cx: &FormCx) -> PickedLists {
+    let page = cx.row_key.as_deref();
+    let used = page.map_or_else(UsedMemories::default, |page| {
+        UsedMemories::of(cx.project, page)
+    });
+    let mut picked = PickedLists {
+        groups: Vec::new(),
+        candidates: source.or_words_listed(cx),
+        homes: memories::homes(cx.project, page),
+    };
+    if !picked.candidates.is_empty() {
+        let under = source.words_under.clone();
+        picked.groups.push((under.clone(), under));
+    }
+    for list in used.lists_first(cx.project) {
+        let memories = list.memories.iter();
+        let memories =
+            memories.filter(|memory| fits(cx, MemoryDef::TABLE, &source.path, &memory.word));
+        picked
+            .candidates
+            .extend(memories.map(|memory| PickerCandidate {
+                pick: PickedKey::new(MemoryDef::TABLE, memory.word.as_str()),
+                name: memory.name.to_string(),
+                folder: list.path.clone(),
+                note: Some(memories::holds(memory.holds).to_lowercase()),
+            }));
+        picked.groups.push((list.path, list.name));
+    }
+    picked
 }
 
 /// What is said of the thing called `name` where it is dragged onto a field it doesn't fit.

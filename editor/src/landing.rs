@@ -270,7 +270,7 @@ impl Editor {
                     .project
                     .as_ref()
                     .filter(|_| rules::lists(table))
-                    .and_then(|project| rules::split(project, &place.pointer));
+                    .and_then(|project| rules::split(project, &place.file, &place.pointer));
                 let (key, within) = match &of_row {
                     Some((path, within)) => (path.as_str(), *within),
                     None => (thing, place.pointer.as_str()),
@@ -325,7 +325,7 @@ fn page_of(place: &PagePlace) -> Option<EditorPage> {
         let table = place.pointer.split('/').nth(1)?;
         return Some(EditorPage::Spreadsheet {
             table: Some(table)
-                .filter(|table| rules::lists(table))
+                .filter(|table| rules::TABLES.contains(table))
                 .unwrap_or(rules::TABLES[0])
                 .to_owned(),
         });

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::core::content::{RULES_FILE, ThingRef, references_in, table_of, with_references};
+use engine::core::content::{ThingRef, references_in, table_of, with_references};
 use engine::systems::registry;
 use serde_json::Value;
 use ui::egui::{Id, Response, Ui};
@@ -66,11 +66,14 @@ pub fn shown(project: &Project, written: &str) -> String {
     if references_in(written).is_empty() {
         return written.to_owned();
     }
+    with_references(written, |thing| braced_label(project, thing))
+}
+
+/// What a box shows for a text's reference to `thing`: none where the game has no such thing.
+pub(crate) fn braced_label(project: &Project, thing: &ThingRef) -> Option<String> {
     let known = mentions(project);
-    with_references(written, |thing| {
-        let at = known.by_thing.get(thing)?;
-        Some(braced(&known.all[*at].label))
-    })
+    let at = known.by_thing.get(thing)?;
+    Some(braced(&known.all[*at].label))
 }
 
 /// `typed`, a text as a box shows it, as a file is to have it where it had `held` before: braces
@@ -117,9 +120,7 @@ pub(crate) fn read(project: &Project, typed: &str) -> String {
 pub(crate) fn written_name(project: &Project, path: &str) -> Option<String> {
     let name = match rules::row_of(path) {
         Some((table, word)) => {
-            let place = rules::place(project, table, word)?;
-            let rules = project.files.json(RULES_FILE)?;
-            let row = rules.pointer(&place.pointer)?;
+            let row = rules::row_in(project, table, word)?;
             row.get(registry().name_field(table)?).cloned()
         }
         None => {

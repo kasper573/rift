@@ -27,7 +27,7 @@ use engine::systems::item::ItemDef;
 use engine::systems::item::rarity::ItemRarityDef;
 use engine::systems::item::sounds::ItemSoundsDef;
 use engine::systems::liquid::LiquidDef;
-use engine::systems::memory::MemoryDef;
+use engine::systems::memory::{MemoryDef, MemoryListDef};
 use engine::systems::messages::Messages;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
@@ -192,7 +192,9 @@ impl KindFamily {
             | StatusTypeDef::TABLE
             | VfxDef::TABLE
             | VfxShaderDef::TABLE => KindFamily::Abilities,
-            QuestDef::TABLE | MemoryDef::TABLE | RoutineDef::TABLE => KindFamily::Story,
+            QuestDef::TABLE | MemoryListDef::TABLE | MemoryDef::TABLE | RoutineDef::TABLE => {
+                KindFamily::Story
+            }
             SfxDef::TABLE => KindFamily::Sound,
             CardStyleRow::TABLE | Messages::TABLE | TerminalCommandDef::TABLE => {
                 KindFamily::Interface
@@ -249,7 +251,8 @@ pub fn of_table(table: &str) -> KindIcon {
         QuestDef::TABLE => KindIcon::plain(phosphor::SCROLL),
         ShopDef::TABLE => KindIcon::plain(phosphor::STOREFRONT),
         RecipeBookDef::TABLE => KindIcon::plain(phosphor::BOOK_OPEN_TEXT),
-        MemoryDef::TABLE => KindIcon::plain(phosphor::BRAIN),
+        MemoryListDef::TABLE => KindIcon::plain(phosphor::BRAIN),
+        MemoryDef::TABLE => KindIcon::plain(phosphor::LIGHTBULB),
         RoutineDef::TABLE => KindIcon::plain(phosphor::SHARE_NETWORK),
         Messages::TABLE => KindIcon::plain(phosphor::TRANSLATE),
         TerminalCommandDef::TABLE => KindIcon::plain(phosphor::TERMINAL_WINDOW),

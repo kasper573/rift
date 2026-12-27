@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::widgets::Badge;
 use engine::core::content::{FileSize, NOTE_EXTENSION, RULES_FILE};
 use ui::controls;
@@ -10,6 +12,7 @@ use ui::theme;
 
 use crate::app::Editor;
 use crate::names::title_of_file;
+use crate::project::Project;
 use crate::project::files::content_holding;
 use crate::rules;
 use crate::schema;
@@ -18,7 +21,25 @@ use crate::widgets;
 /// How many places use the thing or the file at `path`: what its *Used by* says.
 pub(crate) fn count(editor: &Editor, path: &str) -> usize {
     let project = editor.project.as_ref();
-    project.map_or(0, |project| project.uses_of(path))
+    project.map_or(0, |project| {
+        if rules::keeps_rows(path) {
+            users_of_rows(project, path).len()
+        } else {
+            project.uses_of(path)
+        }
+    })
+}
+
+/// The things that use any row of the list `file` keeps, which nothing names itself.
+fn users_of_rows(project: &Project, file: &str) -> BTreeSet<String> {
+    let rows = rules::rows_of(project, file);
+    let places = rows.iter().flat_map(|row| project.places_naming(row));
+    places
+        .map(|usage| {
+            let thing = content_holding(&usage.file);
+            thing.unwrap_or(&usage.file).to_owned()
+        })
+        .collect()
 }
 
 /// The list *Used by* opens at `opener`: the places that use the thing or the file at `path`.
@@ -43,7 +64,13 @@ pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
     let Some(project) = &editor.project else {
         return false;
     };
-    let mut groups: Vec<FieldUsages> = Vec::new();
+    let users = rules::keeps_rows(path).then(|| users_of_rows(project, path));
+    let users = users.into_iter().flatten().map(|thing| FieldUsages {
+        thing,
+        field: String::new(),
+        count: 1,
+    });
+    let mut groups: Vec<FieldUsages> = users.collect();
     let named = project
         .places_naming(path)
         .into_iter()
@@ -53,9 +80,7 @@ pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
         .iter()
         .map(|reach| (&reach.place.file, &reach.place.pointer, Some(&reach.kind)));
     for (file, pointer, kind) in named.chain(reached) {
-        let row = (file == RULES_FILE)
-            .then(|| rules::split(project, pointer))
-            .flatten();
+        let row = rules::split(project, file, pointer);
         let (thing, within) = row.unwrap_or_else(|| (file.clone(), pointer));
         let field = match kind {
             Some(kind) => kind.clone(),

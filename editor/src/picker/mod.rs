@@ -6,6 +6,7 @@
 pub mod assets;
 pub(crate) mod base;
 mod headings;
+mod homes;
 mod letters;
 pub mod rows;
 
@@ -35,8 +36,9 @@ use crate::forms::{self, FormAction, FormCx, plain_pointer};
 use crate::icons::{self, IconTone, KindIcon};
 use crate::keymap::EditorKey;
 use crate::lists;
+use crate::memories::HomeOffer;
 use crate::names::{self, title_of_file};
-use crate::rules;
+use crate::rules::{self, ListHome};
 use crate::schema;
 use crate::shown::{self, ShownPicker, ShownPickerRow};
 use ui::draft::{clear_draft, draft_of, set_draft};
@@ -126,6 +128,15 @@ pub(crate) struct PickerNew {
     pub gives: Option<Chosen>,
 }
 
+/// What a source offers under lists that a designer made, in their order.
+pub(crate) struct PickedLists {
+    /// The lists, each by what its things have for their folder, with what it is called.
+    pub groups: Vec<(String, String)>,
+    pub candidates: Vec<PickerCandidate>,
+    /// The lists a new one may go into, the one it goes into unless another is picked first.
+    pub homes: Vec<HomeOffer>,
+}
+
 /// What a picker field lists, how it shows a pick, and what it takes by drop.
 pub(crate) trait PickSource {
     /// What the things picked last are kept under: the kind the field takes.
@@ -145,6 +156,10 @@ pub(crate) trait PickSource {
     /// Whether a pick stands before all others, whatever it is called.
     fn comes_first(&self, _pick: &PickedKey) -> bool {
         false
+    }
+    /// What fits the field where it stands in lists of a designer's making rather than in groups.
+    fn lists(&self, _cx: &FormCx) -> Option<PickedLists> {
+        None
     }
     /// What makes a new one called what was `typed`, linked where the field is: none where the
     /// field can take no new one.
@@ -733,6 +748,23 @@ pub(crate) enum Chosen {
     New(FormAction),
 }
 
+impl Chosen {
+    /// The same, a new row going into the list `home`.
+    fn kept_in(self, home: Option<ListHome>) -> Chosen {
+        match self {
+            Chosen::New(FormAction::NewRow {
+                table, path, name, ..
+            }) => Chosen::New(FormAction::NewRow {
+                table,
+                path,
+                name,
+                home,
+            }),
+            chosen => chosen,
+        }
+    }
+}
+
 /// The list the picker `id` opens for the value at `path`, `held` marked in it: what was chosen.
 /// The keys it takes are its own while it is open.
 pub(crate) fn choose(
@@ -745,6 +777,11 @@ pub(crate) fn choose(
 ) -> Option<Chosen> {
     if menu::opened_afresh(ui, id) {
         forget(ui, id);
+    }
+    if homes::asked(ui, id) {
+        let offers = found(ui, cx, source, id).homes;
+        homes::choose(ui, cx.project, &offers, path, id);
+        return None;
     }
     let search_id = id.with("search");
     let mut typed = draft_of(ui, search_id).unwrap_or_default();
@@ -759,6 +796,7 @@ pub(crate) fn choose(
     let category = categories(ui, source, id);
     let found = found(ui, cx, source, id);
     let new = source.news(cx, &typed);
+    let home = homes::picked(ui, &found.homes, id);
     let list = Listed::of(
         cx,
         source,
@@ -793,8 +831,10 @@ pub(crate) fn choose(
         apart: &found.apart,
         held,
         lit,
+        home: home.as_ref(),
         budget: icons::DECODES_PER_FRAME,
         pressed: None,
+        asks_home: false,
         told: Vec::new(),
     };
     ui.add_space(2.0);
@@ -822,7 +862,16 @@ pub(crate) fn choose(
             }
         });
     });
-    let Drawing { pressed, told, .. } = drawing;
+    let Drawing {
+        pressed,
+        told,
+        asks_home,
+        ..
+    } = drawing;
+    if asks_home {
+        homes::ask(ui, id);
+        return None;
+    }
     tell(
         ui,
         (&list, &found.apart),
@@ -834,7 +883,10 @@ pub(crate) fn choose(
     );
     let chosen = pressed.or(lit.filter(|_| enter));
     let chosen = chosen.and_then(|line| match &list.lines[line] {
-        Line::New => new.and_then(|new| new.gives),
+        Line::New => {
+            let gives = new.and_then(|new| new.gives);
+            gives.map(|gives| gives.kept_in(home.map(|offer| offer.home)))
+        }
         Line::Thing(candidate, _) => Some(Chosen::Pick(candidate.pick.clone())),
         _ => None,
     });
@@ -897,7 +949,7 @@ impl Listed {
             }));
             return listed;
         }
-        if typed.is_empty() {
+        if typed.is_empty() && !found.in_lists {
             let used = cx.state.last_used.of(source.kind()).iter();
             let used = used.filter_map(|key| fits.iter().find(|fit| fit.pick.key == *key));
             listed.group(RECENT, None, used.copied().collect());
@@ -959,8 +1011,12 @@ struct Drawing<'a> {
     apart: &'a HashMap<PickedKey, String>,
     held: &'a PickedKey,
     lit: Option<usize>,
+    /// The list a new one goes into, where it goes into one.
+    home: Option<&'a HomeOffer>,
     budget: u32,
     pressed: Option<usize>,
+    /// Whether another list for the new one is asked for.
+    asks_home: bool,
     /// Where each line in sight stands, for a probe.
     told: Vec<(usize, Rect)>,
 }
@@ -1000,11 +1056,19 @@ impl Drawing<'_> {
                 self.ground(ui, index, rect, &response, new);
                 let (mark, _) = inside.allocate_exact_size(Vec2::splat(FACE), Sense::hover());
                 Mark::Plus.paint(ui.painter(), mark.shrink(2.0), ink::INK2);
-                inside.add(
-                    egui::Label::new(face::body(new))
-                        .truncate()
-                        .selectable(false),
-                );
+                let Some(home) = self.home else {
+                    let new = egui::Label::new(face::body(new)).truncate();
+                    inside.add(new.selectable(false));
+                    return;
+                };
+                let into = words::clip(&home.title, homes::LONGEST);
+                let room = controls::dropdown_width(&inside, &into) + 8.0;
+                inside.scope(|ui| {
+                    ui.set_max_width((ui.available_width() - room).max(0.0));
+                    let new = egui::Label::new(face::body(format!("{new} in"))).truncate();
+                    ui.add(new.selectable(false));
+                });
+                self.asks_home = controls::dropdown(&mut inside, into).clicked();
             }
             Line::Thing(candidate, _) => {
                 self.ground(ui, index, rect, &response, &candidate.name);
@@ -1038,16 +1102,18 @@ impl Drawing<'_> {
         } else {
             name
         };
-        ui.add(egui::Label::new(name).truncate().selectable(false));
-        if let Some(apart) = self.apart.get(&candidate.pick) {
-            let apart = face::small_faint(apart);
-            ui.add(egui::Label::new(apart).truncate().selectable(false));
-        }
-        if let Some(note) = &candidate.note {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(note) = &candidate.note {
                 ui.add(egui::Label::new(face::small_faint(note)).selectable(false));
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(name).truncate().selectable(false));
+                if let Some(apart) = self.apart.get(&candidate.pick) {
+                    let apart = face::small_faint(apart);
+                    ui.add(egui::Label::new(apart).truncate().selectable(false));
+                }
             });
-        }
+        });
     }
 }
 
@@ -1168,6 +1234,9 @@ struct Found {
     groups: Arc<[(String, String)]>,
     /// What tells each of those that share their name from the others.
     apart: Arc<HashMap<PickedKey, String>>,
+    /// Whether the groups are lists a designer made, which stand in an order of their own.
+    in_lists: bool,
+    homes: Arc<[HomeOffer]>,
 }
 
 fn found(ui: &Ui, cx: &FormCx, source: &dyn PickSource, id: egui::Id) -> Found {
@@ -1175,6 +1244,19 @@ fn found(ui: &Ui, cx: &FormCx, source: &dyn PickSource, id: egui::Id) -> Found {
     let from = (cx.project.files.revision(), cx.project.generation);
     let known = ui.data(|data| data.get_temp::<Found>(key));
     if let Some(found) = known.filter(|found| found.from == from) {
+        return found;
+    }
+    let lists = source.lists(cx);
+    if let Some(lists) = lists {
+        let found = Found {
+            from,
+            candidates: lists.candidates.into(),
+            groups: lists.groups.into(),
+            apart: Arc::default(),
+            in_lists: true,
+            homes: lists.homes.into(),
+        };
+        ui.data_mut(|data| data.insert_temp(key, found.clone()));
         return found;
     }
     let mut candidates = source.candidates(cx);
@@ -1196,6 +1278,8 @@ fn found(ui: &Ui, cx: &FormCx, source: &dyn PickSource, id: egui::Id) -> Found {
         apart: apart.into(),
         groups: groups.into(),
         candidates: candidates.into(),
+        in_lists: false,
+        homes: Arc::default(),
     };
     ui.data_mut(|data| data.insert_temp(key, found.clone()));
     found
@@ -1254,5 +1338,6 @@ fn forget(ui: &Ui, id: egui::Id) {
     ui.data_mut(|data| data.remove::<Found>(id.with("found")));
     clear_draft(ui, id.with("search"));
     clear_draft(ui, id.with("category"));
+    homes::forget(ui, id);
     light(ui, id, None);
 }

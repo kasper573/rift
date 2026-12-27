@@ -160,6 +160,7 @@ pub const LISTS: &[EditorList] = {
         list(Abilities, "Classes", "class", Kind("class")),
 
         list(Story, "Quests", "quest", Kind("quest")),
+        list(Story, "Memories", "memory list", Kind("memory_list")),
         list(Story, "Shops", "shop", Kind("shop")),
         list(Story, "Recipe books", "recipe book", Kind("recipe_book")),
         list(Story, "Routines", "routine", Kind("routine")),
@@ -321,7 +322,9 @@ pub(crate) fn list_named(name: &str) -> Option<&'static EditorList> {
     LISTS.iter().find(|list| list.name() == name)
 }
 
+/// The list the things of `table` stand in: for rows, that of the files that keep them.
 pub fn list_of_kind(table: &str) -> Option<&'static EditorList> {
+    let table = rules::kept_by(table).unwrap_or(table);
     LISTS.iter().find(|list| list.kinds().contains(&table))
 }
 

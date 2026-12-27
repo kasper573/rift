@@ -568,6 +568,30 @@ impl Frames {
         drawn
     }
 
+    /// Where the control that a screen reader calls `name` stands in what `show` draws.
+    pub fn called(&mut self, name: &str, mut show: impl FnMut(&mut egui::Ui)) -> egui::Rect {
+        self.ctx.enable_accesskit();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
+            time: Some(self.time),
+            ..Default::default()
+        };
+        let output = self.ctx.run_ui(input, &mut show);
+        self.ctx.disable_accesskit();
+        let told = output
+            .platform_output
+            .accesskit_update
+            .expect("it was told");
+        let mut nodes = told.nodes.iter();
+        let bounds =
+            nodes.find_map(|(_, node)| (node.label() == Some(name)).then(|| node.bounds()));
+        let at = bounds
+            .flatten()
+            .unwrap_or_else(|| panic!("{name} is a control"));
+        let corner = |x: f64, y: f64| egui::pos2(x as f32, y as f32);
+        egui::Rect::from_min_max(corner(at.x0, at.y0), corner(at.x1, at.y1))
+    }
+
     fn once(&mut self, events: Vec<egui::Event>, show: &mut impl FnMut(&mut egui::Ui)) -> Drawn {
         self.time += 0.05;
         let input = egui::RawInput {

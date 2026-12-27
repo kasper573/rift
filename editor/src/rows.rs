@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use engine::core::content::files::{FileShape, content_path};
+use engine::core::content::locate;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
     AssetKind, NOTE_EXTENSION, STARTER_DIR, fields_file, name_of, parent_of, table_of, valid_name,
@@ -17,7 +18,8 @@ use crate::moves::{self, PathMove, file_name, fixed_place, free_path, free_path_
 use crate::names::{self, title_of_file};
 use crate::project::files::{FolderIndex, folder_entry, holds_fields};
 use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles, scene_kept_in};
-use crate::rules;
+use crate::rules::{self, ListHome};
+use crate::schema::{self, Nearby, SchemaKind};
 use crate::tabs::EditorPage;
 use crate::usages::is_model;
 
@@ -165,18 +167,19 @@ pub(crate) fn unnamed(table: &str) -> String {
     names::in_words(&lists::one_of_kind(table))
 }
 
-/// Makes a thing of `table` called `name`, a content file or a row of the rules, and has each of
-/// `places`, a thing by its path and a pointer into it, name it, as one step. Its page opens in the
-/// next tab, the one in front staying there.
+/// Makes a thing of `table` called `name`, a content file or a row of the rules or of the list
+/// `home`, and has each of `places`, a thing by its path and a pointer into it, name it, as one
+/// step. Its page opens in the next tab, the one in front staying there.
 pub(crate) fn new_thing_into(
     editor: &mut Editor,
     table: &str,
     name: &str,
+    home: Option<&ListHome>,
     places: &[(String, String)],
 ) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let mut edit = ContentEdit::new(format!("New {}", mentions::read(project, name)));
-    let made = make_thing(&mut edit, project, table, name)?;
+    let made = make_thing_in(&mut edit, project, (table, name), home)?;
     link(&mut edit, project, places, &made)?;
     editor.try_apply(edit)?;
     show_made(editor, table, &made);
@@ -191,18 +194,32 @@ pub(crate) fn make_thing(
     table: &str,
     name: &str,
 ) -> Result<String, String> {
+    make_thing_in(edit, project, (table, name), None)
+}
+
+/// The same in the list `home`, for a row of one of the lists a designer makes.
+pub(crate) fn make_thing_in(
+    edit: &mut ContentEdit,
+    project: &Project,
+    (table, name): (&str, &str),
+    home: Option<&ListHome>,
+) -> Result<String, String> {
     if rules::lists(table) {
-        return rules::new_row(edit, project, table, name)
-            .ok_or_else(|| "The rules don't read".to_owned());
+        return rules::new_row(edit, project, table, name, home);
     }
     let path = place_for(project, table, &mentions::read(project, name));
     make::content_file(edit, project, table, &path, name)?;
     Ok(path)
 }
 
-/// Opens the page of the thing `made` of `table` in the next tab, now the one used last.
+/// Opens the page of the thing `made` of `table` in the next tab, now the one used last. A row of a
+/// list a designer makes has no page of its own, and what makes it a whole one is asked where it
+/// was made.
 pub(crate) fn show_made(editor: &mut Editor, table: &str, made: &str) {
     editor.form.last_used.used(table, made);
+    if rules::kept_by(table).is_some() {
+        return;
+    }
     editor.form.begins(made);
     editor.open_page_behind(EditorPage::for_row(table, made));
 }
@@ -284,7 +301,14 @@ fn link(
             .laid_json(thing)
             .ok_or_else(|| format!("{} doesn't read", title_of_file(thing)))?;
         let mut fields = (*laid).clone();
-        name_at(&mut fields, pointer, path);
+        match entry_at(project, thing, &fields, pointer) {
+            Some(entry) => put_at(
+                &mut fields,
+                &format!("{pointer}/{}", locate::escape(path)),
+                Some(entry),
+            ),
+            None => name_at(&mut fields, pointer, path),
+        }
         if registry().default_of(thing).is_some() {
             edit.write_json(thing.clone(), &fields);
         } else {
@@ -292,6 +316,21 @@ fn link(
         }
     }
     Ok(())
+}
+
+/// What a thing newly named by the map at `pointer` of the `fields` of `thing` has there: none where
+/// no map is.
+fn entry_at(project: &Project, thing: &str, fields: &Value, pointer: &str) -> Option<Value> {
+    let table = table_of(thing).or_else(|| registry().default_of(thing))?;
+    let root = project.shapes.shape_of(table);
+    let map = schema::field_at(root, fields, pointer)?;
+    match schema::kind(root, schema::non_null(root, map)) {
+        SchemaKind::Map(entries) => {
+            let nearby = Nearby::of(project, Some(thing));
+            Some(schema::template(root, entries, nearby))
+        }
+        _ => None,
+    }
 }
 
 /// Names what is at `path` at `pointer` of `fields`: the value there, or one more of a list.
@@ -463,7 +502,9 @@ fn write_copy(
             let model = is_model(&file)
                 .then(|| moves::model_moved(&bytes, (&file, &to), along))
                 .flatten();
+            let copied = to.clone();
             edit.write(to, model.map_or_else(|| bytes.clone(), FileBytes::from));
+            rules::name_anew(edit, project, &copied);
         }
     }
     Ok(())

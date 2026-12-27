@@ -131,10 +131,16 @@ fn in_the_file(action: FormAction) -> FormAction {
         None => path,
     };
     match action {
-        FormAction::NewRow { table, path, name } => FormAction::NewRow {
+        FormAction::NewRow {
+            table,
+            path,
+            name,
+            home,
+        } => FormAction::NewRow {
             table,
             path: moved(path),
             name,
+            home,
         },
         FormAction::TakeFile { kind, path } => FormAction::TakeFile {
             kind,

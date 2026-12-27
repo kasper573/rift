@@ -315,15 +315,28 @@ fn a_skill_of_a_tree_is_dragged_to_a_cell_or_onto_the_one_after_it_and_goes_with
 
 /// What a skill requires is a list of rows, each of a kind picked from a menu and followed by what
 /// that kind asks: a memory that is a number asks how it compares, one that is a yes or no nothing
-/// more. A level is asked once.
+/// more. A level is asked once, and a memory is picked from its list.
 #[test]
 fn what_a_skill_requires_is_a_list_of_kinds_each_with_its_own_fields() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let memory = |name: &str, holds: &str| json!({ "name": name, "holds": holds });
+    let memory =
+        |word: &str, name: &str, holds: &str| json!({ "word": word, "name": name, "holds": holds });
+    let elder = json!([
+        memory("met", "Met", "yes/no"),
+        memory("title", "Title", "text")
+    ]);
+    let inn = json!([memory("favour", "Favour", "integer")]);
     let game = taught()
-        .row("memories", "met", memory("Met", "yes/no"))
-        .row("memories", "favour", memory("Favour", "integer"))
-        .row("memories", "title", memory("Title", "text"))
+        .row(
+            "memory_list",
+            "inn",
+            json!({ "name": "An inn", "memories": inn }),
+        )
+        .row(
+            "memory_list",
+            "elder",
+            json!({ "name": "The elder", "memories": elder }),
+        )
         .edit("class", "hero", |hero| {
             hero["xp"] = json!([0, 30]);
             hero["skill_points"] = json!([1, 1]);
@@ -369,6 +382,15 @@ fn what_a_skill_requires_is_a_list_of_kinds_each_with_its_own_fields() {
 
     let picked = page.field(&format!("{list}/1/memory/memory")).rect;
     page.click(&mut editor, picked.center());
+    let offered = page.picker.clone().expect("the memories are listed").rows;
+    let offered: Vec<_> = (offered.iter())
+        .map(|row| (row.group.as_deref(), row.name.as_str()))
+        .collect();
+    assert_eq!(
+        offered,
+        [(Some("The elder"), "Met"), (Some("An inn"), "Favour")],
+        "by their lists, the one it asks about first, and none that is a text"
+    );
     page.pick(&mut editor, "Favour");
     page.type_in(&mut editor, &format!("{list}/1/memory/number"), "5");
     let favour = json!({ "memory": { "memory": "favour", "number": 5.0 } });

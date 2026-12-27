@@ -21,7 +21,7 @@ pub struct ContentUsage {
     pub pointer: String,
     pub key: bool,
     pub known: bool,
-    /// The table of the rules the row it names is of, for one that names a row.
+    /// The table the row it names is of, for one that names a row.
     pub row_of: Option<&'static str>,
     /// For one a text holds among its words, how it is written there.
     pub in_text: Option<ThingRef>,
@@ -208,6 +208,13 @@ impl ContentUsages {
     /// Whether these usages name the same files and media from the same files as `other`.
     pub fn name_as(&self, other: &ContentUsages) -> bool {
         self.naming == other.naming
+    }
+
+    /// What `file` names, in the order it does.
+    pub(crate) fn of_file(&self, file: &str) -> &[Reference] {
+        self.by_file
+            .get(file)
+            .map_or(&[], |references| &**references)
     }
 
     /// Every content file named anywhere, by its path, with where it is named.

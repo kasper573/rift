@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, FileShape, GameText, NamedContent, called,
+    Content, ContentFile, ContentId, FileShape, GameText, ListedRow, NamedContent, RowList,
+    SchemaMark, called,
 };
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, Value, ValueType};
 use crate::core::script::{EffectCall, Expr};
@@ -24,10 +25,48 @@ use told::ToldMemories;
 
 pub type MemoryId = ContentId<MemoryDef>;
 
-/// Something the game can remember about a character, by a name only designers read.
+/// The memories of one storyline, or of whatever else a designer keeps together. Which list a memory
+/// is in means nothing to the game.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct MemoryListDef {
+    /// What the list is called.
+    pub name: GameText,
+    /// What it keeps together.
+    #[schemars(extend("default" = []))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memories: Vec<MemoryDef>,
+}
+
+impl ContentFile for MemoryListDef {
+    const TABLE: &'static str = "memory_list";
+    const PICKED_FROM_TABLE: bool = true;
+}
+
+impl NamedContent for MemoryListDef {
+    const READ: bool = false;
+
+    fn shown_name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl RowList for MemoryListDef {
+    type Row = MemoryDef;
+
+    fn rows(&self) -> &[MemoryDef] {
+        &self.memories
+    }
+}
+
+/// Something the game can remember about a character, by a name only designers read.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::Tabled.with(true))]
+#[serde(deny_unknown_fields)]
 pub struct MemoryDef {
+    /// The word every file names it by.
+    #[schemars(transform = SchemaMark::Word.with(true))]
+    pub word: String,
     /// What the memory is called.
     pub name: GameText,
     /// What kind of value is remembered.
@@ -38,6 +77,10 @@ pub struct MemoryDef {
     #[schemars(extend("default" = Forgets::Never))]
     #[serde(default, skip_serializing_if = "Forgets::is_never")]
     pub forgets: Forgets,
+    /// What saves name it by, where that is not its word.
+    #[schemars(transform = SchemaMark::Identity.with(true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// What a memory holds.
@@ -94,8 +137,14 @@ impl Remembered {
 impl ContentFile for MemoryDef {
     const TABLE: &'static str = "memories";
     const ONE: &'static str = "memory";
-    const SHAPE: FileShape = FileShape::Row;
+    const SHAPE: FileShape = FileShape::RowOf(MemoryListDef::TABLE);
     const SAVED: bool = true;
+}
+
+impl ListedRow for MemoryDef {
+    fn word(&self) -> &str {
+        &self.word
+    }
 }
 
 impl NamedContent for MemoryDef {
@@ -108,7 +157,17 @@ impl NamedContent for MemoryDef {
 
 /// When a memory is lost.
 #[derive(
-    JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, IntoStaticStr,
+    JsonSchema,
+    Serialize,
+    Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    IntoStaticStr,
+    VariantArray,
 )]
 #[schemars(transform = called(&[("never", "never"), ("daily", "every day"), ("leaving_area", "on leaving the area")]))]
 #[serde(rename_all = "snake_case")]

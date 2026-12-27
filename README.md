@@ -612,10 +612,15 @@ it keeps the game from starting, and the load names every one. The editor opens 
 same.
 
 What is too small for a file of its own is a row of a table of `rules.json`: the rarities, the item
-categories, the sets of sounds, the ways to work, the kinds of damage, skill and status, and what a
-character can remember. A row goes by its `word`, unique in its table, and that word is what every
-other file names it by. The rarities stand from the most common to the rarest. A row players keep
-something of states as its `id` what they know it by, once its word is another.
+categories, the sets of sounds, the ways to work and the kinds of damage, skill and status. A row goes
+by its `word`, unique in its table, and that word is what every other file names it by. The rarities
+stand from the most common to the rarest. A row players keep something of states as its `id` what they
+know it by, once its word is another.
+
+What the game can remember of a character, its memories, are such rows too, in as many lists as the
+game likes: each `<name>.memory_list.json` has the `memories` of a storyline, of a place or of the whole
+game. A memory's word is unique in the whole game, so it may move to another list and nothing that
+names it changes.
 
 A text that mentions a thing of the game holds a reference to it, and players read the thing's own name
 there: `Take it to <ref>town/smith.npc.json</ref>.` A row goes by its place in the rules

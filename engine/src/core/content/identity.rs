@@ -3,7 +3,7 @@
 //! it moves, so what a player holds of it stays theirs under its new name. Content itself names a
 //! file by where it is.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -41,8 +41,8 @@ pub const BASED_ON: &str = "based_on";
 
 /// The files of one type: the path of each, and its identity. A file's id is its place among the
 /// identities, sorted bytewise, so no id changes as a file moves and keeps its identity. A type
-/// kept as a list of the rules has its rows for files: the path of each is its word, and its id its
-/// place in the list, whose order may mean something.
+/// kept as rows of lists has its rows for files: the path of each is its word. The id of one the
+/// rules list is its place in their list, whose order may mean something.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileNames {
     /// Sorted bytewise.
@@ -57,6 +57,15 @@ pub struct FileNames {
     known: Vec<u32>,
     /// What each file based on another states it is based on, by its path.
     bases: Arc<BTreeMap<String, String>>,
+    /// Where the row of each id is listed, by id: none for a type whose things are files.
+    listed: Arc<Vec<RowPlace>>,
+}
+
+/// Where a row is listed: the file that keeps its list, and its place in that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowPlace {
+    pub file: String,
+    pub index: usize,
 }
 
 impl FileNames {
@@ -85,12 +94,32 @@ impl FileNames {
     }
 
     /// The rows of a list by the word of each, in the list's order, with the header each states.
-    pub(super) fn in_order(rows: impl IntoIterator<Item = (String, Header)>) -> FileNames {
-        let rows = rows.into_iter().map(|(word, header)| {
-            let identity = header.id.unwrap_or_else(|| word.clone());
-            (word, identity)
-        });
-        FileNames::by_id(rows.collect(), BTreeMap::new())
+    pub(super) fn in_order(rows: impl IntoIterator<Item = NamedInList>) -> FileNames {
+        FileNames::of_rows(rows.into_iter().collect())
+    }
+
+    /// The rows of all the lists of a type, whose order means nothing across them: each goes by the
+    /// id its identity gives it, as a file does, so no id changes as a row moves to another list.
+    /// Of several that go by one word, the first is the one the word names.
+    pub(super) fn among_lists(rows: impl IntoIterator<Item = NamedInList>) -> FileNames {
+        let mut words = HashSet::new();
+        let mut rows: Vec<NamedInList> = rows
+            .into_iter()
+            .filter(|row| words.insert(row.word.clone()))
+            .collect();
+        rows.sort_by(|a, b| (a.identity(), &a.word).cmp(&(b.identity(), &b.word)));
+        FileNames::of_rows(rows)
+    }
+
+    fn of_rows(rows: Vec<NamedInList>) -> FileNames {
+        let named = rows
+            .iter()
+            .map(|row| (row.word.clone(), row.identity().to_owned()))
+            .collect();
+        FileNames {
+            listed: Arc::new(rows.into_iter().map(|row| row.place).collect()),
+            ..FileNames::by_id(named, BTreeMap::new())
+        }
     }
 
     /// `files`, the path and the identity of each, by id.
@@ -111,6 +140,7 @@ impl FileNames {
             identities: Arc::new(files.into_iter().map(|(_, identity)| identity).collect()),
             known,
             bases: Arc::new(bases),
+            listed: Arc::default(),
         }
     }
 
@@ -157,6 +187,17 @@ impl FileNames {
 
     pub fn identity(&self, id: u32) -> Option<&str> {
         self.identities.get(id as usize).map(String::as_str)
+    }
+
+    /// Where the row of `id` is listed: nowhere for a file.
+    pub fn listed_at(&self, id: u32) -> Option<&RowPlace> {
+        self.listed.get(id as usize)
+    }
+
+    /// The word of the row at `index` of the list `file` keeps.
+    pub fn row_listed(&self, file: &str, index: usize) -> Option<&str> {
+        let is_there = |place: &RowPlace| place.index == index && place.file == file;
+        self.path(self.listed.iter().position(is_there)? as u32)
     }
 
     pub fn id_at(&self, path: &str) -> Option<u32> {
@@ -266,6 +307,20 @@ impl FileNames {
             };
             (path.clone(), header)
         })
+    }
+}
+
+/// A row as its list names it.
+pub(super) struct NamedInList {
+    pub word: String,
+    /// Its identity, where that is not its word.
+    pub id: Option<String>,
+    pub place: RowPlace,
+}
+
+impl NamedInList {
+    fn identity(&self) -> &str {
+        self.id.as_deref().unwrap_or(&self.word)
     }
 }
 

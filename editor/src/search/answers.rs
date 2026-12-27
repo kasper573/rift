@@ -217,9 +217,9 @@ impl Names<'_> {
         index.into_iter().flat_map(|index| index.listed())
     }
 
-    fn place_in_rules(&self, path: &str) -> Option<PagePlace> {
+    fn place_listed(&self, path: &str) -> Option<PagePlace> {
         match self {
-            Names::Read(index) => index.place_in_rules(path),
+            Names::Read(index) => index.place_listed(path),
             Names::Loaded(_) => None,
         }
     }
@@ -316,7 +316,7 @@ impl Asked<'_> {
     fn thing(&self, path: &str) -> Option<SearchAnswer> {
         let kind = ThingKind::of(self.folder, path).map(|kind| kind.one);
         let said = capital(kind.as_deref().unwrap_or("file"));
-        let listed = self.names.place_in_rules(path);
+        let listed = self.names.place_listed(path);
         let folder = parent_of(path);
         let list = lists::list_of(self.folder, path);
         let detail = match list.filter(|_| listed.is_none() && !folder.is_empty()) {

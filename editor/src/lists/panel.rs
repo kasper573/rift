@@ -25,8 +25,10 @@ use crate::import::sheet::SheetPlace;
 use crate::keymap::EditorKey;
 use crate::moves::fixed_place;
 use crate::naming;
+use crate::picker::Dragged;
 use crate::row_form;
 use crate::rows;
+use crate::rules::{self, ListHome};
 use crate::scenes::WindowMenu;
 use crate::shell;
 use crate::shown::{self, ShownSection};
@@ -444,6 +446,12 @@ fn act_on(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList, shown: Ro
             && let Err(error) = rows::move_into(editor, &paths, &drop.folder)
         {
             editor.warn(error);
+        }
+        if let Some((Dragged::Row { table, key }, list)) = response.taken {
+            let row = rules::path_of(&table, &key);
+            if let Err(error) = rules::move_to(editor, &[row], &ListHome::Known(list)) {
+                editor.warn(error);
+            }
         }
         if let Some((path, name)) = response.renamed {
             renamed(editor, list, &path, &name);

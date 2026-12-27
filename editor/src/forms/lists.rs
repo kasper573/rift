@@ -1646,7 +1646,7 @@ fn by_thing(
         }
     }
     let one = short_name(table);
-    let at = format!("{path}/#new");
+    let at = format!("{path}{NEW_ENTRY}");
     let (adder, picked) = picker::row_added_by_name(ui, cx, table, (path, &at), &one);
     if let Some(picked) = picked.filter(|picked| !held.contains_key(picked)) {
         let at = format!("{path}/{}", locate::escape(&picked));
@@ -1673,6 +1673,9 @@ fn by_thing(
     }
     changed
 }
+
+/// Where in a form what adds an entry to a map stands, under the map.
+pub(crate) const NEW_ENTRY: &str = "/#new";
 
 /// How wide the box is that says which thing an entry is under.
 const THINGS: f32 = 250.0;

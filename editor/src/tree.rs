@@ -51,6 +51,11 @@ pub trait TreeSource {
     fn narrowed(&self) -> bool;
     /// What the pointer carries out of the tree when `ids` are dragged out of it.
     fn carried(&self, ids: &[String]) -> Option<Dragged>;
+    /// What letting go of `carried`, brought from elsewhere, on the row of `id` does, or why it is
+    /// refused: none where the rows take no such thing.
+    fn takes(&self, _carried: &Dragged, _id: &str) -> Option<Result<String, String>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,6 +270,8 @@ pub struct TreeResponse<A> {
     pub apart: Vec<String>,
     pub action: Option<A>,
     pub dropped: Option<(Vec<String>, TreeDrop)>,
+    /// What was brought from elsewhere and let go of on a row that takes it, with that row.
+    pub taken: Option<(Dragged, String)>,
     /// A row renamed in place, with the name typed.
     pub renamed: Option<(String, String)>,
     /// The row whose eye was pressed.
@@ -414,6 +421,7 @@ pub fn show<S: TreeSource>(
         apart: said.apart,
         action: picked,
         dropped: None,
+        taken: None,
         renamed: None,
         toggled,
         focused: said.focused,
@@ -479,6 +487,23 @@ pub fn show<S: TreeSource>(
         let drop = drop_of(source, &drawn, pointer, &spot);
         if source.drop_tip(&dragged, &drop).is_ok() {
             out.dropped = Some((dragged, drop));
+        }
+    }
+    let brought = drag::carried::<Dragged>(ui.ctx()).filter(|_| said.dragging.is_none());
+    let onto = drawn.iter().find(|row| row.contains(pointer));
+    if let Some(brought) = brought.filter(|_| ui.rect_contains_pointer(said.rect))
+        && let Some(row) = onto
+        && let Some(takes) = source.takes(&brought, &row.id)
+    {
+        let (edge, tip, ink) = match &takes {
+            Ok(tip) => (theme::DROP, tip, theme::TEXT),
+            Err(refusal) => (theme::BLOCKED, refusal, theme::BLOCKED),
+        };
+        let edge = Stroke::new(1.5, edge);
+        painter.rect_stroke(row.rect(&said.rect), 3.0, edge, StrokeKind::Inside);
+        drag_tip(ui, pointer, tip, ink);
+        if takes.is_ok() && ui.input(|input| input.pointer.any_released()) {
+            out.taken = Some((brought, row.id.clone()));
         }
     }
     let probed = shown::probed(ui.ctx());

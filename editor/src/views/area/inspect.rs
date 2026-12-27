@@ -53,6 +53,7 @@ use crate::names::{Naming, owner_called, title_of_file};
 use crate::picker;
 use crate::project::{ContentEdit, IdPaths, Project, RowSelection, file_pointer, scene_file};
 use crate::row_form;
+use crate::rules::ListHome;
 use crate::widgets::{self, Badge};
 use crate::{naming, rows, schema};
 
@@ -943,10 +944,16 @@ pub(super) fn act_on_module(
         piece: None,
     };
     match action {
-        FormAction::NewRow { table, path, name } => {
+        FormAction::NewRow {
+            table,
+            path,
+            name,
+            home,
+        } => {
             let made = Made::Thing {
                 table: &table,
                 name: &name,
+                home: home.as_ref(),
             };
             name_new(editor, spot, &path, made)
         }
@@ -978,6 +985,7 @@ enum Made<'a> {
     Thing {
         table: &'a str,
         name: &'a str,
+        home: Option<&'a ListHome>,
     },
     File {
         kind: AssetKind,
@@ -999,9 +1007,9 @@ fn name_new(editor: &mut Editor, spot: ModuleSpot, path: &str, made: Made) -> Re
     let module = nodes::module(read.nodes(), node).ok_or_else(gone)?;
     let mut fields = project.reader().to_json(module)?;
     let (mut edit, file) = match &made {
-        Made::Thing { table, name } => {
+        Made::Thing { table, name, home } => {
             let mut edit = ContentEdit::new(format!("New {name}"));
-            let file = rows::make_thing(&mut edit, project, table, name)?;
+            let file = rows::make_thing_in(&mut edit, project, (table, name), *home)?;
             (edit, file)
         }
         Made::File { kind, source } => rows::take_file(project, *kind, source)?,

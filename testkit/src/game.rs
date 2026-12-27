@@ -168,7 +168,7 @@ pub fn round_footprint(radius: f64) -> Value {
     json!([corners.collect::<Vec<_>>()])
 }
 
-/// What names the content of type `table` a test declares as `name`: a row of the rules its word,
+/// What names the content of type `table` a test declares as `name`: a row of a list its word,
 /// and a file its path, `<name>.<table>.json`, or `<name>.<table>` where its files' extensions are
 /// left out or it is a bundle, at the top of the game folder.
 pub fn path(table: &str, name: &str) -> String {
@@ -177,7 +177,7 @@ pub fn path(table: &str, name: &str) -> String {
         .shape_of(table)
         .unwrap_or_else(|| panic!("no content type `{table}`"));
     match shape {
-        FileShape::Row => name.to_owned(),
+        FileShape::Row | FileShape::RowOf(_) => name.to_owned(),
         _ => content_path("", name, table, shape),
     }
 }
@@ -198,22 +198,52 @@ impl Game {
     }
 
     /// The file of type `table` named `name`, of `fields`: the file itself, or a bundle's config. Of
-    /// a type the rules list, the row of the word `name`, after those declared before.
+    /// a type the rules or the files of another list, the row of the word `name`, after those
+    /// declared before: in the rules, or in the one list of the other type every such row is in.
     pub fn row(mut self, table: &str, name: &str, fields: Value) -> Game {
-        if is_listed(table) {
-            return self.edit_rules(|rules| {
-                let mut row = json!({ "word": name });
-                for (field, value) in fields.as_object().expect("a row's fields") {
-                    row[field] = value.clone();
-                }
-                match rules.row(table, name) {
-                    Some(declared) => *declared = row,
-                    None => rules.list(table).push(row),
-                }
-            });
+        let row = || {
+            let mut row = json!({ "word": name });
+            for (field, value) in fields.as_object().expect("a row's fields") {
+                row[field] = value.clone();
+            }
+            row
+        };
+        match engine::systems::registry().shape_of(table) {
+            Some(FileShape::Row) => {
+                return self.edit_rules(|rules| match rules.row(table, name) {
+                    Some(declared) => *declared = row(),
+                    None => rules.list(table).push(row()),
+                });
+            }
+            Some(FileShape::RowOf(lists)) => return self.listed(lists, (table, name), row()),
+            _ => {}
         }
         let file = fields_path(table, name);
         self.put(&file, json_bytes(&fields));
+        self
+    }
+
+    /// The row `row` of `table` that goes by `word`, in the list every row a test declares by
+    /// itself is in: a file of the type `lists`.
+    fn listed(self, lists: &str, (table, word): (&str, &str), row: Value) -> Game {
+        let file = path(lists, table);
+        self.edit_list(&file, table, |rows| {
+            match rows.iter_mut().find(|row| row["word"] == word) {
+                Some(declared) => *declared = row,
+                None => rows.push(row),
+            }
+        })
+    }
+
+    /// Changes the rows of `table` in the list `file`, the one declared or one of none.
+    fn edit_list(mut self, file: &str, table: &str, change: impl FnOnce(&mut Vec<Value>)) -> Game {
+        let held = self.files.get(file);
+        let mut list = held.map_or_else(
+            || json!({ "name": table, table: [] }),
+            |bytes| serde_json::from_slice(bytes).expect("the list is json"),
+        );
+        change(list[table].as_array_mut().expect("a list of rows"));
+        self.put(file, json_bytes(&list));
         self
     }
 
@@ -609,11 +639,21 @@ impl Game {
 
     /// Changes the fields of a file or a row declared before.
     pub fn edit(mut self, table: &str, name: &str, change: impl FnOnce(&mut Value)) -> Game {
-        if is_listed(table) {
-            return self.edit_rules(|rules| {
-                let row = rules.row(table, name);
-                change(row.unwrap_or_else(|| panic!("no row `{name}` of {table} declared")));
-            });
+        match engine::systems::registry().shape_of(table) {
+            Some(FileShape::Row) => {
+                return self.edit_rules(|rules| {
+                    let row = rules.row(table, name);
+                    change(row.unwrap_or_else(|| undeclared(table, name)));
+                });
+            }
+            Some(FileShape::RowOf(lists)) => {
+                let file = path(lists, table);
+                return self.edit_list(&file, table, |rows| {
+                    let row = rows.iter_mut().find(|row| row["word"] == name);
+                    change(row.unwrap_or_else(|| undeclared(table, name)));
+                });
+            }
+            _ => {}
         }
         let file = fields_path(table, name);
         let bytes = match self.files.get(&file) {
@@ -1121,9 +1161,14 @@ fn category_of(fields: &Value) -> String {
     category.expect("the category of an item").to_owned()
 }
 
-/// Whether the rules list the content of the type `table`.
+fn undeclared(table: &str, name: &str) -> ! {
+    panic!("no row `{name}` of {table} declared")
+}
+
+/// Whether the content of the type `table` is rows of a list.
 fn is_listed(table: &str) -> bool {
-    engine::systems::registry().shape_of(table) == Some(FileShape::Row)
+    let shape = engine::systems::registry().shape_of(table);
+    shape.is_some_and(FileShape::is_row)
 }
 
 /// A folder that vouches for what it holds as `was` held it.

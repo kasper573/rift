@@ -20,7 +20,7 @@ use super::asset::AssetKind;
 use super::called::{NamedKind, ThingNames};
 use super::files::{FileShape, RULES_FILE, bundle_of, fields_file, name_of, parent_of, table_of};
 use super::identity::{FileNames, Header};
-use super::load::ContentFolder;
+use super::load::{ContentFolder, FileKey};
 use super::report::ContentProblem;
 use super::rows::{ListedNames, row_pointer};
 use super::saved::MissingFile;
@@ -62,9 +62,19 @@ impl<Row: ContentFile> ContentId<Row> {
 
     /// The file that holds the fields of the file the id stands for, and where in it they are.
     pub fn kept_at(self, content: &Content) -> (String, String) {
-        match Row::SHAPE {
-            FileShape::Row => (RULES_FILE.to_owned(), row_pointer(Row::TABLE, self.index())),
-            _ => (fields_file(self.path(content)), String::new()),
+        match content.table::<Row>().listed_at(self) {
+            Some(place) => (place.file.clone(), row_pointer(Row::TABLE, place.index)),
+            None => (fields_file(self.path(content)), String::new()),
+        }
+    }
+
+    /// The type and the path of what a load reads whole or not at all where the file the id stands
+    /// for is: the file itself, or for a row of one of the lists of its type, the file that keeps
+    /// that list.
+    pub(super) fn read_with(self, content: &Content) -> FileKey {
+        match (Row::SHAPE, content.table::<Row>().listed_at(self)) {
+            (FileShape::RowOf(lists), Some(place)) => (lists, place.file.clone()),
+            _ => (Row::TABLE, self.path(content).to_owned()),
         }
     }
 
@@ -524,11 +534,11 @@ impl ContentScope {
         Arc::make_mut(&mut self.tables).insert(row_type, table);
     }
 
-    /// This scope with the rows of every list of the rules named as `named` tells.
+    /// This scope with the rows of every list named as `named` tells.
     pub(super) fn listing_rows(&self, named: &ListedNames) -> ContentScope {
         let mut scope = self.clone();
         for table in Arc::make_mut(&mut scope.tables).values_mut() {
-            if table.shape == FileShape::Row {
+            if table.shape.is_row() {
                 table.files = named.of(table.name);
             }
         }
@@ -960,7 +970,7 @@ impl ContentScope {
         if let Some((name, files)) = self
             .tables
             .values()
-            .find(|known| known.name == table && known.shape != FileShape::Row)
+            .find(|known| known.name == table && !known.shape.is_row())
             .map(|known| (known.name, known.files.clone()))
         {
             let problem = (files.id_at(text).is_none()).then(|| LeafProblem::Unknown {

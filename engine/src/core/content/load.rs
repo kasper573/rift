@@ -38,9 +38,14 @@ use super::report::{
     ContentProblem, ErrorPlace, INVALID_JSON, LoadError, LoadReport, SAME_IDENTITY, VERSION_RULE,
     Weight, article,
 };
-use super::rows::{ListedNames, Worded, read_references, read_rules, rules_json, rules_shape};
+use super::rows::{
+    ListedNames, WORD, Worded, no_word, read_references, read_rules, row_pointer, rules_json,
+    rules_shape, word_twice,
+};
 use super::stated_once::TWICE;
-use super::table::{Content, ContentBuilder, ContentFile, NamedContent, ReadRow, Table};
+use super::table::{
+    Content, ContentBuilder, ContentFile, ListedRow, NamedContent, ReadRow, RowList, Table,
+};
 use super::text::{ThingRef, references_in};
 use super::version::ContentVersion;
 use crate::core::timeline;
@@ -194,6 +199,37 @@ impl ContentRegistry {
         keeps(Row::TABLE, Row::SHAPE);
         self.rows.push(Box::new(RowLoader::<Row> {
             parts: None,
+            rows: None,
+            lays: OnceLock::new(),
+            marker: PhantomData,
+        }));
+        self
+    }
+
+    /// A type each file of which keeps a list of the rows of another, and that other type.
+    pub fn list<List: RowList>(&mut self) -> &mut ContentRegistry {
+        let table = List::Row::TABLE;
+        assert!(
+            List::SHAPE == FileShape::Json && List::Row::SHAPE == FileShape::RowOf(List::TABLE),
+            "{table} isn't listed by the files of {}",
+            List::TABLE
+        );
+        self.version.take();
+        keeps(List::TABLE, List::SHAPE);
+        keeps(table, List::Row::SHAPE);
+        self.rows.push(Box::new(RowLoader::<List> {
+            parts: None,
+            rows: Some(|list| {
+                let rows = list.rows().iter();
+                rows.map(|row| (row.word().to_owned(), Box::new(row.clone()) as ParsedRow))
+                    .collect()
+            }),
+            lays: OnceLock::new(),
+            marker: PhantomData,
+        }));
+        self.rows.push(Box::new(RowLoader::<List::Row> {
+            parts: None,
+            rows: None,
             lays: OnceLock::new(),
             marker: PhantomData,
         }));
@@ -212,6 +248,7 @@ impl ContentRegistry {
         keeps(Row::TABLE, Row::SHAPE);
         self.rows.push(Box::new(RowLoader::<Row> {
             parts: None,
+            rows: None,
             lays: OnceLock::new(),
             marker: PhantomData,
         }));
@@ -237,6 +274,7 @@ impl ContentRegistry {
                 shapes: Row::part_shapes,
                 code: Row::code,
             }),
+            rows: None,
             lays: OnceLock::new(),
             marker: PhantomData,
         }));
@@ -537,7 +575,7 @@ impl ContentRegistry {
             .map(|row| TableShape {
                 table: row.name().to_owned(),
                 bundle: row.shape() == FileShape::Bundle,
-                listed: row.shape() == FileShape::Row,
+                listed: row.shape().is_row(),
                 parts: row.parts().iter().map(PartSpec::describe).collect(),
                 shape: row.schema(settings),
                 part_shapes: row.part_shapes(settings),
@@ -1506,9 +1544,8 @@ impl Loading {
     /// every file it was read from is as it was then, and every reference in it names what it
     /// named, by the same id.
     pub fn kept<Row: ContentFile>(&self, content: &Content, id: ContentId<Row>) -> bool {
-        self.kept
-            .get(Row::TABLE)
-            .is_some_and(|kept| kept.contains(id.path(content)))
+        let (table, path) = id.read_with(content);
+        (self.kept.get(table)).is_some_and(|kept| kept.contains(&path))
     }
 
     /// Whether the thing of `id` or the one it is based on states the value at `pointer`, rather
@@ -1658,16 +1695,16 @@ impl Loading {
     pub fn row_errors<Row: ContentFile>(&mut self, id: ContentId<Row>, check: RowCheck) {
         for error in check.into_errors() {
             if error.problem.weight == Weight::Gap && self.making() {
-                let path = id.path(&self.content()).to_owned();
-                self.gapped.insert((Row::TABLE, path));
+                let read = id.read_with(&self.content());
+                self.gapped.insert(read);
             }
             self.row_error(id, &error.pointer, error.problem);
         }
     }
 
     pub fn fail<Row: ContentFile>(&mut self, id: ContentId<Row>) {
-        let path = id.path(&self.content()).to_owned();
-        self.failed.insert((Row::TABLE, path));
+        let read = id.read_with(&self.content());
+        self.failed.insert(read);
     }
 
     /// Whether another file of the game, its rules or its settings name `id`.
@@ -1685,11 +1722,7 @@ impl Loading {
         content
             .table::<Row>()
             .iter()
-            .filter(|(id, _)| {
-                !self
-                    .failed
-                    .contains(&(Row::TABLE, id.path(content).to_owned()))
-            })
+            .filter(|(id, _)| !self.failed.contains(&id.read_with(content)))
             .collect()
     }
 
@@ -1783,7 +1816,7 @@ impl Loading {
             let header = read_header(folder.as_ref(), &path);
             (path, header)
         });
-        let named = ListedNames::read(registry, folder.as_ref());
+        let named = ListedNames::read(registry, folder.as_ref(), &self.listing);
         let scope = listing_scope(registry, &self.folder, &self.listing, headers, &named);
         self.parse_in(registry, only, &scope);
     }
@@ -1939,6 +1972,7 @@ impl Loading {
                 self.names.insert(listed.file, listed.names);
             }
         }
+        self.take_listed(registry, only, scope, &mut rows);
         for (loader, rows) in registry.row_loaders().iter().zip(rows) {
             let files = scope
                 .files_of_type(loader.row_type())
@@ -1996,6 +2030,64 @@ impl Loading {
         self.snapshot = None;
     }
 
+    /// Takes the rows of every list read among `rows`, what each type's files were read as, for the
+    /// type they are of, each by its word. A row is read with the file of its list or not at all.
+    fn take_listed(
+        &mut self,
+        registry: &ContentRegistry,
+        only: Option<&HashSet<String>>,
+        scope: &ContentScope,
+        rows: &mut [Vec<(String, LoadedRow)>],
+    ) {
+        for (at, loader) in registry.row_loaders().iter().enumerate() {
+            let FileShape::RowOf(lists) = loader.shape() else {
+                continue;
+            };
+            let table = loader.name();
+            let Some(names) = scope.files_of_type(loader.row_type()) else {
+                continue;
+            };
+            let mut loaders = registry.row_loaders().iter().enumerate();
+            let Some((keeps, list)) = loaders.find(|(_, loader)| loader.name() == lists) else {
+                continue;
+            };
+            let mut held: Vec<(String, LoadedRow)> = Vec::new();
+            let mut wrong = Vec::new();
+            for (file, read) in &rows[keeps] {
+                for (index, (word, row)) in list.rows_of(read.row()).into_iter().enumerate() {
+                    let first = names.row_listed(file, index).is_some();
+                    let twice = (!first).then(|| word_twice(&word));
+                    if let Some(problem) = no_word(&word).or(twice) {
+                        let pointer = format!("{}/{WORD}", row_pointer(table, index));
+                        wrong.push((file.clone(), pointer, problem));
+                    }
+                    if first {
+                        held.push((word, LoadedRow::Parsed(row)));
+                    }
+                }
+            }
+            for (file, pointer, problem) in wrong {
+                self.failed.insert((lists, file.clone()));
+                self.json_error(file, &pointer, problem);
+            }
+            let read: HashSet<&str> = held.iter().map(|(word, _)| word.as_str()).collect();
+            for id in 0..names.len() as u32 {
+                let (Some(word), Some(place)) = (names.path(id), names.listed_at(id)) else {
+                    continue;
+                };
+                if only.is_some_and(|only| !only.contains(&place.file)) {
+                    continue;
+                }
+                let row = (table, word.to_owned());
+                if !read.contains(word) {
+                    self.broken.insert(row.clone());
+                }
+                self.names.insert(row, vec![(lists, place.file.clone())]);
+            }
+            rows[at] = held;
+        }
+    }
+
     /// No two files of a type go by one identity: a save naming it would name either.
     fn check_identities(
         &mut self,
@@ -2008,15 +2100,23 @@ impl Loading {
             let Some(files) = scope.files_of_type(loader.row_type()) else {
                 continue;
             };
-            let clashing = files.clashing().into_iter();
-            for path in clashing.filter(|path| only.is_none_or(|only| only.contains(*path))) {
+            for path in files.clashing() {
+                let place = files.id_at(path).and_then(|id| files.listed_at(id));
+                let held = place.map_or(path, |place| place.file.as_str());
+                if only.is_some_and(|only| !only.contains(held)) {
+                    continue;
+                }
                 let identity = files.identity_at(path).unwrap_or(path);
                 let problem = ContentProblem::new(
                     SAME_IDENTITY,
                     format!("{identity:?} is also {}", files.sharing(path).join(", ")),
                     "one thing with it",
                 );
-                if identity == path {
+                if let Some(place) = place {
+                    let stated = if identity == path { WORD } else { ID };
+                    let row = row_pointer(loader.name(), place.index);
+                    self.json_error(held, &format!("{row}/{stated}"), problem);
+                } else if identity == path {
                     self.file_error(fields_file(path), ErrorPlace::WholeFile, problem);
                 } else {
                     self.json_error(fields_file(path), &format!("/{ID}"), problem);
@@ -2444,9 +2544,24 @@ pub(super) struct ParsedFile {
 
 /// A content file's row, as a load reads it.
 pub(super) enum LoadedRow {
-    Parsed(Box<dyn Any + Send + Sync>),
+    Parsed(ParsedRow),
     /// The very row an earlier load read, shared with the content it made.
     Kept(Arc<dyn Any + Send + Sync>),
+}
+
+/// A row just read as its type.
+pub(super) type ParsedRow = Box<dyn Any + Send + Sync>;
+
+/// The rows of a list, each by its word.
+pub(super) type WordedRows = Vec<(String, ParsedRow)>;
+
+impl LoadedRow {
+    fn row(&self) -> &dyn Any {
+        match self {
+            LoadedRow::Parsed(row) => row.as_ref(),
+            LoadedRow::Kept(row) => row.as_ref(),
+        }
+    }
 }
 
 /// What a load does with a content file: parse it, or keep the row an earlier load read of it.
@@ -2562,7 +2677,7 @@ type ParseResult = Result<Box<dyn Any + Send + Sync>, ParseError>;
 type ReadsWhole<'a> = Box<dyn Fn(&serde_json::Value) -> ParseResult + 'a>;
 
 /// The scope of every content and media path `listing` holds, which the files it lists are read
-/// in, each with the header `headers` gives for it, and of the rows of the rules by the names
+/// in, each with the header `headers` gives for it, and of the rows of the lists by the names
 /// `named` gives them.
 pub(super) fn listing_scope(
     registry: &ContentRegistry,
@@ -2582,7 +2697,7 @@ pub(super) fn listing_scope(
             name: loader.name(),
             shape: loader.shape(),
             files: match loader.shape() {
-                FileShape::Row => named.of(loader.name()),
+                shape if shape.is_row() => named.of(loader.name()),
                 _ => Arc::new(FileNames::new(files)),
             },
         };
@@ -3590,7 +3705,9 @@ pub(super) trait TableLoader: Laying {
         builder: &mut ContentBuilder,
     );
     fn check_rows(&self, content: &Content, errors: &mut Vec<RowErrors>);
-    /// Every row the rules list of the type, as their list keeps it: none for a type with files.
+    /// The rows of the list `row` keeps, each by its word: none for a type that keeps none.
+    fn rows_of(&self, row: &dyn Any) -> WordedRows;
+    /// Every row the rules list of the type, as their list keeps it: none for any other type.
     fn listed(&self, content: &Content) -> io::Result<Vec<serde_json::Value>>;
     fn write_rows(
         &self,
@@ -3746,6 +3863,8 @@ fn write_fields<Row: ContentFile>(
 
 struct RowLoader<Row> {
     parts: Option<BundleParts<Row>>,
+    /// The rows of the list a file of the type keeps, each by its word.
+    rows: Option<fn(&Row) -> WordedRows>,
     lays: OnceLock<Lays>,
     marker: PhantomData<fn() -> Row>,
 }
@@ -3794,6 +3913,10 @@ impl<Row: ContentFile> Laying for RowLoader<Row> {
     }
 
     fn heads(&self) -> Heads {
+        // A row of a list states what it goes by among its own fields.
+        if matches!(Row::SHAPE, FileShape::RowOf(_)) {
+            return Heads::default();
+        }
         Heads {
             id: Row::SAVED,
             based_on: Row::BASED,
@@ -3933,6 +4056,11 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
         builder.insert_table(table);
     }
 
+    fn rows_of(&self, row: &dyn Any) -> WordedRows {
+        self.rows
+            .map_or_else(Vec::new, |rows| rows(own_row::<Row>(row)))
+    }
+
     fn listed(&self, content: &Content) -> io::Result<Vec<serde_json::Value>> {
         if Row::SHAPE != FileShape::Row {
             return Ok(Vec::new());
@@ -3960,7 +4088,7 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
             if !check.is_empty() {
                 let (file, at) = id.kept_at(content);
                 errors.push(RowErrors {
-                    row: (Row::TABLE, id.path(content).to_owned()),
+                    row: id.read_with(content),
                     file,
                     at,
                     check,
@@ -3975,7 +4103,7 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
         states: &States,
         writer: &mut FileWriter,
     ) -> io::Result<()> {
-        if Row::SHAPE == FileShape::Row {
+        if Row::SHAPE.is_row() {
             return Ok(());
         }
         for (id, row) in content.table::<Row>().iter() {

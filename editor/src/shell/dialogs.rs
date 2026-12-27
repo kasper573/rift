@@ -7,7 +7,7 @@ use ui::input;
 use ui::menu;
 use ui::theme;
 
-use engine::core::content::valid_name;
+use engine::core::content::{table_of, valid_name};
 use ui::egui::Context;
 use ui::glyph::Mark;
 
@@ -20,7 +20,7 @@ use crate::lists;
 use crate::modal::{CloseThen, ModalDialog, NewGameDialog, PickRowThen};
 use crate::names;
 use crate::rows;
-use crate::rules;
+use crate::rules::{self, ListHome};
 use crate::shell::{self, start};
 use crate::shown::{self, ShownPicker, ShownPickerRow};
 use crate::widgets;
@@ -174,13 +174,16 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                             (group, called)
                         })
                         .collect(),
-                    PickRowThen::UseInstead(_) | PickRowThen::PointTo { .. } => {
-                        things_called(editor, candidates)
-                    }
+                    PickRowThen::UseInstead(_)
+                    | PickRowThen::PointTo { .. }
+                    | PickRowThen::MoveToList(_) => things_called(editor, candidates),
                 };
                 listed.retain(|(_, name)| name.to_lowercase().contains(&needle));
                 if let PickRowThen::MoveInto { above, .. } = &dialog.then {
                     listed.extend(new_group(above, &dialog.search, &listed));
+                }
+                if let PickRowThen::MoveToList(_) = &dialog.then {
+                    listed.extend(new_list(&dialog.search, &listed));
                 }
                 let pickable: Vec<&str> = listed.iter().map(|(key, _)| key.as_str()).collect();
                 let at = dialog
@@ -206,6 +209,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                             PickRowThen::MoveInto { .. } | PickRowThen::MoveNodes { .. } => {
                                 Mark::Folder.into()
                             }
+                            PickRowThen::MoveToList(_) => icons::of_table(&dialog.table),
                             PickRowThen::UseInstead(_) | PickRowThen::PointTo { .. } => {
                                 match rules::table_of_thing(key) {
                                     Some(table) => icons::of_table(table),
@@ -283,6 +287,15 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                 editor.warn(error);
                             }
                         }
+                        PickRowThen::MoveToList(rows) => {
+                            let home = match table_of(&picked) {
+                                Some(_) => ListHome::Known(picked),
+                                None => ListHome::New(picked),
+                            };
+                            if let Err(error) = rules::move_to(editor, &rows, &home) {
+                                editor.warn(error);
+                            }
+                        }
                         PickRowThen::MoveInto { paths, .. } => {
                             if let Err(error) = rows::move_into(editor, &paths, &picked) {
                                 editor.warn(error);
@@ -317,6 +330,13 @@ fn things_called(editor: &mut Editor, paths: Vec<String>) -> Vec<(String, String
         None => (path.clone(), name.clone()),
     };
     named.iter().zip(told).map(apart).collect()
+}
+
+/// The list the name typed makes, where none listed has it.
+fn new_list(typed: &str, listed: &[(String, String)]) -> Option<(String, String)> {
+    let name = typed.trim();
+    let known = (listed.iter()).any(|(_, title)| title.to_lowercase() == name.to_lowercase());
+    (!name.is_empty() && !known).then(|| (name.to_owned(), format!("New list: {name}")))
 }
 
 /// The group the name typed makes, in the folder `above`, where no group listed has it.
