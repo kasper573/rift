@@ -218,10 +218,7 @@ fn shadows_are_laid_anew_as_the_weather_turns_only_once_they_can_tell_it_has() {
             sheet.cover(covered(frame), last);
             sheet.lay(light, in_field(last));
         });
-        let texels = |image: Image| image.data.expect("texels read back");
-        let apart = (texels(shown).into_iter().zip(texels(as_they_are)))
-            .map(|(shown, is)| shown.abs_diff(is))
-            .max();
+        let apart = steps_apart(shown, as_they_are);
         assert!(
             apart <= Some(2),
             "frame {frame}: the shadows are {apart:?} steps from the clouds' own"
@@ -233,6 +230,56 @@ fn shadows_are_laid_anew_as_the_weather_turns_only_once_they_can_tell_it_has() {
         "laid {} times over {FRAMES} frames, {often:?} frames apart at the least",
         laid.len()
     );
+}
+
+/// A sky that gives way to another at once, as where an area is left for another, leaves none of its
+/// shadows on the ground, though the two are alike wherever the new one's cover is told.
+#[test]
+fn a_sky_that_gives_way_to_another_leaves_none_of_its_shadows() {
+    const PATCH: f64 = 500.0;
+    let clear = Cover::default();
+    let storm = Cover {
+        clouds: 1.0,
+        water: 1.0,
+    };
+    let patched = |spacing: f64, columns: usize, covers: Vec<Cover>| CloudCover {
+        first: Pos::new(0.0, 0.0),
+        spacing: Meters(spacing),
+        columns,
+        covers,
+    };
+    let storm_between = patched(
+        PATCH,
+        3,
+        vec![
+            clear, storm, clear, storm, storm, storm, clear, storm, clear,
+        ],
+    );
+    let skies = [
+        ("a sky covered alike", CloudCover::even(clear)),
+        ("wider patches", patched(2.0 * PATCH, 2, vec![clear; 4])),
+    ];
+    let gpu = gpu::exclusive();
+    let mut sky = Sky::drawn_by(&gpu);
+    let light = sun_transform(Degrees(52.0), Degrees(215.0), Vec2::ZERO, Meters(2.0));
+    let origin = clouds::in_field(Pos::new(0.0, 0.0), DVec2::ZERO, Vec2::ZERO);
+    for (what, next) in skies {
+        for cover in [&storm_between, &next] {
+            let mut sheet = sky.sheet();
+            sheet.cover(cover.clone(), DVec2::ZERO);
+            sheet.lay(light, origin);
+        }
+        let shown = sky.shadows();
+        let as_they_are = sky.laid_afresh(|sheet| {
+            sheet.cover(next, DVec2::ZERO);
+            sheet.lay(light, origin);
+        });
+        assert_eq!(
+            steps_apart(shown, as_they_are),
+            Some(0),
+            "{what} after a storm between its points"
+        );
+    }
 }
 
 /// Each stretch of ground lies under its own region's clouds, wherever the camera looks: over an
@@ -440,6 +487,14 @@ impl Sky {
 /// What the GPU's pictures read back as, by the readback that asked for each.
 #[derive(Resource, Default)]
 struct Read(Vec<(Entity, Vec<u8>)>);
+
+/// The most steps of their format that a texel of `shown` is from the same one of `other`.
+fn steps_apart(shown: Image, other: Image) -> Option<u8> {
+    let texels = |image: Image| image.data.expect("texels read back");
+    (texels(shown).into_iter().zip(texels(other)))
+        .map(|(shown, other)| shown.abs_diff(other))
+        .max()
+}
 
 /// The shadows' texture at `uv`, blended between its texels as the light reads it.
 fn texel(image: &Image, uv: Vec2) -> f32 {

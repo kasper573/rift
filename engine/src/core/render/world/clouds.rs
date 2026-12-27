@@ -123,7 +123,10 @@ impl CloudLook {
         let darkest = self.fair_shade.max(self.storm_shade);
         let by_clouds = thickens * (self.full_cover - self.clear_sky).abs() * darkest;
         let by_water = thickens * WATER_EDGES * (self.storm_shade - self.fair_shade).abs();
-        now.points().all(|at| {
+        let [columns, rows] = was.lines_with(now);
+        let mut crossings =
+            (rows.iter()).flat_map(|&y| columns.iter().map(move |&x| Pos::new(x, y)));
+        crossings.all(|at| {
             let (was, now) = (was.at(at), now.at(at));
             let shade = (now.clouds - was.clouds).abs() * by_clouds
                 + (now.water - was.water).abs() * by_water;
@@ -416,15 +419,24 @@ impl CloudCover {
         }
     }
 
-    /// The places its points lie at, row by row.
-    fn points(&self) -> impl Iterator<Item = Pos<Meters>> {
-        (0..self.covers.len()).map(|index| {
-            let (column, row) = (index % self.columns, index / self.columns);
-            Pos::new(
-                self.first.x + column as f64 * self.spacing.0,
-                self.first.y + row as f64 * self.spacing.0,
-            )
-        })
+    /// Where the columns and the rows of the points of both covers lie. Each cover is blended evenly
+    /// between its own, and past them as at its edge, so whatever the two differ by anywhere, they
+    /// differ by as much where one of these columns crosses one of these rows.
+    fn lines_with(&self, other: &CloudCover) -> [Vec<f64>; 2] {
+        let lines = |first: fn(&CloudCover) -> f64, count: fn(&CloudCover) -> usize| {
+            let of = |cover: &CloudCover| {
+                let (first, spacing) = (first(cover), cover.spacing.0);
+                (0..count(cover)).map(move |line| first + line as f64 * spacing)
+            };
+            let mut lines: Vec<f64> = of(self).chain(of(other)).collect();
+            lines.sort_by(f64::total_cmp);
+            lines.dedup();
+            lines
+        };
+        [
+            lines(|cover| cover.first.x, |cover| cover.columns),
+            lines(|cover| cover.first.y, CloudCover::rows),
+        ]
     }
 
     /// How many rows of points the grid holds.
@@ -541,10 +553,10 @@ impl Laid {
         let travelled = f64::from(self.light.translation.distance(light.translation))
             + self.origin.distance(origin) * CLOUD_TILE.0;
         self.look == reading.look
-            && self.look.shades_alike(&self.cover, &reading.cover)
             && self.light.scale.x == light.scale.x
             && slip < span / SHADOWS as f32
             && travelled < RELAID_SHARE * f64::from(span)
+            && self.look.shades_alike(&self.cover, &reading.cover)
     }
 }
 
