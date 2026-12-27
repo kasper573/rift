@@ -113,7 +113,7 @@ pub(super) struct Instances {
 
 /// What a scenery's instances are stood by that follows from its area and the content alone, all of
 /// it made anew by [`Made::of`] whenever either changes.
-struct Made {
+pub(super) struct Made {
     /// Which of the area's prop sources reach each chunk, for the lots worked out off the frame.
     filed: Arc<SourcesByChunk>,
     /// How big the model of every prop the area stands is, placed or scattered, as the content
@@ -134,42 +134,86 @@ struct Made {
     doors: Doors,
 }
 
-/// What of a scenery's instances stands on through a change of what they are made from: nothing
-/// for one that stood nothing yet.
+/// What of a scenery's instances what they are next made of an area goes on from: nothing for one
+/// that stood nothing yet.
 #[derive(Default)]
-struct Outlasting {
-    looks: HashMap<PropId, LookFromAbove>,
+pub(super) struct Outlasting {
     cuts: Arc<CutRows>,
     built: Arc<BuiltRows>,
-    /// How far the leaves of doors stand turned, by their sources' places as they are now.
-    turned: HashMap<u32, f32>,
     /// What the lots standing draw.
     drawn: HashSet<Drawn>,
+    /// The props whose models are held.
+    models: Vec<PropId>,
+}
+
+impl Outlasting {
+    /// What the instances hold of `content`, the content they stand. A lot may stand on that draws
+    /// a prop the content lacks, which nothing of it can be made of otherwise.
+    pub(super) fn held(&self, content: &Content) -> Held {
+        let table = content.table::<PropDef>();
+        let defs = (self.models.iter()).filter_map(|prop| Some((*prop, table.get(*prop)?)));
+        let mut held = Held::default();
+        for (prop, def) in defs {
+            held.props.insert(prop);
+            held.materials.extend(def.materials.values());
+        }
+        held.materials
+            .extend(self.built.materials.values().flatten());
+        held
+    }
 }
 
 impl Made {
-    fn of(content: &Content, area: &Area, before: Outlasting) -> Made {
+    /// What the instances of `area` are stood by, no look from above known yet and every door shut.
+    pub(super) fn of(content: &Content, area: &Area, before: &Outlasting) -> Made {
         let Outlasting {
-            looks,
-            cuts,
-            built,
-            turned,
-            drawn,
+            cuts, built, drawn, ..
         } = before;
+        // What the area before is drawn by may come to be drawn while this is made.
+        let cut_drawn = |row| drawn.contains(&Drawn::Cut(row)) || cuts.of_area.contains(&row);
+        let built_drawn = |row| drawn.contains(&Drawn::Built(row)) || built.of_area.contains(&row);
         Made {
             filed: area.sources_by_chunk.clone(),
             sizes: sizes_of(content, &area.prop_kinds),
-            looks_asked: looks_to_ask(content, &area.prop_kinds, |prop| !looks.contains_key(&prop)),
-            looks,
+            looks: HashMap::default(),
+            looks_asked: looks_to_ask(content, &area.prop_kinds),
             leafed: Arc::new(leafed_among(content)),
-            cuts: Arc::new(CutRows::following(&cuts, area, |row| {
-                drawn.contains(&Drawn::Cut(row))
-            })),
-            built: Arc::new(BuiltRows::following(&built, (content, area), |row| {
-                drawn.contains(&Drawn::Built(row))
-            })),
-            doors: Doors::of(content, area, turned),
+            cuts: Arc::new(CutRows::following(cuts, area, cut_drawn)),
+            built: Arc::new(BuiltRows::following(built, (content, area), built_drawn)),
+            doors: Doors::of(content, area),
         }
+    }
+
+    /// Takes over from `last` what stands on, the looks but of the props that are `otherwise` and
+    /// each door's leaf as far as it stands turned, its source now where `moved` tells, and lets
+    /// go of the rows only the area before was drawn at but those `drawn` still.
+    fn take_over(
+        &mut self,
+        last: Made,
+        otherwise: &MadeOtherwise,
+        drawn: impl Fn(Drawn) -> bool,
+        moved: impl Fn(u32) -> Option<u32>,
+    ) {
+        let known = |prop: PropId| {
+            let look = last.looks.get(&prop);
+            look.filter(|_| !otherwise.props.contains(&prop))
+        };
+        let looks = &mut self.looks;
+        self.looks_asked.retain(|(prop, _)| match known(*prop) {
+            Some(look) => {
+                looks.insert(*prop, *look);
+                false
+            }
+            None => true,
+        });
+        Arc::make_mut(&mut self.cuts).keep(|row| drawn(Drawn::Cut(row)));
+        Arc::make_mut(&mut self.built).keep(|row| drawn(Drawn::Built(row)));
+        let turned = last.doors.turned.into_iter();
+        let turned = turned.filter_map(|(source, angle)| Some((moved(source)?, angle)));
+        let doors = &self.doors.doors;
+        self.doors.turned = turned
+            .filter(|(source, _)| doors.contains_key(source))
+            .collect();
     }
 }
 
@@ -246,7 +290,7 @@ impl Instances {
         Instances {
             arena: InstanceArena::new(room_in(world)),
             copies: Arc::new(CopyRows::following(&CopyRows::default(), copies, |_| false)),
-            made: Made::of(content, area, Outlasting::default()),
+            made: Made::of(content, area, &Outlasting::default()),
             canopy: CanopyLaying::default(),
             cut_models: HashMap::default(),
             built_models: HashMap::default(),
@@ -265,19 +309,14 @@ impl Instances {
         }
     }
 
-    /// What the instances hold of `content`, the content they stand. A lot may stand on that draws
-    /// a prop the content lacks, which nothing of it can be made of otherwise.
-    pub(super) fn held(&self, content: &Content) -> Held {
-        let table = content.table::<PropDef>();
-        let defs = (self.models.keys()).filter_map(|prop| Some((*prop, table.get(*prop)?)));
-        let mut held = Held::default();
-        for (prop, def) in defs {
-            held.props.insert(prop);
-            held.materials.extend(def.materials.values());
+    /// What of these the next made of an area goes on from.
+    pub(super) fn outlasting(&self) -> Outlasting {
+        Outlasting {
+            cuts: self.made.cuts.clone(),
+            built: self.made.built.clone(),
+            drawn: self.dressing.lots.keys().copied().collect(),
+            models: self.models.keys().copied().collect(),
         }
-        held.materials
-            .extend(self.made.built.materials.values().flatten());
-        held
     }
 
     /// What the instances of `content` hold beside what they have the world draw, told piece by
@@ -382,36 +421,22 @@ impl Instances {
             .collect()
     }
 
-    /// Takes in the area's prop sources changed, the props they stood standing until what
-    /// replaces them does: the lots of props on the stretches of its ground in `touched` stand
+    /// Takes in the area's prop sources changed, by what was `made` of the area as it is now, the
+    /// props they stood standing until what replaces them does: the lots of props on the stretches of its ground in `touched` stand
     /// anew, and every other lot keeps standing, each of its props standing for the source
     /// `moved` tells, by its place before. What is `otherwise` is drawn so once it can be, in the
     /// dress it had until then.
     pub(super) fn sources_changed(
         &mut self,
-        content: &Content,
-        area: &Area,
+        ground: Rect<Meters>,
+        made: Made,
         touched: &[Rect<Meters>],
         otherwise: &MadeOtherwise,
         moved: impl Fn(u32) -> Option<u32>,
     ) {
-        let ground = area.size.bounds();
-        let made = &mut self.made;
-        let before = Outlasting {
-            looks: std::mem::take(&mut made.looks)
-                .into_iter()
-                .filter(|(prop, _)| {
-                    area.prop_kinds.binary_search(prop).is_ok() && !otherwise.props.contains(prop)
-                })
-                .collect(),
-            cuts: made.cuts.clone(),
-            built: made.built.clone(),
-            turned: (made.doors.turned.iter())
-                .filter_map(|(&source, &angle)| Some((moved(source)?, angle)))
-                .collect(),
-            drawn: self.dressing.lots.keys().copied().collect(),
-        };
-        *made = Made::of(content, area, before);
+        let last = std::mem::replace(&mut self.made, made);
+        let lots = &self.dressing.lots;
+        (self.made).take_over(last, otherwise, |drawn| lots.contains_key(&drawn), &moved);
         let (built, cuts) = (&self.made.built, &self.made.cuts);
         self.dressing.redress(|drawn| match drawn {
             Drawn::Prop(prop) | Drawn::Leaf(prop) => otherwise.props.contains(&prop),
@@ -775,13 +800,15 @@ impl CopyRows {
 /// The row each shape the area's buildings build is drawn at, kept for as long as the shape is
 /// among the area's or a lot standing draws it: a lot that stands on through a change of the
 /// area draws what it drew.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct BuiltRows {
     rows: HashMap<BuiltKey, u32>,
     shapes: HashMap<u32, Arc<BuiltShape>>,
     /// The materials each shape is drawn in: a shape drawn on may be of kinds the content of now
     /// lacks, so it can't be asked again.
     materials: HashMap<u32, Vec<MaterialId>>,
+    /// The rows of the area's own shapes.
+    of_area: HashSet<u32>,
 }
 
 impl BuiltRows {
@@ -820,11 +847,21 @@ impl BuiltRows {
             shapes.insert(free, shape.clone());
             materials.insert(free, shape.materials(content));
         }
+        let of_area = rows.iter().filter(|(key, _)| wanted.contains(*key));
         BuiltRows {
+            of_area: of_area.map(|(_, row)| *row).collect(),
             rows,
             shapes,
             materials,
         }
+    }
+
+    /// Lets go of the rows of no shape of the area but those `drawn`.
+    fn keep(&mut self, drawn: impl Fn(u32) -> bool) {
+        let kept = |row: u32| self.of_area.contains(&row) || drawn(row);
+        self.rows.retain(|_, row| kept(*row));
+        self.shapes.retain(|row, _| kept(*row));
+        self.materials.retain(|row, _| kept(*row));
     }
 
     /// How wide the widest of the shapes is.
@@ -839,7 +876,7 @@ impl BuiltRows {
 /// The row each of the area's cut walls is drawn at, kept for as long as the cut is among the
 /// area's or a lot standing draws it: a lot that stands on through a change of the area draws
 /// what it drew.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CutRows {
     models: HashMap<u32, CutModel>,
     /// The row of each of the area's cuts, by its place among them.
@@ -877,6 +914,13 @@ impl CutRows {
             })
             .collect();
         CutRows { models, of_area }
+    }
+
+    /// Lets go of the rows of no cut of the area but those `drawn`.
+    fn keep(&mut self, drawn: impl Fn(u32) -> bool) {
+        let of_area = &self.of_area;
+        self.models
+            .retain(|row, _| of_area.contains(row) || drawn(*row));
     }
 }
 
@@ -1903,16 +1947,10 @@ fn sizes_of(content: &Content, props: &[PropId]) -> Extents {
     )
 }
 
-/// Each of `props` of `content` still `unknown`, with the key how its kind is seen from above is
-/// kept under.
-fn looks_to_ask(
-    content: &Content,
-    props: &[PropId],
-    unknown: impl Fn(PropId) -> bool,
-) -> Vec<(PropId, DerivedKey)> {
+/// Each of `props` of `content`, with the key how its kind is seen from above is kept under.
+fn looks_to_ask(content: &Content, props: &[PropId]) -> Vec<(PropId, DerivedKey)> {
     props
         .iter()
-        .filter(|&&prop| unknown(prop))
         .map(|&prop| (prop, PropKinds::key(content, prop)))
         .collect()
 }
@@ -2536,8 +2574,8 @@ struct Door {
 }
 
 impl Doors {
-    /// The doors of `area`, each leaf `turned` as far as it stood.
-    fn of(content: &Content, area: &Area, mut turned: HashMap<u32, f32>) -> Doors {
+    /// The doors of `area`, every leaf shut.
+    fn of(content: &Content, area: &Area) -> Doors {
         let doors: HashMap<u32, Door> = area
             .door_leaves
             .iter()
@@ -2583,11 +2621,10 @@ impl Doors {
                 }
             }
         }
-        turned.retain(|source, _| doors.contains_key(source));
         Doors {
             doors,
             by_cell,
-            turned,
+            turned: HashMap::default(),
         }
     }
 

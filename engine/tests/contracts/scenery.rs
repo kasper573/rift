@@ -26,6 +26,7 @@ use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::render::{RenderOrigin, View};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::core::work::Work;
 use engine::systems::area::scenery::{Eyes, Restood, ShapedGround, Sight};
 use engine::systems::area::{self, Area, AreaDef, PropDef, scenery};
 use serde_json::json;
@@ -228,6 +229,59 @@ pub fn settle(app: &mut App, done: impl FnMut(&mut App) -> bool) {
     }
 }
 
+/// A run of edits, each made while the scenery works out the one before, shows every one of them in
+/// its turn and ends on the last: none keeps the scenery from the others, however fast they come.
+/// Only one drawn by code the world has since replaced is passed over, for the last, as the world
+/// holds the shaders of one game alone.
+#[test]
+fn a_run_of_edits_shows_each_in_turn_and_ends_on_the_last() {
+    let field = |at: u32, code: u32| {
+        let tuft = json!({ "type": "thing", "prop": path("prop", "tuft"), "at": { "x": 8 + at, "y": 8.0 } });
+        let size = ground::GroundSize {
+            width: 128,
+            height: ground::MIN_SIDE,
+        };
+        let mut lies = Heightfield::new(size, testkit::HEIGHTS);
+        lies.set_samples((0, 0), 8, 8, |_, _| Some(Meters(f64::from(at))));
+        let blank = COVER.spec().blank;
+        let source = format!("{blank}\nconst EDITED: u32 = {code}u;\n");
+        strewn_field(SOWN, &Map::open(128, 16), json!([tuft]))
+            .ground("field", &lies)
+            .shader_of("meadow", COVER, &source)
+    };
+    let shown_of = |recoded: bool| {
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let (mut app, area) = client(field(0, 0), folder.path());
+        let mut stood = stand(&mut app, &area);
+        let edits = (1..=4).map(|edit| {
+            let folder = tempfile::tempdir().expect("a scratch folder");
+            let game = field(edit, if recoded { edit } else { 0 });
+            let (content, area) = picture(game, folder.path());
+            (content, area, folder)
+        });
+        let edits: Vec<_> = edits.collect();
+        let mut shown = Vec::new();
+        let last = edits.last().expect("an edit");
+        for (content, area, _) in edits.iter().chain(std::iter::repeat_n(last, 2)) {
+            app.insert_resource(content.clone());
+            app.update();
+            scenery::restand(app.world_mut(), &mut stood, content, area);
+            let stands = scenery::standing_of(app.world(), stood).expect("it stands");
+            let edit = (edits.iter()).position(|(_, area, _)| Arc::ptr_eq(area, stands));
+            if let Some(edit) = edit.filter(|edit| shown.last() != Some(edit)) {
+                shown.push(edit);
+            }
+            let work = app.world().resource::<Work>();
+            while work.at_rest().is_none() {
+                std::thread::yield_now();
+            }
+        }
+        shown
+    };
+    assert_eq!(shown_of(false), [0, 1, 2, 3]);
+    assert_eq!(shown_of(true), [3]);
+}
+
 /// What stands of an area follows the view: its props and the copies its covers strew stand in
 /// the scenery's arena chunk by chunk as the view reaches them, counted as missing until they do,
 /// and the blades they grow stand within the view's reach; all go as the view leaves them behind.
@@ -385,9 +439,8 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     }
     let (content, edited) = picture(field(edited_scene), edited_folder.path());
     assert_eq!(
-        scenery::restand(app.world_mut(), &mut stood, &content, &edited),
-        Restood::Stood,
-        "the ground of the two is the same"
+        restand(&mut app, &mut stood, &content, &edited),
+        Restood::Stood
     );
     app.update();
     assert_eq!(

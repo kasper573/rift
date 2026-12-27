@@ -49,6 +49,17 @@ pub struct StandingScene {
     outlined: [Option<(u64, u64)>; 2],
 }
 
+/// What came of asking a scene to stand a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    /// It stands what it stood.
+    AsBefore,
+    /// Another area stands than before.
+    Another,
+    /// What stood stands on, one stood anew coming to stand beside it.
+    Coming,
+}
+
 struct Stood {
     scenery: Scenery,
     area: Arc<Area>,
@@ -73,14 +84,14 @@ impl StandingScene {
         self.stood.as_ref().map(|stood| &stood.area)
     }
 
-    /// Stands `area` as the scene now pictures it, in place of what stood for an earlier picture;
-    /// whether it stands, which waits on what the two stand alike being worked out when what stood
-    /// is kept, and when it stands anew on its shaders and on its showing what the view does.
-    pub fn stand(&mut self, world: &mut World, area: &Arc<Area>, content: &Content) -> bool {
+    /// Stands `area` as the scene now pictures it, in place of what stood for an earlier picture:
+    /// what of it came to stand by now. What was set out to stand comes to, whatever is pictured
+    /// since, so a picture between may stand first; one that takes in what stood waits on what the
+    /// two stand alike being worked out, one stood anew on its shaders and on its showing what the
+    /// view does.
+    pub fn stand(&mut self, world: &mut World, area: &Arc<Area>, content: &Content) -> Stands {
         if let Some(coming) = self.coming.take() {
-            if !Arc::ptr_eq(&coming.area, area) {
-                scenery::despawn(world, coming.scenery);
-            } else if scenery::shows_view(world, coming.scenery) {
+            if scenery::shows_view(world, coming.scenery) {
                 world
                     .entity_mut(coming.scenery.root)
                     .insert(Visibility::Inherited);
@@ -88,32 +99,28 @@ impl StandingScene {
                     scenery::despawn(world, old.scenery);
                 }
                 self.outlined = [None, None];
-                return true;
-            } else {
-                self.coming = Some(coming);
-                return false;
+                return Stands::Another;
             }
-        }
-        if self
-            .stood
-            .as_ref()
-            .is_some_and(|stood| Arc::ptr_eq(&stood.area, area))
-        {
-            return true;
+            self.coming = Some(coming);
+            return Stands::AsBefore;
         }
         if let Some(stood) = self.stood.as_mut() {
             match scenery::restand(world, &mut stood.scenery, content, area) {
-                Restood::Stood => {
-                    stood.area = area.clone();
+                Restood::Stood | Restood::Between => {
+                    let stands = scenery::standing_of(world, stood.scenery);
+                    let Some(stands) = stands.filter(|area| !Arc::ptr_eq(area, &stood.area)) else {
+                        return Stands::AsBefore;
+                    };
+                    stood.area = stands.clone();
                     self.outlined = [None, None];
-                    return true;
+                    return Stands::Another;
                 }
-                Restood::Standing => return false,
+                Restood::Standing => return Stands::AsBefore,
                 Restood::Anew => {}
             }
         }
         if !scenery::shaders_ready(world, content, area) {
-            return false;
+            return Stands::AsBefore;
         }
         let scenery = scenery::spawn(
             world,
@@ -129,11 +136,11 @@ impl StandingScene {
         if self.stood.is_some() {
             world.entity_mut(scenery.root).insert(Visibility::Hidden);
             self.coming = Some(anew);
-            return false;
+            return Stands::Coming;
         }
         self.outlined = [None, None];
         self.stood = Some(anew);
-        true
+        Stands::Another
     }
 
     /// What stands, shown or coming.

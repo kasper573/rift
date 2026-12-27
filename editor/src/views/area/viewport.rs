@@ -65,7 +65,7 @@ use ui::egui;
 use super::camera::{OrbitCamera, view_from};
 use super::in_hand::{AskedInHand, StandingInHand};
 use super::overlays::OutlineSet;
-use super::render_sync::{StagePick, StandingScene};
+use super::render_sync::{StagePick, StandingScene, Stands};
 use crate::app::Editor;
 use crate::stage::live::{LivePop, LiveShown};
 use crate::tabs::EditorPage;
@@ -706,12 +706,14 @@ impl RenderedView {
             camera.insert(camera::lens(lens, self.size[0], self.size[1]));
         }
         let area = request.picture.area.clone();
-        let anew = self
-            .scene
-            .area()
-            .is_none_or(|stood| !Arc::ptr_eq(stood, &area));
         let stands = self.scene.stand(world, &area, &request.content);
-        if stands && anew {
+        if stands == Stands::Coming && request.stroke.is_some() {
+            // What comes stands on its area's own ground until the stroke is laid on it too.
+            self.shaped = None;
+        }
+        if stands == Stands::Another
+            && let Some(area) = self.scene.area().cloned()
+        {
             // The last hold goes only once the next is made, which finds what both hold at hand.
             let (last, laid_on) = (self.under_laid.take(), area.clone());
             let holding = async move {
@@ -720,7 +722,6 @@ impl RenderedView {
                 held
             };
             self.under_laid = Some(world.resource::<Work>().spawn(&HOLDING_GROUND, holding));
-            self.shaped = None;
             world.entity_mut(self.root).insert(ground_of(&area));
         }
         let daylight = request.hour.map_or(Daylight::Fixed, Daylight::Hour);

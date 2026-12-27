@@ -34,8 +34,8 @@ pub use props::{BuiltShown, ShowsBuilt, ShowsProp, compiled_looks, extent_of, pl
 use alone::{LightStands, Near, StoodAlone};
 use covers::Covers;
 use grass::Grass;
-use instances::Instances;
-use made_from::{Held, MadeOtherwise, SceneryParts, Sources};
+use instances::{Instances, Made, Outlasting};
+use made_from::{MadeOtherwise, SceneryParts, Sources};
 use plan::{KEEP_SHARE, Plan, Planner};
 use props::Acts;
 use resting::Resting;
@@ -105,11 +105,12 @@ use crate::core::render::{CameraRig, Look, View, camera};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, MeterSize, Meters};
+use crate::core::vfx::VfxShaderId;
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::render as vfx_render;
 use crate::core::vfx::shader::ShaderUse;
 use crate::core::vfx::uniform::SiteUniform;
-use crate::core::work::{self, Work, WorkKind, WorkStep, WorkTask};
+use crate::core::work::{self, OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
 use crate::systems::build::Indoors;
@@ -256,6 +257,7 @@ pub fn spawn(
         paint: area.paint.clone(),
         liquid: area.liquid.clone(),
         liquid_map: area.liquid_map.clone(),
+        laid_over: None,
         grown: area.grown_lately.clone(),
         terrains: area.terrains.clone(),
         liquids: area.liquids.clone(),
@@ -495,12 +497,14 @@ pub fn unseen(world: &mut World, scenery: Scenery) {
     }
 }
 
-/// How a scenery asked to stand an area in place of the one it stands comes to: standing it,
-/// still working out what both stand alike while it goes on standing the one it stood, or not at
-/// all, as only standing anew takes in what the two differ in.
+/// How a scenery asked to stand an area in place of the one it stands comes to: standing it, an
+/// area asked for before it having come to stand while it is worked out in turn, still working one
+/// out while it goes on standing the one it stood, or not at all, as only standing anew takes in
+/// what the two differ in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Restood {
     Stood,
+    Between,
     Standing,
     Anew,
 }
@@ -508,12 +512,14 @@ pub enum Restood {
 /// Stands `area`, read from `content`, in place of the area `scenery` stands, keeping all both
 /// stand alike: the props of every chunk where none moved, came or went, the ground and what
 /// grows on it wherever its tiles hold what they held, its liquids, and the lights while none
-/// changed. It stands at once where all that tells the two grounds apart is in memory, as after an
-/// edit; else what both stand alike is worked out off the frame, as the ground is read for it, and
-/// until it is, the scenery stands what it stood, as it does until a shader the new one is drawn
-/// by is compiled. What is made of a thing beyond the area that says otherwise now is made again of
-/// it. Anew, changing nothing, when the two differ in what only standing anew takes in: the
-/// ground's size, what paints all of it by its lie, or which props, materials or models there are.
+/// changed. What both stand alike is worked out off the frame, and until it is, the scenery stands
+/// what it stood, as it does until a shader the new one is drawn by is compiled. An area being
+/// worked out comes to stand whatever is asked for meanwhile, and the one asked for by then is
+/// worked out next: however fast they follow one another, the scenery goes on after them. A ground
+/// laid over the area's stays until another is laid. What is made of a thing beyond the area that
+/// says otherwise now is made again of it. Anew, changing nothing, when the two differ in what only
+/// standing anew takes in: the ground's size, what paints all of it by its lie, or which props,
+/// materials or models there are.
 pub fn restand(
     world: &mut World,
     scenery: &mut Scenery,
@@ -525,57 +531,106 @@ pub fn restand(
             return Restood::Anew;
         };
         if Arc::ptr_eq(&streaming.area, area) {
+            streaming.restanding = None;
             return Restood::Stood;
         }
-        let being_worked_out =
-            (streaming.restanding.take()).filter(|restanding| Arc::ptr_eq(&restanding.area, area));
-        let worked_out = match being_worked_out {
-            Some(mut restanding) => match check_ready(&mut restanding.task) {
-                Some(worked_out) => worked_out,
-                None => {
-                    streaming.restanding = Some(restanding);
-                    return Restood::Standing;
-                }
-            },
-            None if ground_at_hand(streaming, ShapedGround::of(area)) => {
-                Restand::of(Earlier::of(streaming), content, area)
-            }
-            None => {
-                streaming.restanding = Some(Restanding::begin(streaming, content, area));
-                return Restood::Standing;
-            }
-        };
-        let Some(kept) = worked_out else {
-            return Restood::Anew;
-        };
-        if !kept.holds(streaming) {
+        let Some(mut restanding) = streaming.restanding.take() else {
             streaming.restanding = Some(Restanding::begin(streaming, content, area));
             return Restood::Standing;
-        }
-        if !shaders_ready(world, content, area) {
+        };
+        let latest = Arc::ptr_eq(&restanding.area, area);
+        let drawn_by = match restanding.making.made() {
+            None => {
+                streaming.restanding = Some(restanding);
+                return Restood::Standing;
+            }
+            Some(None) => return Restood::Anew,
+            Some(Some(worked_out)) => &worked_out.drawn_by,
+        };
+        if !ready(world, &restanding.content, drawn_by.iter().copied()) {
+            // The world holds the shaders of one content: those of an earlier never come.
+            streaming.restanding = Some(if latest {
+                restanding
+            } else {
+                Restanding::begin(streaming, content, area)
+            });
             return Restood::Standing;
         }
-        kept.stand(world, (scenery, streaming), content, area);
-        Restood::Stood
+        let Restanding {
+            content: of,
+            area: comes,
+            making: Making::Made(Some(worked_out)),
+        } = restanding
+        else {
+            return Restood::Anew;
+        };
+        worked_out.stand(world, (scenery, streaming), &of, &comes);
+        if latest {
+            return Restood::Stood;
+        }
+        streaming.restanding = Some(Restanding::begin(streaming, content, area));
+        Restood::Between
     })
 }
 
-/// What a scenery keeps of the area it stands while it comes to stand another, being worked out.
+/// The area `scenery` stands.
+pub fn standing_of(world: &World, scenery: Scenery) -> Option<&Arc<Area>> {
+    let streaming = world.resource::<Streams>().0.get(&scenery.root)?;
+    Some(&streaming.area)
+}
+
+/// An area a scenery is coming to stand in place of the one it stands, being worked out.
 struct Restanding {
+    content: Content,
     area: Arc<Area>,
-    task: WorkTask<Option<Restand>>,
+    making: Making<Option<Restand>>,
 }
 
 impl Restanding {
     fn begin(streaming: &Streaming, content: &Content, area: &Arc<Area>) -> Restanding {
         let earlier = Earlier::of(streaming);
-        let (content, area_now) = (content.clone(), area.clone());
+        let (of, comes) = (content.clone(), area.clone());
+        let working_out = off_frame(move |off| Restand::of(earlier, &of, &comes, off));
         Restanding {
+            content: content.clone(),
             area: area.clone(),
-            task: (streaming.work).spawn(&RESTANDING, async move {
-                Restand::of(earlier, &content, &area_now)
-            }),
+            making: Making::Task((streaming.work).spawn(&RESTANDING, working_out)),
         }
+    }
+}
+
+/// The grids the ground of an area is made of.
+#[derive(Clone)]
+struct Grids {
+    heights: Heightfield,
+    paint: PaintMap,
+    liquid: LiquidSurface,
+    liquid_map: LiquidMap,
+}
+
+impl Grids {
+    /// Whether `ground` reads the very files and edits these do.
+    fn are_of(&self, ground: ShapedGround) -> bool {
+        self.heights.shares_sources(ground.heights)
+            && self.paint.shares_sources(ground.paint)
+            && self.liquid.shares_sources(ground.liquid)
+            && self.liquid_map.shares_sources(ground.liquid_map)
+    }
+}
+
+/// A ground laid over the one of the area a scenery stands, as a stroke shapes it.
+struct LaidOver {
+    /// The area's own.
+    own: Grids,
+    /// Where the two may read otherwise.
+    apart: Vec<Rect<Meters>>,
+}
+
+impl LaidOver {
+    fn reaching(mut self, further: &[Rect<Meters>]) -> LaidOver {
+        let all = self.apart.iter().chain(further).copied();
+        self.apart = all.reduce(|a, b| a.union(&b)).into_iter().collect();
+        self
     }
 }
 
@@ -583,23 +638,19 @@ impl Restanding {
 struct Earlier {
     content: Content,
     area: Arc<Area>,
-    heights: Heightfield,
-    paint: PaintMap,
-    liquid: LiquidSurface,
-    liquid_map: LiquidMap,
-    held: Held,
+    /// The area's own ground, whatever is laid over it.
+    ground: Grids,
+    instances: Outlasting,
 }
 
 impl Earlier {
     fn of(streaming: &Streaming) -> Earlier {
+        let own = streaming.laid_over.as_ref().map(|laid| laid.own.clone());
         Earlier {
             content: streaming.content.clone(),
             area: streaming.area.clone(),
-            heights: streaming.heights.clone(),
-            paint: streaming.paint.clone(),
-            liquid: streaming.liquid.clone(),
-            liquid_map: streaming.liquid_map.clone(),
-            held: streaming.instances.held(&streaming.content),
+            ground: own.unwrap_or_else(|| streaming.grids()),
+            instances: streaming.instances.outlasting(),
         }
     }
 }
@@ -629,11 +680,12 @@ fn same_terrains(
 /// worked out of what reads the same, where the ground changed, and which prop sources changed.
 struct Restand {
     earlier: Earlier,
-    heights: Heightfield,
-    paint: PaintMap,
-    liquid: LiquidSurface,
-    liquid_map: LiquidMap,
+    ground: Grids,
     changed: Vec<Rect<Meters>>,
+    /// What the instances are stood by.
+    made: Made,
+    /// The shaders it is drawn by.
+    drawn_by: HashSet<VfxShaderId>,
     /// Where each of the prop sources stood stands among those to stand, where it stands alike.
     moved: Vec<Option<u32>>,
     touched: Vec<Rect<Meters>>,
@@ -648,7 +700,7 @@ struct Restand {
 impl Restand {
     /// What `earlier` keeps to stand `area` of `content`: none when only standing anew takes in
     /// what the two differ in.
-    fn of(earlier: Earlier, content: &Content, area: &Area) -> Option<Restand> {
+    fn of(earlier: Earlier, content: &Content, area: &Area, _: &OffFrame) -> Option<Restand> {
         let was = &earlier.content;
         let hashes = (
             &was.built::<FileHashes>().0,
@@ -687,18 +739,23 @@ impl Restand {
         if !alike {
             return None;
         }
-        let otherwise = MadeOtherwise::between((was, &before), (content, &now), &earlier.held)?;
-        let (heights, raised) = heights.keeping(&earlier.heights, |key| {
-            tile_alike(&earlier.heights, heights, key, hashes)
+        let otherwise = MadeOtherwise::between(
+            (was, &before),
+            (content, &now),
+            &earlier.instances.held(was),
+        )?;
+        let stood = &earlier.ground;
+        let (heights, raised) = heights.keeping(&stood.heights, |key| {
+            tile_alike(&stood.heights, heights, key, hashes)
         });
-        let (paint, painted) = paint.keeping(&earlier.paint, |key| {
-            tile_alike(&earlier.paint, paint, key, hashes)
+        let (paint, painted) = paint.keeping(&stood.paint, |key| {
+            tile_alike(&stood.paint, paint, key, hashes)
         });
-        let (liquid, flooded) = liquid.keeping(&earlier.liquid, |key| {
-            tile_alike(&earlier.liquid, liquid, key, hashes)
+        let (liquid, flooded) = liquid.keeping(&stood.liquid, |key| {
+            tile_alike(&stood.liquid, liquid, key, hashes)
         });
-        let (liquid_map, filled) = liquid_map.keeping(&earlier.liquid_map, |key| {
-            tile_alike(&earlier.liquid_map, liquid_map, key, hashes)
+        let (liquid_map, filled) = liquid_map.keeping(&stood.liquid_map, |key| {
+            tile_alike(&stood.liquid_map, liquid_map, key, hashes)
         });
         let changed = [raised, painted, flooded, filled].into_iter().flatten();
         let changed = changed.map(as_wide_as_read).collect();
@@ -731,10 +788,16 @@ impl Restand {
             covered: resting.lying_over(area, &over),
             resting,
             otherwise,
-            heights,
-            paint,
-            liquid,
-            liquid_map,
+            made: Made::of(content, area, &earlier.instances),
+            drawn_by: made_from::drawn_by(content, now)
+                .map(|drawn_by| drawn_by.shader)
+                .collect(),
+            ground: Grids {
+                heights,
+                paint,
+                liquid,
+                liquid_map,
+            },
             changed,
             moved,
             touched,
@@ -742,18 +805,8 @@ impl Restand {
         })
     }
 
-    /// Whether `streaming` still stands what this was worked out against.
-    fn holds(&self, streaming: &Streaming) -> bool {
-        Arc::ptr_eq(&streaming.area, &self.earlier.area)
-            && streaming.heights.shares_sources(&self.earlier.heights)
-            && streaming.paint.shares_sources(&self.earlier.paint)
-            && streaming.liquid.shares_sources(&self.earlier.liquid)
-            && streaming
-                .liquid_map
-                .shares_sources(&self.earlier.liquid_map)
-    }
-
-    /// Stands `area` of `content` in `streaming` in place of what it stood.
+    /// Stands `area` of `content` in `streaming` in place of what it stood, on the ground laid over
+    /// the area's where one is: whoever laid it lays the area's again once it is done with.
     fn stand(
         self,
         world: &mut World,
@@ -761,6 +814,13 @@ impl Restand {
         content: &Content,
         area: &Arc<Area>,
     ) {
+        let laid_over = streaming.laid_over.take();
+        let laid_with = laid_over
+            .as_ref()
+            .and_then(|_| streaming.laid_with(content));
+        let stays = laid_with.is_some();
+        let (terrains, liquids) =
+            laid_with.unwrap_or_else(|| (area.terrains.clone(), area.liquids.clone()));
         let mirrored = streaming.mirrored.clone();
         rehang_sky(
             world,
@@ -775,27 +835,46 @@ impl Restand {
             lay_covers(world, streaming, content, area, &self.otherwise.covers);
         }
         if self.otherwise.liquids || streaming.mirrored != mirrored {
-            lay_liquids(world, streaming, content, &area.liquids);
+            lay_liquids(world, streaming, content, &liquids);
         }
-        lay_terrains(world, streaming, content, &area.terrains);
-        streaming.liquids.clone_from(&area.liquids);
-        lay_changed_ground(
-            world,
-            (scenery.root, streaming),
-            ShapedGround {
-                terrains: &area.terrains,
-                heights: &self.heights,
-                paint: &self.paint,
-                liquid: &self.liquid,
-                liquid_map: &self.liquid_map,
-                liquids: &area.liquids,
-            },
-            &self.changed,
-        );
+        lay_terrains(world, streaming, content, &terrains);
+        streaming.liquids = liquids;
+        let grown = match laid_over {
+            Some(laid_over) if stays => {
+                let laid_over = laid_over.reaching(&self.changed);
+                let grown = GrownLately::default();
+                grown.take_in(&area.grown_lately, area.size.bounds(), &laid_over.apart);
+                streaming.laid_over = Some(LaidOver {
+                    own: self.ground,
+                    ..laid_over
+                });
+                Arc::new(grown)
+            }
+            laid_over => {
+                let mut changed = self.changed;
+                changed.extend(laid_over.into_iter().flat_map(|laid_over| laid_over.apart));
+                let Grids {
+                    heights,
+                    paint,
+                    liquid,
+                    liquid_map,
+                } = &self.ground;
+                let ground = ShapedGround {
+                    terrains: &area.terrains,
+                    heights,
+                    paint,
+                    liquid,
+                    liquid_map,
+                    liquids: &area.liquids,
+                };
+                lay_changed_ground(world, (scenery.root, streaming), ground, &changed);
+                area.grown_lately.clone()
+            }
+        };
         let moved = &self.moved;
         streaming.instances.sources_changed(
-            content,
-            area,
+            area.size.bounds(),
+            self.made,
             &self.touched,
             &self.otherwise,
             |source| moved.get(source as usize).copied().flatten(),
@@ -816,7 +895,7 @@ impl Restand {
             std::mem::replace(&mut streaming.content, content.clone()),
             self.earlier,
         );
-        streaming.grown = area.grown_lately.clone();
+        streaming.grown = grown;
         work::drop_off_thread(replaced);
         take_in_alone(world, streaming, scenery.root);
         streaming.unsettle();
@@ -826,8 +905,12 @@ impl Restand {
 /// Whether every shader `area` of `content` is drawn by is compiled, so the scenery can stand
 /// whole: the shaders follow the content into the world a frame behind it.
 pub fn shaders_ready(world: &World, content: &Content, area: &Area) -> bool {
-    made_from::drawn_by(content, SceneryParts::of(area))
-        .all(|drawn_by| vfx_render::shader_ready(world, content, drawn_by.shader))
+    let drawn_by = made_from::drawn_by(content, SceneryParts::of(area));
+    ready(world, content, drawn_by.map(|drawn_by| drawn_by.shader))
+}
+
+fn ready(world: &World, content: &Content, shaders: impl IntoIterator<Item = VfxShaderId>) -> bool {
+    (shaders.into_iter()).all(|shader| vfx_render::shader_ready(world, content, shader))
 }
 
 /// Whether any scenery an eye looks at has yet to stand what its sight takes in.
@@ -1100,6 +1183,8 @@ struct Streaming {
     paint: PaintMap,
     liquid: LiquidSurface,
     liquid_map: LiquidMap,
+    /// The ground above, where it isn't the area's own.
+    laid_over: Option<LaidOver>,
     /// What the area's stands grow on that ground in the chunks asked about lately.
     grown: Arc<GrownLately>,
     /// The terrains whose looks the ground reads, by their place in the paint: the area's, and
@@ -1182,6 +1267,29 @@ impl Streaming {
     fn unsettle(&mut self) {
         self.whole = false;
         self.shown = false;
+    }
+
+    /// The ground it stands on.
+    fn grids(&self) -> Grids {
+        Grids {
+            heights: self.heights.clone(),
+            paint: self.paint.clone(),
+            liquid: self.liquid.clone(),
+            liquid_map: self.liquid_map.clone(),
+        }
+    }
+
+    /// The terrains and the liquids of the ground it stands on as `content` has them: none where
+    /// it lacks any of them.
+    fn laid_with(&self, content: &Content) -> Option<(Vec<TerrainId>, Vec<LiquidId>)> {
+        let terrains = self.terrains.iter();
+        let terrains = terrains.map(|terrain| content.by_path(terrain.path(&self.content)));
+        let liquids = self.liquids.iter();
+        let liquids = liquids.map(|liquid| content.by_path(liquid.path(&self.content)));
+        Some((
+            terrains.collect::<Option<_>>()?,
+            liquids.collect::<Option<_>>()?,
+        ))
     }
 
     /// How the prop at `index` of those that act does, as `content`, the one the world holds,
@@ -2436,7 +2544,8 @@ fn ground_at_hand(streaming: &Streaming, ground: ShapedGround) -> bool {
         && ground.liquid_map.differing_at_hand(&streaming.liquid_map)
 }
 
-/// Lays `scenery`'s ground anew as `ground`, as a stroke shapes it.
+/// Lays `scenery`'s ground anew as `ground`, as a stroke shapes it, which stays whatever area comes
+/// to stand on it until another is laid.
 pub fn lay_ground(world: &mut World, scenery: Scenery, ground: ShapedGround) {
     world.resource_scope(|world, mut streams: Mut<Streams>| {
         if let Some(streaming) = streams.0.get_mut(&scenery.root) {
@@ -2445,7 +2554,13 @@ pub fn lay_ground(world: &mut World, scenery: Scenery, ground: ShapedGround) {
             if ground.liquids != streaming.liquids {
                 lay_liquids(world, streaming, &content, ground.liquids);
             }
-            lay_streamed_ground(world, (scenery.root, streaming), ground);
+            let laid_over = streaming.laid_over.take().unwrap_or_else(|| LaidOver {
+                own: streaming.grids(),
+                apart: Vec::new(),
+            });
+            let changed = lay_streamed_ground(world, (scenery.root, streaming), ground);
+            streaming.laid_over =
+                (!laid_over.own.are_of(ground)).then(|| laid_over.reaching(&changed));
         }
     });
 }
@@ -2524,11 +2639,12 @@ fn lay_liquids(
     streaming.liquids = liquids.to_vec();
 }
 
+/// Lays `ground` as the ground `streaming` stands on: where the two read otherwise.
 fn lay_streamed_ground(
     world: &mut World,
     (root, streaming): (Entity, &mut Streaming),
     ground: ShapedGround,
-) {
+) -> Vec<Rect<Meters>> {
     let was = ShapedGround {
         terrains: &streaming.terrains,
         heights: &streaming.heights,
@@ -2539,6 +2655,7 @@ fn lay_streamed_ground(
     };
     let changed = ground_changed(was, ground);
     lay_changed_ground(world, (root, streaming), ground, &changed);
+    changed
 }
 
 /// The ground where `now` reads otherwise than `was`, as wide as what stands on it reads it.

@@ -23,7 +23,7 @@ use engine::core::units::{Meters, StoreyPos};
 use engine::core::vfx::Stage;
 use engine::core::work::wait_for;
 use engine::systems::area::lighting::AreaLight;
-use engine::systems::area::scenery::{self, PropKinds, Restood};
+use engine::systems::area::scenery::{self, PropKinds, Restood, ShapedGround};
 use engine::systems::area::sky::{Sky, SkyNow};
 use engine::systems::area::stages::{COVER, PROP, RAIN, SKY};
 use engine::systems::area::weather::Wind;
@@ -114,24 +114,6 @@ fn a_scenery_takes_in_what_is_made_and_deleted_and_the_code_it_is_drawn_by() {
 #[test]
 fn a_scenery_takes_in_what_its_things_rest_on_and_stand_in_edited() {
     let at = |prop: &str, x: f64| json!({ "type": "thing", "prop": path("prop", prop), "at": { "x": x, "y": 8.0 } });
-    let raised = |over: std::ops::Range<f64>| {
-        let mut ground = Heightfield::new(
-            ground::GroundSize {
-                width: 128,
-                height: ground::MIN_SIDE,
-            },
-            testkit::HEIGHTS,
-        );
-        let sample = |at: f64| (at * f64::from(ground::SAMPLES_PER_METER)) as u32;
-        let wide = sample(over.end) - sample(over.start);
-        ground.set_samples(
-            (sample(over.start), sample(4.0)),
-            wide,
-            sample(8.0),
-            |_, _| Some(Meters(1.5)),
-        );
-        ground
-    };
     let things = || {
         vec![
             at("rug", RUG),
@@ -214,6 +196,54 @@ fn a_scenery_takes_in_what_its_things_rest_on_and_stand_in_edited() {
         wrong.push("the door placed last stays shut as a body comes to it".to_owned());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A ground laid over the area's, as a stroke shapes it, stays while the scenery takes an edit in,
+/// until another is laid: the area's own then lies as the edit left it, with all that rests on it.
+#[test]
+fn a_ground_laid_over_the_areas_stays_as_the_scenery_takes_an_edit_in() {
+    let lamp = |x: f64| json!([{ "type": "thing", "prop": path("prop", "lamp"), "at": { "x": x, "y": 8.0 } }]);
+    let mut edited = Edited::of(rested(lamp(LAMP)));
+    let lay = |here: &mut Viewed, heights: Option<&Heightfield>| {
+        let area = here.area.clone();
+        let own = ShapedGround::of(&area);
+        let ground = ShapedGround {
+            heights: heights.unwrap_or(own.heights),
+            ..own
+        };
+        scenery::lay_ground(here.app.world_mut(), here.stood, ground);
+        settle(&mut here.app, |app| !scenery::standing(app.world_mut()));
+    };
+    let lies = |here: &Viewed| scenery::told(here.app.world(), here.stood)[0].clone();
+    lay(&mut edited.here, Some(&raised(LAMP - 1.0..LAMP + 1.0)));
+    let laid = lies(&edited.here);
+    let game = rested(lamp(LAMP + 0.5)).ground("field", &raised(SHED - 0.5..SHED + 0.5));
+    let taken = edited.take(game.folder()).expect("the game loads");
+    assert_eq!(taken.restood, Restood::Stood);
+    assert_eq!(lies(&edited.here), laid);
+    lay(&mut edited.here, None);
+    let apart = edited.here.shown().apart(&edited.shown);
+    assert!(apart.is_empty(), "{apart:#?}");
+}
+
+/// A field's ground, flat but raised `over` a stretch along its middle.
+fn raised(over: std::ops::Range<f64>) -> Heightfield {
+    let mut ground = Heightfield::new(
+        ground::GroundSize {
+            width: 128,
+            height: ground::MIN_SIDE,
+        },
+        testkit::HEIGHTS,
+    );
+    let sample = |at: f64| (at * f64::from(ground::SAMPLES_PER_METER)) as u32;
+    let wide = sample(over.end) - sample(over.start);
+    ground.set_samples(
+        (sample(over.start), sample(4.0)),
+        wide,
+        sample(8.0),
+        |_, _| Some(Meters(1.5)),
+    );
+    ground
 }
 
 /// Where the things of [`rested`] stand along the field: the rug and the shed reach over into the
