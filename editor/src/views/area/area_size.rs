@@ -5,12 +5,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use engine::core::content::{Content, FolderReader};
+use engine::core::content::{Content, ContentScope, FolderReader, rescoped};
 use engine::core::ground::{self, GroundSize};
 use engine::core::math::{Pos, Rect};
 use engine::core::units::Meters;
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{self, AreaDef, AreaModule};
+use engine::systems::area::{self, AreaDef, AreaId, AreaModule};
 use ui::egui::{self, Color32, Stroke};
 use ui::theme;
 
@@ -67,7 +67,11 @@ pub fn cut_off(editor: &Editor, bundle: &str, size: GroundSize) -> Vec<String> {
         let (content, reader) = (editor.staged()?, editor.reader()?);
         let scene = nodes::bundle_of(editor, bundle)?;
         let area = content.by_path::<AreaDef>(bundle)?;
-        let copies = copy_bounds(area::laid(&content, area));
+        let copies = if editor.project.as_ref()?.holds(bundle) {
+            copy_bounds(area::laid(&content, area))
+        } else {
+            covered(scene.nodes(), &content, area, &reader)
+        };
         Some(outside(size, scene.nodes(), &copies, (&content, &reader)))
     };
     found().unwrap_or_default()
@@ -119,6 +123,28 @@ pub(super) fn cut_keys(editor: &mut Editor, input: &egui::InputState, view_key: 
         return false;
     }
     true
+}
+
+/// What each copy of a saved group in `scene` covers, whatever scene of `area` the content holds.
+fn covered(
+    scene: &[SceneNode],
+    content: &Content,
+    area: AreaId,
+    reader: &FolderReader,
+) -> HashMap<String, Rect<Meters>> {
+    let Some(stands) = area::loaded(content, area) else {
+        return HashMap::new();
+    };
+    let to = ContentScope::of(content);
+    nodes::modules(scene)
+        .into_iter()
+        .filter(|found| matches!(found.module, AreaModule::Group(_)))
+        .filter_map(|SceneModule { pointer, module }| {
+            let copy = SceneNode::module(rescoped(&module, reader.scope(), &to).ok()?);
+            let laid = stands.laid_in_hand(content, std::slice::from_ref(&copy));
+            Some((pointer, copy_bounds(&laid).into_values().next()?))
+        })
+        .collect()
 }
 
 /// Which nodes of `scene` don't lie wholly on ground of `size`, its copies covering `copies`.

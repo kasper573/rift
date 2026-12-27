@@ -142,9 +142,10 @@ impl TypedFiles {
             }
             let slot = Arc::new(OnceLock::new());
             let (reader, path, filled) = (typed.reader.clone(), path.to_owned(), slot.clone());
-            work.spawn_on(super::background(), &READING, move || {
+            let reading = work.spawn(&READING, async move {
                 let _ = filled.set(kept_read(reader.read::<Row>(&path)));
             });
+            reading.detach();
             typed.reading.insert(key, slot);
             None
         })?;

@@ -468,6 +468,8 @@ pub(crate) fn ask(
         transform: camera.transform(&picture.area.heights),
         pictured_step: None,
         stroke_step: None,
+        stroking: false,
+        ahead: Default::default(),
         weather,
         hour: lit.hour,
         rained: lit.rained.unwrap_or(weather.rain),

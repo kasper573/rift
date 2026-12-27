@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentFile, FolderReader, parent_of, table_of};
+use engine::core::work::{WorkKind, WorkStep, WorkTask};
 use engine::systems::GameSettings;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::SceneNode;
@@ -134,6 +136,8 @@ pub struct Catalogue {
     /// The group whose kinds stand as the row of cards, with what it is called.
     pub opened: Option<(Armed, String)>,
     listed: Option<Listing>,
+    /// The listing after an edit being found.
+    listing: Option<WorkTask<Listing>>,
 }
 
 /// The cards listed for a snapshot and what was asked of the catalogue.
@@ -562,52 +566,74 @@ fn listed(
     snapshot: &AreaSnapshot,
     asked: &Asked,
 ) -> Arc<[Card]> {
+    let work = editor.work.clone();
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
-    if let Some(listing) = &catalogue.listed
-        && listing.made == snapshot.made
-        && listing.asked == *asked
-    {
-        return listing.cards.clone();
-    }
-    let mut cards = match &asked.opened {
-        Some(group) => kinds_in(snapshot, group),
-        None => {
-            let whole = asked.all || !asked.searched.is_empty();
-            let shelves: &[Shelf] = if whole {
-                Shelf::VARIANTS
-            } else {
-                std::slice::from_ref(&asked.shelf)
-            };
-            let narrowing = if whole {
-                &Narrowing::All
-            } else {
-                &asked.narrowing
-            };
-            let mut cards = Vec::new();
-            for &shelf in shelves {
-                cards.extend(shelf_cards(snapshot, shelf, narrowing));
-            }
-            cards
-        }
+    let coming = catalogue.listing.take();
+    let Some(shown) = catalogue.listed.take_if(|listed| listed.asked == *asked) else {
+        let listing = Listing::of(snapshot, asked.clone());
+        let cards = listing.cards.clone();
+        catalogue.listed = Some(listing);
+        return cards;
     };
-    if !asked.searched.is_empty() {
-        let needle = asked.searched.as_str();
-        cards.retain(|card| {
-            card.name.to_lowercase().contains(needle)
-                || title_of_file(&card.folder).to_lowercase().contains(needle)
-        });
-    }
-    if asked.all {
-        cards.sort_by_key(|card| card.name.to_lowercase());
-        cards.dedup_by(|a, b| a.armed == b.armed);
-    }
-    let cards: Arc<[Card]> = cards.into();
-    catalogue.listed = Some(Listing {
-        made: snapshot.made,
-        asked: asked.clone(),
-        cards: cards.clone(),
+    // What an edit changes of the cards is found beside the frames, those found before it shown
+    // until then.
+    let mut coming = coming.or_else(|| {
+        let (of, asked) = (snapshot.clone(), asked.clone());
+        (shown.made != snapshot.made)
+            .then(|| work.spawn(&LISTING, async move { Listing::of(&of, asked) }))
     });
+    let come = coming.as_mut().and_then(check_ready);
+    if come.is_none() {
+        catalogue.listing = coming;
+    }
+    let listing = come.filter(|come| come.asked == *asked).unwrap_or(shown);
+    let cards = listing.cards.clone();
+    catalogue.listed = Some(listing);
     cards
+}
+
+static LISTING: WorkKind = WorkKind::new("Listing the cards", WorkStep::Refining);
+
+impl Listing {
+    fn of(snapshot: &AreaSnapshot, asked: Asked) -> Listing {
+        let mut cards = match &asked.opened {
+            Some(group) => kinds_in(snapshot, group),
+            None => {
+                let whole = asked.all || !asked.searched.is_empty();
+                let shelves: &[Shelf] = if whole {
+                    Shelf::VARIANTS
+                } else {
+                    std::slice::from_ref(&asked.shelf)
+                };
+                let narrowing = if whole {
+                    &Narrowing::All
+                } else {
+                    &asked.narrowing
+                };
+                let mut cards = Vec::new();
+                for &shelf in shelves {
+                    cards.extend(shelf_cards(snapshot, shelf, narrowing));
+                }
+                cards
+            }
+        };
+        if !asked.searched.is_empty() {
+            let needle = asked.searched.as_str();
+            cards.retain(|card| {
+                card.name.to_lowercase().contains(needle)
+                    || title_of_file(&card.folder).to_lowercase().contains(needle)
+            });
+        }
+        if asked.all {
+            cards.sort_by_key(|card| card.name.to_lowercase());
+            cards.dedup_by(|a, b| a.armed == b.armed);
+        }
+        Listing {
+            made: snapshot.made,
+            asked,
+            cards: cards.into(),
+        }
+    }
 }
 
 /// The card of a file at `path`, picked up as `armed`.

@@ -62,11 +62,8 @@ pub fn start_as(editor: &mut Editor, bundle: &str, shape: StartAs) -> Result<(),
 }
 
 fn holds_a_module(scene: &[SceneNode]) -> bool {
-    let mut held = false;
-    nodes::walk(scene, &mut |_, node| {
-        held |= matches!(node, SceneNode::Module(_))
-    });
-    held
+    let is_module = |node: &SceneNode| matches!(node, SceneNode::Module(_));
+    nodes::find(scene, &is_module).is_some()
 }
 
 /// One drawing of a shape over ground of one size.

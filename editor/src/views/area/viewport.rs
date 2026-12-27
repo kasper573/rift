@@ -28,6 +28,7 @@ use engine::core::render::world::gpu::pick::Picking;
 use engine::core::render::world::layers::Layered;
 use engine::core::render::world::mannequin::Mannequin;
 use engine::core::render::world::mannequin::mannequin;
+use engine::core::render::world::opacity::Opacity;
 use engine::core::render::world::plumb::Plumb;
 use engine::core::render::world::rig_clip::{self, PendingClips};
 use engine::core::render::world::sky::Daylight;
@@ -64,7 +65,7 @@ use serde::{Deserialize, Serialize};
 use ui::egui;
 
 use super::camera::{OrbitCamera, view_from};
-use super::in_hand::{AskedInHand, StandingInHand};
+use super::in_hand::{AskedAhead, AskedInHand, HELD, StandingInHand};
 use super::overlays::OutlineSet;
 use super::render_sync::{StagePick, StandingScene, Stands};
 use crate::app::Editor;
@@ -107,6 +108,8 @@ pub struct Request {
     /// none where the view follows no files, or the stroke is not written yet.
     pub pictured_step: Option<FilesStep>,
     pub stroke_step: Option<FilesStep>,
+    /// Whether the terrain is shown as a stroke still shapes it, or until its files are written.
+    pub stroking: bool,
     /// The weather the area is shown under, and the hour of the game's day: none in the light
     /// it is authored in.
     pub weather: Weather,
@@ -119,6 +122,8 @@ pub struct Request {
     pub ghost: Option<Ghost>,
     /// What the card in hand would build.
     pub in_hand: AskedInHand,
+    /// What stands over the scene of an edit it is yet to hold.
+    pub ahead: Vec<AskedAhead>,
     pub cast: Arc<[StandingActor]>,
     /// The effect played on the cast or the ground, of a view that shows one.
     pub effect: Option<PlayedEffect>,
@@ -328,8 +333,12 @@ pub struct ShownStep {
     pub scene: Option<FilesStep>,
     /// The change that wrote the stroke whose ground it shows.
     pub stroke: Option<FilesStep>,
-    /// Whether it shows the ground of a stroke at all, written or not.
+    /// The change whose edit it shows ahead of its scene.
+    pub ahead: Option<FilesStep>,
+    /// Whether it shows other ground than its scene's.
     pub stroked: bool,
+    /// Whether that is the ground of a stroke not written yet.
+    pub stroking: bool,
 }
 
 /// A ground whose changes are being read before it is laid.
@@ -357,6 +366,7 @@ struct RenderedView {
     reading_changes: Option<ReadingChanges>,
     ghost: Option<(PropId, Entity)>,
     in_hand: StandingInHand,
+    ahead: StandingInHand,
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
     effect: Option<PlayingEffect>,
@@ -674,7 +684,8 @@ impl RenderedView {
             reading_tops: None,
             reading_changes: None,
             ghost: None,
-            in_hand: StandingInHand::default(),
+            in_hand: StandingInHand::new(HELD),
+            ahead: StandingInHand::new(Opacity(1.0)),
             stood: None,
             cast: None,
             effect: None,
@@ -731,6 +742,15 @@ impl RenderedView {
         }
         let area = request.picture.area.clone();
         let stands = self.scene.stand(world, &area, &request.content);
+        let scene = request
+            .pictured_step
+            .filter(|_| (self.scene.area()).is_some_and(|stood| Arc::ptr_eq(stood, &area)));
+        let scene = scene.or(self.shows.scene);
+        let ahead = AskedAhead::standing(&request.ahead, scene);
+        let stood_for = ahead.and_then(|(_, stood_for)| stood_for);
+        self.scene
+            .set_aside(world, stood_for.unwrap_or(&HashSet::new()));
+        let ahead = ahead.map(|(ahead, _)| ahead);
         if stands == Stands::Coming && request.stroke.is_some() {
             // What comes stands on its area's own ground until the stroke is laid on it too.
             self.shaped = None;
@@ -822,16 +842,28 @@ impl RenderedView {
         }
         self.rendered = request.camera;
         self.shape(world, &request);
-        let stands = (self.scene.area()).is_some_and(|stood| Arc::ptr_eq(stood, &area));
         let asked = request.stroke.as_ref().map(|stroke| stroke.revision);
         let laid = asked.is_some() && self.shaped == asked;
+        let is_built = match ahead {
+            Some(ahead) => self.ahead.stand(world, &ahead.models, self.root),
+            None => {
+                self.ahead.clear(world);
+                true
+            }
+        };
+        let stands_ahead = |ahead: &&AskedAhead| is_built && ahead.ground == self.shaped;
         self.shows = ShownStep {
-            scene: (request.pictured_step.filter(|_| stands)).or(self.shows.scene),
+            scene,
             stroke: request.stroke_step.filter(|_| laid),
+            ahead: ahead.filter(stands_ahead).and_then(|ahead| ahead.step),
             stroked: self.shaped.is_some(),
+            stroking: request.stroking && self.shaped.is_some(),
         };
         self.haunt(world, request.ghost);
-        self.in_hand.stand(world, &request.in_hand, self.root);
+        // What was laid by hand shows until it stands.
+        if is_built {
+            self.in_hand.stand(world, &request.in_hand, self.root);
+        }
         self.stand(world, request.stood);
         sound(world, &area, &request.cast);
         self.people(world, request.cast);
@@ -951,17 +983,7 @@ impl RenderedView {
         let read = self.reading_tops.take().map(|(read, _)| read);
         if read.as_ref().map(|read| read.revision) != Some(stroke.revision) {
             let grounds = stroke.ground.clone();
-            let reading = work.spawn(&READING_TOPS, async move {
-                let read = [
-                    grounds.heights.read_top(),
-                    grounds.paint.read_top(),
-                    grounds.liquid.read_top(),
-                    grounds.liquid_map.read_top(),
-                ];
-                for problem in read.into_iter().filter_map(Result::err) {
-                    warn!("the ground being edited doesn't load: {problem}");
-                }
-            });
+            let reading = work.spawn(&READING_TOPS, async move { read_tops(&grounds) });
             self.reading_tops = Some((stroke.clone(), reading));
         }
         read
@@ -1004,6 +1026,7 @@ impl RenderedView {
             self.haunt(world, None);
         }
         self.in_hand.clear(world);
+        self.ahead.clear(world);
         if let Some((_, models)) = self.stood.take_if(|(_, models)| outdated(world, models)) {
             for model in models {
                 world.despawn(model);
@@ -1672,6 +1695,19 @@ fn render_target(
         .resource_mut::<EguiUserTextures>()
         .add_image(EguiTextureHandle::Strong(image.clone()));
     (image, texture)
+}
+
+/// Reads the top tiles of each of `ground`'s grids into memory.
+pub(super) fn read_tops(ground: &PlayedGround) {
+    let read = [
+        ground.heights.read_top(),
+        ground.paint.read_top(),
+        ground.liquid.read_top(),
+        ground.liquid_map.read_top(),
+    ];
+    for problem in read.into_iter().filter_map(Result::err) {
+        warn!("the ground being edited doesn't load: {problem}");
+    }
 }
 
 /// Whether the top tiles of each of `ground`'s grids are in memory.

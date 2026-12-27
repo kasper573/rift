@@ -1,3 +1,4 @@
+mod ahead;
 pub mod area_fields;
 pub mod area_parts;
 pub mod area_places;
@@ -103,7 +104,7 @@ use self::brush::{Brush, HeldStroke, PaintMask, Stroke};
 use self::camera::{AreaCanvas, OrbitCamera, StandingBox, WorkedFloor};
 use self::flags::SceneFlags;
 use self::hour::{DayPreview, ShownSky, SkyFollowing};
-use self::in_hand::AskedInHand;
+use self::in_hand::{AskedAhead, AskedInHand};
 use self::kinds::{Armed, Kind};
 use self::life::PreviewPlace;
 use self::overlays::{
@@ -165,11 +166,13 @@ pub enum AreaAction {
     RemoveTopStorey(String),
 }
 
-/// The ground of a stroke whose files are written, and the change of the files that wrote it, once
+/// The ground of the files a stroke wrote, or a step taken back, and the change of the files that wrote it, once
 /// it is made.
 pub struct WrittenStroke {
     pub terrain: StrokeTerrain,
     pub step: Option<FilesStep>,
+    /// Whether that is all there is to see of the change, as of a stroke.
+    pub is_all: bool,
 }
 
 /// The building a stage is inside of, by where it is written in the scene, and the storey of
@@ -228,6 +231,11 @@ pub struct AreaViewState {
     /// The ground of the last stroke written, shown until the load that reads it lands, so the
     /// ground never falls back to what the load before it read.
     pub written: Option<WrittenStroke>,
+    /// What the files hold beyond the scene the view stands.
+    ahead: ahead::Ahead,
+    /// What was in hand as the last edit was made: shown where it was laid until the edit itself
+    /// is, so there is no moment that shows neither.
+    laid_by_hand: (AskedInHand, Option<Ghost>),
     pub liquid: liquid::FloodGhost,
     /// Where the names of what is selected stood on the stage the last time it was drawn.
     pub(super) tags: Vec<overlays::NameTag>,
@@ -976,7 +984,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         cast = cast.iter().cloned().chain(waiting).collect();
     }
     let held = in_hand::of(editor, view_key, frame);
-    let in_hand = AskedInHand::of(frame, held);
+    let mut in_hand = AskedInHand::of(frame, held);
     let (living, growing) = stocked_in_hand(editor, view_key, frame, &held.stocked);
     if !living.is_empty() {
         cast = cast.iter().cloned().chain(living).collect();
@@ -984,19 +992,31 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
     if !growing.is_empty() {
         stood = stood.iter().cloned().chain(growing).collect();
     }
-    let ghost = tools::ghost(editor, view_key, frame);
+    let mut ghost = tools::ghost(editor, view_key, frame);
     if !frame.behind && holds(editor, &frame.bundle) {
         editor.views.area.view_mut(view_key).written = None;
     }
+    ahead::follow(editor, view_key, frame);
+    let is_coming = frame.behind || editor.views.area.view(view_key).ahead.is_coming();
+    let laid = &mut editor.views.area.view_mut(view_key).laid_by_hand;
+    if is_coming {
+        (in_hand, ghost) = laid.clone();
+    } else {
+        *laid = (in_hand.clone(), ghost.clone());
+    }
     let view = editor.views.area.view(view_key);
-    let stroke = view
-        .stroke
+    let stroking = view.stroke.as_ref().or(view.committing.as_ref()).or(view
+        .liquid
+        .flood
         .as_ref()
-        .or(view.committing.as_ref())
-        .or(view.liquid.flood.as_ref().map(|flood| &flood.stroke))
+        .map(|flood| &flood.stroke));
+    let is_being_written = |written: &WrittenStroke| written.step.is_none();
+    let is_stroking = stroking.is_some() || view.written.as_ref().is_some_and(is_being_written);
+    let stroke = stroking
         .map(Stroke::terrain)
         .or_else(|| Some(view.written.as_ref()?.terrain.clone()));
-    let stroke_step = view.written.as_ref().and_then(|written| written.step);
+    let written = view.written.as_ref().filter(|written| written.is_all);
+    let stroke_step = written.and_then(|written| written.step);
     let camera = view.camera;
     let lifted = view.inside.as_ref().and_then(|inside| {
         let (index, stood) = frame.stood(&inside.building)?;
@@ -1017,6 +1037,8 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         picture: frame.picture.clone(),
         pictured_step: Some(frame.step),
         stroke_step,
+        stroking: is_stroking,
+        ahead: AskedAhead::of(frame, &view.ahead, view.written.as_ref()),
         weather,
         hour,
         rained: weather.rain,
@@ -1079,10 +1101,10 @@ pub(crate) fn sky_marks(editor: &mut Editor, snapshot: &AreaSnapshot) -> Arc<Sky
     let marks: Arc<SkyMarks> = Arc::new(
         snapshot
             .doc
-            .modules()
-            .filter_map(|module| {
-                let following = sky.following(&snapshot.reader, module.module)?;
-                Some((module.pointer.to_owned(), following))
+            .modules_by_id()
+            .filter_map(|(id, module)| {
+                let following = sky.following(&snapshot.reader, module)?;
+                Some((snapshot.doc.pointer(id)?.to_owned(), following))
             })
             .collect(),
     );

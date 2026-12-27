@@ -106,17 +106,15 @@ impl Heading {
 /// The place that is the whole area, the first of the scene without an outline.
 pub fn whole_place(editor: &Editor, bundle: &str) -> Option<(String, AreaPlace)> {
     let read = nodes::bundle_of(editor, bundle)?;
-    let mut found = None;
-    nodes::walk(read.nodes(), &mut |pointer, node| {
-        if found.is_none()
-            && let SceneNode::Module(module) = node
-            && let AreaModule::Place(place) = &**module
-            && place.outlines.is_empty()
-        {
-            found = Some((pointer.to_owned(), place.clone()));
-        }
-    });
-    found
+    let is_whole = |node: &SceneNode| {
+        let module = node.as_module();
+        matches!(module, Some(AreaModule::Place(place)) if place.outlines.is_empty())
+    };
+    let (pointer, found) = nodes::find(read.nodes(), &is_whole)?;
+    match found.as_module()? {
+        AreaModule::Place(place) => Some((pointer, place.clone())),
+        _ => None,
+    }
 }
 
 /// Has `heading` begin the script of the area's own place, the place made where the area has none, as
@@ -386,21 +384,18 @@ fn copied_warps(content: &Content, bundle: &str) -> Vec<AreaWarp> {
 /// The warps here that lead to other areas, each by the area it leads to and its node here.
 pub fn warps_out(snapshot: &AreaSnapshot) -> Vec<AreaWarp> {
     let mut warps = Vec::new();
-    nodes::walk(snapshot.nodes(), &mut |pointer, node| {
-        let SceneNode::Module(module) = node else {
-            return;
-        };
+    for (id, module) in snapshot.doc.modules_by_id() {
         let does = module.behaviour().unwrap_or_default();
         let leads = warps::warp_destinations(&does, snapshot.reader.as_ref());
         warps.extend(
             (leads.into_iter())
                 .filter(|(area, _)| *area != snapshot.bundle)
-                .map(|(area, _)| AreaWarp {
-                    area,
-                    node: pointer.to_owned(),
+                .filter_map(|(area, _)| {
+                    let node = snapshot.doc.pointer(id)?.to_owned();
+                    Some(AreaWarp { area, node })
                 }),
         );
-    });
+    }
     let copied = copied_warps(&snapshot.content, &snapshot.bundle);
     warps.extend(
         copied

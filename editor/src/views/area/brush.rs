@@ -19,15 +19,16 @@ use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, GROUND_ORIGIN, MeterPos, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use engine::systems::area::{
-    Area, AreaDef, Numbered, Picture, PlayedGround, ReliefLimits, TerrainId,
+    Area, AreaDef, LaidModule, Numbered, Picture, Pictured, PlayedGround, ReliefLimits, TerrainId,
 };
 use engine::systems::liquid::LiquidId;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, VariantArray};
 
+use super::ahead::Stood;
 use super::draw::Refused;
 use super::pour::{Pour, PouredGround};
-use super::viewport::StrokeTerrain;
+use super::viewport::{StrokeTerrain, read_tops};
 use super::{AreaSnapshot, nodes};
 use crate::app::Editor;
 use crate::doc::SceneChanges;
@@ -299,6 +300,19 @@ impl PlayedOn {
         })
     }
 
+    /// What plays the ground of the area `stood` is the scene of, whose files `reader` reads.
+    pub(super) fn over(stood: &Stood, reader: &Arc<FolderReader>) -> Option<PlayedOn> {
+        let (Pictured::Area(id), content, picture) = stood.pictured() else {
+            return None;
+        };
+        Some(PlayedOn {
+            area: content.table::<AreaDef>().get(id)?.clone(),
+            content: content.clone(),
+            picture: picture.clone(),
+            reader: reader.clone(),
+        })
+    }
+
     /// The ids of the content of what the reader's `ids` name, under their numbers: none when the
     /// content lacks any of them.
     fn in_content<Row: ContentFile>(
@@ -441,23 +455,7 @@ impl Stroke {
 
     /// The ground the stroke shows, as the view lays it: the liquids named by their files.
     pub fn terrain(&self) -> StrokeTerrain {
-        let content = &self.played.content;
-        StrokeTerrain {
-            revision: self.revision,
-            ground: self.shown.clone(),
-            terrains: self
-                .shown
-                .terrains
-                .iter()
-                .map(|terrain| terrain.path(content).to_owned())
-                .collect(),
-            liquids: self
-                .shown
-                .liquids
-                .iter()
-                .map(|liquid| liquid.path(content).to_owned())
-                .collect(),
-        }
+        shown_terrain(self.revision, self.shown.clone(), &self.played.content)
     }
 
     /// The ground as the stroke has laid it so far, with what plays it, to work on off the frame.
@@ -552,6 +550,52 @@ impl Stroke {
     }
 }
 
+/// The ground of `area` as its files hold it with `modules` laid on it, as a stroke would show it
+/// over the scene of `on`: none within where that shows it already, which `shaped` says it doesn't
+/// for what is laid. None at all where the content of `on` lacks a terrain or a liquid it lays.
+pub(super) fn ground_ahead<'a>(
+    area: &AreaDef,
+    on: Arc<PlayedOn>,
+    modules: impl IntoIterator<Item = &'a LaidModule>,
+    shaped: bool,
+) -> Option<Option<StrokeTerrain>> {
+    let loaded = &on.area;
+    let ahead = AreaDef {
+        heights: shared(&area.heights, &loaded.heights),
+        paint: shared(&area.paint, &loaded.paint),
+        liquid: shared(&area.liquid, &loaded.liquid),
+        liquid_map: shared(&area.liquid_map, &loaded.liquid_map),
+        terrains: on.in_content(&area.terrains)?,
+        liquids: on.in_content(&area.liquids)?,
+        ..loaded.clone()
+    };
+    let lies_alike = ahead.heights.shares_sources(&loaded.heights)
+        && ahead.paint.shares_sources(&loaded.paint)
+        && ahead.liquid.shares_sources(&loaded.liquid)
+        && ahead.liquid_map.shares_sources(&loaded.liquid_map);
+    if lies_alike && !shaped {
+        return Some(None);
+    }
+    let played = ahead.played_ground(&on.content, modules, (loaded, &on.picture));
+    let ground = Arc::new(played.keeping(&PlayedGround::of(&on.picture.area)));
+    read_tops(&ground);
+    Some(Some(shown_terrain(next_revision(), ground, &on.content)))
+}
+
+/// `ground` as the view lays it, what its ids name in `content` named by the files.
+fn shown_terrain(revision: u64, ground: Arc<PlayedGround>, content: &Content) -> StrokeTerrain {
+    StrokeTerrain {
+        revision,
+        terrains: (ground.terrains.iter())
+            .map(|terrain| terrain.path(content).to_owned())
+            .collect(),
+        liquids: (ground.liquids.iter())
+            .map(|liquid| liquid.path(content).to_owned())
+            .collect(),
+        ground,
+    }
+}
+
 /// A stroke's ground as a run of its dabs lays it, off the frame, and what plays it.
 pub(super) struct Laid {
     heights: Arc<Heightfield>,
@@ -582,7 +626,8 @@ impl Laid {
             ..self.played.area.clone()
         };
         let on = (&self.played.area, &*self.played.picture);
-        Some((area.played_ground(&self.played.content, on)).keeping(&self.shown))
+        let modules = (self.played.picture.placed.iter()).map(|placed| &placed.module);
+        Some((area.played_ground(&self.played.content, modules, on)).keeping(&self.shown))
     }
 
     /// Applies `dab` of a stroke laying `what`, over ground read already.
@@ -1187,6 +1232,7 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
                 view.written = Some(super::WrittenStroke {
                     terrain: committed.terrain(),
                     step: None,
+                    is_all: true,
                 });
             }
             let (area, written, fields) = match written {

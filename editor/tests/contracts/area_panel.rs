@@ -12,8 +12,12 @@ use editor::views::area::nodes::{self, SceneTree};
 use editor::views::area::{inspect, view_key};
 use engine::core::ground::GroundSize;
 use engine::core::math::Pos;
+use engine::core::units::Degrees;
+use engine::systems::area::group::{GroupCopy, GroupDef};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaDef, AreaModule, AreaPlace, TimeOfDayName};
+use serde_json::json;
+use testkit::path;
 use ui::egui;
 
 use crate::support::{self, Frames, Window, area};
@@ -108,6 +112,39 @@ fn a_new_size_moves_nothing_and_one_that_cuts_things_off_waits_to_be_confirmed()
     editor.undo();
     assert_eq!(read(&mut editor).size, size(16, 16), "growing is one undo");
     assert_eq!(things(&mut editor), placed, "growing moved nothing");
+}
+
+/// The game drawn may be a step behind the files as a size is typed: what was just laid counts.
+#[test]
+fn a_size_that_cuts_off_a_copy_laid_right_before_waits_to_be_confirmed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let barrel = json!([{
+        "type": "thing", "prop": path("prop", "barrel"), "at": { "x": 0.5, "y": 0.5 },
+    }]);
+    let mut editor = support::open(
+        support::game()
+            .prop("barrel", json!([]))
+            .group("shelf", barrel),
+        &scratch,
+    );
+    let reader = editor.reader().expect("the files");
+    let copy = SceneNode::from(GroupCopy {
+        name: None,
+        based_on: reader
+            .id_of::<GroupDef>(&path("group", "shelf"))
+            .expect("the group"),
+        at: Pos::new(12.0, 3.0),
+        turn: Degrees(0.0),
+        own: BTreeMap::new(),
+    });
+    let left = read(&mut editor).size;
+    assert!(nodes::change_scene(&mut editor, &area(), |scene| {
+        SceneTree::new(scene).append(vec![copy]);
+        Some("Lay a copy".to_owned())
+    }));
+    area_size::resize(&mut editor, &area(), size(10, 10));
+    let waits = editor.views.area.view(&view_key(&area())).panel.cut();
+    assert_eq!((waits, read(&mut editor).size), (Some(size(10, 10)), left));
 }
 
 /// What is done to an area whole is done from its panel: its page has no other head.

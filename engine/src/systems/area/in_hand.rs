@@ -15,6 +15,8 @@ pub struct InHand {
     pub pieces: Vec<BuiltPiece>,
     /// The props of its buildings and walls: what is set in them, their gates and their lengths.
     pub props: Vec<PropPlacement>,
+    /// The things it would place by themselves.
+    pub things: Vec<PropPlacement>,
     /// What it would keep stocked by a count.
     pub stocked: Vec<Stocked>,
 }
@@ -23,12 +25,27 @@ impl Area {
     /// What `nodes` would stand were they laid on the area as it lies, whose own modules are
     /// `placed`. A wall opens for the ways of both.
     pub fn in_hand(&self, content: &Content, placed: &[Flattened], nodes: &[SceneNode]) -> InHand {
+        self.stands_in_hand(content, placed, &self.laid_in_hand(content, nodes))
+    }
+
+    /// The modules `nodes` would lay on the area as it lies.
+    pub fn laid_in_hand(&self, content: &Content, nodes: &[SceneNode]) -> Vec<Flattened> {
         let onto = FlattenedOnto {
             bounds: self.size.bounds(),
             terrains: None,
         };
         let mut laid = group::flatten(content, nodes, onto, &mut Vec::new()).modules;
         stand_from_ground(&self.heights, &mut laid);
+        laid
+    }
+
+    /// What `laid` would stand on the area as it lies, whose own modules are `placed`.
+    pub fn stands_in_hand(
+        &self,
+        content: &Content,
+        placed: &[Flattened],
+        laid: &[Flattened],
+    ) -> InHand {
         let on = LaidOn {
             content,
             heights: &self.heights,
@@ -37,7 +54,7 @@ impl Area {
             max_slope: self.max_slope,
         };
         let mut held = InHand::default();
-        for hand in &laid {
+        for hand in laid {
             match &hand.module {
                 LaidModule::Building(building) => {
                     let foot = building.foot(&self.heights);
@@ -51,7 +68,7 @@ impl Area {
                 LaidModule::Wall(run) => {
                     let gaps: Vec<WallGap> = placed
                         .iter()
-                        .chain(&laid)
+                        .chain(laid)
                         .filter_map(|other| match &other.module {
                             LaidModule::Way(way) => Some(way.gaps_in(content, &run.points)),
                             _ => None,
@@ -64,6 +81,8 @@ impl Area {
                     held.props
                         .extend(work.props.into_iter().map(|laid| laid.placed));
                 }
+                LaidModule::Object(object) => held.things.extend(object.standing()),
+                LaidModule::Prop(placed) => held.things.push(placed.clone()),
                 module => held.stocked.extend(Stocked::of(module, self.size.bounds())),
             }
         }

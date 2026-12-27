@@ -1085,6 +1085,10 @@ impl<T: Value> GroundGrid<T> {
         let mut differing: Option<[usize; 4]> = None;
         let rows = now.values.chunks_exact(side);
         for (row, (now, before)) in rows.zip(before.values.chunks_exact(side)).enumerate() {
+            // Most rows say the same, which bytes tell a run at a time.
+            if bytemuck::cast_slice::<T, u8>(now) == bytemuck::cast_slice::<T, u8>(before) {
+                continue;
+            }
             let differs = |(now, before): (&T, &T)| now != before;
             let Some(first) = now.iter().zip(before).position(differs) else {
                 continue;

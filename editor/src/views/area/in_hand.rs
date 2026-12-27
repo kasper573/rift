@@ -1,22 +1,25 @@
 //! What the card in hand would stand, shown as what it will be: the buildings and the walls of
 //! what the next gesture lays, built as the game builds them, each where it would land.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bevy::prelude::*;
 use engine::core::content::{ContentScope, rescoped};
 use engine::core::render::world::opacity::Opacity;
 use engine::core::render::{RenderOrigin, WorldPlace};
-use engine::systems::area::prop::{PropId, PropPlacement};
+use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scenery::{BuiltShown, ShowsBuilt, ShowsProp};
 use engine::systems::area::{AreaModule, InHand, SceneNode};
 use engine::systems::build::{BuiltKey, BuiltPiece, BuiltShape};
 use ui::egui;
 
-use super::AreaFrame;
+use super::ahead::{Ahead, Shown};
 use super::draw::{self, DrawnChange, Held, MOST_GHOSTS, OFF_SCREEN};
 use super::nodes;
+use super::{AreaFrame, WrittenStroke};
 use crate::app::Editor;
+use crate::project::FilesStep;
 
 /// What the gesture in hand, or the next one from under the pointer, would stand. Nothing where
 /// it takes away, and nothing inside a building, whose roof would hide the storey worked on.
@@ -103,6 +106,72 @@ fn place_of(piece: &BuiltPiece) -> WorldPlace {
     }
 }
 
+/// What a viewport is asked to stand of an edit over a scene that is yet to hold it.
+#[derive(Clone)]
+pub struct AskedAhead {
+    /// The change the scene is of.
+    pub(super) over: FilesStep,
+    pub(super) models: AskedInHand,
+    /// The nodes of the scene it stands in place of.
+    pub(super) stands_for: Arc<HashSet<String>>,
+    /// The ground of it, by the revision it is laid by: none where it changes none.
+    pub(super) ground: Option<u64>,
+    /// The change it is of.
+    pub(super) made: FilesStep,
+    /// That change where it is all there is to see of it.
+    pub(super) step: Option<FilesStep>,
+}
+
+impl AskedAhead {
+    /// Which of `asked` stands over the scene of the change `stands`, with the nodes it stands in
+    /// place of there: the latest over another, in place of none, until one is worked out over that.
+    pub(super) fn standing(
+        asked: &[AskedAhead],
+        stands: Option<FilesStep>,
+    ) -> Option<(&AskedAhead, Option<&HashSet<String>>)> {
+        if let Some(over) = asked.iter().find(|asked| Some(asked.over) == stands) {
+            return Some((over, Some(&over.stands_for)));
+        }
+        let ahead = |asked: &&AskedAhead| stands.is_none_or(|stands| asked.made > stands);
+        let latest = asked.iter().filter(ahead).max_by_key(|asked| asked.made)?;
+        Some((latest, None))
+    }
+}
+
+impl AskedAhead {
+    pub(super) fn of(
+        frame: &AreaFrame,
+        ahead: &Ahead,
+        written: Option<&WrittenStroke>,
+    ) -> Vec<AskedAhead> {
+        let asked = |shown| AskedAhead::over(frame, shown, written);
+        ahead.shown().iter().map(asked).collect()
+    }
+
+    fn over(frame: &AreaFrame, shown: &Shown, written: Option<&WrittenStroke>) -> AskedAhead {
+        let held = &shown.stands;
+        let known = |placed: &PropPlacement| {
+            let prop = (frame.content).by_path::<PropDef>(placed.prop.path(&shown.content))?;
+            Some(PropPlacement {
+                prop,
+                ..placed.clone()
+            })
+        };
+        let props = held.props.iter().chain(&held.things).filter_map(known);
+        AskedAhead {
+            models: AskedInHand::standing(frame, &held.pieces, props),
+            stands_for: shown.stands_for.clone(),
+            ground: shown.ground.as_ref().map(|ground| {
+                let laid = written.filter(|written| written.step == Some(shown.step));
+                laid.map_or(ground.revision, |written| written.terrain.revision)
+            }),
+            over: shown.over,
+            made: shown.step,
+            step: shown.whole.then_some(shown.step),
+        }
+    }
+}
+
 /// What a viewport is asked to show of what is in hand, each where it would stand.
 #[derive(Clone, Default)]
 pub struct AskedInHand(Vec<(HandModel, WorldPlace)>);
@@ -121,10 +190,17 @@ enum HandKey {
 
 impl AskedInHand {
     pub(super) fn of(frame: &AreaFrame, held: &InHand) -> AskedInHand {
-        let built = (held.pieces.iter())
-            .map(|piece| (HandModel::Built(piece.shape.clone()), place_of(piece)));
-        let props =
-            (held.props.iter()).map(|placed| (HandModel::Prop(placed.prop), stands(frame, placed)));
+        AskedInHand::standing(frame, &held.pieces, held.props.iter().cloned())
+    }
+
+    fn standing(
+        frame: &AreaFrame,
+        pieces: &[BuiltPiece],
+        props: impl Iterator<Item = PropPlacement>,
+    ) -> AskedInHand {
+        let built =
+            (pieces.iter()).map(|piece| (HandModel::Built(piece.shape.clone()), place_of(piece)));
+        let props = props.map(|placed| (HandModel::Prop(placed.prop), stands(frame, &placed)));
         AskedInHand(built.chain(props).collect())
     }
 
@@ -138,12 +214,12 @@ impl AskedInHand {
 }
 
 /// How much shows of what is in hand: less than the whole, so it is told from what stands.
-const HELD: Opacity = Opacity(0.7);
+pub(super) const HELD: Opacity = Opacity(0.7);
 
 /// The models of what is in hand, standing in a viewport. What takes another shape shows once all
 /// of it is built, what it was standing until then.
-#[derive(Default)]
 pub(super) struct StandingInHand {
+    shows: Opacity,
     shown: Option<HandModels>,
     coming: Option<HandModels>,
 }
@@ -154,18 +230,27 @@ struct HandModels {
 }
 
 impl StandingInHand {
-    /// Stands what is `asked` for under `parent`, in place of what stood.
-    pub fn stand(&mut self, world: &mut World, asked: &AskedInHand, parent: Entity) {
+    /// Nothing yet, what comes to stand showing as `shows` says.
+    pub fn new(shows: Opacity) -> StandingInHand {
+        StandingInHand {
+            shows,
+            shown: None,
+            coming: None,
+        }
+    }
+
+    /// Stands what is `asked` for under `parent`, in place of what stood: whether it stands.
+    pub fn stand(&mut self, world: &mut World, asked: &AskedInHand, parent: Entity) -> bool {
         if asked.0.is_empty() {
             self.clear(world);
-            return;
+            return true;
         }
         let keys = asked.keys();
         if self.shown.as_ref().is_some_and(|shown| shown.is(&keys)) {
             despawn(world, self.coming.take());
         } else if !self.coming.as_ref().is_some_and(|coming| coming.is(&keys)) {
             despawn(world, self.coming.take());
-            self.coming = Some(HandModels::spawn(world, asked, &keys, parent));
+            self.coming = Some(HandModels::spawn(world, asked, &keys, (parent, self.shows)));
         }
         if let Some(coming) = self.coming.take_if(|coming| coming.built(world)) {
             world.entity_mut(coming.root).insert(Visibility::Inherited);
@@ -182,6 +267,7 @@ impl StandingInHand {
                 }
             }
         }
+        self.shown.as_ref().is_some_and(|shown| shown.is(&keys))
     }
 
     pub fn clear(&mut self, world: &mut World) {
@@ -195,13 +281,13 @@ impl HandModels {
         world: &mut World,
         asked: &AskedInHand,
         keys: &[HandKey],
-        parent: Entity,
+        (parent, shows): (Entity, Opacity),
     ) -> HandModels {
         let root = world
             .spawn((
                 Transform::default(),
                 Visibility::Hidden,
-                HELD,
+                shows,
                 ChildOf(parent),
             ))
             .id();

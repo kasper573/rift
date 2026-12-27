@@ -331,6 +331,33 @@ pub fn walk<'a>(nodes: &'a [SceneNode], visit: &mut impl FnMut(&str, &'a SceneNo
     engine::systems::area::scene::walk(nodes, &mut |pointer, node, _| visit(pointer, node));
 }
 
+/// The first of `nodes`, however deep, that `is_sought` finds, with where it is.
+pub fn find<'a>(
+    nodes: &'a [SceneNode],
+    is_sought: &impl Fn(&SceneNode) -> bool,
+) -> Option<(String, &'a SceneNode)> {
+    fn within<'a>(
+        nodes: &'a [SceneNode],
+        is_sought: &impl Fn(&SceneNode) -> bool,
+        path: &mut Vec<usize>,
+    ) -> Option<&'a SceneNode> {
+        for (place, node) in nodes.iter().enumerate() {
+            path.push(place);
+            if is_sought(node) {
+                return Some(node);
+            }
+            if let Some(found) = within(node.children(), is_sought, path) {
+                return Some(found);
+            }
+            path.pop();
+        }
+        None
+    }
+    let mut path = Vec::new();
+    let found = within(nodes, is_sought, &mut path)?;
+    Some((pointer_of(&path), found))
+}
+
 /// Whether `node` is a group of the scene's own, which holds its things itself.
 pub fn is_group(node: &SceneNode) -> bool {
     matches!(node, SceneNode::Group(_))

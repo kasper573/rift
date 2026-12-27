@@ -227,6 +227,10 @@ const SYSTEMS_KEPT: usize = 2000;
 /// How many of the labels the GPU holds anything under the report keeps, the largest first.
 const GPU_LABELS_KEPT: usize = 60;
 
+/// How many frames after a frame the time it took is told: a frame's clock is the one the render
+/// world, a frame behind it, read as it handed over the frame before.
+const TOLD_AFTER: u32 = 2;
+
 impl Window {
     pub fn extend(&mut self, samples: impl IntoIterator<Item = FrameSample>) {
         self.samples.extend(samples);
@@ -255,8 +259,7 @@ impl Window {
     }
 
     /// How long each edit made on the window's frames took to be seen, and to settle. An act is
-    /// timed from the frame the editor began to work it out on, and a frame's own time is told by
-    /// the frame after it.
+    /// timed from the frame the editor began to work it out on.
     fn edit_times(&self) -> Vec<EditTimes> {
         let told: Vec<(u32, EditsShown)> = (self.passes.iter())
             .filter_map(|(frame, pass)| Some((*frame, pass.edits?)))
@@ -267,7 +270,7 @@ impl Window {
             return Vec::new();
         };
         let took = |act: u32, then: u32| {
-            let frames = act + 1..=then + 1;
+            let frames = act + TOLD_AFTER..=then + TOLD_AFTER;
             let within = (self.samples.iter()).filter(|sample| frames.contains(&sample.frame));
             Seconds(within.map(|sample| sample.dt_ms.0).sum::<f32>() / 1000.0)
         };
@@ -282,14 +285,17 @@ impl Window {
                     return None;
                 }
                 let shown = told[at..].iter().position(|(_, edits)| {
-                    holds(edits.shows.scene, made) || holds(edits.shows.stroke, made)
+                    let shows = &edits.shows;
+                    [shows.scene, shows.stroke, shows.ahead]
+                        .into_iter()
+                        .any(|step| holds(step, made))
                 });
                 let shown = shown.map(|after| at + after);
                 // Of a stroke shown all the while the act itself is what is seen.
                 let drawn_live = shown.is_some_and(|shown| {
                     told[began..shown]
                         .iter()
-                        .all(|(_, edits)| edits.shows.stroked)
+                        .all(|(_, edits)| edits.shows.stroking)
                 });
                 let settled =
                     (told[at..].iter()).find(|(_, edits)| edits.settled && edits.made >= made);
@@ -301,6 +307,7 @@ impl Window {
                         None => None,
                     },
                     settled: settled.map(|&(frame, _)| took(act, frame)),
+                    overtaken: settled.is_some_and(|(_, edits)| edits.made > made),
                 })
             })
             .collect()
@@ -463,12 +470,14 @@ impl Window {
                 .copied()
                 .filter(|frame| frame.dt_ms.0 > period.0),
         );
-        let trace = self
-            .samples
-            .iter()
-            .map(|sample| FrameTrace {
+        let took: BTreeMap<u32, Millis> = (self.samples.iter())
+            .map(|sample| (sample.frame, sample.dt_ms))
+            .collect();
+        let trace = (self.samples.iter())
+            .filter_map(|sample| Some((sample, *took.get(&(sample.frame + TOLD_AFTER))?)))
+            .map(|(sample, ms)| FrameTrace {
                 frame: sample.frame,
-                ms: sample.dt_ms,
+                ms,
                 cpu_main: sample.cpu_main_ms,
                 cpu_render: sample.cpu_render_ms,
                 gpu: sample.gpu_ms,
@@ -682,6 +691,9 @@ pub struct EditTimes {
     pub act: u32,
     pub seen: Option<Seconds>,
     pub settled: Option<Seconds>,
+    /// Whether another act came before all that follows from it had settled: the wait for that is
+    /// then the later act's.
+    pub overtaken: bool,
 }
 
 impl EditTimes {
@@ -723,11 +735,13 @@ impl EditTimes {
         broken
     }
 
-    /// The longest any of `edits` took to be seen, and to settle.
+    /// The longest any of `edits` took to be seen, and any no other act came after to settle.
     fn both(edits: &[EditTimes]) -> (Option<Seconds>, Option<Seconds>) {
         (
             EditTimes::slowest(edits.iter().map(|edit| edit.seen)),
-            EditTimes::slowest(edits.iter().map(|edit| edit.settled)),
+            EditTimes::slowest(
+                (edits.iter().filter(|edit| !edit.overtaken)).map(|edit| edit.settled),
+            ),
         )
     }
 

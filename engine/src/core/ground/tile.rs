@@ -39,7 +39,17 @@ impl<T: Value> Tile<T> {
     pub(super) const SIDE: u32 = TILE_PIXELS + T::SAMPLED as u32;
 
     pub(super) fn filled(value: T) -> Tile<T> {
-        Tile::of(vec![value; (Self::SIDE * Self::SIDE) as usize])
+        let values = shared_all(value);
+        Tile {
+            names: T::names(&[value]).map_or_else(OnceLock::new, OnceLock::from),
+            unsaid: if value == T::UNSAID { values.len() } else { 0 },
+            values,
+            uniform: true,
+            encoded: None,
+            revision: next_revision(),
+            made: false,
+            hash: OnceLock::new(),
+        }
     }
 
     pub(super) fn of(values: Vec<T>) -> Tile<T> {

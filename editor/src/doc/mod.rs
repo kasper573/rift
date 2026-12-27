@@ -11,13 +11,15 @@ mod ids;
 mod index;
 pub mod ops;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
+use engine::core::content::{FolderReader, with_content};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, AreaModuleKind, GroupId};
 
 use crate::views::area::nodes::SceneBundle;
+use rayon::prelude::*;
 
 pub use derived::Derived;
 pub use edit::{SceneChanges, SceneEdit, node_at, path_of, pointer_of};
@@ -40,6 +42,15 @@ struct DocIndex {
     kinds: HashMap<AreaModuleKind, Vec<NodeId>>,
     /// How many copies of each saved group the scene holds.
     copies: HashMap<GroupId, usize>,
+    /// What tells what each module states from anything else it could, once sought.
+    told: OnceLock<Vec<blake3::Hash>>,
+}
+
+/// What a scene holds otherwise than another, whatever else the two hold in another order.
+pub struct ModulesChanged<'a> {
+    pub come: Vec<DocModule<'a>>,
+    /// Where the other holds the modules this one doesn't.
+    pub gone: HashSet<&'a str>,
 }
 
 /// A module of a document, where the scene file holds it.
@@ -61,6 +72,7 @@ impl SceneDoc {
             groups: Vec::new(),
             kinds: HashMap::new(),
             copies: HashMap::new(),
+            told: OnceLock::new(),
         };
         index.top = index.ingest(bundle.nodes(), None);
         SceneDoc {
@@ -163,6 +175,13 @@ impl SceneDoc {
             .filter_map(|&id| self.doc_module(id))
     }
 
+    /// Every module of the scene in tree order by its id alone, for those who need to know where
+    /// only few of them are.
+    pub fn modules_by_id(&self) -> impl Iterator<Item = (NodeId, &AreaModule)> + '_ {
+        let ids = self.index.modules.iter();
+        ids.filter_map(|&id| Some((id, self.module(id)?)))
+    }
+
     /// Every group of the scene in tree order, with where the scene file holds it.
     pub fn groups(&self) -> impl Iterator<Item = (&str, &SceneNode)> + '_ {
         let groups = self.index.groups.iter();
@@ -204,6 +223,55 @@ impl SceneDoc {
             id,
             pointer: self.pointer(id)?,
             module: self.module(id)?,
+        })
+    }
+
+    /// What this scene, read by `reader`, holds otherwise than `was`, read by `was_reader`: a module
+    /// that states anything else is one gone and one come.
+    pub fn changed_from<'a>(
+        &'a self,
+        reader: &FolderReader,
+        was: &'a SceneDoc,
+        was_reader: &FolderReader,
+    ) -> ModulesChanged<'a> {
+        if self.reads_as(was) {
+            return ModulesChanged {
+                come: Vec::new(),
+                gone: HashSet::new(),
+            };
+        }
+        let mut left: HashMap<blake3::Hash, Vec<NodeId>> = HashMap::new();
+        for (id, told) in was.index.modules.iter().zip(was.told(was_reader)) {
+            left.entry(*told).or_default().push(*id);
+        }
+        let come = (self.index.modules.iter().zip(self.told(reader)))
+            .filter(|(_, told)| left.get_mut(told).and_then(Vec::pop).is_none())
+            .filter_map(|(&id, _)| self.doc_module(id))
+            .collect();
+        ModulesChanged {
+            come,
+            gone: (left.into_values().flatten())
+                .filter_map(|id| was.pointer(id))
+                .collect(),
+        }
+    }
+
+    fn told(&self, reader: &FolderReader) -> &[blake3::Hash] {
+        self.index.told.get_or_init(|| {
+            let ids = &self.index.modules;
+            ids.par_chunks(64)
+                .flat_map_iter(|ids| {
+                    let tell = |&id: &NodeId| {
+                        let mut hasher = blake3::Hasher::new();
+                        let told = serde_json::to_writer(&mut hasher, &self.module(id));
+                        told.expect("a module of a scene read writes");
+                        hasher.finalize()
+                    };
+                    let told: Vec<_> =
+                        with_content(reader.scope().clone(), || ids.iter().map(tell).collect()).0;
+                    told
+                })
+                .collect()
         })
     }
 

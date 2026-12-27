@@ -7,7 +7,8 @@ use crate::core::units::{Celsius, Meters};
 
 /// A height over the ground in whole millimetres, from the ground level the area's heights count
 /// from: wide enough for any land and fine enough for any step.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, bytemuck::NoUninit)]
+#[repr(transparent)]
 pub struct GroundHeight(pub i32);
 
 impl GroundHeight {
@@ -25,7 +26,8 @@ impl GroundHeight {
 }
 
 /// The height of the liquid's surface, as a ground height is kept, or none where the ground is dry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bytemuck::NoUninit)]
+#[repr(transparent)]
 pub struct LiquidLevel(pub(super) i32);
 
 impl LiquidLevel {
@@ -41,7 +43,8 @@ impl LiquidLevel {
 }
 
 /// The share of the downpour a pixel of the ground gets, from none to [`RainShare::ALL`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bytemuck::NoUninit)]
+#[repr(transparent)]
 pub struct RainShare(pub u8);
 
 impl RainShare {
@@ -58,7 +61,8 @@ impl RainShare {
 
 /// How warm the air lies over a pixel of the ground at height zero, in half degrees up from
 /// [`AirWarmth::COLDEST`]; or the climate's own warmth, where nothing says otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bytemuck::NoUninit)]
+#[repr(transparent)]
 pub struct AirWarmth(pub u8);
 
 impl AirWarmth {
@@ -118,7 +122,9 @@ impl Level for LiquidLevel {
 }
 
 /// A value of the ground as its files hold it.
-pub trait Value: Copy + Eq + Ord + Send + Sync + std::fmt::Debug + 'static {
+pub trait Value:
+    Copy + Eq + Ord + Send + Sync + std::fmt::Debug + bytemuck::NoUninit + 'static
+{
     const CHANNELS: Channels;
     /// Whether the values are samples, which lie on the corners of the ground's half-metre cells
     /// and are shared along the seams of tiles, rather than pixels, which fill the cells.
