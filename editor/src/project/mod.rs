@@ -28,8 +28,7 @@ pub(crate) use scene_files::{file_pointer, scene_file, scene_kept_in};
 pub use typed::IdPaths;
 
 use rayon::prelude::*;
-use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
@@ -41,9 +40,9 @@ use engine::core::content::files::with_fields;
 use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentProblem, FieldsFile,
-    FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, LoadWarnings, MISSING_FILE,
-    NEEDED, ReadRow, ReadSoFar, SETTINGS, SETTINGS_FILE, Unreadable, Weight, WrittenFiles,
-    fields_file, identified, parent_of, table_of,
+    FileHashes, FolderReader, Followed, LoadError, LoadPurpose, LoadReport, LoadWarnings,
+    MISSING_FILE, MadeBefore, NEEDED, ReadSoFar, Reference, SETTINGS, SETTINGS_FILE, SpareDefault,
+    Unreadable, Weight, WholeRow, WrittenFiles, fields_file, identified, parent_of, table_of,
 };
 use engine::core::content::{gltf, media};
 use engine::core::par;
@@ -63,7 +62,7 @@ use self::watch::FolderChange;
 use crate::busy::Progress;
 use crate::doc::SceneChanges;
 use crate::doc::history::{SceneOps, SceneStep};
-use crate::doc::ops::{NodeMove, apply_all};
+use crate::doc::ops::NodeMove;
 use crate::inbox::ChannelInbox;
 use crate::landing::PagePlace;
 use crate::meant::{KindReach, KindReaches};
@@ -526,6 +525,8 @@ pub struct Project {
     /// Where the work on the game off the frame is counted.
     pub work: Work,
     pub files: ProjectFiles,
+    /// The game as its files hold it, from the frame an edit is made on: what every view draws. A
+    /// load only judges it.
     pub content: Option<Content>,
     /// The content last asked for a stage, and that content with the ground of stages laid in it.
     staged: Mutex<Option<(Content, Content)>>,
@@ -546,28 +547,41 @@ pub struct Project {
     /// without them, and not played.
     pub gaps: Arc<[LoadError]>,
     pub history: EditHistory,
+    /// What names what among the files, from the frame an edit is made on.
     pub usages: Arc<ContentUsages>,
-    kind_reaches: Arc<KindReaches>,
+    /// What named what among the files loaded last.
+    loaded_usages: Arc<ContentUsages>,
+    /// What reaches the things of the content last asked of by their kinds, and that content.
+    kind_reaches: Mutex<Option<(Content, KindReaches)>>,
     pub unused: Arc<UnusedContent>,
     pub shapes: &'static LazyLock<SchemaShapes>,
     pub read_only: Option<String>,
     pub last_load: Option<Duration>,
     pub last_usages: Option<Duration>,
+    /// Counts whatever becomes known of the game: what is worked out from anything the project
+    /// tells of it stands while this does.
     pub generation: u64,
+    /// Counts what the content in hand comes to hold: what is drawn from it alone stands while
+    /// this does, though a load tells more of the same game.
+    pub content_generation: u64,
     /// The files that held the same bytes as another when the content was loaded.
     pub asset_copies: Arc<AssetCopies>,
     clips: Arc<HeldClips>,
     pub outside_rewrote: usize,
     /// The paths references name that were moved away on disk, while the folder doesn't load.
     pub moved_outside: Vec<MovedOutside>,
-    /// The moves made since the files the content and the usages in hand were loaded from, each
-    /// with the revision of the files it left.
-    moved_since_load: Vec<(u64, PathMove)>,
     typed: typed::TypedFiles,
     /// What texts can name, as the files call it.
     pub(crate) mentions: KeptMentions,
-    /// The files the content was loaded from.
+    /// The content loaded last, which the next load starts from.
+    loaded: Option<Content>,
+    /// The files it was loaded from.
     loaded_from: Option<ProjectFiles>,
+    /// The files the content in hand holds the game of, but for those left `behind`.
+    followed: Option<ProjectFiles>,
+    /// The files that hold something else than the content in hand does: those of a thing that
+    /// doesn't read whole, or can't be built, as they stand.
+    behind: BTreeSet<String>,
     loading: Option<ChannelInbox<Result<Loaded, LoadReport>>>,
     stale: bool,
     unverified: Option<Unverified>,
@@ -640,8 +654,7 @@ struct Loaded {
     revision: u64,
     /// The files the content was loaded from.
     files: ProjectFiles,
-    usages: ContentUsages,
-    kind_reaches: Arc<KindReaches>,
+    usages: Arc<ContentUsages>,
     unused: Arc<UnusedContent>,
     took: Duration,
     usages_took: Duration,
@@ -716,7 +729,10 @@ impl Project {
             nodes_moved: Vec::new(),
             work,
             root: root.to_path_buf(),
+            loaded: None,
             loaded_from: None,
+            followed: None,
+            behind: BTreeSet::new(),
             loading: None,
             stale: false,
             files,
@@ -730,18 +746,19 @@ impl Project {
             gaps: Arc::default(),
             history: EditHistory::default(),
             usages: Arc::default(),
-            kind_reaches: Arc::default(),
+            loaded_usages: Arc::default(),
+            kind_reaches: Mutex::default(),
             unused: Arc::default(),
             shapes,
             read_only: None,
             last_load: None,
             last_usages: None,
             generation: 0,
+            content_generation: 0,
             asset_copies: Arc::default(),
             clips: Arc::default(),
             outside_rewrote: 0,
             moved_outside: Vec::new(),
-            moved_since_load: Vec::new(),
             typed: typed::TypedFiles::default(),
             mentions: KeptMentions::default(),
             unverified: None,
@@ -923,7 +940,10 @@ impl Project {
         self.stale = false;
         self.unverified = None;
         let opening = (LoadPurpose::Play, Beside::NoView);
-        let read = |how: Read| Loaded::of(&self.files, opening, None, (None, &self.clips), how);
+        let read = |how: Read| {
+            let before = (MadeBefore::default(), &*self.clips);
+            Loaded::of(&self.files, opening, None, before, how)
+        };
         match read(Read::Whole) {
             Ok(loaded) => {
                 self.report = None;
@@ -968,29 +988,28 @@ impl Project {
 
     /// What `file` held when the game last loaded, where it reads differently now.
     pub(crate) fn last_loaded(&self, file: &str) -> Option<FileBytes> {
-        let loaded = self.usages.held_in(file)?;
+        let loaded = self.loaded_usages.held_in(file)?;
         let now = self.files.get(file);
         now.is_none_or(|now| now[..] != loaded[..])
             .then(|| loaded.clone())
     }
 
-    /// Whether the content was loaded from the file at `path` as it stands.
-    pub(crate) fn stands_as_loaded(&self, path: &str) -> bool {
-        let loaded = self.loaded_from.as_ref();
-        loaded.is_some_and(|loaded| loaded.stamp_of(path) == self.files.stamp_of(path))
+    /// Whether the content in hand holds what the file at `path` does.
+    pub(crate) fn content_holds(&self, path: &str) -> bool {
+        let followed = self.followed.as_ref();
+        !self.behind.contains(path)
+            && followed.is_some_and(|files| files.stamp_of(path) == self.files.stamp_of(path))
+    }
+
+    /// Whether the content in hand holds the thing at `path` as its files stand.
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        let mut behind = self.behind.iter();
+        !behind.any(|file| file == path || content_holding(file) == Some(path))
     }
 
     /// Whether the file at `path` lies outside the game's folder, by its name or through a link.
     pub(crate) fn lies_outside(&self, path: &str) -> bool {
         save::lies_outside(&self.root, path)
-    }
-
-    /// Every file that differs from what the content was loaded from: what the game as loaded
-    /// doesn't show yet.
-    pub fn changed_since_loaded(&self) -> Vec<String> {
-        self.loaded_from
-            .as_ref()
-            .map_or_else(Vec::new, |loaded| self.files.changed_since(loaded))
     }
 
     /// Takes in a load that finished, saying whether one did, and the files that were written, and
@@ -1049,8 +1068,9 @@ impl Project {
                 self.take_found(&loaded);
                 self.keep_rows(&loaded);
                 if self.flaws.is_empty() && self.gaps.is_empty() {
-                    self.content = self.content.as_ref().map(Content::passed_thorough);
+                    self.loaded = self.loaded.as_ref().map(Content::passed_thorough);
                 }
+                self.generation += 1;
                 drop_in_background(loaded);
             }
             Ok(loaded) => {
@@ -1066,6 +1086,7 @@ impl Project {
                 Some(before) => {
                     self.files = before.files;
                     self.history = before.history;
+                    self.hold_loaded();
                     self.refused = Some(RefusedEdit {
                         label: match before.later {
                             0 => before.label,
@@ -1113,14 +1134,6 @@ impl Project {
         }
     }
 
-    /// Whether applying `edit` must wait for the load under way: an edit that removes a file must
-    /// know what names it, which only a settled load's usages tell.
-    pub fn waits_on_load(&self, edit: &ContentEdit) -> bool {
-        self.loading()
-            && (edit.changes.iter().any(|change| change.bytes.is_none())
-                || !self.filled_folders(&edit.changes).is_empty())
-    }
-
     /// The edit the last load took back, once: what the folder didn't load for after it.
     pub fn take_refused(&mut self) -> Option<RefusedEdit> {
         self.refused.take()
@@ -1141,9 +1154,6 @@ impl Project {
         edit: ContentEdit,
         viewpoint: EditViewpoint,
     ) -> Result<(), Box<EditRefusal>> {
-        if edit.changes.iter().any(|change| change.bytes.is_none()) {
-            self.settle();
-        }
         match self.prepare(edit)? {
             Some(prepared) => self.commit(prepared.check(), viewpoint),
             None => Ok(()),
@@ -1179,8 +1189,7 @@ impl Project {
     }
 
     /// `edit` worked out against the files as they stand, ready to be checked on any thread: none
-    /// when it changes nothing. What names a removed file is known only from the usages of a
-    /// settled load.
+    /// when it changes nothing.
     pub fn prepare(&self, edit: ContentEdit) -> Result<Option<PreparedEdit>, Box<EditRefusal>> {
         if let Some(reason) = &self.read_only {
             return Err(Box::new(EditRefusal {
@@ -1458,11 +1467,11 @@ impl Project {
             })
             .collect();
         self.adopt(next, problems);
-        self.paths_moved(moves.iter().cloned());
-        let written: Vec<String> = changes.iter().map(|change| change.file.clone()).collect();
-        self.hold_made(&written);
+        let read = read.into_iter().map(|row| (row.read, Some(row.names)));
         self.typed.keep(&self.files, read);
-        self.keep_scenes(&scenes);
+        let naming = self.scenes_naming(&scenes);
+        self.keep_scenes(&scenes, &naming);
+        self.follow(&naming);
         for scene in &scenes {
             self.moved(&scene.bundle, scene.changes.moves.clone());
         }
@@ -1516,8 +1525,6 @@ impl Project {
             self.history.forget_standing();
             return None;
         }
-        let back = |step: &PathMove| PathMove::new(&step.to, &step.from);
-        self.paths_moved(step.moves.iter().rev().map(back));
         self.history.undone(step);
         Some(applied)
     }
@@ -1544,7 +1551,6 @@ impl Project {
             self.history.forget_undone();
             return None;
         }
-        self.paths_moved(step.moves.iter().cloned());
         self.history.redone(step);
         Some(applied)
     }
@@ -1627,25 +1633,15 @@ impl Project {
                 }
                 SceneOps::Kept(ops) => scene_files::ops_journaled(ops, reader.scope())?,
             };
-            let moves = NodeMove::of(&ops);
             let mut nodes = read.nodes().to_vec();
-            let back = apply_all(&mut nodes, ops).ok()?;
+            let changes = SceneChanges::made(&mut nodes, ops).ok()?;
             let read = read.with_nodes(nodes);
             let read = if left.scope().same_ids(reader.scope()) {
                 read
             } else {
                 read.read_among(&reader, &left).ok()?
             };
-            let changed = SceneChange::of(
-                &left,
-                &scene.bundle,
-                read,
-                SceneChanges {
-                    moves,
-                    ..SceneChanges::default()
-                },
-            )
-            .ok()?;
+            let changed = SceneChange::of(&left, &scene.bundle, read, changes).ok()?;
             let file = scene_file(&scene.bundle);
             let stood = self.files.same_as(&file);
             let same_as = match side {
@@ -1665,12 +1661,12 @@ impl Project {
                 StepSide::Before => (stands, stood),
                 StepSide::After => (stood, stands),
             };
-            made.push((scene, back, changed));
+            made.push((scene, changed));
         }
         let mut kept = Vec::new();
-        for (scene, back, changed) in made {
+        for (scene, changed) in made {
             scene.ops = SceneOps::Held {
-                ops: back,
+                ops: changed.changes.undo.clone(),
                 scope: reader.scope().clone(),
             };
             kept.push(changed);
@@ -1684,9 +1680,9 @@ impl Project {
             ProblemsChanged::default()
         };
         self.adopt(next, problems);
-        let written: Vec<String> = changes.iter().map(|change| change.file.clone()).collect();
-        self.hold_made(&written);
-        self.keep_scenes(&kept);
+        let naming = self.scenes_naming(&kept);
+        self.keep_scenes(&kept, &naming);
+        self.follow(&naming);
         for scene in kept {
             self.moved(&scene.bundle, scene.changes.moves);
         }
@@ -1708,13 +1704,38 @@ impl Project {
     }
 
     /// Keeps each scene of `scenes` as the read of its bundle, so no view reads again what an edit
-    /// just made.
-    fn keep_scenes(&self, scenes: &[SceneChange]) {
-        let rows = scenes
-            .iter()
-            .map(|scene| scene_files::scene_read(&scene.bundle, &scene.scene))
-            .collect();
+    /// just made: with what it names, where `naming` tells it.
+    fn keep_scenes(&self, scenes: &[SceneChange], naming: &ScenesNaming) {
+        let rows = scenes.iter().map(|scene| {
+            let now = naming.get(&scene_file(&scene.bundle));
+            let names = self.content.as_ref().zip(now);
+            let names =
+                names.and_then(|(content, now)| scene_files::scene_names(content, scene, now));
+            (scene_files::scene_read(scene), names)
+        });
         self.typed.keep(&self.files, rows);
+    }
+
+    /// What each scene of `scenes` names now, by its file, where the file is still to be written.
+    fn scenes_naming(&self, scenes: &[SceneChange]) -> ScenesNaming {
+        let reader = self.reader();
+        let naming = scenes.iter().filter_map(|scene| {
+            let file = scene_file(&scene.bundle);
+            if self.files.is_written(&file) {
+                return None;
+            }
+            let before = self.usages.of_file(&file);
+            let named = scene_files::scene_references(&reader, before, scene)?;
+            Some((file, named.into()))
+        });
+        naming.collect()
+    }
+
+    /// What each file of `changed` that is still to be written names, as the usages in hand tell.
+    fn unwritten_naming(&self, changed: &[String]) -> ScenesNaming {
+        let unwritten = changed.iter().filter(|file| !self.files.is_written(file));
+        let naming = unwritten.map(|file| (file.clone(), self.usages.of_file(file).into()));
+        naming.collect()
     }
 
     /// What refuses an edit, on any thread, when loading the whole folder after it finds
@@ -1751,21 +1772,63 @@ impl Project {
         self.begin_load();
     }
 
-    /// Has the content in hand hold the things made in the files `changed` since it was loaded, as
-    /// far as it can without the load after them, so their views show them at once.
-    fn hold_made(&mut self, changed: &[String]) {
-        let Some(content) = &self.content else {
+    /// Brings the content in hand to the files as they stand, so that every view shows an edit from
+    /// the frame it is made on, and none waits for the load that judges it. `scenes` tells what the
+    /// scenes still to be written name.
+    fn follow(&mut self, scenes: &ScenesNaming) {
+        let (Some(content), Some(followed)) = (&self.content, &self.followed) else {
             return;
         };
-        let made: BTreeSet<&str> = (changed.iter())
-            .filter(|file| self.files.contains(file))
-            .filter_map(|file| content_holding(file))
-            .filter(|path| self.loaded_as(path) == **path)
-            .collect();
-        let made: Vec<String> = made.into_iter().map(str::to_owned).collect();
-        if !made.is_empty() {
-            self.content = Some(self.reader().holding(content, &made));
+        let mut changed = self.files.changed_since(followed);
+        let reader = self.reader();
+        let unwritten = |file: &str| scenes.get(file).cloned();
+        let usages = (self.usages).following(&reader, &self.files, &changed, unwritten);
+        changed.extend(std::mem::take(&mut self.behind));
+        if changed.is_empty() {
+            return;
         }
+        let things: BTreeSet<String> = (changed.iter())
+            .flat_map(|file| reader.read_from(file))
+            .collect();
+        let read = self.typed.held(&self.files, &things);
+        let Followed { content, left } =
+            timeline::time("editor: content follows its files", || {
+                awaited().install(|| reader.following(content, &changed, read, SPARE))
+            });
+        let is_left = |file: &String| {
+            let thing = content_holding(file).unwrap_or(file);
+            left.iter().any(|left| left == thing)
+        };
+        self.behind = changed.into_iter().filter(is_left).collect();
+        if self.behind.is_empty() && !content.stands_in() {
+            self.typed.loaded(&self.files, content.clone());
+        }
+        self.followed = Some(self.files.clone());
+        if let Some(usages) = usages {
+            self.usages = Arc::new(usages);
+        }
+        drop_in_background(self.content.replace(content));
+        self.content_generation += 1;
+        self.generation += 1;
+    }
+
+    /// The files that differ from those the content loaded last was loaded of.
+    fn since_loaded(&self) -> Vec<String> {
+        let loaded = self.loaded_from.as_ref();
+        loaded.map_or_else(Vec::new, |loaded| self.files.changed_since(loaded))
+    }
+
+    /// Takes the content loaded last back in hand, and follows the files from there.
+    fn hold_loaded(&mut self) {
+        let replaced = std::mem::replace(&mut self.content, self.loaded.clone());
+        drop_in_background(replaced);
+        let since = self.since_loaded();
+        let scenes = self.unwritten_naming(&since);
+        self.usages = self.loaded_usages.clone();
+        self.followed = self.loaded_from.clone();
+        self.behind.clear();
+        self.content_generation += 1;
+        self.follow(&scenes);
     }
 
     /// The content in hand with the practice ground every stage stands on: every id of the one
@@ -1783,39 +1846,27 @@ impl Project {
         }
     }
 
-    /// Keeps `moves`, just made, until a load of the files they left is in.
-    fn paths_moved(&mut self, moves: impl IntoIterator<Item = PathMove>) {
-        let revision = self.files.revision();
-        let moves = moves.into_iter().map(|step| (revision, step));
-        self.moved_since_load.extend(moves);
-    }
-
-    /// The path the content and the usages in hand know what is at `path` by: where it was when
-    /// they were loaded, while a load after a rename or a move is on its way.
-    pub(crate) fn loaded_as(&self, path: &str) -> String {
-        let mut known = path.to_owned();
-        for (_, step) in self.moved_since_load.iter().rev() {
-            if let Some(before) = PathMove::new(&step.to, &step.from).moved(&known) {
-                known = before;
-            }
-        }
-        known
-    }
-
     /// Every place that names the thing or the file at `path` from outside it: what is counted
     /// as using it, wherever that is told.
     pub(crate) fn places_naming(&self, path: &str) -> Vec<&ContentUsage> {
-        let known = self.loaded_as(path);
-        let named = self.usages.of_content(&known).iter();
+        let named = self.usages.of_content(path).iter();
         named
-            .chain(self.usages.of_media(&known))
-            .filter(|usage| !self.files.is_file_of(path, &self.stands_at(&usage.file)))
+            .chain(self.usages.of_media(path))
+            .filter(|usage| !self.files.is_file_of(path, &usage.file))
             .collect()
     }
 
     /// What reaches the thing at `path` by its kind and names it nowhere.
-    pub(crate) fn reached_by_kind(&self, path: &str) -> &[KindReach] {
-        self.kind_reaches.at(&self.loaded_as(path))
+    pub(crate) fn reached_by_kind(&self, path: &str) -> Vec<KindReach> {
+        let Some(content) = &self.content else {
+            return Vec::new();
+        };
+        let mut known = (self.kind_reaches.lock()).unwrap_or_else(PoisonError::into_inner);
+        if !known.as_ref().is_some_and(|(of, _)| of.is(content)) {
+            *known = Some((content.clone(), KindReaches::of(content)));
+        }
+        let reaches = known.as_ref();
+        reaches.map_or_else(Vec::new, |(_, reaches)| reaches.at(path).to_vec())
     }
 
     /// How many places use the thing or the file at `path`: those that name it, and those that
@@ -1824,30 +1875,22 @@ impl Project {
         self.places_naming(path).len() + self.reached_by_kind(path).len()
     }
 
-    /// The path now of what the content and the usages in hand know by `known`, as
-    /// [`Project::loaded_as`] tells the other way.
-    pub(crate) fn stands_at<'p>(&self, known: &'p str) -> Cow<'p, str> {
-        let mut now = Cow::Borrowed(known);
-        for (_, step) in &self.moved_since_load {
-            if let Some(after) = step.moved(&now) {
-                now = Cow::Owned(after);
-            }
-        }
-        now
-    }
-
     fn begin_load(&mut self) {
         if self.loading.is_some() {
             self.stale = true;
             return;
         }
-        let (files, last, unused, earlier, clips) = (
+        let (files, last, unused, clips) = (
             self.files.clone(),
-            self.usages.clone(),
+            self.loaded_usages.clone(),
             self.unused.clone(),
-            self.content.clone(),
             self.clips.clone(),
         );
+        let before = MadeBefore {
+            loaded: self.loaded.clone(),
+            held: self.content.clone(),
+            ids: Some(self.reader().scope().paths_only()),
+        };
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
         self.work.thread(&CHECKING, move || {
@@ -1856,7 +1899,7 @@ impl Project {
                     &files,
                     (LoadPurpose::Check, Beside::Views),
                     Some((&last, &unused)),
-                    (earlier.as_ref(), &clips),
+                    (before, &clips),
                     Read::Whole,
                 )
             });
@@ -1867,21 +1910,34 @@ impl Project {
     fn install(&mut self, loaded: Loaded) {
         self.keep_rows(&loaded);
         self.moved_outside.clear();
-        self.moved_since_load
-            .retain(|(revision, _)| *revision > loaded.revision);
         self.last_load = Some(loaded.took);
         self.last_usages = Some(loaded.usages_took);
         let replaced = (
-            std::mem::replace(&mut self.usages, Arc::new(loaded.usages)),
+            std::mem::replace(&mut self.loaded_usages, loaded.usages),
             std::mem::replace(&mut self.unused, loaded.unused),
-            std::mem::replace(&mut self.kind_reaches, loaded.kind_reaches),
-            self.content.replace(loaded.content),
+            self.loaded.replace(loaded.content),
             self.loaded_from.replace(loaded.files),
         );
         drop_in_background(replaced);
         self.asset_copies = loaded.asset_copies;
         self.generation += 1;
-        self.hold_made(&self.changed_since_loaded());
+        let holds_all = |files: &Option<ProjectFiles>| {
+            let changed = files.as_ref().map(|files| self.files.changed_since(files));
+            changed.is_some_and(|changed| changed.is_empty())
+        };
+        // What stands in for a thing that lacks a value can rest on rules only a whole load holds the
+        // game to, so the load has the last word on it.
+        let stands_in = self.loaded.as_ref().is_some_and(Content::stands_in);
+        if stands_in || !self.behind.is_empty() || !holds_all(&self.followed) {
+            self.hold_loaded();
+        } else {
+            let since = self.since_loaded();
+            let scenes = self.unwritten_naming(&since);
+            let unwritten = |file: &str| scenes.get(file).cloned();
+            let reader = self.reader();
+            let usages = (self.loaded_usages).following(&reader, &self.files, &since, unwritten);
+            self.usages = usages.map_or_else(|| self.loaded_usages.clone(), Arc::new);
+        }
     }
 
     /// Has the reads of the files take their rows from the content `loaded` holds, when it was
@@ -2147,6 +2203,7 @@ impl Project {
             self.history.forget(&rest);
             self.saved_outside(saved);
             self.reload();
+            self.follow(&ScenesNaming::new());
         }
         taken.into_iter().collect()
     }
@@ -2273,24 +2330,28 @@ enum Read {
 
 impl Loaded {
     /// The files loaded for `purpose`, and the usages they hold, worked out side by side: anew
-    /// only in the files `last` didn't read as they stand, and taking in what the `earlier`
-    /// content worked out that still holds alike. What is unused is `last`'s while the files
+    /// only in the files `last` didn't read as they stand, and taking in what was worked out
+    /// `before` that still holds alike. What is unused is `last`'s while the files
     /// name what they named.
     fn of(
         files: &ProjectFiles,
         (purpose, beside): (LoadPurpose, Beside),
         last: Option<(&ContentUsages, &Arc<UnusedContent>)>,
-        (earlier, clips): (Option<&Content>, &HeldClips),
+        (before, clips): (MadeBefore, &HeldClips),
         read: Read,
     ) -> Result<Loaded, LoadReport> {
         let began = Instant::now();
         let reader = FolderReader::new(systems::registry(), Arc::new(files.clone()));
         let (loaded, (usages, usages_took)) = rayon::join(
-            || load_for(files, purpose, earlier.cloned(), read),
+            || load_for(files, purpose, before, read),
             || {
                 let started = Instant::now();
                 (
-                    ContentUsages::build(&reader, files, last.map(|(usages, _)| usages)),
+                    Arc::new(ContentUsages::build(
+                        &reader,
+                        files,
+                        last.map(|(usages, _)| usages),
+                    )),
                     started.elapsed(),
                 )
             },
@@ -2308,9 +2369,6 @@ impl Loaded {
                 UnusedContent::find(files, &usages)
             })),
         };
-        let kind_reaches = timeline::time("editor: reaches by kind found", || {
-            Arc::new(KindReaches::of(&content))
-        });
         let gaps: Arc<[LoadError]> = content.gaps().into();
         let whole = content.flaws().is_empty() && gaps.is_empty();
         let vouched = (purpose == LoadPurpose::Check && whole).then(|| {
@@ -2351,7 +2409,6 @@ impl Loaded {
             revision: files.revision(),
             files: files.clone(),
             usages,
-            kind_reaches,
             unused,
             took,
             usages_took,
@@ -2461,6 +2518,9 @@ pub struct PreparedEdit {
     told: bool,
 }
 
+/// What scene files still to be written name, by their paths.
+type ScenesNaming = HashMap<String, Arc<[Reference]>>;
+
 /// The problems the touched files have as they stand: found already, or to be found by reading
 /// them.
 enum Known {
@@ -2483,7 +2543,7 @@ pub struct CheckedEdit {
     /// What checking the files it touches found, when they were checked.
     checked: Option<Checked>,
     /// The content among the touched files that reads whole after it.
-    read: Vec<ReadRow>,
+    read: Vec<WholeRow>,
     problems: ProblemsChanged,
 }
 
@@ -2842,24 +2902,27 @@ pub(crate) fn drop_in_background<T: Send + 'static>(value: T) {
     background().spawn(move || drop(value));
 }
 
+/// What states the values the game's own default files lack.
+const SPARE: SpareDefault = crate::templates::starters_default;
+
 pub fn load(files: &ProjectFiles) -> Result<(Content, Duration), LoadReport> {
-    load_for(files, LoadPurpose::Check, None, Read::Whole)
+    let before = MadeBefore::default();
+    load_for(files, LoadPurpose::Check, before, Read::Whole)
 }
 
 /// The files loaded for `purpose`, and how long it took.
 fn load_for(
     files: &ProjectFiles,
     purpose: LoadPurpose,
-    earlier: Option<Content>,
+    before: MadeBefore,
     read: Read,
 ) -> Result<(Content, Duration), LoadReport> {
     let started = Instant::now();
     let folder = Arc::new(files.clone());
-    let spare = crate::templates::starters_default;
     let outcome = "the folder did not load";
     let loaded = match read {
-        Read::Whole => systems::load_making(folder, outcome, purpose, earlier, spare),
-        Read::AroundFaults => systems::load_around(folder, outcome, purpose, spare),
+        Read::Whole => systems::load_making(folder, outcome, purpose, before, SPARE),
+        Read::AroundFaults => systems::load_around(folder, outcome, purpose, SPARE),
     };
     loaded.map(|content| (content, started.elapsed()))
 }

@@ -167,6 +167,14 @@ impl WorldPlace {
         }
     }
 
+    /// The same, `scale` times as big as its model.
+    pub fn scaled(self, scale: f32) -> WorldPlace {
+        WorldPlace {
+            scale: Vec3::splat(scale),
+            ..self
+        }
+    }
+
     /// The transform it stands with in the world the camera sees, told from `origin`.
     pub fn transform(&self, origin: &RenderOrigin) -> Transform {
         Transform {

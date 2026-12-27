@@ -236,7 +236,7 @@ fn rows_of(project: &Project, table: &str) -> Vec<SpreadsheetRow> {
             let row = |index: usize| {
                 let pointer = row_pointer(table, index);
                 let value = rules.pointer(&pointer)?;
-                let word = words.path(index as u32)?;
+                let word = words.row_listed(RULES_FILE, index)?;
                 let key = rules::path_of(table, word);
                 Some(SpreadsheetRow {
                     name: rules::name_of(project, table, word),

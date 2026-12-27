@@ -29,7 +29,7 @@ pub(crate) fn follow_input(
         return;
     }
     let own = fields_file(key);
-    for usage in project.usages.of_content(&project.loaded_as(key)) {
+    for usage in project.usages.of_content(key) {
         // A step that runs a part of a routine says what fills it in as a thing that shares it does.
         let Some(at) = usage.pointer.strip_suffix(field!(RoutineUse, routine)) else {
             continue;
@@ -39,8 +39,7 @@ pub(crate) fn follow_input(
             rename_key(thing.pointer_mut(&with), (&old, &new));
             continue;
         }
-        let file = project.stands_at(&usage.file);
-        edit.update_json(&project.files, &file, |json| {
+        edit.update_json(&project.files, &usage.file, |json| {
             let filled = json.pointer_mut(&with)?;
             filled.get(&old)?;
             rename_key(Some(filled), (&old, &new));

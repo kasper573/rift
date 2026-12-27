@@ -1,0 +1,110 @@
+//! What a scenery holds that whoever reads it goes by, told piece by piece: beside what it has the
+//! world draw, which tells itself. Told by what each thing is called, so two sceneries of one area
+//! are told alike whatever contents they stand it from.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use bevy::prelude::*;
+use serde::Serialize;
+
+use super::alone::LightStands;
+use super::props::Acts;
+use super::{Scenery, Stood, Streaming, Streams};
+use crate::core::content::{Content, ContentFile, ContentId, ContentScope, with_content};
+use crate::core::ground::{GroundGrid, GroundValue};
+
+/// What `scenery` holds: nothing for one that stands no more.
+pub fn told(world: &World, scenery: Scenery) -> Vec<String> {
+    let streams = world.resource::<Streams>();
+    let Some(held) = streams.0.get(&scenery.root) else {
+        return Vec::new();
+    };
+    with_content(ContentScope::of(&held.content), || held.told()).0
+}
+
+impl Streaming {
+    fn told(&self) -> Vec<String> {
+        let Streaming {
+            content,
+            heights,
+            paint,
+            liquid,
+            liquid_map,
+            terrains,
+            liquids,
+            mirrored,
+            instances,
+            resting,
+            shortfalls,
+            stood,
+            // What it stood from, which all else follows.
+            area: _,
+            // Handed to the world to draw as they come to be.
+            terrain: _,
+            covers: _,
+            grass: _,
+            // Where the view and the work for it have got to.
+            work: _,
+            planner: _,
+            sight: _,
+            seen: _,
+            planning: _,
+            plan: _,
+            whole: _,
+            stood_at: _,
+            shown: _,
+            shown_at: _,
+            view: _,
+            loading: _,
+            worked_out: _,
+            restanding: _,
+        } = self;
+        let mut told = vec![
+            format!("the ground lies {:x}", digest(heights)),
+            format!("is painted {:x}", digest(paint)),
+            format!("is flooded {:x}", digest(liquid)),
+            format!("by {:x}", digest(liquid_map)),
+            format!("of {:?}", paths(content, terrains)),
+            format!("and {:?}", paths(content, liquids)),
+            format!("mirroring a sky: {}", mirrored.is_some()),
+            format!("{resting:?}"),
+            format!("{shortfalls:?}"),
+        ];
+        told.extend(stood.told());
+        told.extend(instances.told(content));
+        told
+    }
+}
+
+impl Stood {
+    fn told(&self) -> Vec<String> {
+        let Stood { lights, acting } = self;
+        let lights = lights.each(LightStands::told);
+        let acting = acting.each(Acts::told);
+        [("light", lights), ("acting", acting)]
+            .into_iter()
+            .flat_map(|(what, stands)| {
+                (stands.into_iter()).map(move |(at, told)| format!("{what} {at}: {told}"))
+            })
+            .collect()
+    }
+}
+
+/// The things `ids` name, by their paths in `content`.
+fn paths<'c, Row: ContentFile>(content: &'c Content, ids: &[ContentId<Row>]) -> Vec<&'c str> {
+    ids.iter().map(|id| id.path(content)).collect()
+}
+
+/// `value` as a file of the content being told of would hold it.
+pub(super) fn written(value: &impl Serialize) -> String {
+    serde_json::to_string(value).unwrap_or_else(|error| error.to_string())
+}
+
+/// All that `grid` holds, as a number that differs where any of it does.
+fn digest<T: GroundValue + Hash>(grid: &GroundGrid<T>) -> u64 {
+    let (columns, rows) = grid.size().paint_pixels();
+    let mut hasher = DefaultHasher::new();
+    let held = grid.block_kept(0, (0, 0), columns + 1, rows + 1);
+    held.hash(&mut hasher);
+    hasher.finish()
+}

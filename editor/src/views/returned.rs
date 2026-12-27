@@ -148,7 +148,7 @@ pub(crate) fn is_unsigned(editor: &Editor, path: &str) -> bool {
         return false;
     };
     let loaded = (project.content.as_ref())
-        .filter(|_| project.stands_as_loaded(path))
+        .filter(|_| project.content_holds(path))
         .and_then(|content| content.built::<GltfInfos>().0.get(path));
     match loaded {
         Some(info) => !info.signed,

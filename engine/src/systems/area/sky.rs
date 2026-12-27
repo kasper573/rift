@@ -3,6 +3,7 @@
 //! begins. A side that shows the sky then answers every condition of the sky alone once for all
 //! that follow it; a side that only runs the game answers the few it asks about as it asks.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -12,7 +13,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{DayCycle, PLACED_RUNNERS, TimeOfDay, TimeOfDayName, Weather};
-use crate::core::content::{Content, ContentProblem, Loading, SchemaMark, nearest};
+use crate::core::content::{
+    BuiltOfRows, Content, ContentProblem, Loading, SchemaMark, nearest, pieces_of,
+};
 use crate::core::script::condition::{self, unshared_read};
 use crate::core::script::{
     ComesTo, Compiler, Eval, EventDef, EventKind, Expr, FlowCx, Formula, Instances, QueryDef,
@@ -150,14 +153,23 @@ pub struct Sky {
 
 /// Every distinct sky condition the game's content holds, each ready to be answered: built as the
 /// content loads, so however many lights or sounds follow one condition, it is kept once.
-#[derive(Default)]
-pub struct SkyTable(HashMap<Arc<str>, Eval>);
+#[derive(Clone, Default)]
+pub struct SkyTable(HashMap<Arc<str>, Arc<Eval>>);
+
+impl BuiltOfRows for SkyTable {
+    const KEEPS_MORE: bool = true;
+
+    fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
+        pieces_of(self.0.keys().map(|asked| (asked, ())))
+    }
+}
 
 impl SkyTable {
     /// Keeps `when`, or says what keeps it from being answered.
     pub fn follow(&mut self, content: &Content, when: &SkyCondition) -> Result<(), ScriptFault> {
         if !self.0.contains_key(&when.text) {
-            self.0.insert(when.text.clone(), when.answering(content)?);
+            let answer = Arc::new(when.answering(content)?);
+            self.0.insert(when.text.clone(), answer);
         }
         Ok(())
     }

@@ -11,12 +11,22 @@ use super::model::ActorModel;
 use super::pieces::{PieceId, Pieces};
 use super::skeleton::TintName;
 use crate::core::content::media::ImageSizes;
-use crate::core::content::{Content, FileHashes, ImageRef, Loading, RowCheck, gltf};
+use crate::core::content::{
+    BuiltOfRows, Content, FileHashes, ImageRef, Loading, RowCheck, gltf, pieces_of,
+};
 
 /// The paints each piece shows: those whose masks paint under the middle of any of its triangles,
 /// as its models lay them on the picture. Only pieces of bodies that loaded show any.
 #[derive(Default)]
 pub struct ShownTints(HashMap<PieceId, (PaintedPiece, BTreeSet<TintName>)>);
+
+impl BuiltOfRows for ShownTints {
+    fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
+        let pieces = content.built::<Pieces>();
+        let identity = |piece: &PieceId| pieces.get(*piece).map(|entry| &entry.identity);
+        pieces_of(self.0.iter().map(|(piece, shown)| (identity(piece), shown)))
+    }
+}
 
 impl ShownTints {
     /// The paints `piece` shows.
@@ -35,12 +45,15 @@ struct PaintedPiece {
 }
 
 /// Finds the paints each piece shows, reading its models and masks, and refuses a mask that is no
-/// grey picture: anew only for those the earlier thorough load can't say of.
+/// grey picture: anew only for those the earlier load can't say of.
 pub fn find_shown(loading: &mut Loading) {
+    if !loading.any_differ::<BodyDef>() {
+        return;
+    }
     let content = loading.content();
     let folder = loading.folder();
     let before = loading
-        .passed_earlier()
+        .earlier()
         .filter(|earlier| earlier.has_built::<ShownTints>())
         .cloned();
     let hashes = &content.built::<FileHashes>().0;
@@ -48,7 +61,7 @@ pub fn find_shown(loading: &mut Loading) {
         let was = |earlier: &Content| earlier.built::<FileHashes>().0.get(path) == hashes.get(path);
         hashes.contains_key(path) && before.as_ref().is_some_and(was)
     };
-    let bodies = loading.rows::<BodyDef>(&content);
+    let bodies = loading.standing::<BodyDef>(&content);
     let mut painted: BTreeMap<PieceId, PaintedPiece> = BTreeMap::new();
     let models = bodies
         .iter()

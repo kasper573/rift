@@ -3,9 +3,11 @@ use std::io::Cursor;
 use std::sync::{LazyLock, Mutex};
 
 use super::asset::AssetKind;
+use super::built::{BuiltOfRows, pieces_of};
 use super::gltf::{self, GltfImage, GltfInfo};
 use super::load::{FileHash, FileHashes, Loading};
 use super::report::{ContentProblem, ErrorPlace};
+use super::table::Content;
 use crate::core::derived::{self, DerivedKey};
 use crate::core::units::Seconds;
 
@@ -13,6 +15,22 @@ pub struct ImageSizes(pub HashMap<String, (u32, u32)>);
 
 /// What the loader learnt of every model, by its path from the game folder.
 pub struct GltfInfos(pub HashMap<String, GltfInfo>);
+
+impl BuiltOfRows for ImageSizes {
+    const KEEPS_MORE: bool = true;
+
+    fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
+        pieces_of(&self.0)
+    }
+}
+
+impl BuiltOfRows for GltfInfos {
+    const KEEPS_MORE: bool = true;
+
+    fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
+        pieces_of(&self.0)
+    }
+}
 
 /// What decoding a media file found: an image's size, a model's measure, a sound's length, nothing
 /// more for a font, or why it does not decode.
@@ -127,6 +145,58 @@ pub fn check_media(loading: &mut Loading) {
     loading.built(GltfInfos(models));
 }
 
+/// Reads what the game needs of every media file that differs from what the content held, trusting
+/// each to be whole until a load has checked it.
+pub fn measure_again(loading: &mut Loading) {
+    let content = loading.content();
+    let hashes = &content.built::<FileHashes>().0;
+    let was = |path: &str| {
+        let earlier = loading.earlier()?;
+        earlier.built::<FileHashes>().0.get(path)
+    };
+    let differing: Vec<String> = (loading.media().iter())
+        .filter(|path| AssetKind::of(path).is_some() && was(path) != hashes.get(*path))
+        .cloned()
+        .collect();
+    if differing.is_empty() {
+        return;
+    }
+    let folder = loading.folder();
+    let measured = loading.each(differing, |path| {
+        let read = || match folder.read(&path) {
+            Ok(bytes) => measure(&path, &bytes),
+            Err(error) => Err(unreadable_file(error)),
+        };
+        let found = match hashes.get(&path) {
+            Some(held) => measured(&path, &held.hash, read),
+            None => read(),
+        };
+        (path, found)
+    });
+    let mut sizes = content.built::<ImageSizes>().0.clone();
+    let mut models = content.built::<GltfInfos>().0.clone();
+    for (path, found) in measured {
+        sizes.remove(&path);
+        models.remove(&path);
+        match found {
+            Ok(Decoded::Image(size)) => {
+                sizes.insert(path, size);
+            }
+            Ok(Decoded::Model(info)) => {
+                models.insert(path, *info);
+            }
+            Ok(Decoded::Plain | Decoded::Sound { .. }) => {}
+            Err(problem) => loading.file_error(
+                path,
+                ErrorPlace::WholeFile,
+                ContentProblem::new(problem.rule, problem.found, problem.expected),
+            ),
+        }
+    }
+    loading.built(ImageSizes(sizes));
+    loading.built(GltfInfos(models));
+}
+
 /// The loudest a clip may be without its waves being cut, with room for how a sample rounds.
 const FULL: f32 = 1.001;
 
@@ -226,14 +296,18 @@ pub(super) fn pictures_of(
         Ok(bytes) => measure(path, &bytes),
         Err(error) => Err(unreadable_file(error)),
     });
-    let Ok(Decoded::Model(info)) = model else {
-        return Vec::new();
-    };
-    let files = info.images.iter().filter_map(|image| match image {
+    match model {
+        Ok(Decoded::Model(info)) => drawn_with(path, &info).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The path of every picture file the model at `model`, which `info` tells of, draws with.
+pub(super) fn drawn_with(model: &str, info: &GltfInfo) -> impl Iterator<Item = String> {
+    info.images.iter().filter_map(move |image| match image {
         GltfImage::Embedded => None,
-        GltfImage::File(uri) => path_from(path, uri),
-    });
-    files.collect()
+        GltfImage::File(uri) => path_from(model, uri),
+    })
 }
 
 /// How the file at `from` names the file at `to`: its path from the folder of the first.

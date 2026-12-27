@@ -15,8 +15,8 @@ use crate::systems::class;
 use crate::systems::item::ITEM_RUNNER;
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::requirement;
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use bevy_app::App;
 use bevy_ecs::message::{Message, MessageCursor, Messages};
@@ -34,8 +34,8 @@ use strum::{EnumDiscriminants, EnumString};
 use crate::core::audio::playback::SfxId;
 use crate::core::card::{CardFinish, CardWearer};
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SchemaMark,
-    serial,
+    BuiltOfRows, Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck,
+    SchemaMark, pieces_of, serial,
 };
 use crate::core::content::{GameText, ImageRef, NameForms};
 use crate::core::math::{ColorGradient, Rng};
@@ -49,7 +49,7 @@ use crate::core::text::LineText;
 use crate::core::time::{GameDay, UnixMillis, WallClock};
 use crate::systems::GameSettings;
 use crate::systems::area::PropDef;
-use crate::systems::area::{self, AreaDef, AreaId, AreaTag, Place};
+use crate::systems::area::{self, AreaId, AreaTag, Place};
 use crate::systems::attention::{AttentionId, AttentionMark};
 use crate::systems::combat::credit::KillCredited;
 use crate::systems::dialogue::Revealable;
@@ -827,6 +827,23 @@ impl ObjectiveProgress {
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
 pub struct Parties(Arc<HashMap<QuestId, QuestParties>>);
 
+/// The parties of the content's quests, worked out once something asks for them.
+#[derive(Default)]
+struct PartiesAsked(OnceLock<Parties>);
+
+impl BuiltOfRows for PartiesAsked {
+    fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
+        parties(content).map_or_else(BTreeMap::new, |parties| pieces_of(&*parties.0))
+    }
+}
+
+/// Who offers and takes back each quest of `content`: none where what things do never loaded.
+pub fn parties(content: &Content) -> Option<&Parties> {
+    let asked = content.try_built::<PartiesAsked>()?;
+    let scripts = content.try_built::<Scripts>()?;
+    Some(asked.0.get_or_init(|| Parties::of(content, scripts)))
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QuestParties {
     pub givers: Vec<QuestParty>,
@@ -852,10 +869,11 @@ impl QuestParty {
 }
 
 impl Parties {
-    pub fn of(content: &Content, scripts: &Scripts) -> Parties {
+    fn of(content: &Content, scripts: &Scripts) -> Parties {
+        let homes = area::residences(content);
         let mut parties: HashMap<QuestId, QuestParties> = HashMap::new();
         for (owner, role) in quest_roles(scripts) {
-            let Some(party) = party_name(content, owner) else {
+            let Some(party) = party_of(content, &homes, owner) else {
                 continue;
             };
             let parties = parties.entry(role.quest()).or_default();
@@ -912,29 +930,25 @@ fn quest_roles(scripts: &Scripts) -> Vec<(OwnerRow, QuestRole)> {
     roles
 }
 
-fn party_name(content: &Content, owner: OwnerRow) -> Option<QuestParty> {
-    let placed = |npc: NpcId| {
-        content.ids::<AreaDef>().any(|area| {
-            area::residents(area::placed(content, area)).any(|resident| resident == npc)
-        })
-    };
+fn party_of(
+    content: &Content,
+    homes: &HashMap<NpcId, Place>,
+    owner: OwnerRow,
+) -> Option<QuestParty> {
     Some(match owner.kind {
         NPC_RUNNER => {
             let npc: NpcId = owner.id();
-            if !placed(npc) {
-                return None;
-            }
             QuestParty {
                 name: npc.get(content).name.to_string(),
                 item: None,
-                at: area::residence(content, npc),
+                at: Some(*homes.get(&npc)?),
             }
         }
         OBJECT_RUNNER => {
             let (name, at) = match owner.object {
                 Some(placed) => {
                     let area: AreaId = owner.id();
-                    let (_, object) = area::objects(area::placed(content, area))
+                    let (_, object) = area::objects(area::laid(content, area))
                         .find(|(index, _)| *index == placed)?;
                     let name = object
                         .title()
@@ -1532,15 +1546,14 @@ pub fn check_reached(loading: &mut Loading) {
         return;
     }
     let content = loading.content();
-    let scripts = content.built::<Scripts>();
-    check_parties(loading, scripts, content.built::<Parties>());
+    if let Some(parties) = parties(&content) {
+        check_parties(loading, content.built::<Scripts>(), parties);
+    }
 }
 
-/// Works out who offers and takes back each quest, from the scripts that reach it.
+/// Has who offers and takes back each quest worked out from what the content holds now.
 pub fn build_parties(loading: &mut Loading) {
-    let content = loading.content();
-    let parties = Parties::of(&content, content.built::<Scripts>());
-    loading.built(parties);
+    loading.built(PartiesAsked::default());
 }
 
 fn check_parties(loading: &mut Loading, scripts: &Scripts, parties: &Parties) {

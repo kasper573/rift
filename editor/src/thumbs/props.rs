@@ -106,6 +106,7 @@ struct Drawing {
     stamp: String,
     /// What the models stand under.
     shown: Entity,
+    props: Vec<PropId>,
     models: Vec<Entity>,
     built: Vec<Entity>,
     /// The frame the renderer had drawn when the models stood loaded whole.
@@ -176,7 +177,7 @@ fn stamp_of(
             .unwrap_or_default(),
         Pictured::Card(card) => {
             if let Some((at, stamp)) = cards.get(of)
-                && *at == project.generation
+                && *at == project.content_generation
             {
                 return stamp.clone();
             }
@@ -191,7 +192,7 @@ fn stamp_of(
                     format!("{model} {:?}\n", posed.place)
                 })
                 .collect();
-            cards.insert(of.clone(), (project.generation, stamp.clone()));
+            cards.insert(of.clone(), (project.content_generation, stamp.clone()));
             stamp
         }
     }
@@ -335,6 +336,11 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             .resource_mut::<EguiUserTextures>()
             .remove_image(&image);
     }
+    let PropThumbnails { drawing, cards, .. } = thumbnails;
+    let outdated = drawing.take_if(|drawing| !drawing.shows_what_stands(project, &content, cards));
+    if let (Some(drawing), Some(stage)) = (outdated, &thumbnails.stage) {
+        drawing.put_away(world, stage);
+    }
     if let (Some(drawing), Some(stage)) = (&mut thumbnails.drawing, &thumbnails.stage) {
         let states: Vec<Option<RecursiveDependencyLoadState>> = drawing
             .models
@@ -425,11 +431,14 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 bevy::app::Propagate(RenderLayers::from_layers(&[LAYER])),
             ))
             .id();
-        let (mut models, mut built) = (Vec::new(), Vec::new());
+        let (mut props, mut models, mut built) = (Vec::new(), Vec::new(), Vec::new());
         for posed in &posed {
             let mut stands = world.spawn((posed.place, ChildOf(shown)));
             match &posed.model {
-                PosedModel::Prop(prop) => models.push(stands.insert(ShowsProp(*prop)).id()),
+                PosedModel::Prop(prop) => {
+                    props.push(*prop);
+                    models.push(stands.insert(ShowsProp(*prop)).id());
+                }
                 PosedModel::Built(shape) => {
                     built.push(stands.insert(ShowsBuilt(shape.clone())).id());
                 }
@@ -444,12 +453,36 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             of,
             stamp,
             shown,
+            props,
             models,
             built,
             stood: None,
             readback: None,
         });
         break;
+    }
+}
+
+impl Drawing {
+    /// Whether all it shows is still in the game, as it stood when the thumbnail was begun.
+    fn shows_what_stands(
+        &self,
+        project: &Project,
+        content: &Content,
+        cards: &mut HashMap<Pictured, (u64, String)>,
+    ) -> bool {
+        let props = content.table::<PropDef>();
+        self.props.iter().all(|prop| props.get(*prop).is_some())
+            && stamp_of(project, content, cards, &self.of) == self.stamp
+    }
+
+    fn put_away(self, world: &mut World, stage: &Stage) {
+        stage.put_away(world, self.shown);
+        if let Some(readback) = self.readback
+            && super::taken(world, readback).is_none()
+        {
+            world.despawn(readback);
+        }
     }
 }
 

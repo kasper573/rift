@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::query::{Memory as Remembers, SetWithin};
 use super::{Memory, MemoryId, Recollection};
-use crate::core::content::{Content, Loading};
+use crate::core::content::{BuiltOfRows, Content, Loading, pieces_of};
 use crate::core::script::{Expr, condition};
 use crate::systems::class::ClassDef;
 use crate::systems::class::learning::LearnRequirement;
@@ -28,8 +28,20 @@ pub struct ToldMemories(pub(super) BTreeMap<MemoryId, Recollection>);
 /// The memories the game's cards ask about.
 struct MemoriesOnCards(BTreeSet<MemoryId>);
 
+impl BuiltOfRows for MemoriesOnCards {
+    fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
+        pieces_of(self.0.iter().map(|memory| (memory, ())))
+    }
+}
+
 /// Works out which memories the game's cards ask about.
 pub fn find_on_cards(loading: &mut Loading) {
+    let asks_otherwise = loading.any_differ::<ClassDef>()
+        || loading.any_differ::<ItemDef>()
+        || loading.any_differ::<SkillDef>();
+    if !asks_otherwise {
+        return;
+    }
     let content = loading.content();
     let learned = content
         .table::<ClassDef>()

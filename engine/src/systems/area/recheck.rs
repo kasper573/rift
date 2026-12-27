@@ -9,7 +9,7 @@ use super::prop::PropPlacement;
 use super::scene::scene_file;
 use super::{
     AreaDef, AreaId, HEIGHT, LIQUID, LIQUID_MAP, LaidModule, PAINT, RAIN, WARMTH, placed,
-    tile_alike, warping_objects,
+    tile_alike, warping_among, warping_objects,
 };
 use crate::core::content::{
     Content, ContentFile, ContentScope, FileHash, FileHashes, Loading, PartSpec, with_content,
@@ -86,6 +86,38 @@ impl Rechecked {
             None => Rechecked::Nothing,
         }
     }
+
+    /// The same for the rules that ask nothing but the area's own tiles and what their numbers
+    /// name: where an earlier thorough load passed the area, only the tiles that differ from that
+    /// one's, whatever else the area rests on has changed.
+    pub(super) fn of_tiles(
+        self,
+        loading: &Loading,
+        content: &Content,
+        id: AreaId,
+        def: &AreaDef,
+    ) -> Rechecked {
+        let Rechecked::Whole = self else {
+            return self;
+        };
+        let differing = loading.passed_earlier().and_then(|earlier| {
+            let was = earlier.by_path::<AreaDef>(id.path(content))?;
+            let before = was.get(earlier);
+            let named = before.terrains.numbers_among(&def.terrains)
+                && before.liquids.numbers_among(&def.liquids);
+            (before.size == def.size && named).then(|| {
+                let hashes = (
+                    &earlier.built::<FileHashes>().0,
+                    &content.built::<FileHashes>().0,
+                );
+                ground_differing(before, def, hashes)
+            })
+        });
+        differing.map_or(Rechecked::Whole, |ground| Rechecked::Near {
+            scene: Vec::new(),
+            ground,
+        })
+    }
 }
 
 /// The ground near which the area differs `now` from how it `was`, both whole: none where its rules
@@ -125,21 +157,30 @@ fn differing(
     if def.size != before.size {
         return None;
     }
-    let mut ground = Vec::new();
-    ground.extend(tiles_differing(&before.heights, &def.heights, hashes));
-    ground.extend(tiles_differing(&before.paint, &def.paint, hashes));
-    ground.extend(tiles_differing(&before.liquid, &def.liquid, hashes));
-    ground.extend(tiles_differing(&before.liquid_map, &def.liquid_map, hashes));
+    let ground = ground_differing(before, def, hashes);
     let mut scene = Vec::new();
     if scene_differs {
         if written(earlier, warping_objects(earlier, was))
-            != written(content, warping_objects(content, id))
+            != written(content, warping_among(content, id, modules))
         {
             return None;
         }
         scene = modules_differing((earlier, placed(earlier, was)), (content, modules));
     }
     Some(Rechecked::Near { scene, ground })
+}
+
+/// The ground under every value the tiles of `now` say otherwise than those of `was`.
+fn ground_differing(
+    was: &AreaDef,
+    now: &AreaDef,
+    hashes: (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
+) -> Vec<Rect<Meters>> {
+    let mut ground = tiles_differing(&was.heights, &now.heights, hashes);
+    ground.extend(tiles_differing(&was.paint, &now.paint, hashes));
+    ground.extend(tiles_differing(&was.liquid, &now.liquid, hashes));
+    ground.extend(tiles_differing(&was.liquid_map, &now.liquid_map, hashes));
+    ground
 }
 
 /// The parts of an area that hold its ground, tile by tile.

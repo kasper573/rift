@@ -2,7 +2,7 @@ use std::any::TypeId;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -28,8 +28,12 @@ use super::table::{Content, ContentFile};
 use super::text::{ThingRef, references_in, with_references, written_in_scope};
 
 /// In content the path of a content file from the game folder, in saves the file's identity, and in
-/// memory and on the wire its index among its type's identities sorted bytewise, so an id is valid
-/// only within the `Content` it was resolved against.
+/// memory and on the wire the number its type's files give it. A game loaded to be played numbers
+/// them in the order of their identities, sorted bytewise, so all who load the same files number
+/// them alike. Content whose files change under it keeps the number of each for as long as it is
+/// worked on, and gives a file that comes the next one after the last. So an id says nothing of
+/// where its file lies among the others, and is valid only within the `Content` it was resolved
+/// against.
 pub struct ContentId<Row>(u32, PhantomData<fn() -> Row>);
 
 impl<Row> ContentId<Row> {
@@ -510,7 +514,7 @@ impl ContentScope {
     /// Whether the scope's game has the file `id` stands for.
     pub fn holds<Row: ContentFile>(&self, id: ContentId<Row>) -> bool {
         self.files_of::<Row>()
-            .is_some_and(|files| id.index() < files.len())
+            .is_some_and(|files| files.path(id.raw()).is_some())
     }
 
     /// The files this scope resolves content among, with no media checked against them.
@@ -534,12 +538,12 @@ impl ContentScope {
         Arc::make_mut(&mut self.tables).insert(row_type, table);
     }
 
-    /// This scope with the rows of every list named as `named` tells.
+    /// This scope with the rows of every list named as `named` tells, each by the id it has.
     pub(super) fn listing_rows(&self, named: &ListedNames) -> ContentScope {
         let mut scope = self.clone();
         for table in Arc::make_mut(&mut scope.tables).values_mut() {
             if table.shape.is_row() {
-                table.files = named.of(table.name);
+                table.files = named.of(table.name).numbered_as(&table.files);
             }
         }
         scope
@@ -569,8 +573,72 @@ impl ContentScope {
         Some(files.header_at(path))
     }
 
-    /// This scope with the files at `made` too, each with the header beside it: every id stands
-    /// for what it stood for.
+    /// The content files of both that saves know here by something else than in `was`.
+    pub(super) fn known_otherwise(&self, was: &ContentScope) -> HashSet<FileKey> {
+        let mut otherwise = HashSet::new();
+        for (row_type, table) in &*self.tables {
+            let was = was.files_of_type(*row_type);
+            let Some(was) = was.filter(|was| !Arc::ptr_eq(was, &table.files)) else {
+                continue;
+            };
+            let known_otherwise = |path: &&String| {
+                let was = was.identity_at(path);
+                was.is_some() && was != table.files.identity_at(path)
+            };
+            let paths = table.files.paths().iter().filter(known_otherwise);
+            otherwise.extend(paths.map(|path| (table.name, path.clone())));
+        }
+        otherwise
+    }
+
+    /// This scope with the content files at `things` as `now` has them, and every row of a list where
+    /// it is to take in the `lists`: every id stands for what it stood for, and what `now` doesn't
+    /// have stands still.
+    pub(super) fn following(
+        &self,
+        now: &ContentScope,
+        things: &BTreeSet<String>,
+        lists: bool,
+    ) -> ContentScope {
+        let mut scope = self.clone();
+        for (row_type, table) in Arc::make_mut(&mut scope.tables) {
+            let Some(files) = now.files_of_type(*row_type) else {
+                continue;
+            };
+            let known = &table.files;
+            if table.shape.is_row() {
+                if lists && !Arc::ptr_eq(known, files) {
+                    table.files = Arc::new(known.following(files, |_| true));
+                }
+                continue;
+            }
+            let states =
+                |files: &FileNames, path: &str| files.id_at(path).map(|_| files.header_at(path));
+            let restated = things.iter().any(|path| {
+                let now = states(files, path).filter(|_| table_of(path) == Some(table.name));
+                now.is_some() && now != states(known, path)
+            });
+            if restated {
+                table.files = Arc::new(known.following(files, |path| things.contains(path)));
+            }
+        }
+        scope
+    }
+
+    /// This scope, each content file going by the id `known` has for it, and the rest by those
+    /// after.
+    pub(super) fn numbered_as(&self, known: &ContentScope) -> ContentScope {
+        let mut scope = self.clone();
+        for (row_type, table) in Arc::make_mut(&mut scope.tables) {
+            if let Some(known) = known.files_of_type(*row_type) {
+                table.files = table.files.numbered_as(known);
+            }
+        }
+        scope
+    }
+
+    /// This scope with the files at `made` too, each with the header beside it, which one it has
+    /// already states from here on: every id stands for what it stood for.
     pub(super) fn followed_by(&self, made: &[(String, Header)]) -> ContentScope {
         let mut scope = self.clone();
         for table in Arc::make_mut(&mut scope.tables).values_mut() {
@@ -585,33 +653,40 @@ impl ContentScope {
         scope
     }
 
+    /// This scope without the content files `gone`, each by its type's name and its path: every id of
+    /// another stands for what it stood for.
+    pub(super) fn without(&self, gone: &HashSet<FileKey>) -> ContentScope {
+        let mut scope = self.clone();
+        for table in Arc::make_mut(&mut scope.tables).values_mut() {
+            let of_type = gone.iter().filter(|(name, _)| *name == table.name);
+            let of_type: HashSet<&str> = of_type.map(|(_, path)| path.as_str()).collect();
+            if !of_type.is_empty() {
+                table.files = Arc::new(table.files.without(&of_type));
+            }
+        }
+        scope
+    }
+
+    /// Every content file of this scope that `other` doesn't have, by its type's name and its path.
+    pub(super) fn gone_from(&self, other: &ContentScope) -> HashSet<FileKey> {
+        let mut gone = HashSet::new();
+        for (row_type, table) in self.tables.iter() {
+            let Some(files) = other.files_of_type(*row_type) else {
+                continue;
+            };
+            let paths = table.files.paths().iter();
+            let lost = paths.filter(|path| files.id_at(path).is_none());
+            gone.extend(lost.map(|path| (table.name, path.clone())));
+        }
+        gone
+    }
+
     /// This scope with its references resolved among the content files of `other`.
     pub(super) fn among(&self, other: &ContentScope) -> ContentScope {
         ContentScope {
             tables: other.tables.clone(),
             ..self.clone()
         }
-    }
-
-    /// The type of content the file at `path` is, where this scope has it.
-    pub(super) fn table_holding(&self, path: &str) -> Option<&'static str> {
-        let table = table_of(path)?;
-        let known = self.tables.values().find(|known| known.name == table)?;
-        known.files.id_at(path).map(|_| known.name)
-    }
-
-    /// This scope, each content file of `files` in it with the header beside it.
-    pub(super) fn restating(&self, files: &[(String, Header)]) -> ContentScope {
-        let mut scope = self.clone();
-        for table in Arc::make_mut(&mut scope.tables).values_mut() {
-            if files
-                .iter()
-                .any(|(path, _)| table_of(path) == Some(table.name))
-            {
-                table.files = Arc::new(table.files.restating(files));
-            }
-        }
-        scope
     }
 
     /// This scope with every path `renames` names as a key written as its value: the files and
@@ -663,9 +738,36 @@ impl ContentScope {
         self.names.clone().map(NamesRead)
     }
 
+    /// Whether every one of `things`, content files by their paths, is called the same in `other`
+    /// as in this scope. The rules never are, as any row of theirs may be called otherwise.
+    pub(super) fn calls_alike<'p>(
+        &self,
+        other: &ContentScope,
+        mut things: impl Iterator<Item = &'p String>,
+    ) -> bool {
+        let (Some(names), Some(others)) = (&self.names, &other.names) else {
+            return self.names.is_none() && other.names.is_none();
+        };
+        things.all(|path| {
+            if path == RULES_FILE {
+                return false;
+            }
+            let kind = table_of(path).and_then(|table| names.kind(table));
+            kind.is_none_or(|kind| names.alike(others, kind, path))
+        })
+    }
+
     /// `text`, as a file has it, as players read it: each thing it names by the thing's own name.
     pub fn read_text(&self, text: &str) -> String {
-        with_references(text, |thing| Some(self.called(thing).0))
+        with_references(text, |thing| Some(self.read_as(thing)))
+    }
+
+    /// What players read where a text holds `thing`.
+    pub(super) fn read_as(&self, thing: &ThingRef) -> String {
+        // A place reads as it is named whether or not its area holds it, which only reading the
+        // area's whole scene tells.
+        let place = thing.place.clone();
+        place.unwrap_or_else(|| self.called(thing).0)
     }
 
     /// What players read where a text holds `thing`, and what is wrong with naming it.
@@ -1043,7 +1145,7 @@ impl ContentScope {
                     among: files.map(|files| {
                         Among(match self.named_by {
                             NamedBy::Path => files.paths().clone(),
-                            NamedBy::Identity => files.identities().clone(),
+                            NamedBy::Identity => Arc::new(files.identities()),
                         })
                     }),
                 }),

@@ -25,6 +25,7 @@ use super::covers::CopyPiece;
 use super::expand::{self, ChunkSpan, LaidChunk, PaintChunk, SceneryChunk, SourcesByChunk};
 use super::kinds::{PropKindAsked, PropKinds};
 use super::lids::lids_over;
+use super::made_from::{Held, MadeOtherwise};
 use super::plan::{Detail, KEEP_SHARE, Plan, Seen, Sight};
 use super::props;
 use super::tree::{self, Crowds, SceneryNode, ShownProp, Thinning};
@@ -80,30 +81,12 @@ pub static CANOPY: WorkKind = WorkKind::new("Laying the canopy", WorkStep::Stand
 /// materials, and the lots standing for ground since sculpted or painted anew.
 pub(super) struct Instances {
     arena: InstanceArena,
-    copies: Arc<[CopyPiece]>,
-    /// Which of the area's prop sources reach each chunk, for the lots worked out off the frame.
-    filed: Arc<SourcesByChunk>,
-    /// How big the model of every prop the area stands is, placed or scattered, as the content
-    /// measured it: the nodes above the leaves keep those wide enough to show.
-    sizes: Extents,
-    /// What the area's props look like from above, as far as that is known, for the canopy, and
-    /// those still asked about, each by the key its kind is kept under.
-    looks: HashMap<PropId, LookFromAbove>,
-    looks_asked: Vec<(PropId, DerivedKey)>,
+    /// The rows the pieces of the covers are drawn at, for the lots worked out off the frame.
+    copies: Arc<CopyRows>,
+    made: Made,
     canopy: CanopyLaying,
-    /// Where the leaves of doors, the copies of a cover's pieces and the area's cut walls are
-    /// drawn among the props.
-    rows: Rows,
-    /// The props whose model names the leaf of a door, each drawn as the rest of it with its
-    /// leaf apart.
-    leafed: Arc<HashSet<PropId>>,
-    /// The rows the area's cut walls are drawn at, for the lots worked out off the frame.
-    cuts: Arc<CutRows>,
     /// The models of the cut walls wanted, by their rows.
     cut_models: HashMap<u32, ModelKey>,
-    /// The rows the shapes the area's buildings build are drawn at, for the lots worked out off
-    /// the frame.
-    built: Arc<BuiltRows>,
     /// The models of the built shapes wanted, by their rows.
     built_models: HashMap<u32, MadeModel>,
     expanding: HashMap<u64, (Lot, WorkTask<Expanded>)>,
@@ -119,12 +102,73 @@ pub(super) struct Instances {
     stale: HashSet<u64>,
     /// The lots set working out over ground that has changed since: they stand stale.
     retouched: HashSet<u64>,
-    doors: Doors,
     /// Counts each time the props standing change.
     props_revision: u64,
     wanted: Option<Wanted>,
     /// The lots of the latest plan being picked off the frame, for what they are picked for.
     picking: Option<(PickedFor, WorkTask<Picked>)>,
+}
+
+/// What a scenery's instances are stood by that follows from its area and the content alone, all of
+/// it made anew by [`Made::of`] whenever either changes.
+struct Made {
+    /// Which of the area's prop sources reach each chunk, for the lots worked out off the frame.
+    filed: Arc<SourcesByChunk>,
+    /// How big the model of every prop the area stands is, placed or scattered, as the content
+    /// measured it: the nodes above the leaves keep those wide enough to show.
+    sizes: Extents,
+    /// What the area's props look like from above, as far as that is known, for the canopy, and
+    /// those still asked about, each by the key its kind is kept under.
+    looks: HashMap<PropId, LookFromAbove>,
+    looks_asked: Vec<(PropId, DerivedKey)>,
+    /// The props whose model names the leaf of a door, each drawn as the rest of it with its
+    /// leaf apart.
+    leafed: Arc<HashSet<PropId>>,
+    /// The rows the area's cut walls are drawn at, for the lots worked out off the frame.
+    cuts: Arc<CutRows>,
+    /// The rows the shapes the area's buildings build are drawn at, for the lots worked out off
+    /// the frame.
+    built: Arc<BuiltRows>,
+    doors: Doors,
+}
+
+/// What of a scenery's instances stands on through a change of what they are made from: nothing
+/// for one that stood nothing yet.
+#[derive(Default)]
+struct Outlasting {
+    looks: HashMap<PropId, LookFromAbove>,
+    cuts: Arc<CutRows>,
+    built: Arc<BuiltRows>,
+    /// How far the leaves of doors stand turned, by their sources' places as they are now.
+    turned: HashMap<u32, f32>,
+    /// What the lots standing draw.
+    drawn: HashSet<Drawn>,
+}
+
+impl Made {
+    fn of(content: &Content, area: &Area, before: Outlasting) -> Made {
+        let Outlasting {
+            looks,
+            cuts,
+            built,
+            turned,
+            drawn,
+        } = before;
+        Made {
+            filed: area.sources_by_chunk.clone(),
+            sizes: sizes_of(content, &area.prop_kinds),
+            looks_asked: looks_to_ask(content, &area.prop_kinds, |prop| !looks.contains_key(&prop)),
+            looks,
+            leafed: Arc::new(leafed_among(content)),
+            cuts: Arc::new(CutRows::following(&cuts, area, |row| {
+                drawn.contains(&Drawn::Cut(row))
+            })),
+            built: Arc::new(BuiltRows::following(&built, (content, area), |row| {
+                drawn.contains(&Drawn::Built(row))
+            })),
+            doors: Doors::of(content, area, turned),
+        }
+    }
 }
 
 /// What a plan's lots are picked for: the plan, the sizes of the area's props (the tree reaches
@@ -195,38 +239,14 @@ impl Instances {
         world: &World,
         content: &Content,
         area: &Area,
-        copies: Arc<[CopyPiece]>,
+        copies: Vec<CopyPiece>,
     ) -> Instances {
-        let props = content.table::<PropDef>().len() as u32;
-        let rows = Rows {
-            props,
-            copies: 2 * props,
-            cuts: 2 * props + copies.len() as u32,
-        };
         Instances {
             arena: InstanceArena::new(room_in(world)),
-            copies,
-            filed: area.sources_by_chunk.clone(),
-            sizes: sizes_of(content, &area.prop_kinds),
-            looks: HashMap::default(),
-            looks_asked: looks_to_ask(content, &area.prop_kinds, |_| true),
+            copies: Arc::new(CopyRows::following(&CopyRows::default(), copies, |_| false)),
+            made: Made::of(content, area, Outlasting::default()),
             canopy: CanopyLaying::default(),
-            rows,
-            leafed: Arc::new(
-                content
-                    .table::<PropDef>()
-                    .ids()
-                    .filter(|prop| {
-                        prop.get(content)
-                            .opening
-                            .as_ref()
-                            .is_some_and(|opening| opening.leaf.is_some())
-                    })
-                    .collect(),
-            ),
-            cuts: Arc::new(CutRows::following(&CutRows::default(), area, |_| false)),
             cut_models: HashMap::default(),
-            built: Arc::new(BuiltRows::following(&BuiltRows::default(), area, |_| false)),
             built_models: HashMap::default(),
             expanding: HashMap::default(),
             expanded: VecDeque::new(),
@@ -237,11 +257,73 @@ impl Instances {
             standing: HashMap::default(),
             stale: HashSet::default(),
             retouched: HashSet::default(),
-            doors: Doors::of(content, area),
             props_revision: 0,
             wanted: None,
             picking: None,
         }
+    }
+
+    /// What the instances hold of `content`, the content they stand. A lot may stand on that draws
+    /// a prop the content lacks, which nothing of it can be made of otherwise.
+    pub(super) fn held(&self, content: &Content) -> Held {
+        let table = content.table::<PropDef>();
+        let defs = (self.models.keys()).filter_map(|prop| Some((*prop, table.get(*prop)?)));
+        let mut held = Held::default();
+        for (prop, def) in defs {
+            held.props.insert(prop);
+            held.materials.extend(def.materials.values());
+        }
+        held.materials
+            .extend(self.made.built.materials.values().flatten());
+        held
+    }
+
+    /// What the instances of `content` hold beside what they have the world draw, told piece by
+    /// piece.
+    pub(super) fn told(&self, content: &Content) -> Vec<String> {
+        let Instances {
+            made,
+            // Handed to the world to draw as they come to be.
+            arena: _,
+            copies: _,
+            canopy: _,
+            cut_models: _,
+            built_models: _,
+            models: _,
+            dressing: _,
+            dressed_for: _,
+            dressed_since: _,
+            standing: _,
+            // Where the work for it has got to.
+            expanding: _,
+            expanded: _,
+            stale: _,
+            retouched: _,
+            props_revision: _,
+            wanted: _,
+            picking: _,
+        } = self;
+        let Made {
+            sizes,
+            looks,
+            looks_asked,
+            leafed,
+            doors,
+            // Which sources reach a chunk is told by what stands in it.
+            filed: _,
+            // What stands for a cut or a built shape names its row, whichever that is.
+            cuts: _,
+            built: _,
+        } = made;
+        let sizes = (sizes.iter()).map(|(prop, size)| format!("{} {size:?}", prop.path(content)));
+        let looks = (looks.iter())
+            .map(|(prop, look)| format!("{} from above {look:?}", prop.path(content)));
+        let asked = (looks_asked.iter())
+            .map(|(prop, _)| format!("{} yet to be seen from above", prop.path(content)));
+        let leafed = (leafed.iter()).map(|prop| format!("{} has a leaf", prop.path(content)));
+        (sizes.chain(looks).chain(asked).chain(leafed))
+            .chain(doors.told())
+            .collect()
     }
 
     /// How many props stand in the arena's leaves, where every prop of a chunk stands.
@@ -300,31 +382,45 @@ impl Instances {
     /// Takes in the area's prop sources changed, the props they stood standing until what
     /// replaces them does: the lots of props on the stretches of its ground in `touched` stand
     /// anew, and every other lot keeps standing, each of its props standing for the source
-    /// `moved` tells, by its place before.
+    /// `moved` tells, by its place before. What is `otherwise` is drawn so once it can be, in the
+    /// dress it had until then.
     pub(super) fn sources_changed(
         &mut self,
         content: &Content,
         area: &Area,
         touched: &[Rect<Meters>],
+        otherwise: &MadeOtherwise,
         moved: impl Fn(u32) -> Option<u32>,
     ) {
         let ground = area.size.bounds();
-        self.sizes = sizes_of(content, &area.prop_kinds);
-        self.looks.retain(|prop, _| self.sizes.contains_key(prop));
-        let looked = &self.looks;
-        self.looks_asked = looks_to_ask(content, &area.prop_kinds, |prop| {
-            !looked.contains_key(&prop)
+        let made = &mut self.made;
+        let before = Outlasting {
+            looks: std::mem::take(&mut made.looks)
+                .into_iter()
+                .filter(|(prop, _)| {
+                    area.prop_kinds.binary_search(prop).is_ok() && !otherwise.props.contains(prop)
+                })
+                .collect(),
+            cuts: made.cuts.clone(),
+            built: made.built.clone(),
+            turned: (made.doors.turned.iter())
+                .filter_map(|(&source, &angle)| Some((moved(source)?, angle)))
+                .collect(),
+            drawn: self.dressing.lots.keys().copied().collect(),
+        };
+        *made = Made::of(content, area, before);
+        let (built, cuts) = (&self.made.built, &self.made.cuts);
+        self.dressing.redress(|drawn| match drawn {
+            Drawn::Prop(prop) | Drawn::Leaf(prop) => otherwise.props.contains(&prop),
+            Drawn::Cut(row) => {
+                (cuts.models.get(&row)).is_some_and(|cut| otherwise.props.contains(&cut.prop))
+            }
+            Drawn::Built(row) => (built.materials.get(&row)).is_some_and(|drawn_in| {
+                let mut drawn_in = drawn_in.iter();
+                drawn_in.any(|material| otherwise.materials.contains(material))
+            }),
+            Drawn::Copy(_) => false,
         });
-        self.filed = area.sources_by_chunk.clone();
-        self.doors = self.doors.following(content, area, &moved);
-        let lots = &self.dressing.lots;
-        self.built = Arc::new(BuiltRows::following(&self.built, area, |row| {
-            lots.contains_key(&Drawn::Built(row))
-        }));
-        self.cuts = Arc::new(CutRows::following(&self.cuts, area, |row| {
-            lots.contains_key(&Drawn::Cut(row))
-        }));
-        let (built, cuts) = (&self.built, &self.cuts);
         self.built_models
             .retain(|row, _| built.shapes.contains_key(row));
         self.cut_models
@@ -347,6 +443,20 @@ impl Instances {
         self.props_revision += 1;
         self.canopy.sources_revision += 1;
         self.pick_again();
+    }
+
+    /// Strews `copies` in place of the pieces strewn, what those strewed standing until what
+    /// replaces it does.
+    pub(super) fn copies_changed(&mut self, copies: Vec<CopyPiece>) {
+        let lots = &self.dressing.lots;
+        self.copies = Arc::new(CopyRows::following(&self.copies, copies, |row| {
+            lots.contains_key(&Drawn::Copy(row))
+        }));
+        // One worked out for the pieces of before may draw a piece no longer among them.
+        let props = |lot: &Lot| matches!(lot, Lot::Node(_));
+        self.expanding.retain(|_, (lot, _)| props(lot));
+        self.expanded.retain(|(_, lot, _)| props(lot));
+        self.retouch(|lot| !props(lot));
     }
 
     /// A number that changes each time the props standing in the arena do.
@@ -492,8 +602,7 @@ struct Dressing {
     lots: HashMap<Drawn, u32>,
     dressed: HashSet<Drawn>,
     bare: HashSet<Drawn>,
-    /// What is dressed for a setting that changed since, drawn in that dress until it is dressed
-    /// again.
+    /// What is dressed for what has changed since, drawn in that dress until it is dressed again.
     to_redress: HashSet<Drawn>,
 }
 
@@ -534,9 +643,11 @@ impl Dressing {
         self.dressed.insert(drawn);
     }
 
-    /// Has everything dressed dressed again, for a setting that changed.
-    fn redress(&mut self) {
-        self.to_redress = self.dressed.clone();
+    /// Has all of what is dressed that `otherwise` tells of dressed again.
+    fn redress(&mut self, otherwise: impl Fn(Drawn) -> bool) {
+        let dressed = self.dressed.iter().copied();
+        self.to_redress
+            .extend(dressed.filter(|drawn| otherwise(*drawn)));
     }
 
     /// What has yet to be dressed: the bare first, as they show nothing until they are.
@@ -559,15 +670,16 @@ impl Dressing {
     }
 }
 
-/// What an instance in the arena is drawn as: a prop, or a copy strewn by a piece of the covers,
-/// by its place among the scenery's copy pieces.
+/// What an instance in the arena is drawn as: a prop, a copy strewn by a piece of the covers, or
+/// what a building builds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Drawn {
     Prop(PropId),
     /// The leaf of a door whose model names one, drawn apart so it turns while the rest of the
     /// door, drawn as the prop, stands.
     Leaf(PropId),
-    Copy(usize),
+    /// A copy a piece of the covers strews, by the piece's row among them ([`CopyRows`]).
+    Copy(u32),
     /// A wall the gates standing in it cut, by its row among the cut ([`CutRows`]).
     Cut(u32),
     /// A shape a building builds, by its row among the built ([`BuiltRows`]).
@@ -575,18 +687,24 @@ enum Drawn {
 }
 
 impl Drawn {
-    /// The prop the arena draws it as: a prop by its place among the content's, the leaves of
-    /// doors by theirs after all of them, a piece's copies after those, and after those the
-    /// area's cut walls and the shapes its buildings build, turn about, as there is no telling how
-    /// many of either an area comes to hold.
-    fn id(self, rows: Rows) -> u32 {
-        match self {
-            Drawn::Prop(prop) => prop.index() as u32,
-            Drawn::Leaf(prop) => rows.props + prop.index() as u32,
-            Drawn::Copy(piece) => rows.copies + piece as u32,
-            Drawn::Cut(row) => rows.cuts + 2 * row,
-            Drawn::Built(row) => rows.cuts + 2 * row + 1,
-        }
+    /// The prop the arena draws it as: the kinds of what is drawn take turns, as there is no telling
+    /// how many of any a scenery comes to draw.
+    fn id(self) -> u32 {
+        let (turn, row) = match self {
+            Drawn::Prop(prop) => (0, prop.raw()),
+            Drawn::Leaf(prop) => (1, prop.raw()),
+            Drawn::Copy(row) => (2, row),
+            Drawn::Cut(row) => (3, row),
+            Drawn::Built(row) => (4, row),
+        };
+        Drawn::KINDS * row + turn
+    }
+
+    const KINDS: u32 = 5;
+
+    /// The prop drawn whole as the arena's prop `id`, none where that is anything else.
+    fn whole(id: u32) -> Option<PropId> {
+        (id.is_multiple_of(Drawn::KINDS)).then(|| PropId::new(id / Drawn::KINDS))
     }
 
     /// How `shown` is drawn in `area`, whose cut walls stand at `cuts`: as the cut of it the
@@ -600,13 +718,55 @@ impl Drawn {
     }
 }
 
-/// Where the arena's rows begin past the content's props: the leaves of doors, the copies of a
-/// cover's pieces, and after them the area's cut walls and built shapes.
-#[derive(Clone, Copy)]
-struct Rows {
-    props: u32,
-    copies: u32,
-    cuts: u32,
+/// The row each piece of the covers that strews copies is drawn at, kept for as long as the piece
+/// is among the covers' or a lot standing draws it: a lot that stands on through a change of the
+/// covers draws what it drew.
+#[derive(Default)]
+struct CopyRows {
+    pieces: HashMap<u32, CopyPiece>,
+    /// The rows of the pieces the covers strew now, in their order.
+    strewn: Vec<u32>,
+}
+
+impl CopyRows {
+    /// The rows of `pieces`, each where `before` had it, and of the pieces `before` had that
+    /// `drawn` tells are drawn still; a piece new to the covers takes the first row free, never
+    /// one `before` held, so no row stands for another piece than it did.
+    fn following(
+        before: &CopyRows,
+        pieces: Vec<CopyPiece>,
+        drawn: impl Fn(u32) -> bool,
+    ) -> CopyRows {
+        let mut kept: HashMap<u32, CopyPiece> = (before.pieces.iter())
+            .filter(|(row, _)| drawn(**row))
+            .map(|(row, piece)| (*row, piece.clone()))
+            .collect();
+        let mut free = 0;
+        let strewn = pieces
+            .into_iter()
+            .map(|piece| {
+                let held = (before.strewn.iter())
+                    .find(|row| before.pieces[*row].material == piece.material);
+                let row = held.copied().unwrap_or_else(|| {
+                    while kept.contains_key(&free) || before.pieces.contains_key(&free) {
+                        free += 1;
+                    }
+                    free
+                });
+                kept.insert(row, piece);
+                row
+            })
+            .collect();
+        CopyRows {
+            pieces: kept,
+            strewn,
+        }
+    }
+
+    /// The pieces the covers strew now, each with its row.
+    fn strewn(&self) -> impl Iterator<Item = (u32, &CopyPiece)> + Clone {
+        self.strewn.iter().map(|row| (*row, &self.pieces[row]))
+    }
 }
 
 /// The row each shape the area's buildings build is drawn at, kept for as long as the shape is
@@ -616,6 +776,9 @@ struct Rows {
 struct BuiltRows {
     rows: HashMap<BuiltKey, u32>,
     shapes: HashMap<u32, Arc<BuiltShape>>,
+    /// The materials each shape is drawn in: a shape drawn on may be of kinds the content of now
+    /// lacks, so it can't be asked again.
+    materials: HashMap<u32, Vec<MaterialId>>,
 }
 
 impl BuiltRows {
@@ -623,16 +786,23 @@ impl BuiltRows {
     /// that `drawn` tells are drawn still; a shape new to the area takes the first row free,
     /// never one `before` held, so no row stands for another shape than it did while a model
     /// made for it may linger.
-    fn following(before: &BuiltRows, area: &Area, drawn: impl Fn(u32) -> bool) -> BuiltRows {
+    fn following(
+        before: &BuiltRows,
+        (content, area): (&Content, &Area),
+        drawn: impl Fn(u32) -> bool,
+    ) -> BuiltRows {
         let wanted: HashSet<BuiltKey> = area.built.shapes().map(|shape| shape.key).collect();
         let mut rows = HashMap::default();
         let mut shapes = HashMap::default();
+        let mut materials = HashMap::default();
         for (key, row) in &before.rows {
             if (wanted.contains(key) || drawn(*row))
                 && let Some(shape) = before.shapes.get(row)
+                && let Some(drawn_in) = before.materials.get(row)
             {
                 rows.insert(*key, *row);
                 shapes.insert(*row, shape.clone());
+                materials.insert(*row, drawn_in.clone());
             }
         }
         let mut free = 0;
@@ -645,8 +815,13 @@ impl BuiltRows {
             }
             rows.insert(shape.key, free);
             shapes.insert(free, shape.clone());
+            materials.insert(free, shape.materials(content));
         }
-        BuiltRows { rows, shapes }
+        BuiltRows {
+            rows,
+            shapes,
+            materials,
+        }
     }
 
     /// How wide the widest of the shapes is.
@@ -749,7 +924,7 @@ pub(super) fn stand(
     if streaming.instances.arena.room() != room {
         refit(world, &mut streaming.instances, root, room);
     }
-    let extents = streaming.instances.sizes.clone();
+    let extents = streaming.instances.made.sizes.clone();
     let picked_for = PickedFor {
         plan: plan.clone(),
         sizes: extents.clone(),
@@ -772,7 +947,8 @@ pub(super) fn stand(
             .instances
             .standing
             .values()
-            .all(|standing| standing.replacing.is_none());
+            .all(|standing| standing.replacing.is_none())
+        && !streaming.instances.outdated();
     if let Some(kept) = streaming.instances.wanted.as_mut() {
         kept.lots = lots;
         kept.stood = stood;
@@ -1224,6 +1400,18 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
     let keep = plan.seen.reach.0 * KEEP_SHARE;
     let largest = largest_extent(&streaming.instances);
     let heights = &streaming.heights.at_hand();
+    let instances = &streaming.instances;
+    let strewn: HashSet<SceneryChunk> = (instances.wanted.iter())
+        .filter(|_| !instances.stale.is_empty())
+        .flat_map(|wanted| &wanted.lots)
+        .filter_map(|lot| match lot {
+            Lot::Copies(chunk, _) => Some(*chunk),
+            Lot::Node(_) => None,
+        })
+        .collect();
+    // What was strewn before a change, and is not to be strewn again, goes.
+    let outlived =
+        |key: &u64, chunk: &SceneryChunk| instances.stale.contains(key) && !strewn.contains(chunk);
     let kept = |lot: Lot| match lot {
         Lot::Node(_) => true,
         Lot::Copies(..) => {
@@ -1232,15 +1420,18 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
                 && shown(largest, heights, &plan.seen, bounds, KEEP_SHARE)
         }
     };
-    let instances = &mut streaming.instances;
-    instances.expanding.retain(|_, (lot, _)| kept(*lot));
-    instances.expanded.retain(|(_, lot, _)| kept(*lot));
     let gone: Vec<u64> = instances
         .standing
         .iter()
-        .filter(|(_, standing)| !kept(standing.lot))
+        .filter(|(key, standing)| match &standing.lot {
+            Lot::Node(_) => false,
+            Lot::Copies(chunk, _) => !kept(standing.lot) || outlived(key, chunk),
+        })
         .map(|(key, _)| *key)
         .collect();
+    let instances = &mut streaming.instances;
+    instances.expanding.retain(|_, (lot, _)| kept(*lot));
+    instances.expanded.retain(|(_, lot, _)| kept(*lot));
     // Lots that stood as they did for the plan before, all of them swept after since, leave
     // nothing to sweep when none goes.
     if carried && gone.is_empty() {
@@ -1260,7 +1451,7 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
         .lots
         .keys()
         .chain(&coming)
-        .filter_map(|drawn| prop_of(&instances.cuts, &instances.copies, *drawn))
+        .filter_map(|drawn| prop_of(&instances.made.cuts, &instances.copies, *drawn))
         .collect();
     instances.models.retain(|prop, _| props.contains(prop));
     let models = &instances.models;
@@ -1276,9 +1467,7 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
         .dressing
         .shed(&coming)
         .into_iter()
-        .map(|drawn| InstanceChange::Undressed {
-            prop: drawn.id(instances.rows),
-        })
+        .map(|drawn| InstanceChange::Undressed { prop: drawn.id() })
         .collect();
     changed(world, root, changes);
 }
@@ -1306,7 +1495,7 @@ struct Picked {
 /// prop the area stands, `largest` across.
 fn wanted_lots(
     heights: &Heightfield,
-    copies: &[CopyPiece],
+    copies: &CopyRows,
     largest: Option<Meters>,
     (seen, ground): (&Seen, Rect<Meters>),
     nodes: usize,
@@ -1318,7 +1507,7 @@ fn wanted_lots(
     let cut = tree::wanted_nodes(ground, seen, heights, horizon.0, nodes);
     let split_over = cut.split_over;
     let wanted: Vec<Lot> = cut.nodes.into_iter().map(Lot::Node).collect();
-    if copies.is_empty() {
+    if copies.strewn.is_empty() {
         return Picked {
             lots: wanted,
             split_over,
@@ -1415,10 +1604,11 @@ fn tree_reach(horizon: Option<Meters>, largest: Option<Meters>, lens: Lens) -> O
 /// The extent of the largest of the area's props, none where it stands none.
 fn largest_extent(instances: &Instances) -> Option<Meters> {
     instances
+        .made
         .sizes
         .values()
         .map(|size| size.extent)
-        .chain(instances.built.largest())
+        .chain(instances.made.built.largest())
         .max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
@@ -1431,13 +1621,13 @@ struct Reaches {
 }
 
 impl Reaches {
-    fn of(copies: &[CopyPiece], sight: Sight) -> Reaches {
+    fn of(copies: &CopyRows, sight: Sight) -> Reaches {
         let reach = sight.reach.0;
         Reaches {
             at: sight.at,
             copies: copies
-                .iter()
-                .map(|piece| sight.lens.shown_within(piece.largest()).0)
+                .strewn()
+                .map(|(_, piece)| sight.lens.shown_within(piece.largest()).0)
                 .fold(0.0, f64::max)
                 .min(reach),
         }
@@ -1451,9 +1641,6 @@ impl Reaches {
 /// Lays the canopy over the terrain's clipmap as the area's props stand now, worked out off the
 /// frame once every prop's look from above is known: how much of it has yet to be laid.
 pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortfall {
-    if !world.contains_resource::<ImpostorStore>() {
-        return Shortfall::default();
-    }
     let known = take_looks(world, streaming);
     let instances = &mut streaming.instances;
     let wanted = CanopyFor {
@@ -1490,8 +1677,8 @@ pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortf
     };
     if lays && instances.canopy.making.is_none() {
         let area = streaming.area.clone();
-        let sizes = instances.sizes.clone();
-        let looks = instances.looks.clone();
+        let sizes = instances.made.sizes.clone();
+        let looks = instances.made.looks.clone();
         let before = instances.canopy.laid.as_ref().map(|(_, laid)| laid.clone());
         let task = streaming.work.spawn(&CANOPY, async move {
             let canopy = Canopy::new(
@@ -1682,6 +1869,14 @@ fn props_hiding(
     })
 }
 
+/// The props of `content` whose model names the leaf of a door.
+fn leafed_among(content: &Content) -> HashSet<PropId> {
+    let props = content.table::<PropDef>().ids();
+    props
+        .filter(|prop| leaf_of(prop.get(content)).is_some())
+        .collect()
+}
+
 /// How big the model of each of `props` of `content` that has one is, as the content measured it,
 /// with how far its shaders draw past it.
 fn sizes_of(content: &Content, props: &[PropId]) -> Extents {
@@ -1723,13 +1918,13 @@ fn looks_to_ask(
 /// asked about: whether every one is known now, a kind nothing sees from above with no look.
 fn take_looks(world: &mut World, streaming: &mut Streaming) -> bool {
     let instances = &mut streaming.instances;
-    if instances.looks_asked.is_empty() {
+    if instances.made.looks_asked.is_empty() {
         return true;
     }
     let mut kinds = world.resource_mut::<PropKinds>();
     let content = &streaming.content;
-    let looks = &mut instances.looks;
-    instances.looks_asked.retain(|(prop, key)| {
+    let looks = &mut instances.made.looks;
+    instances.made.looks_asked.retain(|(prop, key)| {
         match kinds.ask(&streaming.work, (key, content, *prop)) {
             PropKindAsked::Coming => true,
             PropKindAsked::Seen(seen) => {
@@ -1739,17 +1934,17 @@ fn take_looks(world: &mut World, streaming: &mut Streaming) -> bool {
             PropKindAsked::Unseen => false,
         }
     });
-    instances.looks_asked.is_empty()
+    instances.made.looks_asked.is_empty()
 }
 
 /// How near the eye every piece's copies stand as they are strewn: each told apart from the next,
 /// and none so small the GPU thins it.
-fn whole_within(copies: &[CopyPiece], lens: Lens) -> Meters {
+fn whole_within(copies: &CopyRows, lens: Lens) -> Meters {
     let showing = |pixels_per_meter: f32| lens.pixels_per_meter(Meters(1.0)) / pixels_per_meter;
     Meters(f64::from(
         copies
-            .iter()
-            .map(|piece| {
+            .strewn()
+            .map(|(_, piece)| {
                 let smallest = piece.extent.0 as f32 * piece.spread.size.0;
                 let apart = GRAIN_PIXELS * piece.spread.per_square_meter.max(f32::EPSILON).sqrt();
                 showing(GRAIN_PIXELS / smallest.max(f32::EPSILON)).min(showing(apart))
@@ -1775,17 +1970,16 @@ fn expansion(
     let anchor = lot.bounds(ground).origin;
     let content = streaming.content.clone();
     let area = streaming.area.clone();
-    let filed = streaming.instances.filed.clone();
+    let filed = streaming.instances.made.filed.clone();
     let (heights, paint, liquid) = (
         shared.heights.clone(),
         shared.paint.clone(),
         shared.liquid.clone(),
     );
     let copies = streaming.instances.copies.clone();
-    let rows = streaming.instances.rows;
-    let built = streaming.instances.built.clone();
-    let cuts = streaming.instances.cuts.clone();
-    let leafed = streaming.instances.leafed.clone();
+    let built = streaming.instances.made.built.clone();
+    let cuts = streaming.instances.made.cuts.clone();
+    let leafed = streaming.instances.made.leafed.clone();
     let lens = seen.lens();
     async move {
         match lot {
@@ -1796,7 +1990,7 @@ fn expansion(
                     (&heights, &paint, &liquid),
                     (ground, chunk),
                     &extents,
-                    (rows, &built, &cuts, &leafed),
+                    (&built, &cuts, &leafed),
                 ),
                 None => node_expanded(
                     &area,
@@ -1805,7 +1999,7 @@ fn expansion(
                     (ground, node),
                     &extents,
                     Thinning::of(node.level, lens, budget.props),
-                    (rows, &built, &cuts, &leafed),
+                    (&built, &cuts, &leafed),
                 ),
             },
             Lot::Copies(chunk, detail) => {
@@ -1821,7 +2015,7 @@ fn expansion(
                         )
                     },
                 };
-                copies_expanded(&ground, &copies, rows, chunk, (lens, detail), anchor)
+                copies_expanded(&ground, &copies, chunk, (lens, detail), anchor)
             }
         }
     }
@@ -1855,7 +2049,7 @@ fn props_expanded(
     (heights, paint, liquid): (&Heightfield, &PaintMap, &LiquidSurface),
     (ground, chunk): (Rect<Meters>, SceneryChunk),
     extents: &HashMap<PropId, ModelSize>,
-    (rows, built, cuts, leafed): (Rows, &BuiltRows, &CutRows, &HashSet<PropId>),
+    (built, cuts, leafed): (&BuiltRows, &CutRows, &HashSet<PropId>),
 ) -> Expanded {
     let anchor = chunk.bounds(ground).origin;
     let crowds = Crowds::new(area, filed, extents);
@@ -1887,7 +2081,7 @@ fn props_expanded(
             .map(|(shown, drawn)| {
                 prop_record(
                     area.snap_surfaces.stand((heights, liquid), &shown.placed),
-                    (shown, drawn.id(rows)),
+                    (shown, drawn.id()),
                     (anchor, area.housing_of(shown.source)),
                 )
             })
@@ -1896,14 +2090,12 @@ fn props_expanded(
         sources: shown.iter().map(|shown| shown.source).collect(),
         leaves: HashSet::default(),
     };
-    stand_leaves(&mut expanded, rows, leafed);
+    stand_leaves(&mut expanded, leafed);
     let span = ChunkSpan {
         columns: chunk.column..chunk.column + 1,
         rows: chunk.row..chunk.row + 1,
     };
-    stand_built(&mut expanded, area, (rows, built), (&span, anchor), |_| {
-        true
-    });
+    stand_built(&mut expanded, area, built, (&span, anchor), |_| true);
     expanded
 }
 
@@ -1917,7 +2109,7 @@ fn node_expanded(
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
-    (rows, built, cuts, leafed): (Rows, &BuiltRows, &CutRows, &HashSet<PropId>),
+    (built, cuts, leafed): (&BuiltRows, &CutRows, &HashSet<PropId>),
 ) -> Expanded {
     let anchor = node.bounds(ground).origin;
     let mut shown = tree::node_props(
@@ -1946,7 +2138,7 @@ fn node_expanded(
             .map(|(shown, drawn)| {
                 prop_record(
                     stands(&shown.placed),
-                    (shown, drawn.id(rows)),
+                    (shown, drawn.id()),
                     (anchor, area.housing_of(shown.source)),
                 )
             })
@@ -1955,35 +2147,28 @@ fn node_expanded(
         sources: shown.iter().map(|shown| shown.source).collect(),
         leaves: HashSet::default(),
     };
-    stand_leaves(&mut expanded, rows, leafed);
+    stand_leaves(&mut expanded, leafed);
     let span = node.chunks(ground);
-    stand_built(
-        &mut expanded,
-        area,
-        (rows, built),
-        (&span, anchor),
-        |piece| {
-            let shows =
-                lod::coarsest_grain_drawn_at(extent_of(&piece.shape).0, tree::share_at(piece.at));
-            shows >= thinning.least_placed()
-        },
-    );
+    stand_built(&mut expanded, area, built, (&span, anchor), |piece| {
+        let shows =
+            lod::coarsest_grain_drawn_at(extent_of(&piece.shape).0, tree::share_at(piece.at));
+        shows >= thinning.least_placed()
+    });
     expanded
 }
 
 /// Adds to `expanded` the leaf of each door among its props whose model names one, `leafed`,
 /// standing where its door stands.
-fn stand_leaves(expanded: &mut Expanded, rows: Rows, leafed: &HashSet<PropId>) {
+fn stand_leaves(expanded: &mut Expanded, leafed: &HashSet<PropId>) {
     for instance in 0..expanded.records.len() {
         let record = expanded.records[instance];
-        let door = PropId::new(record.prop);
-        if record.prop >= rows.props || !leafed.contains(&door) {
+        let Some(door) = Drawn::whole(record.prop).filter(|prop| leafed.contains(prop)) else {
             continue;
-        }
+        };
         let leaf = Drawn::Leaf(door);
         expanded.leaves.insert(expanded.records.len() as u32);
         expanded.records.push(InstanceRecord {
-            prop: leaf.id(rows),
+            prop: leaf.id(),
             ..record
         });
         expanded.sources.push(expanded.sources[instance]);
@@ -1997,7 +2182,7 @@ fn stand_leaves(expanded: &mut Expanded, rows: Rows, leafed: &HashSet<PropId>) {
 fn stand_built(
     expanded: &mut Expanded,
     area: &Area,
-    (rows, built): (Rows, &BuiltRows),
+    built: &BuiltRows,
     (span, anchor): (&ChunkSpan, Pos<Meters>),
     keeps: impl Fn(&BuiltPiece) -> bool,
 ) {
@@ -2017,7 +2202,7 @@ fn stand_built(
             ],
             yaw: -piece.yaw.radians().0,
             scale: 1.0,
-            prop: drawn.id(rows),
+            prop: drawn.id(),
             seed: tree::seed_standing_at(piece.at),
             lean: [0.0, 0.0],
             housed: piece.housed,
@@ -2035,14 +2220,13 @@ struct Ground<'a> {
 }
 
 /// The copies the pieces of `copies` strew in `chunk` of `ground` as a view through `lens` shows
-/// them at `detail`, as the arena holds them where its `rows` place them: of a piece the view
+/// them at `detail`, as the arena holds them: of a piece the view
 /// tells apart, every copy it strews short of those the GPU thins away there; of one it doesn't,
 /// as few as the grain leaves, each grown to cover as much; and nothing of a piece too small to
 /// show, nor of what would stand up through something lying over the ground.
 fn copies_expanded(
     ground: &Ground,
-    copies: &[CopyPiece],
-    rows: Rows,
+    copies: &CopyRows,
     chunk: SceneryChunk,
     (lens, detail): (Lens, Detail),
     anchor: Pos<Meters>,
@@ -2052,12 +2236,13 @@ fn copies_expanded(
     let mut records = Vec::new();
     let mut drawn = HashSet::default();
     let shown = |piece: &CopyPiece| detail.distance().0 <= lens.shown_within(piece.largest()).0;
-    let (laid, lids): (Vec<LaidChunk>, Option<GroundLids>) = if copies.iter().any(shown) {
-        let laid = paint_chunks(bounds).map(|paint| LaidChunk::of(ground.laid, paint));
-        (laid.collect(), Some((ground.lids)(bounds)))
-    } else {
-        (Vec::new(), None)
-    };
+    let (laid, lids): (Vec<LaidChunk>, Option<GroundLids>) =
+        if copies.strewn().any(|(_, piece)| shown(piece)) {
+            let laid = paint_chunks(bounds).map(|paint| LaidChunk::of(ground.laid, paint));
+            (laid.collect(), Some((ground.lids)(bounds)))
+        } else {
+            (Vec::new(), None)
+        };
     let grows = |piece: &CopyPiece, place: &Place| {
         // A copy grown to stand for others lies no higher than the largest of its kind.
         let scale = place.scale.min(piece.spread.size.1);
@@ -2075,7 +2260,7 @@ fn copies_expanded(
             })
         })
     };
-    for (index, piece) in copies.iter().enumerate() {
+    for (row, piece) in copies.strewn() {
         let extent = piece.extent.0 as f32;
         if !shown(piece) {
             continue;
@@ -2094,11 +2279,11 @@ fn copies_expanded(
                     .iter()
                     .filter(|place| !told_apart || kept(place, extent, pixels_per_meter))
                     .filter(|place| grows(piece, place))
-                    .map(|place| copy_record(place, Drawn::Copy(index).id(rows), anchor)),
+                    .map(|place| copy_record(place, Drawn::Copy(row).id(), anchor)),
             );
         }
         if records.len() > before {
-            drawn.insert(Drawn::Copy(index));
+            drawn.insert(Drawn::Copy(row));
         }
     }
     Expanded {
@@ -2151,9 +2336,9 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         };
         let mut models_of = HashMap::new();
         for &drawn in &expanded.drawn {
-            let row = drawn.id(streaming.instances.rows);
+            let row = drawn.id();
             let Some(prop) = prop_of(
-                &streaming.instances.cuts,
+                &streaming.instances.made.cuts,
                 &streaming.instances.copies,
                 drawn,
             ) else {
@@ -2188,7 +2373,7 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 .clone();
             let key = match drawn {
                 Drawn::Cut(row) => {
-                    let openings = streaming.instances.cuts.models[&row].openings.clone();
+                    let openings = streaming.instances.made.cuts.models[&row].openings.clone();
                     *streaming
                         .instances
                         .cut_models
@@ -2202,7 +2387,7 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                         })
                 }
                 Drawn::Leaf(_) => want_part(world, &model, DoorPart::Leaf),
-                Drawn::Prop(prop) if streaming.instances.leafed.contains(&prop) => {
+                Drawn::Prop(prop) if streaming.instances.made.leafed.contains(&prop) => {
                     want_part(world, &model, DoorPart::Frame)
                 }
                 Drawn::Prop(_) | Drawn::Copy(_) | Drawn::Built(_) => ModelKey::Whole(model.id()),
@@ -2213,9 +2398,10 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         let anchor = lot.bounds(streaming.area.size.bounds()).origin;
         let shown = matches!(lot, Lot::Copies(..));
         let mut expanded = expanded;
-        let leaves = instances.doors.leaves_of(&expanded);
+        let leaves = instances.made.doors.leaves_of(&expanded);
         for leaf in &leaves {
             let turned = instances
+                .made
                 .doors
                 .turned(expanded.sources[leaf.instance as usize]);
             expanded.records[leaf.instance as usize] = leaf.swung(turned);
@@ -2273,6 +2459,7 @@ pub(super) fn swing_doors(
     let sky = SkyOver::of(world);
     let turned = streaming
         .instances
+        .made
         .doors
         .turn(bodies, |when| sky.holds(when));
     if turned.is_empty() {
@@ -2325,7 +2512,6 @@ struct Turned {
 }
 
 /// The doors of an area bodies go through, and how far each leaf stands turned from shut.
-#[derive(Default)]
 struct Doors {
     doors: HashMap<u32, Door>,
     /// Which doors a body standing in each cell of [`DOOR_CELL`] metres may reach.
@@ -2350,7 +2536,8 @@ struct Door {
 }
 
 impl Doors {
-    fn of(content: &Content, area: &Area) -> Doors {
+    /// The doors of `area`, each leaf `turned` as far as it stood.
+    fn of(content: &Content, area: &Area, mut turned: HashMap<u32, f32>) -> Doors {
         let doors: HashMap<u32, Door> = area
             .door_leaves
             .iter()
@@ -2396,29 +2583,40 @@ impl Doors {
                 }
             }
         }
+        turned.retain(|source, _| doors.contains_key(source));
         Doors {
             doors,
             by_cell,
-            turned: HashMap::default(),
+            turned,
         }
     }
 
-    /// The doors of `area` as its prop sources changed has them, each leaf turned as far as it
-    /// stood, by its source's place before as `moved` tells it.
-    fn following(
-        &self,
-        content: &Content,
-        area: &Area,
-        moved: impl Fn(u32) -> Option<u32>,
-    ) -> Doors {
-        let mut doors = Doors::of(content, area);
-        doors.turned = self
-            .turned
-            .iter()
-            .filter_map(|(&source, &angle)| Some((moved(source)?, angle)))
-            .filter(|(source, _)| doors.doors.contains_key(source))
-            .collect();
-        doors
+    fn told(&self) -> Vec<String> {
+        let Doors {
+            doors,
+            turned,
+            // The doors again, by where they stand.
+            by_cell: _,
+        } = self;
+        let told = doors.iter().map(|(source, door)| {
+            let Door {
+                at,
+                storey,
+                reach,
+                through,
+                toward,
+                hinge,
+                apart,
+                when,
+            } = door;
+            format!(
+                "door {source} at {at:?} {storey:?} reached from {reach} through {through} \
+                 {toward} on {hinge} {apart} open under {}, turned {:?}",
+                super::told::written(when),
+                turned.get(source),
+            )
+        });
+        told.collect()
     }
 
     /// How far the leaf of the door at `source` among the area's prop sources stands turned.
@@ -2582,7 +2780,7 @@ fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let instances = &mut streaming.instances;
     if instances.dressed_for != Some(detail) {
         if instances.dressed_for.is_some() {
-            instances.dressing.redress();
+            instances.dressing.redress(|_| true);
         }
         instances.dressed_for = Some(detail);
     }
@@ -2590,7 +2788,7 @@ fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
         .get_resource::<PropModels>()
         .map_or(0, PropModels::replaced);
     if instances.dressed_since != replaced {
-        instances.dressing.redress();
+        instances.dressing.redress(|_| true);
         instances.dressed_since = replaced;
     }
     for drawn in streaming.instances.dressing.undressed() {
@@ -2598,7 +2796,7 @@ fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
             continue;
         };
         streaming.instances.dressing.dress(drawn);
-        let prop = drawn.id(streaming.instances.rows);
+        let prop = drawn.id();
         changed(
             world,
             root,
@@ -2617,12 +2815,14 @@ fn dress_of(world: &mut World, streaming: &Streaming, drawn: Drawn) -> Option<Dr
     if let Drawn::Built(row) = drawn {
         return built_dress(world, streaming, row);
     }
-    let prop = prop_of(&instances.cuts, &instances.copies, drawn)?;
+    let prop = prop_of(&instances.made.cuts, &instances.copies, drawn)?;
+    // A lot that stands on may draw a prop the content of now lacks.
+    streaming.content.table::<PropDef>().get(prop)?;
     let model = instances.models.get(&prop)?.clone();
     let key = match drawn {
         Drawn::Cut(cut) => *instances.cut_models.get(&cut)?,
         Drawn::Leaf(_) => ModelKey::Part(model.id(), DoorPart::Leaf),
-        Drawn::Prop(prop) if instances.leafed.contains(&prop) => {
+        Drawn::Prop(prop) if instances.made.leafed.contains(&prop) => {
             ModelKey::Part(model.id(), DoorPart::Frame)
         }
         Drawn::Prop(_) | Drawn::Copy(_) | Drawn::Built(_) => ModelKey::Whole(model.id()),
@@ -2634,7 +2834,7 @@ fn dress_of(world: &mut World, streaming: &Streaming, drawn: Drawn) -> Option<Dr
         .map(|part| part.gltf().cloned())
         .collect();
     match drawn {
-        Drawn::Copy(piece) => copy_dress(world, &instances.copies[piece], &parts),
+        Drawn::Copy(piece) => copy_dress(world, instances.copies.pieces.get(&piece)?, &parts),
         Drawn::Prop(_) | Drawn::Leaf(_) | Drawn::Cut(_) | Drawn::Built(_) => {
             prop_dress(world, &streaming.content, prop, (&model, key), &parts)
         }
@@ -2648,6 +2848,7 @@ fn built_model(world: &mut World, streaming: &mut Streaming, row: u32) -> ModelK
         return made.key;
     }
     let shape = instances
+        .made
         .built
         .shapes
         .get(&row)
@@ -2693,15 +2894,17 @@ fn prepared_built(shape: &BuiltShape, content: &Content) -> PreparedModel {
 fn built_dress(world: &mut World, streaming: &Streaming, row: u32) -> Option<DressedProp> {
     let content = &streaming.content;
     let key = streaming.instances.built_models.get(&row)?.key;
-    let shape = streaming.instances.built.shapes.get(&row)?;
+    let shape = streaming.instances.made.built.shapes.get(&row)?;
     let parts = world.get_resource::<PropModels>()?.parts(key)?.to_vec();
     let drawn_in: Vec<&MaterialDef> = parts
         .iter()
         .filter_map(|part| match part {
-            PartMaterial::Made(material) => Some(MaterialId::new(*material).get(content)),
+            PartMaterial::Made(material) => Some(MaterialId::new(*material)),
             PartMaterial::Gltf(_) => None,
         })
-        .collect();
+        // A lot that stands on may draw a shape of materials the content of now lacks.
+        .map(|material| content.table::<MaterialDef>().get(material))
+        .collect::<Option<_>>()?;
     let looks: Vec<Option<MaterialLook>> = drawn_in
         .iter()
         .map(|material| props::compiled_look(world, content, "", material))
@@ -3021,10 +3224,10 @@ fn copy_dress(
 }
 
 /// The prop `drawn` is a model of, none for what a building builds.
-fn prop_of(cuts: &CutRows, copies: &[CopyPiece], drawn: Drawn) -> Option<PropId> {
+fn prop_of(cuts: &CutRows, copies: &CopyRows, drawn: Drawn) -> Option<PropId> {
     match drawn {
         Drawn::Prop(prop) | Drawn::Leaf(prop) => Some(prop),
-        Drawn::Copy(piece) => Some(copies[piece].prop),
+        Drawn::Copy(row) => copies.pieces.get(&row).map(|piece| piece.prop),
         Drawn::Cut(row) => cuts.models.get(&row).map(|cut| cut.prop),
         Drawn::Built(_) => None,
     }

@@ -37,6 +37,7 @@ pub mod steps;
 pub mod storey;
 pub mod terrain;
 pub mod thing;
+mod told;
 pub mod transition;
 pub mod vfx;
 pub mod walk;
@@ -79,7 +80,7 @@ pub use weather::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::io;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rayon::prelude::*;
 
@@ -136,7 +137,7 @@ use crate::systems::liquid::{Footing, LiquidDef, LiquidId, MAX_LIQUIDS};
 use crate::systems::mount::MountsAllowed;
 use crate::systems::movement::field::CELL;
 use crate::systems::movement::{Bodies, WalkLimits};
-use crate::systems::npc::NpcId;
+use crate::systems::npc::{NpcDef, NpcId};
 use crate::systems::population::{LivesIn, ThickPopulation};
 use crate::systems::region::{self, AreaInside, RegionDef, RegionFault, Regions};
 use crate::systems::spawner::Stocked;
@@ -169,18 +170,23 @@ pub fn content(registry: &mut ContentRegistry) {
         .places::<AreaDef>(scene::named_places)
         .file::<WeatherDef>()
         .json_part(scene::json_part(AreaDef::TABLE))
-        .hook(LoadStep::Files, prop::check_taken_in)
-        .hook(LoadStep::Across, terrain::check_all)
-        .hook(LoadStep::Across, vfx::check_sites)
-        .hook(LoadStep::Across, terrain::check_pictures)
-        .hook(LoadStep::Across, material::check_all)
-        .hook(LoadStep::Across, prop::check_pictured)
-        .hook(LoadStep::Across, lighting::check_shaders)
-        .hook(LoadStep::Expand, flatten_all)
-        .hook(LoadStep::Assemble, build_all)
-        .hook(LoadStep::Across, check_inside)
-        .hook(LoadStep::Settings, character_select::check_all)
-        .hook(LoadStep::Settings, fog::check_all);
+        .judges(LoadStep::Files, prop::check_taken_in)
+        .judges(LoadStep::Across, terrain::check_all)
+        .judges(LoadStep::Across, vfx::check_plays)
+        .judges(LoadStep::Across, terrain::check_pictures)
+        .judges(LoadStep::Across, material::check_all)
+        .judges(LoadStep::Across, prop::check_pictured)
+        .judges(LoadStep::Across, lighting::check_shaders)
+        .rests_on::<AreaDef, _>(|content| {
+            let settings = content.try_built::<GameSettings>();
+            let settings = settings.map(|held| (held.respawn, held.walk_distance_cap));
+            (Bodies::of(content), settings)
+        })
+        .builds_apart(LoadStep::Expand, flatten_all, stand_again)
+        .builds_apart(LoadStep::Assemble, build_all, follow_skies)
+        .judges(LoadStep::Across, check_inside)
+        .judges(LoadStep::Settings, character_select::check_all)
+        .judges(LoadStep::Settings, fog::check_all);
 }
 
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -541,7 +547,7 @@ impl AreaDef {
         content: &Content,
         modules: impl IntoIterator<Item = &'a LaidModule>,
     ) -> PlayedGround {
-        let ground = self.ground(content, modules);
+        let ground = self.ground(content, modules, None);
         PlayedGround {
             terrains: ground.terrains,
             heights: ground.heights,
@@ -570,11 +576,13 @@ impl AreaDef {
     }
 
     /// The area's ground as it is played: what its files hold with what its scene's `modules`
-    /// lay on it worked in.
+    /// lay on it worked in, starting with what was read and worked out of it `before` wherever it
+    /// still reads the same.
     fn ground<'a>(
         &self,
         content: &Content,
         modules: impl IntoIterator<Item = &'a LaidModule>,
+        before: Option<&AreaBefore>,
     ) -> Ground {
         let terrains = self.terrains.in_order();
         let (liquids, liquid_map) = self.lying_liquids(content);
@@ -584,7 +592,7 @@ impl AreaDef {
             made_terrains: made_terrain::rules(&self.made.rules, &terrains, self.air),
             terrains,
             liquids,
-            floored: None,
+            under: None,
             heights: self.heights.clone(),
             paint: self.paint.clone(),
             liquid: self.liquid.clone(),
@@ -596,7 +604,16 @@ impl AreaDef {
             air: self.air,
             left_out: self.left_out.clone(),
         };
-        bare.with_laid(content, modules)
+        if let Some(before) = before {
+            let (def, area) = (before.def, before.area);
+            before.lends(content, &def.heights, &bare.heights);
+            before.lends(content, &def.paint, &bare.paint);
+            before.lends(content, &area.liquid, &bare.liquid);
+            before.lends(content, &area.liquid_map, &bare.liquid_map);
+            before.lends(content, &area.rain, &bare.rain);
+            before.lends(content, &area.warmth, &bare.warmth);
+        }
+        bare.with_laid(content, modules, before)
     }
 
     /// The liquids that lie on the area and which lies where, as it is played: each lying as the
@@ -681,30 +698,139 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut G
     }
 }
 
-pub struct PlacedModules(pub Vec<Arc<[Flattened]>>);
+/// What each area of the game is once it stands, by the area's index.
+pub struct Areas(Vec<Arc<AreaStanding>>);
 
+impl Areas {
+    /// These areas and that of `id` after them, which stands once something asks for it.
+    fn with_one_after(&self, id: AreaId) -> Areas {
+        let mut areas = self.0.clone();
+        areas.resize_with(id.index() + 1, Arc::default);
+        Areas(areas)
+    }
+}
+
+/// An area as it stands: worked out by the load that made the content, and in content that has
+/// followed its files since, once something asks for it.
+#[derive(Default)]
+struct AreaStanding {
+    flattened: OnceLock<Vec<Flattened>>,
+    stands: OnceLock<StandingArea>,
+    /// The area as it last stood, until this one is worked out.
+    before: Mutex<Option<LastStood>>,
+}
+
+/// What an area's scene lays, standing on its ground, and the area it makes: none of one that
+/// can't be built.
+#[derive(Default)]
+struct StandingArea {
+    placed: Vec<Flattened>,
+    area: Option<Arc<Area>>,
+}
+
+/// An area as it stood in the content it was worked out in.
+type LastStood = (Content, Arc<AreaStanding>);
+
+impl AreaStanding {
+    fn of(stands: StandingArea) -> Arc<AreaStanding> {
+        Arc::new(AreaStanding {
+            stands: OnceLock::from(stands),
+            ..AreaStanding::default()
+        })
+    }
+
+    /// The area still to be worked out, where `last` is how it stood in `content`.
+    fn after(content: &Content, last: &Arc<AreaStanding>) -> Arc<AreaStanding> {
+        let before = match last.stands.get() {
+            Some(_) => Some((content.clone(), last.clone())),
+            None => last.last_stood().clone(),
+        };
+        Arc::new(AreaStanding {
+            before: Mutex::new(before),
+            ..AreaStanding::default()
+        })
+    }
+
+    fn last_stood(&self) -> MutexGuard<'_, Option<LastStood>> {
+        let before = self.before.lock();
+        before.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The modules of the scene flattened, before they stand on the area's ground.
+    fn flattened(&self, content: &Content, id: AreaId) -> &[Flattened] {
+        self.flattened.get_or_init(|| {
+            let def = content.table::<AreaDef>().get(id);
+            def.map_or_else(Vec::new, |def| flattened_scene(content, def, &|_| true))
+        })
+    }
+
+    fn stands(&self, content: &Content, id: AreaId) -> &StandingArea {
+        self.stands.get_or_init(|| {
+            let placed = self.flattened(content, id).to_vec();
+            let last = self.last_stood().take();
+            let before = last.as_ref().and_then(|(earlier, last)| {
+                let last = last.stands.get()?;
+                AreaBefore::of(earlier, id.path(content), last)
+            });
+            let stood = (content.table::<AreaDef>().get(id))
+                .and_then(|def| stand_on_ground(content, def, placed, before.as_ref()));
+            let Some((mut area, placed)) = stood else {
+                return StandingArea {
+                    placed: self.flattened(content, id).to_vec(),
+                    area: None,
+                };
+            };
+            if let Some(scripts) = content.try_built::<Scripts>() {
+                area.warps = warp::warps_of(scripts, id, &placed);
+            }
+            StandingArea {
+                placed,
+                area: Some(Arc::new(area)),
+            }
+        })
+    }
+}
+
+fn standing(content: &Content, area: AreaId) -> Option<&Arc<AreaStanding>> {
+    content.built::<Areas>().0.get(area.index())
+}
+
+/// The modules of the scene of `area` flattened, each where its file lays it: what is asked of them
+/// before the area stands.
+pub fn flattened(content: &Content, area: AreaId) -> &[Flattened] {
+    standing(content, area).map_or(&[], |standing| standing.flattened(content, area))
+}
+
+/// What the scene of `area` lays, for what asks nothing of how high anything stands: that alone
+/// takes the area's ground, which is worked out once something shows the area.
+pub fn laid(content: &Content, area: AreaId) -> &[Flattened] {
+    standing(content, area).map_or(&[], |standing| match standing.stands.get() {
+        Some(stands) => &stands.placed,
+        None => standing.flattened(content, area),
+    })
+}
+
+/// What the scene of `area` lays, standing on its ground.
 pub fn placed(content: &Content, area: AreaId) -> &[Flattened] {
-    content
-        .built::<PlacedModules>()
-        .0
-        .get(area.index())
-        .map_or(&[], |placed| placed)
+    standing(content, area).map_or(&[], |standing| &standing.stands(content, area).placed)
 }
 
 pub fn modules(content: &Content, area: AreaId) -> impl Iterator<Item = &LaidModule> {
     placed(content, area).iter().map(|placed| &placed.module)
 }
 
-/// Where an npc lives: the first area that places it as a resident, at its spot there.
-pub fn residence(content: &Content, npc: NpcId) -> Option<Place> {
-    content.ids::<AreaDef>().find_map(|area| {
-        modules(content, area).find_map(|module| match module {
-            LaidModule::Resident(resident) if resident.npc == npc => {
-                Some(Place::on(area, resident.stands()))
+/// Where every npc that some area places as a resident lives: at its spot in the first of them.
+pub fn residences(content: &Content) -> HashMap<NpcId, Place> {
+    let mut homes = HashMap::new();
+    for area in content.ids::<AreaDef>() {
+        for laid in laid(content, area) {
+            if let LaidModule::Resident(resident) = &laid.module {
+                let home = homes.entry(resident.npc);
+                home.or_insert_with(|| Place::on(area, resident.stands()));
             }
-            _ => None,
-        })
-    })
+        }
+    }
+    homes
 }
 
 pub fn objects(modules: &[Flattened]) -> impl Iterator<Item = (u32, &ObjectDef)> {
@@ -730,21 +856,23 @@ pub fn npcs(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
         })
 }
 
-pub fn residents(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
-    modules.iter().filter_map(|placed| match &placed.module {
-        LaidModule::Resident(resident) => Some(resident.npc),
-        _ => None,
-    })
+/// The objects of `area` its scripts make warps, each with its index among the area's placed
+/// modules.
+pub fn warping_objects(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef)> {
+    warping_among(content, area, placed(content, area))
 }
 
-/// The objects of `area` its scripts make warps, each with its index among the area's placed
-/// modules, worked out from the modules: for the checks that run before the area is built, where
-/// [`warp::warp_objects`] has none yet.
-pub fn warping_objects(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef)> {
+/// The objects among `modules`, those of `area`, its scripts make warps, each with its index: for
+/// the checks that run before the area stands.
+fn warping_among<'m>(
+    content: &'m Content,
+    area: AreaId,
+    modules: &'m [Flattened],
+) -> Vec<(u32, &'m ObjectDef)> {
     let Some(scripts) = content.try_built::<Scripts>() else {
         return Vec::new();
     };
-    warp::warps_among(scripts, area, placed(content, area))
+    warp::warps_among(scripts, area, modules)
         .map(|(index, object, _)| (index, object))
         .collect()
 }
@@ -760,7 +888,7 @@ pub fn warp_at(world: &mut World, at: Pos<Meters>) -> Option<Entity> {
 
 /// A part of a prop's footprint where it stands, with the placement it came from: its model's
 /// top then says how high it stands over any spot of it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Obstacle {
     pub outline: Vec<Pos<Meters>>,
     pub placed: PropPlacement,
@@ -807,6 +935,8 @@ pub struct Area {
     pub terrains: Vec<TerrainId>,
     pub liquids: Vec<LiquidId>,
     pub heights: Heightfield,
+    /// Its heights under what is laid on it, where anything laid on it shapes it.
+    under: Option<UnderLaid>,
     pub paint: PaintMap,
     /// What its made paint takes by its slope and the air over it.
     pub made_terrains: MadeTerrains,
@@ -1193,6 +1323,22 @@ impl Area {
             .and(self.liquid.hold(rect))
     }
 
+    /// Holds the ground under everything laid on it at hand, as it is played and as it lies
+    /// without that, for as long as what this hands back lives: whoever has the area stand again
+    /// at an edit of it reads all of that, however little the edit changed.
+    pub fn hold_under_laid(&self) -> AgedHold {
+        let mut held = AgedHold::default();
+        for rect in self.prop_sources.iter().flat_map(laid::stretches) {
+            held = held
+                .and(self.heights.hold(rect))
+                .and(self.liquid.hold(rect));
+            if let Some(UnderLaid { files, floored }) = &self.under {
+                held = held.and(files.hold(rect)).and(floored.hold(rect));
+            }
+        }
+        held
+    }
+
     /// The part of a building the prop of the `source`th of the area's prop sources stands in,
     /// none for one strewn or grown, which stands on the ground.
     pub fn housing_of(&self, source: Option<u32>) -> Housed {
@@ -1320,19 +1466,6 @@ impl Area {
             &|| self.warmth.read_top(),
         ];
         read_side_by_side(&reads);
-    }
-
-    /// Takes into memory what `earlier`, this area as `was` loaded it, read and worked out of its
-    /// grounds that reads the same in `now`, the content this area loaded from. So an area loaded
-    /// again starts with what was worked out of its ground before.
-    pub fn take_in(&self, earlier: &Area, (was, now): (&Content, &Content)) {
-        let hashes = (&was.built::<FileHashes>().0, &now.built::<FileHashes>().0);
-        take_in(&self.heights, &earlier.heights, hashes);
-        take_in(&self.paint, &earlier.paint, hashes);
-        take_in(&self.liquid, &earlier.liquid, hashes);
-        take_in(&self.liquid_map, &earlier.liquid_map, hashes);
-        take_in(&self.rain, &earlier.rain, hashes);
-        take_in(&self.warmth, &earlier.warmth, hashes);
     }
 
     pub fn ground_size(&self) -> GroundSize {
@@ -1522,19 +1655,14 @@ fn housing(stood: &StoodOn, heights: &Heightfield, placed: (Pos<Meters>, Meters)
 /// near a place moves by a step too small to hear as the place moves.
 const GROUND_SHARE_GRAIN: u32 = 16;
 
-pub struct Areas(Vec<Option<Arc<Area>>>);
-
 pub fn load(content: &Content, area: AreaId) -> &Area {
     shared(content, area)
 }
 
-/// The area at `area` when it loaded, to keep beside the content it came from.
+/// The area at `area` when it can be built, to keep beside the content it came from.
 pub fn loaded(content: &Content, area: AreaId) -> Option<&Arc<Area>> {
-    content
-        .built::<Areas>()
-        .0
-        .get(area.index())
-        .and_then(Option::as_ref)
+    let standing = standing(content, area)?;
+    standing.stands(content, area).area.as_ref()
 }
 
 /// The area as `load` gives it, to keep beside the content it came from.
@@ -1764,7 +1892,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             };
             let flattening = group::flatten_group(content, id, GROUP_FOOT, keep, &mut errors);
             let laid = flattening.modules.iter().map(|placed| &placed.module);
-            (ground.with_laid(content, laid), flattening)
+            (ground.with_laid(content, laid, None), flattening)
         }
         Pictured::Weather(id) => {
             let mut ground = Ground {
@@ -1865,7 +1993,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             let onto = stage(BUILT_STAGE);
             let flattening = group::flatten_kept(content, &sample, onto, keep, &mut errors);
             let laid = flattening.modules.iter().map(|placed| &placed.module);
-            (ground.with_laid(content, laid), flattening)
+            (ground.with_laid(content, laid, None), flattening)
         }
         Pictured::Prop(id) => {
             let ground = Ground {
@@ -1896,12 +2024,39 @@ pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept) -> Option<Pictur
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,
     };
+    let modules = flattened_scene(content, def, keep);
+    let (area, placed) = stand_on_ground(content, def, modules, None)?;
+    Some(Picture {
+        area: Arc::new(area),
+        placed,
+    })
+}
+
+/// The modules the scene of `def` lays with the nodes `keep` keeps, each dressed as it stands.
+fn flattened_scene(
+    content: &Content,
+    def: &AreaDef,
+    keep: &dyn Fn(&[&str]) -> bool,
+) -> Vec<Flattened> {
     let terrains = def.terrains.in_order();
     let onto = def.flattened_onto(&terrains);
-    let flattening = group::flatten_kept(content, &def.scene, onto, keep, &mut Vec::new());
-    let laid = flattening.modules.iter().map(|placed| &placed.module);
-    let ground = def.ground(content, laid);
-    stood_on(content, ground, flattening)
+    let mut flattening = group::flatten_kept(content, &def.scene, onto, keep, &mut Vec::new());
+    flattening.dress(content, def.light.sun.map(|sun| sun.azimuth));
+    flattening.modules
+}
+
+/// The area `modules`, flattened from the scene of `def`, make on its ground, and the modules as
+/// they stand there.
+fn stand_on_ground(
+    content: &Content,
+    def: &AreaDef,
+    mut modules: Vec<Flattened>,
+    before: Option<&AreaBefore>,
+) -> Option<(Area, Vec<Flattened>)> {
+    stand_from_ground(&def.heights, &mut modules);
+    let laid = modules.iter().map(|placed| &placed.module);
+    let ground = def.ground(content, laid, before);
+    stand(content, &ground, modules, before)
 }
 
 /// The picture of what is flattened, standing on `ground`.
@@ -1912,21 +2067,32 @@ fn stood_on(
 ) -> Option<Picture> {
     flattening.dress(content, ground.light.sun.map(|sun| sun.azimuth));
     stand_from_ground(&ground.heights, &mut flattening.modules);
-    let decks = laid::LaidDecks::of(content, &ground, &flattening.modules);
-    stand_on_storeys(&ground, &decks.stood, &mut flattening.modules);
-    let (regions, _) = Regions::of(&region_defs(&flattening.modules));
-    let area = build_area(
-        content,
-        &ground,
-        Bodies::of(content)?,
-        &flattening.modules,
-        decks,
-        Arc::new(regions),
-    );
+    let (area, placed) = stand(content, &ground, flattening.modules, None)?;
     Some(Picture {
         area: Arc::new(area),
-        placed: flattening.modules,
+        placed,
     })
+}
+
+/// The area `modules` make on `ground`, and the modules as they stand on it, where the area may
+/// have stood `before`.
+fn stand(
+    content: &Content,
+    ground: &Ground,
+    mut modules: Vec<Flattened>,
+    before: Option<&AreaBefore>,
+) -> Option<(Area, Vec<Flattened>)> {
+    let decks = laid::LaidDecks::of(content, ground, &modules);
+    stand_on_storeys(ground, &decks.stood, &mut modules);
+    let defs = region_defs(&modules);
+    let regions = (before.and_then(|before| before.regions(&defs)))
+        .unwrap_or_else(|| Arc::new(Regions::of(&defs).0));
+    let bodies = Bodies::of(content)?;
+    let area = build_area(content, ground, bodies, &modules, decks, regions);
+    if let Some(before) = before {
+        before.lends_grown(content, &area);
+    }
+    Some((area, modules))
 }
 
 /// A piece of what `kind` builds, in the middle of its stage: a wall round a corner, a floor out
@@ -2007,8 +2173,7 @@ pub fn of_in<'c>(content: &'c Content, world: &World, entity: Entity) -> Option<
 
 fn flatten_all(loading: &mut Loading) {
     let content = loading.content();
-    let mut placed: Vec<Arc<[Flattened]>> =
-        content.ids::<AreaDef>().map(|_| Arc::default()).collect();
+    let mut placed: Vec<Vec<Flattened>> = content.table::<AreaDef>().by_id(|_| Vec::new());
     // What is wrong in a group's file is told there once, however many copies there are of it.
     let mut told: BTreeSet<(String, String)> = BTreeSet::new();
     let mut tell = |loading: &mut Loading, (file, pointer): (String, String), problem| {
@@ -2018,6 +2183,9 @@ fn flatten_all(loading: &mut Loading) {
     };
     let mut loaded: BTreeSet<GroupId> = BTreeSet::new();
     for (id, _) in loading.rows::<GroupDef>(&content) {
+        if loading.lays_unruly::<GroupDef, NpcDef>(&content, id) {
+            continue;
+        }
         let mut errors = Vec::new();
         let flattening = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut errors);
         if errors.is_empty() {
@@ -2032,6 +2200,10 @@ fn flatten_all(loading: &mut Loading) {
         }
     }
     for (id, def) in loading.rows::<AreaDef>(&content) {
+        if loading.lays_unruly::<AreaDef, NpcDef>(&content, id) {
+            loading.fail(id);
+            continue;
+        }
         let mut errors = Vec::new();
         let terrains = def.terrains.in_order();
         let onto = def.flattened_onto(&terrains);
@@ -2073,9 +2245,51 @@ fn flatten_all(loading: &mut Loading) {
                 error.problem,
             );
         }
-        placed[id.index()] = flattening.modules.into();
+        placed[id.index()] = flattening.modules;
     }
-    loading.built(PlacedModules(placed));
+    let standing = placed.into_iter().map(|flattened| {
+        Arc::new(AreaStanding {
+            flattened: OnceLock::from(flattened),
+            ..AreaStanding::default()
+        })
+    });
+    loading.built(Areas(standing.collect()));
+}
+
+/// Has every area that may differ stand again once something asks for it, the others standing as
+/// they do.
+fn stand_again(loading: &mut Loading) {
+    let content = loading.content();
+    let differing: HashSet<AreaId> = loading
+        .rows_past::<AreaDef, NpcDef>(&content)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let stood = &content.built::<Areas>().0;
+    let was = loading.followed().unwrap_or(&content);
+    let areas = content.table::<AreaDef>();
+    let standing = areas.by_id(|id| match stood.get(id.index()) {
+        Some(standing) if !differing.contains(&id) => standing.clone(),
+        Some(last) => AreaStanding::after(was, last),
+        None => Arc::default(),
+    });
+    loading.built(Areas(standing));
+}
+
+/// Follows the sky conditions of everything read again beside those followed already.
+fn follow_skies(loading: &mut Loading) {
+    let content = loading.content();
+    let mut sky = content.built::<SkyTable>().clone();
+    // What is wrong with any of them, a load tells.
+    for (id, _) in loading.rows::<AreaDef>(&content) {
+        check_modules(&content, SceneOf::Area(id), laid(&content, id), &mut sky);
+    }
+    for (id, _) in loading.rows::<GroupDef>(&content) {
+        let alone = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut Vec::new());
+        check_modules(&content, SceneOf::Group(id), &alone.modules, &mut sky);
+    }
+    follow_things(loading, &content, &mut sky);
+    loading.built(sky);
 }
 
 /// Lays what copies of saved groups bring at the heights their files give, which count from the
@@ -2158,16 +2372,18 @@ fn stand_on_storeys(
 fn build_all(loading: &mut Loading) {
     let content = loading.content();
     let earlier = loading.earlier().cloned();
-    let mut areas: Vec<Option<Arc<Area>>> = content.ids::<AreaDef>().map(|_| None).collect();
     // An area that can't be built still places what its scene lays, which the rules about what
     // an area holds judge it by.
-    let mut stood: Vec<Arc<[Flattened]>> = content.built::<PlacedModules>().0.clone();
+    let mut areas: Vec<StandingArea> = content.table::<AreaDef>().by_id(|id| StandingArea {
+        placed: flattened(&content, id).to_vec(),
+        area: None,
+    });
     let mut rechecked: Vec<Rechecked> = areas.iter().map(|_| Rechecked::Whole).collect();
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
     let bodies = Bodies::of(&content);
     let mut sky = SkyTable::default();
     for (id, def) in loading.rows::<AreaDef>(&content) {
-        let mut modules = placed(&content, id).to_vec();
+        let mut modules = std::mem::take(&mut areas[id.index()].placed);
         stand_from_ground(&def.heights, &mut modules);
         let laid = check_modules(&content, SceneOf::Area(id), &modules, &mut sky);
         for (file, error) in laid {
@@ -2185,9 +2401,16 @@ fn build_all(loading: &mut Loading) {
             }
         };
         let Some(bodies) = bodies else {
+            areas[id.index()].placed = flattened(&content, id).to_vec();
             continue;
         };
-        let ground = def.ground(&content, modules.iter().map(|placed| &placed.module));
+        let before = earlier.as_ref().and_then(|earlier| {
+            let path = id.path(&content);
+            let was = standing(earlier, earlier.by_path::<AreaDef>(path)?)?;
+            AreaBefore::of(earlier, path, was.stands.get()?)
+        });
+        let laid = modules.iter().map(|placed| &placed.module);
+        let ground = def.ground(&content, laid, before.as_ref());
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, &modules, &mut check);
         let decks = laid::LaidDecks::of(&content, &ground, &modules);
@@ -2200,16 +2423,8 @@ fn build_all(loading: &mut Loading) {
             );
         }
         let mut area = build_area(&content, &ground, bodies, &modules, decks, regions);
-        let before = earlier.as_ref().and_then(|earlier| {
-            let was = earlier.by_path::<AreaDef>(id.path(&content))?;
-            Some(AreaBefore {
-                content: earlier,
-                modules: placed(earlier, was),
-                area: loaded(earlier, was)?,
-            })
-        });
         if let Some(before) = &before {
-            area.take_in(before.area, (before.content, &content));
+            before.lends_grown(&content, &area);
         }
         if let Some(scripts) = content.try_built::<Scripts>() {
             area.warps = warp::warps_of(scripts, id, &modules);
@@ -2223,11 +2438,14 @@ fn build_all(loading: &mut Loading) {
             counted.keep(&content, id);
             area.counted = Some(Arc::new(counted));
         }
+        let tiles = again.clone().of_tiles(loading, &content, id, def);
+        if tiles.anything() {
+            check_terrains(&content, id, def, &tiles, loading);
+            check_liquids(&content, id, def, &tiles, loading);
+            check_seams(&content, id, def, &tiles, loading);
+        }
         if again.anything() {
-            check_terrains(&content, id, def, &again, loading);
-            check_liquids(&content, id, def, &again, loading);
             check_footing(&content, id, &area, &modules, &again, &mut check);
-            check_seams(&content, id, def, &again, loading);
             check_lived(&content, &area, &modules, &again, &mut check);
             check_used(&content, &area, &modules, &again, &mut check);
         }
@@ -2236,8 +2454,10 @@ fn build_all(loading: &mut Loading) {
         for error in check.into_errors() {
             loading.json_error(&scene, &error.pointer, error.problem);
         }
-        areas[id.index()] = Some(Arc::new(area));
-        stood[id.index()] = modules.into();
+        areas[id.index()] = StandingArea {
+            placed: modules,
+            area: Some(Arc::new(area)),
+        };
     }
     for (id, _) in loading.rows::<GroupDef>(&content) {
         let alone = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut Vec::new());
@@ -2248,7 +2468,15 @@ fn build_all(loading: &mut Loading) {
             }
         }
     }
-    for (id, prop) in loading.rows::<PropDef>(&content) {
+    follow_things(loading, &content, &mut sky);
+    loading.built(Areas(areas.into_iter().map(AreaStanding::of).collect()));
+    loading.found(AreasRechecked(rechecked));
+    loading.built(sky);
+}
+
+/// Follows the sky conditions props and terrains state, telling of each that can't be answered.
+fn follow_things(loading: &mut Loading, content: &Content, sky: &mut SkyTable) {
+    for (id, prop) in loading.rows::<PropDef>(content) {
         let mut check = RowCheck::default();
         let effects = prop
             .effects
@@ -2266,17 +2494,17 @@ fn build_all(loading: &mut Loading) {
         let sound = (prop.sound.iter())
             .filter_map(|sound| Some(("/sound/when".to_owned(), sound.when.as_ref()?)));
         for (pointer, when) in effects.chain(door).chain(light).chain(sound) {
-            if let Err(fault) = sky.follow(&content, when) {
+            if let Err(fault) = sky.follow(content, when) {
                 check.error(pointer, fault.rule, format!("{when:?}"), fault.expected);
             }
         }
         loading.row_errors(id, check);
     }
-    for (id, terrain) in loading.rows::<TerrainDef>(&content) {
+    for (id, terrain) in loading.rows::<TerrainDef>(content) {
         let mut check = RowCheck::default();
         for (index, sound) in terrain.sounds.iter().enumerate() {
             if let Some(when) = &sound.when
-                && let Err(fault) = sky.follow(&content, when)
+                && let Err(fault) = sky.follow(content, when)
             {
                 check.error(
                     format!("/sounds/{index}/when"),
@@ -2288,10 +2516,6 @@ fn build_all(loading: &mut Loading) {
         }
         loading.row_errors(id, check);
     }
-    loading.built(PlacedModules(stood));
-    loading.built(Areas(areas));
-    loading.built(AreasRechecked(rechecked));
-    loading.built(sky);
 }
 
 /// What is wrong with each of `modules`, flattened from the scene of `of`, by the files it names
@@ -2525,6 +2749,15 @@ fn grown_left_out(ground: &Ground, stands: &Stands, clearing: &StrewClearing) ->
         .collect()
 }
 
+/// The heights of a ground under what is laid on it.
+#[derive(Clone)]
+struct UnderLaid {
+    /// As the files hold them.
+    files: Heightfield,
+    /// With the floors laid on the ground worked in, which a building stands on.
+    floored: Heightfield,
+}
+
 /// The ground an area is built on: what its config and parts say before any module stands on it.
 pub(super) struct Ground {
     size: GroundSize,
@@ -2532,10 +2765,9 @@ pub(super) struct Ground {
     terrains: Vec<TerrainId>,
     liquids: Vec<LiquidId>,
     made_terrains: MadeTerrains,
-    /// The heights as the files hold them with the floors laid on the ground worked in, which a
-    /// building stands on, where anything laid on the ground shapes it: `heights` are those
-    /// without.
-    floored: Option<Heightfield>,
+    /// The heights under what is laid on the ground, where anything laid on it shapes it: `heights`
+    /// are those without.
+    under: Option<UnderLaid>,
     heights: Heightfield,
     paint: PaintMap,
     liquid: LiquidSurface,
@@ -2558,7 +2790,7 @@ impl Ground {
             terrains,
             liquids: Vec::new(),
             made_terrains: MadeTerrains::default(),
-            floored: None,
+            under: None,
             heights: Heightfield::flat(size, Relief::default()),
             paint: PaintMap::plain(size),
             liquid: LiquidSurface::dry(size, Relief::default()),
@@ -2578,12 +2810,20 @@ impl Ground {
         self.weather = area.weather.get(content).clone();
     }
 
+    /// The heights a building stands on.
+    fn built_on(&self) -> &Heightfield {
+        self.under
+            .as_ref()
+            .map_or(&self.heights, |under| &under.floored)
+    }
+
     /// The ground with what `modules` lay on it worked in: levelled and graded by the floors, the
     /// ways and the buildings, and painted with their terrains.
     fn with_laid<'a>(
         mut self,
         content: &Content,
         modules: impl IntoIterator<Item = &'a LaidModule>,
+        before: Option<&AreaBefore>,
     ) -> Ground {
         let modules: Vec<&LaidModule> = modules.into_iter().collect();
         // A way grades and paints only what lies dry of it.
@@ -2595,6 +2835,11 @@ impl Ground {
             .collect();
         let floored = Groundworks::over(&self.heights, &floor_levels)
             .map_or_else(|| self.heights.clone(), |worked| worked.heights());
+        if let Some(before) = before {
+            let was = before.area.under.as_ref();
+            let was = was.map_or(&before.def.heights, |under| &under.floored);
+            before.lends(content, was, &floored);
+        }
         // A module reads the ground it lies on, and ground is worked out by whoever first reads
         // it: what is said under the modules is worked out side by side first, and the modules
         // then read side by side, so no tile waits for another to be worked out.
@@ -2631,10 +2876,14 @@ impl Ground {
         let paint = painted_over(&self.paint, painted);
         let worked = Groundworks::over(&self.heights, &groundwork);
         if let Some(heights) = worked.map(|worked| worked.heights()) {
-            self.floored = Some(floored);
-            self.heights = heights;
+            let files = std::mem::replace(&mut self.heights, heights);
+            self.under = Some(UnderLaid { files, floored });
         }
         self.paint = paint;
+        if let Some(before) = before {
+            before.lends(content, &before.area.heights, &self.heights);
+            before.lends(content, &before.area.paint, &self.paint);
+        }
         self
     }
 }
@@ -2897,7 +3146,7 @@ fn build_area(
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
                 brought_by.push(index as u32);
-                let foot = building.foot(ground.floored.as_ref().unwrap_or(&ground.heights));
+                let foot = building.foot(ground.built_on());
                 let nth = over_ground.buildings.len() as u32;
                 let stood = building.stand(content, foot, nth, |at| Meters(on.under(at)));
                 laid_blocks.extend(building.blocks(content, 0));
@@ -3100,6 +3349,7 @@ fn build_area(
         terrains: ground.terrains.clone(),
         liquids: ground.liquids.clone(),
         heights: ground.heights.clone(),
+        under: ground.under.clone(),
         paint: ground.paint.clone(),
         made_terrains: ground.made_terrains.clone(),
         liquid: ground.liquid.clone(),
@@ -3285,11 +3535,87 @@ fn count_budgets(
 /// An area as the load before made it, with the modules its scene placed then.
 struct AreaBefore<'a> {
     content: &'a Content,
+    def: &'a AreaDef,
     modules: &'a [Flattened],
     area: &'a Area,
 }
 
-impl AreaBefore<'_> {
+impl<'a> AreaBefore<'a> {
+    /// The area at `path` as it `stood` in `content`: none where it couldn't be built.
+    fn of(content: &'a Content, path: &str, stood: &'a StandingArea) -> Option<AreaBefore<'a>> {
+        Some(AreaBefore {
+            content,
+            def: content.by_path::<AreaDef>(path)?.get(content),
+            modules: &stood.placed,
+            area: stood.area.as_ref()?,
+        })
+    }
+
+    /// Has `now`, a ground of the area in `content`, start with all that `was`, the same ground
+    /// before, read and worked out where the two still read the same.
+    fn lends<T: GroundValue>(&self, content: &Content, was: &GroundGrid<T>, now: &GroundGrid<T>) {
+        take_in(now, was, self.hashes(content));
+    }
+
+    /// Has `area`, the area in `content`, start with what its terrains grew lately before,
+    /// wherever they grow it by the same: on ground that reads the same, as clear of what stands.
+    fn lends_grown(&self, content: &Content, area: &Area) {
+        let was = self.area;
+        let alike = area.size == was.size
+            && area.made_terrains == was.made_terrains
+            && scenery::same_paths::<PropDef>(self.content, content)
+            && area.stands == was.stands;
+        if !alike {
+            return;
+        }
+        let apart = [
+            self.apart(content, &was.heights, &area.heights),
+            self.apart(content, &was.paint, &area.paint),
+            self.apart(content, &was.liquid, &area.liquid),
+            self.apart(content, &was.warmth, &area.warmth),
+            area.strew_clearing
+                .changes_from(&was.strew_clearing)
+                .collect(),
+        ];
+        let apart = apart.into_iter().flatten().map(scenery::as_wide_as_read);
+        let apart: Vec<Rect<Meters>> = apart.collect();
+        for (chunk, grown) in was.grown_lately.iter() {
+            let ground = chunk.bounds(area.size.bounds());
+            if !apart.iter().any(|apart| apart.intersects(&ground)) {
+                area.grown_lately.insert(chunk, grown);
+            }
+        }
+    }
+
+    /// The ground `now`, a ground of the area in `content`, reads otherwise than `was`, the same
+    /// ground before.
+    fn apart<T: GroundValue>(
+        &self,
+        content: &Content,
+        was: &GroundGrid<T>,
+        now: &GroundGrid<T>,
+    ) -> Vec<Rect<Meters>> {
+        let hashes = self.hashes(content);
+        now.apart_from(was, |key| tile_alike(was, now, key, hashes))
+    }
+
+    /// The hashes of the files of the content the area was before, and of `content`'s.
+    fn hashes<'b>(
+        &'b self,
+        content: &'b Content,
+    ) -> (
+        &'b BTreeMap<String, FileHash>,
+        &'b BTreeMap<String, FileHash>,
+    ) {
+        let of = |content: &'b Content| &content.built::<FileHashes>().0;
+        (of(self.content), of(content))
+    }
+
+    /// Its regions, where they are written as `defs` are.
+    fn regions(&self, defs: &[&RegionDef]) -> Option<Arc<Regions>> {
+        (region_defs(self.modules) == defs).then(|| self.area.regions.clone())
+    }
+
     /// How many props and lights the blocks of the area held as the load before read it: as that
     /// load counted them, or as the derived store keeps them from a load of the same files, so
     /// a load that counted nothing (one to play, or of a folder vouched for) is still counted

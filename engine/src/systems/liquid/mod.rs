@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::audio::playback::SfxId;
 use crate::core::content::{
-    AudioRef, ContentFile, ContentId, ContentRegistry, LoadStep, Loading, RowCheck, SchemaMark,
-    name_of, serial,
+    AudioRef, Content, ContentFile, ContentId, ContentRegistry, LoadStep, Loading, RowCheck,
+    SchemaMark, name_of, serial,
 };
 use crate::core::math::Rgb;
 use crate::core::units::{Celsius, Meters, MetersPerSec, Seconds};
-use crate::core::vfx::{ShaderUse, SiteKind, VfxId, check_played};
+use crate::core::vfx::{PlayedVfx, ShaderUse, SiteKind, VfxId};
 use crate::systems::status::StatusEffectId;
 
 pub mod hiss;
@@ -339,7 +339,6 @@ impl ContentFile for LiquidDef {
     const TABLE: &'static str = "liquid";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
-    const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.range(
@@ -406,7 +405,19 @@ impl ContentFile for LiquidDef {
 pub fn content(registry: &mut ContentRegistry) {
     registry
         .file::<LiquidDef>()
-        .hook(LoadStep::Across, check_all);
+        .judges(LoadStep::Across, check_all);
+}
+
+/// The effects liquids play.
+pub fn plays(content: &Content) -> Vec<PlayedVfx> {
+    let liquids = content.table::<LiquidDef>().iter();
+    let plays = liquids.filter_map(|(id, liquid)| match liquid.rain {
+        RainOn::Hisses { effect, .. } => {
+            Some(PlayedVfx::by(id.path(content), effect, &[HISSES_ON]))
+        }
+        _ => None,
+    });
+    plays.collect()
 }
 
 /// Every liquid is drawn by a shader of the liquid stage, and what it freezes into is another
@@ -419,9 +430,6 @@ fn check_all(loading: &mut Loading) {
         liquid
             .drawn_by
             .check(&content, LIQUID, "/drawn_by", &mut check);
-        if let RainOn::Hisses { effect, .. } = liquid.rain {
-            check_played(loading, effect, &[HISSES_ON], id.path(&content));
-        }
         if let Some(freezes) = &liquid.freezes {
             let into = name_of(freezes.into.path(&content));
             if freezes.into == id {

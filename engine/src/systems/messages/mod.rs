@@ -5,7 +5,7 @@
 
 pub mod tags;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::text::written_in_scope;
 use crate::core::content::{
-    Content, ContentFile, ContentFolder, ContentProblem, ErrorPlace, FolderReader, GameText,
-    LoadStep, Loading, RowCheck, SchemaMark, ThingRef,
+    BuiltOfRows, Content, ContentFile, ContentFolder, ContentProblem, ErrorPlace, FolderReader,
+    GameText, LoadStep, Loading, RowCheck, SchemaMark, ThingRef,
 };
 use crate::core::text::{LineText, SpanText};
 use crate::systems::input::map::InputAction;
@@ -31,7 +31,9 @@ pub const MESSAGES_FILE: &str = "game.messages.json";
 /// Registers the catalog and makes the one a game loads, in its locale, what
 /// `Content::built::<Messages>()` reads.
 pub fn content(registry: &mut crate::core::content::ContentRegistry) {
-    registry.file::<Messages>().hook(LoadStep::Files, localize);
+    registry
+        .file::<Messages>()
+        .builds(LoadStep::Files, localize);
 }
 
 /// The catalog of the game `content` is.
@@ -874,7 +876,16 @@ impl ContentFile for Messages {
     }
 }
 
+impl BuiltOfRows for Messages {
+    fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
+        BTreeMap::from([("messages".to_owned(), format!("{self:?}"))])
+    }
+}
+
 fn localize(loading: &mut Loading) {
+    if !loading.any_differ::<Messages>() {
+        return;
+    }
     let content = loading.content();
     let others: Vec<String> = content
         .table::<Messages>()
@@ -898,6 +909,7 @@ fn localize(loading: &mut Loading) {
         .id_of(MESSAGES_FILE)
         .and_then(|id| content.table::<Messages>().get(id))
     else {
+        loading.built_none::<Messages>();
         return;
     };
     let mut messages = messages.clone();

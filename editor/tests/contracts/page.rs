@@ -232,6 +232,11 @@ impl Page {
 
     /// Types `text` in the box of the field at `pointer`, over what it holds.
     pub fn type_in(&mut self, editor: &mut Editor, pointer: &str, text: &str) {
+        self.type_at(editor, self.box_of(pointer), text);
+    }
+
+    /// The middle of the box of the field at `pointer`.
+    pub fn box_of(&self, pointer: &str) -> egui::Pos2 {
         let field = self.field(pointer);
         let says = field.value.clone().unwrap_or_default();
         let within = |rect: &egui::Rect| field.rect.contains(rect.center());
@@ -240,13 +245,12 @@ impl Page {
             .filter(|(drawn, rect)| *drawn == says && within(rect))
             .map(|(_, rect)| rect.center())
             .next_back();
-        let at = held.unwrap_or_else(|| {
+        held.unwrap_or_else(|| {
             panic!(
                 "the box of {pointer} says {says:?} in {:?}: {:?}",
                 field.rect, self.drawn
             )
-        });
-        self.type_at(editor, at, text);
+        })
     }
 
     /// Types `text` over what the box at `at` holds.

@@ -9,18 +9,24 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::SystemTime;
 
 use bevy::log::warn;
 
 use crate::core::units::Bytes;
+use crate::core::work;
 
 /// The folder this program keeps what it derives in, and the most it may hold.
 pub struct DerivedStore {
     folder: PathBuf,
     most: Bytes,
     held: AtomicU64,
+    behind: SyncSender<Entry>,
 }
+
+/// An entry still to be made of what it holds, and kept.
+type Entry = (DerivedKey, Box<dyn FnOnce() -> Vec<u8> + Send>);
 
 /// What an entry was worked out from, hashed, with the build that worked it out: the same inputs
 /// name the same entry, whoever works it out, and another build, which may work them out otherwise,
@@ -39,11 +45,23 @@ pub fn install(folder: PathBuf, most: Bytes) {
         return;
     }
     let held = folder_size(&folder);
-    let _ = STORE.set(DerivedStore {
+    let (behind, entries) = std::sync::mpsc::sync_channel::<Entry>(MOST_BEHIND);
+    let installed = STORE.set(DerivedStore {
         folder,
         most,
         held: AtomicU64::new(held),
+        behind,
     });
+    if installed.is_ok() {
+        work::service(move || {
+            work::give_way();
+            for (key, bytes) in entries {
+                if let Some(store) = store() {
+                    store.write(&key, &bytes());
+                }
+            }
+        });
+    }
 }
 
 /// The store this program keeps what it derives in, where it installed one.
@@ -103,6 +121,16 @@ impl DerivedStore {
         }
     }
 
+    /// Keeps what `bytes` makes under `key`, made and written behind whoever worked it out, who has
+    /// it at hand: one that a program ends before is worked out again.
+    pub fn write_behind(&self, key: DerivedKey, bytes: impl FnOnce() -> Vec<u8> + Send + 'static) {
+        if let Err(refused) = self.behind.try_send((key, Box::new(bytes))) {
+            let (TrySendError::Full((key, bytes)) | TrySendError::Disconnected((key, bytes))) =
+                refused;
+            self.write(&key, &bytes());
+        }
+    }
+
     fn path_of(&self, key: &DerivedKey) -> PathBuf {
         self.folder.join(&key.0[..2]).join(&key.0[2..])
     }
@@ -132,6 +160,10 @@ impl DerivedStore {
 }
 
 static STORE: OnceLock<DerivedStore> = OnceLock::new();
+
+/// How many entries wait to be written at most, each holding what it is made of in memory: whoever
+/// works out more than that writes them itself.
+const MOST_BEHIND: usize = 64;
 
 /// The extension of an entry still being written.
 const PARTIAL: &str = "partial";

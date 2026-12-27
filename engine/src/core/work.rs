@@ -203,10 +203,7 @@ impl Work {
             TaskPoolBuilder::new()
                 .num_threads(THREADS_BEHIND)
                 .thread_name("Behind the view".to_owned())
-                .on_thread_spawn(|| {
-                    // A thread left at the priority it had still works, only beside the frames.
-                    let _ = set_current_thread_priority(ThreadPriority::Min);
-                })
+                .on_thread_spawn(give_way)
                 .build()
         });
         self.counted(pool, kind, work)
@@ -412,6 +409,12 @@ pub fn service<T: Send + 'static>(
     serve: impl FnOnce() -> T + Send + 'static,
 ) -> std::thread::JoinHandle<T> {
     std::thread::spawn(serve)
+}
+
+/// Has the thread this runs on give way to every other, for work nothing waits on.
+pub fn give_way() {
+    // A thread left at the priority it had still works, only beside the frames.
+    let _ = set_current_thread_priority(ThreadPriority::Min);
 }
 
 /// Lets go of `value` off the main thread, so freeing what a whole game or area is made of never

@@ -213,6 +213,7 @@ pub fn lower_condition(content: &Content, formula: &Formula) -> Result<Expr, Vec
         content,
         row: OwnerRow {
             kind: RunnerKind::ANY,
+            table: "",
             row: 0,
             object: None,
         },

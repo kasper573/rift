@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use engine::core::content::{
-    Content, ContentScope, FolderReader, LoadPurpose, fields_file, load_making, version,
-    with_content,
+    Content, ContentScope, FolderReader, LoadPurpose, MadeBefore, fields_file, load_making,
+    version, with_content,
 };
 use engine::systems::memory::{MemoryDef, MemoryId, MemoryListDef};
 use engine::systems::npc::NpcDef;
@@ -157,7 +157,7 @@ fn a_game_is_worked_on_around_a_list_that_lacks_something() {
         version::build(),
         "the game did not load",
         LoadPurpose::Check,
-        None,
+        MadeBefore::default(),
         |_| None,
     )
     .unwrap_or_else(|report| panic!("{report}"));

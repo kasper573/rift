@@ -179,7 +179,7 @@ pub fn named(world: &mut World) -> NamedItems {
         .iter(world)
         .filter_map(|(entity, dropped, at, reservation, landed, rested)| {
             let rarity_id = dropped.item.get(&content).rarity;
-            let (rarity, rank) = (rarity_id.get(&content), rarity_id.rank());
+            let (rarity, rank) = (rarity_id.get(&content), rarity_id.rank(&content));
             let away = eye.distance(at.pos);
             let near = away <= drops.names_reach;
             let mine = item::takeable(reservation, &account);
@@ -301,7 +301,7 @@ pub fn columns(world: &World, named: &NamedItems) -> Vec<PlateColumn> {
         }
         column.lines.sort_by(|a, b| {
             let (one, other) = (a.item.get(&content), b.item.get(&content));
-            let rank = |def: &item::ItemDef| def.rarity.rank();
+            let rank = |def: &item::ItemDef| def.rarity.rank(&content);
             rank(other)
                 .cmp(&rank(one))
                 .then_with(|| one.name.cmp(&other.name))
@@ -575,7 +575,7 @@ fn draw_plates(world: &mut World) {
             let theirs = if line.mine { 1.0 } else { THEIRS_OPACITY };
             laid.push(Laid {
                 rect: over_point(Pos2::new(over.x, over.y), look.size(&gui), screen),
-                rank: Some(def.rarity.rank()),
+                rank: Some(def.rarity.rank(&content)),
                 pile,
                 opacity: opacity * strength * theirs,
                 drawn: Drawn::Plate(look),

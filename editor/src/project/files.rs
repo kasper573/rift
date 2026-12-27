@@ -344,6 +344,15 @@ impl ProjectFiles {
         written.is_some() && written.copied() == self.stamp_of(path)
     }
 
+    /// Whether the bytes of the file at `path` are there to be read, rather than still to be made of
+    /// what an edit put there.
+    pub(crate) fn is_written(&self, path: &str) -> bool {
+        match self.entries.get(path) {
+            Some(Entry::Edited(edited)) => edited.make.is_none() || edited.bytes.get().is_some(),
+            _ => true,
+        }
+    }
+
     /// The hash of the file at `path` as it stands, worked out when it is first asked for, on
     /// whatever thread asks.
     pub(crate) fn later_hash(&self, path: &str) -> LaterHash {

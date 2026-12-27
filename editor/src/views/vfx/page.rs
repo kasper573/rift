@@ -916,7 +916,7 @@ fn fitted<'a>(
         let mut tried = def.clone();
         tried.layers[open] = layer;
         let wrong = tried.wrong_with(open);
-        if wrong.iter().all(|wrong| known.contains(wrong)) && plays_on(&tried, played) {
+        if wrong.iter().all(|wrong| known.contains(wrong)) && plays_on(&tried, &played) {
             part.begin_as(start);
             return Some((within, part));
         }

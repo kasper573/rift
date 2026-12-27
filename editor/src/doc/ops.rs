@@ -54,6 +54,17 @@ impl Hand {
 }
 
 impl SceneOp {
+    /// How the change moves nodes about, where it does.
+    pub fn moved(&self) -> Option<NodeMove> {
+        match self {
+            SceneOp::Insert { at, .. } => Some(NodeMove::Inserted(at.clone())),
+            SceneOp::Remove { at } => Some(NodeMove::Removed(at.clone())),
+            SceneOp::Lift { at, held } => Some(NodeMove::Lifted(at.clone(), *held)),
+            SceneOp::Land { at, held } => Some(NodeMove::Landed(at.clone(), *held)),
+            SceneOp::Replace { .. } | SceneOp::Rename { .. } => None,
+        }
+    }
+
     /// Makes this change to `nodes`, holding what it lifts in `hand`; answers the change that
     /// takes it back.
     pub fn apply(self, nodes: &mut Vec<SceneNode>, hand: &mut Hand) -> Result<SceneOp, OpMissed> {
@@ -127,15 +138,7 @@ pub enum NodeMove {
 impl NodeMove {
     /// How `ops` move nodes about, made in order.
     pub fn of(ops: &[SceneOp]) -> Vec<NodeMove> {
-        ops.iter()
-            .filter_map(|op| match op {
-                SceneOp::Insert { at, .. } => Some(NodeMove::Inserted(at.clone())),
-                SceneOp::Remove { at } => Some(NodeMove::Removed(at.clone())),
-                SceneOp::Lift { at, held } => Some(NodeMove::Lifted(at.clone(), *held)),
-                SceneOp::Land { at, held } => Some(NodeMove::Landed(at.clone(), *held)),
-                SceneOp::Replace { .. } | SceneOp::Rename { .. } => None,
-            })
-            .collect()
+        ops.iter().filter_map(SceneOp::moved).collect()
     }
 }
 

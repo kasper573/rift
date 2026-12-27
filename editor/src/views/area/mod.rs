@@ -46,7 +46,6 @@ pub mod select;
 pub mod shapes;
 pub mod show;
 mod shown_hours;
-mod since_loaded;
 pub mod status;
 pub mod strip;
 mod taken_out;
@@ -84,10 +83,9 @@ use engine::core::render::{WorldPlace, WorldRay, facing_rotation};
 use engine::core::units::{Degrees, MeterSize, Meters, Radians, Storey, StoreyPos};
 use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use engine::systems::actor::Pose;
-use engine::systems::actor::appearance::look;
 use engine::systems::actor::held;
 use engine::systems::actor::stance;
-use engine::systems::actor::{Action, ActorModel, Motion};
+use engine::systems::actor::{Action, ActorModel, Hitbox, Motion};
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scene::SceneNode;
@@ -114,10 +112,7 @@ use self::overlays::{
 };
 use self::render_sync::StagePick;
 use self::show::ShowTick;
-use self::since_loaded::SinceLoaded;
-use self::viewport::{
-    AlwaysShows, Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports,
-};
+use self::viewport::{Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports};
 use crate::app::Editor;
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
 use crate::keymap::EditorKey;
@@ -257,7 +252,6 @@ pub struct AreaViewState {
     cache: Option<SnapshotCache>,
     /// The document of the view's scene, worked out off the frame for the bundle it is of: a
     /// big scene's takes several frames' time.
-    doc_making: Option<DocMaking>,
     preview_places: HashMap<String, PreviewPlaces>,
     cast: Option<Cast>,
     /// What the sky decides of the view's cast, kept for the snapshot and the sky it was found
@@ -268,12 +262,6 @@ pub struct AreaViewState {
     fitted: bool,
     /// How the camera looks at the middle once it is fitted, when asked for.
     looks_from: Option<CameraLook>,
-}
-
-/// The document of a scene being worked out off the frame, and the bundle it is of.
-struct DocMaking {
-    bundle: nodes::SceneBundle,
-    task: WorkTask<SceneDoc>,
 }
 
 /// How a camera looks at `at` on what it shows, its middle where none is given: from `distance`
@@ -317,28 +305,6 @@ impl AreaViewState {
             bundle: bundle.to_owned(),
             ..AreaViewState::default()
         }
-    }
-
-    /// Whether the document of its scene is being worked out off the frame, so there is nothing
-    /// to show of it yet.
-    pub fn making_doc(&self) -> bool {
-        self.doc_making.is_some()
-    }
-
-    /// The document of `bundle`'s scene once it is worked out off the frame: none while it is.
-    fn doc_of(&mut self, work: &Work, bundle: nodes::SceneBundle) -> Option<Arc<SceneDoc>> {
-        if self
-            .doc_making
-            .as_ref()
-            .is_none_or(|making| !making.bundle.same(&bundle))
-        {
-            let of = bundle.clone();
-            let task = work.spawn(&READING_SCENE, async move { SceneDoc::of(of) });
-            self.doc_making = Some(DocMaking { bundle, task });
-        }
-        let doc = check_ready(&mut self.doc_making.as_mut()?.task)?;
-        self.doc_making = None;
-        Some(Arc::new(doc))
     }
 
     /// The weather the view shows `area` under: the spell picked for it, else its first.
@@ -951,20 +917,11 @@ const STAGE_MARKS: usize = 64;
 /// How far round the ground the camera looks at the stage's marks are first looked for.
 const FIRST_MARKS_LOOK: Meters = Meters(16.0);
 
-/// Whether the tiles of `bundle`'s ground differ from those the game was loaded with: a stroke
-/// laid since, which the area as loaded doesn't show until the load that follows it.
-fn ground_edited(editor: &Editor, bundle: &str) -> bool {
-    let Some(project) = &editor.project else {
-        return false;
-    };
-    project.changed_since_loaded().iter().any(|file| {
-        crate::project::files::bundle_of(file).is_some_and(|(of, part)| {
-            of == bundle
-                && [area::HEIGHT, area::PAINT, area::LIQUID, area::LIQUID_MAP]
-                    .iter()
-                    .any(|ground| ground.matches(part))
-        })
-    })
+/// Whether the game in hand holds the area at `bundle` as its files stand, a stroke just laid among
+/// them.
+fn holds(editor: &Editor, bundle: &str) -> bool {
+    let project = editor.project.as_ref();
+    project.is_some_and(|project| project.holds(bundle))
 }
 
 /// Asks the viewport for the picture of the next frame: the scene as it stands, the terrain as a
@@ -990,30 +947,13 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         });
         cast = cast.iter().cloned().chain(ghosts).collect();
     }
-    let residents: Vec<StandingActor> = (frame.since.laid())
-        .filter_map(|module| match module {
-            AreaModule::Life(life) => {
-                let (npc, at) = shapes::standing(life)?;
-                let stands = StoreyPos::new(at, life.storey);
-                Some(standing(frame, npc, stands, life.facing, life.pose).actor)
-            }
-            _ => None,
-        })
-        .collect();
-    if !residents.is_empty() {
-        cast = cast.iter().cloned().chain(residents).collect();
-    }
     let waiting = area_select::stand_in_slots(editor, &frame.bundle, &frame.content, frame.area());
     if !waiting.is_empty() {
         cast = cast.iter().cloned().chain(waiting).collect();
     }
     let held = in_hand::of(editor, view_key, frame);
     let in_hand = AskedInHand::of(frame, held);
-    let since = frame.since.stands(&frame.content, &frame.picture);
-    let stocked: Vec<Stocked> = (held.stocked.iter().chain(&since.stocked))
-        .cloned()
-        .collect();
-    let (living, growing) = stocked_in_hand(editor, view_key, frame, &stocked);
+    let (living, growing) = stocked_in_hand(editor, view_key, frame, &held.stocked);
     if !living.is_empty() {
         cast = cast.iter().cloned().chain(living).collect();
     }
@@ -1021,7 +961,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         stood = stood.iter().cloned().chain(growing).collect();
     }
     let ghost = tools::ghost(editor, view_key, frame);
-    if !frame.behind && !ground_edited(editor, &frame.bundle) {
+    if !frame.behind && holds(editor, &frame.bundle) {
         editor.views.area.view_mut(view_key).written = None;
     }
     let view = editor.views.area.view(view_key);
@@ -1057,7 +997,6 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         stroke,
         ghost,
         in_hand,
-        since_loaded: AskedInHand::of(frame, since),
         cast,
         effect: None,
         stood,
@@ -1076,7 +1015,7 @@ pub(crate) fn shown_sky(editor: &mut Editor, snapshot: &AreaSnapshot) -> ShownSk
     let generation = editor
         .project
         .as_ref()
-        .map_or(0, |project| project.generation);
+        .map_or(0, |project| project.content_generation);
     let area = snapshot.area();
     let weather = editor
         .views
@@ -1098,7 +1037,7 @@ pub(crate) fn sky_marks(editor: &mut Editor, snapshot: &AreaSnapshot) -> Arc<Sky
     let generation = editor
         .project
         .as_ref()
-        .map_or(0, |project| project.generation);
+        .map_or(0, |project| project.content_generation);
     let found_under = (snapshot.made, generation, sky.sky());
     let key = view_key(&snapshot.bundle);
     let kept = editor.views.area.views.get(&key).and_then(|view| {
@@ -1143,7 +1082,7 @@ fn stocked_in_hand(
     let work = editor.work.clone();
     let (mut living, mut growing) = (Vec::new(), Vec::new());
     if !stocked.is_empty() {
-        let generation = (editor.project.as_ref()).map_or(0, |project| project.generation);
+        let generation = (editor.project.as_ref()).map_or(0, |project| project.content_generation);
         let sky = shown_sky(editor, frame);
         let previews = &mut editor.views.area.view_mut(view_key).preview_places;
         for (nth, stocked) in stocked.iter().enumerate() {
@@ -1186,7 +1125,7 @@ fn cast(
     let generation = editor
         .project
         .as_ref()
-        .map_or(0, |project| project.generation);
+        .map_or(0, |project| project.content_generation);
     let seen = *frame.canvas.view();
     let sky = shown_sky(editor, frame);
     let work = editor.work.clone();
@@ -1381,7 +1320,7 @@ fn cast_spots(frame: &AreaFrame, by_sky: &BySky) -> Vec<CastSpot> {
             .reader
             .path_of(npc)
             .and_then(|npc| content.by_path::<NpcDef>(npc))?;
-        let body = ActorModel::get(content, npc.get(content).appearance(content).body).hitbox();
+        let Hitbox(body) = npc.get(content).appearance(content).hitbox(content);
         Some(Meters(body.height.0.max(body.radius.0 * 2.0)))
     };
     let model = |prop: PropId| {
@@ -1546,30 +1485,30 @@ fn standing(
     let at = stands.pos;
     let (content, area) = (&frame.content, frame.area());
     let def = npc.get(content);
-    let model = ActorModel::get(content, def.appearance(content).body);
+    let look = def.appearance(content);
+    let model = ActorModel::get(content, look.body);
     let ground = area.height_at(at, stands.storey);
-    let body = model.hitbox();
+    let Hitbox(body) = look.hitbox(content);
     let hands = held::listed(content, model.hands().len(), &def.held).hands;
     let stance = stance::of_hands(content, &hands);
     let clip = StageClip::played(
         model.rig(),
         model.standing_clip(stance, &Motion::Action(Action::Idle), pose),
     );
+    let props = super::stage::props(content, model, model.hands(), &hands);
+    let dressed = (&look, &BTreeMap::new());
+    let actor = super::stage::standing(content, dressed, Some(clip), None, Vec::new(), props);
     Standing {
         middle: DVec3::new(at.x, ground.0 + body.height.0 / 2.0, at.y),
         extent: Meters(body.height.0.max(body.radius.0 * 2.0)),
         actor: StandingActor {
-            body: model.dressed(&look(content, &def.appearance(content), &BTreeMap::new())),
-            clip: Some(clip),
             place: WorldPlace {
+                at,
+                foot: ground + model.hovers(),
                 rotation: facing_rotation(facing.radians()),
-                ..WorldPlace::at(at, ground + model.hovers())
+                ..actor.place
             },
-            held: None,
-            crossed: Vec::new(),
-            props: super::stage::props(content, model, model.hands(), &hands),
-            layers: None,
-            shows: AlwaysShows::of(model),
+            ..actor
         },
     }
 }
@@ -1710,8 +1649,6 @@ pub struct SnapshotParts {
     /// The names players read, by the path of the file that carries each.
     pub names: Arc<HashMap<String, String>>,
     pub copy_bounds: Arc<HashMap<String, Rect<Meters>>>,
-    /// What the scene holds that the game has yet to load with, and the picture to show.
-    since: Arc<SinceLoaded>,
     mapped: Arc<Mapped>,
     /// What each card asked about lays, by `reader`: finding it reads the card's file.
     kinds: Arc<Mutex<HashMap<Armed, Option<Kind>>>>,
@@ -1814,7 +1751,7 @@ impl AreaSnapshot {
     fn as_loaded(editor: &mut Editor, view_key: &str) -> Option<Self> {
         let project = editor.project.as_ref()?;
         let content = project.staged()?;
-        let generation = project.generation;
+        let generation = project.content_generation;
         let revision = project.files.revision();
         let view = editor.views.area.views.get(view_key)?;
         let bundle = view.bundle.clone();
@@ -1853,21 +1790,7 @@ impl AreaSnapshot {
                 let doc = match drawn_doc {
                     Some(doc) if doc.bundle().same(&def) => doc.clone(),
                     Some(doc) if doc.bundle().same_scene(&def) => Arc::new(doc.reading(def)),
-                    _ => match editor
-                        .views
-                        .area
-                        .view_mut(view_key)
-                        .doc_of(&editor.work, def)
-                    {
-                        Some(doc) => doc,
-                        // Until the document is worked out, the view goes on showing the scene
-                        // as it was.
-                        None => {
-                            let cache = editor.views.area.view(view_key).cache.as_ref()?;
-                            let parts = cache.snapshot.clone();
-                            return Some(Self::from_parts(content, bundle, parts, true));
-                        }
-                    },
+                    _ => Arc::new(SceneDoc::of(def)),
                 };
                 let names = editor.shown_names();
                 let made =
@@ -1964,10 +1887,9 @@ impl AreaSnapshot {
             .inflate(ROUND_A_GROUP.0, ROUND_A_GROUP.0)
     }
 
-    /// Whether the saved group at `path` can be laid: the game loaded it, or has yet to load with
-    /// its file, which reads.
+    /// Whether the saved group at `path` can be laid.
     fn has_group(&self, path: &str) -> bool {
-        self.content.by_path::<GroupDef>(path).is_some() || self.since.holds_group(path)
+        self.content.by_path::<GroupDef>(path).is_some()
     }
 
     pub(crate) fn in_map(&self, ground: Pos<Meters>) -> bool {
@@ -2437,12 +2359,6 @@ impl SnapshotParts {
                 (picture, copy_bounds)
             }
         };
-        let project = editor.project.as_ref()?;
-        let since = SinceLoaded::of(project, content, pictured, (&reader, doc.nodes()));
-        let mut copy_bounds = copy_bounds;
-        if !since.copies().is_empty() {
-            Arc::make_mut(&mut copy_bounds).extend(since.copies().iter().cloned());
-        }
         let mapped = match drawn_alike
             .filter(|drawn| Arc::ptr_eq(&drawn.doc, &doc) && Arc::ptr_eq(&drawn.picture, &picture))
         {
@@ -2459,7 +2375,6 @@ impl SnapshotParts {
             flags,
             names,
             copy_bounds,
-            since: Arc::new(since),
             mapped,
             kinds: Arc::default(),
         })
@@ -2508,10 +2423,8 @@ fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule
             .and_then(|(npc, _)| reader.path_of(npc))
             .and_then(|npc| content.by_path::<NpcDef>(npc))
             .map_or(0.0, |npc| {
-                ActorModel::get(content, npc.get(content).appearance(content).body)
-                    .hitbox()
-                    .height
-                    .0
+                let Hitbox(body) = npc.get(content).appearance(content).hitbox(content);
+                body.height.0
             }),
         _ => 0.0,
     }
@@ -2765,7 +2678,6 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
 /// as what the pointer is over, while the pointer moves faster than the world looks.
 const STAGE_SLACK: i32 = 4;
 
-static READING_SCENE: WorkKind = WorkKind::new("Reading the scene", WorkStep::Loading);
 static GROUNDING: WorkKind = WorkKind::new("Working out the ground", WorkStep::Standing);
 static PREVIEWING: WorkKind = WorkKind::new("Placing spawns", WorkStep::Refining);
 static MAPPING: WorkKind = WorkKind::new("Mapping the scene", WorkStep::Refining);

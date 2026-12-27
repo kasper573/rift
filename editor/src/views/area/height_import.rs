@@ -8,7 +8,6 @@ use bevy::math::DVec3;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::Content;
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::render::WorldPlace;
 use engine::core::units::{MeterSize, Meters};
 use engine::core::work::{WorkKind, WorkStep, WorkTask};
 use engine::systems::actor::ActorModel;
@@ -173,7 +172,7 @@ pub(super) fn advance(editor: &mut Editor, ctx: &egui::Context, view_key: &str) 
     };
     let bundle = editor.views.area.view(view_key).bundle.clone();
     if let Some(stood) = import.written {
-        if super::ground_edited(editor, &bundle) {
+        if !super::holds(editor, &bundle) {
             return;
         }
         let taken_back = steps_standing(editor) < stood;
@@ -657,7 +656,8 @@ pub(super) fn person(
         || crate::views::stage::person(&frame.content, Meters(0.0)),
         |stood| stood.body,
     );
-    body.place = WorldPlace::at(at, frame.area().heights.height_at(at));
+    body.place.at = at;
+    body.place.foot = frame.area().heights.height_at(at);
     import.person = Some(StoodPerson {
         at,
         body: body.clone(),

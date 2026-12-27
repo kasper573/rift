@@ -5,6 +5,7 @@
 use super::heavens::SKY_PICTURE;
 use super::rain::{LEANING, OPEN_TOP, SHELTER_DEPTH, SHELTER_STEP, SHELTER_STEPS};
 use super::shown_weather::{LIMBS_PER_TREAD, RIPPLE_WINDOW, TREADS};
+use crate::core::render::world::clouds::cloud_field;
 use crate::core::render::world::sky::AIR_WAYS;
 use crate::core::vfx::shader::{CLOCK_CHECK, site_prelude};
 use crate::core::vfx::stage::{BLANK_VFX, main_defs, main_pass, prepass_defs, with_defs};
@@ -212,7 +213,10 @@ fn rain_check_header() -> String {
 }
 
 fn heavens() -> String {
-    format!("const AIR_WAYS: u32 = {AIR_WAYS}u;\n{HEAVENS}")
+    format!(
+        "const AIR_WAYS: u32 = {AIR_WAYS}u;\n{HEAVENS}\n{}",
+        cloud_field("heavens")
+    )
 }
 
 fn cover_helpers() -> String {

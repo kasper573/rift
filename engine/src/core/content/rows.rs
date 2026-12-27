@@ -22,6 +22,7 @@ use super::load::{
 };
 use super::locate::JsonIndex;
 use super::mark::SchemaMark;
+use super::named::RowNames;
 use super::report::{ContentProblem, ErrorPlace, LoadError};
 use super::table::Content;
 
@@ -86,14 +87,16 @@ impl ListedNames {
 
 /// Whether `file` lists rows: the rules, or a file of a type that keeps a list of another's.
 pub(super) fn lists_rows(registry: &ContentRegistry, file: &str) -> bool {
-    let mut lists = registry
-        .row_loaders()
-        .iter()
-        .filter_map(|loader| match loader.shape() {
-            FileShape::RowOf(lists) => Some(lists),
-            _ => None,
-        });
-    file == RULES_FILE || lists.any(|lists| table_of(file) == Some(lists))
+    file == RULES_FILE || table_of(file).is_some_and(|list| listed_by(registry, list).is_some())
+}
+
+/// The loader of the type whose rows the files of the type `list` keep, where they keep any.
+pub(super) fn listed_by<'r>(
+    registry: &'r ContentRegistry,
+    list: &str,
+) -> Option<&'r dyn TableLoader> {
+    let mut loaders = registry.row_loaders().iter().map(Box::as_ref);
+    loaders.find(|loader| matches!(loader.shape(), FileShape::RowOf(lists) if lists == list))
 }
 
 fn lists_in(folder: &dyn ContentFolder, file: &str) -> Map<String, Value> {
@@ -161,8 +164,7 @@ pub(super) struct ReadRules {
 pub(super) struct ReadListed {
     pub file: FileKey,
     pub row: Option<Box<dyn Any + Send + Sync>>,
-    pub media: Vec<String>,
-    pub names: Vec<FileKey>,
+    pub named: RowNames,
     /// Whether it read whole, naming only what is there.
     pub whole: bool,
     /// Whether it lacks a value.
@@ -253,8 +255,7 @@ fn read_row(
     let mut read = ReadListed {
         file: (loader.name(), String::new()),
         row: None,
-        media: Vec::new(),
-        names: Vec::new(),
+        named: RowNames::default(),
         whole: false,
         gapped: false,
         faulty: false,
@@ -280,8 +281,8 @@ fn read_row(
         error_at(index, &at, error.problem)
     }));
     read.row = parsed.row;
-    read.media = parsed.media;
-    read.names = parsed.names;
+    read.named = parsed.names;
+    read.named.placed = None;
     read.whole = parsed.whole;
     read.gapped = parsed.gapped;
     (read, errors)

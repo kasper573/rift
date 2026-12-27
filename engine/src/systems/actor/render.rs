@@ -1003,7 +1003,7 @@ pub fn pose(world: &mut World) {
         }
         let blend = puppet.blend;
         let player = world.get::<Body>(entity).and_then(Body::player);
-        let scale = model.scale() * size.0;
+        let scale = model.drawn_scale(size);
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
             transform.set_if_neq(Transform {
                 translation: origin.world_point(at.0, ground),

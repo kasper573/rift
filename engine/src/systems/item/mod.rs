@@ -764,7 +764,7 @@ impl BagSort {
     ) -> std::cmp::Ordering {
         let (one, other) = (a.item.get(content), b.item.get(content));
         let category = || a.item.category(content).cmp(&b.item.category(content));
-        let rarity = || other.rarity.rank().cmp(&one.rarity.rank());
+        let rarity = || other.rarity.rank(content).cmp(&one.rarity.rank(content));
         let name = || names.compare(&one.name, &other.name);
         let by = match self {
             BagSort::Kind => category().then_with(rarity).then_with(name),

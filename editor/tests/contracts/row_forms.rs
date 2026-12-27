@@ -383,12 +383,8 @@ fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one
     let mut frames = Frames::new(egui::vec2(480.0, 2400.0));
     let mut panel = |editor: &mut Editor, events: Vec<egui::Event>| {
         support::settled(editor);
-        let mut events = events;
-        support::come(&editor.work.clone(), "the scene's document", || {
-            let drawn = frames.run(std::mem::take(&mut events), |ui| {
-                inspect::sidebar(editor, ui, &view_key(&bank));
-            });
-            (!editor.views.area.view(&view_key(&bank)).making_doc()).then_some(drawn)
+        frames.run(events, |ui| {
+            inspect::sidebar(editor, ui, &view_key(&bank));
         })
     };
     panel(&mut editor, Vec::new());

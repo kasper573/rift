@@ -155,22 +155,12 @@ impl Heavens {
     /// lies at in it, in tiles; the clouds' finer make, which repeats, is carried `drift` along.
     pub fn covered(self, weather: SkyWeather, (drift, origin): (Vec2, DVec2)) -> Heavens {
         let cover = &weather.cover;
-        let first = weather.origin.world_point(cover.first, Meters(0.0));
         Heavens {
             drift,
             cloud_reads: clouds::cloud_reads(origin),
             rain_lean: weather.rain_lean,
-            cover_grid: Vec4::new(
-                first.x,
-                first.z,
-                cover.spacing.0 as f32,
-                cover.columns as f32,
-            ),
-            cover: cover
-                .covers
-                .iter()
-                .map(|cover| Vec4::new(cover.clouds, cover.water, 0.0, 0.0))
-                .collect(),
+            cover_grid: cover.told_from(weather.origin.at()),
+            cover: cover.told(),
             ..self
         }
     }
@@ -260,12 +250,7 @@ impl Heavens {
             cloud_base: clouds.height.0 as f32,
             cloud_tile: CLOUD_TILE.0 as f32,
             drift: Vec2::ZERO,
-            cloud_edges: Vec4::new(
-                clouds::edge(0.0, clouds),
-                clouds::edge(1.0, clouds),
-                clouds::water_edge(0.0),
-                clouds::water_edge(1.0),
-            ),
+            cloud_edges: clouds::cloud_edges(clouds),
             cloud_softness: clouds.softness,
             cloud_reads: clouds::cloud_reads(DVec2::ZERO),
             cloud_swing: clouds::BROAD_SWING,

@@ -139,14 +139,13 @@ pub struct Walker {
 }
 
 /// A terrain as the game draws it: forty metres of it with what grows on it at an hour of the
-/// day, dry, soaked or under snow, someone walking there. The game in hand knows the terrain at
-/// `key` as `loaded`.
-pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
+/// day, dry, soaked or under snow, someone walking there.
+pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         not_shown(editor, ui, key);
         return;
     };
-    let Some(terrain) = content.by_path::<TerrainDef>(loaded) else {
+    let Some(terrain) = content.by_path::<TerrainDef>(key) else {
         not_shown(editor, ui, key);
         return;
     };
@@ -223,13 +222,13 @@ fn lying(ui: &mut Ui, lies: &mut TerrainLies, stage: Option<&Area>) -> ShownWay 
 
 /// A liquid as the game draws it: over each bed it lies on in the areas that lay it, from the
 /// shore out to twice its clarity, under a sky picked beside it, someone wading in as far as it
-/// lets them. The game in hand knows the liquid at `key` as `loaded`.
-pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
+/// lets them.
+pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         not_shown(editor, ui, key);
         return;
     };
-    let Some(liquid) = content.by_path::<LiquidDef>(loaded) else {
+    let Some(liquid) = content.by_path::<LiquidDef>(key) else {
         not_shown(editor, ui, key);
         return;
     };
@@ -342,7 +341,7 @@ fn walk(
     let generation = editor
         .project
         .as_ref()
-        .map_or(0, |project| project.generation);
+        .map_or(0, |project| project.content_generation);
     let area = turntable.canvas.area().clone();
     let walker = &mut editor.views.preview.ground.walker;
     let (actor, walks) = walker.stand(ui, content, &area, (view_key, generation), stops);
@@ -447,8 +446,10 @@ impl Walker {
             ui.ctx().request_repaint();
         }
         actor.place = WorldPlace {
+            at,
+            foot: area.stood_at(at),
             rotation: Quat::from_rotation_y(faces.x.atan2(faces.y) as f32),
-            ..WorldPlace::at(at, area.stood_at(at))
+            ..actor.place
         };
         (actor, pace.is_some())
     }

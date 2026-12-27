@@ -25,7 +25,7 @@ use crate::systems::area::terrain::{GrowthLayer, KeepsTo, TerrainId};
 
 /// The stands of an area's terrains, every terrain's one after another in the order the area
 /// lists its terrains.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stands {
     grown: Arc<[GrownStand]>,
     footprints: HashMap<PropId, Footprint>,
@@ -51,6 +51,18 @@ pub struct GrownStand {
     sites: SeedMix,
     /// What the draws of the blocks of each rank begin mixed from.
     ranks: [SeedMix; RANKS as usize + 1],
+}
+
+// The rest it holds follows from these.
+impl PartialEq for GrownStand {
+    fn eq(&self, other: &GrownStand) -> bool {
+        self.stand == other.stand
+            && self.slot == other.slot
+            && self.widths == other.widths
+            && self.reaches == other.reaches
+            && self.clumps == other.clumps
+            && self.thick == other.thick
+    }
 }
 
 /// A prop a stand grows, the stand by its place among [`Stands::grown`], and the share its site
@@ -105,6 +117,7 @@ impl Stands {
                 terrain
                     .stands
                     .iter()
+                    .filter(|stand| !stand.props.is_empty())
                     .map(move |stand| (slot, stand, terrain.clumps))
             })
             .map(|(slot, stand, clumps)| {
@@ -730,7 +743,7 @@ struct Rooted {
 
 /// How thick a stand's kinds find the growth of its terrain, which they keep to the heart or the
 /// edges of.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum KindsThick {
     /// Not at all: none of them keeps to either, or the terrain has no clumps.
     Unread,

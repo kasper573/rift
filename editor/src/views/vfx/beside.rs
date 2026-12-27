@@ -81,11 +81,8 @@ fn play(editor: &mut Editor, ui: &mut Ui, playing: &Playing) {
         ui.label(theme::strong(editor.name_of(&playing.effect)));
         ui.label(face::small_faint("looping"));
     });
-    let project = editor.project.as_ref();
-    let loaded = project.map(|project| project.loaded_as(&playing.effect));
-    let content = editor.loaded();
-    let found = content.zip(loaded).and_then(|(content, path)| {
-        let effect: VfxId = content.by_path::<VfxDef>(&path)?;
+    let found = editor.loaded().and_then(|content| {
+        let effect: VfxId = content.by_path::<VfxDef>(&playing.effect)?;
         Some((content, effect))
     });
     let Some((content, effect)) = found else {

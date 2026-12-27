@@ -13,7 +13,7 @@ use engine::systems::actor::plate::{self, PlateLabel};
 use engine::systems::actor::skeleton::EquipmentSlot;
 use engine::systems::actor::stance::{self, HandIndex};
 use engine::systems::actor::{
-    Action, ActorModel, Appearance, BodyDef, Motion, Pose as BodyPose, appearance, held,
+    Action, ActorModel, Appearance, BodyDef, Motion, Pose as BodyPose, held,
 };
 use engine::systems::class::{ClassDef, ClassId};
 use engine::systems::equipment::{self, Belongings, Equipment};
@@ -23,7 +23,7 @@ use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::card::{QuestCardLook, QuestMoment};
-use engine::systems::quest::{self, Parties, QuestDef};
+use engine::systems::quest::{self, QuestDef};
 use engine::systems::skill::{self, SkillDef};
 use engine::systems::status::StatusEffectDef;
 use strum::VariantArray;
@@ -125,21 +125,17 @@ pub(super) fn heading(editor: &mut Editor, ui: &mut Ui, table: &str) {
 /// The row as the game shows it, beside its form: the actor, item or quest card it stands for, a
 /// status effect on an actor, a skill used over and over.
 pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
-    // The game in hand knows a thing just renamed or moved by the path it had when it loaded:
-    // what is drawn from it stays drawn while the load after the move is on its way.
-    let project = editor.project.as_ref();
-    let loaded = project.map_or_else(|| key.to_owned(), |project| project.loaded_as(key));
     match table {
-        StatusEffectDef::TABLE => return show_status(editor, ui, &loaded),
-        SkillDef::TABLE => return show_skill(editor, ui, &loaded),
-        LiquidDef::TABLE => return grounds::show_liquid(editor, ui, key, &loaded),
-        TerrainDef::TABLE => return grounds::show_terrain(editor, ui, key, &loaded),
-        WeatherDef::TABLE => return world::run::preview(editor, ui, key, &loaded),
+        StatusEffectDef::TABLE => return show_status(editor, ui, key),
+        SkillDef::TABLE => return show_skill(editor, ui, key),
+        LiquidDef::TABLE => return grounds::show_liquid(editor, ui, key),
+        TerrainDef::TABLE => return grounds::show_terrain(editor, ui, key),
+        WeatherDef::TABLE => return world::run::preview(editor, ui, key),
         MaterialDef::TABLE
         | WallDef::TABLE
         | FloorDef::TABLE
         | WayDef::TABLE
-        | BuildingDef::TABLE => return built::show(editor, ui, table, &loaded),
+        | BuildingDef::TABLE => return built::show(editor, ui, table, key),
         _ => {}
     }
     let now = ui.input(|i| i.time);
@@ -148,7 +144,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         action: state.action,
         playing: state.playing,
     };
-    draw_preview(editor, ui, table, (key, &loaded), &pose);
+    draw_preview(editor, ui, table, key, &pose);
     if table == TestCharacterDef::TABLE {
         character::preview_extras(editor, ui, key);
     }
@@ -251,29 +247,22 @@ fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
     reads::skill(ui, &content, skill);
 }
 
-/// Draws the thing at `key`, which the game in hand knows as `loaded`.
-fn draw_preview(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    table: &str,
-    (key, loaded): (&str, &str),
-    pose: &Pose,
-) {
+fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: &Pose) {
     let Some(content) = editor.loaded() else {
         return;
     };
     if table == QuestDef::TABLE {
-        let Some(quest) = content.by_path::<QuestDef>(loaded) else {
+        let Some(quest) = content.by_path::<QuestDef>(key) else {
             return;
         };
         let material = quest::card::style_of(&content, quest).material;
         card_on_stage(editor, ui, &material, |ui, images| {
-            quest_card(ui, images, &content, loaded);
+            quest_card(ui, images, &content, key);
         });
         return;
     }
     let show_equipment = editor.views.preview.show_equipment;
-    let Some(dressed) = dressed(&content, table, loaded, show_equipment) else {
+    let Some(dressed) = dressed(&content, table, key, show_equipment) else {
         not_shown(editor, ui, key);
         return;
     };
@@ -286,11 +275,6 @@ fn draw_preview(
         model.rig(),
         model.standing_clip(stance, &Motion::Action(pose.action), BodyPose::Idle),
     ));
-    let body = model.dressed(&appearance::look(
-        &content,
-        &dressed.appearance,
-        &dressed.worn,
-    ));
     let props = view_stage::props(&content, model, model.hands(), &dressed.hands);
     let view_key = format!("preview:{table}/{key}");
     let mut state = editor
@@ -298,7 +282,9 @@ fn draw_preview(
         .preview
         .stages
         .remove(&view_key)
-        .unwrap_or_else(|| StageState::framing_body(model.hitbox(), model.hovers()));
+        .unwrap_or_else(|| {
+            StageState::framing_body(dressed.appearance.hitbox(&content).0, model.hovers())
+        });
     let width = ui.available_width();
     let turntable = view_stage::turntable(
         editor,
@@ -320,7 +306,8 @@ fn draw_preview(
         );
     }
     let held = (!pose.playing).then_some(Seconds(0.0));
-    let standing = view_stage::standing(model, body, clip, held, Vec::new(), props);
+    let look = (&dressed.appearance, &dressed.worn);
+    let standing = view_stage::standing(&content, look, clip, held, Vec::new(), props);
     turntable.stand(
         editor,
         ui,
@@ -429,10 +416,9 @@ pub(super) fn quest_card(ui: &mut Ui, images: &mut ProjectImages, content: &Cont
     let Some(quest) = content.by_path::<QuestDef>(key) else {
         return;
     };
-    if !content.has_built::<Scripts>() {
+    let Some(parties) = quest::parties(content) else {
         return;
-    }
-    let parties = Parties::of(content, content.built::<Scripts>());
+    };
     let width = ui.available_width();
     ui.vertical(|ui| {
         ui.set_width(width);
@@ -446,7 +432,7 @@ pub(super) fn quest_card(ui: &mut Ui, images: &mut ProjectImages, content: &Cont
                 ui,
                 images,
                 content,
-                &parties,
+                parties,
                 quest,
                 Belongings::default(),
                 plate,

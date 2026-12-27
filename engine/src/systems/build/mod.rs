@@ -63,9 +63,9 @@ pub fn content(registry: &mut ContentRegistry) {
         .file::<WallDef>()
         .file::<FloorDef>()
         .file::<BuildingDef>()
-        .hook(LoadStep::Across, check_pieces)
-        .hook(LoadStep::Across, building::check_all)
-        .hook(LoadStep::Across, check_climbed);
+        .judges(LoadStep::Across, check_pieces)
+        .judges(LoadStep::Across, building::check_all)
+        .judges(LoadStep::Across, check_climbed);
 }
 
 /// The highest storey anything is laid on: an area's storeys are counted in a byte.
@@ -240,7 +240,6 @@ impl ContentFile for WallDef {
     const TABLE: &'static str = "wall";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
-    const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.range("/height", self.height.0, 0.05, HIGHEST_WALL.0, "m high");
@@ -440,7 +439,6 @@ impl ContentFile for FloorDef {
     const TABLE: &'static str = "floor";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
-    const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.range("/thick", self.thick.0, 0.01, 2.0, "m deep");

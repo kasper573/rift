@@ -83,7 +83,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     let Some(content) = project.content.clone() else {
         return;
     };
-    let generation = project.generation;
+    let generation = project.content_generation;
     let stills = &mut editor.form.renders.effects;
     let known: HashSet<&str> = content
         .table::<VfxDef>()
@@ -200,7 +200,7 @@ impl Drawing {
         Some(Drawing {
             effect: effect.to_owned(),
             made_from: made_from(project, content, effect)?,
-            generation: project.generation,
+            generation: project.content_generation,
             on: PlayedOnKind::fitting(def).first().copied()?,
             at: Seconds(0.0),
             readback: None,

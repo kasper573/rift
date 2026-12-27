@@ -107,9 +107,8 @@ pub fn left(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
 /// the game is still being loaded with it.
 pub(super) fn on_its_way(editor: &Editor, view_key: &str) -> bool {
     let view = editor.views.area.view(view_key);
-    view.making_doc()
-        || (editor.project.as_ref())
-            .is_some_and(|project| project.loading() || !nodes::read_yet(project, &view.bundle))
+    (editor.project.as_ref())
+        .is_some_and(|project| project.loading() || !nodes::read_yet(project, &view.bundle))
 }
 
 fn shelves(editor: &mut Editor, ui: &mut Ui, view_key: &str) {

@@ -261,7 +261,7 @@ fn placed(editor: &mut Editor, key: &str, reason: &str) -> String {
     }
 }
 
-/// The body at `key` as the game built it from the files as they last loaded, when it loaded.
+/// The body at `key` as the game in hand built it, when it has.
 pub fn built(editor: &Editor, key: &str) -> Option<(Content, BodyId)> {
     let content = editor.loaded()?;
     let id = content.by_path::<BodyDef>(key)?;

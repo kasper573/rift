@@ -8,13 +8,17 @@
 //! tree over the ground, wider and thinned the farther off the eye, so an area costs what the
 //! view takes in, however far it stretches.
 
+mod alone;
 mod covers;
 pub mod expand;
 mod grass;
 mod instances;
 mod kinds;
+mod made_from;
 mod plan;
 mod props;
+mod resting;
+mod told;
 pub mod tree;
 
 mod lids;
@@ -23,16 +27,20 @@ mod liquids;
 pub use instances::{CANOPY, PICKING, STANDING_LOTS};
 pub use kinds::{PropKindAsked, PropKinds};
 pub use plan::{Eyes, Sight};
+pub use told::told;
+
 pub use props::{BuiltShown, ShowsBuilt, ShowsProp, compiled_looks, extent_of, play_effects};
 
+use alone::{LightStands, Near, StoodAlone};
 use covers::Covers;
 use grass::Grass;
 use instances::Instances;
-use plan::{Plan, Planner};
+use made_from::{Held, MadeOtherwise, SceneryParts, Sources};
+use plan::{KEEP_SHARE, Plan, Planner};
+use props::Acts;
+use resting::Resting;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
-use std::ops::Bound;
 use std::sync::Arc;
 
 use bevy::app::{Propagate, PropagateOver};
@@ -49,19 +57,19 @@ use bevy::transform::TransformSystems;
 use similar::DiffOp;
 use similar::algorithms::{Capture, myers};
 
+use super::carve::CutModel;
 use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
 use super::lighting::Grade;
-use super::material::MaterialId;
-use super::prop::{PropDef, PropLight};
+use super::material::MaterialDef;
+use super::prop::{PropDef, PropId, PropLight};
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
-use super::terrain::{PieceShape, TerrainId};
+use super::terrain::TerrainId;
 use super::{
-    Area, AreaLight, LaidFog, LaidModule, PlayedGround, PointLightDef, Weather, WeatherDef, Wind,
-    tile_alike,
+    Area, AreaLight, LaidFog, LaidModule, PlayedGround, Weather, WeatherDef, Wind, tile_alike,
 };
 use crate::core::chunk::{Chunk, ChunkSpan};
-use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
+use crate::core::content::{Content, ContentFile, FileHashes};
 use crate::core::ground::{Heightfield, HeldTiles, LiquidMap, LiquidSurface, PaintMap};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb, Rng, Size};
@@ -90,7 +98,7 @@ use crate::core::render::world::shine::MeshesTagged;
 use crate::core::render::world::sky::SkyRest;
 use crate::core::render::world::sky::{self, AirLight, Daylight, SkyAir, SkyLights, SunLight};
 use crate::core::render::world::sky_picture::{self, Repainted, SkyPicture};
-use crate::core::render::world::terrain::{self, GroundLayer};
+use crate::core::render::world::terrain::{self, GroundLayer, PictureFile};
 use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn};
 use crate::core::render::{CameraRig, Look, View, camera};
 use crate::core::spatial::SpatialIndex;
@@ -104,7 +112,7 @@ use crate::core::work::{self, Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
 use crate::systems::build::Indoors;
-use crate::systems::build::{Floor, WallRun};
+use crate::systems::build::{DoorLeaf, Floor, WallRun};
 use crate::systems::liquid::LiquidId;
 use crate::systems::way::Way;
 
@@ -120,8 +128,9 @@ pub static READING_TILES: WorkKind = WorkKind::new("Reading ground tiles", WorkS
 /// and the full moon by night, as it lands on the ground under the eye, `second` the other of
 /// the two, which casts none, `atmosphere` the air over it, `sky` the dome its sky is painted on
 /// when the area paints one, `sky_camera` the camera its air is worked out round the eye by under
-/// an open sky, `air` the low air the sun's shafts show in, and `rain` and `snow` the shells its
-/// rain and its snow fall on when its weather draws them under an open sky.
+/// an open sky, `air` the low air the sun's shafts show in, `far` the land past the world's edge
+/// under one, and `rain` and `snow` the shells its rain and its snow fall on when its weather draws
+/// them under an open sky.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scenery {
     pub root: Entity,
@@ -132,6 +141,7 @@ pub struct Scenery {
     pub sky: Option<Entity>,
     pub sky_camera: Option<SkyCamera>,
     pub air: Option<Entity>,
+    pub far: Option<Entity>,
     pub rain: Option<Entity>,
     pub snow: Option<Entity>,
 }
@@ -218,6 +228,77 @@ pub fn spawn(
             HeavensBuffer(heavens),
         ))
         .id();
+    let terrain = spawn_terrain(world, content, area, root);
+    let scenery = hang_sky(world, content, area, (root, terrain), &layers);
+    let covers = Covers::new(world, content, area);
+    let sky = (scenery.sky_camera).and_then(|sky_camera| picture_of(world, sky_camera));
+    let mut sheets = covers.sheets();
+    sheets.extend(liquids::sheets(
+        world,
+        content,
+        area,
+        &area.liquids,
+        sky.as_ref(),
+    ));
+    if let Some(mut draw) = world.get_mut::<GroundDraw>(terrain) {
+        draw.sheets = sheets.into();
+    }
+    let grass = Grass::new(world, terrain, covers.grass());
+    let work = world.resource::<Work>().clone();
+    let planner = planner_of(&work, area);
+    lay_floor(world, root, area);
+    let streaming = Streaming {
+        work,
+        content: content.clone(),
+        area: area.clone(),
+        heights: area.heights.clone(),
+        paint: area.paint.clone(),
+        liquid: area.liquid.clone(),
+        liquid_map: area.liquid_map.clone(),
+        terrains: area.terrains.clone(),
+        liquids: area.liquids.clone(),
+        mirrored: sky,
+        terrain,
+        grass,
+        instances: Instances::new(world, content, area, covers.copies()),
+        resting: Resting::of(content, area),
+        covers,
+        planner,
+        sight: None,
+        seen: false,
+        planning: None,
+        plan: None,
+        whole: false,
+        stood_at: None,
+        shown: false,
+        shown_at: None,
+        view: None,
+        stood: Stood::default(),
+        shortfalls: Shortfalls::default(),
+        loading: HashMap::default(),
+        worked_out: HashSet::default(),
+        restanding: None,
+    };
+    world.resource_mut::<Streams>().0.insert(root, streaming);
+    scenery
+}
+
+/// Tells the arena of the props under `root` how low the ground of `area` may lie.
+fn lay_floor(world: &mut World, root: Entity, area: &Area) {
+    world.entity_mut(root).insert(PropArena {
+        floor: area.heights.relief().lowest,
+    });
+}
+
+/// Hangs what is over `area` under `root`, on `layers`: its sun and sky, the air, and what falls
+/// out of it, over the ground `terrain`.
+fn hang_sky(
+    world: &mut World,
+    content: &Content,
+    area: &Area,
+    (root, terrain): (Entity, Entity),
+    layers: &RenderLayers,
+) -> Scenery {
     let sun = area.light.sun.map(|sun| {
         let clouds = world.resource::<CloudSheet>().over_sun();
         world
@@ -248,6 +329,7 @@ pub fn spawn(
     let mut dome = None;
     let mut sky_camera = None;
     let mut air = None;
+    let mut far = None;
     let mut rain = None;
     let mut snow = None;
     if area.light.over().is_air() {
@@ -264,69 +346,14 @@ pub fn spawn(
             .light
             .dome_drawn()
             .and_then(|look| spawn_dome(world, content, look, root));
-        sky_camera = Some(spawn_sky_camera(world, dome, &layers, root));
-        let far = world.resource_scope(|world, mut materials: Mut<Assets<BackdropMaterial>>| {
+        sky_camera = Some(spawn_sky_camera(world, dome, layers, root));
+        let edge = world.resource_scope(|world, mut materials: Mut<Assets<BackdropMaterial>>| {
             backdrop(&mut world.resource_mut::<Assets<Mesh>>(), &mut materials)
         });
-        world.spawn((far, ChildOf(root)));
-        rain = area.weather.rain.as_ref().and_then(|rainfall| {
-            spawn_fall(world, content, &rainfall.drawn_by, &rainfall.shells, root)
-        });
-        snow = area.weather.snow.as_ref().and_then(|snowfall| {
-            spawn_fall(world, content, &snowfall.drawn_by, &snowfall.shells, root)
-        });
+        far = Some(world.spawn((edge, ChildOf(root))).id());
+        rain = spawn_rain(world, content, area, root);
+        snow = spawn_snow(world, content, area, root);
     }
-    let terrain = spawn_terrain(world, content, area, &look, root);
-    let covers = Covers::new(world, content, area);
-    let sky = sky_camera.and_then(|sky_camera| picture_of(world, sky_camera));
-    let mut sheets = covers.sheets();
-    sheets.extend(liquids::sheets(
-        world,
-        content,
-        area,
-        &area.liquids,
-        sky.as_ref(),
-    ));
-    if let Some(mut draw) = world.get_mut::<GroundDraw>(terrain) {
-        draw.sheets = sheets.into();
-    }
-    let grass = Grass::new(world, terrain, covers.grass());
-    let work = world.resource::<Work>().clone();
-    let planner = planner_of(&work, area);
-    world.entity_mut(root).insert(PropArena {
-        floor: area.heights.relief().lowest,
-    });
-    let streaming = Streaming {
-        work,
-        content: content.clone(),
-        area: area.clone(),
-        heights: area.heights.clone(),
-        paint: area.paint.clone(),
-        liquid: area.liquid.clone(),
-        liquid_map: area.liquid_map.clone(),
-        terrains: area.terrains.clone(),
-        liquids: area.liquids.clone(),
-        mirrored: sky,
-        terrain,
-        grass,
-        instances: Instances::new(world, content, area, covers.copies()),
-        planner,
-        sight: None,
-        seen: false,
-        planning: None,
-        plan: None,
-        whole: false,
-        stood_at: None,
-        shown: false,
-        shown_at: None,
-        view: None,
-        stood: Stood::default(),
-        shortfalls: Shortfalls::default(),
-        loading: HashMap::default(),
-        worked_out: HashSet::default(),
-        restanding: None,
-    };
-    world.resource_mut::<Streams>().0.insert(root, streaming);
     Scenery {
         root,
         terrain,
@@ -336,9 +363,25 @@ pub fn spawn(
         sky: dome,
         sky_camera,
         air,
+        far,
         rain,
         snow,
     }
+}
+
+/// What hangs over the ground of `scenery`, as [`hang_sky`] hung it.
+fn hung(scenery: &Scenery) -> impl Iterator<Item = Entity> {
+    let sky_camera = scenery.sky_camera.into_iter();
+    let sky_camera = sky_camera.flat_map(|hung| {
+        [hung.camera, hung.sun, hung.moon]
+            .into_iter()
+            .chain(hung.face)
+    });
+    let over = [scenery.sun, scenery.second, scenery.sky, scenery.air];
+    let falls = [scenery.far, scenery.rain, scenery.snow];
+    (over.into_iter().chain(falls).flatten())
+        .chain([scenery.atmosphere])
+        .chain(sky_camera)
 }
 
 /// Tells the scenery the sight it stands for: the covers, props and lights within its reach, a
@@ -463,13 +506,15 @@ pub enum Restood {
 /// Stands `area`, read from `content`, in place of the area `scenery` stands, keeping all both
 /// stand alike: the props of every chunk where none moved, came or went, the ground and what
 /// grows on it wherever its tiles hold what they held, its liquids, and the lights while none
-/// changed. What both stand alike is worked out off the frame, as it reaches over all of the
-/// area however little changed: until it is, the scenery stands what it stood. Anew, changing
-/// nothing, when the two differ in what only standing anew takes in: the ground's size, the
-/// terrains, light or weather, or a file beyond the area both are made from.
+/// changed. It stands at once where all that tells the two grounds apart is in memory, as after an
+/// edit; else what both stand alike is worked out off the frame, as the ground is read for it, and
+/// until it is, the scenery stands what it stood, as it does until a shader the new one is drawn
+/// by is compiled. What is made of a thing beyond the area that says otherwise now is made again of
+/// it. Anew, changing nothing, when the two differ in what only standing anew takes in: the
+/// ground's size, what paints all of it by its lie, or which props, materials or models there are.
 pub fn restand(
     world: &mut World,
-    scenery: Scenery,
+    scenery: &mut Scenery,
     content: &Content,
     area: &Arc<Area>,
 ) -> Restood {
@@ -480,20 +525,24 @@ pub fn restand(
         if Arc::ptr_eq(&streaming.area, area) {
             return Restood::Stood;
         }
-        let worked_out = match &mut streaming.restanding {
-            Some(restanding) if Arc::ptr_eq(&restanding.area, area) => {
-                match check_ready(&mut restanding.task) {
-                    Some(worked_out) => Some(worked_out),
-                    None => return Restood::Standing,
+        let being_worked_out =
+            (streaming.restanding.take()).filter(|restanding| Arc::ptr_eq(&restanding.area, area));
+        let worked_out = match being_worked_out {
+            Some(mut restanding) => match check_ready(&mut restanding.task) {
+                Some(worked_out) => worked_out,
+                None => {
+                    streaming.restanding = Some(restanding);
+                    return Restood::Standing;
                 }
+            },
+            None if ground_at_hand(streaming, ShapedGround::of(area)) => {
+                Restand::of(Earlier::of(streaming), content, area)
             }
-            _ => None,
+            None => {
+                streaming.restanding = Some(Restanding::begin(streaming, content, area));
+                return Restood::Standing;
+            }
         };
-        let Some(worked_out) = worked_out else {
-            streaming.restanding = Some(Restanding::begin(streaming, content, area));
-            return Restood::Standing;
-        };
-        streaming.restanding = None;
         let Some(kept) = worked_out else {
             return Restood::Anew;
         };
@@ -501,7 +550,10 @@ pub fn restand(
             streaming.restanding = Some(Restanding::begin(streaming, content, area));
             return Restood::Standing;
         }
-        kept.stand(world, streaming, content, area);
+        if !shaders_ready(world, content, area) {
+            return Restood::Standing;
+        }
+        kept.stand(world, (scenery, streaming), content, area);
         Restood::Stood
     })
 }
@@ -514,14 +566,7 @@ struct Restanding {
 
 impl Restanding {
     fn begin(streaming: &Streaming, content: &Content, area: &Arc<Area>) -> Restanding {
-        let earlier = Earlier {
-            content: streaming.content.clone(),
-            area: streaming.area.clone(),
-            heights: streaming.heights.clone(),
-            paint: streaming.paint.clone(),
-            liquid: streaming.liquid.clone(),
-            liquid_map: streaming.liquid_map.clone(),
-        };
+        let earlier = Earlier::of(streaming);
         let (content, area_now) = (content.clone(), area.clone());
         Restanding {
             area: area.clone(),
@@ -540,19 +585,42 @@ struct Earlier {
     paint: PaintMap,
     liquid: LiquidSurface,
     liquid_map: LiquidMap,
+    held: Held,
 }
 
 impl Earlier {
-    fn ground(&self) -> ShapedGround<'_> {
-        ShapedGround {
-            terrains: &self.area.terrains,
-            heights: &self.heights,
-            paint: &self.paint,
-            liquid: &self.liquid,
-            liquid_map: &self.liquid_map,
-            liquids: &self.area.liquids,
+    fn of(streaming: &Streaming) -> Earlier {
+        Earlier {
+            content: streaming.content.clone(),
+            area: streaming.area.clone(),
+            heights: streaming.heights.clone(),
+            paint: streaming.paint.clone(),
+            liquid: streaming.liquid.clone(),
+            liquid_map: streaming.liquid_map.clone(),
+            held: streaming.instances.held(&streaming.content),
         }
     }
+}
+
+/// Whether a scenery that stands an area painted with the terrains `was` can take in those of
+/// `now`, each list with the content it is of: where the paint names the ones both have by the
+/// same numbers, and nothing grows on any that only one has.
+fn takes_in_terrains(was: (&Content, &[TerrainId]), now: (&Content, &[TerrainId])) -> bool {
+    let both = was.1.len().min(now.1.len());
+    let bare = |(content, terrains): (&Content, &[TerrainId])| {
+        let mut beyond = terrains[both..].iter();
+        beyond.all(|terrain| terrain.get(content).litter.is_none())
+    };
+    same_terrains((was.0, &was.1[..both]), (now.0, &now.1[..both])) && bare(was) && bare(now)
+}
+
+/// Whether two lists of terrains, each with the content it is of, name the same files.
+fn same_terrains(
+    (was, before): (&Content, &[TerrainId]),
+    (content, now): (&Content, &[TerrainId]),
+) -> bool {
+    let files = before.iter().map(|terrain| terrain.path(was));
+    files.eq(now.iter().map(|terrain| terrain.path(content)))
 }
 
 /// What a scenery keeps of what it stood to stand another area: the ground as it keeps what it
@@ -569,85 +637,98 @@ struct Restand {
     touched: Vec<Rect<Meters>>,
     /// The ground something else lies over than before, which its covers grow round.
     covered: Vec<Rect<Meters>>,
-    liquids_changed: bool,
-    lit_alike: bool,
+    resting: Resting,
+    otherwise: MadeOtherwise,
+    /// Whether the lights and the props that act are as they were, so a plan of them holds.
+    planned_alike: bool,
 }
 
 impl Restand {
     /// What `earlier` keeps to stand `area` of `content`: none when only standing anew takes in
     /// what the two differ in.
     fn of(earlier: Earlier, content: &Content, area: &Area) -> Option<Restand> {
-        let (was, before) = (&earlier.content, &earlier.area);
+        let was = &earlier.content;
         let hashes = (
             &was.built::<FileHashes>().0,
             &content.built::<FileHashes>().0,
         );
-        let terrains = |content: &Content, area: &Area| -> Vec<String> {
-            area.terrains
-                .iter()
-                .map(|terrain| terrain.path(content).to_owned())
-                .collect()
-        };
-        let liquids = |content: &Content, area: &Area| -> Vec<String> {
-            area.liquids
-                .iter()
-                .map(|liquid| liquid.path(content).to_owned())
-                .collect()
-        };
-        let alike = area.size == before.size
-            && area.light == before.light
-            && area.weather == before.weather
-            && area.rain == before.rain
-            && area.warmth == before.warmth
-            && area.made_terrains == before.made_terrains
+        let (before, now) = (SceneryParts::of(&earlier.area), SceneryParts::of(area));
+        let SceneryParts {
+            size,
+            terrains,
+            heights,
+            paint,
+            made_terrains,
+            liquid,
+            liquid_map,
+            warmth,
+            stands,
+            strew_clearing,
+            snap_surfaces,
+            sources,
+            built,
+            lights,
+            acting,
+            stood_on,
+            // What they are otherwise is told among what the two are made from.
+            liquids: _,
+            light: _,
+            weather: _,
+            prop_kinds: _,
+        } = now;
+        let alike = size == before.size
+            && warmth == before.warmth
+            && made_terrains == before.made_terrains
             && same_paths::<PropDef>(was, content)
-            && terrains(was, before) == terrains(content, area)
-            && Sources::of(was, before).agree(&Sources::of(content, area));
+            && same_paths::<MaterialDef>(was, content)
+            && takes_in_terrains((was, before.terrains), (content, terrains));
         if !alike {
             return None;
         }
-        let heights = area.heights.keeping(&earlier.heights, |key| {
-            tile_alike(&earlier.heights, &area.heights, key, hashes)
+        let otherwise = MadeOtherwise::between((was, &before), (content, &now), &earlier.held)?;
+        let (heights, raised) = heights.keeping(&earlier.heights, |key| {
+            tile_alike(&earlier.heights, heights, key, hashes)
         });
-        let paint = area.paint.keeping(&earlier.paint, |key| {
-            tile_alike(&earlier.paint, &area.paint, key, hashes)
+        let (paint, painted) = paint.keeping(&earlier.paint, |key| {
+            tile_alike(&earlier.paint, paint, key, hashes)
         });
-        let liquid = area.liquid.keeping(&earlier.liquid, |key| {
-            tile_alike(&earlier.liquid, &area.liquid, key, hashes)
+        let (liquid, flooded) = liquid.keeping(&earlier.liquid, |key| {
+            tile_alike(&earlier.liquid, liquid, key, hashes)
         });
-        let liquid_map = area.liquid_map.keeping(&earlier.liquid_map, |key| {
-            tile_alike(&earlier.liquid_map, &area.liquid_map, key, hashes)
+        let (liquid_map, filled) = liquid_map.keeping(&earlier.liquid_map, |key| {
+            tile_alike(&earlier.liquid_map, liquid_map, key, hashes)
         });
-        let changed = ground_changed(
-            earlier.ground(),
-            ShapedGround {
-                terrains: &area.terrains,
-                heights: &heights,
-                paint: &paint,
-                liquid: &liquid,
-                liquid_map: &liquid_map,
-                liquids: &area.liquids,
-            },
+        let changed = [raised, painted, flooded, filled].into_iter().flatten();
+        let changed = changed.map(as_wide_as_read).collect();
+        let props = &otherwise.props;
+        let (moved, sourced) = sources_moved(before.sources, sources, props);
+        let grows_otherwise =
+            before.stands != stands || stands.kinds().any(|prop| props.contains(&prop));
+        let grown = grows_otherwise.then(|| size.bounds());
+        let resting = Resting::of(content, area);
+        let decks = stood_on.changes_from(before.stood_on);
+        let floors = snap_surfaces.changes_from(before.snap_surfaces);
+        let mut touched = sourced;
+        touched.extend(built.changes_from(before.built));
+        touched.extend(
+            strew_clearing
+                .changes_from(before.strew_clearing)
+                .map(as_wide_as_read),
         );
-        let (moved, touched) = sources_moved(&before.prop_sources, &area.prop_sources);
-        let touched: Vec<Rect<Meters>> = touched
-            .into_iter()
-            .chain(
-                area.strew_clearing
-                    .changes_from(&before.strew_clearing)
-                    .map(|taken| taken.inflate(EDGE_REACH.0, EDGE_REACH.0)),
-            )
-            .collect();
-        let covered = touched
+        touched.extend(grown);
+        let over: Vec<Rect<Meters>> = touched
             .iter()
+            .chain(&floors)
+            .chain(&decks)
             .copied()
-            .chain(area.snap_surfaces.changes_from(&before.snap_surfaces))
-            .chain(area.stood_on.changes_from(&before.stood_on))
-            .chain(area.built.changes_from(&before.built))
             .collect();
+        touched.extend(resting.on_props(&floors));
+        touched.extend(resting.on_ground(area, &decks));
         Some(Restand {
-            liquids_changed: liquids(was, before) != liquids(content, area),
-            lit_alike: area.lights == before.lights && area.acting == before.acting,
+            planned_alike: lights == before.lights && acting == before.acting,
+            covered: resting.lying_over(area, &over),
+            resting,
+            otherwise,
             heights,
             paint,
             liquid,
@@ -655,7 +736,6 @@ impl Restand {
             changed,
             moved,
             touched,
-            covered,
             earlier,
         })
     }
@@ -675,18 +755,31 @@ impl Restand {
     fn stand(
         self,
         world: &mut World,
-        streaming: &mut Streaming,
+        (scenery, streaming): (&mut Scenery, &mut Streaming),
         content: &Content,
         area: &Arc<Area>,
     ) {
-        if self.liquids_changed {
+        let mirrored = streaming.mirrored.clone();
+        rehang_sky(
+            world,
+            content,
+            (&streaming.area, area),
+            scenery,
+            &self.otherwise,
+        );
+        streaming.mirrored =
+            (scenery.sky_camera).and_then(|sky_camera| picture_of(world, sky_camera));
+        if !self.otherwise.covers.is_empty() {
+            lay_covers(world, streaming, content, area, &self.otherwise.covers);
+        }
+        if self.otherwise.liquids || streaming.mirrored != mirrored {
             lay_liquids(world, streaming, content, &area.liquids);
         }
-        streaming.terrains.clone_from(&area.terrains);
+        lay_terrains(world, streaming, content, &area.terrains);
         streaming.liquids.clone_from(&area.liquids);
         lay_changed_ground(
             world,
-            streaming,
+            (scenery.root, streaming),
             ShapedGround {
                 terrains: &area.terrains,
                 heights: &self.heights,
@@ -697,181 +790,41 @@ impl Restand {
             },
             &self.changed,
         );
-        let stood_content = streaming.content.clone();
         let moved = &self.moved;
-        streaming
-            .instances
-            .sources_changed(&stood_content, area, &self.touched, |source| {
-                moved.get(source as usize).copied().flatten()
-            });
+        streaming.instances.sources_changed(
+            content,
+            area,
+            &self.touched,
+            &self.otherwise,
+            |source| moved.get(source as usize).copied().flatten(),
+        );
         streaming
             .instances
             .lids_changed(area.size.bounds(), &self.covered);
         streaming.grass.ground_changed(&self.covered);
-        if !self.lit_alike {
-            for (_, stood) in streaming
-                .stood
-                .lights
-                .drain()
-                .chain(streaming.stood.acting.drain())
-            {
-                world.despawn(stood);
-            }
+        if !self.planned_alike {
             streaming.planner = planner_of(&streaming.work, area);
             streaming.planning = None;
             streaming.plan = None;
         }
+        streaming.resting = self.resting;
+        lay_floor(world, scenery.root, area);
         let replaced = (
             std::mem::replace(&mut streaming.area, area.clone()),
             std::mem::replace(&mut streaming.content, content.clone()),
             self.earlier,
         );
         work::drop_off_thread(replaced);
+        take_in_alone(world, streaming, scenery.root);
         streaming.unsettle();
     }
 }
 
-/// The files the scenery of an area is made from beyond the area itself, each with what it held
-/// when read: its terrains, their covers' shaders, its liquids and their shaders, the props it
-/// stands and strews, their models, and the pictures and shaders their materials are drawn with. Scenery stood from equal sources looks alike, so it need
-/// not stand again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sources(Vec<(String, FileHash)>);
-
-impl Sources {
-    pub fn of(content: &Content, area: &Area) -> Sources {
-        let mut files: BTreeSet<&str> = BTreeSet::new();
-        let mut props = area.prop_kinds.to_vec();
-        for terrain in &area.terrains {
-            files.insert(terrain.path(content));
-            let Some(litter) = &terrain.get(content).litter else {
-                continue;
-            };
-            files.insert(litter.drawn_by.shader.path(content));
-            props.extend(
-                litter
-                    .pieces()
-                    .iter()
-                    .filter_map(|piece| match piece.shape {
-                        PieceShape::Prop(prop) => Some(prop),
-                        PieceShape::Blade(_) => None,
-                    }),
-            );
-        }
-        for liquid in &area.liquids {
-            files.insert(liquid.path(content));
-            files.insert(liquid.get(content).drawn_by.shader.path(content));
-        }
-        if let Some(dome) = area.light.dome_drawn() {
-            files.insert(dome.shader.path(content));
-        }
-        if let Some(rain) = &area.weather.rain {
-            files.insert(rain.drawn_by.shader.path(content));
-        }
-        if let Some(snow) = &area.weather.snow {
-            files.insert(snow.drawn_by.shader.path(content));
-        }
-        let mut materials: Vec<MaterialId> = Vec::new();
-        for prop in props {
-            let def = prop.get(content);
-            files.insert(prop.path(content));
-            files.extend(def.model_file());
-            materials.extend(def.materials.values());
-        }
-        for source in area.prop_sources.iter() {
-            if let LaidModule::Building(building) = source {
-                let (built_from, drawn_in) = building.files(content);
-                files.extend(built_from);
-                materials.extend(drawn_in);
-            }
-        }
-        for material in materials {
-            files.insert(material.path(content));
-            let material = material.get(content);
-            let drawn_by = material.drawn_by.as_ref();
-            files.extend(drawn_by.map(|drawn_by| drawn_by.shader.path(content)));
-            files.extend(material.picture.as_ref().map(ImageRef::as_str));
-            files.extend(material.relief.as_ref().map(ImageRef::as_str));
-            files.extend(
-                material
-                    .wear
-                    .iter()
-                    .flat_map(|wear| [wear.mask.as_str(), wear.mottle.as_str()]),
-            );
-        }
-        let hashes = &content.built::<FileHashes>().0;
-        let held: BTreeMap<String, FileHash> = files
-            .iter()
-            .flat_map(|&file| {
-                let end = file_bound(file);
-                hashes
-                    .range::<str, _>((Bound::Included(file), Bound::Excluded(end.as_str())))
-                    .filter(move |(path, _)| {
-                        path.strip_prefix(file)
-                            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '.']))
-                    })
-            })
-            .map(|(path, hash)| (path.clone(), hash.clone()))
-            .collect();
-        Sources(held.into_iter().collect())
-    }
-
-    /// Whether every file both are made from holds the same in each: what one reads beyond the
-    /// other may differ.
-    pub fn agree(&self, other: &Sources) -> bool {
-        let theirs: BTreeMap<&str, &FileHash> = other
-            .0
-            .iter()
-            .map(|(path, hash)| (path.as_str(), hash))
-            .collect();
-        self.0.iter().all(|(path, hash)| {
-            theirs
-                .get(path.as_str())
-                .is_none_or(|theirs| *theirs == hash)
-        })
-    }
-}
-
-/// The path just past every part of `file` in path order: after `file` itself, `file.…` beside it
-/// and `file/…` inside it comes the next character above the separator.
-fn file_bound(file: &str) -> String {
-    format!("{file}0")
-}
-
-/// Whether every shader `area`'s covers and props draw with is compiled, so the scenery can stand
+/// Whether every shader `area` of `content` is drawn by is compiled, so the scenery can stand
 /// whole: the shaders follow the content into the world a frame behind it.
 pub fn shaders_ready(world: &World, content: &Content, area: &Area) -> bool {
-    let covers = area.terrains.iter().all(|terrain| {
-        terrain.get(content).litter.as_ref().is_none_or(|litter| {
-            vfx_render::compiled_shader(world, litter.drawn_by.shader).is_some()
-        })
-    });
-    let sky = area
-        .light
-        .dome_drawn()
-        .is_none_or(|dome| vfx_render::compiled_shader(world, dome.shader).is_some());
-    let rain = area
-        .weather
-        .rain
-        .as_ref()
-        .is_none_or(|rain| vfx_render::compiled_shader(world, rain.drawn_by.shader).is_some());
-    let snow = area
-        .weather
-        .snow
-        .as_ref()
-        .is_none_or(|snow| vfx_render::compiled_shader(world, snow.drawn_by.shader).is_some());
-    covers
-        && sky
-        && rain
-        && snow
-        && area.prop_kinds.iter().all(|prop| {
-            prop.get(content).materials.values().all(|material| {
-                let drawn_by = material.get(content).drawn_by.as_ref();
-                drawn_by.is_none_or(|drawn_by| {
-                    vfx_render::compiled_shader(world, drawn_by.shader).is_some()
-                })
-            })
-        })
+    made_from::drawn_by(content, SceneryParts::of(area))
+        .all(|drawn_by| vfx_render::shader_ready(world, content, drawn_by.shader))
 }
 
 /// Whether any scenery an eye looks at has yet to stand what its sight takes in.
@@ -1145,7 +1098,7 @@ struct Streaming {
     liquid: LiquidSurface,
     liquid_map: LiquidMap,
     /// The terrains whose looks the ground reads, by their place in the paint: the area's, and
-    /// after them any a stroke lays that it has none of.
+    /// after them any a stroke lays that it has none of, or an area stood before had.
     terrains: Vec<TerrainId>,
     /// The liquids whose sheets lie and whose looks the ground reads, by their place in the
     /// liquid map.
@@ -1153,8 +1106,11 @@ struct Streaming {
     /// The picture of the sky the liquids' sheets mirror, where the area has one.
     mirrored: Option<Handle<Image>>,
     terrain: Entity,
+    covers: Covers,
     grass: Grass,
     instances: Instances,
+    /// How far what stands on the area's ground reads it.
+    resting: Resting,
     planner: Making<Arc<Planner>>,
     sight: Option<Sight>,
     /// Whether an eye looks at it now: a scenery kept while no view shows it goes on standing
@@ -1223,6 +1179,13 @@ impl Streaming {
         self.shown = false;
     }
 
+    /// How the prop at `index` of those that act does, as `content`, the one the world holds,
+    /// tells it.
+    fn acts(&self, content: &Content, index: usize) -> Acts {
+        let ground = (&self.heights, &self.liquid);
+        Acts::of(content, (&self.content, &self.area), ground, index)
+    }
+
     /// Whether streaming has nothing to do until the sight moves.
     fn idle(&self) -> bool {
         self.sight.is_none() || self.stood()
@@ -1231,9 +1194,9 @@ impl Streaming {
 
 #[derive(Default)]
 struct Stood {
-    lights: HashMap<usize, Entity>,
+    lights: StoodAlone<LightStands>,
     /// What stands for each prop that acts of its own accord, by its place among those.
-    acting: HashMap<usize, Entity>,
+    acting: StoodAlone<Acts>,
 }
 
 /// How placements are filed to be found near the view, and the side of the leaves of the
@@ -1311,11 +1274,12 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
     });
     let mut shortfalls = instances::stand(world, streaming, &plan, root);
     instances::clear(world, streaming, &plan, root);
+    shortfalls.canopy = instances::lay_canopy(world, streaming);
+    // The ground has yet to read a canopy laid in this very frame.
     shortfalls.ground = world
         .get::<GroundClipmap>(streaming.terrain)
         .map(ground_shortfall)
         .unwrap_or_default();
-    shortfalls.canopy = instances::lay_canopy(world, streaming);
     shortfalls.grass = grass::grow(world, streaming, &plan.seen);
     streaming.shortfalls = shortfalls;
     stream_lights(world, streaming, &plan, root);
@@ -1414,90 +1378,99 @@ fn distance_to(bounds: Rect<Meters>, at: Pos<Meters>) -> f64 {
 
 /// Stands the lights `plan` stands, and takes down those it no longer keeps.
 fn stream_lights(world: &mut World, streaming: &mut Streaming, plan: &Plan, root: Entity) {
-    let lights = &plan.lights;
-    let gone: Vec<usize> = streaming
-        .stood
-        .lights
-        .keys()
-        .filter(|index| !lights.kept.contains(*index))
-        .copied()
-        .collect();
-    for index in gone {
-        if let Some(entity) = streaming.stood.lights.remove(&index) {
-            world.despawn(entity);
+    let lights = &mut streaming.stood.lights;
+    lights.keep(world, &plan.lights.kept);
+    for &index in &plan.lights.near {
+        if !lights.holds(index) {
+            let stands = LightStands::of(&streaming.area, &streaming.heights, index);
+            lights.stand(world, root, index, stands);
         }
-    }
-    let near: Vec<usize> = lights
-        .near
-        .iter()
-        .filter(|index| !streaming.stood.lights.contains_key(*index))
-        .copied()
-        .collect();
-    let mut rng = Rng::fork_of(world);
-    for index in near {
-        let light = &streaming.area.lights[index];
-        let housed = streaming.area.housing_at(light.at, light.height);
-        let entity = spawn_light(world, &streaming.heights, (light, housed), &mut rng, root);
-        streaming.stood.lights.insert(index, entity);
     }
 }
 
 /// Stands something for each prop `plan` stands that acts of its own accord, for its vfx to
 /// play on and its ripples to spread from, and takes down those it no longer keeps.
 fn stream_acting(world: &mut World, streaming: &mut Streaming, plan: &Plan, root: Entity) {
-    let acting = &plan.acting;
-    let gone: Vec<usize> = streaming
-        .stood
-        .acting
-        .keys()
-        .filter(|index| !acting.kept.contains(*index))
-        .copied()
-        .collect();
-    for index in gone {
-        if let Some(entity) = streaming.stood.acting.remove(&index) {
-            world.despawn(entity);
+    streaming.stood.acting.keep(world, &plan.acting.kept);
+    let mut content = None;
+    for &index in &plan.acting.near {
+        if !streaming.stood.acting.holds(index) {
+            let content = content.get_or_insert_with(|| world.resource::<Content>().clone());
+            let stands = streaming.acts(content, index);
+            streaming.stood.acting.stand(world, root, index, stands);
         }
-    }
-    let near: Vec<usize> = acting
-        .near
-        .iter()
-        .filter(|index| !streaming.stood.acting.contains_key(*index))
-        .copied()
-        .collect();
-    for index in near {
-        let placed = &streaming.area.acting[index];
-        let entity = props::stand_acting(
-            world,
-            &streaming.content,
-            (&streaming.heights, &streaming.liquid),
-            &streaming.area.snap_surfaces,
-            (placed, streaming.area.housing(placed)),
-            root,
-        );
-        streaming.stood.acting.insert(index, entity);
     }
 }
 
-/// Takes down what stands for each prop that acts otherwise in the content now loaded than in
-/// the one before it, to be stood anew.
+/// Has every prop that acts do so as the content now loaded tells it.
 fn renew_acting(world: &mut World) {
     let content = world.resource::<Content>().clone();
     world.resource_scope(|world, mut streams: Mut<Streams>| {
-        for streaming in streams.bypass_change_detection().0.values_mut() {
-            let gone: Vec<(usize, Entity)> = (streaming.stood.acting.iter())
-                .filter(|(_, entity)| {
-                    let acts = world.get::<props::Acts>(**entity);
-                    acts.is_some_and(|acts| !acts.stands_in(&content))
-                })
-                .map(|(index, entity)| (*index, *entity))
-                .collect();
-            for (index, entity) in gone {
-                streaming.stood.acting.remove(&index);
-                world.despawn(entity);
-                streaming.unsettle();
+        for (&root, streaming) in streams.bypass_change_detection().0.iter_mut() {
+            for index in streaming.stood.acting.places() {
+                let stands = streaming.acts(&content, index);
+                streaming.stood.acting.stand(world, root, index, stands);
             }
         }
     });
+}
+
+/// Has the lights and the props that act on the ground in `changed` stand as it lies now.
+fn raise_alone(
+    world: &mut World,
+    (root, streaming): (Entity, &mut Streaming),
+    changed: &[Rect<Meters>],
+) {
+    let moved = |at: Pos<Meters>| changed.iter().any(|stretch| stretch.contains(at));
+    for index in streaming.stood.lights.places() {
+        if moved(streaming.area.lights[index].at) {
+            let stands = LightStands::of(&streaming.area, &streaming.heights, index);
+            streaming.stood.lights.stand(world, root, index, stands);
+        }
+    }
+    let content = world.resource::<Content>().clone();
+    for index in streaming.stood.acting.places() {
+        if moved(streaming.area.acting[index].at) {
+            let stands = streaming.acts(&content, index);
+            streaming.stood.acting.stand(world, root, index, stands);
+        }
+    }
+}
+
+/// Has the lights and the props that act stand as the area the scenery has come to stand has
+/// them, at once: a plan for them is made off the frame, and none may go out until it is.
+fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
+    let Some(sight) = streaming.sight.map(Sight::widened) else {
+        return;
+    };
+    let near = |at: Pos<Meters>| {
+        let apart = at.distance_to(sight.at);
+        (apart <= sight.reach.0 * KEEP_SHARE).then_some(apart <= sight.reach.0)
+    };
+    let area = streaming.area.clone();
+    let lights = (area.lights.iter().enumerate()).filter_map(|(index, light)| {
+        let begins = near(light.at)?;
+        let stands = LightStands::of(&area, &streaming.heights, index);
+        Some(Near {
+            index,
+            stands,
+            begins,
+        })
+    });
+    let lights = lights.collect();
+    streaming.stood.lights.take_in(world, root, lights);
+    let content = world.resource::<Content>().clone();
+    let acting = (area.acting.iter().enumerate()).filter_map(|(index, placed)| {
+        let begins = near(placed.at)?;
+        let stands = streaming.acts(&content, index);
+        Some(Near {
+            index,
+            stands,
+            begins,
+        })
+    });
+    let acting = acting.collect();
+    streaming.stood.acting.take_in(world, root, acting);
 }
 
 /// Takes `scenery` out of the view at once, and out of the world a few parts a frame, so a
@@ -1692,16 +1665,7 @@ pub fn light(
         let over = eye.map_or(middle.xz(), |eye| eye.xz());
         let high = eye.map_or(Meters(0.0), |eye| Meters(f64::from(eye.y) - ground.0));
         let placed = lights::sun_transform(shining.elevation, shining.azimuth, over, high);
-        let handoff = Handoff::of(world);
-        let work = world.resource::<Work>().clone();
-        let cast = world.resource_scope(|world, mut sheet: Mut<CloudSheet>| {
-            sheet.lay(
-                placed,
-                in_field,
-                &mut world.resource_mut::<Assets<Image>>(),
-                (&work, handoff),
-            )
-        });
+        let cast = world.resource_mut::<CloudSheet>().lay(placed, in_field);
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
             transform.set_if_neq(cast);
         }
@@ -1814,8 +1778,9 @@ pub fn light(
                 .and_then(|sky_camera| picture_of(world, sky_camera));
             let lights = fog_lights(landed, &banks, eye);
             hold(world, camera, Haze::new(lights, picture.is_some(), banks));
-            if let Some(picture) = picture {
-                hold(world, camera, HazeSky(picture));
+            match picture {
+                Some(picture) => hold(world, camera, HazeSky(picture)),
+                None => let_go::<HazeSky>(world, camera),
             }
         }
     }
@@ -1836,13 +1801,7 @@ pub fn light(
                 },
             );
         }
-        None => {
-            if let Ok(mut held) = world.get_entity_mut(camera)
-                && held.contains::<FlatAir>()
-            {
-                held.remove::<FlatAir>();
-            }
-        }
+        None => let_go::<FlatAir>(world, camera),
     }
     settled
 }
@@ -1885,6 +1844,15 @@ fn hold_by<C: Component<Mutability = Mutable>>(
         None => {
             held.insert(value);
         }
+    }
+}
+
+/// Takes its `C` from `entity`, if it holds one.
+fn let_go<C: Component>(world: &mut World, entity: Entity) {
+    if let Ok(mut held) = world.get_entity_mut(entity)
+        && held.contains::<C>()
+    {
+        held.remove::<C>();
     }
 }
 
@@ -1992,6 +1960,83 @@ fn humidity(weather: &Weather, look: &Look) -> f32 {
     sky::humidity(weather.clouds, weather.water, &look.sky)
 }
 
+/// Has what hangs over `area` be as `content` says in place of how it hung over the area before
+/// it: what is told each frame by the light goes on hanging, a sky painted otherwise is painted so
+/// on the dome that hangs, and what falls otherwise is hung again, as all of it is where the light
+/// comes to be of other parts.
+fn rehang_sky(
+    world: &mut World,
+    content: &Content,
+    (before, area): (&Area, &Area),
+    scenery: &mut Scenery,
+    otherwise: &MadeOtherwise,
+) {
+    let (was, now) = (&before.light, &area.light);
+    let of_the_same_parts = was.sun.is_some() == now.sun.is_some()
+        && was.over() == now.over()
+        && was.dome_drawn().is_some() == now.dome_drawn().is_some();
+    let root = scenery.root;
+    if !of_the_same_parts {
+        let layers = (world.get::<Propagate<RenderLayers>>(root))
+            .map_or_else(RenderLayers::default, |layers| layers.0.clone());
+        for hanging in hung(scenery) {
+            world.despawn(hanging);
+        }
+        *scenery = hang_sky(world, content, area, (root, scenery.terrain), &layers);
+        forget_painted(world, root);
+        return;
+    }
+    if otherwise.dome
+        && let Some(look) = now.dome_drawn()
+    {
+        repaint_dome(world, content, look, scenery);
+    }
+    if !now.over().is_air() {
+        return;
+    }
+    type Hang = fn(&mut World, &Content, &Area, Entity) -> Option<Entity>;
+    let falls: [(bool, &mut Option<Entity>, Hang); 2] = [
+        (otherwise.rain, &mut scenery.rain, spawn_rain),
+        (otherwise.snow, &mut scenery.snow, spawn_snow),
+    ];
+    for (otherwise, hanging, hang) in falls {
+        if otherwise {
+            if let Some(gone) = hanging.take() {
+                world.despawn(gone);
+            }
+            *hanging = hang(world, content, area, root);
+        }
+    }
+}
+
+/// Paints the sky that hangs over `scenery` as `look` says, on its dome and in its picture alike.
+fn repaint_dome(world: &mut World, content: &Content, look: &ShaderUse, scenery: &Scenery) {
+    let Some(shader) = vfx_render::compiled_shader(world, look.shader) else {
+        return;
+    };
+    let params = look.uniform(content);
+    let face = scenery.sky_camera.and_then(|sky_camera| sky_camera.face);
+    for painted in scenery.sky.into_iter().chain(face) {
+        let material = world.get::<MeshMaterial3d<SkyMaterial>>(painted);
+        let Some(material) = material.map(|material| material.0.id()) else {
+            continue;
+        };
+        let mut materials = world.resource_mut::<Assets<SkyMaterial>>();
+        if let Some(mut material) = materials.get_mut(material) {
+            material.params = params;
+            material.shader = shader.clone();
+        }
+    }
+    forget_painted(world, scenery.root);
+}
+
+/// Has the picture of the sky under `root` painted again, however still the heavens hang.
+fn forget_painted(world: &mut World, root: Entity) {
+    if let Some(mut painted) = world.get_mut::<PaintedHeavens>(root) {
+        painted.0.forget();
+    }
+}
+
 /// The dome the area's sky is painted on, its shader filled with the look's parameters.
 fn spawn_dome(
     world: &mut World,
@@ -2083,6 +2128,18 @@ fn picture_of(world: &World, sky_camera: SkyCamera) -> Option<Handle<Image>> {
     world
         .get::<SkyPicture>(sky_camera.camera)
         .map(|picture| picture.image.clone())
+}
+
+/// The shells `area`'s rain is drawn on, where its weather brings any.
+fn spawn_rain(world: &mut World, content: &Content, area: &Area, root: Entity) -> Option<Entity> {
+    let rain = area.weather.rain.as_ref()?;
+    spawn_fall(world, content, &rain.drawn_by, &rain.shells, root)
+}
+
+/// The shells `area`'s snow is drawn on, where its weather brings any.
+fn spawn_snow(world: &mut World, content: &Content, area: &Area, root: Entity) -> Option<Entity> {
+    let snow = area.weather.snow.as_ref()?;
+    spawn_fall(world, content, &snow.drawn_by, &snow.shells, root)
 }
 
 /// The shells what falls is drawn on round the eye, a sphere at each of `shells`, as `drawn_by`
@@ -2345,11 +2402,7 @@ pub fn unread_ground(
     ground: ShapedGround,
 ) -> Option<UnreadGround> {
     let was = world.resource::<Streams>().0.get(&scenery.root)?;
-    let at_hand = ground.heights.differing_at_hand(&was.heights)
-        && ground.paint.differing_at_hand(&was.paint)
-        && ground.liquid.differing_at_hand(&was.liquid)
-        && ground.liquid_map.differing_at_hand(&was.liquid_map);
-    (!at_hand).then(|| UnreadGround {
+    (!ground_at_hand(was, ground)).then(|| UnreadGround {
         heights: [was.heights.clone(), ground.heights.clone()],
         paint: [was.paint.clone(), ground.paint.clone()],
         liquid: [was.liquid.clone(), ground.liquid.clone()],
@@ -2357,39 +2410,70 @@ pub fn unread_ground(
     })
 }
 
+/// Whether all that tells `ground` apart from what `streaming` stands on is in memory.
+fn ground_at_hand(streaming: &Streaming, ground: ShapedGround) -> bool {
+    ground.heights.differing_at_hand(&streaming.heights)
+        && ground.paint.differing_at_hand(&streaming.paint)
+        && ground.liquid.differing_at_hand(&streaming.liquid)
+        && ground.liquid_map.differing_at_hand(&streaming.liquid_map)
+}
+
 /// Lays `scenery`'s ground anew as `ground`, as a stroke shapes it.
 pub fn lay_ground(world: &mut World, scenery: Scenery, ground: ShapedGround) {
     world.resource_scope(|world, mut streams: Mut<Streams>| {
         if let Some(streaming) = streams.0.get_mut(&scenery.root) {
             let content = streaming.content.clone();
-            if ground.terrains != streaming.terrains {
-                lay_terrains(world, streaming, &content, ground.terrains);
-            }
+            lay_terrains(world, streaming, &content, ground.terrains);
             if ground.liquids != streaming.liquids {
                 lay_liquids(world, streaming, &content, ground.liquids);
             }
-            lay_streamed_ground(world, streaming, ground);
+            lay_streamed_ground(world, (scenery.root, streaming), ground);
         }
     });
 }
 
 /// Paints the ground in the looks of `terrains`, read from `content`, in place of those of the
-/// terrains it was painted in, once their pictures are stacked: until then it keeps the looks it
-/// has. What grows on a terrain and what stands on it grow as the scenery stood them, so a
-/// terrain the area has none of grows nothing until the area that lays it stands.
+/// terrains it was painted in. What grows on a terrain and what stands on it grow as the scenery
+/// stood them, so a terrain the area has none of grows nothing until the area that lays it stands.
 fn lay_terrains(
     world: &mut World,
     streaming: &mut Streaming,
     content: &Content,
     terrains: &[TerrainId],
 ) {
-    let layers = terrain_layers(content, terrains);
-    let restacked = terrain::ground_pictures(
-        &layers,
-        (world.resource::<Work>(), world.resource::<AssetServer>()),
-    );
-    world.entity_mut(streaming.terrain).insert(restacked);
-    streaming.terrains = terrains.to_vec();
+    let was = (&streaming.content, streaming.terrains.as_slice());
+    // The ground painted in a terrain that goes is drawn in its look until it is laid anew, so the
+    // looks past those asked for stay.
+    let past = was.1.iter().skip(terrains.len());
+    let past = past.filter_map(|terrain| content.by_path(terrain.path(was.0)));
+    let looks: Vec<TerrainId> = terrains.iter().copied().chain(past).collect();
+    let layers = terrain_layers(content, &looks);
+    if terrain_layers(was.0, was.1) != layers {
+        terrain::repaint(world, streaming.terrain, &layers);
+    }
+    streaming.terrains = looks;
+}
+
+/// Has the covers of the terrains at `slots` among `area`'s grow as `content` tells in place of how
+/// they grew, what they grew standing until what replaces it does.
+fn lay_covers(
+    world: &mut World,
+    streaming: &mut Streaming,
+    content: &Content,
+    area: &Area,
+    slots: &HashSet<usize>,
+) {
+    let covers = streaming.covers.following(world, content, area, slots);
+    if let Some(mut draw) = world.get_mut::<GroundDraw>(streaming.terrain) {
+        let liquids = (draw.sheets.iter())
+            .filter(|sheet| !matches!(sheet.over, SheetOver::Terrain(_)))
+            .cloned();
+        draw.sheets = covers.sheets().into_iter().chain(liquids).collect();
+    }
+    streaming.instances.copies_changed(covers.copies());
+    let terrain = streaming.terrain;
+    streaming.grass.follow(world, terrain, covers.grass());
+    streaming.covers = covers;
 }
 
 /// Lays the sheets and the looks of `liquids`, read from `content`, in place of those of the
@@ -2422,7 +2506,11 @@ fn lay_liquids(
     streaming.liquids = liquids.to_vec();
 }
 
-fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: ShapedGround) {
+fn lay_streamed_ground(
+    world: &mut World,
+    (root, streaming): (Entity, &mut Streaming),
+    ground: ShapedGround,
+) {
     let was = ShapedGround {
         terrains: &streaming.terrains,
         heights: &streaming.heights,
@@ -2432,7 +2520,7 @@ fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: Sha
         liquids: &streaming.liquids,
     };
     let changed = ground_changed(was, ground);
-    lay_changed_ground(world, streaming, ground, &changed);
+    lay_changed_ground(world, (root, streaming), ground, &changed);
 }
 
 /// The ground where `now` reads otherwise than `was`, as wide as what stands on it reads it.
@@ -2443,14 +2531,19 @@ fn ground_changed(was: ShapedGround, now: ShapedGround) -> Vec<Rect<Meters>> {
         .chain(now.paint.differing(was.paint))
         .chain(now.liquid.differing(was.liquid))
         .chain(now.liquid_map.differing(was.liquid_map))
-        .map(|rect| rect.inflate(EDGE_REACH.0, EDGE_REACH.0))
+        .map(as_wide_as_read)
         .collect()
+}
+
+/// The ground that reads what lies in `rect`, itself among it.
+pub(in crate::systems::area) fn as_wide_as_read(rect: Rect<Meters>) -> Rect<Meters> {
+    rect.inflate(EDGE_REACH.0, EDGE_REACH.0)
 }
 
 /// Lays `ground` as the ground `streaming` stands on, `changed` where it reads otherwise.
 fn lay_changed_ground(
     world: &mut World,
-    streaming: &mut Streaming,
+    (root, streaming): (Entity, &mut Streaming),
     ground: ShapedGround,
     changed: &[Rect<Meters>],
 ) {
@@ -2472,10 +2565,13 @@ fn lay_changed_ground(
             changed,
         );
     }
-    streaming
-        .instances
-        .ground_changed(streaming.area.size.bounds(), changed);
-    streaming.grass.ground_changed(changed);
+    let bounds = streaming.area.size.bounds();
+    let props = streaming.resting.on_ground(&streaming.area, changed);
+    let covered = streaming.resting.lying_over(&streaming.area, changed);
+    streaming.instances.ground_changed(bounds, &props);
+    streaming.instances.lids_changed(bounds, &covered);
+    streaming.grass.ground_changed(&covered);
+    raise_alone(world, (root, streaming), &props);
     streaming.unsettle();
 }
 
@@ -2486,29 +2582,7 @@ const EDGE_REACH: Meters = Meters(2.0);
 
 /// Stands the terrain of `area` under `root`: its ground drawn in the terrains laid under it, the
 /// pictures white until they load, from a clipmap of the area's ground.
-fn spawn_terrain(
-    world: &mut World,
-    content: &Content,
-    area: &Area,
-    look: &Look,
-    root: Entity,
-) -> Entity {
-    let layers = terrain_layers(content, &area.terrains);
-    let liquids = liquids::looks(content, &area.liquids);
-    let weather = world.resource::<ShaderBoardImage>().image.clone();
-    let origin = *world.resource::<RenderOrigin>();
-    let (paint, pictures) = world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
-        let loading = (world.resource::<Work>(), world.resource::<AssetServer>());
-        terrain::ground_paint(
-            &layers,
-            &liquids,
-            &look.materials,
-            weather,
-            &origin,
-            loading,
-            &mut images,
-        )
-    });
+fn spawn_terrain(world: &mut World, content: &Content, area: &Area, root: Entity) -> Entity {
     let mut clipmap = GroundClipmap::default();
     clipmap.lay(
         area.laid(),
@@ -2517,68 +2591,36 @@ fn spawn_terrain(
         WINDOW_SAMPLES,
         &[],
     );
-    world
-        .spawn((
-            GroundDraw {
-                paint,
-                sheets: Arc::new([]),
-            },
-            clipmap,
-            pictures,
-            Transform::default(),
-            Visibility::default(),
-            ChildOf(root),
-        ))
-        .id()
+    let standing = (Transform::default(), Visibility::default());
+    let terrain = world.spawn((clipmap, standing, ChildOf(root))).id();
+    let layers = terrain_layers(content, &area.terrains);
+    let liquids = liquids::looks(content, &area.liquids);
+    let finish = world.resource::<Look>().materials;
+    let board = world.resource::<ShaderBoardImage>().image.clone();
+    terrain::paint(world, terrain, &layers, &liquids, &finish, board);
+    terrain
 }
 
 /// Each of `terrains` as the ground is painted with it.
 fn terrain_layers(content: &Content, terrains: &[TerrainId]) -> Vec<GroundLayer> {
+    let hashes = content.built::<FileHashes>();
     terrains
         .iter()
         .map(|terrain| {
             let def = terrain.get(content);
             GroundLayer {
                 color: def.color.color().to_linear(),
-                picture: def
-                    .picture
-                    .as_ref()
-                    .map(|picture| (picture.image.path(), picture.tile)),
+                picture: def.picture.as_ref().and_then(|picture| {
+                    let path = picture.image.path();
+                    let holds = hashes.0.get(&path)?.clone();
+                    Some((PictureFile { path, holds }, picture.tile))
+                }),
                 mottle: def.mottle,
                 wet: def.wet,
                 silt: def.silt,
             }
         })
         .collect()
-}
-
-fn spawn_light(
-    world: &mut World,
-    heights: &Heightfield,
-    (light, housed): (&PointLightDef, Housed),
-    rng: &mut Rng,
-    root: Entity,
-) -> Entity {
-    let ground = heights.height_at(light.at);
-    let origin = *world.resource::<RenderOrigin>();
-    let lamp = Lamp {
-        color: light.color.color(),
-        intensity: light.intensity,
-        radius: light.radius,
-        flicker: light.flicker,
-        shadows_from: None,
-        aura: None,
-    }
-    .spawn(world, rng.rand_float() * std::f32::consts::TAU);
-    world.entity_mut(lamp).insert((
-        Transform::from_translation(origin.world_point(light.at, ground + light.height)),
-        ChildOf(root),
-    ));
-    follow_sky(world, lamp, light.when.as_ref());
-    if housed != Housed::NOWHERE {
-        world.entity_mut(lamp).insert(housed);
-    }
-    lamp
 }
 
 /// Has `light` shine from the thing `carrier` shows, moving, turning and going with it.
@@ -2654,18 +2696,35 @@ fn planner_of(work: &Work, area: &Arc<Area>) -> Making<Arc<Planner>> {
     }))
 }
 
-/// Whether two contents name the same files of `Row` by the same ids.
-fn same_paths<Row: ContentFile>(a: &Content, b: &Content) -> bool {
-    a.table::<Row>().len() == b.table::<Row>().len()
-        && a.ids::<Row>().all(|id| id.path(a) == id.path(b))
+/// Whether every id of `Row` that both contents have names the same file in both: what only one
+/// has, nothing made of the other names.
+pub(in crate::systems::area) fn same_paths<Row: ContentFile>(a: &Content, b: &Content) -> bool {
+    let both = a.table::<Row>().len().min(b.table::<Row>().len());
+    (a.ids::<Row>().filter(|id| id.index() < both)).all(|id| id.path(a) == id.path(b))
 }
 
 /// Where each of the `old` prop sources stands among the `new` where it stands alike, however
 /// the sources before and after it changed, and the ground under every source of either that the
-/// other doesn't stand alike.
-fn sources_moved(old: &[LaidModule], new: &[LaidModule]) -> (Vec<Option<u32>>, Vec<Rect<Meters>>) {
-    let old_keys: Vec<SourceKey> = old.iter().map(SourceKey).collect();
-    let new_keys: Vec<SourceKey> = new.iter().map(SourceKey).collect();
+/// other doesn't stand alike, as it doesn't one that stands any of the props `otherwise`.
+fn sources_moved(
+    old: Sources,
+    new: Sources,
+    otherwise: &HashSet<PropId>,
+) -> (Vec<Option<u32>>, Vec<Rect<Meters>>) {
+    fn keys<'a>(
+        sources: Sources<'a>,
+        otherwise: &HashSet<PropId>,
+        time: InTime,
+    ) -> Vec<SourceKey<'a>> {
+        (0..sources.modules.len())
+            .map(|source| SourceKey::of(sources, source, otherwise, time))
+            .collect()
+    }
+    let (old_keys, new_keys) = (
+        keys(old, otherwise, InTime::Earlier),
+        keys(new, otherwise, InTime::Later),
+    );
+    let (old, new) = (old.modules, new.modules);
     let mut diff = Capture::new();
     let Ok(()) = myers::diff(&mut diff, &old_keys, 0..old.len(), &new_keys, 0..new.len());
     let mut moved = vec![None; old.len()];
@@ -2693,20 +2752,86 @@ fn sources_moved(old: &[LaidModule], new: &[LaidModule]) -> (Vec<Option<u32>>, V
 }
 
 /// A prop source as two areas' sources are told apart: equal to another standing alike.
-struct SourceKey<'a>(&'a LaidModule);
+struct SourceKey<'a> {
+    module: &'a LaidModule,
+    /// The part of a building it stands in, the door it is, and how the gates standing in it cut
+    /// it, none of which it says itself.
+    housed: Housed,
+    door: Option<&'a DoorLeaf>,
+    cut: Option<&'a CutModel>,
+    /// Which of the two areas' it is, where the props it stands stand otherwise in one than in the
+    /// other.
+    only_in: Option<InTime>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InTime {
+    Earlier,
+    Later,
+}
+
+impl<'a> SourceKey<'a> {
+    fn of(
+        sources: Sources<'a>,
+        source: usize,
+        otherwise: &HashSet<PropId>,
+        time: InTime,
+    ) -> SourceKey<'a> {
+        let Sources {
+            modules,
+            housing,
+            door_leaves,
+            carvings,
+        } = sources;
+        let module = &modules[source];
+        let changed = match module {
+            LaidModule::Prop(prop) => otherwise.contains(&prop.prop),
+            LaidModule::Strewn(strewn) => {
+                (strewn.scatter.props.iter()).any(|prop| otherwise.contains(prop))
+            }
+            // What is built is told apart by its shapes, and the rest stand no props.
+            LaidModule::Building(_)
+            | LaidModule::Floor(_)
+            | LaidModule::Wall(_)
+            | LaidModule::Way(_)
+            | LaidModule::Climb(_) => false,
+            LaidModule::Object(_)
+            | LaidModule::Light(_)
+            | LaidModule::Fog(_)
+            | LaidModule::Spawner(_)
+            | LaidModule::Population(_)
+            | LaidModule::Resident(_)
+            | LaidModule::Does(_)
+            | LaidModule::Rounds(_)
+            | LaidModule::Region(_)
+            | LaidModule::Safe(_)
+            | LaidModule::Heard(_) => false,
+        };
+        let place = source as u32;
+        SourceKey {
+            module,
+            housed: housing.get(source).copied().unwrap_or(Housed::NOWHERE),
+            door: door_leaves.get(&place),
+            cut: carvings.cut_of(place).map(|cut| &carvings.cuts[cut]),
+            only_in: changed.then_some(time),
+        }
+    }
+}
 
 impl PartialEq for SourceKey<'_> {
     fn eq(&self, other: &Self) -> bool {
-        match (self.0, other.0) {
-            (LaidModule::Prop(a), LaidModule::Prop(b)) => a == b,
-            (LaidModule::Strewn(a), LaidModule::Strewn(b)) => a == b,
-            (LaidModule::Building(a), LaidModule::Building(b)) => a == b,
-            (LaidModule::Floor(a), LaidModule::Floor(b)) => a == b,
-            (LaidModule::Climb(a), LaidModule::Climb(b)) => a == b,
-            (LaidModule::Wall(a), LaidModule::Wall(b)) => a == b,
-            (LaidModule::Way(a), LaidModule::Way(b)) => a == b,
-            _ => false,
-        }
+        let SourceKey {
+            module,
+            housed,
+            door,
+            cut,
+            only_in,
+        } = self;
+        *only_in == other.only_in
+            && *housed == other.housed
+            && *door == other.door
+            && *cut == other.cut
+            && same_module(module, other.module)
     }
 }
 
@@ -2716,7 +2841,30 @@ impl Eq for SourceKey<'_> {}
 // Sources that stand alike are of one kind, which is all the diff hashes them by.
 impl std::hash::Hash for SourceKey<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(self.0).hash(state);
+        std::mem::discriminant(self.module).hash(state);
+    }
+}
+
+fn same_module(a: &LaidModule, b: &LaidModule) -> bool {
+    match a {
+        LaidModule::Prop(a) => matches!(b, LaidModule::Prop(b) if a == b),
+        LaidModule::Strewn(a) => matches!(b, LaidModule::Strewn(b) if a == b),
+        LaidModule::Building(a) => matches!(b, LaidModule::Building(b) if a == b),
+        LaidModule::Floor(a) => matches!(b, LaidModule::Floor(b) if a == b),
+        LaidModule::Wall(a) => matches!(b, LaidModule::Wall(b) if a == b),
+        LaidModule::Way(a) => matches!(b, LaidModule::Way(b) if a == b),
+        LaidModule::Climb(a) => matches!(b, LaidModule::Climb(b) if a == b),
+        LaidModule::Object(_)
+        | LaidModule::Light(_)
+        | LaidModule::Fog(_)
+        | LaidModule::Spawner(_)
+        | LaidModule::Population(_)
+        | LaidModule::Resident(_)
+        | LaidModule::Does(_)
+        | LaidModule::Rounds(_)
+        | LaidModule::Region(_)
+        | LaidModule::Safe(_)
+        | LaidModule::Heard(_) => false,
     }
 }
 
@@ -2731,7 +2879,21 @@ fn stretch_of(source: &LaidModule) -> Option<Rect<Meters>> {
         })
         | LaidModule::Wall(WallRun { points, .. })
         | LaidModule::Way(Way { points, .. }) => Some(Rect::from_points(points.iter().copied())),
-        _ => None,
+        LaidModule::Climb(climb) => {
+            let aside = climb.width.0 / 2.0;
+            Some(Rect::from_points([climb.foot, climb.top]).inflate(aside, aside))
+        }
+        LaidModule::Object(_)
+        | LaidModule::Light(_)
+        | LaidModule::Fog(_)
+        | LaidModule::Spawner(_)
+        | LaidModule::Population(_)
+        | LaidModule::Resident(_)
+        | LaidModule::Does(_)
+        | LaidModule::Rounds(_)
+        | LaidModule::Region(_)
+        | LaidModule::Safe(_)
+        | LaidModule::Heard(_) => None,
     }
-    .map(|stretch| stretch.inflate(EDGE_REACH.0, EDGE_REACH.0))
+    .map(as_wide_as_read)
 }

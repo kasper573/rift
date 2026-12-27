@@ -12,8 +12,8 @@ use std::sync::Arc;
 use bevy::math::{DAffine3, DMat2, DQuat, DVec2, DVec3};
 use bevy::prelude::*;
 
-use crate::core::content::Content;
 use crate::core::content::gltf::ModelTop;
+use crate::core::content::{Content, pieces_of};
 use crate::core::ground::{Heightfield, LiquidSurface, StoodOn};
 use crate::core::math::{Pos, Rect};
 use crate::core::render::WorldPlace;
@@ -35,6 +35,19 @@ pub struct SnapSurfaces {
 }
 
 impl SnapSurfaces {
+    /// What is rested on, told in an order of its own whatever ids its props go by.
+    pub(super) fn told(&self) -> String {
+        let SnapSurfaces {
+            snapping,
+            afloat,
+            floors,
+            index: _,
+            decks,
+        } = self;
+        let afloat = pieces_of(afloat.iter().map(|prop| (prop, ())));
+        format!("{:?} {afloat:?} {floors:?} {decks:?}", pieces_of(snapping))
+    }
+
     /// What snapping props rest on among `placed`, the props standing in an area.
     pub fn of<'a>(
         content: &Content,
@@ -150,6 +163,15 @@ impl SnapSurfaces {
         let mut changed = gone_from(self, before);
         changed.extend(gone_from(before, self));
         changed
+    }
+
+    /// The ground under every prop something snapping may rest on whose own foot stands in
+    /// `stretch`.
+    pub fn standing_on(&self, stretch: Rect<Meters>) -> impl Iterator<Item = Rect<Meters>> {
+        (self.index.within(stretch))
+            .map(|index| &self.floors[index])
+            .filter(move |floor| stretch.contains(floor.placed.at))
+            .map(Floor::ground)
     }
 
     /// How `placed` stands on the ground of `heights` under the liquid of `liquid`, both read no
@@ -295,6 +317,7 @@ const FILED_CELL: f64 = 8.0;
 
 /// A prop placed in an area that something snapping may rest on: where it stands and its model seen
 /// from above.
+#[derive(Debug)]
 struct Floor {
     placed: PropPlacement,
     top: Arc<ModelTop>,

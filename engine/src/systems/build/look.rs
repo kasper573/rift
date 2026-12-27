@@ -77,6 +77,19 @@ pub struct WallPieces {
     pub post: Option<PropId>,
 }
 
+impl FacedWall {
+    /// Every material its faces are drawn in.
+    pub(super) fn materials(&self) -> impl Iterator<Item = MaterialId> + use<> {
+        [
+            Some(self.material),
+            self.cap.map(|cap| cap.material),
+            self.frame.map(|frame| frame.material),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 impl WallDef {
     pub fn look(&self, content: &Content) -> WallLook {
         let tile = |material: MaterialId| material.get(content).tile;

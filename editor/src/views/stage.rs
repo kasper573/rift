@@ -10,7 +10,6 @@ use engine::core::math::{Offset, Pos};
 use engine::core::render::WorldPlace;
 use engine::core::units::{Degrees, HourOfDay, Meters, Radians};
 use engine::systems::area::practice::PRACTICE_SIZE;
-use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, Kept, Picture, Pictured, Weather};
 use ui::egui::{self, Color32, Pos2, Rect, Stroke, Ui, UiBuilder};
 use ui::{chip, ends, theme};
@@ -19,9 +18,9 @@ use std::collections::BTreeMap;
 
 use engine::systems::actor::appearance;
 use engine::systems::actor::render;
-use engine::systems::actor::skeleton::{Cue, Hand};
+use engine::systems::actor::skeleton::{Cue, EquipmentSlot, Hand};
 use engine::systems::actor::stance::{HandIndex, StanceId};
-use engine::systems::actor::{Action, ActorModel, BodyId, Motion, Pose};
+use engine::systems::actor::{Action, ActorModel, Appearance, BodyId, Motion, Pose};
 use engine::systems::item::{Grip, ItemId, Wear};
 use engine::systems::player;
 
@@ -42,8 +41,7 @@ const YAW: Degrees = Degrees(30.0);
 const ROUND_A_BODY: f64 = 1.3;
 
 /// A picture of the stage, made again when the project's content moves or the stage shows
-/// something else, and kept as it was while it shows the same thing and the files its scenery is
-/// made from stay as they were, so the stage stands again only then.
+/// something else.
 #[derive(Default)]
 pub(crate) struct StagePicture {
     made: Option<Made>,
@@ -52,7 +50,6 @@ pub(crate) struct StagePicture {
 struct Made {
     generation: u64,
     pictured: Pictured,
-    sources: Sources,
     picture: Arc<Picture>,
 }
 
@@ -70,16 +67,10 @@ impl StagePicture {
         {
             return Some(made.picture.clone());
         }
-        let made = Arc::new(area::picture(content, pictured, Kept::All)?);
-        let sources = Sources::of(content, &made.area);
-        let picture = match self.made.take() {
-            Some(kept) if kept.pictured == pictured && kept.sources == sources => kept.picture,
-            _ => made,
-        };
+        let picture = Arc::new(area::picture(content, pictured, Kept::All)?);
         self.made = Some(Made {
             generation,
             pictured,
-            sources,
             picture: picture.clone(),
         });
         Some(picture)
@@ -229,7 +220,7 @@ pub fn turntable(
     painter.rect_filled(rect, 4.0, theme::CANVAS);
     let picture = editor.project.as_ref().and_then(|project| {
         let content = project.staged()?;
-        state.picture(&content, project.generation, pictured)
+        state.picture(&content, project.content_generation, pictured)
     });
     let Some(picture) = picture else {
         let waits = match editor.loaded() {
@@ -328,20 +319,21 @@ pub struct StageLight {
     pub rained: Option<f32>,
 }
 
-/// A rig of `model` drawn as `body`, standing in the middle of the stage, in `clip` held at `held`,
-/// sounding the cues it `crossed` this frame, holding `props`.
+/// An actor of `look` with `worn` on, as big as its look has it, standing in the middle of the
+/// stage, in `clip` held at `held`, sounding the cues it `crossed` this frame, holding `props`.
 pub fn standing(
-    model: &ActorModel,
-    body: engine::core::render::world::body::Figure,
+    content: &Content,
+    (look, worn): (&Appearance, &BTreeMap<EquipmentSlot, ItemId>),
     clip: Option<StageClip>,
     held: Option<engine::core::units::Seconds>,
     crossed: Vec<Cue>,
     props: Vec<StandingProp>,
 ) -> StandingActor {
+    let model = ActorModel::get(content, look.body);
     StandingActor {
-        body,
+        body: model.dressed(&appearance::look(content, look, worn)),
         clip,
-        place: WorldPlace::at(center(), model.hovers()),
+        place: WorldPlace::at(center(), model.hovers()).scaled(model.drawn_scale(look.size)),
         held,
         crossed,
         props,
@@ -355,13 +347,11 @@ pub fn standing(
 pub fn person(content: &Content, aside: Meters) -> StandingActor {
     let class = player::def(content).first_class().get(content);
     let look = class.look.resolve(content);
-    let model = ActorModel::get(content, look.body);
-    let body = model.dressed(&appearance::look(content, &look, &BTreeMap::new()));
-    let idle = Some(model_idle_clip(model));
-    StandingActor {
-        place: WorldPlace::at(center() + Offset::new(aside.0, 0.0), Meters(0.0)),
-        ..standing(model, body, idle, None, Vec::new(), Vec::new())
-    }
+    let idle = Some(model_idle_clip(ActorModel::get(content, look.body)));
+    let dressed = (&look, &BTreeMap::new());
+    let mut person = standing(content, dressed, idle, None, Vec::new(), Vec::new());
+    person.place.at += Offset::new(aside.0, 0.0);
+    person
 }
 
 /// The clip `model` idles in, standing in no stance.
@@ -484,7 +474,6 @@ pub(crate) fn ask(
         stroke: None,
         ghost: prop,
         in_hand: Default::default(),
-        since_loaded: Default::default(),
         stood: Arc::new([]),
         cast: cast.into(),
         effect,

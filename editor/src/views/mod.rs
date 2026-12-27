@@ -226,8 +226,8 @@ fn share_content(editor: &mut Editor, world: &mut World) {
     }
 }
 
-/// The world reads its assets from the open game's files as they stood at its last load, an
-/// image many files hold alike read once, and reads again what changed since.
+/// The world reads its assets from the open game's files as the content in hand was built from
+/// them, an image many files hold alike read once, and reads again what changed since.
 fn share_assets(editor: &mut Editor, world: &mut World) {
     let Some(project) = editor.project.as_ref() else {
         return;
@@ -236,7 +236,7 @@ fn share_assets(editor: &mut Editor, world: &mut World) {
     let files = &project.files;
     if shared
         .as_ref()
-        .is_some_and(|(generation, _)| *generation == project.generation)
+        .is_some_and(|(generation, _)| *generation == project.content_generation)
     {
         return;
     }
@@ -256,7 +256,7 @@ fn share_assets(editor: &mut Editor, world: &mut World) {
     for path in changed.iter().chain(&renamed) {
         assets::reload(world, path);
     }
-    *shared = Some((project.generation, files.clone()));
+    *shared = Some((project.content_generation, files.clone()));
 }
 
 /// The world draws, sounds and speaks as the open game does.

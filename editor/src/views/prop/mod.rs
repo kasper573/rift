@@ -384,7 +384,7 @@ pub(crate) fn model_bounds(
 pub(super) fn picture(editor: &mut Editor, key: &str) -> Option<Arc<Picture>> {
     let project = editor.project.as_ref()?;
     let content = project.staged()?;
-    let generation = project.generation;
+    let generation = project.content_generation;
     let pictured = pictured(&content, key)?;
     ensure_view(editor, key);
     editor

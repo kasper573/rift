@@ -5,6 +5,7 @@ mod card_style;
 mod character_select;
 mod class;
 mod files;
+mod following;
 mod groups;
 mod identity;
 mod image;

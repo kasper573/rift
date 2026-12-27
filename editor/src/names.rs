@@ -15,8 +15,8 @@ use crate::rows::shown_name;
 use crate::rules;
 use ui::words;
 
-/// The names players read, by the path of the file that carries each, as the game last loaded:
-/// gathered again only once it has loaded anew.
+/// The names players read, by the path of the file that carries each, as the game in hand holds
+/// them: gathered again only once it holds others.
 #[derive(Default)]
 pub struct ShownNames {
     generation: Option<u64>,
@@ -59,7 +59,7 @@ impl ShownNames {
 }
 
 /// What calls the thing at a path by the name players read, or by its file's for a kind that
-/// carries none: the game as its files state it, or the names gathered when it last loaded.
+/// carries none: the game as its files state it, or the names last gathered.
 pub trait Naming {
     fn called(&self, path: &str) -> String;
 }
@@ -96,7 +96,7 @@ pub(crate) fn called(project: &Project, path: &str) -> String {
 
 impl Editor {
     /// What the thing at `path` is called on screen: the name players read, as its file states it
-    /// now or did when the game last loaded, or its file's for a kind that carries none.
+    /// now or did when the names were last gathered, or its file's for a kind that carries none.
     pub fn name_of(&mut self, path: &str) -> String {
         let project = self.project.as_ref();
         if let Some((table, word)) = rules::row_of(path) {
@@ -115,7 +115,7 @@ impl Editor {
             .unwrap_or_else(|| title_of_file(path))
     }
 
-    /// The names of the open game's things by path, as it last loaded.
+    /// The names of the open game's things by path, as the game in hand holds them.
     pub(crate) fn shown_names(&mut self) -> Arc<HashMap<String, String>> {
         let project = self.project.as_ref();
         project

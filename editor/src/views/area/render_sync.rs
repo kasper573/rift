@@ -102,7 +102,7 @@ impl StandingScene {
             return true;
         }
         if let Some(stood) = self.stood.as_mut() {
-            match scenery::restand(world, stood.scenery, content, area) {
+            match scenery::restand(world, &mut stood.scenery, content, area) {
                 Restood::Stood => {
                     stood.area = area.clone();
                     self.outlined = [None, None];

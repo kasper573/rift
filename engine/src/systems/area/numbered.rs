@@ -35,6 +35,11 @@ impl<Id: Copy + PartialEq> Numbered<Id> {
         self.0.get(&number).copied()
     }
 
+    /// Whether `other` lists something at every number this does.
+    pub(super) fn numbers_among(&self, other: &Numbered<Id>) -> bool {
+        self.0.keys().all(|number| other.0.contains_key(number))
+    }
+
     /// The lowest number `id` goes by.
     pub fn number_of(&self, id: Id) -> Option<u8> {
         (self.0.iter()).find_map(|(number, listed)| (*listed == id).then_some(*number))

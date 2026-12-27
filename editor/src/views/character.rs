@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use engine::core::content::serial::json_of;
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
-use engine::core::script::{Scripts, ValueType};
+use engine::core::script::ValueType;
 use engine::core::units::MeterPos;
 use engine::systems::area::{self, Place};
 use engine::systems::class::ClassDef;
@@ -13,7 +13,7 @@ use engine::systems::item::{ItemDef, ItemStack};
 use engine::systems::memory::MemoryDef;
 use engine::systems::player::snapshot::{MemoryValue, QuestState};
 use engine::systems::player::test_character::{QuestMoment, TestCharacterDef};
-use engine::systems::quest::{Objective, Parties, QuestDef, QuestId, QuestParty};
+use engine::systems::quest::{self, Objective, Parties, QuestDef, QuestId, QuestParty};
 use engine::systems::skill::SkillDef;
 use engine::systems::stat::StatKind;
 use engine::{field, field_name, field_names};
@@ -391,10 +391,7 @@ const SETUPS: egui::Vec2 = egui::vec2(340.0, 420.0);
 
 fn parties_of(cx: &FormCx) -> Option<(Content, Parties)> {
     let content = cx.content.as_ref()?;
-    if !content.has_built::<Scripts>() {
-        return None;
-    }
-    let parties = Parties::of(content, content.built::<Scripts>());
+    let parties = quest::parties(content)?.clone();
     Some((content.clone(), parties))
 }
 

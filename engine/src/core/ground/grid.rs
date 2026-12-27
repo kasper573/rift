@@ -18,15 +18,16 @@ use super::blocks::{BLOCK_AGES, BLOCK_MARGIN, BLOCK_PIXELS, BLOCK_SHIFT, Block, 
 use super::cache::{Cache, DRAWN, SAID};
 use super::tile::{Tile, next_revision};
 use super::values::{Level, MadePoint, Value};
-use super::worked::{TileWorker, WorkedFrom, WorkedTiles};
+use super::worked::{TileSource, TileWorker, WorkedFrom, WorkedGround, WorkedTile};
 use super::{
     GroundSize, PaintNames, Relief, SAMPLES_PER_METER, TILE_PIXELS, TILE_SHIFT, TileAt, TileKey,
     TilesChecked,
 };
 use crate::core::aged::AgedHold;
-use crate::core::content::{ContentFolder, ContentProblem, FileVersion, StoredPart};
+use crate::core::content::{ContentProblem, FileVersion, StoredPart};
 use crate::core::derived::{self, DerivedKey};
 use crate::core::math::{Pos, Rect, Size};
+use crate::core::par;
 use crate::core::units::{
     Bytes, CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters,
 };
@@ -36,7 +37,7 @@ use crate::core::units::{
 pub struct GroundGrid<T: Value> {
     size: GroundSize,
     relief: Relief,
-    stored: Arc<BTreeMap<TileKey, StoredPart>>,
+    stored: Arc<BTreeMap<TileKey, TileSource<T>>>,
     edits: Arc<BTreeMap<TileKey, Arc<Tile<T>>>>,
     /// Every tile a finer tile of a file or an edit lies under.
     over_said: Arc<HashSet<TileKey>>,
@@ -562,7 +563,7 @@ impl<T: Value> GroundGrid<T> {
 
     /// Keeps `part` as what the tile at `key` holds, to read when it is first read.
     pub fn store(&mut self, key: TileKey, part: StoredPart) {
-        Arc::make_mut(&mut self.stored).insert(key, part);
+        Arc::make_mut(&mut self.stored).insert(key, TileSource::File(part));
         let top = self.top();
         Arc::make_mut(&mut self.over_said).extend(over([key], top));
         self.forget_over(key);
@@ -605,13 +606,9 @@ impl<T: Value> GroundGrid<T> {
         if tiles.is_empty() {
             return self.clone();
         }
-        let folder: Arc<dyn ContentFolder> = Arc::new(WorkedTiles {
+        let ground = Arc::new(WorkedGround {
             files: self.clone(),
             worker,
-            tiles: tiles
-                .iter()
-                .map(|(key, (path, from))| (path.clone(), (*key, *from)))
-                .collect(),
         });
         let mut worked = self.clone();
         // A worked tile changes the levels over it and all that is made from those, so nothing
@@ -631,10 +628,16 @@ impl<T: Value> GroundGrid<T> {
             Arc::make_mut(&mut worked.edits),
             Arc::make_mut(&mut worked.over_said),
         );
-        for (key, (path, _)) in &tiles {
-            stored.insert(*key, StoredPart::in_folder(folder.clone(), path.clone()));
-            edits.remove(key);
-            over_said.extend(over([*key], top));
+        for (key, (path, from)) in tiles {
+            let tile = WorkedTile {
+                ground: ground.clone(),
+                key,
+                path,
+                from,
+            };
+            stored.insert(key, TileSource::Worked(Arc::new(tile)));
+            edits.remove(&key);
+            over_said.extend(over([key], top));
         }
         worked
     }
@@ -699,7 +702,7 @@ impl<T: Value> GroundGrid<T> {
         if self.edits.contains_key(&key) {
             return None;
         }
-        self.stored.get(&key).map(StoredPart::path)
+        self.stored.get(&key).map(TileSource::path)
     }
 
     /// Whether a file or an edit says anything of the tile at `key`.
@@ -709,17 +712,44 @@ impl<T: Value> GroundGrid<T> {
 
     /// This ground holding in memory what `from` holds of it: each tile `alike` says reads the
     /// same in both, and made from tiles above that all do, so nothing kept was made from what
-    /// changed. Nothing is kept where the two differ in size or relief.
-    pub fn keeping(&self, from: &GroundGrid<T>, alike: impl Fn(TileKey) -> bool) -> GroundGrid<T> {
+    /// changed. Nothing is kept where the two differ in size or relief. With it, the ground the
+    /// two read otherwise.
+    pub fn keeping(
+        &self,
+        from: &GroundGrid<T>,
+        alike: impl Fn(TileKey) -> bool,
+    ) -> (GroundGrid<T>, Vec<Rect<Meters>>) {
         let mut kept = self.clone();
-        if let Some(kept_from) = self.kept_from(from, alike) {
-            kept.cache = from.cache.fork(|key, made| kept_from.keeps_made(key, made));
-            kept.said = from.said.fork(|key, _| !kept_from.tainted.contains(&key));
-            kept.blocks = from.blocks.fork(|key| kept_from.keeps_block(key));
-            kept.missed = Arc::default();
-            kept.last_top = Arc::new(Mutex::new(lock(&from.last_top).clone()));
+        let Some(kept_from) = self.kept_from(from, alike) else {
+            return (kept, self.none_or_all_from(from));
+        };
+        kept.cache = from.cache.fork(|key, made| kept_from.keeps_made(key, made));
+        kept.said = from.said.fork(|key, _| !kept_from.tainted.contains(&key));
+        kept.blocks = from.blocks.fork(|key| kept_from.keeps_block(key));
+        kept.missed = Arc::default();
+        kept.last_top = Arc::new(Mutex::new(lock(&from.last_top).clone()));
+        (kept, kept_from.differing)
+    }
+
+    /// The ground this one and `from`, which keep nothing of each other's, read otherwise: none
+    /// where the two share all they hold, and all of it where they differ in size or relief.
+    fn none_or_all_from(&self, from: &GroundGrid<T>) -> Vec<Rect<Meters>> {
+        if Arc::ptr_eq(&self.cache, &from.cache) {
+            return Vec::new();
         }
-        kept
+        vec![self.size.bounds()]
+    }
+
+    /// The ground under what this ground reads otherwise than `from`, an earlier load of it, given
+    /// each tile `alike` says the files of both say alike: all of it where the two differ in size
+    /// or relief.
+    pub fn apart_from(
+        &self,
+        from: &GroundGrid<T>,
+        alike: impl Fn(TileKey) -> bool,
+    ) -> Vec<Rect<Meters>> {
+        self.kept_from(from, alike)
+            .map_or_else(|| self.none_or_all_from(from), |kept| kept.differing)
     }
 
     /// Takes into memory what the earlier load of this ground `kept` is of holds of it and this
@@ -765,10 +795,7 @@ impl<T: Value> GroundGrid<T> {
             .chain(from.sources())
             .filter(|&key| !alike(key))
             .collect();
-        let differing = changed
-            .iter()
-            .filter_map(|&key| self.differs_under(from, key))
-            .collect();
+        let differing = self.differing_among(from, &changed);
         let mut tainted = over(changed.iter().copied(), top);
         tainted.extend(changed);
         Some(KeptGround {
@@ -786,7 +813,7 @@ impl<T: Value> GroundGrid<T> {
             self.wrote(tile, &png);
             return Some(png);
         }
-        self.stored.get(&key)?.read().ok().map(Arc::from)
+        self.stored.get(&key)?.png().ok().map(Arc::from)
     }
 
     /// Takes into memory the edits the grounds of the process wrote this one's files from, and
@@ -864,10 +891,7 @@ impl<T: Value> GroundGrid<T> {
         match (self.edits.get(&key), before.edits.get(&key)) {
             (Some(now), Some(was)) => !Arc::ptr_eq(now, was) && now.values != was.values,
             (Some(_), None) | (None, Some(_)) => !self.same_source(before, key),
-            (None, None) => {
-                self.stored.get(&key).map(StoredPart::path)
-                    != before.stored.get(&key).map(StoredPart::path)
-            }
+            (None, None) => (self.says(key) || before.says(key)) && !self.same_source(before, key),
         }
     }
 
@@ -875,14 +899,10 @@ impl<T: Value> GroundGrid<T> {
     /// under what is made from them at the levels below: none where both say the same, and all
     /// the tile's ground where either doesn't read.
     pub fn differs_under(&self, was: &GroundGrid<T>, key: TileKey) -> Option<Rect<Meters>> {
-        let (Ok(now), Ok(before)) = (self.base(key), was.base(key)) else {
+        let Ok(told) = self.told_apart(was, key) else {
             return Some(key.rect(self.size));
         };
-        let unsaid = || Arc::new(Tile::filled(T::UNSAID));
-        let (now, before) = match (now, before) {
-            (None, None) => return None,
-            (now, before) => (now.unwrap_or_else(unsaid), before.unwrap_or_else(unsaid)),
-        };
+        let [now, before] = told?;
         if Arc::ptr_eq(&now.values, &before.values) {
             return None;
         }
@@ -915,31 +935,67 @@ impl<T: Value> GroundGrid<T> {
         Rect::new(Pos::new(x, y), Size::new(width, height)).intersection(&self.size.bounds())
     }
 
+    /// What tells the tile at `key` apart from the one in `was`: what each says of it, or where one
+    /// alone says anything, that beside nothing said. One said whole tells more than what changed,
+    /// as most of it says what the level above makes there unsaid, so all each holds is compared.
+    /// None where neither says anything.
+    fn told_apart(
+        &self,
+        was: &GroundGrid<T>,
+        key: TileKey,
+    ) -> Result<Option<[Arc<Tile<T>>; 2]>, ContentProblem> {
+        let (now, before) = rayon::join(|| self.base_kept(key), || was.base_kept(key));
+        let unsaid = || Arc::new(Tile::filled(T::UNSAID));
+        Ok(match (now?, before?) {
+            (None, None) => None,
+            (Some(now), Some(before)) => Some([now, before]),
+            (Some(now), None) if !now.is_said() => Some([now, unsaid()]),
+            (None, Some(before)) if !before.is_said() => Some([unsaid(), before]),
+            _ => {
+                let (now, before) = rayon::join(|| self.resolve(key), || was.resolve(key));
+                Some([now?, before?])
+            }
+        })
+    }
+
     /// The ground under what this ground's tiles say otherwise than `before`'s, as their files
     /// and edits say: within a tile, only under the values that differ, so an edit reaches as far
     /// as it changed the ground rather than as far as the tiles it lies on do.
     pub fn differing(&self, before: &GroundGrid<T>) -> Vec<Rect<Meters>> {
-        self.changed_from(before)
-            .into_iter()
-            .filter_map(|key| self.differs_under(before, key))
+        self.differing_among(before, &self.changed_from(before))
+    }
+
+    /// The ground under what this ground's tiles at `keys` say otherwise than `before`'s.
+    fn differing_among(&self, before: &GroundGrid<T>, keys: &[TileKey]) -> Vec<Rect<Meters>> {
+        (keys.par_iter())
+            .filter_map(|&key| self.differs_under(before, key))
             .collect()
     }
 
     /// Whether [`GroundGrid::differing`] finds all it compares in memory, decoding nothing and
     /// working no tile out.
     pub fn differing_at_hand(&self, before: &GroundGrid<T>) -> bool {
-        (self.changed_from(before).into_iter())
-            .all(|key| self.base_at_hand(key) && before.base_at_hand(key))
+        (self.changed_from(before).into_iter()).all(|key| {
+            let mut sayers = [self, before].into_iter().filter(|ground| ground.says(key));
+            let (first, second) = (sayers.next(), sayers.next());
+            let at_hand =
+                |sayer: Option<&GroundGrid<T>>| sayer.is_none_or(|sayer| sayer.base_at_hand(key));
+            let told = at_hand(first) && at_hand(second);
+            let said_whole = |sayer: &GroundGrid<T>| {
+                let said = sayer.base_kept(key);
+                said.is_ok_and(|said| said.is_some_and(|said| said.is_said()))
+            };
+            let whole = told && second.is_none() && first.is_some_and(said_whole);
+            told && (!whole || (self.cache.contains(key) && before.cache.contains(key)))
+        })
     }
 
     /// The tiles [`GroundGrid::differing`] compares, in memory for as long as they are held.
     pub fn read_differing(&self, before: &GroundGrid<T>) -> HeldTiles {
         let changed = self.changed_from(before);
-        let tiles = changed.into_iter().flat_map(|key| {
-            let read = [self.base(key), before.base(key)];
-            read.into_iter().filter_map(|tile| tile.ok().flatten())
-        });
-        tiles
+        let told = changed.into_iter();
+        told.filter_map(|key| self.told_apart(before, key).ok().flatten())
+            .flatten()
             .map(|tile| tile as Arc<dyn Any + Send + Sync>)
             .collect()
     }
@@ -1509,8 +1565,26 @@ impl<T: Value> GroundGrid<T> {
         decoded(part).map(Some)
     }
 
+    /// What [`GroundGrid::base`] says of the tile at `key`, kept to read again where it is all that
+    /// is said there: where no finer tile says anything under it.
+    fn base_kept(&self, key: TileKey) -> Result<Option<Arc<Tile<T>>>, ContentProblem> {
+        let filed = !self.edits.contains_key(&key) && self.stored.contains_key(&key);
+        if !filed || self.over_said.contains(&key) {
+            return self.base(key);
+        }
+        if let Some(tile) = self.said.get(key) {
+            return Ok(Some(tile));
+        }
+        let tile = self.base(key)?;
+        if let Some(tile) = &tile {
+            self.said.insert(key, tile.clone());
+        }
+        Ok(tile)
+    }
+
     fn base_at_hand(&self, key: TileKey) -> bool {
         self.edits.contains_key(&key)
+            || (!self.over_said.contains(&key) && self.said.contains(key))
             || (self.stored.get(&key)).is_none_or(|part| {
                 decoded_key::<T>(part)
                     .and_then(|key| held_as::<T>(&key))
@@ -1522,18 +1596,7 @@ impl<T: Value> GroundGrid<T> {
     /// files and edits of the tile alone where nothing is said under it.
     fn said_under(&self, key: TileKey) -> Result<Option<Arc<Tile<T>>>, ContentProblem> {
         if !self.over_said.contains(&key) {
-            if let Some(edit) = self.edits.get(&key) {
-                return Ok(Some(edit.clone()));
-            }
-            let Some(part) = self.stored.get(&key) else {
-                return Ok(None);
-            };
-            if let Some(tile) = self.said.get(key) {
-                return Ok(Some(tile));
-            }
-            let tile = decoded(part)?;
-            self.said.insert(key, tile.clone());
-            return Ok(Some(tile));
+            return self.base_kept(key);
         }
         if let Some(tile) = self.said.get(key) {
             return Ok(Some(tile));
@@ -1585,8 +1648,9 @@ impl<T: Value> GroundGrid<T> {
             }
         }
         let tile = Tile::of(values);
-        if let (Some(store), Some(kept)) = (store, &kept) {
-            store.write(kept, &tile.kept_png());
+        if let (Some(store), Some(kept)) = (store, kept) {
+            let tile = tile.clone();
+            store.write_behind(kept, move || tile.kept_png());
         }
         let tile = Arc::new(tile);
         self.said.insert(key, tile.clone());
@@ -1708,8 +1772,8 @@ impl<T: Value> GroundGrid<T> {
                 values: vec![first; count],
             });
         }
-        let mut values = Vec::with_capacity(count);
-        for y in from.1..=to.1 {
+        let relief = self.relief;
+        let make = move |y: u32, made: &mut [T]| {
             let at = ((y >> 1) - under.1) as usize * span;
             let rows = [
                 &above.values[at..at + span],
@@ -1717,7 +1781,7 @@ impl<T: Value> GroundGrid<T> {
                 &above.values[at + 2 * span..at + 3 * span],
                 &above.values[at + 3 * span..at + 4 * span],
             ];
-            for x in from.0..=to.0 {
+            for (x, value) in (from.0..=to.0).zip(made) {
                 let p = ((x >> 1) - under.0) as usize;
                 let parents = [
                     [rows[0][p], rows[0][p + 1], rows[0][p + 2], rows[0][p + 3]],
@@ -1725,17 +1789,30 @@ impl<T: Value> GroundGrid<T> {
                     [rows[2][p], rows[2][p + 1], rows[2][p + 2], rows[2][p + 3]],
                     [rows[3][p], rows[3][p + 1], rows[3][p + 2], rows[3][p + 3]],
                 ];
-                values.push(T::made(
-                    &parents,
-                    MadePoint {
-                        level,
-                        column: x,
-                        row: y,
-                    },
-                    self.relief,
-                ));
+                let at = MadePoint {
+                    level,
+                    column: x,
+                    row: y,
+                };
+                *value = T::made(&parents, at, relief);
             }
-        }
+        };
+        let rows = to.1 - from.1 + 1;
+        let each = if count < SHARED_OUT {
+            rows
+        } else {
+            ROWS_SHARED
+        };
+        let shares = par::share_out(rows.div_ceil(each) as usize, move |share| {
+            let first = share as u32 * each;
+            let rows = each.min(rows - first);
+            let mut values = vec![T::UNSAID; (rows * columns) as usize];
+            for (y, row) in (from.1 + first..).zip(values.chunks_exact_mut(columns as usize)) {
+                make(y, row);
+            }
+            values
+        });
+        let values = shares.concat();
         Ok(Window { columns, values })
     }
 
@@ -2681,13 +2758,8 @@ impl<T: Value> GroundGrid<T> {
 /// The tile `part` holds, decoded once for every ground of the process that reads that version
 /// of its file while any of them holds it: a ground read again from the same files, as after an
 /// edit elsewhere in its bundle, finds its tiles decoded, and every copy keeps one of each.
-fn decoded<T: Value>(part: &StoredPart) -> Result<Arc<Tile<T>>, ContentProblem> {
-    let decode = || {
-        let bytes = part.read().map_err(|error| {
-            ContentProblem::new("unreadable file", error.to_string(), "a readable file")
-        })?;
-        Tile::<T>::decode(&bytes).map(Arc::new)
-    };
+fn decoded<T: Value>(part: &TileSource<T>) -> Result<Arc<Tile<T>>, ContentProblem> {
+    let decode = || part.tile().map(Arc::new);
     let Some(key) = decoded_key::<T>(part) else {
         return decode();
     };
@@ -2708,7 +2780,7 @@ fn decoded<T: Value>(part: &StoredPart) -> Result<Arc<Tile<T>>, ContentProblem> 
 type DecodedKey = (TypeId, String, FileVersion);
 
 /// What the tile `part` holds is filed by once decoded: none for one decoded at every read.
-fn decoded_key<T: Value>(part: &StoredPart) -> Option<DecodedKey> {
+fn decoded_key<T: Value>(part: &TileSource<T>) -> Option<DecodedKey> {
     Some((TypeId::of::<T>(), part.path().to_owned(), part.version()?))
 }
 
@@ -2774,7 +2846,7 @@ fn written_as<T: Value>(version: &FileVersion) -> Option<Arc<Tile<T>>> {
 }
 
 /// Whether `part` is the file `edit` was written to, as it was written.
-fn holds<T: Value>(part: &StoredPart, edit: &Arc<Tile<T>>) -> bool {
+fn holds<T: Value>(part: &TileSource<T>, edit: &Arc<Tile<T>>) -> bool {
     part.version()
         .and_then(|version| written_as::<T>(&version))
         .is_some_and(|written| Arc::ptr_eq(&written, edit))
@@ -2784,7 +2856,7 @@ fn holds<T: Value>(part: &StoredPart, edit: &Arc<Tile<T>>) -> bool {
 struct WeakGround<T: Value> {
     size: GroundSize,
     relief: Relief,
-    stored: Weak<BTreeMap<TileKey, StoredPart>>,
+    stored: Weak<BTreeMap<TileKey, TileSource<T>>>,
     edits: Weak<BTreeMap<TileKey, Arc<Tile<T>>>>,
     over_said: Weak<HashSet<TileKey>>,
     cache: Weak<Cache<T>>,
@@ -3453,6 +3525,11 @@ const ROUGH_LEVELS: f64 = 2.0;
 /// together: each level reads three of its own values past what it is made from, half as far in
 /// the values of the level above at each level down.
 const MADE_REACH: f64 = 3.0;
+
+/// How many values made at once are shared out among threads, and how many rows of them a share
+/// is: few enough that a tile takes many threads, and enough that one is worth handing out.
+const SHARED_OUT: usize = 1 << 15;
+const ROWS_SHARED: u32 = 32;
 
 /// How many missed blocks a ground read at hand notes at the most: more than a view reads in a
 /// frame, and what it leaves out it notes when it is read again.

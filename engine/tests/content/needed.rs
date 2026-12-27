@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use engine::core::content::{
-    Content, FolderReader, LoadError, LoadPurpose, LoadReport, load, load_around, load_making,
-    version,
+    Content, FolderReader, LoadError, LoadPurpose, LoadReport, MadeBefore, load, load_around,
+    load_making, version,
 };
 use engine::core::script::RoutineDef;
 use engine::systems::GameSettings;
@@ -10,7 +10,7 @@ use engine::systems::area::AreaDef;
 use engine::systems::npc::{NpcDef, NpcId};
 use engine::systems::quest::{NEVER_OFFERED, NEVER_TURNED_IN, QuestDef};
 use serde_json::{Value, json};
-use testkit::{Game, Map, chain, path, png};
+use testkit::{Game, Map, chain, glb, path, png, script};
 
 use crate::support::game;
 
@@ -141,7 +141,7 @@ fn a_game_is_read_without_a_thing_something_is_wrong_with_to_be_mended() {
         version::build(),
         "the game did not load",
         LoadPurpose::Check,
-        None,
+        MadeBefore::default(),
         |_| None,
     );
     assert!(refused.is_err(), "it is told what is wrong with it");
@@ -187,20 +187,23 @@ fn a_game_is_read_without_a_thing_something_is_wrong_with_to_be_mended() {
 /// the place of what lacks a value, since whoever offers it may be what was left out.
 #[test]
 fn what_no_player_comes_to_is_still_to_be_made_in_a_game_worked_on() {
-    let game = Game::new()
-        .area("start", &Map::of(&["........"; 8]), json!([]))
-        .hero("start", 1.0, 1.0)
-        .engine_rows()
-        .whole()
-        .quest(
-            "errand",
-            json!({
-                "name": "Errand",
-                "blurb": "Run it.",
-                "goals": [{ "task": { "task": "run", "label": "Run it" } }],
-                "hand_over": "Done.",
-            }),
-        );
+    let errand = || {
+        Game::new()
+            .area("start", &Map::of(&["........"; 8]), json!([]))
+            .hero("start", 1.0, 1.0)
+            .engine_rows()
+            .whole()
+            .quest(
+                "errand",
+                json!({
+                    "name": "Errand",
+                    "blurb": "Run it.",
+                    "goals": [{ "task": { "task": "run", "label": "Run it" } }],
+                    "hand_over": "Done.",
+                }),
+            )
+    };
+    let game = errand();
     let rules = |told: &[LoadError]| -> Vec<&'static str> {
         told.iter().map(|error| error.problem.rule).collect()
     };
@@ -218,6 +221,23 @@ fn what_no_player_comes_to_is_still_to_be_made_in_a_game_worked_on() {
     let read = made(&game, None);
     assert_eq!(rules(read.gaps()), unreached);
     assert!(!read.stands_in(), "it is read as its files state it");
+
+    let of_errand = json!({ "quest": path("quest", "errand"), "who": testkit::told("user") });
+    let altar = json!({
+        "use": { "title": "Altar", "reach": 2.0 },
+        "script": script(json!({
+            "when_used": { "when_used": {}, "to": { "next": "offer" } },
+            "offer": { "offer_quest": of_errand, "to": { "accepted": "hand_in" } },
+            "hand_in": { "hand_in": of_errand },
+        })),
+    });
+    let offered = errand().prop_of("altar", glb(&[]), altar);
+    let read = made(&offered, None);
+    assert_eq!(
+        rules(read.gaps()),
+        [""; 0],
+        "a prop offers and takes back what it says, wherever something lays it"
+    );
 
     let lacking = game.npc("orc", 10.0, json!({})).edit("npc", "orc", |orc| {
         orc.as_object_mut().expect("fields").remove("look");
@@ -293,7 +313,11 @@ fn made(game: &Game, earlier: Option<Content>) -> Content {
         version::build(),
         "the game did not load",
         LoadPurpose::Check,
-        earlier,
+        MadeBefore {
+            held: earlier.clone(),
+            loaded: earlier,
+            ids: None,
+        },
         |_| None,
     )
     .unwrap_or_else(|report| panic!("{report}"))

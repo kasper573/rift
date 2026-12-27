@@ -43,7 +43,7 @@ pub(crate) fn copies_of(content: &Content, group: GroupId) -> Vec<(AreaId, usize
         .ids::<AreaDef>()
         .filter_map(|area| {
             let mut copies = BTreeSet::new();
-            for placed in area::placed(content, area) {
+            for placed in area::laid(content, area) {
                 let through = placed.chain.iter().map(|(_, pointer)| pointer.as_str());
                 let path: Vec<&str> = std::iter::once(placed.origin.as_str())
                     .chain(through)

@@ -5,13 +5,13 @@ use crate::core::audio::playback::SfxId;
 use crate::core::card::{CardFinish, CardWearer};
 use crate::core::content::media::ImageSizes;
 use crate::core::content::{
-    ContentFile, ContentId, FileShape, ImageRef, Loading, NamedContent, RowCheck, SchemaMark,
-    called,
+    Content, ContentFile, ContentId, FileShape, ImageRef, Loading, NamedContent, RowCheck,
+    SchemaMark, called,
 };
 use crate::core::content::{GameText, NameForms, serial};
 use crate::core::math::ColorGradient;
 use crate::core::units::Seconds;
-use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
+use crate::core::vfx::{PlayedVfx, SiteKind, VfxPlay, check_play};
 
 pub type ItemRarityId = ContentId<ItemRarityDef>;
 
@@ -67,6 +67,18 @@ pub struct ItemRarityDef {
 }
 
 impl ItemRarityDef {
+    /// Each effect it plays, and the field that says so.
+    fn plays(&self) -> Vec<(&'static str, &VfxPlay)> {
+        let plays = [
+            ("lies_with", &self.lies_with),
+            ("lands_with", &self.lands_with),
+        ];
+        let plays = plays.into_iter();
+        plays
+            .filter_map(|(field, play)| Some((field, play.as_ref()?)))
+            .collect()
+    }
+
     /// What the card of an item of the rarity paints with, on `ground` behind its picture.
     pub fn wearing(&self, ground: ColorGradient) -> CardWearer<'_> {
         CardWearer {
@@ -81,8 +93,9 @@ impl ItemRarityDef {
 
 impl ItemRarityId {
     /// Its place among the game's rarities, the rarest highest.
-    pub fn rank(self) -> RarityRank {
-        RarityRank(self.raw() + 1)
+    pub fn rank(self, content: &Content) -> RarityRank {
+        let listed = content.table::<ItemRarityDef>().listed_at(self);
+        RarityRank(listed.map_or(0, |place| place.index as u32) + 1)
     }
 }
 
@@ -168,8 +181,18 @@ impl NamedContent for ItemRarityDef {
     }
 }
 
-/// Every rarity's icon is the size it is drawn, and the vfx it plays suit an item lying on the
-/// ground.
+/// The effects rarities play, on an item lying on the ground.
+pub fn plays(content: &Content) -> Vec<PlayedVfx> {
+    let rarities = content.table::<ItemRarityDef>().iter();
+    let plays = rarities.flat_map(|(id, rarity)| {
+        let by = id.path(content);
+        let plays = rarity.plays().into_iter();
+        plays.map(move |(_, play)| PlayedVfx::by(by, play.effect, &[SiteKind::Object]))
+    });
+    plays.collect()
+}
+
+/// Every rarity's icon is the size it is drawn, and the vfx it plays take what they are given.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let sizes = content.built::<ImageSizes>();
@@ -190,15 +213,7 @@ pub fn check_all(loading: &mut Loading) {
             let worn = rarity.wearing(ColorGradient::BLANK);
             card.check(&content, "/card", worn, &mut check);
         }
-        let played = [
-            ("lies_with", &rarity.lies_with),
-            ("lands_with", &rarity.lands_with),
-        ];
-        for (field, play) in played {
-            let Some(play) = play else {
-                continue;
-            };
-            check_played(loading, play.effect, &[SiteKind::Object], id.path(&content));
+        for (field, play) in rarity.plays() {
             check_play(&content, play, &format!("/{field}"), &mut check);
         }
         loading.row_errors(id, check);

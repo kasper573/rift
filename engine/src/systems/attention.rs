@@ -4,12 +4,14 @@ use bevy_ecs::prelude::*;
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use strum::VariantArray;
 
 use crate::core::chunk::{CHUNK_SIDE, ChunkIndex};
 use crate::core::content::media::ImageSizes;
 use crate::core::content::{
-    Content, GameText, ImageRef, Loading, RowCheck, SchemaMark, laid_as_value,
+    BuiltOfRows, Content, GameText, ImageRef, Loading, RowCheck, SchemaMark, laid_as_value,
+    pieces_of,
 };
 use crate::core::par;
 use crate::core::tick::{Cached, Planner};
@@ -119,6 +121,12 @@ pub struct ShownMark {
 /// Every mark of the game: the engine's slots in their order, then the game's own and those a shop
 /// or a recipe book brings.
 pub struct Marks(Vec<Option<ShownMark>>);
+
+impl BuiltOfRows for Marks {
+    fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
+        pieces_of(self.0.iter().enumerate())
+    }
+}
 
 impl Marks {
     /// The mark the game's files name `word`.

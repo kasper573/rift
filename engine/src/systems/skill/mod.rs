@@ -54,7 +54,7 @@ use crate::core::text::LineText;
 use crate::core::time::UnixMillis;
 use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, MeterPos, Meters, Seconds};
-use crate::core::vfx::{SiteKind, VfxId, check_played};
+use crate::core::vfx::{PlayedVfx, SiteKind, VfxId};
 use crate::systems::actor::model::Declared;
 use crate::systems::actor::skeleton::MoveName;
 use crate::systems::area::sky::SkyOver;
@@ -1526,6 +1526,22 @@ fn used_rank(cx: &FlowCx) -> Rank {
         .map_or(Rank::FIRST, Rank)
 }
 
+/// The effects skills play while they are being used.
+pub fn plays(content: &Content) -> Vec<PlayedVfx> {
+    let skills = content.table::<SkillDef>().iter();
+    let plays = skills.filter_map(|(id, def)| {
+        let effect = def.use_time.as_ref()?.effect?;
+        let site = if id.targeting(content).on_ground() {
+            SiteKind::Area
+        } else {
+            SiteKind::Actor
+        };
+        let by = format!("{}, as its use time's effect", id.path(content));
+        Some(PlayedVfx::by(&by, effect, &[site]))
+    });
+    plays.collect()
+}
+
 /// What a skill may state follows from what its scripts answer: an active skill answers `used` and
 /// no aspect event, a passive one is never used, so nothing of a use may be stated of it but its
 /// target, which goes unread. A value only the default file states is no fault of the skill's.
@@ -1538,19 +1554,10 @@ pub fn check_all(loading: &mut Loading) {
             let worn = CardWearer::plain(ColorGradient::BLANK);
             finish.check(&content, "/finish", worn, &mut check);
         }
-        if let Some(time) = &def.use_time {
-            if let Some(problem) = Declared::problem(&content, &(&time.r#move).into()) {
-                check.problem("/use_time/move", problem);
-            }
-            if let Some(vfx) = time.effect {
-                let site = if id.targeting(&content).on_ground() {
-                    SiteKind::Area
-                } else {
-                    SiteKind::Actor
-                };
-                let by = format!("{}, as its use time's effect", id.path(&content));
-                check_played(loading, vfx, &[site], &by);
-            }
+        if let Some(time) = &def.use_time
+            && let Some(problem) = Declared::problem(&content, &(&time.r#move).into())
+        {
+            check.problem("/use_time/move", problem);
         }
         for (index, mastery) in def.masters.iter().enumerate() {
             if let Some(problem) = crafting::mastery_problem(&content, mastery) {

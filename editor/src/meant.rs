@@ -20,7 +20,7 @@ pub(crate) struct KindReach {
     pub kind: String,
 }
 
-/// What reaches each thing by its kind, by the paths the game loaded them by.
+/// What reaches each thing by its kind, by its path.
 #[derive(Default)]
 pub(crate) struct KindReaches(HashMap<String, Vec<KindReach>>);
 

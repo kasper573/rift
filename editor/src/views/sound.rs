@@ -359,13 +359,9 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     }
 }
 
-/// Whether the game is still loading with the clip or the values the sound at `key` has now: it
-/// plays from the game as loaded, which until then has another clip for it or none.
+/// Whether the game in hand has another clip for the sound at `key` than its files do, or none.
 fn waits_for_its_clip(project: &Project, key: &str) -> bool {
-    let clip = clip_of(&project.files, key);
-    let stands = project.stands_as_loaded(&fields_file(key))
-        && clip.is_none_or(|clip| project.stands_as_loaded(&clip));
-    project.loading() && !stands
+    !project.holds(key)
 }
 
 /// The page of a sound: its clip, how it plays, and what puts another in its place.

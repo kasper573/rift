@@ -4,15 +4,17 @@ use std::sync::Arc;
 
 use engine::core::content::check::RowError;
 use engine::core::content::{
-    ContentFile, ContentScope, FileWriter, FolderReader, ReadRow, RowCheck, table_of, with_content,
+    Content, ContentFile, ContentScope, FileWriter, FolderReader, ReadRow, Reference, RowCheck,
+    RowNames, table_of, with_content,
 };
 use engine::systems::area::AreaDef;
 use engine::systems::area::group::{CHILDREN, GroupDef};
 use engine::systems::area::scene::{self, SceneNode};
+use engine::systems::{self};
 
 use super::files::{FileBytes, FileChange, FileStamp, ProjectFiles};
 use super::journal::JournalOp;
-use crate::doc::ops::{Held, SceneOp};
+use crate::doc::ops::{Held, NodePath, SceneOp, follow_through};
 use crate::doc::{SceneChanges, node_at, pointer_of};
 use crate::views::area::nodes::{SceneBundle, StagedGroup};
 
@@ -161,17 +163,107 @@ pub(crate) fn writes_alike(
     again.is_some_and(|again| again[..] == bytes[..])
 }
 
-/// `scene` as the read of the bundle at `bundle`, as the editor keeps reads.
-pub(crate) fn scene_read(bundle: &str, scene: &SceneBundle) -> ReadRow {
-    let (row_type, row): (TypeId, Arc<dyn Any + Send + Sync>) = match scene {
+/// The bundle as `change` leaves it, as the editor keeps reads.
+pub(crate) fn scene_read(change: &SceneChange) -> ReadRow {
+    let (row_type, row): (TypeId, Arc<dyn Any + Send + Sync>) = match &change.scene {
         SceneBundle::Area(area) => (TypeId::of::<AreaDef>(), area.clone()),
         SceneBundle::Group(group) => (TypeId::of::<GroupDef>(), group.file().clone()),
     };
     ReadRow {
-        path: bundle.to_owned(),
+        path: change.bundle.clone(),
         row_type,
         row,
     }
+}
+
+/// What the bundle `change` left names, whose scene names `now`: the rest as it named it in
+/// `content`, which holds it as it stood. None where `content` holds no such bundle.
+pub(crate) fn scene_names(
+    content: &Content,
+    change: &SceneChange,
+    now: &[Reference],
+) -> Option<Arc<RowNames>> {
+    let named = content.row_names(&change.bundle)?;
+    let put = put_in(change)?;
+    let (_, read) = with_content(change.scope.clone(), || scene::read_nodes(&put));
+    let file = scene_file(&change.bundle);
+    Some(Arc::new(named.with_part(&file, &read, now)))
+}
+
+/// What the scene of the bundle `change` left names and where, read among the files of `reader`:
+/// what it named in `before`, each where its node stands now, and what the nodes the change made
+/// or changed name. The lines are those of the scene as it was last written.
+pub(crate) fn scene_references(
+    reader: &FolderReader,
+    before: &[Reference],
+    change: &SceneChange,
+) -> Option<Vec<Reference>> {
+    let SceneChanges { moves, touched, .. } = &change.changes;
+    let is_touched = |at: &NodePath| touched.iter().any(|touched| at.starts_with(touched));
+    let stands = before.iter().filter_map(|reference| {
+        let (node, within) = node_of(&reference.pointer)?;
+        let now = follow_through(moves, &node).filter(|now| !is_touched(now))?;
+        Some((now, within, reference))
+    });
+    let mut named: Vec<(NodePath, Reference)> = stands
+        .map(|(now, within, reference)| {
+            let pointer = format!("{}{within}", pointer_of(&now));
+            let reference = Reference {
+                pointer,
+                ..reference.clone()
+            };
+            (now, reference)
+        })
+        .collect();
+    let file = scene_file(&change.bundle);
+    let put = put_in(change)?.to_string();
+    for reference in systems::registry().references(reader, &file, &put) {
+        let (mut at, within) = node_of(&reference.pointer)?;
+        let mut now = touched.get(at.first().copied()?)?.clone();
+        now.extend(at.drain(1..));
+        let pointer = format!("{}{within}", pointer_of(&now));
+        named.push((
+            now,
+            Reference {
+                pointer,
+                ..reference
+            },
+        ));
+    }
+    named.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Some(named.into_iter().map(|(_, reference)| reference).collect())
+}
+
+/// The node the place at `pointer` of a scene is in, and what of the pointer lies within the node.
+fn node_of(pointer: &str) -> Option<(NodePath, &str)> {
+    let mut path = NodePath::new();
+    let mut rest = pointer;
+    loop {
+        let from = if path.is_empty() {
+            rest.strip_prefix('/')
+        } else {
+            rest.strip_prefix("/children/")
+        };
+        let index = from.map(|from| from.split_once('/').map_or(from, |(index, _)| index));
+        match (from, index.and_then(|index| index.parse().ok())) {
+            (Some(from), Some(at)) => {
+                path.push(at);
+                rest = &from[index?.len()..];
+            }
+            _ => return (!path.is_empty()).then_some((path, rest)),
+        }
+    }
+}
+
+/// The nodes `change` made or changed, in the order of their places, as a scene file writes them.
+fn put_in(change: &SceneChange) -> Option<serde_json::Value> {
+    let nodes = change.changes.touched.iter();
+    let nodes: Vec<SceneNode> = nodes
+        .filter_map(|path| node_at(change.scene.nodes(), path).cloned())
+        .collect();
+    with_content(change.scope.clone(), || scene::write_nodes(&nodes))
+        .0
+        .ok()
 }
 
 /// `ops`, their ids among the paths of `from`, with their ids among those of `to`: none when a

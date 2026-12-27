@@ -11,21 +11,16 @@ use std::sync::{Arc, OnceLock};
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::DirectionalLightTexture;
-use bevy::math::DVec2;
+use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::jobs::Handoff;
+use super::cloud_shadows::CloudShadows;
 use crate::core::math::{Pos, smoothstep};
-use crate::core::par;
 use crate::core::units::{Meters, MetersPerSec};
-use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
-
-/// The shadows the clouds cast worked out for where they stand.
-pub static SHADOWING: WorkKind = WorkKind::new("Casting cloud shadows", WorkStep::Refining);
 
 /// How much ground one tile of the field covers, the field repeating past it.
 pub const CLOUD_TILE: Meters = Meters(640.0);
@@ -41,12 +36,13 @@ pub const LOWEST_LIGHT: f32 = 2.0;
 /// Texels a side of the field and of its shadows: the shadows' texels about as wide as the soft
 /// rim round a real cloud's shadow, where the sun's disc is half hidden.
 const SHEET: u32 = 256;
-const SHADOWS: u32 = 2048;
-/// How many rows of the shadows a pass lays.
-const SHADOW_ROWS_A_PASS: u32 = SHADOWS / 16;
+pub(super) const SHADOWS: u32 = 2048;
+pub(super) const SHADOWS_FORMAT: TextureFormat = TextureFormat::R8Unorm;
 /// How far the light and the clouds travel before the shadows are laid anew, as a share of the
 /// ground they are laid over: well within it, so the ground never sees where they repeat.
 const RELAID_SHARE: f64 = 1.0 / 32.0;
+/// The least two shades differ by for the shadows to tell them apart, as their format holds them.
+const SHADE_STEP: f32 = 1.0 / u8::MAX as f32;
 /// Cloud cells across a tile at the coarsest; each octave doubles.
 const CELLS: u32 = 4;
 const OCTAVES: u32 = 3;
@@ -115,22 +111,39 @@ pub struct CloudLook {
     pub softness: f32,
 }
 
+impl CloudLook {
+    /// Whether the clouds let as much light through everywhere under the cover `now` as under `was`,
+    /// as near as their shadows tell: every place told by the most that a cover can change a shade
+    /// there, which is where a cloud is thickening fastest.
+    fn shades_alike(&self, was: &Arc<CloudCover>, now: &Arc<CloudCover>) -> bool {
+        if Arc::ptr_eq(was, now) {
+            return true;
+        }
+        let thickens = STEEPEST_STEP / self.softness;
+        let darkest = self.fair_shade.max(self.storm_shade);
+        let by_clouds = thickens * (self.full_cover - self.clear_sky).abs() * darkest;
+        let by_water = thickens * WATER_EDGES * (self.storm_shade - self.fair_shade).abs();
+        now.points().all(|at| {
+            let (was, now) = (was.at(at), now.at(at));
+            let shade = (now.clouds - was.clouds).abs() * by_clouds
+                + (now.water - was.water).abs() * by_water;
+            shade < SHADE_STEP
+        })
+    }
+}
+
 /// The one field of cloud every sky paints and every sun casts: `field`, the noise the clouds are
 /// drawn from in red and the noise saying which hold water in green, each read twice and blended
 /// where it is read (`read`), so it never shows where it repeats, and thresholded at the cover's
 /// `edge` and the water's `water_edge`; and `shadows`, how much of the light reaches the ground
-/// through it, laid along the light's rays as the light and the drift last stood. The shadows are
-/// painted off the main thread, and shown the frame after they were asked for.
+/// through it, laid along the light's rays as the light and the drift last stood. The GPU draws the
+/// shadows in the frame they are laid in, before whatever the light falls on.
 #[derive(Resource)]
 pub struct CloudSheet {
     field: Handle<Image>,
     shadows: Handle<Image>,
     reading: CloudReading,
     laid: Option<Laid>,
-    /// The texels of the shadows last laid, as the light reads them.
-    shown: Arc<[u8]>,
-    stale: bool,
-    painting: Option<(WorkTask<Vec<u8>>, Laid)>,
 }
 
 /// The field of cloud as it is read: its two noises, the cover it is thickened to over the
@@ -181,24 +194,18 @@ impl CloudSheet {
                 })
                 .collect(),
         ));
-        let shadows = images.add(shadows_picture(vec![255; (SHADOWS * SHADOWS) as usize]));
+        let shadows = images.add(shadows_picture());
         CloudSheet {
             field,
             shadows,
             reading,
             laid: None,
-            shown: Arc::from([]),
-            stale: true,
-            painting: None,
         }
     }
 
     /// The clouds looking as `look` says from now on.
     pub fn restyle(&mut self, look: CloudLook) {
-        if self.reading.look != look {
-            self.reading.look = look;
-            self.stale = true;
-        }
+        self.reading.look = look;
     }
 
     pub fn look(&self) -> &CloudLook {
@@ -217,18 +224,11 @@ impl CloudSheet {
         }
     }
 
-    /// How much of the light the cloud up its rays takes from `at`, 0 none to 1 all of it, as the
-    /// shadows last laid show it, `at` told from a place `origin` lies at in the field: none
-    /// before any are laid.
+    /// How much of the light the cloud up its rays takes from `at`, 0 none to 1 all of it, `at`
+    /// told from a place `origin` lies at in the field: none before any shadows are laid.
     pub fn shade_over(&self, at: Vec3, origin: DVec2) -> f32 {
-        self.laid.map_or(0.0, |laid| {
-            let local = laid
-                .carried(origin)
-                .compute_affine()
-                .inverse()
-                .transform_point3(at);
-            let uv = Vec2::new((1.0 - local.x) / 2.0, (local.y + 1.0) / 2.0);
-            1.0 - blended(SHADOWS, uv, |texel| f32::from(self.shown[texel]) / 255.0)
+        self.laid.as_ref().map_or(0.0, |laid| {
+            1.0 - self.reading.lit(at, laid.light.back().as_vec3(), origin)
         })
     }
 
@@ -242,60 +242,54 @@ impl CloudSheet {
     pub fn cover(&mut self, cover: CloudCover, drift: DVec2) {
         if *self.reading.cover != cover {
             self.reading.cover = Arc::new(cover);
-            self.stale = true;
         }
         self.reading.drift = drift;
     }
 
     /// Lays the field's shadows along the rays of a light standing as `light` does, told from a
     /// place `origin` lies at in the field, in tiles, and returns where the light stands to cast
-    /// the shadows shown. The shadows are laid anew only once the light has turned far enough to
-    /// slip them a texel, or it and the clouds have travelled `RELAID_SHARE` of the ground they are
-    /// laid over since, or they are to be laid over more or less of it, or the clouds changed;
-    /// they are painted off the main thread and shown from the next lay on. Until then the light
-    /// is carried along with the clouds and spans the ground they were laid over, so the shadows
-    /// last laid fall where the clouds have drifted since.
-    pub fn lay(
-        &mut self,
-        light: Transform,
-        origin: DVec2,
-        images: &mut Assets<Image>,
-        (work, handoff): (&Work, Handoff),
-    ) -> Transform {
-        if let Some((painting, laid)) = self.painting.take() {
-            match handoff.take(painting) {
-                Ok(data) => {
-                    self.shown = Arc::from(data.as_slice());
-                    if let Some(mut image) = images.get_mut(&self.shadows) {
-                        *image = shadows_picture(data);
-                    }
-                    self.laid = Some(laid);
-                }
-                Err(painting) => self.painting = Some((painting, laid)),
-            }
-        }
-        let height = self.reading.look.height;
-        if self.painting.is_none()
-            && (self.stale
-                || !self
-                    .laid
-                    .is_some_and(|laid| laid.holds(light, origin, height)))
-        {
-            self.stale = false;
-            let reading = self.reading.clone();
-            let painting = work.refine(&SHADOWING, reading.shadows(light, origin));
-            self.painting = Some((painting, Laid { light, origin }));
-        }
-        let Some(laid) = self.laid else {
-            return light;
-        };
-        let widened = laid.light.scale.x / light.scale.x;
+    /// them. The shadows are laid anew only once the light has turned far enough to slip them a
+    /// texel, or it and the clouds have travelled `RELAID_SHARE` of the ground they are laid over
+    /// since, or they are to be laid over more or less of it, or the clouds changed as far as the
+    /// shadows can tell. Until then the light is carried along with the clouds, so the shadows last
+    /// laid fall where the clouds have drifted since.
+    pub fn lay(&mut self, light: Transform, origin: DVec2) -> Transform {
+        let laid = self
+            .laid
+            .take()
+            .filter(|laid| laid.holds(light, origin, &self.reading))
+            .unwrap_or_else(|| Laid {
+                light,
+                origin,
+                look: self.reading.look,
+                cover: self.reading.cover.clone(),
+                shadows: Arc::new(self.reading.shadows(light, origin)),
+            });
+        let translation = laid.carried(origin);
+        self.laid = Some(laid);
         Transform {
-            translation: laid.carried(origin).translation,
-            scale: light.scale * widened,
+            translation,
             ..light
         }
     }
+
+    /// The shadows as they were last laid, for the GPU to draw.
+    pub(super) fn laid(&self) -> Option<LaidShadows> {
+        self.laid.as_ref().map(|laid| LaidShadows {
+            shadows: laid.shadows.clone(),
+            field: self.field.id(),
+            onto: self.shadows.id(),
+        })
+    }
+}
+
+/// Shadows to draw: how they fall, the picture of the field they fall from and the one they are
+/// drawn onto.
+#[derive(Clone)]
+pub(super) struct LaidShadows {
+    pub shadows: Arc<CloudShadows>,
+    pub field: AssetId<Image>,
+    pub onto: AssetId<Image>,
 }
 
 impl CloudReading {
@@ -363,9 +357,7 @@ impl CloudReading {
     /// How much of a light shining from `toward` reaches `at`, told from a place `origin` lies at
     /// in the field, in tiles.
     fn lit(&self, at: Vec3, toward: Vec3, origin: DVec2) -> f32 {
-        let rise = toward.y.max(LOWEST_LIGHT.to_radians().sin());
-        let over = at + toward * (self.look.height.0 as f32 - at.y) / rise;
-        let under = origin + DVec2::new(f64::from(over.x), f64::from(over.z)) / CLOUD_TILE.0;
+        let under = origin + self.up_the_rays(at.as_dvec3(), toward) / CLOUD_TILE.0;
         let cover = self.cover_at(under);
         let cloudy = self.cloudiness_under(under, cover);
         if cloudy <= 0.0 {
@@ -374,54 +366,44 @@ impl CloudReading {
         1.0 - shade(self.held(under, cover), &self.look) * cloudy
     }
 
-    /// The shadows' texels, laid along the rays of `light` told from a place `origin` lies at in
-    /// the field. Toward the rim they even out to the light all of them let through together,
-    /// over the ground that passes from one repeat to the next when they are laid anew and as much
-    /// again before it: so the repeats join, and no ground shows the shadows changing as they are
-    /// laid. Laid a stretch of rows at a time, each a pass of its own: whoever awaits them is free
-    /// meanwhile, and whatever else waits for the passes' pool takes its turn between two
-    /// stretches rather than after the whole field.
-    async fn shadows(self, light: Transform, origin: DVec2) -> Vec<u8> {
+    /// Where the rays of a light shining from `toward` that fall on `at` come through the field.
+    fn up_the_rays(&self, at: DVec3, toward: Vec3) -> DVec2 {
+        let rise = f64::from(toward.y.max(LOWEST_LIGHT.to_radians().sin()));
+        (at + toward.as_dvec3() * (self.look.height.0 - at.y) / rise).xz()
+    }
+
+    /// The shadows laid along the rays of `light`, told from a place `origin` lies at in the field.
+    fn shadows(&self, light: Transform, origin: DVec2) -> CloudShadows {
         let toward = light.back().as_vec3();
-        let uv_of = |texel: u32| {
-            (Vec2::new((texel % SHADOWS) as f32, (texel / SHADOWS) as f32) + 0.5) / SHADOWS as f32
+        let over = |across: f32, down: f32| {
+            let near = light.transform_point(Vec3::new(1.0 - 2.0 * across, 2.0 * down - 1.0, 0.0));
+            self.up_the_rays(near.as_dvec3(), toward)
         };
-        let mut lit: Vec<f32> = Vec::with_capacity((SHADOWS * SHADOWS) as usize);
-        for first in (0..SHADOWS).step_by(SHADOW_ROWS_A_PASS as usize) {
-            let reading = self.clone();
-            let texels = first * SHADOWS..(first + SHADOW_ROWS_A_PASS).min(SHADOWS) * SHADOWS;
-            let laid: Vec<f32> = par::run(move || {
-                texels
-                    .into_par_iter()
-                    .map(|texel| {
-                        let uv = uv_of(texel);
-                        let near = light.transform_point(Vec3::new(
-                            1.0 - 2.0 * uv.x,
-                            2.0 * uv.y - 1.0,
-                            0.0,
-                        ));
-                        reading.lit(near, toward, origin)
-                    })
-                    .collect()
-            })
-            .await;
-            lit.extend(laid);
+        let first = over(0.0, 0.0);
+        let ground = origin * CLOUD_TILE.0 + self.drift;
+        let cover = &self.cover;
+        CloudShadows {
+            over: first.as_vec2(),
+            across: (over(1.0, 0.0) - first).as_vec2(),
+            down: (over(0.0, 1.0) - first).as_vec2(),
+            shades: Vec2::new(self.look.fair_shade, self.look.storm_shade),
+            evened: Vec2::new(1.0 - 2.0 * EVENED_SHARE, 1.0 - EVENED_SHARE),
+            cloud_tile: CLOUD_TILE.0 as f32,
+            cloud_softness: self.look.softness,
+            cloud_edges: cloud_edges(&self.look),
+            cloud_reads: cloud_reads(origin),
+            cloud_swing: BROAD_SWING,
+            cover_grid: cover.told_from(Pos::new(ground.x, ground.y)),
+            cover: cover.told(),
         }
-        par::run(move || {
-            let even = lit.iter().sum::<f32>() / lit.len() as f32;
-            let relaid = (2.0 * RELAID_SHARE) as f32;
-            lit.into_par_iter()
-                .enumerate()
-                .map(|(texel, lit)| {
-                    let out = (uv_of(texel as u32) * 2.0 - 1.0).abs().max_element();
-                    let evened = smoothstep(1.0 - 2.0 * relaid, 1.0 - relaid, out);
-                    ((lit + (even - lit) * evened) * 255.0) as u8
-                })
-                .collect()
-        })
-        .await
     }
 }
+
+/// How far in from the shadows' rim the light they let through together stands for them, as a share
+/// of the way in to their middle, having evened out to it over as much ground again: the ground that
+/// passes from one repeat to the next as they are laid anew, so the repeats join, and no ground
+/// shows the shadows changing as they are laid.
+const EVENED_SHARE: f32 = (2.0 * RELAID_SHARE) as f32;
 
 impl CloudCover {
     /// All the ground covered alike, as `cover` says.
@@ -434,9 +416,38 @@ impl CloudCover {
         }
     }
 
+    /// The places its points lie at, row by row.
+    fn points(&self) -> impl Iterator<Item = Pos<Meters>> {
+        (0..self.covers.len()).map(|index| {
+            let (column, row) = (index % self.columns, index / self.columns);
+            Pos::new(
+                self.first.x + column as f64 * self.spacing.0,
+                self.first.y + row as f64 * self.spacing.0,
+            )
+        })
+    }
+
     /// How many rows of points the grid holds.
     pub fn rows(&self) -> usize {
         self.covers.len() / self.columns
+    }
+
+    /// The grid as a shader reads it, for points told from `origin`: its first point's place in x and
+    /// y, how far apart the points lie in z and how many to a row in w.
+    pub fn told_from(&self, origin: Pos<Meters>) -> Vec4 {
+        Vec4::new(
+            (self.first.x - origin.x) as f32,
+            (self.first.y - origin.y) as f32,
+            self.spacing.0 as f32,
+            self.columns as f32,
+        )
+    }
+
+    /// The grid's points as a shader reads them: each one's cover and how much of its cloud holds
+    /// water in x and y, row by row.
+    pub fn told(&self) -> Vec<Vec4> {
+        let told = |cover: &Cover| Vec4::new(cover.clouds, cover.water, 0.0, 0.0);
+        self.covers.iter().map(told).collect()
     }
 
     /// The cover over the ground at `at`.
@@ -506,30 +517,32 @@ impl CloudDrift {
 
 /// Where the shadows were last laid: along the rays of `light`, told from a place `origin` lies
 /// at in the field, in tiles.
-#[derive(Clone, Copy)]
 struct Laid {
     light: Transform,
     origin: DVec2,
+    look: CloudLook,
+    cover: Arc<CloudCover>,
+    shadows: Arc<CloudShadows>,
 }
 
 impl Laid {
     /// Where the light the shadows were laid along stands once the clouds have drifted to where
     /// `origin` is told from, carrying the shadows along with them.
-    fn carried(&self, origin: DVec2) -> Transform {
+    fn carried(&self, origin: DVec2) -> Vec3 {
         let carried = ((self.origin - origin) * CLOUD_TILE.0).as_vec2();
-        Transform {
-            translation: self.light.translation + Vec3::new(carried.x, 0.0, carried.y),
-            ..self.light
-        }
+        self.light.translation + Vec3::new(carried.x, 0.0, carried.y)
     }
 
-    /// Whether the shadows laid here still fall true under `light` told from `origin`.
-    fn holds(&self, light: Transform, origin: DVec2, height: Meters) -> bool {
+    /// Whether the shadows laid here still fall true under `light` told from `origin`, from the
+    /// clouds as `reading` has them.
+    fn holds(&self, light: Transform, origin: DVec2, reading: &CloudReading) -> bool {
         let span = 2.0 * self.light.scale.x;
-        let slip = height.0 as f32 * (lean(self.light) - lean(light)).length();
+        let slip = self.look.height.0 as f32 * (lean(self.light) - lean(light)).length();
         let travelled = f64::from(self.light.translation.distance(light.translation))
             + self.origin.distance(origin) * CLOUD_TILE.0;
-        self.light.scale.x == light.scale.x
+        self.look == reading.look
+            && self.look.shades_alike(&self.cover, &reading.cover)
+            && self.light.scale.x == light.scale.x
             && slip < span / SHADOWS as f32
             && travelled < RELAID_SHARE * f64::from(span)
     }
@@ -546,11 +559,28 @@ pub fn edge(clouds: f32, look: &CloudLook) -> f32 {
     look.clear_sky + (look.full_cover - look.clear_sky) * clouds.clamp(0.0, 1.0)
 }
 
+/// Where in the noise cloud begins under a clear sky and under a full cover, in x and y, and where
+/// cloud begins holding water when none of it does and when most does, in z and w.
+pub fn cloud_edges(look: &CloudLook) -> Vec4 {
+    Vec4::new(
+        edge(0.0, look),
+        edge(1.0, look),
+        water_edge(0.0),
+        water_edge(1.0),
+    )
+}
+
 /// Where, in the field's second noise, cloud begins holding water when the weather's clouds hold
 /// `water`: past its top for none, so no cloud does, and low in it for a storm, so most do.
 pub fn water_edge(water: f32) -> f32 {
-    1.0 - 0.75 * water.clamp(0.0, 1.0)
+    1.0 - WATER_EDGES * water.clamp(0.0, 1.0)
 }
+
+/// How far down the field's second noise the edge of what holds water lies from a clear sky's to a
+/// storm's.
+const WATER_EDGES: f32 = 0.75;
+/// How steeply a `smoothstep` rises where it does so the most, for each of the width it rises over.
+const STEEPEST_STEP: f32 = 1.5;
 
 /// One of the field's reads: where it reads a point `at`, in tiles, the field turned by `turn`
 /// radians and scaled by `scale`, then carried `shift`.
@@ -660,9 +690,13 @@ fn picture(size: u32, data: Vec<u8>) -> Image {
     texture(size, data, TextureFormat::Rgba8Unorm)
 }
 
-/// The shadows' texels as the light reads them: how much of it each lets through.
-fn shadows_picture(data: Vec<u8>) -> Image {
-    texture(SHADOWS, data, TextureFormat::R8Unorm)
+/// The shadows' texels as the light reads them, how much of it each lets through: all of it until
+/// any are drawn.
+fn shadows_picture() -> Image {
+    let clear = vec![u8::MAX; (SHADOWS * SHADOWS) as usize];
+    let mut image = texture(SHADOWS, clear, SHADOWS_FORMAT);
+    image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
+    image
 }
 
 fn texture(size: u32, data: Vec<u8>, format: TextureFormat) -> Image {
@@ -746,6 +780,12 @@ fn hash(x: u32, y: u32, octave: u32) -> f32 {
         .wrapping_add(octave.wrapping_mul(2_246_822_519));
     state = (state ^ (state >> 13)).wrapping_mul(1_274_126_177);
     (state ^ (state >> 16)) as f32 / u32::MAX as f32
+}
+
+/// The code a shader reads the field with, whose telling it holds at `held`: every name
+/// `cloud_field.wgsl` reads there, as [`cloud_edges`], [`cloud_reads`] and [`CloudCover`] tell them.
+pub fn cloud_field(held: &str) -> String {
+    include_str!("cloud_field.wgsl").replace("FIELD", held)
 }
 
 /// The noises every reading of the field shares.

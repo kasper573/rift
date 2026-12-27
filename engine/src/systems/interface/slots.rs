@@ -18,7 +18,7 @@ use crate::core::content::{
 };
 use crate::core::math::{ColorGradient, Rgb};
 use crate::core::vfx::{
-    ParamKind, SiteKind, Stage, VfxId, VfxPlay, VfxShaderId, check_site_layers, tell_played,
+    ParamKind, PlayedVfx, SiteKind, Stage, VfxId, VfxPlay, VfxShaderId, check_site_layers,
 };
 use crate::systems::GameSettings;
 use crate::systems::area::AreaId;
@@ -418,6 +418,23 @@ impl CardKind {
     }
 }
 
+/// The effects that fill slots, each told of at its slot where it can't do its job.
+pub fn plays(content: &Content) -> Vec<PlayedVfx> {
+    if content.try_built::<GameSettings>().is_none() {
+        return Vec::new();
+    }
+    let effects = &of(content).effects;
+    let slots = InterfaceEffect::VARIANTS.iter();
+    let plays = slots.filter_map(|&slot| {
+        Some(PlayedVfx {
+            effect: *effects.get(slot)?,
+            sites: vec![slot.site()],
+            by: None,
+        })
+    });
+    plays.collect()
+}
+
 /// Refuses what fills a slot and can't do its job.
 pub fn check(loading: &mut Loading) {
     let content = loading.content();
@@ -435,7 +452,6 @@ pub fn check(loading: &mut Loading) {
         let name: &str = slot.into();
         let def = effect.get(&content);
         let pointer = format!("/interface/effects/{name}");
-        tell_played(loading, *effect, &[slot.site()]);
         check_site_layers(def, slot.site(), &pointer, &mut check);
         for (param, kind) in slot.sets() {
             if def.declares(param) != Some(*kind) {

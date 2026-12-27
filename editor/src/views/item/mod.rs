@@ -284,7 +284,7 @@ fn category_of(editor: &Editor, row: &ItemDef) -> Option<Arc<EquipmentCategoryDe
 fn picture(editor: &mut Editor, key: &str, row: &ItemDef) -> Option<Arc<Picture>> {
     let project = editor.project.as_ref()?;
     let content = project.content.clone()?;
-    let generation = project.generation;
+    let generation = project.content_generation;
     let look = look_path(editor, row)?;
     let prop = content.by_path::<engine::systems::area::prop::PropDef>(&look)?;
     ensure_view(editor, key);

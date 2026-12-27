@@ -1,20 +1,25 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::Arc;
 
 use super::behaviour::{Behaviour, Script};
 use super::compile::{Compiler, OwnerRow, Procedure, Scripts, compile_lowered, compile_nodes};
 use super::formula::Formula;
 use super::handed::HandedOn;
-use super::lower::{Behaving, Facts, Lowered, Stands, StepFault, lower_behaviour, lower_formula};
+use super::lower::{
+    Behaving, Facts, Lowered, LoweredRow, Stands, StepFault, lower_behaviour, lower_formula,
+};
+use super::node::RunPart;
 use super::routine::RoutineDef;
 use super::vocabulary::Vocabulary;
 use super::{Expr, Instances, Node, Owner, RunnerKind, ScriptError, ValueType, Variable};
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, ContentRegistry, ContentScope, LoadStep,
-    Loading, fields_file,
+    BuiltOfRows, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, ContentScope,
+    LoadStep, Loading, fields_file, pieces_of,
 };
 use bevy_ecs::prelude::Resource;
 use bevy_ecs::prelude::World;
+use serde::Serialize;
 
 /// A kind of thing whose files say what it does.
 pub trait BehavingRow: ContentFile {
@@ -32,9 +37,17 @@ impl OwnerRow {
     pub fn of_row<Row: BehavingRow>(id: ContentId<Row>) -> OwnerRow {
         OwnerRow {
             kind: Row::OWNER,
+            table: Row::TABLE,
             row: id.raw(),
             object: None,
         }
+    }
+
+    /// What it is, by the path of its file in `content`.
+    pub(super) fn told(&self, content: &Content) -> String {
+        let table = content.table_named(self.table);
+        let path = table.and_then(|table| table.files().path(self.row));
+        format!("{:?} of {path:?}, object {:?}", self.kind, self.object)
     }
 }
 
@@ -88,6 +101,76 @@ pub struct Bind {
 #[derive(Resource, Clone, Default)]
 pub struct LoweredOwners(Arc<HashMap<OwnerRow, Vec<Arc<Lowered>>>>);
 
+impl BuiltOfRows for LoweredOwners {
+    fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
+        let does = self.0.iter().filter(|(_, lowered)| !lowered.is_empty());
+        let owners = does.map(|(owner, lowered)| {
+            let lowered: Vec<String> = lowered.iter().map(|lowered| told(lowered)).collect();
+            (owner.told(content), lowered)
+        });
+        pieces_of(owners)
+    }
+}
+
+/// All that `lowered` says, each id as the path it stands for.
+fn told(lowered: &Lowered) -> String {
+    let Lowered {
+        label,
+        identity,
+        camera,
+        nodes,
+        rows,
+        state,
+        locals,
+        inputs,
+        values,
+        called,
+        sites,
+        scope,
+        unread,
+    } = lowered;
+    let nodes: Vec<String> = nodes
+        .iter()
+        .map(|(name, node)| match node {
+            Node::RunPart(run) => {
+                let RunPart {
+                    callee,
+                    hands,
+                    keeps,
+                    next,
+                } = run;
+                let hands = written(hands);
+                format!("{name}: {} {hands} {keeps:?} {next:?}", told(callee))
+            }
+            node => format!("{name}: {}", written(node)),
+        })
+        .collect();
+    let rows = rows.iter().map(|row| {
+        let LoweredRow {
+            effect,
+            identity,
+            name,
+            site,
+        } = row;
+        format!("{} {identity} {name} {site:?}", written(effect))
+    });
+    let inputs = inputs.iter().map(|(name, input)| {
+        let Variable { ty, table, default } = input;
+        format!("{name}: {ty:?} {table:?} {}", written(default))
+    });
+    format!(
+        "{label} {identity} {camera:?} {nodes:?} {:?} {state:?} {locals:?} {:?} {} {called:?} \
+         {sites:?} {scope:?} {unread:?}",
+        rows.collect::<Vec<_>>(),
+        inputs.collect::<Vec<_>>(),
+        written(values),
+    )
+}
+
+pub(super) fn written(value: &impl Serialize) -> String {
+    serde_json::to_string(value).unwrap_or_else(|error| error.to_string())
+}
+
 impl LoweredOwners {
     pub fn of(&self, row: OwnerRow) -> &[Arc<Lowered>] {
         self.0.get(&row).map_or(&[], Vec::as_slice)
@@ -137,6 +220,16 @@ pub struct LoweredNode<'l> {
 #[derive(Resource, Clone, Default)]
 pub struct Conditions(Arc<HashMap<(OwnerRow, &'static str), Expr>>);
 
+impl BuiltOfRows for Conditions {
+    fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
+        let asked = self.0.iter();
+        pieces_of(asked.map(|((owner, field), asked)| {
+            let of = (owner.told(content), field);
+            (of, written(asked))
+        }))
+    }
+}
+
 impl Conditions {
     /// What the field `field` of `row` asks, where it asks anything.
     pub fn of(&self, row: OwnerRow, field: &'static str) -> Option<&Expr> {
@@ -145,6 +238,30 @@ impl Conditions {
 }
 
 impl Bind {
+    /// What `content` holds compiled of every owner whose row stands as it did: nothing as it loads.
+    /// The binders compile the rest, which is all of what [`Loading::rows`] gives of each type.
+    fn beside(loading: &Loading, content: &Content) -> Bind {
+        let stands = |owner: &OwnerRow| !loading.is_over(owner.table, owner.row);
+        fn kept<K: Clone + Eq + Hash, V: Clone>(
+            held: Option<&HashMap<K, V>>,
+            stands: impl Fn(&K) -> bool,
+        ) -> HashMap<K, V> {
+            let held = held.into_iter().flatten();
+            let held = held.filter(|(of, _)| stands(of));
+            held.map(|(of, compiled)| (of.clone(), compiled.clone()))
+                .collect()
+        }
+        let scripts = content.try_built::<Scripts>();
+        let lowered = content.try_built::<LoweredOwners>();
+        let conditions = content.try_built::<Conditions>();
+        Bind {
+            all: kept(scripts.map(|held| &*held.0), stands),
+            lowered: kept(lowered.map(|held| &*held.0), stands),
+            conditions: kept(conditions.map(|held| &*held.0), |(owner, _)| stands(owner)),
+            refused: Vec::new(),
+        }
+    }
+
     /// Lowers the condition the thing `behaving` states in its field `field`, asked of whoever
     /// stands for it, apart from what the thing does. Tells whether it can be asked.
     pub fn judge(&mut self, behaving: &Behaving, field: &'static str, condition: &Formula) -> bool {
@@ -372,12 +489,13 @@ pub(super) fn any_site(_: &Content, _: OwnerRow) -> ScriptSite {
 
 /// Registers the compiling of what every thing does as the game loads.
 pub fn content(registry: &mut ContentRegistry) {
-    registry.hook(LoadStep::Expand, build_all);
+    registry.builds(LoadStep::Expand, build_all);
 }
 
+/// Compiles what everything that is to be worked out does, beside what was compiled of all else.
 fn build_all(loading: &mut Loading) {
     let content = loading.content();
-    let mut bind = Bind::default();
+    let mut bind = Bind::beside(loading, &content);
     for (id, routine) in loading.rows::<RoutineDef>(&content) {
         let path = id.path(&content);
         let site = ScriptSite {

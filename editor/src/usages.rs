@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -9,6 +9,7 @@ use engine::core::content::{
     AssetKind, FolderReader, Reference, ThingRef, references_in, with_references,
 };
 use engine::systems::registry;
+use imbl::OrdMap;
 use rayon::prelude::*;
 use serde_json::Value;
 
@@ -20,7 +21,6 @@ pub struct ContentUsage {
     pub file: String,
     pub pointer: String,
     pub key: bool,
-    pub known: bool,
     /// The table the row it names is of, for one that names a row.
     pub row_of: Option<&'static str>,
     /// For one a text holds among its words, how it is written there.
@@ -74,21 +74,46 @@ impl ContentUsage {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ContentUsages {
-    content: HashMap<String, Vec<ContentUsage>>,
-    media: HashMap<String, Vec<ContentUsage>>,
-    by_file: HashMap<String, Arc<[Reference]>>,
-    /// The version of each file its references were read from, among the paths of
-    /// `paths_revision`.
-    read_from: HashMap<String, FileStamp>,
+    content: Places,
+    media: Places,
+    by_file: OrdMap<String, Arc<[Reference]>>,
+    /// The version of each file its references were read from.
+    read_from: OrdMap<String, FileStamp>,
     /// What each file of JSON held as its references were read from it, which the disk may not hold
     /// for long.
-    held: HashMap<String, FileBytes>,
+    held: OrdMap<String, FileBytes>,
+    /// The version of the folder's paths these were read among.
     paths_revision: u64,
     /// What names what, as these usages read it: the same between two built from files that
-    /// name the same files and media among the same paths, however often they name them.
+    /// name the same files and media, however often they name them.
     naming: u64,
+}
+
+/// Where each path is named, in the order of the files that do.
+type Places = OrdMap<String, Arc<Vec<ContentUsage>>>;
+
+/// A path something names, and whether it is one of media.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Named {
+    media: bool,
+    path: String,
+}
+
+impl Named {
+    /// What `reference` names, by what it goes by among the usages.
+    fn by(reference: &Reference) -> Named {
+        // A word may be a row of several tables, so a row goes by its place among them.
+        let path = match row_of(reference) {
+            Some(table) => rules::path_of(table, &reference.value),
+            None => reference.value.clone(),
+        };
+        Named {
+            media: matches!(reference.kind, LeafKind::Asset | LeafKind::Folder),
+            path,
+        }
+    }
 }
 
 static NAMINGS: AtomicU64 = AtomicU64::new(0);
@@ -100,104 +125,173 @@ struct ReadFile {
     /// models of a game together are large.
     held: Option<FileBytes>,
     references: Arc<[Reference]>,
-    /// Whether it names what it named when it was last read.
-    alike: bool,
+}
+
+impl ReadFile {
+    /// What the file at `path` names, read of `bytes`, all it holds as the version `stamp`.
+    fn of(
+        reader: &FolderReader,
+        path: &str,
+        (stamp, bytes): (FileStamp, FileBytes),
+    ) -> Option<ReadFile> {
+        let (references, held): (Arc<[Reference]>, _) = if is_model(path) {
+            (pictures_of(path, &bytes).into(), None)
+        } else {
+            let text = std::str::from_utf8(&bytes).ok()?;
+            let read = registry().references(reader, path, text).into();
+            (read, Some(bytes))
+        };
+        Some(ReadFile {
+            file: path.to_owned(),
+            stamp,
+            held,
+            references,
+        })
+    }
 }
 
 impl ContentUsages {
     /// Where `files` name content and media, read anew only from the files `last` didn't read as
-    /// they stand: a file names among the folder's paths, so once a path comes or goes every file
-    /// is read anew.
+    /// they stand.
     pub fn build(
         reader: &FolderReader,
         files: &ProjectFiles,
         last: Option<&ContentUsages>,
     ) -> ContentUsages {
-        let registry = registry();
-        let among_same_paths = last.filter(|last| last.paths_revision == files.paths_revision());
-        let naming: Vec<&String> = files
-            .paths()
-            .filter(|path| registry.names_content(path) || is_model(path))
-            .collect();
+        let naming: Vec<&String> = files.paths().filter(|path| names_any(path)).collect();
         let parsed: Vec<ReadFile> = naming
             .par_iter()
             .filter_map(|path| {
                 let stamp = files.stamp_of(path)?;
-                let before = among_same_paths.and_then(|last| last.by_file.get(*path));
                 let unchanged = last.filter(|last| last.read_from.get(*path) == Some(&stamp));
                 let held = unchanged.and_then(|last| last.held.get(*path)).cloned();
-                let (references, held, alike) = match before.filter(|_| unchanged.is_some()) {
-                    Some(references) => (references.clone(), held, true),
+                match unchanged.and_then(|last| last.by_file.get(*path)) {
+                    Some(references) => Some(ReadFile {
+                        file: (*path).clone(),
+                        stamp,
+                        held,
+                        references: references.clone(),
+                    }),
                     None => {
                         let bytes = held.or_else(|| files.get(path))?;
-                        let (read, held): (Arc<[Reference]>, _) = if is_model(path) {
-                            (pictures_of(path, &bytes, files).into(), None)
-                        } else {
-                            let text = std::str::from_utf8(&bytes).ok()?;
-                            let read = registry.references(reader, path, text).into();
-                            (read, Some(bytes))
-                        };
-                        let alike = before.is_some_and(|before| named(before) == named(&read));
-                        (read, held, alike)
+                        ReadFile::of(reader, path, (stamp, bytes))
                     }
-                };
-                Some(ReadFile {
-                    file: (*path).clone(),
-                    stamp,
-                    held,
-                    references,
-                    alike,
-                })
+                }
             })
             .collect();
-        let naming = match among_same_paths {
-            Some(last) if parsed.iter().all(|read| read.alike) => last.naming,
-            _ => NAMINGS.fetch_add(1, Ordering::Relaxed) + 1,
+        let alike = |last: &&ContentUsages| {
+            last.by_file.len() == parsed.len() && parsed.iter().all(|read| last.names_alike(read))
         };
+        let naming = last.filter(alike).map(|last| last.naming);
         let mut usages = ContentUsages {
             paths_revision: files.paths_revision(),
-            naming,
+            naming: naming.unwrap_or_else(new_naming),
             ..ContentUsages::default()
         };
-        for ReadFile {
-            file,
-            stamp,
-            held,
-            references,
-            ..
-        } in parsed
-        {
-            if let Some(held) = held {
-                usages.held.insert(file.clone(), held);
-            }
-            for reference in references.iter() {
-                let row_of = match reference.kind {
-                    LeafKind::Row(table) if rules::lists(table) => Some(table),
-                    _ => None,
-                };
-                let usage = ContentUsage {
-                    file: file.clone(),
-                    pointer: reference.pointer.clone(),
-                    key: reference.key,
-                    known: reference.known,
-                    row_of,
-                    in_text: reference.in_text.clone(),
-                };
-                let named = match reference.kind {
-                    LeafKind::Row(_) | LeafKind::Unknown => &mut usages.content,
-                    LeafKind::Asset | LeafKind::Folder => &mut usages.media,
-                };
-                // A word may be a row of several tables, so a row goes by its place among them.
-                let path = match row_of {
-                    Some(table) => rules::path_of(table, &reference.value),
-                    None => reference.value.clone(),
-                };
-                named.entry(path).or_default().push(usage);
-            }
-            usages.read_from.insert(file.clone(), stamp);
-            usages.by_file.insert(file, references);
+        for read in parsed {
+            let file = read.file.clone();
+            usages.put(&file, Some(read));
         }
         usages
+    }
+
+    /// These usages with what `files` hold at `changed` read in place of what stood there: none
+    /// where that names all it did where it did. What a file still to be written names, as an area's
+    /// scene is until something asks for its bytes, `unwritten` tells.
+    pub fn following(
+        &self,
+        reader: &FolderReader,
+        files: &ProjectFiles,
+        changed: &[String],
+        unwritten: impl Fn(&str) -> Option<Arc<[Reference]>>,
+    ) -> Option<ContentUsages> {
+        let read = |file: &str| {
+            let stamp = files.stamp_of(file)?;
+            if files.is_written(file) {
+                return ReadFile::of(reader, file, (stamp, files.get(file)?));
+            }
+            let references = unwritten(file)?;
+            Some(ReadFile {
+                file: file.to_owned(),
+                stamp,
+                held: None,
+                references,
+            })
+        };
+        let changed = changed.iter().filter(|file| names_any(file));
+        let read = changed.map(|file| (file, read(file)));
+        let differs = |(file, read): &(&String, Option<ReadFile>)| {
+            let names = read.as_ref().map_or(&[][..], |read| &*read.references);
+            self.of_file(file) != names
+        };
+        let read: Vec<(&String, Option<ReadFile>)> = read.filter(differs).collect();
+        if read.is_empty() {
+            return None;
+        }
+        let mut usages = ContentUsages {
+            paths_revision: files.paths_revision(),
+            ..self.clone()
+        };
+        for (file, read) in read {
+            if !read.as_ref().is_some_and(|read| self.names_alike(read)) {
+                usages.naming = new_naming();
+            }
+            usages.put(file, read);
+        }
+        Some(usages)
+    }
+
+    /// Whether `read` names what its file did when these were read.
+    fn names_alike(&self, read: &ReadFile) -> bool {
+        let before = self.by_file.get(&read.file);
+        before.is_some_and(|before| named(before) == named(&read.references))
+    }
+
+    /// Holds `read` as what `file` names in place of what it named before, or that it names
+    /// nothing.
+    fn put(&mut self, file: &str, read: Option<ReadFile>) {
+        self.read_from.remove(file);
+        self.held.remove(file);
+        let mut named: BTreeMap<Named, Vec<ContentUsage>> = BTreeMap::new();
+        let before = self.by_file.remove(file);
+        for reference in before.iter().flat_map(|references| references.iter()) {
+            named.entry(Named::by(reference)).or_default();
+        }
+        if let Some(read) = read {
+            for reference in read.references.iter() {
+                let usage = ContentUsage {
+                    file: file.to_owned(),
+                    pointer: reference.pointer.clone(),
+                    key: reference.key,
+                    row_of: row_of(reference),
+                    in_text: reference.in_text.clone(),
+                };
+                named.entry(Named::by(reference)).or_default().push(usage);
+            }
+            if let Some(held) = read.held {
+                self.held.insert(file.to_owned(), held);
+            }
+            self.read_from.insert(file.to_owned(), read.stamp);
+            self.by_file.insert(file.to_owned(), read.references);
+        }
+        for (Named { media, path }, usages) in named {
+            let named = if media {
+                &mut self.media
+            } else {
+                &mut self.content
+            };
+            let places = named.entry(path.clone()).or_default();
+            let from = places.partition_point(|place| *place.file < *file);
+            let to = places.partition_point(|place| *place.file <= *file);
+            if places[from..to] == usages[..] {
+                continue;
+            }
+            let places = Arc::make_mut(places);
+            places.splice(from..to, usages);
+            if places.is_empty() {
+                named.remove(&path);
+            }
+        }
     }
 
     /// What `file`, one of JSON, held when these usages were read.
@@ -205,9 +299,10 @@ impl ContentUsages {
         self.held.get(file)
     }
 
-    /// Whether these usages name the same files and media from the same files as `other`.
+    /// Whether these usages name the same files and media from the same files as `other`, in a
+    /// folder of the same paths.
     pub fn name_as(&self, other: &ContentUsages) -> bool {
-        self.naming == other.naming
+        self.naming == other.naming && self.paths_revision == other.paths_revision
     }
 
     /// What `file` names, in the order it does.
@@ -232,11 +327,30 @@ impl ContentUsages {
     }
 
     pub(crate) fn of_content(&self, path: &str) -> &[ContentUsage] {
-        self.content.get(path).map_or(&[], Vec::as_slice)
+        self.content
+            .get(path)
+            .map_or(&[], |places| places.as_slice())
     }
 
     pub(crate) fn of_media(&self, path: &str) -> &[ContentUsage] {
-        self.media.get(path).map_or(&[], Vec::as_slice)
+        self.media.get(path).map_or(&[], |places| places.as_slice())
+    }
+}
+
+fn new_naming() -> u64 {
+    NAMINGS.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Whether the file at `path` may name content or media.
+fn names_any(path: &str) -> bool {
+    registry().names_content(path) || is_model(path)
+}
+
+/// The table the row `reference` names is of, where it names one.
+fn row_of(reference: &Reference) -> Option<&'static str> {
+    match reference.kind {
+        LeafKind::Row(table) if rules::lists(table) => Some(table),
+        _ => None,
     }
 }
 
@@ -245,12 +359,11 @@ pub(crate) fn is_model(path: &str) -> bool {
     AssetKind::of(path) == Some(AssetKind::Model)
 }
 
-fn pictures_of(model: &str, bytes: &[u8], files: &ProjectFiles) -> Vec<Reference> {
+fn pictures_of(model: &str, bytes: &[u8]) -> Vec<Reference> {
     let images = media::images_named(model, bytes).into_iter();
     images
         .map(|(index, picture)| Reference {
             kind: LeafKind::Asset,
-            known: files.contains(&picture),
             value: picture,
             pointer: format!("/images/{index}/uri"),
             key: false,

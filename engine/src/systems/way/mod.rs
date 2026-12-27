@@ -27,7 +27,7 @@ pub type WayId = ContentId<WayDef>;
 pub fn content(registry: &mut ContentRegistry) {
     registry
         .file::<WayDef>()
-        .hook(LoadStep::Across, check_kinds);
+        .judges(LoadStep::Across, check_kinds);
 }
 
 /// The narrowest and the widest a way is.
@@ -87,7 +87,6 @@ impl ContentFile for WayDef {
     const TABLE: &'static str = "way";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
-    const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         check_width("/width", self.width, cx);

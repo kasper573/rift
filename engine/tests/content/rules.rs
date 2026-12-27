@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use engine::core::content::{
-    ErrorPlace, LoadPurpose, LoadWarnings, RULES_FILE, SETTINGS_FILE, fields_file, load_making,
-    version,
+    ErrorPlace, LoadPurpose, LoadWarnings, MadeBefore, RULES_FILE, SETTINGS_FILE, fields_file,
+    load_making, version,
 };
 use engine::systems::skill::{Rank, SkillDef, SkillStat};
 use serde_json::{Value, json};
@@ -192,7 +192,7 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
         version::build(),
         "the game did not load",
         LoadPurpose::Check,
-        None,
+        MadeBefore::default(),
         |_| None,
     )
     .unwrap_or_else(|report| panic!("{report}"));

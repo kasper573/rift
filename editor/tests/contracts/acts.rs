@@ -4,7 +4,7 @@ use editor::app::Editor;
 use editor::deletion;
 use editor::lists;
 use editor::project::watch::FolderChange;
-use editor::project::{ContentEdit, FileBytes, RowSelection};
+use editor::project::{ContentEdit, RowSelection};
 use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
 use engine::core::content::{ContentFile, default_file, fields_file};
@@ -377,7 +377,7 @@ fn what_named_a_deleted_thing_can_name_another_instead_where_the_game_takes_it()
 }
 
 #[test]
-fn deleting_leaves_a_file_changed_on_disk_since_it_was_read_alone() {
+fn deleting_goes_by_a_file_as_another_program_just_left_it() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
     let root = editor.project.as_ref().expect("a project").root.clone();
@@ -392,13 +392,12 @@ fn deleting_leaves_a_file_changed_on_disk_since_it_was_read_alone() {
     let project = editor.project.as_mut().expect("a project");
     project.outside_changes(FolderChange::Files(vec![file.clone()]));
 
-    let told = support::delete(&mut editor, vec![path("npc", "orc")]).expect("why it stays");
+    support::delete(&mut editor, vec![path("npc", "orc")]);
 
-    assert!(told.text.contains("changed"), "{}", told.text);
-    assert_eq!(
-        support::files(&mut editor).get(&file),
-        Some(FileBytes::from(changed))
-    );
+    let left = support::files(&mut editor).get(&file).expect("the scene");
+    let left = String::from_utf8_lossy(&left).into_owned();
+    assert!(left.contains(&path("npc", "ghost")), "{left}");
+    assert!(!left.contains(&path("npc", "orc")), "{left}");
 }
 
 #[test]

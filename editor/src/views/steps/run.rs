@@ -200,7 +200,7 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
     Some(match kind {
         AREA_RUNNER => {
             let area = content.by_path::<AreaDef>(key)?;
-            let placed = area::placed(content, area);
+            let placed = area::laid(content, area);
             let node = scene_graph::node_pointer(pointer);
             let object = placed
                 .iter()
@@ -220,14 +220,16 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
             }
         }
         OBJECT_RUNNER | RunnerKind::ANY => return None,
-        kind => owner(
-            title_of_file(key),
-            OwnerRow {
+        kind => {
+            let held = content.table_named(table)?;
+            let row = OwnerRow {
                 kind,
-                row: content.table_named(table)?.raw_of(key)?,
+                table: held.name(),
+                row: held.raw_of(key)?,
                 object: None,
-            },
-        ),
+            };
+            owner(title_of_file(key), row)
+        }
     })
 }
 
@@ -964,7 +966,7 @@ fn sync_with_content(editor: &mut Editor) {
     let generation = editor
         .project
         .as_ref()
-        .map_or(0, |project| project.generation);
+        .map_or(0, |project| project.content_generation);
     let views = &mut editor.views.steps;
     if views
         .run
@@ -978,7 +980,7 @@ fn sync_with_content(editor: &mut Editor) {
 fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<StepsRun, String> {
     let project = editor.project.as_ref().ok_or("no project")?;
     let content = project.content.clone().ok_or("the folder does not load")?;
-    let generation = project.generation;
+    let generation = project.content_generation;
     let (area_id, near) = area_for(&content, owner).ok_or("no area to run in")?;
     let clock = WallClock {
         now: NOON,
@@ -1112,7 +1114,7 @@ fn area_for(content: &Content, owner: &RunOwner) -> Option<(AreaId, Pos<Meters>)
         OBJECT_RUNNER if owner.row.object.is_none() => Some((spawn.area, spawn.at)),
         AREA_RUNNER | OBJECT_RUNNER => {
             let area: AreaId = owner.row.id();
-            let placed = area::placed(content, area);
+            let placed = area::laid(content, area);
             let near = match (owner.row.kind, owner.row.object) {
                 (OBJECT_RUNNER, Some(index)) => match &placed.get(index as usize)?.module {
                     LaidModule::Object(object) => object.shape.bounds().center(),
@@ -1123,7 +1125,9 @@ fn area_for(content: &Content, owner: &RunOwner) -> Option<(AreaId, Pos<Meters>)
             Some((area, near))
         }
         NPC_RUNNER => {
-            let home = area::residence(content, owner.row.id()).unwrap_or(spawn);
+            let home = area::residences(content)
+                .remove(&owner.row.id())
+                .unwrap_or(spawn);
             Some((home.area, home.at))
         }
         _ => Some((spawn.area, spawn.at)),

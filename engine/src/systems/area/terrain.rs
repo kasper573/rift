@@ -378,7 +378,6 @@ impl ContentFile for TerrainDef {
     const TABLE: &'static str = "terrain";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
-    const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.range(

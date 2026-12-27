@@ -902,7 +902,7 @@ fn a_new_building_is_a_whole_house() {
 }
 
 #[test]
-fn a_new_thing_shows_from_its_defaults_while_the_game_is_read_and_a_wait_says_why() {
+fn a_new_thing_shows_while_the_game_is_read_and_one_that_lacks_something_says_what() {
     let scratch = tempfile::tempdir().expect("scratch");
     let blessed = json!({ "name": "Blessed", "icon": "icons/halo.png", "kind": "buff" });
     let game = street_with_openings()
@@ -941,13 +941,17 @@ fn a_new_thing_shows_from_its_defaults_while_the_game_is_read_and_a_wait_says_wh
         assert!(stands(&drawn), "{table} stays: {drawn:?}");
     }
 
-    let guard = rows::new_file(&mut editor, "npc", "Guard").expect("made");
-    let wall = rows::new_file(&mut editor, "wall", "Trial").expect("made");
     let haste = path("status_effect", "haste");
     let mut edit = ContentEdit::new("New haste");
     let fields = json!({ "name": "Haste", "icon": "icons/halo.png", "kind": "buff" });
     edit.write(fields_file(&haste), fields.to_string().into_bytes().into());
     assert!(editor.apply(edit));
+    let drawn = beside(&mut editor, "status_effect", &haste);
+    let shown = drawn.any(|text| text == "Players will read");
+    assert!(shown, "one that starts from no default: {drawn:?}");
+
+    let guard = rows::new_file(&mut editor, "npc", "Guard").expect("made");
+    let wall = rows::new_file(&mut editor, "wall", "Trial").expect("made");
     for (table, thing, said) in [
         ("npc", &guard, "Needs a look."),
         (
@@ -955,7 +959,6 @@ fn a_new_thing_shows_from_its_defaults_while_the_game_is_read_and_a_wait_says_wh
             &wall,
             "Needs something to be made of and a thickness.",
         ),
-        ("status_effect", &haste, "Still reading it"),
     ] {
         let drawn = beside(&mut editor, table, thing);
         assert!(

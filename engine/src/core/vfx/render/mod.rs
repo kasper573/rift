@@ -116,6 +116,14 @@ pub fn compiled_shader(world: &World, shader: VfxShaderId) -> Option<Handle<Shad
         .cloned()
 }
 
+/// Whether what draws with `shader` in this world draws with it as `content` compiled it: the
+/// shaders follow the content into the world a frame behind it.
+pub fn shader_ready(world: &World, content: &Content, shader: VfxShaderId) -> bool {
+    let compiled = &content.built::<CompiledVfxShaders>().0;
+    let compiled = compiled.get(&shader).map(|compiled| named(compiled.name()));
+    compiled.is_some() && compiled_shader(world, shader) == compiled
+}
+
 #[derive(Resource, Default)]
 struct VfxShaders {
     by_id: HashMap<VfxShaderId, Handle<Shader>>,

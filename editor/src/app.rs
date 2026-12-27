@@ -690,17 +690,12 @@ impl Editor {
         applied.is_ok()
     }
 
-    /// Applies `edit`, or gives why it was refused, for its caller to tell. An edit that must wait for the folder's loads
-    /// to be in is applied once they are, the editor waiting for them. One whose check reads more
-    /// than a frame can afford is applied unchecked: the load after it takes it back, and
-    /// says so, when the folder doesn't load with it.
+    /// Applies `edit`, or gives why it was refused, for its caller to tell. One made while the
+    /// editor waits for the folder's loads is applied once they are in. One whose check reads more
+    /// than a frame can afford is applied unchecked: the load after it takes it back, and says so,
+    /// when the folder doesn't load with it.
     pub fn try_apply(&mut self, edit: ContentEdit) -> Result<(), String> {
-        let waits = self.busy.is_busy()
-            || self
-                .project
-                .as_ref()
-                .is_some_and(|project| project.waits_on_load(&edit));
-        if waits {
+        if self.busy.is_busy() {
             self.when_settled(edit.label.clone(), move |editor| {
                 editor.apply(edit);
             });
@@ -712,12 +707,7 @@ impl Editor {
             camera: self.views.camera_state(),
         };
         let prepared = match &mut self.project {
-            Some(project) => {
-                if edit.changes.iter().any(|change| change.bytes.is_none()) {
-                    project.settle();
-                }
-                project.prepare(edit)
-            }
+            Some(project) => project.prepare(edit),
             None => return Err("no folder is open".to_owned()),
         };
         let prepared = match prepared {

@@ -1,11 +1,12 @@
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use engine::core::content::files::without_extension;
 use engine::core::content::{
     AnyTable, Content, ContentFile, ContentId, ContentScope, FolderReader, RULES_FILE, ReadRow,
-    ReadSoFar, SETTINGS, SETTINGS_FILE, Unreadable, default_file, fields_file, table_of,
+    ReadSoFar, RowNames, SETTINGS, SETTINGS_FILE, Unreadable, WholeRow, default_file, fields_file,
+    table_of,
 };
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::{self, GameSettings};
@@ -32,23 +33,30 @@ struct Typed {
     loaded: Option<LoadedRows>,
 }
 
-/// The content loaded last, and the files it was loaded from: a file asked for whose files
-/// stand as they did then is read from it rather than from the file. Taken whole at a load,
-/// it costs a load nothing however large the game.
+/// The content in hand, and the files it holds the game of: a file asked for whose files stand as
+/// they did then is read from it rather than from the file. Taken whole, it costs nothing however
+/// large the game.
 struct LoadedRows {
     files: ProjectFiles,
     content: Content,
     /// Whether the ids its rows hold are those the reader reads files with.
     same_ids: bool,
+    /// The files that call things otherwise since.
+    renaming: HashSet<String>,
 }
 
 impl LoadedRows {
-    fn read_by(reader: &FolderReader, files: ProjectFiles, content: Content) -> LoadedRows {
-        let same_ids = ContentScope::of(&content).same_ids(reader.scope());
+    fn read_by(
+        (reader, now): (&FolderReader, &ProjectFiles),
+        files: ProjectFiles,
+        content: Content,
+    ) -> LoadedRows {
+        let scope = ContentScope::of(&content);
         LoadedRows {
+            same_ids: scope.same_ids(reader.scope()),
+            renaming: renaming(&scope, reader, now.changed_since(&files)),
             files,
             content,
-            same_ids,
         }
     }
 }
@@ -64,6 +72,8 @@ type ReadFile = (String, Option<FileStamp>);
 struct Kept {
     read: Read,
     from: Vec<ReadFile>,
+    /// What the row read names, where what read it told.
+    names: Option<Arc<RowNames>>,
 }
 
 impl Kept {
@@ -120,6 +130,7 @@ impl TypedFiles {
                     Kept {
                         read: read.clone(),
                         from: stamps_of(&typed.reader, files, path),
+                        names: None,
                     },
                 );
                 return Some(read);
@@ -170,6 +181,7 @@ impl TypedFiles {
                     .unwrap_or_else(|| Kept {
                         read: kept_read(read(&typed.reader)),
                         from: stamps_of(&typed.reader, files, path),
+                        names: None,
                     });
                 typed.read.insert(key.clone(), kept);
             }
@@ -180,26 +192,52 @@ impl TypedFiles {
         })
     }
 
-    /// Takes `content`, loaded whole from `files`, as what the reads of its files are taken
-    /// from while those stand as they did.
+    /// Takes `content`, which holds the game of `files` whole, as what the reads of its files are
+    /// taken from while those stand as they did.
     pub(super) fn loaded(&self, files: &ProjectFiles, content: Content) {
         let replaced = self.with(files, |typed| {
-            let loaded = LoadedRows::read_by(&typed.reader, files.clone(), content);
+            let loaded = LoadedRows::read_by((&typed.reader, files), files.clone(), content);
             typed.loaded.replace(loaded)
         });
         super::drop_in_background(replaced);
     }
 
-    /// Keeps `rows`, read whole from `files` by a check, as the reads of their files.
-    pub(super) fn keep(&self, files: &ProjectFiles, rows: Vec<ReadRow>) {
+    /// Keeps `rows`, each as `files` hold its files, as the reads of those, with what it names
+    /// where that is known.
+    pub(super) fn keep(
+        &self,
+        files: &ProjectFiles,
+        rows: impl IntoIterator<Item = (ReadRow, Option<Arc<RowNames>>)>,
+    ) {
         self.with(files, |typed| {
-            for row in rows {
+            for (row, names) in rows {
                 let from = stamps_of(&typed.reader, files, &row.path);
                 typed.read.entry((row.row_type, row.path)).or_insert(Kept {
                     read: Ok(row.row),
                     from,
+                    names,
                 });
             }
+        })
+    }
+
+    /// The rows of those of `things`, content files by their paths, that were read already as
+    /// `files` hold them, and are known by what they name.
+    pub(super) fn held(&self, files: &ProjectFiles, things: &BTreeSet<String>) -> Vec<WholeRow> {
+        self.with(files, |typed| {
+            let held = things.iter().filter_map(|path| {
+                let row_type = typed.reader.row_type(path)?;
+                let kept = typed.read.get(&(row_type, path.clone()))?;
+                Some(WholeRow {
+                    names: kept.names.clone()?,
+                    read: ReadRow {
+                        path: path.clone(),
+                        row_type,
+                        row: kept.read.clone().ok()?,
+                    },
+                })
+            });
+            held.collect()
         })
     }
 
@@ -243,14 +281,22 @@ impl TypedFiles {
                         HashMap::new(),
                     ),
                 };
+                let renaming = last.as_ref().map_or_else(HashSet::new, |last| {
+                    let changed = files.changed_since(&last.files);
+                    renaming(last.reader.scope(), &reader, changed)
+                });
                 let stale: Vec<Kept> = read
-                    .extract_if(|_, kept| !kept.holds(files))
+                    .extract_if(|(_, path), kept| {
+                        !kept.holds(files) || names_any(&reader, files, path, &renaming)
+                    })
                     .map(|(_, kept)| kept)
                     .collect();
                 let loaded = last
                     .as_mut()
                     .and_then(|last| last.loaded.take())
-                    .map(|loaded| LoadedRows::read_by(&reader, loaded.files, loaded.content));
+                    .map(|loaded| {
+                        LoadedRows::read_by((&reader, files), loaded.files, loaded.content)
+                    });
                 super::drop_in_background((last, stale));
                 at.insert(Typed {
                     files: files.clone(),
@@ -272,9 +318,12 @@ impl Typed {
         let loaded = self.loaded.as_ref().filter(|loaded| loaded.same_ids)?;
         let row = loaded.content.read_row(row_type, path)?;
         let from = stamps_of(&self.reader, files, path);
-        (stamps_of(&self.reader, &loaded.files, path) == from).then_some(Kept {
+        let holds = stamps_of(&self.reader, &loaded.files, path) == from
+            && !names_any(&self.reader, files, path, &loaded.renaming);
+        holds.then_some(Kept {
             read: Ok(row),
             from,
+            names: None,
         })
     }
 }
@@ -305,9 +354,52 @@ fn kept_read<T: Any + Send + Sync>(read: Result<T, Unreadable>) -> Read {
     }
 }
 
-/// The version of every file the content at `path` is read from, those it is laid over and those
-/// that call what its texts name among them: the rules, for the word of a row they list.
+/// `changed`, the files that differ since `was` was the scope of the project's paths, where any of
+/// them calls a thing otherwise than it did then: none where every text reads as it read.
+fn renaming(was: &ContentScope, reader: &FolderReader, changed: Vec<String>) -> HashSet<String> {
+    if changed.is_empty() || reader.calls_alike(was, &changed) {
+        return HashSet::new();
+    }
+    changed.into_iter().collect()
+}
+
+/// Whether a text of the content at `path` names a thing one of `files_renaming` says the name of.
+fn names_any(
+    reader: &FolderReader,
+    files: &ProjectFiles,
+    path: &str,
+    files_renaming: &HashSet<String>,
+) -> bool {
+    !files_renaming.is_empty()
+        && files_read(reader, files, path)
+            .into_iter()
+            .filter(|file| systems::registry().names_content(file))
+            .any(|file| {
+                let bytes = files.get(&file);
+                let text = bytes
+                    .as_ref()
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok());
+                text.is_some_and(|text| {
+                    let named = reader.scope().names_read_from(text);
+                    named.iter().any(|file| files_renaming.contains(file))
+                })
+            })
+}
+
+/// The version of every file the content at `path` is read from.
 fn stamps_of(reader: &FolderReader, files: &ProjectFiles, path: &str) -> Vec<ReadFile> {
+    files_read(reader, files, path)
+        .into_iter()
+        .map(|file| {
+            let stamp = files.stamp_of(&file);
+            (file, stamp)
+        })
+        .collect()
+}
+
+/// Every file the content at `path` is read from, those it is laid over among them: the rules, for
+/// the word of a row they list.
+fn files_read(reader: &FolderReader, files: &ProjectFiles, path: &str) -> Vec<String> {
     let table = match path {
         SETTINGS_FILE => Some(SETTINGS),
         path => table_of(path),
@@ -319,20 +411,5 @@ fn stamps_of(reader: &FolderReader, files: &ProjectFiles, path: &str) -> Vec<Rea
     from.extend(base.map(fields_file));
     from.extend(table.map(default_file));
     from.extend(table.is_none().then(|| RULES_FILE.to_owned()));
-    let texts = from
-        .iter()
-        .filter(|file| systems::registry().names_content(file));
-    let names = texts.filter_map(|file| {
-        let bytes = files.get(file)?;
-        let text = std::str::from_utf8(&bytes).ok()?;
-        Some(reader.scope().names_read_from(text))
-    });
-    let names: Vec<String> = names.flatten().collect();
-    from.extend(names);
-    from.into_iter()
-        .map(|file| {
-            let stamp = files.stamp_of(&file);
-            (file, stamp)
-        })
-        .collect()
+    from
 }

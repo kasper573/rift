@@ -234,7 +234,7 @@ pub struct SightWall {
 }
 
 /// What an area holds over its ground.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Storeys {
     pub buildings: Vec<AreaBuilding>,
     building_index: Option<SpatialIndex>,

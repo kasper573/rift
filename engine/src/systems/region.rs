@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bevy_ecs::prelude::*;
 use geo::{
-    Area as _, BooleanOps, Contains, Coord, Intersects, LineString, MultiLineString, MultiPolygon,
-    Polygon, Validation,
+    Area as _, BooleanOps, Contains, Coord, Intersects, Line, LineString, MultiLineString,
+    MultiPolygon, Polygon, RemoveRepeatedPoints,
 };
 use rayon::prelude::*;
 use schemars::JsonSchema;
@@ -793,7 +793,27 @@ pub fn check_inside(content: &Content) -> Vec<(AreaId, &'static str, ContentProb
 /// Whether `border` is a ring round some ground that never crosses itself.
 pub(crate) fn encloses(border: &[Pos<Meters>]) -> bool {
     let polygon = polygon(border);
-    border.len() >= 3 && polygon.is_valid() && polygon.unsigned_area() > 0.0
+    let ring = polygon.exterior();
+    let corners = ring.remove_repeated_points().0.len();
+    corners > 3
+        && ring.coords().all(|at| at.x.is_finite() && at.y.is_finite())
+        && polygon.unsigned_area() > 0.0
+        && !crosses_itself(ring)
+}
+
+/// Whether two sides of `ring` meet other than where one ends and the other begins.
+fn crosses_itself(ring: &LineString<f64>) -> bool {
+    let span = |side: &Line<f64>| (side.start.x.min(side.end.x), side.start.x.max(side.end.x));
+    // geo's own validation compares every side with every other, which a border of hundreds of
+    // sides makes dear: in order from the left, a side meets only those that begin before it ends.
+    let mut sides: Vec<Line<f64>> = ring.lines().collect();
+    sides.sort_by(|one, other| span(one).0.total_cmp(&span(other).0));
+    sides.iter().enumerate().any(|(at, side)| {
+        let within = |other: &&Line<f64>| span(other).0 <= span(side).1;
+        let near = sides[at + 1..].iter().take_while(within);
+        near.filter(|other| side.start != other.end && side.end != other.start)
+            .any(|other| side.intersects(other))
+    })
 }
 
 /// The spot inside `polygon` farthest from its border, found to a thousandth of its span.

@@ -1,5 +1,6 @@
 pub mod asset;
 pub mod based;
+mod built;
 pub mod bundle;
 mod called;
 pub mod check;
@@ -13,6 +14,7 @@ pub mod locate;
 mod making;
 pub mod mark;
 pub mod media;
+mod named;
 pub mod needed;
 pub mod ordered;
 pub mod over;
@@ -33,6 +35,7 @@ pub mod version;
 
 pub use asset::{AssetKind, AudioRef, ClipFolder, FileSize, ImageRef, ModelRef};
 pub use based::{DefaultFor, How, Laid, Layer, Lays, Sources, laid_as_group, laid_as_value};
+pub use built::{BuiltOfRows, ToldPieces, pieces_of};
 pub use bundle::{Bundle, PartSpec, Parts, StoredPart};
 pub use called::PlacesOf;
 pub use check::{RowCheck, RowError};
@@ -49,12 +52,13 @@ pub use id::{
 pub use identity::{BASED_ON, FileNames, Filed, Header, RowPlace, identified};
 pub use load::{
     BundlePartLists, CheckedFiles, ContentFolder, ContentRegistry, FileHash, FileHashes,
-    FileVersion, FileWriter, FilesystemFolder, FolderEntry, JsonPart, LoadFlaws, LoadPurpose,
-    LoadStep, LoadWarnings, Loading, MemoryFolder, Reference, SettingsFile, entries_in, load,
-    load_again, pointer_of, write, write_into, write_laid,
+    FileVersion, FileWriter, FilesystemFolder, FolderEntry, Followed, JsonPart, LoadFlaws,
+    LoadPurpose, LoadStep, LoadWarnings, Loading, MemoryFolder, Reference, SettingsFile, WholeRow,
+    entries_in, load, load_again, pointer_of, write, write_into, write_laid,
 };
-pub use making::{SpareDefault, load_around, load_making};
+pub use making::{MadeBefore, SpareDefault, load_around, load_making};
 pub use mark::{SchemaMark, called, keyed_by};
+pub use named::RowNames;
 pub use needed::NEEDED;
 pub use ordered::InOrder;
 pub use over::{Over, OverError, Said};

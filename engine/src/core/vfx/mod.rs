@@ -24,10 +24,12 @@ pub use shader::{
 };
 pub use stage::{MovingShape, ShaderPass, Stage, StageKind, StageSpec, Stages};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::core::content::SchemaMark;
 use crate::core::math::PosSchema;
+use std::sync::OnceLock;
+
 use bevy_ecs::entity::MapEntities;
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
@@ -35,8 +37,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, ContentRegistry, InOrder, Laid, LoadStep,
-    Loading, RowCheck, RowError, serial,
+    BuiltOfRows, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, InOrder, Laid,
+    LoadStep, Loading, RowCheck, RowError, pieces_of, serial,
 };
 use crate::core::geometry::PlacedShape;
 use crate::core::math::{Pos, Rgba};
@@ -59,12 +61,20 @@ const NEAREST_SHADOW: f64 = 0.02;
 /// The narrowest an aura may be, in metres.
 const NARROWEST_AURA: f64 = 0.1;
 
-pub fn content(registry: &mut ContentRegistry) {
+/// `plays` tell every effect the game's things play.
+pub fn content(registry: &mut ContentRegistry, plays: &'static [PlaysVfx]) {
     registry
         .file::<VfxDef>()
         .bundle::<VfxShaderDef>()
-        .hook(LoadStep::Files, shader::compile_all)
-        .hook(LoadStep::Across, check_all);
+        .builds(LoadStep::Files, shader::compile_all)
+        .builds(LoadStep::Files, move |loading| {
+            let found = OnceLock::new();
+            loading.built(PlayedSites { plays, found });
+        })
+        .judges(LoadStep::Across, check_all)
+        .judges(LoadStep::Across, move |loading| {
+            check_played(loading, plays);
+        });
 }
 
 /// A visual effect: a stack of layers played together on one site, and what whoever plays it may
@@ -364,7 +374,6 @@ impl ContentFile for VfxDef {
     const TABLE: &'static str = "effect";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
-    const ROW_ALONE: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
         check.at_least("/lasts", f64::from(self.lasts.0), SHORTEST_RUN, "seconds");
@@ -445,46 +454,87 @@ pub fn check_site_layers(def: &VfxDef, site: SiteKind, pointer: &str, check: &mu
     }
 }
 
-/// Built into content: the kinds of site each effect is played on, by whatever plays it.
-#[derive(Clone, Default)]
-pub struct PlayedSites(HashMap<VfxId, Vec<SiteKind>>);
+/// An effect something of the game plays.
+pub struct PlayedVfx {
+    pub effect: VfxId,
+    /// The kinds of site it is played on.
+    pub sites: Vec<SiteKind>,
+    /// What plays it, as its errors say: none where whatever plays it tells its own.
+    pub by: Option<String>,
+}
+
+impl PlayedVfx {
+    pub fn by(by: &str, effect: VfxId, sites: &[SiteKind]) -> PlayedVfx {
+        PlayedVfx {
+            effect,
+            sites: sites.to_vec(),
+            by: Some(by.to_owned()),
+        }
+    }
+}
+
+/// Tells every effect that the things of one kind play.
+pub type PlaysVfx = fn(&Content) -> Vec<PlayedVfx>;
+
+/// The effects that effects play on the actors inside them.
+pub fn plays(content: &Content) -> Vec<PlayedVfx> {
+    let effects = content.table::<VfxDef>().iter();
+    let plays = effects.filter_map(|(id, def)| {
+        let by = format!("{} on the actors inside it", id.path(content));
+        Some(PlayedVfx::by(
+            &by,
+            def.on_actors_inside?,
+            &[SiteKind::Actor],
+        ))
+    });
+    plays.collect()
+}
+
+/// The kinds of site each effect is played on, by whatever plays it: found once something asks.
+pub struct PlayedSites {
+    plays: &'static [PlaysVfx],
+    found: OnceLock<HashMap<VfxId, BTreeSet<SiteKind>>>,
+}
 
 impl PlayedSites {
     /// The kinds of site the game `content` is of plays `vfx` on: none for one nothing plays.
-    pub fn of(content: &Content, vfx: VfxId) -> &[SiteKind] {
-        let played = content.try_built::<PlayedSites>();
-        played
-            .and_then(|played| played.0.get(&vfx))
-            .map_or(&[], Vec::as_slice)
+    pub fn of(content: &Content, vfx: VfxId) -> Vec<SiteKind> {
+        let Some(played) = content.try_built::<PlayedSites>() else {
+            return Vec::new();
+        };
+        let sites = played.found(content).get(&vfx).into_iter().flatten();
+        sites.copied().collect()
+    }
+
+    fn found(&self, content: &Content) -> &HashMap<VfxId, BTreeSet<SiteKind>> {
+        self.found.get_or_init(|| {
+            let mut found: HashMap<VfxId, BTreeSet<SiteKind>> = HashMap::new();
+            for played in self.plays.iter().flat_map(|plays| plays(content)) {
+                found.entry(played.effect).or_default().extend(played.sites);
+            }
+            found
+        })
     }
 }
 
-/// Tells that the game plays `vfx` on `sites`.
-pub fn tell_played(loading: &mut Loading, vfx: VfxId, sites: &[SiteKind]) {
-    let content = loading.content();
-    let known = PlayedSites::of(&content, vfx);
-    if sites.iter().all(|site| known.contains(site)) {
-        return;
+impl BuiltOfRows for PlayedSites {
+    fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
+        pieces_of(self.found(content))
     }
-    let played = content.try_built::<PlayedSites>();
-    let mut played = played.cloned().unwrap_or_default();
-    let known = played.0.entry(vfx).or_default();
-    for site in sites {
-        if !known.contains(site) {
-            known.push(*site);
-        }
-    }
-    loading.built(played);
 }
 
-/// Refuses, on the vfx row, a layer that a site of `sites` the vfx is played on, `by` whom,
-/// cannot carry.
-pub fn check_played(loading: &mut Loading, vfx: VfxId, sites: &[SiteKind], by: &str) {
-    tell_played(loading, vfx, sites);
+/// Refuses, on the vfx row, a layer that a site the vfx is played on by any of `plays` can't carry.
+fn check_played(loading: &mut Loading, plays: &[PlaysVfx]) {
     let content = loading.content();
-    let mut check = RowCheck::default();
-    vfx.get(&content).check_sites(sites, by, &mut check);
-    loading.row_errors(vfx, check);
+    for played in plays.iter().flat_map(|plays| plays(&content)) {
+        let Some(by) = played.by else {
+            continue;
+        };
+        let mut check = RowCheck::default();
+        let vfx = played.effect.get(&content);
+        vfx.check_sites(&played.sites, &by, &mut check);
+        loading.row_errors(played.effect, check);
+    }
 }
 
 /// Refuses, at `pointer` of whatever plays it, a play that sets what the effect has no param for,
@@ -519,10 +569,6 @@ pub fn taken(def: &VfxDef) -> String {
 fn check_all(loading: &mut Loading) {
     let content = loading.content();
     for (id, def) in loading.rows::<VfxDef>(&content) {
-        if let Some(inside) = def.on_actors_inside {
-            let by = format!("{} on the actors inside it", id.path(&content));
-            check_played(loading, inside, &[SiteKind::Actor], &by);
-        }
         if def.layers.is_empty() {
             loading.row_warning(
                 id,

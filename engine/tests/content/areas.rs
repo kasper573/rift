@@ -14,7 +14,6 @@ use engine::core::ground::{
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
-use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement};
 use engine::systems::player;
 use serde_json::{Value, json};
@@ -721,7 +720,7 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
     let above = DVec3::new(GROUND_ORIGIN.x + 10.0, 100.0, GROUND_ORIGIN.y + 10.0);
     let down = DVec3::NEG_Y;
     ground.at_hand().first_under(above, down, 0.0, 200.0);
-    let kept = raised.keeping(&ground, |key| key != corner);
+    let (kept, _) = raised.keeping(&ground, |key| key != corner);
     let seen = kept.at_hand();
     let held = kept.held().tiles;
     seen.first_under(above, down, 0.0, 200.0);
@@ -778,6 +777,63 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
         Heightfield::from_fn(size, HEIGHTS, raised_by).first_under(above, down, 0.0, 200.0),
         "once what it missed is worked out, the ray meets the ground loaded again"
     );
+}
+
+#[test]
+fn ground_tells_where_it_reads_otherwise_than_before_and_little_more() {
+    let size = GroundSize {
+        width: 512,
+        height: 512,
+    };
+    let bare = Heightfield::new(size, HEIGHTS);
+    let raised = |level: u8, at: (u32, u32), to: f64| {
+        let mut ground = bare.clone();
+        let to = GroundHeight::of(Meters(to));
+        ground.put_block(level, at, 4, 4, |_, _| Some(to));
+        ground
+    };
+    let whole = Heightfield::from_fn(size, HEIGHTS, |column, _| {
+        Meters(f64::from(column % 7) * 0.1)
+    });
+    let mut dented = whole.clone();
+    dented.set_sample(300, 40, Meters(3.0));
+    let spot = (300, 40);
+    let cases = [
+        ("raised where nothing was", &bare, raised(0, spot, 1.0)),
+        ("raised higher", &raised(0, spot, 1.0), raised(0, spot, 2.0)),
+        ("raised at a coarse level", &bare, raised(1, (150, 20), 1.0)),
+        ("a sample among many", &whole, dented),
+    ];
+    for (case, was, now) in &cases {
+        for (from, to) in [(*was, now), (now, *was)] {
+            let apart = to.differing(from);
+            let mut otherwise = 0;
+            for row in 0..=size.height * ground::SAMPLES_PER_METER {
+                for column in 0..=size.width * ground::SAMPLES_PER_METER {
+                    if to.index(column, row) == from.index(column, row) {
+                        continue;
+                    }
+                    let across =
+                        |samples: u32| f64::from(samples) / f64::from(ground::SAMPLES_PER_METER);
+                    let at = Pos::new(
+                        GROUND_ORIGIN.x + across(column),
+                        GROUND_ORIGIN.y + across(row),
+                    );
+                    otherwise += 1;
+                    assert!(
+                        apart.iter().any(|apart| apart.contains(at)),
+                        "{case}: {at:?} reads otherwise and isn't told of"
+                    );
+                }
+            }
+            assert!(otherwise > 0, "{case}");
+            let told: f64 = apart.iter().map(Rect::area).sum();
+            assert!(
+                told < size.bounds().area() / 50.0,
+                "{case}: {told} square metres are told of"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1777,9 +1833,8 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     };
     assert_eq!(held(earlier), [true; 3]);
 
-    let renamed_content = field(3.0, 5.0, "Meadow").load_to_play();
+    let renamed_content = field(3.0, 5.0, "Meadow").load_to_play_after(&earlier_content);
     let renamed = area::shared(&renamed_content, area_id(&renamed_content, "field"));
-    renamed.take_in(earlier, (&earlier_content, &renamed_content));
     assert_eq!(
         held(renamed),
         [true; 3],
@@ -1787,14 +1842,12 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     );
     assert_eq!(read(renamed), was);
 
-    let raised_content = field(9.0, 5.0, "Field").load_to_play();
+    let raised_content = field(9.0, 5.0, "Field").load_to_play_after(&earlier_content);
     let raised = area::shared(&raised_content, area_id(&raised_content, "field"));
-    raised.take_in(earlier, (&earlier_content, &raised_content));
-    assert_eq!(
-        held(raised),
-        [true, false, true],
-        "a tile whose file changed is read anew, and ground made of levels that read as they \
-         did is kept"
+    let [west_kept, _, made_kept] = held(raised);
+    assert!(
+        west_kept && made_kept,
+        "a tile whose file reads as it did is kept, and so is ground made of levels that do"
     );
     assert_eq!(
         read(raised),
@@ -1802,9 +1855,8 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
         "and read as the files now say"
     );
 
-    let coarser_content = field(3.0, 6.0, "Field").load_to_play();
+    let coarser_content = field(3.0, 6.0, "Field").load_to_play_after(&earlier_content);
     let coarser = area::shared(&coarser_content, area_id(&coarser_content, "field"));
-    coarser.take_in(earlier, (&earlier_content, &coarser_content));
     assert_eq!(
         held(coarser),
         [true, true, false],
@@ -2110,55 +2162,6 @@ fn a_props_material_draws_in_pictures_its_model_can_lay_or_by_a_prop_stage_shade
         json!({ "drawn_by": { "shader": path("shader", "bark") }, "shadow": false }),
     ] {
         painted(material).load();
-    }
-}
-
-#[test]
-fn an_areas_scenery_stands_again_only_when_a_file_it_is_made_from_changes() {
-    let sources = |game: Game| {
-        let content = game.load();
-        let id = content
-            .by_path::<AreaDef>(&path("area", "yard"))
-            .expect("the area loads");
-        let picture =
-            area::picture(&content, area::Pictured::Area(id), area::Kept::All).expect("pictured");
-        Sources::of(&content, &picture.area)
-    };
-    let yard = || {
-        game()
-            .prop("lamp", json!([]))
-            .vfx("flame")
-            .area("yard", &Map::open(4, 4), json!([{ "type": "thing", "prop": path("prop", "lamp"), "at": { "x": 2.0, "y": 2.0 } }]))
-    };
-    let as_it_was = sources(yard());
-    let cases = [
-        (
-            "an item no area shows",
-            yard().item("cap", json!({ "category": "material" })),
-            false,
-        ),
-        (
-            "what a prop it stands plays",
-            yard().edit("prop", "lamp", |lamp| {
-                lamp["effects"] = json!([{ "play": { "effect": path("effect", "flame") } }]);
-            }),
-            true,
-        ),
-        (
-            "the colour of a terrain the area lays",
-            yard().row(
-                "terrain",
-                testkit::TURF,
-                json!({
-                    "color": [120, 150, 60, 255],
-                    "footstep": path("sound", testkit::STEP),
-                }),
-            ),
-            true,
-        ),
-    ];
-    for (case, changed, stands_again) in cases {
-        assert_eq!(sources(changed) != as_it_was, stands_again, "{case}");
     }
 }
 

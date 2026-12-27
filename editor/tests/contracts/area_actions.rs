@@ -600,17 +600,9 @@ fn what_is_placed_does_stands_once_on_its_card() {
     assert_eq!(offered, ["When a round begins", "When a round is cleared"]);
 }
 
-/// Draws the page of the area until it stands on what its files hold now.
-fn stand(window: &mut support::Window, editor: &mut Editor) -> support::Drawn {
-    support::come(&editor.work.clone(), "the scene's document", || {
-        let drawn = window.frame(editor, Vec::new());
-        (!editor.views.area.view(&view_key(&area())).making_doc()).then_some(drawn)
-    })
-}
-
 /// The one list the panel shows whose place ends in `list`.
 fn list_shown(window: &mut support::Window, editor: &mut Editor, list: &str) -> ShownList {
-    stand(window, editor);
+    window.frame(editor, Vec::new());
     let told = window.told(editor);
     let lists = told.thing.expect("the panel tells of its lists").lists;
     let places: Vec<String> = lists.iter().map(|shown| shown.pointer.clone()).collect();
@@ -740,7 +732,7 @@ fn what_becomes_of_a_creature_once_it_is_gone_is_picked_and_its_time_typed_besid
     support::shown(&mut editor, &area());
     let respawn = |editor: &mut Editor| scene_file(editor, &scratch)[0].get("respawn").cloned();
 
-    let drawn = stand(&mut window, &mut editor);
+    let drawn = window.frame(&mut editor, Vec::new());
     let kind = drawn.rect("respawns after").expect("its kind");
     let time = drawn.rect("45").expect("its time");
     assert!(
@@ -751,7 +743,7 @@ fn what_becomes_of_a_creature_once_it_is_gone_is_picked_and_its_time_typed_besid
     window.click(&mut editor, "respawns after");
     window.click(&mut editor, "doesn't respawn");
     assert_eq!(respawn(&mut editor), Some(Value::Null));
-    let drawn = stand(&mut window, &mut editor);
+    let drawn = window.frame(&mut editor, Vec::new());
     assert!(drawn.rect("respawns after").is_none(), "{drawn:?}");
 
     window.click(&mut editor, "doesn't respawn");

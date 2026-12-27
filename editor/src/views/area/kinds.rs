@@ -12,7 +12,6 @@ use engine::systems::area::meant::SaysThing;
 use engine::systems::area::object::StoodOn;
 use engine::systems::area::prop::{PropDef, PropId, PropStance};
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::script::OBJECT_RUNNER;
 use engine::systems::area::{
     self, AreaDef, AreaId, AreaModule, AreaPlace, GroupDef, LifeKind, TerrainDef, TerrainId,
 };
@@ -860,7 +859,7 @@ fn shared_by_copies(
     let own = content.table::<GroupDef>().get(group)?.names();
     let of_group = |placed: &Flattened| placed.chain.first().is_some_and(|(of, _)| *of == group);
     content.ids::<AreaDef>().find_map(|area| {
-        let placed = area::placed(content, area);
+        let placed = area::laid(content, area);
         let first = &placed.iter().find(|placed| of_group(placed))?.origin;
         let brought = |placed: &Flattened| of_group(placed) && placed.origin == *first;
         Some(shared(content, area, &brought, &|name| {
@@ -901,13 +900,8 @@ fn shared(
     let scripts = content.built::<Scripts>();
     let heard = scripts.hearing::<StoodOn>();
     let mut lines = Vec::new();
-    for (index, _) in (area::placed(content, area).iter().enumerate()).filter(|(_, at)| brought(at))
-    {
-        let owner = OwnerRow {
-            kind: OBJECT_RUNNER,
-            row: area.raw(),
-            object: Some(index as u32),
-        };
+    for (index, _) in (area::laid(content, area).iter().enumerate()).filter(|(_, at)| brought(at)) {
+        let owner = OwnerRow::of_object(area, index as u32);
         let may = scripts.may_do(owner);
         for Remembers(memory) in may.reaching::<Remembers>() {
             lines.push(format!(

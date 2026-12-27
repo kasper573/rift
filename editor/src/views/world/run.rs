@@ -145,21 +145,20 @@ impl SpellRun {
     }
 }
 
-/// The preview of the weather at `key`, which the game in hand knows as `loaded`: the area it was
-/// opened from, or the first that uses it, under its chosen spell, and what plays a run of its
-/// spells. All of it is one stop of the Tab key.
-pub(crate) fn preview(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
+/// The preview of the weather at `key`: the area it was opened from, or the first that uses it,
+/// under its chosen spell, and what plays a run of its spells. All of it is one stop of the Tab key.
+pub(crate) fn preview(editor: &mut Editor, ui: &mut Ui, key: &str) {
     tab_stop::group(ui, "a weather's preview", |ui| {
-        stage_and_run(editor, ui, key, loaded);
+        stage_and_run(editor, ui, key);
     });
 }
 
-fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
+fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         not_shown(editor, ui, key);
         return;
     };
-    let Some(id) = content.by_path::<WeatherDef>(loaded) else {
+    let Some(id) = content.by_path::<WeatherDef>(key) else {
         not_shown(editor, ui, key);
         return;
     };

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
 use super::{NpcDef, NpcId};
-use crate::core::content::{Content, Loading, RowCheck, SchemaMark, fields_file};
+use crate::core::content::{Content, ContentFile, Loading, RowCheck, SchemaMark, fields_file};
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::{
     Arrow, Behaving, Bind, DialogueLine, DialogueNode, Expr, Facts, Node, ScriptEvent, ScriptSite,
@@ -280,6 +280,7 @@ impl OwnerRow {
     pub fn of_notice(npc: NpcId, span: AbsenceSpanAt) -> OwnerRow {
         OwnerRow {
             kind: NPC_RUNNER,
+            table: NpcDef::TABLE,
             row: npc.raw(),
             object: Some(span.0),
         }

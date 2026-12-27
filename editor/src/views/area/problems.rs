@@ -219,7 +219,7 @@ fn ways(content: &Content) -> Vec<Way> {
     };
     let mut lives_in: HashMap<NpcId, HashSet<AreaId>> = HashMap::new();
     for area in content.ids::<AreaDef>() {
-        for npc in area::npcs(area::placed(content, area)) {
+        for npc in area::npcs(area::laid(content, area)) {
             lives_in.entry(npc).or_default().insert(area);
         }
     }

@@ -3,12 +3,13 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use strum::{IntoStaticStr, VariantArray};
 
 use super::slots::{InterfaceSettings, Slots, of};
 use crate::core::content::media::ImageSizes;
 use crate::core::content::{
-    Content, ImageRef, Loading, RowCheck, SchemaMark, laid_as_value, serial,
+    BuiltOfRows, Content, ImageRef, Loading, RowCheck, SchemaMark, laid_as_value, pieces_of, serial,
 };
 use crate::systems::resource::work::WorkDef;
 
@@ -57,6 +58,12 @@ pub struct CursorId(u32);
 
 /// Every picture the pointer is drawn as: the slots', then those only labours name.
 pub struct Cursors(Vec<Option<CursorPicture>>);
+
+impl BuiltOfRows for Cursors {
+    fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
+        pieces_of(self.0.iter().enumerate())
+    }
+}
 
 impl Cursors {
     pub fn iter(&self) -> impl Iterator<Item = (CursorId, &CursorPicture)> {

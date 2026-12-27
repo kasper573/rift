@@ -15,6 +15,7 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::{BlendState, TextureFormat, TextureUsages};
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
+use engine::core::aged::AgedHold;
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
 use engine::core::geometry::PlacedShape;
@@ -87,6 +88,7 @@ const TOLD_AFTER: u64 = 1;
 const LONG_AGO: UnixMillis = UnixMillis(1_000_000_000);
 
 static READING_TOPS: WorkKind = WorkKind::new("Reading the stroked ground", WorkStep::Loading);
+static HOLDING_GROUND: WorkKind = WorkKind::new("Keeping the ground at hand", WorkStep::Refining);
 static READING_CHANGES: WorkKind = WorkKind::new("Reading the changed ground", WorkStep::Loading);
 
 /// What a view asks its viewport to show this frame.
@@ -111,8 +113,6 @@ pub struct Request {
     pub ghost: Option<Ghost>,
     /// What the card in hand would build.
     pub in_hand: AskedInHand,
-    /// What was laid since the game loaded, which the picture doesn't show yet.
-    pub since_loaded: AskedInHand,
     pub cast: Arc<[StandingActor]>,
     /// The effect played on the cast or the ground, of a view that shows one.
     pub effect: Option<PlayedEffect>,
@@ -331,6 +331,8 @@ struct RenderedView {
     size: [u32; 2],
     rendered: OrbitCamera,
     scene: StandingScene,
+    /// The hold on the ground under what is laid on it, so an edit finds that at hand.
+    under_laid: Option<WorkTask<AgedHold>>,
     /// The stroke whose terrain is laid.
     shaped: Option<u64>,
     /// The stroke whose terrain's top tiles are being read before it is laid.
@@ -338,7 +340,6 @@ struct RenderedView {
     reading_changes: Option<ReadingChanges>,
     ghost: Option<(PropId, Entity)>,
     in_hand: StandingInHand,
-    since_loaded: StandingInHand,
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
     effect: Option<PlayingEffect>,
@@ -455,7 +456,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     let loaded = editor
         .project
         .as_ref()
-        .and_then(|project| Some((project.content.clone()?, project.generation)));
+        .and_then(|project| Some((project.content.clone()?, project.content_generation)));
     let gone: Vec<String> = viewports
         .shown
         .keys()
@@ -646,11 +647,11 @@ impl RenderedView {
             rendered: OrbitCamera::default(),
             scene: StandingScene::new(root, layer, camera),
             shaped: None,
+            under_laid: None,
             reading_tops: None,
             reading_changes: None,
             ghost: None,
-            in_hand: StandingInHand::held(),
-            since_loaded: StandingInHand::laid(),
+            in_hand: StandingInHand::default(),
             stood: None,
             cast: None,
             effect: None,
@@ -711,6 +712,14 @@ impl RenderedView {
             .is_none_or(|stood| !Arc::ptr_eq(stood, &area));
         let stands = self.scene.stand(world, &area, &request.content);
         if stands && anew {
+            // The last hold goes only once the next is made, which finds what both hold at hand.
+            let (last, laid_on) = (self.under_laid.take(), area.clone());
+            let holding = async move {
+                let held = laid_on.hold_under_laid();
+                drop(last);
+                held
+            };
+            self.under_laid = Some(world.resource::<Work>().spawn(&HOLDING_GROUND, holding));
             self.shaped = None;
             world.entity_mut(self.root).insert(ground_of(&area));
         }
@@ -790,10 +799,6 @@ impl RenderedView {
         self.shape(world, &request);
         self.haunt(world, request.ghost);
         self.in_hand.stand(world, &request.in_hand, self.root);
-        // What was laid goes on standing by itself until the picture that shows it does.
-        if stands {
-            (self.since_loaded).stand(world, &request.since_loaded, self.root);
-        }
         self.stand(world, request.stood);
         sound(world, &area, &request.cast);
         self.people(world, request.cast);
@@ -966,7 +971,6 @@ impl RenderedView {
             self.haunt(world, None);
         }
         self.in_hand.clear(world);
-        self.since_loaded.clear(world);
         if let Some((_, models)) = self.stood.take_if(|(_, models)| outdated(world, models)) {
             for model in models {
                 world.despawn(model);

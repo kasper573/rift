@@ -151,8 +151,8 @@ pub struct Flattened {
     pub foot: Option<Pos<Meters>>,
     /// Where a copy says something of its own of it, which is then where what is wrong with it is
     /// told.
-    said_at: Option<FlattenAt>,
-    written: OnceLock<String>,
+    pub(super) said_at: Option<FlattenAt>,
+    pub(super) written: OnceLock<String>,
 }
 
 impl Flattened {

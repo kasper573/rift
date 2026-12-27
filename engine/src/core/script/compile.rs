@@ -1,4 +1,5 @@
 use super::PlaceDef;
+use super::bind::written;
 use crate::core::script::EventDef;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use super::{
 };
 use crate::core::audio::playback::{SfxDef, SfxId};
 use crate::core::content::id::nearest;
-use crate::core::content::{Content, ContentFile, ContentId};
+use crate::core::content::{BuiltOfRows, Content, ContentFile, ContentId, pieces_of};
 use crate::core::units::Seconds;
 
 pub type Eval = Box<dyn Fn(&World, &FlowCx) -> Value + Send + Sync>;
@@ -43,6 +44,8 @@ pub enum EffectStep {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OwnerRow {
     pub kind: RunnerKind,
+    /// The type of content file whose row it is, or whose row lays it.
+    pub table: &'static str,
     pub row: u32,
     pub object: Option<u32>,
 }
@@ -88,6 +91,71 @@ pub struct Answered<'s, E> {
 pub struct Scripts(pub Arc<ByOwner>);
 
 type ByOwner = HashMap<OwnerRow, Vec<Arc<Procedure>>>;
+
+impl BuiltOfRows for Scripts {
+    fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
+        let does = self
+            .0
+            .iter()
+            .filter(|(_, procedures)| !procedures.is_empty());
+        let owners = does.map(|(owner, procedures)| {
+            let told: Vec<String> = procedures
+                .iter()
+                .map(|procedure| procedure.told())
+                .collect();
+            (owner.told(content), told)
+        });
+        pieces_of(owners)
+    }
+}
+
+impl Procedure {
+    /// All of it that can be told: what its steps do is what [`LoweredOwners`] tells of its owner.
+    /// The ids it is told apart by as it runs are made anew however often it is compiled.
+    fn told(&self) -> String {
+        let Procedure {
+            id: _,
+            owner,
+            label,
+            identity,
+            camera,
+            names,
+            called,
+            steps,
+            entries,
+            rows,
+            kept_by: _,
+            state,
+            locals,
+            busiest,
+            may_do,
+            needs_subject,
+        } = self;
+        let called: BTreeMap<usize, &String> =
+            called.iter().map(|(at, name)| (at.0, name)).collect();
+        let entries: Vec<String> = entries
+            .iter()
+            .map(|(at, event)| format!("{} {}", at.0, written(event)))
+            .collect();
+        let MayDo {
+            answers,
+            reaches,
+            sure,
+            dialogue,
+            calls,
+            waits,
+        } = may_do;
+        let sure: Vec<&Reach> = sure.iter().map(|(_, reach)| reach).collect();
+        format!(
+            "{owner:?} {label} {identity} {camera:?} {names:?} {called:?} {} {entries:?} {} \
+             {state:?} {locals:?} {busiest} {} {reaches:?} {sure:?} {dialogue:?} {calls:?} \
+             {waits} {needs_subject}",
+            steps.len(),
+            rows.len(),
+            answers.len(),
+        )
+    }
+}
 
 impl Scripts {
     pub fn of(&self, owner: OwnerRow) -> &[Arc<Procedure>] {

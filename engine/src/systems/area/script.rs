@@ -13,7 +13,9 @@ use super::query;
 use super::recheck::AreasRechecked;
 use super::scene::scene_file;
 use super::{AreaDef, AreaId, AreaObject, LaidModule};
-use crate::core::content::{Content, ContentProblem, Loading, SchemaMark, fields_file};
+use crate::core::content::{
+    Content, ContentFile, ContentProblem, Loading, SchemaMark, fields_file,
+};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::script::{
     Behaving, Behaviour, Bind, EventDef, EventKind, Facts, Instances, Owner, OwnerRow, PlaceDef,
@@ -162,6 +164,7 @@ impl OwnerRow {
     pub fn of_area(area: AreaId) -> OwnerRow {
         OwnerRow {
             kind: AREA_RUNNER,
+            table: AreaDef::TABLE,
             row: area.raw(),
             object: None,
         }
@@ -170,6 +173,7 @@ impl OwnerRow {
     pub fn of_object(area: AreaId, index: u32) -> OwnerRow {
         OwnerRow {
             kind: OBJECT_RUNNER,
+            table: AreaDef::TABLE,
             row: area.raw(),
             object: Some(index),
         }
@@ -341,10 +345,10 @@ fn written(content: &Content, place: Place) -> (String, [u64; 2]) {
 
 fn area_site(content: &Content, row: OwnerRow) -> ScriptSite {
     let area: AreaId = row.id();
-    match row.object {
-        Some(index) => {
-            let (file, pointer) =
-                super::placed(content, area)[index as usize].site(content, SceneOf::Area(area));
+    let laid = super::laid(content, area);
+    match row.object.and_then(|index| laid.get(index as usize)) {
+        Some(object) => {
+            let (file, pointer) = object.site(content, SceneOf::Area(area));
             ScriptSite { file, pointer }
         }
         None => ScriptSite {
@@ -374,12 +378,12 @@ fn area_name(content: &Content, row: OwnerRow) -> Option<String> {
 }
 
 fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
-    let sound_props: HashSet<PropId> = (loading.rows::<PropDef>(content).into_iter())
+    let sound_props: HashSet<PropId> = (loading.standing::<PropDef>(content).into_iter())
         .map(|(prop, _)| prop)
         .collect();
     for (id, _) in loading.rows::<AreaDef>(content) {
         let key = id.path(content);
-        let placed = super::placed(content, id);
+        let placed = super::flattened(content, id);
         let whole_area = |site: ScriptSite| Behaving {
             content,
             row: OwnerRow::of_area(id),

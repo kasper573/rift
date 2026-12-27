@@ -116,6 +116,7 @@ impl LaidProp {
 }
 
 /// What is wrong with something laid: the field of its module at fault, and what the rule is.
+#[derive(Debug)]
 pub struct LaidFault {
     pub field: &'static str,
     pub rule: &'static str,
@@ -358,6 +359,20 @@ pub(super) const OVER_LEVEL: f32 = COARSEST_STEP.0 as f32;
 const MITRE_REACH: f32 = 2.0;
 
 impl LaidShape {
+    /// Every material the shape is drawn in.
+    pub fn materials(&self) -> Vec<MaterialId> {
+        let mut materials = Vec::new();
+        for part in &self.parts {
+            match part {
+                LaidPart::Wall { look, .. } => materials.extend(look.materials()),
+                LaidPart::Slab { material, .. }
+                | LaidPart::Post { material, .. }
+                | LaidPart::Flight { material, .. } => materials.push(*material),
+            }
+        }
+        materials
+    }
+
     /// The shape as it is drawn.
     pub fn model(&self) -> BuiltModel {
         let mut mesher = Mesher::default();

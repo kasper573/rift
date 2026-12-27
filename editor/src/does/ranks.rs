@@ -75,9 +75,9 @@ pub(crate) fn at_ranks(cx: &mut FormCx, pointer: &str, tree: &Value) -> Option<V
     let content = cx.content.as_ref()?;
     let key = cx.row_key.as_deref()?;
     let users = &mut cx.state.at_ranks;
-    if users.generation != cx.project.generation {
+    if users.generation != cx.project.content_generation {
         *users = RankUsers {
-            generation: cx.project.generation,
+            generation: cx.project.content_generation,
             of: BTreeMap::new(),
         };
     }

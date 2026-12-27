@@ -11,6 +11,7 @@ use crate::systems::area::scenery::expand::{ChunkSpan, SceneryChunk};
 
 /// Every piece the buildings of an area build, each with the place among the area's prop sources
 /// of its building and the chunk of the area's ground the building stands in.
+#[derive(Debug)]
 pub struct BuiltPieces {
     stood: Vec<(SceneryChunk, u32, BuiltPiece)>,
     filed: SpatialIndex,

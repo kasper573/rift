@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use engine::core::content::{Content, ContentFile, NamedContent};
 use engine::systems::actor::render;
 use engine::systems::actor::stance::{StanceId, StanceRow};
-use engine::systems::actor::{ActorModel, Appearance, BodyDef, appearance, held};
+use engine::systems::actor::{ActorModel, Appearance, BodyDef, held};
 use engine::systems::area::Pictured;
 use engine::systems::item::{Grip, ItemDef, Wear};
 use ui::egui::{Ui, Vec2};
@@ -224,10 +224,9 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         }
         let held = clip.as_ref().map(|_| playhead.seconds());
         let holds = !props.is_empty();
-        let look = appearance::look(&content, &Appearance::of(model.id()), &BTreeMap::new());
         let mut standing = stage::standing(
-            model,
-            model.dressed(&look),
+            &content,
+            (&Appearance::of(model.id()), &BTreeMap::new()),
             clip.map(|(clip, _)| clip),
             held,
             crossed,

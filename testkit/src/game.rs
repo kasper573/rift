@@ -994,6 +994,20 @@ impl Game {
         .unwrap_or_else(|report| panic!("{report}"))
     }
 
+    /// The game loaded to play once more after `earlier` loaded, taking in what that load read and
+    /// worked out of all that still reads the same.
+    pub fn load_to_play_after(self, earlier: &Content) -> Content {
+        engine::core::content::load_again(
+            self.registry(),
+            Arc::new(self.folder()),
+            version::build(),
+            "the test game did not load",
+            engine::core::content::LoadPurpose::Play,
+            Some(earlier.clone()),
+        )
+        .unwrap_or_else(|report| panic!("{report}"))
+    }
+
     /// The rules of the flaws the game loads with, held to every rule: what is wrong with the
     /// world its files make, which it loads with all the same.
     pub fn flaws(self) -> Vec<&'static str> {

@@ -17,7 +17,7 @@ use engine::core::units::{Meters, Seconds};
 use engine::core::vfx::render::{SiteExtent, VfxPreview};
 use engine::core::vfx::{VfxId, VfxParams};
 use engine::systems::actor::plate::{self, PlateLabel};
-use engine::systems::actor::{ActorModel, Appearance, BodyId, appearance};
+use engine::systems::actor::{ActorModel, Appearance, BodyId};
 use engine::systems::area::prop::PropId;
 use engine::systems::area::{Picture, Pictured};
 use engine::systems::skill::SkillId;
@@ -29,7 +29,7 @@ use self::live::LiveWorld;
 use crate::app::Editor;
 use crate::thumbs::ProjectImages;
 use crate::views::area::camera::{AreaCanvas, OrbitCamera};
-use crate::views::area::viewport::{AlwaysShows, Ghost, PlayedEffect, PlayedOn, StandingActor};
+use crate::views::area::viewport::{Ghost, PlayedEffect, PlayedOn, StandingActor};
 use crate::views::stage::{self as view_stage, StagePicture, StageShot};
 
 /// The widest a stage is drawn, in points, and how tall it is to that.
@@ -201,7 +201,7 @@ fn show_live(
 /// The content the stage plays from, and which load of the game it is of.
 fn loaded(editor: &Editor) -> Option<(Content, u64)> {
     let project = editor.project.as_ref()?;
-    Some((project.staged()?, project.generation))
+    Some((project.staged()?, project.content_generation))
 }
 
 /// The room of a stage as wide as the window allows, dark until its picture is drawn.
@@ -334,16 +334,15 @@ pub fn sync(editor: &mut Editor) {
 }
 
 fn standing(content: &Content, heights: &Heightfield, actor: &PosedActor) -> StandingActor {
-    let model = ActorModel::get(content, actor.look.body);
-    let ground = heights.height_at(actor.at);
+    let idle = view_stage::model_idle_clip(ActorModel::get(content, actor.look.body));
+    let look = (&actor.look, &BTreeMap::new());
+    let stands = view_stage::standing(content, look, Some(idle), None, Vec::new(), Vec::new());
     StandingActor {
-        body: model.dressed(&appearance::look(content, &actor.look, &BTreeMap::new())),
-        clip: Some(view_stage::model_idle_clip(model)),
-        place: WorldPlace::at(actor.at, ground + model.hovers()),
-        held: None,
-        crossed: Vec::new(),
-        props: Vec::new(),
-        layers: None,
-        shows: AlwaysShows::of(model),
+        place: WorldPlace {
+            at: actor.at,
+            foot: heights.height_at(actor.at) + stands.place.foot,
+            ..stands.place
+        },
+        ..stands
     }
 }

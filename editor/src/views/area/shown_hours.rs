@@ -30,7 +30,7 @@ pub(crate) fn hours(
     let generation = editor
         .project
         .as_ref()
-        .map_or(0, |project| project.generation);
+        .map_or(0, |project| project.content_generation);
     let area = snapshot.area();
     let views = &mut editor.views.area.views;
     let weather = views

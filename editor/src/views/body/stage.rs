@@ -15,7 +15,7 @@ use engine::systems::actor::body::{BodyDef, HITBOX_HEIGHTS, HITBOX_RADII};
 use engine::systems::actor::model::cues_of;
 use engine::systems::actor::skeleton::{ClipName, EquipmentSlot, LocalOffset, LocalTurn, MoveName};
 use engine::systems::actor::stance::{self, StanceId, StanceRow};
-use engine::systems::actor::{ActorModel, Appearance, LookDef, Motion, Pose, appearance, held};
+use engine::systems::actor::{ActorModel, Appearance, LookDef, Motion, Pose, held};
 use engine::systems::area::Pictured;
 use engine::systems::item::{ItemDef, ItemId, Wear};
 use ui::egui::{self, Rect, Ui, UiBuilder, Vec2};
@@ -71,7 +71,8 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
         view.walked = (view.walked + pace.0.0 * dt) % (TAU * LOOP);
         ui.ctx().request_repaint();
     }
-    let place = around(view.walked / LOOP, pace.is_some());
+    let place =
+        around(view.walked / LOOP, pace.is_some()).scaled(model.drawn_scale(tried.look.size));
     view.stage.following = place.at - view_stage::center();
     let mut state = std::mem::take(&mut view.stage);
     let size = Vec2::new(
@@ -126,10 +127,9 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
     }
     let props = view_stage::props(&content, model, &hands, &tried.held);
     let stepped = crossed.iter().any(|cue| cue.step);
-    let look = appearance::look(&content, &tried.look, &tried.worn);
     let mut standing = view_stage::standing(
-        model,
-        model.dressed(&look),
+        &content,
+        (&tried.look, &tried.worn),
         clip,
         playing.as_ref().map(|_| playhead.seconds()),
         crossed,
@@ -213,8 +213,8 @@ fn rider(
     let (_, rotation, at) = sits.to_scale_rotation_translation();
     let ground = staged.canvas.origin().ground_pos(at);
     let stands = view_stage::standing(
-        model,
-        model.dressed(&appearance::look(content, &look, &BTreeMap::new())),
+        content,
+        (&look, &BTreeMap::new()),
         Some(StageClip::played(model.rig(), clip)),
         None,
         Vec::new(),
@@ -222,8 +222,10 @@ fn rider(
     );
     Some(StandingActor {
         place: WorldPlace {
+            at: ground,
+            foot: Meters(f64::from(at.y)),
             rotation,
-            ..WorldPlace::at(ground, Meters(f64::from(at.y)))
+            ..stands.place
         },
         ..stands
     })

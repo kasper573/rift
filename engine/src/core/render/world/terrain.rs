@@ -2,9 +2,12 @@
 //! ground, the pictures stacked as they load; and the meshes laid over the ground for what is drawn
 //! on it.
 
+use std::sync::Arc;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
@@ -19,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::gpu::draw::{GroundDraw, GroundPaint};
 use super::liquid::{self, LiquidOptics};
 use super::material::SurfaceFinish;
+use crate::core::content::FileHash;
 use crate::core::ground::SAMPLES_PER_METER;
 use crate::core::math::Pos;
 use crate::core::render::RenderOrigin;
@@ -42,10 +46,17 @@ const SHARPNESS: u16 = 16;
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundLayer {
     pub color: LinearRgba,
-    pub picture: Option<(String, Meters)>,
+    pub picture: Option<(PictureFile, Meters)>,
     pub mottle: Option<Mottle>,
     pub wet: Option<WetLook>,
     pub silt: f32,
+}
+
+/// A picture by the file it is read from, and what the file holds.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PictureFile {
+    pub path: String,
+    pub holds: FileHash,
 }
 
 /// How a terrain's colour strays over the ground in broad patches about `across` wide, brighter
@@ -82,41 +93,115 @@ pub struct WetLook {
 pub struct GroundPictures {
     layers: Vec<GroundLayer>,
     loading: Vec<Handle<Image>>,
-    stacking: Option<WorkTask<(Image, Image)>>,
+    stacking: Option<WorkTask<StackedPictures>>,
 }
 
-/// What the ground is painted with in `layers`, the pictures white until they load, and what waits
-/// for them to.
-pub fn ground_paint(
+/// The pictures of a ground's layers as one stack, and where in it each layer's lies: at the white
+/// one where it has none.
+struct StackedPictures {
+    stack: Image,
+    places: Vec<u32>,
+}
+
+/// Where the pictures a ground is drawn with lie in their stack, each by its file.
+#[derive(Component, Clone)]
+pub struct PicturePlaces(HashMap<PictureFile, u32>);
+
+impl PicturePlaces {
+    /// Where the picture of each of `layers` lies, at the white one where it has none: none for
+    /// one the stack doesn't hold.
+    fn of(&self, layers: &[GroundLayer]) -> Vec<Option<u32>> {
+        (layers.iter())
+            .map(|layer| match &layer.picture {
+                Some((picture, _)) => self.0.get(picture).copied(),
+                None => Some(0),
+            })
+            .collect()
+    }
+}
+
+/// Has the ground `ground` drawn in `layers` under `liquids`, wearing `finish`: with the pictures
+/// another ground is drawn with where they hold all of its own, and else white under its colours
+/// until its own are stacked.
+pub fn paint(
+    world: &mut World,
+    ground: Entity,
     layers: &[GroundLayer],
     liquids: &[LiquidOptics],
     finish: &SurfaceFinish,
     board: Handle<Image>,
-    origin: &RenderOrigin,
-    loading: (&Work, &AssetServer),
-    images: &mut Assets<Image>,
-) -> (GroundPaint, GroundPictures) {
+) {
+    let mut grounds = world.query::<(&GroundDraw, &PicturePlaces)>();
+    let stacked = grounds.iter(world).find_map(|(draw, known)| {
+        let places: Option<Vec<u32>> = known.of(layers).into_iter().collect();
+        Some((draw.paint.pictures.clone(), known.clone(), places?))
+    });
+    let origin = *world.resource::<RenderOrigin>();
+    let mut images = world.resource_mut::<Assets<Image>>();
+    let (pictures, known, places) = match stacked {
+        Some((pictures, known, places)) => (pictures, Some(known), places),
+        None => (images.add(stack(1, &[])), None, vec![0; layers.len()]),
+    };
     let paint = GroundPaint {
-        pictures: images.add(stack(1, &[])),
-        layers: images.add(phased(layers_image(layers, &vec![0; layers.len()]), origin)),
+        pictures,
+        layers: images.add(phased(layers_image(layers, &places), &origin)),
         liquids: images.add(liquid::looks_image(liquids)),
         board,
         roughness: finish.roughness,
         reflectance: finish.reflectance,
     };
-    (paint, ground_pictures(layers, loading))
+    let draw = GroundDraw {
+        paint,
+        sheets: Arc::new([]),
+    };
+    let loading = (world.resource::<Work>(), world.resource::<AssetServer>());
+    let waiting = (known.is_none()).then(|| ground_pictures(layers, loading));
+    let mut ground = world.entity_mut(ground);
+    ground.insert(draw);
+    if let Some(known) = known {
+        ground.insert(known);
+    }
+    if let Some(waiting) = waiting {
+        ground.insert(waiting);
+    }
+}
+
+/// Paints the ground `ground` draws in `layers` in place of those it is painted in: at once with
+/// the pictures it is drawn with, a layer whose picture isn't among them in its colour alone until
+/// all of theirs are stacked.
+pub fn repaint(world: &mut World, ground: Entity, layers: &[GroundLayer]) {
+    let known = world.get::<PicturePlaces>(ground);
+    let places = known.map_or_else(
+        || PicturePlaces(HashMap::default()).of(layers),
+        |known| known.of(layers),
+    );
+    let lacking = places.contains(&None);
+    let places: Vec<u32> = places.into_iter().map(Option::unwrap_or_default).collect();
+    let origin = *world.resource::<RenderOrigin>();
+    let looks = phased(layers_image(layers, &places), &origin);
+    let looks = world.resource_mut::<Assets<Image>>().add(looks);
+    if let Some(mut draw) = world.get_mut::<GroundDraw>(ground) {
+        draw.paint.layers = looks;
+    }
+    if lacking {
+        let loading = (world.resource::<Work>(), world.resource::<AssetServer>());
+        let pictures = ground_pictures(layers, loading);
+        world.entity_mut(ground).insert(pictures);
+    } else {
+        world.entity_mut(ground).remove::<GroundPictures>();
+    }
 }
 
 /// What waits for the pictures of `layers` to load, to paint the ground with them once they are
 /// stacked.
-pub fn ground_pictures(
+fn ground_pictures(
     layers: &[GroundLayer],
     (work, assets): (&Work, &AssetServer),
 ) -> GroundPictures {
     let loading = layers
         .iter()
         .filter_map(|layer| {
-            let picture = layer.picture.as_ref()?.0.clone();
+            let picture = layer.picture.as_ref()?.0.path.clone();
             // Only the stack made of them is drawn with: read for the GPU too, each would be
             // copied to the render world and sent to the GPU for nothing.
             let reading = work
@@ -147,12 +232,18 @@ pub(super) fn stack_pictures(
 ) {
     for (entity, mut ground, mut draw) in &mut waiting {
         if let Some(task) = &mut ground.stacking {
-            let Some((pictures, layers)) = check_ready(task) else {
+            let Some(StackedPictures { stack, places }) = check_ready(task) else {
                 continue;
             };
-            commands.entity(entity).remove::<GroundPictures>();
-            draw.paint.pictures = images.add(pictures);
-            draw.paint.layers = images.add(phased(layers, &origin));
+            let files = (ground.layers.iter()).map(|layer| Some(layer.picture.as_ref()?.0.clone()));
+            let known = (files.zip(&places))
+                .filter_map(|(file, &place)| Some((file?, place)))
+                .collect();
+            draw.paint.pictures = images.add(stack);
+            draw.paint.layers = images.add(phased(layers_image(&ground.layers, &places), &origin));
+            (commands.entity(entity))
+                .remove::<GroundPictures>()
+                .insert(PicturePlaces(known));
             continue;
         }
         if ground
@@ -172,9 +263,8 @@ pub(super) fn stack_pictures(
     }
 }
 
-/// The pictures of `layers`, `loaded` in their order, as one stack, and the image saying where in
-/// it each layer's lies.
-fn stacked(layers: &[GroundLayer], loaded: Vec<Option<Image>>) -> (Image, Image) {
+/// The pictures of `layers`, `loaded` in their order, stacked.
+fn stacked(layers: &[GroundLayer], loaded: Vec<Option<Image>>) -> StackedPictures {
     let mut loaded = loaded.into_iter().map(|image| {
         let image = image?.try_into_dynamic().ok()?;
         Some(imageops::resize(
@@ -195,10 +285,10 @@ fn stacked(layers: &[GroundLayer], loaded: Vec<Option<Image>>) -> (Image, Image)
             })
         })
         .collect();
-    (
-        stack(GROUND_PICTURE, &stacked),
-        layers_image(layers, &places),
-    )
+    StackedPictures {
+        stack: stack(GROUND_PICTURE, &stacked),
+        places,
+    }
 }
 
 /// Keeps where each terrain's picture repeats from as the origin moves, so the ground's pictures

@@ -137,11 +137,13 @@ impl AskedInHand {
     }
 }
 
-/// The models of what is in hand, or was just laid, standing in a viewport. What takes another
-/// shape shows once all of it is built, what it was standing until then.
+/// How much shows of what is in hand: less than the whole, so it is told from what stands.
+const HELD: Opacity = Opacity(0.7);
+
+/// The models of what is in hand, standing in a viewport. What takes another shape shows once all
+/// of it is built, what it was standing until then.
+#[derive(Default)]
 pub(super) struct StandingInHand {
-    /// How much of it shows.
-    opacity: Opacity,
     shown: Option<HandModels>,
     coming: Option<HandModels>,
 }
@@ -152,24 +154,6 @@ struct HandModels {
 }
 
 impl StandingInHand {
-    /// What is in hand, which shows less than whole so it is told from what stands.
-    pub fn held() -> StandingInHand {
-        StandingInHand::seen(Opacity(0.7))
-    }
-
-    /// What was laid, which shows as all that stands does.
-    pub fn laid() -> StandingInHand {
-        StandingInHand::seen(Opacity(1.0))
-    }
-
-    fn seen(opacity: Opacity) -> StandingInHand {
-        StandingInHand {
-            opacity,
-            shown: None,
-            coming: None,
-        }
-    }
-
     /// Stands what is `asked` for under `parent`, in place of what stood.
     pub fn stand(&mut self, world: &mut World, asked: &AskedInHand, parent: Entity) {
         if asked.0.is_empty() {
@@ -181,12 +165,7 @@ impl StandingInHand {
             despawn(world, self.coming.take());
         } else if !self.coming.as_ref().is_some_and(|coming| coming.is(&keys)) {
             despawn(world, self.coming.take());
-            self.coming = Some(HandModels::spawn(
-                world,
-                asked,
-                &keys,
-                (parent, self.opacity),
-            ));
+            self.coming = Some(HandModels::spawn(world, asked, &keys, parent));
         }
         if let Some(coming) = self.coming.take_if(|coming| coming.built(world)) {
             world.entity_mut(coming.root).insert(Visibility::Inherited);
@@ -216,13 +195,13 @@ impl HandModels {
         world: &mut World,
         asked: &AskedInHand,
         keys: &[HandKey],
-        (parent, opacity): (Entity, Opacity),
+        parent: Entity,
     ) -> HandModels {
         let root = world
             .spawn((
                 Transform::default(),
                 Visibility::Hidden,
-                opacity,
+                HELD,
                 ChildOf(parent),
             ))
             .id();

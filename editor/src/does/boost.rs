@@ -299,11 +299,8 @@ fn yours(
     let boosts: Vec<BoostBy> = boosts.collect();
     let content = cx.content.as_ref()?;
     let character = play::picked(content, cx.played_as.as_deref()).ok()?;
-    let worn = match (table.as_str(), cx.row_key.as_deref()) {
-        (ItemDef::TABLE, Some(key)) => Some(cx.project.loaded_as(key)),
-        _ => None,
-    };
-    let (before, after) = boosted_on(content, &character, worn.as_deref(), stat, &boosts)?;
+    let worn = (cx.row_key.as_deref()).filter(|_| table == ItemDef::TABLE);
+    let (before, after) = boosted_on(content, &character, worn, stat, &boosts)?;
     let after: Vec<String> = after.iter().map(f32::to_string).collect();
     let (after, ranks) = by_rank(&after)?;
     let ranks = ranks.map(|ranks| format!(" {ranks}")).unwrap_or_default();

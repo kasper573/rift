@@ -293,22 +293,14 @@ pub fn bytes_under(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-/// Draws a frame of the area view of `bundle` with `events`, then the frames after it while the
-/// view works out its scene's document beside them, as the editor's frames go on: what the last
-/// of them drew.
+/// Draws a frame of the area view of `bundle` with `events`: what it drew.
 pub fn area_frames(
     frames: &mut Frames,
     editor: &mut Editor,
     bundle: &str,
     events: Vec<egui::Event>,
 ) -> Drawn {
-    let key = view_key(bundle);
-    let mut events = events;
-    come(&editor.work.clone(), "the scene's document", || {
-        let events = std::mem::take(&mut events);
-        let drawn = frames.run(events, |ui| scene_and_stage(editor, ui, bundle));
-        (!editor.views.area.view(&key).making_doc()).then_some(drawn)
-    })
+    frames.run(events, |ui| scene_and_stage(editor, ui, bundle))
 }
 
 /// Draws the view of `bundle` with `events` as a probe asks about it and has it place `spots` of
@@ -321,7 +313,6 @@ pub fn stage_told(
     spots: Vec<Pos<Meters>>,
     events: Vec<egui::Event>,
 ) -> ShownStage {
-    let key = view_key(bundle);
     let mut told = None;
     let mut draw = |frames: &mut Frames, editor: &mut Editor, events: Vec<egui::Event>| {
         frames.run(events, |ui| {
@@ -330,11 +321,7 @@ pub fn stage_told(
             told = shown::pass(ui.ctx()).stage;
         });
     };
-    let mut events = events;
-    come(&editor.work.clone(), "the scene's document", || {
-        draw(frames, editor, std::mem::take(&mut events));
-        (!editor.views.area.view(&key).making_doc()).then_some(())
-    });
+    draw(frames, editor, events);
     draw(frames, editor, Vec::new());
     told.expect("the stage tells a probe what it shows")
 }

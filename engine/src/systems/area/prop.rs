@@ -12,7 +12,7 @@ use crate::core::content::media::GltfInfos;
 use crate::core::content::{
     AssetKind, Bundle, Content, ContentFile, ContentId, ContentProblem, DATA_PART, ErrorPlace,
     FileShape, FileSize, FileWriter, Loading, ModelRef, PartSpec, Parts, RowCheck, SchemaMark,
-    fields_file, serial, without_extension,
+    fields_file, pieces_of, serial, without_extension,
 };
 use crate::core::geometry::{Capsule, corners, inside_outline};
 use crate::core::ground::{Heightfield, LiquidSurface};
@@ -1112,6 +1112,21 @@ pub struct StrewClearing {
     left_out: Vec<Pos<Meters>>,
 }
 
+impl StrewClearing {
+    /// What it clears, told in an order of its own whatever ids its props go by.
+    pub(super) fn told(&self) -> String {
+        let StrewClearing {
+            taken,
+            index: _,
+            strewn,
+            // The area's own.
+            ground: _,
+            left_out,
+        } = self;
+        format!("{taken:?} {:?} {left_out:?}", pieces_of(strewn))
+    }
+}
+
 impl Default for StrewClearing {
     fn default() -> StrewClearing {
         StrewClearing {
@@ -1224,20 +1239,23 @@ impl StrewClearing {
         &'a self,
         before: &'a StrewClearing,
     ) -> impl Iterator<Item = Rect<Meters>> + 'a {
-        let gone = before
-            .taken
-            .iter()
-            .filter(|outline| !self.taken.contains(outline));
-        let come = self
-            .taken
-            .iter()
-            .filter(|outline| !before.taken.contains(outline));
+        let around = |outline: &[Pos<Meters>]| Rect::from_points(outline.iter().copied());
+        let only_in = move |one: &'a StrewClearing, other: &'a StrewClearing| {
+            one.taken
+                .iter()
+                .map(move |outline| (outline, around(outline)))
+                .filter(|(outline, ground)| {
+                    let mut near = other.index.within(*ground);
+                    !near.any(|index| other.taken[index] == **outline)
+                })
+                .map(|(_, ground)| ground)
+        };
         let left_out = (self.left_out.iter())
             .filter(|at| !before.left_out.contains(at))
             .chain((before.left_out.iter()).filter(|at| !self.left_out.contains(at)))
             .map(|at| Rect::new(*at, Size::zero()));
-        gone.chain(come)
-            .map(|outline| Rect::from_points(outline.iter().copied()))
+        only_in(before, self)
+            .chain(only_in(self, before))
             .chain(left_out)
     }
 }
@@ -1443,6 +1461,7 @@ impl PropDef {
                 Some(_) => RESOURCE_RUNNER,
                 None => OBJECT_RUNNER,
             },
+            table: PropDef::TABLE,
             row: prop.raw(),
             object: None,
         }

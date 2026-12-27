@@ -697,27 +697,7 @@ fn a_scenery_takes_in_an_edit_drawing_each_wall_cut_as_it_was_until_it_stands_an
     let shown = staged.shoot().around(beside_the_gate, 1);
     assert!(red(shown), "the gated wall stands: {shown:?}");
 
-    let folder = tempfile::tempdir().expect("a scratch folder");
-    let edited = gated(&[1]);
-    edited.write_to(folder.path());
-    let content = edited.load();
-    let id = content
-        .by_path::<AreaDef>(&path("area", "field"))
-        .expect("the field loads");
-    let area = area::picture(&content, area::Pictured::Area(id), area::Kept::All)
-        .expect("the field is pictured")
-        .area;
-    let stood = staged.stood;
-    let mut restood = Restood::Standing;
-    assert!(
-        settle(&mut staged.app, Duration::from_secs(120), |app| {
-            restood = scenery::restand(app.world_mut(), stood, &content, &area);
-            restood != Restood::Standing
-        }),
-        "the edit is taken in"
-    );
-    assert_eq!(restood, Restood::Stood);
-    stand_whole(&mut staged.app);
+    assert_eq!(staged.edited(gated(&[1])), Restood::Stood);
     let shown = staged.shoot().around(beside_the_gate, 1);
     assert!(
         red(shown),
@@ -746,25 +726,26 @@ enum Seen {
 /// A door bodies go through swings out of the way of one that comes to it, and shut again
 /// once it has gone: its leaf fills its doorway until a body stands before it, turns aside into
 /// the house, away from the body, and fills the doorway again behind it, while the frame round
-/// it stands where it stood throughout.
+/// it stands where it stood throughout. Which part of its model is the leaf is the door's to say:
+/// once an edit names another, that one swings and the rest stands.
 #[test]
 fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_shut_behind_it() {
     let gpu = crate::gpu::exclusive();
     let middle = ORIGIN.world_point(DOOR, Meters(1.0));
     let eye = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y + 8.0), Meters(3.0));
-    let mut staged = stage(&gpu, doored(), eye, middle, plain_video());
+    let mut staged = stage(&gpu, doored("leaf"), eye, middle, plain_video());
     let jambs = [-JAMB_OFF, JAMB_OFF]
         .map(|off| ORIGIN.world_point(Pos::new(DOOR.x + f64::from(off), DOOR.y), Meters(1.0)));
     let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b;
     let blue = |[r, g, b]: [f32; 3]| b > 2.0 * r && b > 2.0 * g;
-    let mut door_shown = |bodies: &[StoreyPos]| {
+    let door_shown = |staged: &mut Staged, bodies: &[StoreyPos]| {
         scenery::bodies_stand(staged.app.world_mut(), staged.stood, bodies);
         staged.app.update();
         let picture = staged.shoot();
         let frame = jambs.map(|jamb| picture.counted_near(jamb, 2, blue));
         (picture.counted_near(middle, 10, red), frame)
     };
-    let (shut, frame) = door_shown(&[]);
+    let (shut, frame) = door_shown(&mut staged, &[]);
     assert!(
         shut > 400,
         "shut, the leaf fills its doorway: {shut} pixels"
@@ -774,7 +755,7 @@ fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_sh
         "the frame stands either side of it: {frame:?} pixels"
     );
     let before_it = StoreyPos::ground(Pos::new(DOOR.x, DOOR.y + 0.6));
-    let (open, framing) = door_shown(&[before_it]);
+    let (open, framing) = door_shown(&mut staged, &[before_it]);
     assert!(
         open * 10 < shut,
         "with a body before it the leaf stands aside: {open} of {shut} pixels"
@@ -784,12 +765,20 @@ fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_sh
         "and the frame stands where it stood, round the open doorway"
     );
     let upstairs = StoreyPos::new(before_it.pos, Storey(1));
-    let (behind, framing) = door_shown(&[upstairs]);
+    let (behind, framing) = door_shown(&mut staged, &[upstairs]);
     assert!(
         behind * 10 > shut * 9,
         "and shut again once no body of its storey is near: {behind} of {shut} pixels"
     );
     assert_eq!(framing, frame, "the frame round it as it was");
+
+    staged.edited(doored("frame"));
+    let (still, framing) = door_shown(&mut staged, &[before_it]);
+    assert!(
+        still * 10 > shut * 9,
+        "what was the leaf stands in the doorway: {still} of {shut} pixels"
+    );
+    assert_ne!(framing, frame, "and the frame, the leaf now, stands aside");
 }
 
 /// A lamp's shadows fall as what stands round it casts them, and are drawn into its shadow maps
@@ -805,7 +794,7 @@ fn a_lamps_shadows_follow_what_casts_them_and_are_drawn_only_as_it_changes() {
     let before_it = Pos::new(DOOR.x, DOOR.y + 1.8);
     let ground = ORIGIN.world_point(before_it, Meters(0.0));
     let eye = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y + 8.0), Meters(5.0));
-    let mut staged = stage(&gpu, at_night(doored()), eye, ground, plain_video());
+    let mut staged = stage(&gpu, at_night(doored("leaf")), eye, ground, plain_video());
     let within = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y - 2.0), Meters(1.2));
     let lamp = shining(staged.app.world_mut(), within, Meters(12.0));
     let mut shown = |lamp_at: Vec3, bodies: &[StoreyPos]| {
@@ -1028,6 +1017,61 @@ fn a_lamps_shadow_maps_are_drawn_again_only_where_what_they_hold_changes() {
         drawn.iter().all(|&drawn| drawn == 0),
         "a mesh out of a lamp's reach whose shader never comes has none of its shadows drawn \
          again: {drawn:?}"
+    );
+}
+
+/// A lamp's shadows show an edit the scenery takes in where it stands: a screen moved casts from
+/// where it stands now and no more from where it stood, one made smaller casts as it is now, and
+/// ground raised beside the lamp casts as the ground does.
+#[test]
+fn a_lamps_shadows_show_an_edit_the_scenery_takes_in_where_it_stands() {
+    let gpu = crate::gpu::exclusive();
+    let beside = |off: f64, high: f64| {
+        ORIGIN.world_point(Pos::new(LAMPLIT.x, LAMPLIT.y + off), Meters(high))
+    };
+    let spots = [-2.0 * SCREEN_OFF, 2.0 * SCREEN_OFF].map(|off| beside(off, 0.0));
+    let first = screened(-SCREEN_OFF, 1.0);
+    let mut staged = stage(
+        &gpu,
+        first,
+        beside(1.0, 20.0),
+        beside(0.0, 0.0),
+        plain_video(),
+    );
+    shining(staged.app.world_mut(), beside(0.0, 1.5), Meters(12.0));
+    drawn_until_still(&mut staged.app);
+    let mut lit = |edit: Option<Game>| {
+        if let Some(game) = edit {
+            assert_eq!(staged.edited(game), Restood::Stood);
+        }
+        let still = |app: &mut App| lamp_maps(app).drawn == 0 && !world::readying(app.world_mut());
+        assert!(settle(&mut staged.app, Duration::from_secs(120), still));
+        let picture = staged.shoot();
+        spots.map(|spot| luminance(picture.around(spot, 3)))
+    };
+    let shaded = |dark: f32, light: f32| light > dark * 2.0 + 10.0;
+
+    let [north, south] = lit(None);
+    assert!(
+        shaded(north, south),
+        "a screen shades what is behind it: {north} by {south}"
+    );
+    let [north, south] = lit(Some(screened(SCREEN_OFF, 1.0)));
+    assert!(
+        shaded(south, north),
+        "moved, it shades the other side alone: {south} by {north}"
+    );
+    let dark = south;
+    let [north, south] = lit(Some(screened(SCREEN_OFF, 0.25)));
+    assert!(
+        shaded(dark, north) && shaded(dark, south),
+        "made low, it lets the light over it: {north} and {south} by {dark}"
+    );
+    let raised = screened(SCREEN_OFF, 0.25).ground("field", &ridge(LAMPLIT.y + SCREEN_OFF));
+    let [north, south] = lit(Some(raised));
+    assert!(
+        shaded(south, north),
+        "a ridge raised there shades what is behind it: {south} by {north}"
     );
 }
 
@@ -1301,6 +1345,7 @@ struct Staged {
     camera: Entity,
     image: Handle<Image>,
     stood: scenery::Scenery,
+    sight: Sight,
     folder: TempDir,
     _profile: TempDir,
 }
@@ -1349,18 +1394,8 @@ impl Staged {
     fn look(&mut self, eye: DVec3, toward: DVec3) {
         let at = Pos::new(toward.x, toward.z);
         self.aim(eye, toward, RenderOrigin::around(at));
-        let world = self.app.world_mut();
-        scenery::view_from(
-            world,
-            self.stood,
-            Sight {
-                at,
-                reach: Meters(f64::from(FIELD)),
-                horizon: None,
-                lens: Lens::new(SIDE as f32, FOV),
-                eyes: Eyes::standing(eye, at, Meters(0.0)),
-            },
-        );
+        self.sight = sight(eye, at);
+        scenery::view_from(self.app.world_mut(), self.stood, self.sight);
         stand_whole(&mut self.app);
     }
 
@@ -1381,6 +1416,43 @@ impl Staged {
             Transform::from_translation(told.render_point(eye))
                 .looking_at(told.render_point(toward), Vec3::Y),
         );
+    }
+
+    /// Has the scenery stand as in `game`, an edit of the game it stands in: taken in where it
+    /// stands, or stood anew beside it until it shows all it does.
+    fn edited(&mut self, game: Game) -> Restood {
+        let content = game.load();
+        let id = content
+            .by_path::<AreaDef>(&path("area", "field"))
+            .expect("the field loads");
+        let area = area::picture(&content, area::Pictured::Area(id), area::Kept::All)
+            .expect("the field is pictured")
+            .area;
+        let stood = &mut self.stood;
+        let mut restood = Restood::Standing;
+        assert!(
+            settle(&mut self.app, Duration::from_secs(120), |app| {
+                restood = scenery::restand(app.world_mut(), stood, &content, &area);
+                restood != Restood::Standing
+            }),
+            "the edit is taken in"
+        );
+        if restood == Restood::Anew {
+            let world = self.app.world_mut();
+            let anew = scenery::spawn(world, &content, &area, RenderLayers::default());
+            scenery::view_from(world, anew, self.sight);
+            world.insert_resource(Lit(anew));
+            assert!(
+                settle(&mut self.app, Duration::from_secs(120), |app| {
+                    scenery::shows_view(app.world(), anew)
+                }),
+                "the scenery stands anew"
+            );
+            let before = std::mem::replace(&mut self.stood, anew);
+            scenery::despawn(self.app.world_mut(), before);
+        }
+        stand_whole(&mut self.app);
+        restood
     }
 
     /// Takes the camera's picture as the world stands now, its smoothing started over.
@@ -2127,20 +2199,13 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
         ))
         .id();
     let stood = scenery::spawn(world, &content, &area, RenderLayers::default());
-    scenery::view_from(
-        world,
-        stood,
-        Sight {
-            at: middle,
-            reach: Meters(f64::from(FIELD)),
-            horizon: None,
-            lens: Lens::new(SIDE as f32, FOV),
-            eyes: Eyes::standing(ORIGIN.world_space(eye), middle, Meters(0.0)),
-        },
-    );
+    let sight = sight(ORIGIN.world_space(eye), middle);
+    scenery::view_from(world, stood, sight);
+    world.insert_resource(Lit(stood));
     let weather = area.weather.held_at(0, 0.0);
     let lit = area.clone();
     app.add_systems(Update, move |world: &mut World| {
+        let Lit(stood) = *world.resource::<Lit>();
         scenery::light(
             world,
             &lit,
@@ -2159,8 +2224,24 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
         camera,
         image,
         stood,
+        sight,
         folder,
         _profile: profile,
+    }
+}
+
+/// The scenery the light of every frame falls on.
+#[derive(Resource, Clone, Copy)]
+struct Lit(scenery::Scenery);
+
+/// What an eye at `eye` sees of the field round `at`.
+fn sight(eye: DVec3, at: Pos<Meters>) -> Sight {
+    Sight {
+        at,
+        reach: Meters(f64::from(FIELD)),
+        horizon: None,
+        lens: Lens::new(SIDE as f32, FOV),
+        eyes: Eyes::standing(eye, at, Meters(0.0)),
     }
 }
 
@@ -2412,9 +2493,11 @@ fn gated(gated: &[usize]) -> Game {
 /// Where the door of the house of [`doored`] stands: in the middle of its south wall.
 const DOOR: Pos<Meters> = Pos::new(16.0, 14.0);
 
-/// A field with a house of grey stone on it, a red door bodies go through in its south wall.
-fn doored() -> Game {
-    housed(&[DOOR], &[])
+/// A field with a house of grey stone on it, a door bodies go through in its south wall: a red
+/// part in a blue frame, its model's part `leaf` the one that swings.
+fn doored(leaf: &str) -> Game {
+    let leaf = json!({ "leaf": leaf });
+    housed(&[DOOR], &[]).edit("prop", "door", |door| door["opening"] = leaf)
 }
 
 /// Where in [`yard`] the door of the house far from the first stands, the reeds, and what an effect
@@ -2483,15 +2566,38 @@ const RIDGE_SLOPES: f64 = 1.5;
 
 /// A field at night with a ridge across it from east to west.
 fn ridged() -> Game {
+    at_night(open(json!([])).ground("field", &ridge(RIDGE)))
+}
+
+/// The field's ground with a ridge across it `south` of its north edge.
+fn ridge(south: f64) -> Heightfield {
     let size = GroundSize {
         width: FIELD as u32,
         height: FIELD as u32,
     };
-    let heights = Heightfield::from_fn(size, testkit::HEIGHTS, |_, row| {
+    Heightfield::from_fn(size, testkit::HEIGHTS, |_, row| {
         let y = f64::from(row) / f64::from(SAMPLES_PER_METER) + GROUND_ORIGIN.y;
-        Meters(RIDGE_HIGH * (1.0 - (y - RIDGE).abs() / RIDGE_SLOPES).max(0.0))
+        Meters(RIDGE_HIGH * (1.0 - (y - south).abs() / RIDGE_SLOPES).max(0.0))
+    })
+}
+
+/// Where a lamp shines on [`screened`], and how far off it to its south a screen stands there.
+const LAMPLIT: Pos<Meters> = Pos::new(16.0, 16.0);
+const SCREEN_OFF: f64 = 1.8;
+
+/// A field at night with a screen `off` south of [`LAMPLIT`], `size` times as large as it is made.
+fn screened(off: f64, size: f64) -> Game {
+    let screen = json!({
+        "type": "thing",
+        "prop": path("prop", "screen"),
+        "at": { "x": LAMPLIT.x, "y": LAMPLIT.y + off },
+        "scale": size,
     });
-    at_night(open(json!([])).ground("field", &heights))
+    at_night(open(json!([screen]))).prop_of(
+        "screen",
+        box_glb(Vec3::new(3.0, 2.4, 0.2), "paint", [0.8, 0.8, 0.8, 1.0]),
+        json!({ "footprint": [] }),
+    )
 }
 
 /// `game`, its field lit by nothing but what stands on it.

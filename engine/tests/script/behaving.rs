@@ -12,7 +12,7 @@ use engine::core::script::{
 use engine::systems::actor::BodyDef;
 use engine::systems::area::AreaDef;
 use engine::systems::area::PropDef;
-use engine::systems::command::COMMAND_RUNNER;
+use engine::systems::command::{COMMAND_RUNNER, TerminalCommandDef};
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::ItemDef;
 use engine::systems::npc::{NPC_RUNNER, NpcDef};
@@ -143,14 +143,12 @@ fn goods() -> Game {
 
 /// The owner of the kind `kind` that the tests give a behaviour.
 pub fn owner(content: &Content, kind: &str) -> OwnerRow {
-    fn of<Row: ContentFile>(content: &Content, name: &str) -> u32 {
-        content
-            .declared::<Row>(name)
-            .unwrap_or_else(|| panic!("no {name}"))
-            .raw()
+    fn of<Row: ContentFile>(content: &Content, name: &str) -> (&'static str, u32) {
+        let row = content.declared::<Row>(name);
+        (Row::TABLE, row.unwrap_or_else(|| panic!("no {name}")).raw())
     }
     let field = content.declared::<AreaDef>("field").expect("the field");
-    let row = match kind {
+    let (table, row) = match kind {
         "item" => of::<ItemDef>(content, "map"),
         "skill" => of::<SkillDef>(content, "strike"),
         "status_effect" => of::<StatusEffectDef>(content, "guarded"),
@@ -165,6 +163,7 @@ pub fn owner(content: &Content, kind: &str) -> OwnerRow {
         "command" => {
             return OwnerRow {
                 kind: COMMAND_RUNNER,
+                table: TerminalCommandDef::TABLE,
                 row: 0,
                 object: None,
             };
@@ -175,6 +174,7 @@ pub fn owner(content: &Content, kind: &str) -> OwnerRow {
     let kind = engine::core::script::RunnerKind::named(kind).expect("a kind of owner");
     OwnerRow {
         kind,
+        table,
         row,
         object: area.object,
     }

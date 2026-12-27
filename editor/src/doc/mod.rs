@@ -12,7 +12,7 @@ mod index;
 pub mod ops;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, AreaModuleKind};
@@ -35,7 +35,6 @@ struct DocIndex {
     /// Every node, groups before what they hold, so what a group holds follows it.
     entries: Vec<Entry>,
     top: Vec<NodeId>,
-    by_pointer: HashMap<Arc<str>, NodeId>,
     modules: Vec<NodeId>,
     groups: Vec<NodeId>,
     kinds: HashMap<AreaModuleKind, Vec<NodeId>>,
@@ -56,12 +55,11 @@ impl SceneDoc {
             generation: ids::next_generation(),
             entries: Vec::new(),
             top: Vec::new(),
-            by_pointer: HashMap::new(),
             modules: Vec::new(),
             groups: Vec::new(),
             kinds: HashMap::new(),
         };
-        index.top = index.ingest(bundle.nodes(), None, "", &mut Vec::new());
+        index.top = index.ingest(bundle.nodes(), None);
         SceneDoc {
             bundle,
             index: Arc::new(index),
@@ -94,20 +92,25 @@ impl SceneDoc {
 
     /// The node at `pointer` in the scene file.
     pub fn id(&self, pointer: &str) -> Option<NodeId> {
-        self.index.by_pointer.get(pointer).copied()
+        let path = path_of(pointer)?;
+        let (first, inner) = path.split_first()?;
+        let mut id = *self.index.top.get(*first)?;
+        for &place in inner {
+            id = *self.children(Some(id)).get(place)?;
+        }
+        Some(id)
     }
 
     pub fn node(&self, id: NodeId) -> Option<&SceneNode> {
         let entry = self.entry(id)?;
-        let (last, groups) = entry.path.split_last()?;
-        let mut siblings = self.nodes();
-        for &index in groups {
-            siblings = match siblings.get(index as usize)? {
+        let siblings = match entry.parent {
+            None => self.nodes(),
+            Some(parent) => match self.node(parent)? {
                 SceneNode::Group(group) => &group.children,
                 SceneNode::Module(_) => return None,
-            };
-        }
-        siblings.get(*last as usize)
+            },
+        };
+        siblings.get(entry.place as usize)
     }
 
     /// The node at `pointer` in the scene file.
@@ -121,7 +124,14 @@ impl SceneDoc {
 
     /// Where the scene file holds `id`.
     pub fn pointer(&self, id: NodeId) -> Option<&str> {
-        self.entry(id).map(|entry| &*entry.pointer)
+        let entry = self.entry(id)?;
+        Some(entry.pointer.get_or_init(|| {
+            let within = entry.parent.and_then(|parent| self.pointer(parent));
+            match within {
+                None => format!("/{}", entry.place),
+                Some(group) => format!("{group}/children/{}", entry.place),
+            }
+        }))
     }
 
     /// The group holding `id`, none at the top.
@@ -207,33 +217,23 @@ impl SceneDoc {
 }
 
 impl DocIndex {
-    /// Takes in `nodes`, held by `parent` at `prefix` along `path`; the ids it gave them. A
-    /// scene of thousands of nodes is taken in at every edit of it, so a node costs its pointer
-    /// and its path, each kept once.
-    fn ingest(
-        &mut self,
-        nodes: &[SceneNode],
-        parent: Option<NodeId>,
-        prefix: &str,
-        path: &mut Vec<u32>,
-    ) -> Vec<NodeId> {
+    /// Takes in `nodes`, held by `parent`; the ids it gave them. A scene of thousands of nodes is
+    /// taken in on the frame of every edit of it, so a node costs no more than its place.
+    fn ingest(&mut self, nodes: &[SceneNode], parent: Option<NodeId>) -> Vec<NodeId> {
         let mut ids = Vec::with_capacity(nodes.len());
-        for (index, node) in nodes.iter().enumerate() {
+        for (place, node) in nodes.iter().enumerate() {
             let id = NodeId {
                 index: self.entries.len() as u32,
                 generation: self.generation,
             };
-            let pointer: Arc<str> = format!("{prefix}/{index}").into();
-            path.push(index as u32);
             self.entries.push(Entry {
-                pointer: pointer.clone(),
-                path: path.as_slice().into(),
+                place: place as u32,
+                pointer: OnceLock::new(),
                 parent,
                 children: Vec::new(),
                 descendants: 0,
                 modules_inside: 0,
             });
-            self.by_pointer.insert(pointer.clone(), id);
             match node {
                 SceneNode::Module(module) => {
                     self.modules.push(id);
@@ -242,12 +242,7 @@ impl DocIndex {
                 SceneNode::Group(group) => {
                     self.groups.push(id);
                     let modules_before = self.modules.len();
-                    let children = self.ingest(
-                        &group.children,
-                        Some(id),
-                        &format!("{pointer}/children"),
-                        path,
-                    );
+                    let children = self.ingest(&group.children, Some(id));
                     let descendants = self.entries.len() as u32 - id.index - 1;
                     let entry = &mut self.entries[id.index as usize];
                     entry.children = children;
@@ -255,7 +250,6 @@ impl DocIndex {
                     entry.modules_inside = self.modules.len() - modules_before;
                 }
             }
-            path.pop();
             ids.push(id);
         }
         ids
@@ -263,9 +257,10 @@ impl DocIndex {
 }
 
 struct Entry {
-    pointer: Arc<str>,
-    /// Its index among its siblings, and those of each group above it, from the top.
-    path: Box<[u32]>,
+    /// Its index among its siblings.
+    place: u32,
+    /// Where the scene file holds it, worked out once it is first asked for.
+    pointer: OnceLock<String>,
     parent: Option<NodeId>,
     children: Vec<NodeId>,
     /// How many nodes lie under it, however deep: they follow it.

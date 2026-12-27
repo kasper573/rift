@@ -366,7 +366,7 @@ fn copied_warps(content: &Content, bundle: &str) -> Vec<AreaWarp> {
     let Some(area) = content.by_path::<AreaDef>(bundle) else {
         return Vec::new();
     };
-    (area::placed(content, area).iter())
+    (area::laid(content, area).iter())
         .filter(|placed| !placed.chain.is_empty())
         .filter_map(|placed| match &placed.module {
             LaidModule::Object(object) => Some((placed, object)),

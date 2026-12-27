@@ -66,11 +66,11 @@ impl KeptShares {
                 let shares = Arc::new(OnceLock::new());
                 self.asked = Some((area.clone(), shares.clone()));
                 let (area, content, ctx) = (area.clone(), snapshot.content.clone(), ctx.clone());
-                work.spawn(&COUNTING, async move {
+                // Among the passes a picture waits on, reading a whole area would hold it up.
+                work.spawn_on(crate::project::background(), &COUNTING, move || {
                     shares.get_or_init(|| count(&area, &content).into());
                     ctx.request_repaint();
-                })
-                .detach();
+                });
             }
         }
         self.last.clone()

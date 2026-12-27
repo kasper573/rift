@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
 use super::expand::StrewnCover;
@@ -31,6 +32,7 @@ pub(super) struct Covers {
 /// A cover a terrain grows, ready to stand: its slot among the area's terrains, whether it lays a
 /// sheet and the terrain's colour that is drawn in, its pieces strewing props and growing
 /// blades, and the material its sheet and blades are drawn with.
+#[derive(Clone)]
 struct CoverLayer {
     slot: usize,
     sheet: bool,
@@ -65,8 +67,23 @@ impl CopyPiece {
 impl Covers {
     pub(super) fn new(world: &mut World, content: &Content, area: &Area) -> Covers {
         Covers {
-            layers: cover_layers(world, content, area),
+            layers: cover_layers(world, content, area, |_| None),
         }
+    }
+
+    /// These covers with those at `slots` among the area's terrains as `content` tells of them now.
+    pub(super) fn following(
+        &self,
+        world: &mut World,
+        content: &Content,
+        area: &Area,
+        slots: &HashSet<usize>,
+    ) -> Covers {
+        let layers = cover_layers(world, content, area, |slot| {
+            let kept = self.layers.iter().find(|layer| layer.slot == slot);
+            kept.filter(|_| !slots.contains(&slot)).cloned()
+        });
+        Covers { layers }
     }
 
     /// The pieces of the covers that grow blades.
@@ -79,7 +96,7 @@ impl Covers {
 
     /// The pieces of the covers that strew copies of a prop, in the order the scenery's arena
     /// draws them.
-    pub(super) fn copies(&self) -> Arc<[CopyPiece]> {
+    pub(super) fn copies(&self) -> Vec<CopyPiece> {
         self.layers
             .iter()
             .flat_map(|layer| layer.copies.iter().cloned())
@@ -105,8 +122,13 @@ impl Covers {
 /// Each terrain with a cover, readied to lay it as the view comes: the material its sheet and
 /// blades are drawn with, through the terrain's cover shader with the area as its site, its pieces
 /// growing blades, and those strewing a prop with how each is spread and the material its copies
-/// are drawn with.
-fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverLayer> {
+/// are drawn with; or the one `kept` keeps for the terrain's slot.
+fn cover_layers(
+    world: &mut World,
+    content: &Content,
+    area: &Area,
+    kept: impl Fn(usize) -> Option<CoverLayer>,
+) -> Vec<CoverLayer> {
     let bounds = area.size.bounds();
     let site = PlacedShape {
         at: Pos::new(
@@ -130,6 +152,10 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
     };
     let mut layers = Vec::new();
     for (slot, terrain) in area.terrains.iter().enumerate() {
+        if let Some(kept) = kept(slot) {
+            layers.push(kept);
+            continue;
+        }
         let ground = terrain.get(content);
         let Some(litter) = &ground.litter else {
             continue;

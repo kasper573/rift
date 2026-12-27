@@ -1,4 +1,4 @@
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -17,10 +17,12 @@ use super::id::{ContentId, ContentScope, with_content};
 use super::identity::{Filed, Header, Heads, apart, read_header};
 use super::layers::{LayerFile, Layers, Under};
 use super::load::{
-    CheckedFiles, ContentFolder, ContentRegistry, FileWriter, Laying, ParsedFile, Reads, Reference,
-    SettingsFile, Stated, States, TableLoader, Unvouched, check_files, contents_of, headed_files,
-    listing_scope, parse_settings, parse_value,
+    CheckedFiles, ContentFolder, ContentRegistry, FileWriter, Followed, Laying, ParsedFile, Reads,
+    Reference, SettingsFile, Stated, States, TableLoader, Unvouched, WholeRow, check_files,
+    contents_of, follow_files, headed_files, listing_scope, parse_laid, parse_settings,
+    parse_value,
 };
+use super::making::SpareDefault;
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight};
 use super::rows::{ListedNames, arranged_rules, lists_rows, read_rules};
 use super::table::{Content, ContentFile};
@@ -87,16 +89,18 @@ pub type Unreadable = Vec<LoadError>;
 
 impl FolderReader {
     pub fn new(registry: &'static ContentRegistry, folder: Arc<dyn ContentFolder>) -> FolderReader {
-        FolderReader::listing(registry, folder.clone(), |path| {
+        FolderReader::listed(registry, folder.clone(), None, |path| {
             read_header(folder.as_ref(), path)
         })
     }
 
     /// What reads `folder`, which holds this reader's folder's files but for those at `changed`:
-    /// listed afresh, and only those of its files read again for what they go by.
+    /// listed afresh, and only those of its files read again for what they go by. Each goes by the id
+    /// it has here.
     pub fn listed_again(&self, folder: Arc<dyn ContentFolder>, changed: &[String]) -> FolderReader {
         let changed: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
-        FolderReader::listing(self.registry, folder.clone(), |path| {
+        let ids = Some(&self.listed.scope);
+        FolderReader::listed(self.registry, folder.clone(), ids, |path| {
             let known = self.listed.scope.header_at(path);
             let changed = changed.contains(fields_file(path).as_str());
             match known.filter(|_| !changed && self.listed.scope.identity_at(path).is_some()) {
@@ -108,9 +112,10 @@ impl FolderReader {
 
     // The files are read in turn on this thread: a reader may be made behind a lock the workers
     // of a parallel load wait on, where work handed to those workers would never run.
-    fn listing(
+    fn listed(
         registry: &'static ContentRegistry,
         folder: Arc<dyn ContentFolder>,
+        ids: Option<&ContentScope>,
         header: impl Fn(&str) -> Header,
     ) -> FolderReader {
         let (listing, errors) = list_files(folder.as_ref(), &registry.file_types());
@@ -123,6 +128,7 @@ impl FolderReader {
             .collect();
         let named = ListedNames::read(registry, folder.as_ref(), &listing);
         let scope = listing_scope(registry, &folder, &listing, headers, &named);
+        let scope = ids.map_or_else(|| scope.clone(), |ids| scope.numbered_as(ids));
         FolderReader {
             registry,
             folder,
@@ -154,6 +160,16 @@ impl FolderReader {
         }
     }
 
+    /// What reads the very folder this reader does.
+    pub(super) fn again(&self) -> FolderReader {
+        FolderReader {
+            registry: self.registry,
+            folder: self.folder.clone(),
+            listed: self.listed.clone(),
+            unvouched: OnceLock::new(),
+        }
+    }
+
     /// The scope of this reader's paths once the files at `changed` hold what `folder` does, where
     /// that changes the header of any of them, or what a list names.
     fn restated(&self, folder: &dyn ContentFolder, changed: &[String]) -> Option<ContentScope> {
@@ -181,7 +197,7 @@ impl FolderReader {
         if restated.is_empty() {
             return listed;
         }
-        Some(listed.as_ref().unwrap_or(scope).restating(&restated))
+        Some(listed.as_ref().unwrap_or(scope).followed_by(&restated))
     }
 
     /// What reads `folder`, which holds this reader's folder's paths but for the parts of bundles
@@ -282,39 +298,26 @@ impl FolderReader {
         whole(parsed.row, parsed.errors, path)
     }
 
-    /// `content`, loaded from this folder as it stood before, holding also each content file of
-    /// `made` that reads whole among what it holds, for the types a load builds nothing more of
-    /// (`ContentFile::ROW_ALONE`). Every id stands for what it stood for in `content`.
-    pub fn holding(&self, content: &Content, made: &[String]) -> Content {
-        let known = ContentScope::of(content);
-        let mut made: Vec<(&dyn TableLoader, &String)> = (made.iter())
-            .filter(|path| known.table_holding(path).is_none())
-            .filter_map(|path| Some((self.registry.loader_named(table_of(path)?)?, path)))
-            .filter(|(loader, _)| loader.row_alone())
-            .collect();
-        // One made may name another that doesn't read, which leaves it out too.
-        while !made.is_empty() {
-            let headed: Vec<(String, Header)> = (made.iter())
-                .filter_map(|(_, path)| Some(((*path).clone(), self.listed.scope.header_at(path)?)))
-                .collect();
-            let holding = known.followed_by(&headed);
-            let scope = self.listed.scope.among(&holding);
-            let read: Vec<_> = (made.iter())
-                .map(|(loader, path)| {
-                    let parsed = self.parse_in(*loader, path, &scope);
-                    read_whole(parsed.row, parsed.errors, path).ok()
-                })
-                .collect();
-            if read.iter().all(Option::is_some) {
-                let paths = made.iter().map(|(_, path)| (*path).clone());
-                let rows = paths.zip(read.into_iter().flatten()).collect();
-                return content.with_rows(&holding, rows);
-            }
-            made = (made.into_iter().zip(read))
-                .filter_map(|(made, read)| read.map(|_| made))
-                .collect();
-        }
-        content.clone()
+    /// `content`, made of this reader's folder as it stood before the files at `changed` did,
+    /// brought to how they stand now: the things they belong to and those laid over them read
+    /// again, and what a load builds of those and of what names them built again, each held to the
+    /// rules of its own type alone: a load still judges the game they make. Every id stands for what
+    /// it stood for in `content`. What lacks a value is read as [`super::load_making`] reads it,
+    /// `spare` stating what a default file lacks. A thing something else is wrong with stands as it
+    /// did, as does one whose files are gone, which nothing names any more. `read` holds the rows
+    /// read of this folder already, which aren't read again.
+    pub fn following(
+        &self,
+        content: &Content,
+        changed: &[String],
+        read: Vec<WholeRow>,
+        spare: SpareDefault,
+    ) -> Followed {
+        follow_files(self, content, changed, read, spare)
+    }
+
+    pub(super) fn listing(&self) -> &Arc<Listing> {
+        &self.listed.listing
     }
 
     /// The row of the rules whose word is `word`.
@@ -646,6 +649,21 @@ impl FolderReader {
             &self.listed.scope,
             file,
         )
+    }
+
+    /// Whether this reader's folder calls everything what it was called in `was`, its scope before
+    /// its files at `changed` held what they do: every text then reads as it read.
+    pub fn calls_alike(&self, was: &ContentScope, changed: &[String]) -> bool {
+        let things: BTreeSet<String> = (changed.iter())
+            .flat_map(|file| self.read_from(file))
+            .collect();
+        was.calls_alike(&self.listed.scope, things.iter())
+    }
+
+    /// The type the content file at `path` is read as.
+    pub fn row_type(&self, path: &str) -> Option<TypeId> {
+        let loader = self.registry.loader_named(table_of(path)?)?;
+        Some(loader.row_type())
     }
 
     /// The paths every reference read here resolves among.
@@ -1009,12 +1027,13 @@ impl FolderReader {
         let scope = &self.listed.scope;
         let stated = |laying: &dyn Laying, path: &str| {
             let file = LayerFile::read(self.folder.as_ref(), &fields_file(path), laying.heads());
-            let before = file.own.is_some().then(|| {
-                let row = self.parse_in(loader, path, scope).row?;
+            let layers = self.layers(loader, path, Arc::new(file))?;
+            // What the thing holds beside its fields is written nowhere among them.
+            let row = parse_laid(&layers, laying, path, scope).row;
+            let before = row.and_then(|row| {
                 with_content(scope.clone(), || loader.to_json(row.as_ref()).ok()).0
             });
-            let layers = self.layers(loader, path, Arc::new(file))?;
-            self.changing(&layers, laying, before.flatten())
+            self.changing(&layers, laying, before)
         };
         write_in(scope, writer, |writer| write(&States::Own(&stated), writer))
     }

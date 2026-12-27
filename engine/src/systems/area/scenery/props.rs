@@ -11,6 +11,9 @@ use bevy::tasks::futures::check_ready;
 use bevy::world_serialization::WorldAssetRoot;
 
 use super::SkyLit;
+use super::alone::StandsAlone;
+use super::instances::look_bake_key;
+use super::told::written;
 use crate::core::assets;
 use crate::core::content::gltf::GltfInfo;
 use crate::core::content::{Content, FileHashes, ImageRef};
@@ -19,22 +22,22 @@ use crate::core::math::Pos;
 use crate::core::render::video::{PropDetail, VideoPreferences};
 use crate::core::render::world::gpu::arena::{Housed, ModelVertex};
 use crate::core::render::world::gpu::clearing::{self, ClearedAway, Clearing, ClearingAim};
+use crate::core::render::world::gpu::impostor::LookBakeKey;
 use crate::core::render::world::material::{
     LookWear, MaterialLook, PictureKind, PictureRead, SceneLooks, material_picture, plain_material,
 };
 use crate::core::render::world::opacity::Opacity;
-use crate::core::render::{Look, RenderOrigin, ShownStoreys};
+use crate::core::render::{Look, RenderOrigin, ShownStoreys, WorldPlace};
 use crate::core::units::Meters;
 use crate::core::vfx::render::{self as vfx_render, DrawnElsewhere, SiteExtent};
 use crate::core::vfx::standing::StandingVfx;
 use crate::core::work::{Work, WorkTask};
-use crate::systems::area::PropPlacement;
+use crate::systems::area::Area;
 use crate::systems::area::material::{MaterialDef, MaterialId};
 use crate::systems::area::prop::{PropDef, PropEffect, PropId};
 use crate::systems::area::sky::SkyNow;
-use crate::systems::area::snap::SnapSurfaces;
 use crate::systems::build::{BuiltPart, BuiltShape};
-use crate::systems::liquid::ripples::RippleSpot;
+use crate::systems::liquid::ripples::{RippleSource, RippleSpot};
 
 /// How big a thing drawn as a model of `info` at `scale` times its size is, for what plays on it.
 pub fn extent_of(info: &GltfInfo, scale: f32) -> SiteExtent {
@@ -232,107 +235,178 @@ pub(super) fn clear_in_the_way(
     }
 }
 
-/// What a prop acts through where it stands, as the content the world holds now tells it: a
-/// scenery may stand an area of the content before it until it has worked out what the new one
-/// changed.
-#[derive(Component, Clone, Debug, PartialEq)]
+/// What a placed prop acts through of its own accord as it stands: its place and size and the
+/// part of a building it stands in, its vfx and each point of its model they are made for, the
+/// model its coats wrap, and the ripples it sends over the liquid.
+#[derive(Clone, PartialEq)]
 pub(super) struct Acts {
-    file: String,
-    prop: Option<PropId>,
+    stands: WorldPlace,
+    housed: Housed,
+    extent: SiteExtent,
     effects: Vec<PropEffect>,
-    /// The points of its model its vfx are made for.
-    sockets: Vec<String>,
-    /// Whether any of its vfx wraps its model.
-    coats: bool,
+    /// How each point rests in the model: none for one it doesn't have.
+    sockets: Vec<(String, Option<Transform>)>,
+    coated: Option<Coated>,
+    ripples: Option<RippleSource>,
+}
+
+/// A model that vfx coat: whose it is, its file, and the looks of the materials it names.
+#[derive(Clone, PartialEq)]
+struct Coated {
+    prop: PropId,
+    file: Option<String>,
+    looks: Vec<(String, Option<LookBakeKey>)>,
 }
 
 impl Acts {
-    fn of(content: &Content, file: &str) -> Acts {
-        let prop = content.by_path::<PropDef>(file);
-        let effects = prop.map_or_else(Vec::new, |prop| prop.get(content).effects.clone());
-        let vfx = || effects.iter().map(|effect| effect.play.effect.get(content));
+    /// How the prop at `index` of those of `area` that act does, as `now` tells it, the content
+    /// the world holds: a scenery may stand an area of the content before it, `was`, until it has
+    /// worked out what the new one changed.
+    pub(super) fn of(
+        now: &Content,
+        (was, area): (&Content, &Area),
+        ground: (&Heightfield, &LiquidSurface),
+        index: usize,
+    ) -> Acts {
+        let placed = &area.acting[index];
+        let prop = now.by_path::<PropDef>(placed.prop.path(was));
+        let def = prop.map(|prop| prop.get(now));
+        let info = def.and_then(|def| def.info(now));
+        let effects = def.map_or_else(Vec::new, |def| def.effects.clone());
+        let vfx = || effects.iter().map(|effect| effect.play.effect.get(now));
+        let rests = |socket: &str| {
+            let tree = &info?.tree;
+            let rests = tree.worlds().get(tree.named(socket)?).copied()?;
+            Some(Transform::from_matrix(rests))
+        };
+        // The arena draws the prop itself, so the model shown for it is only for coats to wrap.
+        let coated = prop.filter(|_| vfx().any(|vfx| vfx.coats()));
         Acts {
-            file: file.to_owned(),
-            prop,
-            sockets: vfx().filter_map(|vfx| vfx.socket.clone()).collect(),
-            coats: vfx().any(|vfx| vfx.coats()),
+            stands: area.snap_surfaces.stand(ground, placed),
+            housed: area.housing(placed),
+            extent: info.map_or(
+                SiteExtent {
+                    footprint: Vec2::ONE,
+                    height: 1.0,
+                },
+                |info| extent_of(info, placed.scale),
+            ),
+            sockets: vfx()
+                .filter_map(|vfx| vfx.socket.clone())
+                .map(|socket| {
+                    let rests = rests(&socket);
+                    (socket, rests)
+                })
+                .collect(),
+            coated: coated.map(|prop| Coated::of(now, prop)),
+            ripples: def.and_then(|def| def.ripples),
             effects,
         }
     }
 
-    /// Whether `content` tells of it as it stands.
-    pub(super) fn stands_in(&self, content: &Content) -> bool {
-        *self == Acts::of(content, &self.file)
+    pub(super) fn told(&self) -> String {
+        let Acts {
+            stands,
+            housed,
+            extent,
+            effects,
+            sockets,
+            coated,
+            ripples,
+        } = self;
+        let coated = coated.as_ref().map(|coated| {
+            let Coated { prop, file, looks } = coated;
+            let looks = (looks.iter())
+                .map(|(name, look)| (name, look.as_ref().map(LookBakeKey::hashed)))
+                .collect::<Vec<_>>();
+            format!("{} of {file:?} in {looks:x?}", written(prop))
+        });
+        format!(
+            "{stands:?} {housed:?} {extent:?} playing {} on {sockets:?} over {coated:?} in \
+             {ripples:?}",
+            written(effects),
+        )
     }
 }
 
-/// Stands, under `root`, what a placed prop acts through of its own accord: the prop's place
-/// and size and each point of its model its vfx name, where the model has it, for its vfx to
-/// play on, and where it sends ripples over the liquid, the spot they spread from. It stands in
-/// the part of a building `housed` tells.
-pub(super) fn stand_acting(
-    world: &mut World,
-    content: &Content,
-    ground: (&Heightfield, &LiquidSurface),
-    surfaces: &SnapSurfaces,
-    (placed, housed): (&PropPlacement, Housed),
-    root: Entity,
-) -> Entity {
-    let def = placed.prop.get(content);
-    let info = def.info(content);
-    let stands = surfaces
-        .stand(ground, placed)
-        .transform(world.resource::<RenderOrigin>());
-    let extent = info.map_or(
-        SiteExtent {
-            footprint: Vec2::ONE,
-            height: 1.0,
-        },
-        |info| extent_of(info, placed.scale),
-    );
-    let stood = world
-        .spawn((
-            stands,
-            GlobalTransform::from(stands),
-            Visibility::default(),
-            extent,
-            StandingVfx::default(),
-            housed,
-            ChildOf(root),
-        ))
-        .id();
-    let acts = Acts::of(
-        &world.resource::<Content>().clone(),
-        placed.prop.path(content),
-    );
-    play_effects(world, &acts.effects, stood);
-    if let Some(ripples) = def.ripples {
-        world.entity_mut(stood).insert(RippleSpot(ripples));
-    }
-    // The arena draws the prop itself, so the model it shows here stands hidden, only for its
-    // coats to wrap.
-    if let Some(prop) = acts.prop.filter(|_| acts.coats) {
-        world
-            .entity_mut(stood)
-            .insert((ShowsProp(prop), Visibility::Hidden, DrawnElsewhere));
-    }
-    for socket in &acts.sockets {
-        let rests = info.and_then(|info| {
-            let node = info.tree.named(socket)?;
-            info.tree.worlds().get(node).copied()
+impl Coated {
+    fn of(content: &Content, prop: PropId) -> Coated {
+        let def = prop.get(content);
+        let looks = def.materials.iter().map(|(name, material)| {
+            let look = look_bake_key(content, material.get(content));
+            (name.clone(), look)
         });
-        if let Some(rests) = rests {
-            let within = Transform::from_matrix(rests);
-            world.spawn((
-                Name::new(socket.clone()),
-                within,
-                GlobalTransform::from(stands * within),
-                ChildOf(stood),
-            ));
+        Coated {
+            prop,
+            file: def.model_file().map(str::to_owned),
+            looks: looks.collect(),
         }
     }
-    world.entity_mut(stood).insert(acts);
-    stood
+}
+
+impl StandsAlone for Acts {
+    fn stand(&self, world: &mut World, root: Entity) -> Entity {
+        let Acts {
+            stands: _,
+            housed,
+            extent,
+            effects,
+            sockets,
+            coated,
+            ripples,
+        } = self;
+        let stands = self.place(world.resource::<RenderOrigin>());
+        let stood = world
+            .spawn((
+                stands,
+                GlobalTransform::from(stands),
+                Visibility::default(),
+                *extent,
+                StandingVfx::default(),
+                *housed,
+                ChildOf(root),
+            ))
+            .id();
+        play_effects(world, effects, stood);
+        if let Some(ripples) = ripples {
+            world.entity_mut(stood).insert(RippleSpot(*ripples));
+        }
+        if let Some(coated) = coated {
+            world.entity_mut(stood).insert((
+                ShowsProp(coated.prop),
+                Visibility::Hidden,
+                DrawnElsewhere,
+            ));
+        }
+        for (socket, rests) in sockets {
+            if let Some(within) = *rests {
+                world.spawn((
+                    Name::new(socket.clone()),
+                    within,
+                    GlobalTransform::from(stands * within),
+                    ChildOf(stood),
+                ));
+            }
+        }
+        stood
+    }
+
+    fn place(&self, origin: &RenderOrigin) -> Transform {
+        self.stands.transform(origin)
+    }
+
+    fn only_raised_from(&self, was: &Acts) -> bool {
+        let lowered = WorldPlace {
+            foot: was.stands.foot,
+            ..self.stands
+        };
+        lowered == was.stands
+            && *self
+                == Acts {
+                    stands: self.stands,
+                    ..was.clone()
+                }
+    }
 }
 
 /// How far the shaders of `def`'s materials draw past its model at most, in the model's metres.

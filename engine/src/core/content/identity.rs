@@ -3,7 +3,7 @@
 //! it moves, so what a player holds of it stays theirs under its new name. Content itself names a
 //! file by where it is.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -39,26 +39,48 @@ impl Heads {
 pub(super) const ID: &str = "id";
 pub const BASED_ON: &str = "based_on";
 
-/// The files of one type: the path of each, and its identity. A file's id is its place among the
-/// identities, sorted bytewise, so no id changes as a file moves and keeps its identity. A type
-/// kept as rows of lists has its rows for files: the path of each is its word. The id of one the
-/// rules list is its place in their list, whose order may mean something.
+/// The files of one type: the path of each, and its identity. A load gives each file its place among
+/// the identities, sorted bytewise, as its id, so no id changes as a file moves and keeps its
+/// identity. A type kept as rows of lists has its rows for files: the path of each is its word, and
+/// the id a load gives one the rules list is its place in their list. Files that follow others keep
+/// the ids those had, and the id of one that is gone tells what it stood for: nothing lists it, and a
+/// file made at its path again goes by it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileNames {
     /// Sorted bytewise.
     paths: Arc<Vec<String>>,
     /// The id of the file at each of `paths`.
     ids: Vec<u32>,
-    /// Which of `paths` each id's file is at.
-    places: Vec<u32>,
+    places: Vec<IdPlace>,
     /// By id.
     identities: Arc<Vec<String>>,
-    /// Every id, by its identity sorted bytewise.
+    /// The id of every file, by its identity sorted bytewise.
     known: Vec<u32>,
+    /// The id of every file, in the order a load of these alone gives them.
+    turns: Vec<u32>,
     /// What each file based on another states it is based on, by its path.
     bases: Arc<BTreeMap<String, String>>,
-    /// Where the row of each id is listed, by id: none for a type whose things are files.
-    listed: Arc<Vec<RowPlace>>,
+    /// Where the row of each id is listed, by id: nothing for a type whose things are files.
+    listed: Arc<Vec<Option<RowPlace>>>,
+    /// Whether they are the rows of one list, in its order.
+    in_one_list: bool,
+}
+
+/// Where the file of an id is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum IdPlace {
+    /// Which of the paths it is at.
+    At(u32),
+    /// The path it was at before it was gone.
+    Was(String),
+}
+
+/// A file by its path and its identity, and whether it is there.
+#[derive(Clone)]
+struct IdFile {
+    path: String,
+    identity: String,
+    stands: bool,
 }
 
 /// Where a row is listed: the file that keeps its list, and its place in that.
@@ -90,12 +112,17 @@ impl FileNames {
         files.sort_unstable();
         files.dedup_by(|later, first| later.0 == first.0);
         files.sort_by(|a, b| a.1.cmp(&b.1));
-        FileNames::by_id(files, bases)
+        let files = files.into_iter().map(|(path, identity)| IdFile {
+            path,
+            identity,
+            stands: true,
+        });
+        FileNames::by_id(files.collect(), bases)
     }
 
     /// The rows of a list by the word of each, in the list's order, with the header each states.
     pub(super) fn in_order(rows: impl IntoIterator<Item = NamedInList>) -> FileNames {
-        FileNames::of_rows(rows.into_iter().collect())
+        FileNames::of_rows(rows.into_iter().collect()).in_turn(true)
     }
 
     /// The rows of all the lists of a type, whose order means nothing across them: each goes by the
@@ -114,39 +141,74 @@ impl FileNames {
     fn of_rows(rows: Vec<NamedInList>) -> FileNames {
         let named = rows
             .iter()
-            .map(|row| (row.word.clone(), row.identity().to_owned()))
+            .map(|row| IdFile {
+                path: row.word.clone(),
+                identity: row.identity().to_owned(),
+                stands: true,
+            })
             .collect();
         FileNames {
-            listed: Arc::new(rows.into_iter().map(|row| row.place).collect()),
+            listed: Arc::new(rows.into_iter().map(|row| Some(row.place)).collect()),
             ..FileNames::by_id(named, BTreeMap::new())
         }
     }
 
-    /// `files`, the path and the identity of each, by id.
-    fn by_id(files: Vec<(String, String)>, bases: BTreeMap<String, String>) -> FileNames {
-        let mut ids: Vec<u32> = (0..files.len() as u32).collect();
-        let mut known = ids.clone();
-        ids.sort_by(|&a, &b| files[a as usize].0.cmp(&files[b as usize].0));
-        known.sort_by(|&a, &b| files[a as usize].1.cmp(&files[b as usize].1));
-        let mut places = vec![0; files.len()];
-        for (place, &id) in ids.iter().enumerate() {
-            places[id as usize] = place as u32;
+    /// These, their turns those of the one list they are the rows of where they are.
+    fn in_turn(mut self, in_one_list: bool) -> FileNames {
+        self.in_one_list = in_one_list;
+        if in_one_list {
+            let listed = self.listed.clone();
+            let place = |id: u32| listed.get(id as usize)?.as_ref().map(|place| place.index);
+            self.turns.sort_by_key(|&id| place(id));
         }
-        let paths = ids.iter().map(|&id| files[id as usize].0.clone()).collect();
+        self
+    }
+
+    fn by_id(files: Vec<IdFile>, bases: BTreeMap<String, String>) -> FileNames {
+        let there = files.iter().enumerate().filter(|(_, file)| file.stands);
+        let mut at: Vec<(&str, u32)> = (there.clone())
+            .map(|(id, file)| (file.path.as_str(), id as u32))
+            .collect();
+        at.sort();
+        let mut known: Vec<(&str, u32)> = there
+            .map(|(id, file)| (file.identity.as_str(), id as u32))
+            .collect();
+        known.sort();
+        let known: Vec<u32> = known.into_iter().map(|(_, id)| id).collect();
+        let ids: Vec<u32> = at.iter().map(|&(_, id)| id).collect();
+        let paths = at.iter().map(|(path, _)| (*path).to_owned()).collect();
+        let mut identities = Vec::with_capacity(files.len());
+        let mut places = Vec::with_capacity(files.len());
+        for file in files {
+            identities.push(file.identity);
+            places.push(IdPlace::Was(file.path));
+        }
+        for (place, &id) in ids.iter().enumerate() {
+            places[id as usize] = IdPlace::At(place as u32);
+        }
         FileNames {
             paths: Arc::new(paths),
             ids,
             places,
-            identities: Arc::new(files.into_iter().map(|(_, identity)| identity).collect()),
+            identities: Arc::new(identities),
+            turns: known.clone(),
             known,
             bases: Arc::new(bases),
             listed: Arc::default(),
+            in_one_list: false,
         }
     }
 
-    /// Whether every id stands for the same file in both, whatever each file is based on.
+    /// Whether every file goes by the same id in both, whatever each is based on.
     pub(super) fn same_ids(&self, other: &FileNames) -> bool {
-        self.paths == other.paths && self.identities == other.identities && self.ids == other.ids
+        let identities = |files: &FileNames| {
+            let ids = files.ids.iter();
+            ids.map(|&id| files.identity(id).map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        self.paths == other.paths
+            && self.ids == other.ids
+            && (self.identities == other.identities || identities(self) == identities(other))
     }
 
     /// The path the file at `path` states it is based on.
@@ -162,12 +224,18 @@ impl FileNames {
             .map(|(file, _)| file.as_str())
     }
 
+    /// How many ids there are, those of files that are gone among them.
     pub fn len(&self) -> usize {
-        self.ids.len()
+        self.places.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
+        self.places.is_empty()
+    }
+
+    /// The id of every file, in the order a load of these files alone gives them.
+    pub fn turns(&self) -> &[u32] {
+        &self.turns
     }
 
     /// Every path, sorted bytewise.
@@ -175,28 +243,42 @@ impl FileNames {
         &self.paths
     }
 
-    /// Every identity, by id.
-    pub fn identities(&self) -> &Arc<Vec<String>> {
-        &self.identities
+    /// Every identity, sorted bytewise.
+    pub fn identities(&self) -> Vec<String> {
+        let known = self.known.iter();
+        known
+            .map(|&id| self.identities[id as usize].clone())
+            .collect()
     }
 
+    /// The path of the file of `id`, or the one it was at where it is gone.
     pub fn path(&self, id: u32) -> Option<&str> {
-        let place = *self.places.get(id as usize)?;
-        Some(&self.paths[place as usize])
+        match self.places.get(id as usize)? {
+            IdPlace::At(place) => Some(&self.paths[*place as usize]),
+            IdPlace::Was(path) => Some(path),
+        }
     }
 
     pub fn identity(&self, id: u32) -> Option<&str> {
         self.identities.get(id as usize).map(String::as_str)
     }
 
+    /// Whether the file of `id` is there.
+    fn stands(&self, id: u32) -> bool {
+        matches!(self.places.get(id as usize), Some(IdPlace::At(_)))
+    }
+
     /// Where the row of `id` is listed: nowhere for a file.
     pub fn listed_at(&self, id: u32) -> Option<&RowPlace> {
-        self.listed.get(id as usize)
+        self.listed.get(id as usize)?.as_ref()
     }
 
     /// The word of the row at `index` of the list `file` keeps.
     pub fn row_listed(&self, file: &str, index: usize) -> Option<&str> {
-        let is_there = |place: &RowPlace| place.index == index && place.file == file;
+        let is_there = |place: &Option<RowPlace>| {
+            let place = place.as_ref();
+            place.is_some_and(|place| place.index == index && place.file == file)
+        };
         self.path(self.listed.iter().position(is_there)? as u32)
     }
 
@@ -229,30 +311,136 @@ impl FileNames {
         FileNames::new(self.stated().chain([(path.to_owned(), Header::default())]))
     }
 
-    /// These files, each going by the id it has, and `made` after them, where none of them is.
+    /// These files, each going by the id it has, and those of `made` that never were among them
+    /// after them, each file of `made` stating the header beside it.
     pub(super) fn followed_by(&self, made: &[(String, Header)]) -> FileNames {
-        let known = (0..self.len() as u32)
-            .filter_map(|id| Some((self.path(id)?.to_owned(), self.identity(id)?.to_owned())));
+        let mut files = self.by_ids();
         let mut bases = (*self.bases).clone();
-        let added = made.iter().map(|(path, header)| {
-            if let Some(base) = &header.based_on {
-                bases.insert(path.clone(), base.clone());
+        for (path, header) in made {
+            match &header.based_on {
+                Some(base) => bases.insert(path.clone(), base.clone()),
+                None => bases.remove(path),
+            };
+            let file = IdFile {
+                path: path.clone(),
+                identity: header.id.clone().unwrap_or_else(|| path.clone()),
+                stands: true,
+            };
+            let was = || {
+                files
+                    .iter()
+                    .position(|file| !file.stands && file.path == *path)
+            };
+            match self.id_at(path).map(|id| id as usize).or_else(was) {
+                Some(id) => files[id] = file,
+                None => files.push(file),
             }
-            let identity = header.id.clone().unwrap_or_else(|| path.clone());
-            (path.clone(), identity)
-        });
-        let files: Vec<(String, String)> = known.chain(added).collect();
+        }
         FileNames::by_id(files, bases)
     }
 
-    /// These files, each of `files` among them stating the header beside it in place of its own.
-    pub(super) fn restating(&self, files: &[(String, Header)]) -> FileNames {
-        let files: HashMap<&String, &Header> =
-            files.iter().map(|(path, header)| (path, header)).collect();
-        FileNames::new(self.stated().map(|(path, stated)| {
-            let header = files.get(&path).map_or(stated, |header| (*header).clone());
-            (path, header)
-        }))
+    /// These files but for those at `gone`: every other id stands for what it stood for.
+    pub(super) fn without(&self, gone: &HashSet<&str>) -> FileNames {
+        let mut files = self.by_ids();
+        let mut bases = (*self.bases).clone();
+        let mut listed = (*self.listed).clone();
+        for path in gone {
+            bases.remove(*path);
+            let Some(id) = self.id_at(path) else {
+                continue;
+            };
+            files[id as usize].stands = false;
+            if let Some(place) = listed.get_mut(id as usize) {
+                *place = None;
+            }
+        }
+        let files = FileNames {
+            listed: Arc::new(listed),
+            ..FileNames::by_id(files, bases)
+        };
+        files.in_turn(self.in_one_list)
+    }
+
+    fn by_ids(&self) -> Vec<IdFile> {
+        let ids = 0..self.len() as u32;
+        let file = |id| {
+            Some(IdFile {
+                path: self.path(id)?.to_owned(),
+                identity: self.identity(id)?.to_owned(),
+                stands: self.stands(id),
+            })
+        };
+        ids.filter_map(file).collect()
+    }
+
+    /// These files with those that `takes` holds for as `now` has them: every id stands for what it
+    /// stood for, and what `now` doesn't have stands still. One that never was among these goes by
+    /// the id `now` has for it where `now` goes on from these ids, and by the next id where it
+    /// doesn't.
+    pub(super) fn following(&self, now: &FileNames, takes: impl Fn(&str) -> bool) -> FileNames {
+        let mut files = self.by_ids();
+        let goes_on = (0..self.len() as u32).all(|id| self.path(id) == now.path(id));
+        let known: HashSet<String> = if goes_on {
+            HashSet::new()
+        } else {
+            files.iter().map(|file| file.path.clone()).collect()
+        };
+        let more = now.by_ids().into_iter();
+        let more = more.skip(if goes_on { files.len() } else { 0 });
+        let more = more.filter(|file| goes_on || (file.stands && !known.contains(&file.path)));
+        files.extend(more.map(|file| IdFile {
+            stands: false,
+            ..file
+        }));
+        let mut bases = (*self.bases).clone();
+        for file in &mut files {
+            if now.id_at(&file.path).is_none() || !takes(&file.path) {
+                continue;
+            }
+            let header = now.header_at(&file.path);
+            file.identity = header.id.unwrap_or_else(|| file.path.clone());
+            file.stands = true;
+            match header.based_on {
+                Some(base) => bases.insert(file.path.clone(), base),
+                None => bases.remove(&file.path),
+            };
+        }
+        let listed = |file: &IdFile| now.listed_at(now.id_at(&file.path)?).cloned();
+        let listed = if now.listed.is_empty() {
+            Arc::default()
+        } else {
+            Arc::new(files.iter().map(listed).collect())
+        };
+        let files = FileNames {
+            listed,
+            ..FileNames::by_id(files, bases)
+        };
+        files.in_turn(now.in_one_list)
+    }
+
+    /// These files, each going by the id `known` has for it, and the rest by those after.
+    pub(super) fn numbered_as(self: &Arc<Self>, known: &FileNames) -> Arc<FileNames> {
+        if known.goes_on_in(self) {
+            return self.clone();
+        }
+        let files = known.following(self, |_| true);
+        let gone = known.paths.iter().map(String::as_str);
+        let gone: HashSet<&str> = gone.filter(|path| self.id_at(path).is_none()).collect();
+        Arc::new(if gone.is_empty() {
+            files
+        } else {
+            files.without(&gone)
+        })
+    }
+
+    /// Whether `other` has each of these by the id it has here, and any more after them.
+    pub(super) fn goes_on_in(&self, other: &FileNames) -> bool {
+        let alike = |id| {
+            other.stands(id)
+                && self.path(id) == other.path(id)
+                && self.identity(id) == other.identity(id)
+        };
+        (0..self.len() as u32).all(alike)
     }
 
     /// The path of every file that goes by the identity of another.
@@ -290,7 +478,9 @@ impl FileNames {
             .places
             .iter()
             .zip(self.identities.iter())
-            .filter(|&(&place, _)| self.paths[place as usize] != path)
+            .filter(|(place, _)| {
+                matches!(place, IdPlace::At(place) if self.paths[*place as usize] != path)
+            })
             .map(|(_, identity)| identity.as_str())
             .collect();
         std::iter::once(path.to_owned())

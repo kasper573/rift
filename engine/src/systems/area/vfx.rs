@@ -18,8 +18,8 @@ use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, Radians, Seconds, Storey};
 use crate::core::vfx::{
-    ParamKind, ParamValue, PathStop, SiteKind, VfxId, VfxInstance, VfxParams, VfxPart, VfxPlay,
-    VfxSite, check_play, check_played,
+    ParamKind, ParamValue, PathStop, PlayedVfx, SiteKind, VfxId, VfxInstance, VfxParams, VfxPart,
+    VfxPlay, VfxSite, check_play,
 };
 use crate::systems::WorldArea;
 use crate::systems::interface::InterfaceEffect;
@@ -32,29 +32,37 @@ pub fn register(app: &mut App) {
     app.replicate::<VfxInstance>();
 }
 
-/// Refuses a layer that cannot play on the site a step, a move's trail or a prop plays its vfx
-/// on, and a prop's play that fills what its vfx doesn't declare.
-pub fn check_sites(loading: &mut Loading) {
-    let content = loading.content();
-    for lowered in content.built::<LoweredOwners>().nodes() {
+/// The effects the steps of scripts, the trails of moves and props play.
+pub fn plays(content: &Content) -> Vec<PlayedVfx> {
+    let mut plays = Vec::new();
+    let lowered = content.try_built::<LoweredOwners>().into_iter();
+    for lowered in lowered.flat_map(LoweredOwners::nodes) {
         let Node::Effect(effect) = lowered.node else {
             continue;
         };
         if let Some(play) = effect.downcast_ref::<PlayVfx>() {
-            check_played(loading, play.effect, play.sites(), lowered.label);
+            plays.push(PlayedVfx::by(lowered.label, play.effect, play.sites()));
         }
-        if let Some(trail) = effect
-            .downcast_ref::<Displace>()
-            .and_then(|displace| displace.trail)
-        {
-            check_played(loading, trail.vfx, &[SiteKind::Area], lowered.label);
+        let displaced = effect.downcast_ref::<Displace>();
+        if let Some(trail) = displaced.and_then(|displace| displace.trail) {
+            plays.push(PlayedVfx::by(lowered.label, trail.vfx, &[SiteKind::Area]));
         }
     }
+    for (id, prop) in content.table::<PropDef>().iter() {
+        let by = id.path(content);
+        let effects = prop.effects.iter().map(|effect| effect.play.effect);
+        plays.extend(effects.map(|effect| PlayedVfx::by(by, effect, &[SiteKind::Object])));
+    }
+    plays
+}
+
+/// Refuses a prop's play that fills what its vfx doesn't declare.
+pub fn check_plays(loading: &mut Loading) {
+    let content = loading.content();
     for (id, prop) in loading.rows::<PropDef>(&content) {
         let mut check = crate::core::content::RowCheck::default();
         for (index, effect) in prop.effects.iter().enumerate() {
             let play = &effect.play;
-            check_played(loading, play.effect, &[SiteKind::Object], id.path(&content));
             check_play(
                 &content,
                 play,

@@ -61,11 +61,11 @@ impl MemoryUse {
 pub(crate) struct UsedMemories(HashMap<String, MemoryUse>);
 
 impl UsedMemories {
-    /// Those the thing at `page` uses, as the game last loaded it.
+    /// Those the thing at `page` uses.
     pub fn of(project: &Project, page: &str) -> UsedMemories {
         let mut used: HashMap<String, MemoryUse> = HashMap::new();
         for file in project.files.files_of(page) {
-            for reference in project.usages.of_file(&project.loaded_as(&file)) {
+            for reference in project.usages.of_file(&file) {
                 if !matches!(reference.kind, LeafKind::Row(MemoryDef::TABLE)) {
                     continue;
                 }

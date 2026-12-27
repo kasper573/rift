@@ -4,7 +4,7 @@
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::Meters;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SpatialIndex {
     cell: Meters,
     /// Each extent's index under every cell it covers, ordered by cell, row by row, with the first
@@ -59,7 +59,12 @@ impl SpatialIndex {
         self.bounds = None;
         self.wide.clear();
         for (index, (first, last)) in spans.enumerate() {
-            if last.0 - first.0 >= WIDEST_FILED || last.1 - first.1 >= WIDEST_FILED {
+            let holds_nothing = last.0 < first.0 || last.1 < first.1;
+            if holds_nothing {
+                continue;
+            }
+            let wide = |first: i32, last: i32| last >= first.saturating_add(WIDEST_FILED);
+            if wide(first.0, last.0) || wide(first.1, last.1) {
                 self.wide.push((first, last, index as u32));
                 continue;
             }

@@ -113,7 +113,7 @@ pub enum Schedule {
 
 /// What an area keeps stocked by a count on some of its ground: a spawner of its scene, or a
 /// population laid by a count, kept as a spawner of that one endless wave is.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stocked {
     pub spawner: Spawner,
     pub ground: LivedGround,

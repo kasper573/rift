@@ -7,9 +7,7 @@ use std::collections::BTreeMap;
 use engine::core::content::Content;
 use engine::core::geometry::Capsule;
 use engine::core::math::Offset;
-use engine::core::render::WorldPlace;
 use engine::core::units::Meters;
-use engine::systems::actor::appearance;
 use engine::systems::actor::{ActorModel, Appearance, BodyDef, BodyId, LookDef, LookRow};
 use engine::systems::area::Pictured;
 use engine::systems::item::{ItemDef, ItemId, Wear};
@@ -18,7 +16,6 @@ use ui::{chip, face, form, theme};
 
 use crate::app::Editor;
 use crate::names::in_words;
-use crate::views::area::viewport::StandingActor;
 use crate::views::not_shown;
 use crate::views::stage::{self, StageState};
 
@@ -129,20 +126,17 @@ fn stand(
     let middle = (bodies.len() - 1) as f64 / 2.0;
     let cast = bodies.iter().enumerate().map(|(index, body)| {
         let model = ActorModel::get(content, *body);
-        let look = appearance::look(content, &Appearance::of(*body), &worn);
         let aside = Offset::<Meters>::new((index as f64 - middle) * apart, 0.0);
-        let stands = stage::standing(
-            model,
-            model.dressed(&look),
+        let mut stands = stage::standing(
+            content,
+            (&Appearance::of(*body), &worn),
             Some(stage::model_idle_clip(model)),
             None,
             Vec::new(),
             Vec::new(),
         );
-        StandingActor {
-            place: WorldPlace::at(stage::center() + aside, Meters(0.0)),
-            ..stands
-        }
+        stands.place.at += aside;
+        stands
     });
     let cast = cast.collect();
     turntable.stand(editor, ui, cast, stage::StageLight::default());

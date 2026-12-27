@@ -279,6 +279,11 @@ impl GroundClipmap {
     pub fn shown(&self) -> &Arc<ClipmapShown> {
         &self.shown
     }
+
+    /// What the GPU has yet to write of the ground, for whoever holds the layers to write it.
+    pub fn take_writes(&mut self) -> Vec<ClipmapWrite> {
+        std::mem::take(&mut self.writes)
+    }
 }
 
 impl ClipmapLayout {
@@ -568,7 +573,7 @@ pub struct GpuClipmap {
 }
 
 /// The textures of a clipmap, as they are bound to draw: arrays a layer a level.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ClipmapTexture {
     /// At each sample the ground's height, then the height of the surface a sheet on liquid lies
     /// on there: the liquid's where it stands, under the ground away from any. In metres.
@@ -735,12 +740,12 @@ impl Band {
 }
 
 /// Texels of a layer of one texture: `size` of them from `origin`, row by row.
-struct TexelWrite {
-    texture: ClipmapTexture,
-    layer: u32,
-    origin: (u32, u32),
-    size: (u32, u32),
-    bytes: Vec<u8>,
+pub struct TexelWrite {
+    pub texture: ClipmapTexture,
+    pub layer: u32,
+    pub origin: (u32, u32),
+    pub size: (u32, u32),
+    pub bytes: Vec<u8>,
 }
 
 impl ClipGround {
@@ -1140,7 +1145,7 @@ fn texel_writes(
 }
 
 /// What the main world asks the GPU to write into a clipmap, in order.
-enum ClipmapWrite {
+pub enum ClipmapWrite {
     /// The clipmap's textures made anew for a ground of `layout`, blank.
     Lay(ClipmapLayout),
     /// Texels written into a layer.
@@ -1430,7 +1435,7 @@ fn extract_writes(mut main: ResMut<MainWorld>, mut commands: Commands) {
         if clipmap.writes.is_empty() {
             continue;
         }
-        let writes = std::mem::take(&mut clipmap.bypass_change_detection().writes);
+        let writes = clipmap.bypass_change_detection().take_writes();
         commands.entity(render.id()).insert(ClipmapWrites(writes));
     }
 }
@@ -1553,7 +1558,7 @@ impl ClipmapTexture {
         }
     }
 
-    fn texel_bytes(self) -> usize {
+    pub fn texel_bytes(self) -> usize {
         match self {
             ClipmapTexture::Heights | ClipmapTexture::Surface | ClipmapTexture::CanopyProps => 8,
             ClipmapTexture::Canopy => 4,
@@ -1561,7 +1566,7 @@ impl ClipmapTexture {
     }
 
     /// The texels along a layer's side.
-    fn side(self, layout: ClipmapLayout) -> u32 {
+    pub fn side(self, layout: ClipmapLayout) -> u32 {
         match self {
             ClipmapTexture::Heights | ClipmapTexture::Surface => layout.side,
             ClipmapTexture::Canopy | ClipmapTexture::CanopyProps => {
@@ -1571,7 +1576,7 @@ impl ClipmapTexture {
     }
 
     /// The layers of the texture: an array of one layer would bind as a plain texture.
-    fn layers(self, layout: ClipmapLayout) -> u32 {
+    pub fn layers(self, layout: ClipmapLayout) -> u32 {
         let levels = u32::from(layout.levels);
         match self {
             ClipmapTexture::Heights | ClipmapTexture::Surface => levels.max(2),

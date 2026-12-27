@@ -305,8 +305,8 @@ impl<'a> ListRows<'a> {
         if let Some(list) = self.defaulted(id) {
             return words::capitalised(list.one);
         }
-        // The game as it last loaded knows nothing of what was made, renamed or moved since: such
-        // a thing is called what its file states.
+        // What the game in hand could not take in is unknown to it: such a thing is called what its
+        // file states.
         let stated = || {
             let table = table_of(id).filter(|table| registry().name_field(table).is_some())?;
             shown_name(self.project, table, id)

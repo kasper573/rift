@@ -119,7 +119,7 @@ pub struct BladeShape {
 /// among the area's, paints, `per_square_meter` blades a square metre, each `shape` at a size
 /// between `size`'s and a colour between `color`'s, scattered by `seed`, drawn in the cover's
 /// `material` as its `piece`th piece.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GrassPiece {
     pub terrain: u8,
     pub piece: u32,
@@ -517,6 +517,7 @@ impl GrassArena {
 /// over a cell, a cell's let go, how thickly the player has them stand, or all of it gone.
 #[derive(Clone)]
 pub enum GrassChange {
+    /// What was grown of each piece stands where there are as many of them as before.
     Pieces(Arc<[GrassPiece]>),
     Grown {
         piece: u32,
@@ -664,14 +665,16 @@ fn extract_grass(mut main: ResMut<MainWorld>, mut arenas: ResMut<GrassArenas>) {
         let grass = arenas.0.entry(terrain).or_default();
         match change {
             GrassChange::Pieces(pieces) => {
-                grass.slabs = (0..pieces.len())
-                    .map(|_| Slab::new("grass blades", BufferUsages::STORAGE, &SLABS))
-                    .collect();
+                if grass.slabs.len() != pieces.len() {
+                    *grass = GpuGrass {
+                        slabs: (0..pieces.len())
+                            .map(|_| Slab::new("grass blades", BufferUsages::STORAGE, &SLABS))
+                            .collect(),
+                        density: grass.density,
+                        ..default()
+                    };
+                }
                 grass.pieces = pieces;
-                grass.cells.clear();
-                grass.growing.clear();
-                grass.free_anchors.clear();
-                grass.anchors = 0;
             }
             GrassChange::Grown {
                 piece,

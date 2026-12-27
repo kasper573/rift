@@ -641,9 +641,8 @@ impl LaidBuilding {
             .collect()
     }
 
-    /// Every file the building is built from but the props set in its walls, by its path, and
-    /// the materials among them.
-    pub fn files<'a>(&self, content: &'a Content) -> (Vec<&'a str>, Vec<MaterialId>) {
+    /// Every material the building is drawn in.
+    fn materials(&self, content: &Content) -> Vec<MaterialId> {
         let def = self.building.get(content);
         let floors: Vec<FloorId> = self
             .storeys
@@ -674,11 +673,7 @@ impl LaidBuilding {
                 MadeOf::Material(material) => Some(material),
                 MadeOf::Prop(_) => None,
             });
-        let files = std::iter::once(self.building.path(content))
-            .chain(walls.iter().map(|wall| wall.path(content)))
-            .chain(floors.iter().map(|floor| floor.path(content)))
-            .collect();
-        let materials = walls
+        walls
             .iter()
             .flat_map(|wall| wall.get(content).materials())
             .chain(
@@ -689,8 +684,7 @@ impl LaidBuilding {
             .chain(self.roof.materials())
             .chain(steps)
             .chain(def.posts.map(|posts| posts.material))
-            .collect();
-        (files, materials)
+            .collect()
     }
 
     /// The building as it stands with its ground floor `foot` high: the pieces the engine builds
@@ -999,6 +993,14 @@ impl BuiltShape {
         }
     }
 
+    /// Every material the shape is drawn in.
+    pub fn materials(&self, content: &Content) -> Vec<MaterialId> {
+        match &self.of {
+            BuiltOf::Building { building, .. } => building.materials(content),
+            BuiltOf::Laid(shape) => shape.materials(),
+        }
+    }
+
     /// What of the shape stands solid on the ground: a building's ground storey over all the ground
     /// it is built on, and the walls and posts of what is laid.
     fn masses(&self, content: &Content) -> Vec<BuiltMass> {
@@ -1170,7 +1172,9 @@ impl<'a> BuildingPlan<'a> {
     /// The outer wall of a storey.
     pub fn wall(&self, storey: usize) -> &'a WallDef {
         let walls = &self.def.walls;
-        walls[storey.min(walls.len().saturating_sub(1))].get(self.content)
+        let wall = walls.get(storey).or(walls.last());
+        // A building read with no walls of its own is refused only once all of it is looked over.
+        wall.unwrap_or(&self.def.inner).get(self.content)
     }
 
     pub fn inner(&self) -> &'a WallDef {
@@ -1619,6 +1623,10 @@ impl<'a> BuildingPlan<'a> {
             }
             for storey in 0..self.storeys() {
                 write(serde_json::to_string(self.wall(storey)));
+                let partitions = &self.building.storeys[storey].partitions;
+                for wall in partitions.iter().filter_map(|partition| partition.wall) {
+                    write(serde_json::to_string(wall.get(self.content)));
+                }
                 for room in &self.building.storeys[storey].rooms {
                     let floor = self.floor(room);
                     write(serde_json::to_string(floor));
@@ -1630,7 +1638,7 @@ impl<'a> BuildingPlan<'a> {
                     write(Ok(format!("{:?}", opening.outline)));
                 }
             }
-            for material in self.building.files(self.content).1 {
+            for material in self.building.materials(self.content) {
                 let material = material.get(self.content);
                 write(serde_json::to_string(&(material.tile, material.rolled)));
             }

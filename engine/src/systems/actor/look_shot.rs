@@ -82,7 +82,7 @@ fn face(world: &World, subject: &LookSubject) -> Option<(Vec3, f32, f32)> {
     }
     let rest = portrait::frame_of(content, subject.appearance, LookFraming::Face)?;
     let model = ActorModel::get(content, subject.appearance.body);
-    let scale = model.scale() * subject.appearance.size.0;
+    let scale = model.drawn_scale(subject.appearance.size);
     Some((
         subject.feet + Vec3::Y * rest.center.y * scale,
         rest.side * scale,

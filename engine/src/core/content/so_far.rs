@@ -57,7 +57,7 @@ impl FolderReader {
                 return Some(ReadSoFar {
                     row,
                     path: path.to_owned(),
-                    folder: self.rereading(self.folder.clone(), &[]),
+                    folder: self.again(),
                     without,
                     stated,
                     left_out,

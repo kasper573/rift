@@ -81,9 +81,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx) {
         return;
     };
     let known = &mut cx.state.given;
-    if known.generation != cx.project.generation {
+    if known.generation != cx.project.content_generation {
         let picked = std::mem::take(&mut known.of);
-        known.generation = cx.project.generation;
+        known.generation = cx.project.content_generation;
         known.of = picked
             .into_iter()
             .map(|(status, givers)| (status, givers.path_picked()))

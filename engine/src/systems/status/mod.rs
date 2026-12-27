@@ -37,7 +37,7 @@ use crate::core::script::behaviour::behaving;
 use crate::core::script::{BehavingRow, Behaviour, RunnerKind};
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
-use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
+use crate::core::vfx::{PlayedVfx, SiteKind, VfxPlay, check_play};
 use crate::systems::messages::messages;
 use crate::systems::notification::pop::{PopShader, PopSubject};
 use crate::systems::notification::{self};
@@ -50,26 +50,42 @@ pub fn register(app: &mut App) {
     app.replicate::<Statuses>().replicate_private::<Traits>();
 }
 
-/// Refuses what a status effect shows that an actor or an object, whoever carries the status,
-/// cannot take.
+/// The effects statuses play, on an actor or an object, whoever carries the status.
+pub fn plays(content: &Content) -> Vec<PlayedVfx> {
+    let statuses = content.table::<StatusEffectDef>().iter();
+    let plays = statuses.flat_map(|(id, status)| {
+        let by = id.path(content);
+        let carriers = &[SiteKind::Actor, SiteKind::Object];
+        let plays = status.plays().into_iter();
+        plays.map(move |(_, play)| PlayedVfx::by(by, play.effect, carriers))
+    });
+    plays.collect()
+}
+
+/// Refuses what a status effect plays that is given what it doesn't declare.
 pub fn check_vfx(loading: &mut Loading) {
     let content = loading.content();
     for (id, status) in loading.rows::<StatusEffectDef>(&content) {
         let mut check = RowCheck::default();
-        let plays = [
-            ("/start_effect", &status.start_effect),
-            ("/effect", &status.effect),
-            ("/end_effect", &status.end_effect),
-        ];
-        for (pointer, play) in plays {
-            let Some(play) = play else {
-                continue;
-            };
-            let carriers = &[SiteKind::Actor, SiteKind::Object];
-            check_played(loading, play.effect, carriers, id.path(&content));
+        for (pointer, play) in status.plays() {
             check_play(&content, play, pointer, &mut check);
         }
         loading.row_errors(id, check);
+    }
+}
+
+impl StatusEffectDef {
+    /// Each effect it plays, and where its file says so.
+    fn plays(&self) -> Vec<(&'static str, &VfxPlay)> {
+        let plays = [
+            ("/start_effect", &self.start_effect),
+            ("/effect", &self.effect),
+            ("/end_effect", &self.end_effect),
+        ];
+        let plays = plays.into_iter();
+        plays
+            .filter_map(|(pointer, play)| Some((pointer, play.as_ref()?)))
+            .collect()
     }
 }
 

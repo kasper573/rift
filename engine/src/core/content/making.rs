@@ -12,16 +12,14 @@ use serde_json::{Map, Value};
 
 use super::based::Laid;
 use super::files::{
-    FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file,
-    fields_text, list_files, with_fields, without_extension,
+    FileShape, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file, fields_text,
+    with_fields, without_extension,
 };
 use super::id::{ContentScope, with_content};
 use super::identity::{Filed, read_header};
-use super::layers::Under;
 use super::load::{
     ContentFolder, ContentRegistry, FileHash, FileKey, FileVersion, FolderEntry, KeptFrom,
-    LoadPurpose, Reads, Stance, TableLoader, Told, WithoutLines, headed_files, listing_scope,
-    load_folder, within,
+    LoadPurpose, Stance, TableLoader, Told, WithoutLines, load_folder, within,
 };
 use super::reader::FolderReader;
 use super::report::{ContentProblem, LoadError, LoadReport, MISSING_FILE, Weight};
@@ -38,7 +36,7 @@ pub fn load_making(
     build: &str,
     outcome: &str,
     purpose: LoadPurpose,
-    earlier: Option<Content>,
+    before: MadeBefore,
     spare: SpareDefault,
 ) -> Result<Content, LoadReport> {
     let told = Told { build, outcome };
@@ -46,11 +44,23 @@ pub fn load_making(
         registry,
         told,
         purpose,
-        earlier,
+        before,
         spare,
         faults: Faults::Refuse,
     };
     making.load(folder)
+}
+
+/// What whoever makes a game holds of it from before its files changed.
+#[derive(Clone, Default)]
+pub struct MadeBefore {
+    /// What an earlier load of the same folder made, whose rows are taken in where they still hold
+    /// alike.
+    pub loaded: Option<Content>,
+    /// The game as it stood last: what a thing that lacks a value since is read as it was in.
+    pub held: Option<Content>,
+    /// What the files that are there go by for as long as the game is worked on.
+    pub ids: Option<ContentScope>,
 }
 
 /// Loads the game in `folder` as far as it reads, where [`load_making`] refuses it: without each
@@ -70,7 +80,7 @@ pub fn load_around(
         registry,
         told,
         purpose,
-        earlier: None,
+        before: MadeBefore::default(),
         spare,
         faults: Faults::Around,
     };
@@ -91,7 +101,7 @@ struct Making<'t> {
     registry: &'static ContentRegistry,
     told: Told<'t>,
     purpose: LoadPurpose,
-    earlier: Option<Content>,
+    before: MadeBefore,
     spare: SpareDefault,
     faults: Faults,
 }
@@ -100,13 +110,13 @@ impl Making<'_> {
     fn load(&self, folder: Arc<dyn ContentFolder>) -> Result<Content, LoadReport> {
         let around = self.faults == Faults::Around;
         let read = |folder, stance| {
-            let earlier = self.earlier.clone();
+            let before = (self.before.loaded.clone(), self.before.ids.as_ref());
             load_folder(
                 self.registry,
                 folder,
                 self.told,
                 self.purpose,
-                earlier,
+                before,
                 stance,
             )
         };
@@ -119,14 +129,21 @@ impl Making<'_> {
             Err(kept) => kept,
         };
         let mut gaps = first.gaps.clone();
-        let mut folder = folder;
-        let whole = whole_defaults(self.registry, &folder, &gaps, self.spare);
+        let lacking = gaps
+            .iter()
+            .filter_map(|gap| self.registry.default_of(&gap.file));
+        let lacking: BTreeSet<&str> = lacking.collect();
+        let mut reader = FolderReader::new(self.registry, folder.clone());
+        let whole = whole_defaults(&reader, lacking, self.spare);
         if !whole.is_empty() {
             let defaults: Vec<String> = whole.keys().cloned().collect();
             let completed: Arc<dyn ContentFolder> =
                 Arc::new(PatchedFolder::over(folder.clone(), whole));
             match load(completed.clone()) {
-                Ok(content) => return Ok(still_lacking(&content, &gaps, |_| false)),
+                Ok(content) => {
+                    let content = still_lacking(&content, &gaps, |_| false);
+                    return Ok(content.standing_in(defaults.into_iter().collect()));
+                }
                 // The spare may name what only the game it is from has: then nothing is taken
                 // from it.
                 Err(kept)
@@ -138,14 +155,15 @@ impl Making<'_> {
                 Err(kept)
                     if around || (kept.report.errors.is_empty() && !kept.gapped.is_empty()) =>
                 {
-                    folder = completed;
+                    reader = reader.rereading(completed, &defaults);
                     add_gaps(&mut gaps, &kept.gaps, |gap| defaults.contains(&gap.file));
                     first = kept;
                 }
                 Err(_) => {}
             }
         }
-        let mut standing = StandingIn::new(self.registry, folder, self.earlier.clone(), &first);
+        let naming = naming_each(each_named(&first.names));
+        let mut standing = StandingIn::new(reader, self.before.held.clone(), naming);
         standing.around = around;
         let mut kept = first;
         let faulty = standing.answer(&kept.gapped, &kept.report.errors);
@@ -159,7 +177,8 @@ impl Making<'_> {
             kept = match load(Arc::new(standing.folder.clone())) {
                 Ok(content) => {
                     let stood_in = |error: &LoadError| standing.stands_in_for(error);
-                    return Ok(still_lacking(&content, &gaps, stood_in));
+                    let content = still_lacking(&content, &gaps, stood_in);
+                    return Ok(content.standing_in(standing.things()));
                 }
                 Err(kept) => kept,
             };
@@ -207,24 +226,37 @@ fn place_of(gap: &LoadError) -> (String, String) {
 /// The bytes of another default file of a type, where there is one.
 pub type SpareDefault = fn(&str) -> Option<&'static [u8]>;
 
-/// Every default file that `gaps` tells lacks a value, with what it lacks as `spare` states it.
-fn whole_defaults(
-    registry: &'static ContentRegistry,
-    folder: &Arc<dyn ContentFolder>,
-    gaps: &[LoadError],
+/// The default files of those of the types `lacking` that lack a value there, with what each lacks
+/// as `spare` states it.
+pub(super) fn whole_defaults(
+    reader: &FolderReader,
+    lacking: BTreeSet<&str>,
     spare: SpareDefault,
 ) -> BTreeMap<String, Arc<[u8]>> {
-    let lacking = gaps.iter().filter_map(|gap| registry.default_of(&gap.file));
-    let lacking: BTreeSet<&str> = lacking.collect();
-    if lacking.is_empty() {
-        return BTreeMap::new();
-    }
-    let reader = FolderReader::new(registry, folder.clone());
     let whole = lacking.into_iter().filter_map(|table| {
         let whole = reader.completed_default(table, spare(table)?)?;
         Some((default_file(table), Arc::from(whole)))
     });
     whole.collect()
+}
+
+/// The files that name each file, where `names` tells of a file and one it names.
+pub(super) fn naming_each<'n>(
+    names: impl IntoIterator<Item = (&'n FileKey, &'n FileKey)>,
+) -> HashMap<FileKey, Vec<FileKey>> {
+    let mut named_by: HashMap<FileKey, Vec<FileKey>> = HashMap::new();
+    for (file, named) in names {
+        let by = named_by.entry(named.clone()).or_default();
+        by.push(file.clone());
+    }
+    named_by
+}
+
+/// Each file `names` tells of with each it names.
+pub(super) fn each_named(
+    names: &HashMap<FileKey, Vec<FileKey>>,
+) -> impl Iterator<Item = (&FileKey, &FileKey)> {
+    (names.iter()).flat_map(|(file, named)| named.iter().map(move |named| (file, named)))
 }
 
 /// The report of a game nothing could stand in for: all that is wrong, and what it lacks.
@@ -236,12 +268,21 @@ fn held(kept: KeptFrom, gaps: &[LoadError]) -> LoadReport {
 }
 
 /// A game's folder with something else in place of the files that lack a value.
-struct StandingIn {
+pub(super) struct StandingIn {
     registry: &'static ContentRegistry,
     folder: PatchedFolder,
+    /// What reads the folder as nothing stands in it.
+    stated: FolderReader,
+    /// What reads the folder as it was before `rewritten` and `relisted` tell of it.
+    reader: FolderReader,
+    /// The files other bytes stand in for since.
+    rewritten: Vec<String>,
+    /// Whether something was left out since.
+    relisted: bool,
     /// The rows taken out of the rules, and those that went with the file of their list.
     rows_out: HashSet<FileKey>,
-    earlier: Option<Content>,
+    /// The game a thing is read as it last was in.
+    held: Option<Content>,
     /// The files that name each file.
     named_by: HashMap<FileKey, Vec<FileKey>>,
     /// The files read as they last were when whole.
@@ -254,47 +295,72 @@ struct StandingIn {
     changed: bool,
     /// The files that name a file left out, still to be read without it.
     naming: HashSet<FileKey>,
-    /// What the folder as it stands holds, once asked for.
-    listed: Option<(Listing, ContentScope)>,
     /// Whether the game is read without a thing something is wrong with, as it is without one
     /// that lacks a value.
     around: bool,
 }
 
 impl StandingIn {
-    fn new(
-        registry: &'static ContentRegistry,
-        folder: Arc<dyn ContentFolder>,
-        earlier: Option<Content>,
-        kept: &KeptFrom,
+    /// The folder `stated` reads, `named_by` telling the files that name each of its files.
+    pub fn new(
+        stated: FolderReader,
+        held: Option<Content>,
+        named_by: HashMap<FileKey, Vec<FileKey>>,
     ) -> StandingIn {
-        let mut named_by: HashMap<FileKey, Vec<FileKey>> = HashMap::new();
-        for (file, names) in &kept.names {
-            for named in names {
-                named_by
-                    .entry(named.clone())
-                    .or_default()
-                    .push(file.clone());
-            }
-        }
         StandingIn {
-            registry,
+            registry: stated.registry,
             folder: PatchedFolder {
-                under: folder,
+                under: stated.folder.clone(),
                 left_out: HashSet::new(),
                 patched: BTreeMap::new(),
             },
+            reader: stated.again(),
+            stated,
+            rewritten: Vec::new(),
+            relisted: false,
             rows_out: HashSet::new(),
-            earlier,
+            held,
             named_by,
             kept: HashSet::new(),
             pruned: HashSet::new(),
             touched: HashSet::new(),
             changed: false,
             naming: HashSet::new(),
-            listed: None,
             around: false,
         }
+    }
+
+    /// What reads the folder as it stands.
+    pub fn reader(&mut self) -> &FolderReader {
+        let rewritten = std::mem::take(&mut self.rewritten);
+        let folder = || Arc::new(self.folder.clone());
+        if std::mem::take(&mut self.relisted) {
+            self.reader = self.reader.listed_again(folder(), &rewritten);
+        } else if !rewritten.is_empty() {
+            self.reader = self.reader.rereading(folder(), &rewritten);
+        }
+        &self.reader
+    }
+
+    /// Every thing the game is read without, or read as anything but what its files hold, by its
+    /// path: the rules for a row of theirs.
+    pub fn things(&self) -> BTreeSet<String> {
+        let touched = self.touched.iter().chain(&self.rows_out);
+        let touched = touched.filter_map(|file| self.registry.thing_of(file));
+        touched
+            .map(str::to_owned)
+            .chain(self.folder.left_out.iter().cloned())
+            .collect()
+    }
+
+    /// Every file that other bytes stand in for.
+    pub fn rewritten(&self) -> impl Iterator<Item = &String> {
+        self.folder.patched.keys()
+    }
+
+    /// Whether the game is read without the file of the thing at `path`.
+    pub fn is_left_out(&self, path: &str) -> bool {
+        self.folder.left_out.contains(path)
     }
 
     /// The content file or the row of the rules that `error` is in.
@@ -317,10 +383,9 @@ impl StandingIn {
 
     /// Has each of the things `files` read as it last was when whole, or without what in it lacks
     /// a value, or the game read without it. `told` is what the load found any of them to lack.
-    fn stand_in(&mut self, mut files: Vec<FileKey>, told: &[LoadError]) {
+    pub fn stand_in(&mut self, mut files: Vec<FileKey>, told: &[LoadError]) {
         files.retain(|file| !self.is_out(file));
         self.pin_followers(&files);
-        self.listed = None;
         for file in files {
             if !self.as_it_last_was(&file) {
                 if file.0 == SETTINGS {
@@ -341,7 +406,7 @@ impl StandingIn {
         if self.kept.contains(file) {
             return false;
         }
-        let Some(own) = self.earlier_fields(file) else {
+        let Some(own) = self.held_fields(file) else {
             return false;
         };
         let listed = self.is_listed(file);
@@ -361,10 +426,7 @@ impl StandingIn {
         if reads {
             self.kept.insert(file.clone());
         } else {
-            match before {
-                Some(bytes) => self.folder.patched.insert(part, bytes),
-                None => self.folder.patched.remove(&part),
-            };
+            self.put_back(part, before);
         }
         reads
     }
@@ -376,8 +438,8 @@ impl StandingIn {
             self.rows_out.insert(file.clone());
         } else {
             self.folder.left_out.insert(file.1.clone());
+            self.relisted = true;
         }
-        self.listed = None;
         let naming = self.named_by.get(file).into_iter().flatten();
         let naming: Vec<FileKey> = naming
             .filter(|naming| !self.is_row_of(naming, file))
@@ -401,9 +463,6 @@ impl StandingIn {
             .filter(|row| !self.rows_out.contains(*row))
             .cloned()
             .collect();
-        if !gone.is_empty() {
-            self.listed = None;
-        }
         for row in gone {
             let naming = self.named_by.get(&row).into_iter().flatten().cloned();
             self.naming.extend(naming);
@@ -441,30 +500,30 @@ impl StandingIn {
 
     /// Has each thing based on one of `files` read as it is laid now, whatever stands in for that.
     fn pin_followers(&mut self, files: &[FileKey]) {
-        let reader = FolderReader::new(self.registry, Arc::new(self.folder.clone()));
         for (table, path) in files {
+            let reader = self.reader();
             let Some(names) = reader.scope().files_named(table) else {
                 continue;
             };
-            for follower in names.based_on(path) {
-                if let Some(bytes) = reader.alone(follower) {
-                    let fields = fields_file(follower);
-                    self.folder.patched.insert(fields, bytes.into());
-                    self.touched.insert((table, follower.to_owned()));
-                }
+            let alone = |follower: &str| Some((follower.to_owned(), reader.alone(follower)?));
+            let followers: Vec<(String, Vec<u8>)> =
+                names.based_on(path).filter_map(alone).collect();
+            for (follower, bytes) in followers {
+                self.put(fields_file(&follower), bytes.into());
+                self.touched.insert((table, follower));
             }
         }
     }
 
-    /// The fields of `file` as the game had it when it last loaded.
-    fn earlier_fields(&self, (table, path): &FileKey) -> Option<Value> {
-        let earlier = self.earlier.as_ref()?;
-        let (row, _) = with_content(ContentScope::of(earlier), || {
+    /// The fields of `file` as the game held last has it.
+    fn held_fields(&self, (table, path): &FileKey) -> Option<Value> {
+        let held = self.held.as_ref()?;
+        let (row, _) = with_content(ContentScope::of(held), || {
             if *table == SETTINGS {
-                return self.registry.settings_loader()?.earlier(earlier);
+                return self.registry.settings_loader()?.earlier(held);
             }
             let loader = self.registry.loader_named(table)?;
-            let row = earlier.read_row(loader.row_type(), path)?;
+            let row = held.read_row(loader.row_type(), path)?;
             loader.to_json(row.as_ref()).ok()
         });
         let row = row?;
@@ -486,7 +545,7 @@ impl StandingIn {
 
     /// Reads every file that names one left out without what names it, or leaves it out too, and
     /// tells whether anything changed since this last ran.
-    fn settle(&mut self) -> bool {
+    pub fn settle(&mut self) -> bool {
         while !self.naming.is_empty() {
             let mut naming = std::mem::take(&mut self.naming);
             naming.retain(|file| !self.is_out(file) && !self.prune(file));
@@ -500,7 +559,7 @@ impl StandingIn {
     /// Gives those of them nothing less than the whole of answers for, the `gapped`, whatever
     /// else is wrong with what stands in for a file, and each file as its folder holds it that
     /// something is wrong with, where the game is read around those.
-    fn answer(&mut self, gapped: &HashSet<FileKey>, errors: &[LoadError]) -> Vec<FileKey> {
+    pub fn answer(&mut self, gapped: &HashSet<FileKey>, errors: &[LoadError]) -> Vec<FileKey> {
         let mut faulty = gapped.clone();
         let mut wrong: BTreeMap<(FileKey, &str), BTreeSet<String>> = BTreeMap::new();
         for error in errors {
@@ -550,9 +609,8 @@ impl StandingIn {
         let Some(Value::String(text)) = value.pointer_mut(error.at.pointer()) else {
             return false;
         };
-        let reader = FolderReader::new(self.registry, self.folder.under.clone());
         let said = with_references(text, |thing| {
-            let words = || reader.scope().read_text(&thing.written());
+            let words = || self.stated.scope().read_text(&thing.written());
             self.leaves_out(thing).then(words)
         });
         if said == *text {
@@ -717,10 +775,7 @@ impl StandingIn {
                 })
                 .collect();
         }
-        match before {
-            Some(bytes) => self.folder.patched.insert(part.to_owned(), bytes),
-            None => self.folder.patched.remove(part),
-        };
+        self.put_back(part.to_owned(), before);
         false
     }
 
@@ -743,39 +798,18 @@ impl StandingIn {
 
     /// What is wrong with the thing at `path` by itself, among the files as they stand now.
     fn errors_of(&mut self, loader: &dyn TableLoader, path: &str) -> Vec<LoadError> {
-        let root: Arc<dyn ContentFolder> = Arc::new(self.folder.clone());
-        let registry = self.registry;
         let place = self.place_of(&(loader.name(), path.to_owned()));
-        let (listing, scope) = self.listed.get_or_insert_with(|| {
-            let (listing, _) = list_files(root.as_ref(), &registry.file_types());
-            let headers = headed_files(registry, &listing)
-                .into_iter()
-                .map(|path| {
-                    let header = read_header(root.as_ref(), &path);
-                    (path, header)
-                })
-                .collect();
-            let named = ListedNames::read(registry, root.as_ref(), &listing);
-            let scope = listing_scope(registry, &root, &listing, headers, &named);
-            (listing, scope)
-        });
+        let reader = self.reader();
         if loader.shape() == FileShape::Row {
-            let mut errors = read_rules(registry, root.as_ref(), scope).errors;
+            let read = read_rules(reader.registry, reader.folder.as_ref(), reader.scope());
+            let mut errors = read.errors;
             errors.retain(|error| {
                 let at = error.at.pointer();
                 place.as_ref().is_some_and(|place| within(at, place))
             });
             return errors;
         }
-        let under = Under::of(root.as_ref(), listing, scope, [(loader, path)]);
-        let reads = Reads {
-            registry,
-            root: &root,
-            listing,
-            scope,
-            under: &under,
-        };
-        let mut errors = reads.file(loader, false, path).errors;
+        let mut errors = reader.parse_in(loader, path, reader.scope()).errors;
         errors.retain(|error| !matches!(error.problem.weight, Weight::Flaw | Weight::Short));
         errors
     }
@@ -790,7 +824,23 @@ impl StandingIn {
         let held = self.folder.read(file).unwrap_or_default();
         let held = String::from_utf8_lossy(&held);
         let bytes = with_fields(file, &held, &fields).unwrap_or(fields);
-        self.folder.patched.insert(file.to_owned(), bytes.into());
+        self.put(file.to_owned(), bytes.into());
+    }
+
+    fn put(&mut self, file: String, bytes: Arc<[u8]>) {
+        self.rewritten.push(file.clone());
+        self.folder.patched.insert(file, bytes);
+    }
+
+    /// Has `file` hold what other bytes stood in for it `before`, or its own where none did.
+    fn put_back(&mut self, file: String, before: Option<Arc<[u8]>>) {
+        match before {
+            Some(bytes) => self.put(file, bytes),
+            None => {
+                self.folder.patched.remove(&file);
+                self.rewritten.push(file);
+            }
+        }
     }
 }
 
@@ -832,6 +882,36 @@ impl PatchedFolder {
             left_out: HashSet::new(),
             patched,
         }
+    }
+}
+
+/// What reads the folder `reader` does, with each of `things` as it stood when `content` was made
+/// of `was`, that folder before.
+pub(super) fn standing_as(
+    reader: &FolderReader,
+    things: &BTreeSet<String>,
+    (content, was): (&Content, &dyn ContentFolder),
+) -> FolderReader {
+    let (folder, listing) = (&reader.folder, reader.listing());
+    let known = ContentScope::of(content);
+    let is_out = |thing: &&String| {
+        let files = super::files::table_of(thing).and_then(|table| known.files_named(table));
+        let is_default = reader.registry.default_of(thing).is_some();
+        !is_default && files.is_some_and(|files| files.id_at(thing).is_none())
+    };
+    let (out, stand): (Vec<&String>, Vec<&String>) = things.iter().partition(is_out);
+    let files = stand.into_iter().flat_map(|thing| listing.files_of(thing));
+    let otherwise = files.filter(|file| was.version(file) != folder.version(file));
+    let patched = otherwise.filter_map(|file| Some((file.clone(), was.read(&file).ok()?.into())));
+    let folder = PatchedFolder {
+        left_out: out.into_iter().cloned().collect(),
+        ..PatchedFolder::over(folder.clone(), patched.collect())
+    };
+    let patched: Vec<String> = folder.patched.keys().cloned().collect();
+    match (folder.left_out.is_empty(), patched.is_empty()) {
+        (true, true) => reader.again(),
+        (true, false) => reader.rereading(Arc::new(folder), &patched),
+        (false, _) => reader.listed_again(Arc::new(folder), &patched),
     }
 }
 

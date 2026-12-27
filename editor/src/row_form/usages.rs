@@ -75,8 +75,8 @@ pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
         .places_naming(path)
         .into_iter()
         .map(|usage| (&usage.file, &usage.pointer, None));
-    let reached = project
-        .reached_by_kind(path)
+    let reaches = project.reached_by_kind(path);
+    let reached = reaches
         .iter()
         .map(|reach| (&reach.place.file, &reach.place.pointer, Some(&reach.kind)));
     for (file, pointer, kind) in named.chain(reached) {

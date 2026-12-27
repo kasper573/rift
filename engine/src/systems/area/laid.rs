@@ -114,6 +114,35 @@ pub(super) fn places<'a>(modules: impl IntoIterator<Item = &'a LaidModule>) -> V
         .collect()
 }
 
+/// The ground laying `module` reads, in stretches no wider than they need be: along a line, those
+/// it runs through.
+pub(super) fn stretches(module: &LaidModule) -> Vec<Rect<Meters>> {
+    let along = |points: &[Pos<Meters>]| -> Vec<Rect<Meters>> {
+        let runs = points.windows(2).flat_map(|ends| {
+            let (from, to) = (ends[0], ends[1]);
+            let steps = (from.distance_to(to) / STRETCH.0).ceil().max(1.0) as u32;
+            let at = move |step: u32| from.lerp(to, f64::from(step) / f64::from(steps));
+            (0..steps).map(move |step| Rect::from_points([at(step), at(step + 1)]))
+        });
+        runs.collect()
+    };
+    let read = match module {
+        LaidModule::Building(building) => vec![building.bounds()],
+        LaidModule::Floor(floor) => vec![Rect::from_points(floor.outline.iter().copied())],
+        LaidModule::Wall(run) => along(&run.points),
+        LaidModule::Way(way) => along(&way.points),
+        LaidModule::Climb(climb) => vec![Rect::from_points([climb.foot, climb.top])],
+        _ => Vec::new(),
+    };
+    let around = |rect: Rect<Meters>| rect.inflate(READ_AROUND.0, READ_AROUND.0);
+    read.into_iter().map(around).collect()
+}
+
+/// How long the stretches are that a line laid on the ground is read in, and how far beside what
+/// is laid its laying reads the ground.
+const STRETCH: Meters = Meters(16.0);
+const READ_AROUND: Meters = Meters(4.0);
+
 /// `laid` as paint of a ground whose terrains are `listed`: a terrain it doesn't list yet is
 /// listed after them.
 pub(super) fn paint(
@@ -163,7 +192,7 @@ impl LaidDecks {
             stood: &bare,
             max_slope: ground.steepest_walk,
         };
-        let built_on = ground.floored.as_ref().unwrap_or(&ground.heights);
+        let built_on = ground.built_on();
         let nth_buildings: Vec<u32> = modules
             .iter()
             .scan(0, |buildings, placed| {

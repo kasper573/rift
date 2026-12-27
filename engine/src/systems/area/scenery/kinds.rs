@@ -46,7 +46,8 @@ pub struct PropKinds {
 pub enum PropKindAsked {
     Coming,
     Seen(Arc<KindSeenFromAbove>),
-    /// Nothing sees it from above: its model doesn't load, or its atlas can't be baked.
+    /// Nothing sees it from above: its model doesn't load, its atlas can't be baked, or its world
+    /// bakes nothing.
     Unseen,
 }
 
@@ -134,11 +135,12 @@ impl PropKinds {
                 Some(None) => self.waiting.push_back(asked),
             }
         }
+        let bakes = world.contains_resource::<ImpostorStore>();
         while self.working.len() < WORKED_AT_ONCE
             && let Some(asked) = self.waiting.pop_front()
         {
             let def = asked.prop.get(&asked.content);
-            let Some(file) = def.model_file() else {
+            let Some(file) = def.model_file().filter(|_| bakes) else {
                 self.learn(asked.key, None);
                 continue;
             };
@@ -172,7 +174,8 @@ impl PropKinds {
         }
     }
 
-    fn learn(&mut self, key: DerivedKey, seen: Option<Arc<KindSeenFromAbove>>) {
+    /// Takes in how the kind kept under `key` is seen from above: nothing for one that never is.
+    pub fn learn(&mut self, key: DerivedKey, seen: Option<Arc<KindSeenFromAbove>>) {
         self.coming.remove(&key);
         let asked = self.asks;
         self.known.insert(key, Known { seen, asked });
@@ -197,8 +200,8 @@ pub(super) fn work_out_kinds(world: &mut World) {
 }
 
 /// How the kind `asked` about is seen from above, once its `model` has been baked: none while
-/// it is on its way, and nothing seen for a model that doesn't load, in a world that bakes
-/// nothing, or of an atlas that didn't come out of its bake.
+/// it is on its way, and nothing seen for a model that doesn't load, or of an atlas that didn't
+/// come out of its bake.
 fn worked_out(
     world: &mut World,
     asked: &Asked,
@@ -208,7 +211,7 @@ fn worked_out(
         .resource::<AssetServer>()
         .get_load_state(model.id())
         .is_some_and(|state| state.is_failed());
-    if failed || !world.contains_resource::<ImpostorStore>() {
+    if failed {
         return Some(None);
     }
     let atlas = instances::impostor_of(world, &asked.content, asked.prop, model)?;

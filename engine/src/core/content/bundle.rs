@@ -8,12 +8,13 @@ use serde::de::DeserializeOwned;
 use super::check::RowCheck;
 use super::files::{CONFIG_FILE, DATA_PART, FileShape, fields_file, part_file, valid_name};
 use super::gltf::GltfInfo;
-use super::id::{ContentScope, LeafInText, with_content};
+use super::id::{ContentScope, with_content};
 use super::load::{
-    ContentFolder, FileHash, FileKey, FileVersion, FileWriter, named_files, named_in_texts,
-    named_media, names_missing_files, parse_json, reference_errors, shape_error,
+    ContentFolder, FileHash, FileVersion, FileWriter, names_missing_files, parse_json,
+    reference_errors, shape_error,
 };
 use super::locate::JsonIndex;
+use super::named::RowNames;
 use super::report::{ContentProblem, ErrorPlace, LoadError};
 use super::table::ContentFile;
 use crate::core::content::FileSize;
@@ -108,11 +109,6 @@ pub struct StoredPart {
 }
 
 impl StoredPart {
-    /// The file at `path` of `folder`, to read later.
-    pub fn in_folder(folder: Arc<dyn ContentFolder>, path: String) -> StoredPart {
-        StoredPart { folder, path }
-    }
-
     pub fn read(&self) -> std::io::Result<Vec<u8>> {
         self.folder.read(&self.path)
     }
@@ -150,9 +146,7 @@ pub struct Parts<'a> {
     base: Option<(&'a str, &'a [String])>,
     errors: Vec<LoadError>,
     indexes: Vec<(String, Arc<JsonIndex>)>,
-    media: Vec<String>,
-    names: Vec<FileKey>,
-    read: Vec<LeafInText>,
+    names: RowNames,
     hashes: Vec<(String, FileHash)>,
     whole: bool,
 }
@@ -174,9 +168,7 @@ impl<'a> Parts<'a> {
             base: None,
             errors: Vec::new(),
             indexes: Vec::new(),
-            media: Vec::new(),
-            names: Vec::new(),
-            read: Vec::new(),
+            names: RowNames::default(),
             hashes: Vec::new(),
             whole: true,
         }
@@ -410,9 +402,7 @@ impl<'a> Parts<'a> {
                             .collect()
                     },
                 ));
-                self.media.extend(named_media(scope.leaves()));
-                self.names.extend(named_files(scope.leaves()));
-                self.read.extend(named_in_texts(scope.leaves()));
+                self.names.take_part(file.clone(), scope.leaves());
                 self.whole &= !names_missing_files(scope.leaves());
                 Some(value)
             }
@@ -464,24 +454,20 @@ impl<'a> Parts<'a> {
         PartsRead {
             errors: self.errors,
             indexes: self.indexes,
-            media: self.media,
             names: self.names,
-            read: self.read,
             hashes: self.hashes,
             whole: self.whole,
         }
     }
 }
 
-/// What reading a bundle's parts found: its problems, the index of each JSON part, the media and
-/// content files the parts name, the hash of each part read whole that nothing vouched for, and
+/// What reading a bundle's parts found: its problems, the index of each JSON part, what the parts
+/// name, the hash of each part read whole that nothing vouched for, and
 /// whether every JSON part parsed naming only files there are.
 pub(super) struct PartsRead {
     pub errors: Vec<LoadError>,
     pub indexes: Vec<(String, Arc<JsonIndex>)>,
-    pub media: Vec<String>,
-    pub names: Vec<FileKey>,
-    pub read: Vec<LeafInText>,
+    pub names: RowNames,
     pub hashes: Vec<(String, FileHash)>,
     pub whole: bool,
 }

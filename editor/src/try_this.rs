@@ -1,8 +1,6 @@
 //! *Try this*: a thing played with at once, as whoever *Play* plays as, made ready for it in
 //! memory alone. No file is written: the character is handed to the game as any test character is.
 
-use std::sync::{Arc, Weak};
-
 use engine::core::content::{Content, ContentFile, table_of};
 use engine::core::math::Pos;
 use engine::core::script::OwnerRow;
@@ -37,7 +35,6 @@ use crate::project::Project;
 use crate::reaches::{Doer, who_does};
 use crate::shown::{self, ShownTry};
 use crate::tabs::{EditorPage, page_in_front};
-use crate::usages::ContentUsages;
 use crate::views::{self, area::view_key};
 
 /// The kinds that can be tried.
@@ -106,37 +103,38 @@ const NO_GROUND: CantTry = CantTry::Because("It has no ground to stand on yet");
 const NOT_HELD: CantTry = CantTry::Because("The character played as can't have it");
 
 /// Whether the page of the thing at `path` was found to be one that can be tried, worked out once
-/// for the game as it loaded last.
+/// for the game in hand.
 pub(crate) struct KnownTry {
     path: String,
-    usages: Weak<ContentUsages>,
+    of: Content,
     played: Option<String>,
     refused: Option<String>,
 }
 
-/// Why the thing at `path` can't be tried, by the game as it loaded last: nothing for one that can.
+/// Why the thing at `path` can't be tried, by the game in hand: nothing for one that can.
 fn refused(editor: &mut Editor, path: &str) -> Option<String> {
     let played = play::current_character(editor);
     let project = editor.project.as_ref()?;
+    let content = project.content.as_ref()?;
     if let Some(known) = &editor.play.known_try
         && known.path == path
         && known.played == played
-        && Weak::ptr_eq(&known.usages, &Arc::downgrade(&project.usages))
+        && known.of.is(content)
     {
         return known.refused.clone();
     }
-    let refused = project.content.as_ref().and_then(|content| {
-        let path = project.loaded_as(path);
+    let refused = || {
         let character = play::picked(content, played.as_deref()).ok()?;
         // A thing the last load came without is no reason: to play waits for a load that has it.
-        let refused = tried(content, &path, character)
+        let refused = tried(content, path, character)
             .err()
             .filter(|why| *why != GONE)?;
         Some(refused.said(project))
-    });
+    };
+    let (of, refused) = (content.clone(), refused());
     editor.play.known_try = Some(KnownTry {
         path: path.to_owned(),
-        usages: Arc::downgrade(&project.usages),
+        of,
         played,
         refused: refused.clone(),
     });
@@ -496,7 +494,7 @@ fn offered(
                 (NPC_RUNNER, _) => home_of(content, row.id(), when)?,
                 (OBJECT_RUNNER, Some(index)) => {
                     let area: AreaId = row.id();
-                    let placed = area::placed(content, area).get(index as usize)?;
+                    let placed = area::laid(content, area).get(index as usize)?;
                     Place::ground(area, placed.module.anchor()?)
                 }
                 _ => return None,
@@ -603,7 +601,7 @@ fn lives_of(content: &Content, npc: NpcId) -> Vec<(AreaId, &LaidModule)> {
         .filter(|area| shared(content, *area));
     areas
         .flat_map(|area| {
-            let placed = area::placed(content, area).iter();
+            let placed = area::laid(content, area).iter();
             placed.map(move |placed| (area, &placed.module))
         })
         .filter(|(_, module)| match module {

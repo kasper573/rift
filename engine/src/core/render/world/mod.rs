@@ -6,6 +6,7 @@ pub mod afloat;
 pub mod air;
 pub mod backdrop;
 pub mod body;
+pub mod cloud_shadows;
 pub mod clouds;
 pub mod cover;
 pub mod decal;
@@ -139,6 +140,7 @@ impl Plugin for WorldScenePlugin {
             MaterialPlugin::<afloat::LiquidLidMaterial>::default(),
             sky_picture::SkyPicturePlugin,
             air::FlatAirPlugin,
+            cloud_shadows::CloudShadowsPlugin,
         ));
         app.add_plugins((
             MaterialPlugin::<material::WorldMaterial>::default(),

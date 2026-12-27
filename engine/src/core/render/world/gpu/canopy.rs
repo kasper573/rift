@@ -3,7 +3,7 @@
 //! worked out from the spots of the canopy that reach into the pieces read, so however large the
 //! ground, only the canopy over what the views hold is ever worked out.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use bevy::color::{LinearRgba, Srgba};
 use bevy::math::Vec3;
@@ -97,30 +97,34 @@ impl Canopy {
         self.stands.iter().any(|stands| !stands.is_empty())
     }
 
-    /// The ground where this canopy and `before` differ: the region of every spot one holds that
-    /// the other doesn't; none when their stands differ, as that changes all the ground.
+    /// The ground where this canopy and `before` differ: the region of every spot one holds more
+    /// of than the other; none when their stands differ, as that changes all the ground.
     pub fn changed_from(&self, before: &Canopy) -> Option<Vec<Rect<Meters>>> {
         if self.stands != before.stands {
             return None;
         }
-        let keys = |canopy: &Canopy| -> HashSet<SpotKey> {
-            canopy
-                .spots
-                .iter()
-                .map(|filed| SpotKey::of(&filed.0))
-                .collect()
+        // As many of each, since alike spots lie over one another: panes a storey apart do.
+        let counts = |canopy: &Canopy| -> HashMap<SpotKey, u32> {
+            let mut counts = HashMap::new();
+            for Filed(spot) in &canopy.spots {
+                *counts.entry(SpotKey::of(spot)).or_default() += 1;
+            }
+            counts
         };
-        let (now, then) = (keys(self), keys(before));
-        let regions = |canopy: &Canopy, other: &HashSet<SpotKey>| -> Vec<Rect<Meters>> {
+        let (now, then) = (counts(self), counts(before));
+        let regions = |canopy: &Canopy| -> Vec<Rect<Meters>> {
             canopy
                 .spots
                 .iter()
-                .filter(|filed| !other.contains(&SpotKey::of(&filed.0)))
+                .filter(|Filed(spot)| {
+                    let key = SpotKey::of(spot);
+                    now.get(&key) != then.get(&key)
+                })
                 .map(|filed| filed.0.region)
                 .collect()
         };
-        let mut changed = regions(self, &then);
-        changed.extend(regions(before, &now));
+        let mut changed = regions(self);
+        changed.extend(regions(before));
         Some(changed)
     }
 

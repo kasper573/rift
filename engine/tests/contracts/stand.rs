@@ -1,9 +1,16 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use bevy::math::Vec3;
-use engine::core::ground::{ClumpField, Clumps, GroundSize, PaintMap, SAMPLES_PER_METER};
+use engine::core::content::{Content, FolderReader};
+use engine::core::ground::{
+    ClumpField, Clumps, GroundSize, Heightfield, PaintMap, SAMPLES_PER_METER,
+};
 use engine::core::math::Pos;
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
+use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::{self, AreaDef, PropPlacement};
-use serde_json::json;
+use serde_json::{Value, json};
 use testkit::{Game, Map, box_glb, path, round_footprint};
 
 /// The ground the wood grows on: two tiles side by side, the western turf and the eastern wood.
@@ -424,6 +431,126 @@ const CRAGS: Clumps = Clumps {
     seed: 21,
 };
 const STONES: Clumps = Clumps { open: 0.7, ..CRAGS };
+
+/// An area that follows an edit of its files stands as one loaded with it, however much of it was
+/// worked out before the edit: its ground lies and is painted as high and in what it says now, and
+/// what its terrains grow keeps clear of what is laid now and comes back where that is gone.
+#[test]
+fn an_area_that_follows_an_edit_of_it_stands_as_one_loaded_with_it() {
+    let moved = |scene: &mut Value| scene[0]["at"]["x"] = json!(420.0);
+    let bent = |scene: &mut Value| scene[1]["points"][1]["y"] = json!(140.0);
+    let gone = |scene: &mut Value| {
+        scene.as_array_mut().expect("nodes").pop();
+    };
+    let raised = |game: Game, to: f64| {
+        let size = GroundSize {
+            width: WIDE,
+            height: DEEP,
+        };
+        let mut heights = Heightfield::new(size, testkit::HEIGHTS);
+        heights.set_samples((700, 200), 60, 60, |_, _| Some(Meters(to)));
+        game.ground("wood", &heights)
+    };
+    let edits = [
+        ("the rock moved", woodland().edit_scene("wood", moved)),
+        (
+            "the track bent",
+            woodland()
+                .edit_scene("wood", moved)
+                .edit_scene("wood", bent),
+        ),
+        ("the track gone", woodland().edit_scene("wood", gone)),
+        ("a hill raised", raised(woodland(), 3.0)),
+        ("raised higher", raised(woodland(), 4.0)),
+        ("as it was", woodland()),
+    ];
+
+    let id = |content: &Content| {
+        let wood = content.by_path::<AreaDef>(&path("area", "wood"));
+        wood.expect("the wood")
+    };
+    let stands = |content: &Content| {
+        let wood = area::load(content, id(content));
+        let bounds = wood.size.bounds();
+        let grown: Vec<_> = (SceneryChunk::all(bounds))
+            .map(|chunk| wood.grown_in(chunk).to_vec())
+            .collect();
+        let reads = (0..WIDE).step_by(3).flat_map(|x| {
+            let down = (0..DEEP).step_by(3);
+            down.map(move |y| Pos::new(f64::from(x), f64::from(y)))
+        });
+        let ground: Vec<_> = reads
+            .map(|at| (at, wood.heights.height_at(at), wood.paint.at(at)))
+            .collect();
+        (grown, ground)
+    };
+    let mut files = woodland().folder().files;
+    let mut content = woodland().load();
+    stands(&content);
+    for (what, edited) in edits {
+        let now = edited.folder().files;
+        let of_either: BTreeSet<&String> = files.keys().chain(now.keys()).collect();
+        let changed = (of_either.into_iter()).filter(|file| files.get(*file) != now.get(*file));
+        let changed: Vec<String> = changed.cloned().collect();
+        let reader = FolderReader::new(edited.registry(), Arc::new(edited.folder()));
+        let followed = reader.following(&content, &changed, Vec::new(), |_| None);
+        assert!(followed.left.is_empty(), "{what}: {:?}", followed.left);
+        content = followed.content;
+        let (grown, ground) = stands(&content);
+        let (grown_anew, ground_anew) = stands(&edited.load());
+        assert!(grown == grown_anew, "{what}: something else grows");
+        assert!(ground == ground_anew, "{what}: the ground lies otherwise");
+        files = now;
+    }
+}
+
+/// An area keeps all that was worked out of where bodies walk on it while only what lives there is
+/// edited.
+#[test]
+fn an_area_keeps_where_bodies_walk_while_only_what_lives_there_is_edited() {
+    let lived_in = || {
+        woodland()
+            .item("feather", json!({ "category": "material" }))
+            .npc(
+                "crow",
+                10.0,
+                json!({ "drops": [{ "item": path("item", "feather"), "chance": 1.0 }] }),
+            )
+            .edit_scene("wood", |scene| {
+                let nodes = scene.as_array_mut().expect("nodes");
+                nodes.push(json!({
+                    "type": "life",
+                    "who": [{ "what": path("npc", "crow") }],
+                    "at": { "x": 20.0, "y": 20.0 },
+                }));
+            })
+    };
+    let renamed = |row: &mut Value| row["name"] = json!("Raven");
+    let edits = [
+        ("a creature there", lived_in().edit("npc", "crow", renamed)),
+        ("what it drops", lived_in().edit("item", "feather", renamed)),
+    ];
+    let wood = |content: &Content| {
+        let wood = content.by_path::<AreaDef>(&path("area", "wood"));
+        area::shared(content, wood.expect("the wood")).clone()
+    };
+    let was = lived_in().folder().files;
+    let content = lived_in().load();
+    assert!(wood(&content).walk().walkable(Pos::new(30.0, 30.0)));
+    let held = wood(&content).walks_held();
+    assert!(held.chunks > 0);
+    for (what, edited) in edits {
+        let now = edited.folder().files;
+        let changed = now
+            .iter()
+            .filter(|(file, holds)| was.get(*file) != Some(holds));
+        let changed: Vec<String> = changed.map(|(file, _)| file.clone()).collect();
+        let reader = FolderReader::new(edited.registry(), Arc::new(edited.folder()));
+        let followed = reader.following(&content, &changed, Vec::new(), |_| None);
+        assert!(followed.left.is_empty(), "{what}: {:?}", followed.left);
+        assert_eq!(wood(&followed.content).walks_held(), held, "{what} edited");
+    }
+}
 
 /// Turf to the west, a wood to the east whose terrain grows a stand of trees, and a rock placed
 /// in the wood.

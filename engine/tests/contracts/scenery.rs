@@ -7,14 +7,14 @@ use bevy::animation::AnimationPlugin;
 use bevy::asset::AssetPlugin;
 use bevy::camera::visibility::{RenderLayers, VisibilityPlugin};
 use bevy::gltf::{Gltf, GltfPlugin};
-use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
+use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader};
 use bevy::light::CascadeShadowConfig;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
 use bevy::shader::{Shader, ShaderLoader};
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::content::Content;
-use engine::core::ground;
+use engine::core::ground::{self, Heightfield};
 use engine::core::math::Pos;
 use engine::core::render::camera::{self, Lens};
 use engine::core::render::video::{PropDetail, ShadowQuality, VideoPreferences};
@@ -63,7 +63,7 @@ fn strewn_field([pebbles, blades]: [f32; 2], map: &Map, scene: serde_json::Value
 }
 
 /// A field holding `scene`, with a kind of house of stone to lay, their doors boxes.
-fn housed(scene: serde_json::Value) -> Game {
+pub fn housed(scene: serde_json::Value) -> Game {
     let stone = path("material", "stone");
     strewn_field(SOWN, &Map::open(128, 16), scene)
         .shader_on("stone", PROP)
@@ -139,6 +139,11 @@ fn held(app: &App) -> Held {
 /// A client's world drawing `game`'s field, written to `folder`, its shaders compiled.
 fn client(game: Game, folder: &Path) -> (App, Arc<Area>) {
     let (content, area) = picture(game, folder);
+    (client_of(&content, &area, folder), area)
+}
+
+/// A client's world to draw `area` of `content`, a game kept in `folder`, in, its shaders compiled.
+pub fn client_of(content: &Content, area: &Area, folder: &Path) -> App {
     let mut app = App::new();
     engine::core::assets::serve_folder(&mut app, folder);
     app.add_plugins((
@@ -155,6 +160,7 @@ fn client(game: Game, folder: &Path) -> (App, Arc<Area>) {
     .init_asset::<Shader>()
     .init_asset_loader::<ShaderLoader>()
     .init_asset::<Image>()
+    .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE))
     .init_asset::<StandardMaterial>()
     .init_asset::<ScatteringMedium>()
     .add_plugins((
@@ -164,17 +170,17 @@ fn client(game: Game, folder: &Path) -> (App, Arc<Area>) {
         scenery::SceneryPlugin,
     ))
     .insert_resource(testkit::look())
-    .insert_resource(content);
+    .insert_resource(content.clone());
     app.finish();
     app.cleanup();
     settle(&mut app, |app| {
         let world = app.world();
-        scenery::shaders_ready(world, world.resource::<Content>(), &area)
+        scenery::shaders_ready(world, world.resource::<Content>(), area)
     });
-    (app, area)
+    app
 }
 
-fn stand(app: &mut App, area: &Arc<Area>) -> scenery::Scenery {
+pub fn stand(app: &mut App, area: &Arc<Area>) -> scenery::Scenery {
     let content = app.world().resource::<Content>().clone();
     let stood = scenery::spawn(app.world_mut(), &content, area, RenderLayers::default());
     let bounds = area.size.bounds();
@@ -198,10 +204,14 @@ fn clear(app: &mut App, stood: scenery::Scenery, to: &Held) {
     settle(app, |app| held(app) == *to);
 }
 
-/// Steps the world until `done`, then a few frames more for what follows from it.
 /// What `stood` comes to when asked to stand `area` of `content` in place of what it stands, once
 /// what both stand alike is worked out.
-fn restand(app: &mut App, stood: scenery::Scenery, content: &Content, area: &Arc<Area>) -> Restood {
+pub fn restand(
+    app: &mut App,
+    stood: &mut scenery::Scenery,
+    content: &Content,
+    area: &Arc<Area>,
+) -> Restood {
     let mut restood = Restood::Standing;
     testkit::until(app, |app| {
         restood = scenery::restand(app.world_mut(), stood, content, area);
@@ -210,7 +220,8 @@ fn restand(app: &mut App, stood: scenery::Scenery, content: &Content, area: &Arc
     restood
 }
 
-fn settle(app: &mut App, done: impl FnMut(&mut App) -> bool) {
+/// Steps the world until `done`, then a few frames more for what follows from it.
+pub fn settle(app: &mut App, done: impl FnMut(&mut App) -> bool) {
     testkit::until(app, done);
     for _ in 0..4 {
         app.update();
@@ -340,9 +351,11 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
 /// goes, while every other prop and all that grows on the ground keep standing as they stood,
 /// however the props before and after them in the scene changed; a
 /// scatter under an object put down stands without what the object's ground now clears, and a
-/// house laid stands whole, its door too, however far along its walls it stands. What the
-/// two stand alike is worked out off the frame, what stood standing on until it is. An area that
-/// differs in what only standing anew takes in, lit otherwise, is refused and changes nothing.
+/// house laid stands whole, its door too, however far along its walls it stands, and one whose
+/// walls are of a kind changed since stands as they are now. On the ground that stood it stands at
+/// once, and the ground is drawn anew only where its files come to say otherwise. An area of a game
+/// that differs in what only standing anew takes in, the kinds of prop there are, is refused and
+/// changes nothing.
 #[test]
 fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed() {
     let tufts = |at: &[f32]| {
@@ -354,9 +367,10 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     let field = |scene| strewn_field(SOWN, &Map::open(128, 16), scene).prop("stone", json!([]));
     let folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, area) = client(field(tufts(&[41.0, 8.0, 9.0, 40.0])), folder.path());
-    let stood = stand(&mut app, &area);
+    let mut stood = stand(&mut app, &area);
+    let root = stood;
     let standing =
-        |app: &App, node: &str| scenery::instances_of(app.world(), stood, |origin| origin == node);
+        |app: &App, node: &str| scenery::instances_of(app.world(), root, |origin| origin == node);
     let kept = (standing(&app, "/1"), standing(&app, "/2"));
     let copies = scenery::arena_copies(app.world(), stood);
     let blades = scenery::grass_blades(app.world(), stood);
@@ -371,12 +385,10 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     }
     let (content, edited) = picture(field(edited_scene), edited_folder.path());
     assert_eq!(
-        scenery::restand(app.world_mut(), stood, &content, &edited),
-        Restood::Standing,
-        "what the two stand alike is worked out off the frame"
+        scenery::restand(app.world_mut(), &mut stood, &content, &edited),
+        Restood::Stood,
+        "the ground of the two is the same"
     );
-    assert_eq!(scenery::arena_props(app.world(), stood), 4);
-    assert_eq!(restand(&mut app, stood, &content, &edited), Restood::Stood);
     app.update();
     assert_eq!(
         scenery::shortfalls(app.world()).total().missing,
@@ -405,19 +417,56 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         "the tufts the edit left alone and all that grows keep standing as they stood"
     );
 
-    let lit_folder = tempfile::tempdir().expect("a scratch folder");
-    let (content, lit) = picture(
-        field(tufts(&[8.0, 9.0, 100.0])).edit("area", "field", |row| {
-            row["light"]["moist_scatter"] = json!(0.9);
-        }),
-        lit_folder.path(),
-    );
-    assert_eq!(
-        restand(&mut app, stood, &content, &lit),
-        Restood::Anew,
-        "an area lit otherwise stands only anew"
-    );
-    assert_eq!(scenery::arena_props(app.world(), stood), 4);
+    let raised = |to: f64| {
+        let mut ground = Heightfield::new(area.ground_size(), testkit::HEIGHTS);
+        ground.set_samples((0, 0), 8, 8, |_, _| Some(Meters(to)));
+        field(tufts(&[100.0, 8.0, 9.0, 40.0])).ground("field", &ground)
+    };
+    for (case, to, comes) in [
+        ("a corner raised", 1.0, true),
+        ("raised higher", 2.0, true),
+        ("the same ground", 2.0, false),
+    ] {
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let (content, area) = picture(raised(to), folder.path());
+        let read = samples_read(&mut app);
+        assert_eq!(
+            restand(&mut app, &mut stood, &content, &area),
+            Restood::Stood
+        );
+        settle(&mut app, |app| !scenery::standing(app.world_mut()));
+        let more = samples_read(&mut app) - read;
+        assert_eq!(more > 0, comes, "{case}");
+        assert!(more < read / 4, "{case}: all the ground is drawn anew");
+    }
+
+    let edited = || field(tufts(&[8.0, 9.0, 100.0]));
+    let taller = box_glb(Vec3::new(0.2, 3.0, 0.2), "paint", [0.0, 1.0, 0.0, 1.0]);
+    let cases = [
+        (
+            "a tuft of another shape",
+            edited().prop_of("tuft", taller, json!({ "footprint": [] })),
+            (Restood::Anew, 4),
+        ),
+        (
+            "a kind of prop more in the game",
+            edited().prop("zither", json!([])),
+            (Restood::Stood, 3),
+        ),
+        (
+            "a rarity, which no area shows",
+            edited().rarity("fine", json!({})),
+            (Restood::Stood, 3),
+        ),
+    ];
+    for (case, game, comes_to) in cases {
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let (content, area) = picture(game, folder.path());
+        let restood = restand(&mut app, &mut stood, &content, &area);
+        settle(&mut app, |app| !scenery::standing(app.world_mut()));
+        let props = scenery::arena_props(app.world(), stood);
+        assert_eq!((restood, props), comes_to, "{case}");
+    }
 
     let strewn = |shed: bool| {
         let mut scene = vec![json!({
@@ -437,7 +486,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     let open_folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, open) = client(strewn(false), open_folder.path());
     let bare = held(&app);
-    let stood = stand(&mut app, &open);
+    let mut stood = stand(&mut app, &open);
     let standing = held(&app);
     assert!(
         standing.meshes > bare.meshes && standing.entities > bare.entities,
@@ -449,7 +498,10 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         shed.props_within(shed.size.bounds()).len() < open.props_within(open.size.bounds()).len(),
         "the shed stands where the tufts are strewn"
     );
-    assert_eq!(restand(&mut app, stood, &content, &shed), Restood::Stood);
+    assert_eq!(
+        restand(&mut app, &mut stood, &content, &shed),
+        Restood::Stood
+    );
     settle(&mut app, |app| {
         !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
     });
@@ -479,21 +531,47 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     }]);
     let unbuilt_folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, unbuilt) = client(housed(json!([])), unbuilt_folder.path());
-    let stood = stand(&mut app, &unbuilt);
+    let mut stood = stand(&mut app, &unbuilt);
     let built_folder = tempfile::tempdir().expect("a scratch folder");
     let (content, built) = picture(housed(house.clone()), built_folder.path());
-    assert_eq!(restand(&mut app, stood, &content, &built), Restood::Stood);
+    assert_eq!(
+        restand(&mut app, &mut stood, &content, &built),
+        Restood::Stood
+    );
     settle(&mut app, |app| {
         !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
     });
     let laid = scenery::instances_of(app.world(), stood, |origin| origin == "/0").len();
     let whole_folder = tempfile::tempdir().expect("a scratch folder");
-    let (mut app, whole) = client(housed(house), whole_folder.path());
-    let stood = stand(&mut app, &whole);
+    let (mut app, whole) = client(housed(house.clone()), whole_folder.path());
+    let mut stood = stand(&mut app, &whole);
     assert_eq!(
         laid,
         scenery::instances_of(app.world(), stood, |origin| origin == "/0").len(),
         "a house laid stands as whole as one that stood from the start"
+    );
+
+    let walls = |app: &App, stood| scenery::instances_of(app.world(), stood, |at| at == "/0");
+    let uncapped = walls(&app, stood);
+    let capped = housed(house).edit("wall", "plain", |wall| {
+        let stone = path("material", "stone");
+        wall["cap"] = json!({ "material": stone, "thick": 0.2, "proud": 0.1 });
+    });
+    let capped_folder = tempfile::tempdir().expect("a scratch folder");
+    let (content, capped) = picture(capped, capped_folder.path());
+    assert_eq!(
+        restand(&mut app, &mut stood, &content, &capped),
+        Restood::Stood,
+        "a house whose walls are built otherwise stands in place of the one it was"
+    );
+    settle(&mut app, |app| {
+        !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+    });
+    let restood = walls(&app, stood);
+    assert!(!restood.is_empty(), "the house stands");
+    assert!(
+        restood.iter().all(|wall| !uncapped.contains(wall)),
+        "with walls drawn anew"
     );
 }
 
@@ -993,16 +1071,27 @@ fn a_props_materials_are_drawn_in_pictures_as_sharp_as_the_prop_detail_picked() 
     }
 }
 
+fn samples_read(app: &mut App) -> u64 {
+    let world = app.world_mut();
+    let mut clipmaps = world.query::<&GroundClipmap>();
+    let clipmap = clipmaps.iter(world).next().expect("the ground's clipmap");
+    clipmap.samples_read()
+}
+
 fn picture(game: Game, folder: &Path) -> (Content, Arc<Area>) {
     game.write_to(folder);
     let content = game.load();
+    let area = pictured(&content);
+    (content, area)
+}
+
+pub fn pictured(content: &Content) -> Arc<Area> {
     let id = content
         .by_path::<AreaDef>(&path("area", "field"))
         .expect("the field loads");
-    let area = area::picture(&content, area::Pictured::Area(id), area::Kept::All)
+    area::picture(content, area::Pictured::Area(id), area::Kept::All)
         .expect("the field is pictured")
-        .area;
-    (content, area)
+        .area
 }
 
 /// Every how many samples the ground is drawn `x` metres along the field.

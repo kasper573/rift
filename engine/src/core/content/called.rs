@@ -25,7 +25,7 @@ pub(super) struct NamedKind {
 }
 
 /// What a thing states it is called, references unread.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(super) struct Called {
     pub name: Option<String>,
     pub forms: BTreeMap<String, String>,
@@ -72,6 +72,12 @@ impl ThingNames {
             rules: Mutex::new(rules),
             ..names
         }
+    }
+
+    /// Whether the thing at `path` states the same names in `other`'s folder as in this one. The
+    /// places in it are none of them: a text reads a place by the very words that name it.
+    pub fn alike(&self, other: &ThingNames, kind: NamedKind, path: &str) -> bool {
+        self.of_file(kind, path) == other.of_file(kind, path)
     }
 
     pub fn kind(&self, table: &str) -> Option<NamedKind> {

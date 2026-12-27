@@ -1,33 +1,40 @@
+use std::time::{Duration, Instant};
+
+use bevy::app::PluginsState;
+use bevy::asset::RenderAssetUsages;
 use bevy::math::DVec2;
 use bevy::prelude::*;
+use bevy::render::gpu_readback::{Readback, ReadbackComplete};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::window::ExitCondition;
 use engine::core::ground::{GroundSize, WarmthMap};
-use engine::core::jobs::Handoff;
 use engine::core::math::Pos;
+use engine::core::render::world::cloud_shadows::CloudShadowsPlugin;
 use engine::core::render::world::clouds::{
     self, CLOUD_TILE, CloudCover, CloudDrift, CloudSheet, Cover, SHADOW_SPAN,
 };
 use engine::core::render::world::lights::sun_transform;
 use engine::core::time::{TimeCourse, UnixMillis};
 use engine::core::units::{Celsius, Degrees, MeterSize, Meters, Seconds};
-use engine::core::work::Work;
 use engine::systems::area::weather::Courses;
 use engine::systems::area::{self, AreaDef, WARMTH};
 use serde_json::json;
 use testkit::{Game, Map, path};
 
+use crate::gpu::{self, Gpu};
+
 const CLOUDS: f32 = 0.5;
 const WATER: f32 = 0.0;
 const WIND: Vec2 = Vec2::new(1.0, 0.4);
 
+/// The ground lies in the shadow of the cloud up the sun's rays from it, in the very frame the
+/// shadows are laid in.
 #[test]
 fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_drift_and_the_sun_turns()
  {
-    let mut world = World::new();
-    world.init_resource::<Assets<Image>>();
-    let mut sheet = CloudSheet::new(&mut world, testkit::look().clouds);
-    let work = Work::default();
-    let mut images = world.resource_mut::<Assets<Image>>();
-    sheet.cover(
+    let gpu = gpu::exclusive();
+    let mut sky = Sky::drawn_by(&gpu);
+    sky.sheet().cover(
         CloudCover::even(Cover {
             clouds: CLOUDS,
             water: WATER,
@@ -79,12 +86,11 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
     ];
     for (when, over, high, elevation, azimuth, seconds) in suns {
         let light = sun_transform(Degrees(elevation), Degrees(azimuth), over, Meters(high));
-        let drift = drifting.blown(WIND, seconds, sheet.look());
+        let drift = drifting.blown(WIND, seconds, sky.sheet().look());
         let origin = clouds::in_field(Pos::new(0.0, 0.0), drift.as_dvec2(), Vec2::ZERO);
-        sheet.lay(light, origin, &mut images, (&work, Handoff::NextFrame));
-        // The shadows are painted off the main thread and shown from the next frame's lay on.
-        let cast = sheet.lay(light, origin, &mut images, (&work, Handoff::NextFrame));
-        let shadows = images.get(&sheet.over_sun().image).expect("the shadows");
+        let cast = sky.sheet().lay(light, origin);
+        let shadows = &sky.shadows();
+        let sheet = sky.sheet();
         let toward = cast.back().as_vec3();
         let from_light = cast.compute_affine().inverse();
         let lit_at = |ground: Vec3| {
@@ -94,20 +100,20 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
                 Vec2::new((1.0 - local.x) / 2.0, (local.y + 1.0) / 2.0),
             )
         };
-        // As finely as the texels tell: the clouds over a texel's ground, read on a grid across it.
+        // As finely as the texels tell: over a texel's ground, read on a grid across it.
         let texel_side = 2.0 * cast.scale.x / shadows.width() as f32;
-        let over_texel = |ground: Vec3| {
+        let over_texel = |ground: Vec3, read: &dyn Fn(Vec3) -> f32| {
             let reads = (-2..=2).flat_map(|x| (-2..=2).map(move |z| (x, z)));
             reads
-                .map(|(x, z)| {
-                    let read = ground + Vec3::new(x as f32, 0.0, z as f32) * texel_side / 5.0;
-                    let up = read + toward * sheet.look().height.0 as f32 / toward.y;
-                    sheet
-                        .reading()
-                        .cloudiness(origin + DVec2::new(up.x.into(), up.z.into()) / CLOUD_TILE.0)
-                })
+                .map(|(x, z)| read(ground + Vec3::new(x as f32, 0.0, z as f32) * texel_side / 5.0))
                 .sum::<f32>()
                 / 25.0
+        };
+        let cloud_over = |ground: Vec3| {
+            let up = ground + toward * sheet.look().height.0 as f32 / toward.y;
+            sheet
+                .reading()
+                .cloudiness(origin + DVec2::new(up.x.into(), up.z.into()) / CLOUD_TILE.0)
         };
         let mut off = 0.0;
         let mut mistold = 0.0;
@@ -124,10 +130,11 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
                 for z in (-256..256).step_by(32) {
                     let ground =
                         Vec3::new(over.x + spot.x + x as f32, 0.0, over.y + spot.y + z as f32);
-                    let cloud = over_texel(ground);
+                    let cloud = over_texel(ground, &cloud_over);
+                    let shade = over_texel(ground, &|ground| sheet.shade_over(ground, origin));
                     off +=
                         (lit_at(ground) - (1.0 - clouds::shade(WATER, sheet.look()) * cloud)).abs();
-                    mistold += (lit_at(ground) - (1.0 - sheet.shade_over(ground, origin))).abs();
+                    mistold += (lit_at(ground) - (1.0 - shade)).abs();
                     points += 1.0;
                 }
             }
@@ -153,8 +160,8 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
     }
     let level = sun_transform(Degrees(0.0), Degrees(290.0), near, Meters(2.0));
     let origin = clouds::in_field(Pos::new(0.0, 0.0), drifting.drift().as_dvec2(), Vec2::ZERO);
-    sheet.lay(level, origin, &mut images, (&work, Handoff::NextFrame));
-    sheet.lay(level, origin, &mut images, (&work, Handoff::NextFrame));
+    let mut sheet = sky.sheet();
+    sheet.lay(level, origin);
     let shade = sheet.shade_over(Vec3::new(near.x, 0.0, near.y), origin);
     assert!(
         (0.0..=1.0).contains(&shade),
@@ -172,6 +179,59 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
     assert!(
         since.distance(meanwhile) < 1.0e-3,
         "and carries them on from there as the server does: {since} against {meanwhile}"
+    );
+}
+
+/// While the weather turns, the shadows are laid anew only as often as they can tell that it has: so
+/// a sky that turns slowly costs little, and the ground still lies all the while in the shadows of
+/// the clouds as they are.
+#[test]
+fn shadows_are_laid_anew_as_the_weather_turns_only_once_they_can_tell_it_has() {
+    const FRAMES: u32 = 5400;
+    let gpu = gpu::exclusive();
+    let mut sky = Sky::drawn_by(&gpu);
+    let light = sun_transform(Degrees(52.0), Degrees(215.0), Vec2::ZERO, Meters(2.0));
+    let covered = |frame: u32| {
+        let share = frame as f32 / FRAMES as f32;
+        CloudCover::even(Cover {
+            clouds: 0.2 + 0.4 * share,
+            water: 0.3 * share,
+        })
+    };
+    // The clouds drift on meanwhile, and the light is carried along with those laid before.
+    let drifted = |frame: u32| DVec2::new(1.0 + 0.02 * f64::from(frame), 0.0);
+    let in_field = |drift: DVec2| clouds::in_field(Pos::new(0.0, 0.0), drift, Vec2::ZERO);
+    let mut laid = Vec::new();
+    for frame in 0..=FRAMES {
+        let mut sheet = sky.sheet();
+        sheet.cover(covered(frame), drifted(frame));
+        let cast = sheet.lay(light, in_field(drifted(frame)));
+        if cast.translation == light.translation {
+            laid.push(frame);
+        }
+        if frame % 1800 != 700 {
+            continue;
+        }
+        let shown = sky.shadows();
+        let last = drifted(*laid.last().expect("shadows are laid at first"));
+        let as_they_are = sky.laid_afresh(|sheet| {
+            sheet.cover(covered(frame), last);
+            sheet.lay(light, in_field(last));
+        });
+        let texels = |image: Image| image.data.expect("texels read back");
+        let apart = (texels(shown).into_iter().zip(texels(as_they_are)))
+            .map(|(shown, is)| shown.abs_diff(is))
+            .max();
+        assert!(
+            apart <= Some(2),
+            "frame {frame}: the shadows are {apart:?} steps from the clouds' own"
+        );
+    }
+    let often = laid.windows(2).map(|laid| laid[1] - laid[0]).min();
+    assert!(
+        often >= Some(2) && laid.len() > 100,
+        "laid {} times over {FRAMES} frames, {often:?} frames apart at the least",
+        laid.len()
     );
 }
 
@@ -239,11 +299,9 @@ fn a_stretch_of_ground_lies_in_the_shadows_of_its_own_regions_clouds_wherever_th
     };
     let mut world = World::new();
     world.init_resource::<Assets<Image>>();
-    let work = Work::default();
     let origin = clouds::in_field(Pos::new(0.0, 0.0), DVec2::ZERO, Vec2::ZERO);
     let shades_from = |eye: Pos<Meters>, courses: &mut Courses, world: &mut World| {
         let mut sheet = CloudSheet::new(world, testkit::look().clouds);
-        let mut images = world.resource_mut::<Assets<Image>>();
         sheet.cover(
             courses.cloud_cover(marches, course, now, eye, reach),
             DVec2::ZERO,
@@ -254,8 +312,7 @@ fn a_stretch_of_ground_lies_in_the_shadows_of_its_own_regions_clouds_wherever_th
             Vec2::new(eye.x as f32, eye.y as f32),
             Meters(2.0),
         );
-        sheet.lay(light, origin, &mut images, (&work, Handoff::NextFrame));
-        sheet.lay(light, origin, &mut images, (&work, Handoff::NextFrame));
+        sheet.lay(light, origin);
         [west, east].map(|half| {
             around(half)
                 .into_iter()
@@ -291,6 +348,98 @@ fn a_stretch_of_ground_lies_in_the_shadows_of_its_own_regions_clouds_wherever_th
         );
     }
 }
+
+/// A sheet of cloud in an app of its own, its shadows drawn by the GPU.
+struct Sky(App);
+
+impl Sky {
+    fn drawn_by(gpu: &Gpu) -> Sky {
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .disable::<bevy::winit::WinitPlugin>()
+                .disable::<bevy::log::LogPlugin>()
+                .set(gpu.renderer()),
+        )
+        .add_plugins(CloudShadowsPlugin)
+        .init_resource::<Read>()
+        .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
+            taken.0.push((read.entity, read.data.clone()));
+        });
+        while app.plugins_state() != PluginsState::Ready {
+            bevy::tasks::tick_global_task_pools_on_main_thread();
+        }
+        app.finish();
+        app.cleanup();
+        let sheet = Sky::unlaid(app.world_mut());
+        app.insert_resource(sheet);
+        Sky(app)
+    }
+
+    /// A sheet with no shadows laid yet, whose shadows can be read back.
+    fn unlaid(world: &mut World) -> CloudSheet {
+        let sheet = CloudSheet::new(world, testkit::look().clouds);
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let mut shadows = images
+            .get_mut(&sheet.over_sun().image)
+            .expect("the shadows' picture");
+        shadows.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        sheet
+    }
+
+    /// The shadows of a sheet that `lay` lays them on for the first time, shown in place of this
+    /// one's, whose own stand as they did after.
+    fn laid_afresh(&mut self, lay: impl FnOnce(&mut CloudSheet)) -> Image {
+        let mut sheet = Sky::unlaid(self.0.world_mut());
+        lay(&mut sheet);
+        let stood = std::mem::replace(&mut *self.sheet(), sheet);
+        let shown = self.shadows();
+        *self.sheet() = stood;
+        shown
+    }
+
+    fn sheet(&mut self) -> Mut<'_, CloudSheet> {
+        self.0.world_mut().resource_mut()
+    }
+
+    /// The shadows as the next frame shows them.
+    fn shadows(&mut self) -> Image {
+        let image = self.sheet().over_sun().image;
+        let world = self.0.world_mut();
+        let asked = world.spawn(Readback::texture(image)).id();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let texels = loop {
+            assert!(Instant::now() < deadline, "the shadows are read back");
+            self.0.update();
+            let read = std::mem::take(&mut self.0.world_mut().resource_mut::<Read>().0);
+            if let Some((_, texels)) = read.into_iter().find(|(entity, _)| *entity == asked) {
+                break texels;
+            }
+        };
+        self.0.world_mut().despawn(asked);
+        let side = texels.len().isqrt() as u32;
+        Image::new(
+            Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            texels,
+            TextureFormat::R8Unorm,
+            RenderAssetUsages::MAIN_WORLD,
+        )
+    }
+}
+
+/// What the GPU's pictures read back as, by the readback that asked for each.
+#[derive(Resource, Default)]
+struct Read(Vec<(Entity, Vec<u8>)>);
 
 /// The shadows' texture at `uv`, blended between its texels as the light reads it.
 fn texel(image: &Image, uv: Vec2) -> f32 {

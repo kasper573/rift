@@ -9,12 +9,14 @@ mod bag;
 mod crowd;
 mod defaults;
 mod game;
+mod held;
 mod interface;
 mod notices;
 mod players;
 mod script;
 mod sim;
 mod talk;
+mod village;
 mod wait;
 
 pub use art::{
@@ -30,8 +32,10 @@ pub use game::{
     body_clips, box_border, box_footprint, character_stats, letters, path, piece_file,
     round_footprint, stats, still_liquid, strewn_over,
 };
+pub use held::{held_otherwise, named_in_vain};
 pub use interface::{CHARACTER_SELECT_AREA, mark};
 pub use players::{confer, saved_as};
 pub use script::{chain, dialogue, hunting, leads, said, script, told};
 pub use sim::{Sim, drawn_seed, sent};
+pub use village::{BARREL, GRAVEL, YARD, one_of_each, village, yard};
 pub use wait::until;

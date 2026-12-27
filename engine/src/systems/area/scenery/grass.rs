@@ -56,17 +56,35 @@ impl Grass {
         }
     }
 
+    /// Grows `pieces` in place of as many it grew on the terrain `terrain`: the blades of those that
+    /// are others grow anew, standing as they grew until they have.
+    pub(super) fn follow(&mut self, world: &mut World, terrain: Entity, pieces: Arc<[GrassPiece]>) {
+        let others: Vec<bool> = (self.pieces.iter().zip(pieces.iter()))
+            .map(|(was, now)| was != now)
+            .collect();
+        self.pieces = pieces.clone();
+        if let Some(mut changes) = world.get_resource_mut::<GrassChanges>() {
+            changes.0.push((terrain, GrassChange::Pieces(pieces)));
+        }
+        self.outdate(|(piece, _)| others.get(piece as usize).copied().unwrap_or_default());
+    }
+
     /// Grows anew the blades on the stretches of ground in `changed`, sculpted or painted anew, or
     /// with something else lying over it. A cell being sown there grows all the same once it is,
     /// and is sown again: what grows follows a brush as fast as it can be worked out.
     pub(super) fn ground_changed(&mut self, changed: &[Rect<Meters>]) {
+        self.outdate(|(_, cell)| {
+            let bounds = cell.bounds();
+            changed.iter().any(|stretch| stretch.intersects(&bounds))
+        });
+    }
+
+    /// Has every cell `outdated` tells of that is grown or begun grow anew.
+    fn outdate(&mut self, outdated: impl Fn((u32, GrassCell)) -> bool) {
         let begun = (self.arena.grown())
             .chain(self.sowing.keys().copied())
             .chain(self.sown.keys().copied());
-        self.stale.extend(begun.filter(|(_, cell)| {
-            let bounds = cell.bounds();
-            changed.iter().any(|stretch| stretch.intersects(&bounds))
-        }));
+        self.stale.extend(begun.filter(|at| outdated(*at)));
     }
 
     /// Takes in the cells sown since, and lets go of those `kept` leaves out.
@@ -105,8 +123,13 @@ pub(super) fn grow(world: &mut World, streaming: &mut Streaming, seen: &Seen) ->
         streaming.grass.density = Some(quality.density());
         changes.push(GrassChange::Thinned(quality.density()));
     }
-    let Wanted { wanted, kept } = wanted_cells(streaming, seen, quality);
+    let Wanted { wanted, mut kept } = wanted_cells(streaming, seen, quality);
     let grass = &mut streaming.grass;
+    if !grass.stale.is_empty() {
+        // What grew before a change, and is not to grow again, is cut.
+        let grows: HashSet<(u32, GrassCell)> = wanted.iter().copied().collect();
+        kept.retain(|at| grows.contains(at) || !grass.stale.contains(at));
+    }
     let gone: Vec<(u32, GrassCell)> = grass
         .arena
         .grown()

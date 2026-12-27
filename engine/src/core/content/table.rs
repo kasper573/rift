@@ -1,5 +1,5 @@
 use std::any::{Any, TypeId};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use bevy_ecs::prelude::Resource;
@@ -11,11 +11,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use super::based::Laid;
+use super::built::{BuiltOfRows, ToldPieces};
 use super::check::RowCheck;
 use super::files::{FileShape, GameFiles};
-use super::id::{ContentId, ContentScope, ScopeTable, ScopeTables};
+use super::id::{ContentId, ContentScope, ScopeTable, ScopeTables, with_content};
 use super::identity::{FileNames, Header, RowPlace};
 use super::load::{ParseError, parse_value};
+use crate::core::work;
 
 /// A type of content file: what its files hold, named `<name>.<TABLE>.json`, or kept as bundles
 /// `<name>.<TABLE>/` when the type implements `Bundle`, or as the rows of the list `<TABLE>` of the
@@ -39,9 +41,6 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
     const BASED: bool = false;
     /// Whether the type has a default file, which states what every file of it starts from.
     const DEFAULTED: bool = false;
-    /// Whether a load builds nothing of a file of this type but its row, so that content can hold
-    /// one made since it loaded.
-    const ROW_ALONE: bool = false;
 
     fn check(&self, _cx: &mut RowCheck) {}
 
@@ -154,18 +153,27 @@ impl<Row: ContentFile> Table<Row> {
         self.rows[id.index()] = Some(row);
     }
 
+    /// The id of every file, in the order its list has them, or in that of their identities.
     pub fn ids(&self) -> impl ExactSizeIterator<Item = ContentId<Row>> + Clone + '_ {
-        (0..self.rows.len() as u32).map(ContentId::new)
+        self.files.turns().iter().copied().map(ContentId::new)
     }
 
+    /// What `of` tells of each id, by id: nothing for one whose file is gone.
+    pub fn by_id<T: Default>(&self, of: impl Fn(ContentId<Row>) -> T) -> Vec<T> {
+        let mut by_id: Vec<T> = (0..self.len()).map(|_| T::default()).collect();
+        for id in self.ids() {
+            by_id[id.index()] = of(id);
+        }
+        by_id
+    }
+
+    /// Every row, by the id of its file, in the order of [`Table::ids`].
     pub fn iter(&self) -> impl Iterator<Item = (ContentId<Row>, &Row)> {
-        self.ids()
-            .zip(&self.rows)
-            .filter_map(|(id, row)| row.as_deref().map(|row| (id, row)))
+        self.ids().filter_map(|id| Some((id, self.get(id)?)))
     }
 
     pub fn rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().flatten().map(Arc::as_ref)
+        self.iter().map(|(_, row)| row)
     }
 
     /// Every path, sorted bytewise.
@@ -173,6 +181,7 @@ impl<Row: ContentFile> Table<Row> {
         self.files.paths()
     }
 
+    /// How many ids there are, those of files that are gone among them.
     pub fn len(&self) -> usize {
         self.rows.len()
     }
@@ -235,15 +244,14 @@ pub trait AnyTable: Any + Send + Sync {
     fn read_row(&self, path: &str) -> Option<Arc<dyn Any + Send + Sync>>;
     /// The table holding no row at any of `paths`, every path kept so references still resolve.
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable>;
-    /// The table of `files`, which are this one's and more after them, holding `rows` too, each
-    /// read as the table's type.
-    fn with(&self, files: Arc<FileNames>, rows: Vec<MadeRow>) -> Arc<dyn AnyTable>;
+    /// The table of `files`, which are this one's but for those that are gone and any more after
+    /// them, holding each of `rows` in place of the row its file had, every one of them of the
+    /// table's type.
+    fn with(&self, files: Arc<FileNames>, rows: Vec<ReadRow>) -> Arc<dyn AnyTable>;
 }
 
-/// The row of a content file made since a load, by the file's path.
-pub(super) type MadeRow = (String, Box<dyn Any + Send + Sync>);
-
 /// A content file read whole, as `FolderReader::read` reads it: its path, its type and its row.
+#[derive(Clone)]
 pub struct ReadRow {
     pub path: String,
     pub row_type: TypeId,
@@ -281,12 +289,11 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
 
     fn read_rows(&self) -> Vec<ReadRow> {
         self.ids()
-            .zip(&self.rows)
-            .filter_map(|(id, row)| {
+            .filter_map(|id| {
                 Some(ReadRow {
                     path: self.path(id).to_owned(),
                     row_type: TypeId::of::<Row>(),
-                    row: row.clone()?,
+                    row: self.rows[id.index()].clone()?,
                 })
             })
             .collect()
@@ -298,30 +305,49 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
     }
 
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable> {
+        let mut rows = self.rows.clone();
+        for id in paths.iter().filter_map(|path| self.id_of(path)) {
+            rows[id.index()] = None;
+        }
         Arc::new(Table::<Row> {
             files: self.files.clone(),
-            rows: self
-                .ids()
-                .zip(&self.rows)
-                .map(|(id, row)| row.clone().filter(|_| !paths.contains(self.path(id))))
-                .collect(),
+            rows,
         })
     }
 
-    fn with(&self, files: Arc<FileNames>, made: Vec<MadeRow>) -> Arc<dyn AnyTable> {
+    fn with(&self, files: Arc<FileNames>, read: Vec<ReadRow>) -> Arc<dyn AnyTable> {
         let mut rows = self.rows.clone();
         rows.resize(files.len(), None);
         let mut table = Table::<Row> { files, rows };
-        for (path, row) in made {
+        for ReadRow { path, row, .. } in read {
             let row = row.downcast::<Row>();
-            table.keep(&path, Arc::new(*row.expect("a file read as its own type")));
+            table.keep(&path, row.expect("a file read as its own type"));
         }
         Arc::new(table)
     }
 }
 
 type Tables = HashMap<TypeId, Arc<dyn AnyTable>, NoOpHash>;
-type Built = HashMap<TypeId, Arc<dyn Any + Send + Sync>, NoOpHash>;
+type Built = HashMap<TypeId, BuiltValue, NoOpHash>;
+
+/// A value built into content.
+#[derive(Clone)]
+struct BuiltValue {
+    value: Arc<dyn Any + Send + Sync>,
+    /// What it is called and how its pieces are told, where it is built of rows.
+    told: Option<(&'static str, PiecesOf)>,
+}
+
+type PiecesOf = fn(&(dyn Any + Send + Sync), &Content) -> ToldPieces;
+
+impl BuiltValue {
+    fn untold<T: Any + Send + Sync>(value: T) -> BuiltValue {
+        BuiltValue {
+            value: Arc::new(value),
+            told: None,
+        }
+    }
+}
 
 struct Loaded {
     tables: Tables,
@@ -330,6 +356,17 @@ struct Loaded {
     scope: OnceLock<Arc<ScopeTables>>,
     /// Those of the tables saves name.
     saved: OnceLock<Arc<ScopeTables>>,
+}
+
+/// Whoever holds content last may hold it on a frame, which freeing a whole game would hold up.
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        let held = (
+            std::mem::take(&mut self.tables),
+            std::mem::take(&mut self.built),
+        );
+        work::drop_off_thread(held);
+    }
 }
 
 /// Every table of one content folder plus what the loader built from them (areas, models, compiled
@@ -355,8 +392,9 @@ impl Content {
 
     pub fn ids<Row: ContentFile>(
         &self,
-    ) -> impl ExactSizeIterator<Item = ContentId<Row>> + Clone + 'static {
-        (0..self.table::<Row>().len() as u32).map(ContentId::new)
+    ) -> impl ExactSizeIterator<Item = ContentId<Row>> + Clone + use<Row> {
+        let ids: Vec<ContentId<Row>> = self.table::<Row>().ids().collect();
+        ids.into_iter()
     }
 
     pub fn by_path<Row: ContentFile>(&self, path: &str) -> Option<ContentId<Row>> {
@@ -366,7 +404,7 @@ impl Content {
     /// This content with `value` built into it too, all else shared with it.
     pub(crate) fn with_built<T: Any + Send + Sync>(&self, value: T) -> Content {
         let mut built = self.0.built.clone();
-        built.insert(TypeId::of::<T>(), Arc::new(value));
+        built.insert(TypeId::of::<T>(), BuiltValue::untold(value));
         Content(Arc::new(Loaded {
             tables: self.0.tables.clone(),
             built,
@@ -379,33 +417,16 @@ impl Content {
     /// stands for what it stood for.
     pub fn with_row<Row: ContentFile>(&self, path: &str, row: Row) -> (Content, ContentId<Row>) {
         let scope = ContentScope::of(self).followed_by(&[(path.to_owned(), Header::default())]);
-        let made = self.with_rows(&scope, vec![(path.to_owned(), Box::new(row))]);
+        let row = ReadRow {
+            path: path.to_owned(),
+            row_type: TypeId::of::<Row>(),
+            row: Arc::new(row),
+        };
+        let mut builder = ContentBuilder::upon(self);
+        builder.replace_rows(&scope, vec![row]);
+        let made = builder.build();
         let id = made.by_path(path).expect("a row just laid at its path");
         (made, id)
-    }
-
-    /// This content holding `made` too, whose names `scope` has after those of the files here.
-    pub(super) fn with_rows(&self, scope: &ContentScope, made: Vec<MadeRow>) -> Content {
-        let mut rows: HashMap<&str, Vec<MadeRow>> = HashMap::default();
-        for (path, row) in made {
-            if let Some(table) = scope.table_holding(&path) {
-                rows.entry(table).or_default().push((path, row));
-            }
-        }
-        let mut tables = self.0.tables.clone();
-        for (row_type, table) in &mut tables {
-            if let Some(rows) = rows.remove(table.name())
-                && let Some(files) = scope.files_of_type(*row_type)
-            {
-                *table = table.with(files.clone(), rows);
-            }
-        }
-        Content(Arc::new(Loaded {
-            tables,
-            built: self.0.built.clone(),
-            scope: OnceLock::new(),
-            saved: OnceLock::new(),
-        }))
     }
 
     /// What was built into this content as `T`, if it was: a build that failed leaves none.
@@ -413,7 +434,19 @@ impl Content {
         self.0
             .built
             .get(&TypeId::of::<T>())
-            .and_then(|built| built.downcast_ref())
+            .and_then(|built| built.value.downcast_ref())
+    }
+
+    /// The pieces of everything built of the rows of this content, by what it is called.
+    pub(super) fn built_of_rows(&self) -> BTreeMap<&'static str, ToldPieces> {
+        let built = self.0.built.values();
+        let told = built.filter_map(|built| Some((built.told?, &built.value)));
+        let scope = ContentScope::of(self);
+        let pieces = |((name, told), value): ((&'static str, PiecesOf), &Arc<_>)| {
+            let (pieces, _) = with_content(scope.clone(), || told(&**value, self));
+            (name, pieces)
+        };
+        told.map(pieces).collect()
     }
 
     pub fn built<T: Any + Send + Sync>(&self) -> &T {
@@ -432,7 +465,7 @@ impl Content {
         self.0
             .built
             .get(&TypeId::of::<GameFiles>())
-            .and_then(|built| built.downcast_ref())
+            .and_then(|built| built.value.downcast_ref())
             .unwrap_or(&NONE)
     }
 
@@ -499,13 +532,56 @@ pub struct ContentBuilder {
 }
 
 impl ContentBuilder {
+    /// Builds on all that `content` holds.
+    pub(super) fn upon(content: &Content) -> ContentBuilder {
+        ContentBuilder {
+            tables: content.0.tables.clone(),
+            built: content.0.built.clone(),
+        }
+    }
+
+    /// Holds the files of `scope`: those the tables have, by the same ids, but for any that are gone,
+    /// and any more after them, each of `rows` in place of the row its file had.
+    pub(super) fn replace_rows(&mut self, scope: &ContentScope, rows: Vec<ReadRow>) {
+        let mut by_type: HashMap<TypeId, Vec<ReadRow>> = HashMap::default();
+        for row in rows {
+            by_type.entry(row.row_type).or_default().push(row);
+        }
+        for (row_type, table) in &mut self.tables {
+            let rows = by_type.remove(row_type).unwrap_or_default();
+            let Some(files) = scope.files_of_type(*row_type) else {
+                continue;
+            };
+            if !rows.is_empty() || !Arc::ptr_eq(files, table.files()) {
+                *table = table.with(files.clone(), rows);
+            }
+        }
+    }
+
     pub fn insert_table<Row: ContentFile>(&mut self, table: Table<Row>) -> &mut ContentBuilder {
         self.tables.insert(TypeId::of::<Row>(), Arc::new(table));
         self
     }
 
     pub fn built<T: Any + Send + Sync>(&mut self, value: T) {
-        self.built.insert(TypeId::of::<T>(), Arc::new(value));
+        self.built
+            .insert(TypeId::of::<T>(), BuiltValue::untold(value));
+    }
+
+    /// Builds `value`, which is built of the rows the content holds.
+    pub(super) fn built_of_rows<T: BuiltOfRows>(&mut self, value: T) {
+        let told: PiecesOf = |value, content| {
+            let value = value.downcast_ref::<T>();
+            ToldPieces {
+                keeps_more: T::KEEPS_MORE,
+                pieces: value.map_or_else(BTreeMap::new, |value| value.pieces(content)),
+            }
+        };
+        let value = BuiltValue {
+            value: Arc::new(value),
+            told: Some((std::any::type_name::<T>(), told)),
+        };
+        self.built.insert(TypeId::of::<T>(), value);
     }
 
     /// Leaves out the row of every file of `files`, each by its type's name and its path.

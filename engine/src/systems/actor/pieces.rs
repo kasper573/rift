@@ -1,14 +1,14 @@
 //! Every piece of every body's wardrobe, each by an id of its own for as long as the game runs, and
 //! by its identity in what is saved.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::body::{BodyDef, BodyId};
 use super::skeleton::{PieceGroupKey, PieceKey};
-use crate::core::content::Content;
+use crate::core::content::{BuiltOfRows, Content, pieces_of};
 
 /// A piece of a body's wardrobe, valid only within the content it was found in. What a client sends may
 /// name any number, so one is looked up, never taken to be there.
@@ -40,6 +40,12 @@ pub struct PieceEntry {
     pub body: BodyId,
     pub group: PieceGroupKey,
     pub key: PieceKey,
+}
+
+impl BuiltOfRows for Pieces {
+    fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
+        pieces_of(self.all.iter().enumerate())
+    }
 }
 
 impl Pieces {

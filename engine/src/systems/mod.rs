@@ -86,7 +86,8 @@ use crate::core::card::{CardHandling, CardStyleRow};
 use crate::core::content::sync::SyncedContent;
 use crate::core::content::{
     Content, ContentFolder, ContentProblem, ContentRegistry, ContentVersion, GameText, LoadPurpose,
-    LoadReport, Loading, RowCheck, SETTINGS_FILE, SchemaMark, SettingsFile, SpareDefault,
+    LoadReport, Loading, MadeBefore, RowCheck, SETTINGS_FILE, SchemaMark, SettingsFile,
+    SpareDefault,
 };
 use crate::core::gui::GuiPlugin;
 use crate::core::interpolate::SnapshotPlugin;
@@ -244,7 +245,8 @@ pub fn insert_content(world: &mut World, content: &Content) {
     let bodies = movement::Bodies::of(content).expect("a game that loaded knows its bodies");
     world.insert_resource(bodies);
     world.insert_resource(movement::Spots::new(bodies));
-    world.insert_resource(content.built::<quest::Parties>().clone());
+    let parties = quest::parties(content).expect("a game that loaded knows its parties");
+    world.insert_resource(parties.clone());
     world.insert_resource(content.built::<Scripts>().clone());
     world.insert_resource(content.clone());
 }
@@ -883,14 +885,13 @@ pub fn load_content(
     )
 }
 
-/// Loads a game for whoever is making it, for `purpose`: again, where `earlier` is what an earlier
-/// load of the same folder made, taking in what still holds alike. What a type's default file lacks
-/// is read as `spare` states it.
+/// Loads a game for whoever is making it, for `purpose`, with what they hold of it from `before`
+/// its files changed. What a type's default file lacks is read as `spare` states it.
 pub fn load_making(
     folder: std::sync::Arc<dyn ContentFolder>,
     outcome: &str,
     purpose: LoadPurpose,
-    earlier: Option<Content>,
+    before: MadeBefore,
     spare: SpareDefault,
 ) -> Result<Content, LoadReport> {
     crate::core::content::load_making(
@@ -899,7 +900,7 @@ pub fn load_making(
         crate::core::content::version::build(),
         outcome,
         purpose,
-        earlier,
+        before,
         spare,
     )
 }
@@ -948,11 +949,11 @@ pub fn registry() -> &'static ContentRegistry {
     static REGISTRY: std::sync::LazyLock<ContentRegistry> = std::sync::LazyLock::new(|| {
         let mut registry = settled_tables();
         registry
-            .hook(LoadStep::Whole, interface::slots::check_filled)
-            .hook(LoadStep::Whole, input::map::check_bound)
-            .hook(LoadStep::Whole, quest::check_reached)
-            .hook(LoadStep::Whole, shop::check_reached)
-            .hook(LoadStep::Whole, crafting::check_reached);
+            .judges(LoadStep::Whole, interface::slots::check_filled)
+            .judges(LoadStep::Whole, input::map::check_bound)
+            .judges(LoadStep::Whole, quest::check_reached)
+            .judges(LoadStep::Whole, shop::check_reached)
+            .judges(LoadStep::Whole, crafting::check_reached);
         registry
     });
     &REGISTRY
@@ -965,11 +966,11 @@ pub fn settled_tables() -> ContentRegistry {
     let mut registry = tables();
     registry
         .settings::<GameSettings>()
-        .hook(LoadStep::Settings, attention::list)
-        .hook(LoadStep::Settings, interface::cursors::list)
-        .hook(LoadStep::Settings, check_settings)
-        .hook(LoadStep::Settings, interface::slots::check)
-        .hook(LoadStep::Settings, interact::check_marked);
+        .builds(LoadStep::Settings, attention::list)
+        .builds(LoadStep::Settings, interface::cursors::list)
+        .judges(LoadStep::Settings, check_settings)
+        .judges(LoadStep::Settings, interface::slots::check)
+        .judges(LoadStep::Settings, interact::check_marked);
     registry
 }
 
@@ -1006,6 +1007,7 @@ pub fn tables() -> ContentRegistry {
         .named::<class::ClassDef>()
         .file::<npc::NpcDef>()
         .named::<npc::NpcDef>()
+        .rests_on::<npc::NpcDef, _>(|content| content.try_built::<GameSettings>()?.absence_sign)
         .file::<player::test_character::TestCharacterDef>()
         .named::<player::test_character::TestCharacterDef>()
         .file::<crafting::RecipeBookDef>()
@@ -1021,44 +1023,60 @@ pub fn tables() -> ContentRegistry {
         .named::<emote::EmoteRow>()
         .file::<status::StatusEffectDef>()
         .named::<status::StatusEffectDef>()
-        .hook(LoadStep::Files, crate::core::content::media::check_media)
-        .hook(LoadStep::Files, crate::core::audio::playback::check_copies);
+        .builds_apart(
+            LoadStep::Files,
+            crate::core::content::media::check_media,
+            crate::core::content::media::measure_again,
+        )
+        .judges(LoadStep::Files, crate::core::audio::playback::check_copies);
     messages::content(&mut registry);
     actor::content(&mut registry);
     area::content(&mut registry);
     build::content(&mut registry);
     liquid::content(&mut registry);
     way::content(&mut registry);
-    crate::core::vfx::content(&mut registry);
+    crate::core::vfx::content(
+        &mut registry,
+        &[
+            actor::model::plays,
+            area::vfx::plays,
+            crate::core::vfx::plays,
+            interface::slots::plays,
+            item::rarity::plays,
+            liquid::plays,
+            skill::plays,
+            status::plays,
+        ],
+    );
     crate::core::script::bind::content(&mut registry);
     registry
-        .hook(LoadStep::Across, shop::check_all)
-        .hook(LoadStep::Across, resource::check_all)
-        .hook(LoadStep::Across, crafting::check_all)
-        .hook(LoadStep::Across, quest::check_all)
-        .hook(LoadStep::Settings, command::check_all)
-        .hook(LoadStep::Across, area::script::check_places)
-        .hook(LoadStep::Whole, area::object::check_named)
-        .hook(LoadStep::Across, area::meant::check_said)
-        .hook(LoadStep::Across, area::sky::check_times)
-        .hook(LoadStep::Across, interact::check_used)
-        .hook(LoadStep::Across, item::check_all)
-        .hook(LoadStep::Across, quest::build_parties)
-        .hook(LoadStep::Across, memory::told::find_on_cards)
-        .hook(LoadStep::Across, class::check_all)
-        .hook(LoadStep::Across, npc::check_all)
-        .hook(LoadStep::Across, skill::check_all)
-        .hook(LoadStep::Across, mount::check_all)
-        .hook(LoadStep::Across, emote::check_all)
-        .hook(LoadStep::Across, item::check_pictures)
-        .hook(LoadStep::Across, item::check_looks)
-        .hook(LoadStep::Across, item::rarity::check_all)
-        .hook(LoadStep::Across, equipment::category::check_all)
-        .hook(LoadStep::Across, resource::work::check_all)
-        .hook(LoadStep::Across, shield::check_all)
-        .hook(LoadStep::Across, status::check_vfx)
-        .hook(LoadStep::Across, actor::model::check_vfx)
-        .hook(LoadStep::Settings, player::test_character::check_all);
+        .judges(LoadStep::Across, shop::check_all)
+        .judges(LoadStep::Across, resource::check_all)
+        .judges(LoadStep::Across, crafting::check_all)
+        .judges(LoadStep::Across, quest::check_all)
+        .judges(LoadStep::Settings, command::check_all)
+        .judges(LoadStep::Across, area::script::check_places)
+        .judges(LoadStep::Whole, area::object::check_named)
+        .judges(LoadStep::Across, area::meant::check_said)
+        .judges(LoadStep::Across, area::sky::check_times)
+        .judges(LoadStep::Across, interact::check_used)
+        .judges(LoadStep::Across, item::check_all)
+        .builds(LoadStep::Across, quest::build_parties)
+        .builds(LoadStep::Across, memory::told::find_on_cards)
+        .judges(LoadStep::Across, class::check_all)
+        .judges(LoadStep::Across, npc::check_all)
+        .judges(LoadStep::Across, skill::check_all)
+        .judges(LoadStep::Across, mount::check_all)
+        .judges(LoadStep::Across, emote::check_all)
+        .judges(LoadStep::Across, item::check_pictures)
+        .judges(LoadStep::Across, item::check_looks)
+        .judges(LoadStep::Across, item::rarity::check_all)
+        .judges(LoadStep::Across, equipment::category::check_all)
+        .judges(LoadStep::Across, resource::work::check_all)
+        .judges(LoadStep::Across, shield::check_all)
+        .judges(LoadStep::Across, status::check_vfx)
+        .judges(LoadStep::Across, actor::model::check_vfx)
+        .judges(LoadStep::Settings, player::test_character::check_all);
     registry
 }
 
@@ -1066,197 +1084,191 @@ impl SettingsFile for GameSettings {
     fn content_version(&self) -> &ContentVersion {
         &self.content_version
     }
+
+    fn check(&self, check: &mut RowCheck) {
+        if let Some(cycle) = &self.daylight {
+            cycle.check("/daylight", check);
+        }
+        check.at_least("/sight", self.sight.0, 0.0, "meters");
+        check.at_least(
+            "/walk_destination_radius",
+            self.walk_destination_radius.0,
+            f64::EPSILON,
+            "meters",
+        );
+        check.at_least(
+            "/walk_distance_cap",
+            self.walk_distance_cap.0,
+            self.walk_destination_radius.0,
+            "meters, as far as a walk may be headed",
+        );
+        self.map_reaches.check("/map_reaches", check);
+        check.at_least("/corpses_linger", self.corpses_linger.0, 0.0, "seconds");
+        check.at_least("/respawn", self.respawn.0, 0.0, "seconds");
+        check.at_least("/reach/talk", self.reach.talk.0, 0.0, "meters");
+        check.at_least("/reach/use", self.reach.to_use.0, 0.0, "meters");
+        check.at_least("/claims_last", self.claims_last.0, 0.0, "seconds");
+        self.resistance.check(check);
+        self.armor.check(check);
+        let numbers = self.damage_numbers.iter();
+        notification::pop::check_damage_steps(
+            "/damage_numbers",
+            numbers.map(|row| (row.from, row.size)),
+            check,
+        );
+        if let Some(taken) = &self.damage_taken {
+            let taken = taken.iter().map(|row| (row.from, row.size));
+            notification::pop::check_damage_steps("/damage_taken", taken, check);
+        }
+        self.player.check("/player", check);
+        account::AccountRole::check_all(&self.roles, "/roles", check);
+        self.vital_bars.check("/vital_bars", check);
+        for (field, slots) in [
+            ("bag", self.slots.bag),
+            ("hotbar", self.slots.hotbar),
+            ("quest_log", self.slots.quest_log),
+        ] {
+            check.at_least(format!("/slots/{field}"), slots, 1, "slots");
+        }
+        let drops = &self.drops;
+        check.at_least("/drops/last", drops.last.0, 0.0, "seconds");
+        check.at_least("/drops/scatter", drops.scatter.0, 0.0, "meters");
+        check.at_least("/drops/pickup_reach", drops.pickup_reach.0, 0.0, "meters");
+        check.at_least("/drops/click_reach", drops.click_reach.0, 0.0, "meters");
+        check.at_least("/drops/outline", drops.outline.0, 0.0, "pixels");
+        check.at_least("/drops/outline_hover", drops.outline_hover.0, 0.0, "pixels");
+        check.at_least("/drops/least_size", drops.least_size.0, 0.0, "meters");
+        check.at_least("/drops/fades_for", drops.fades_for.0, 0.0, "seconds");
+        check.at_least("/drops/names_reach", drops.names_reach.0, 0.0, "meters");
+        check.at_least(
+            "/requests/card_shows",
+            self.requests.card_shows.0,
+            0.0,
+            "seconds",
+        );
+        check.at_least("/chat/lines", self.chat.lines, 1, "lines");
+        check.at_least("/chat/within", self.chat.within.0, 0.0, "seconds");
+        check.at_least("/chat/kept_lines", self.chat.kept_lines, 1, "lines");
+        check.at_least("/search_letters", self.search_letters, 1, "letters");
+        check.at_least(
+            "/chat/name_colors",
+            self.chat.name_colors.len(),
+            1,
+            "colors",
+        );
+        if let Some(friends) = &self.friends {
+            check.at_least("/friends/most", friends.most, 1, "friends");
+            check.at_least("/friends/requests", friends.requests, 1, "requests");
+            check.at_least(
+                "/friends/request_lasts",
+                friends.request_lasts.0,
+                0.0,
+                "seconds",
+            );
+        }
+        if let Some(mail) = &self.mail {
+            check.at_least("/mail/inbox", mail.inbox, 1, "letters");
+            check.at_least("/mail/title_length", mail.title_length, 1, "characters");
+            check.at_least("/mail/text_length", mail.text_length, 1, "characters");
+            check.at_least("/mail/a_minute", mail.a_minute, 1, "letters");
+        }
+        if let Some(party) = &self.party {
+            check.at_least("/party/size", party.size, 2, "members");
+            check.at_least("/party/invite_lasts", party.invite_lasts.0, 0.0, "seconds");
+            check.at_least("/party/call_lasts", party.call_lasts.0, 1.0, "seconds");
+            check.at_least("/party/absent_for", party.absent_for.0, 0.0, "seconds");
+            check.at_least("/party/range", party.range.0, 0.0, "meters");
+            check.at_least(
+                "/party/experience/bonus",
+                party.experience.bonus,
+                0.0,
+                "percent",
+            );
+        }
+        if let Some(trade) = &self.trade {
+            check.at_least("/trade/reach", trade.reach.0, 0.0, "meters");
+            check.at_least("/trade/slots", trade.slots, 1, "items");
+            check.at_least("/trade/accept_waits", trade.accept_waits.0, 0.0, "seconds");
+        }
+        if let Some(market) = &self.market {
+            check.at_least("/market/durations", market.durations.len(), 1, "lengths");
+            for (index, duration) in market.durations.iter().enumerate() {
+                check.at_least(
+                    format!("/market/durations/{index}"),
+                    duration.0,
+                    1.0,
+                    "seconds",
+                );
+            }
+            check.at_least(
+                "/market/max_goods_items",
+                market.max_goods_items,
+                1,
+                "items",
+            );
+            check.at_least(
+                "/market/max_price_items",
+                market.max_price_items,
+                1,
+                "items",
+            );
+            check.at_least("/market/max_listings", market.max_listings, 1, "listings");
+            check.at_least("/market/page_rows", market.page_rows, 1, "rows");
+        }
+        self.cards.check("/cards", check);
+        check_typing(check, &self.typing);
+        check_lettering(check, &self.lettering);
+        check_speech(check, &self.speech);
+        check_hearing(check, &self.hearing);
+        check.at_least("/reading/glance", self.reading.glance.0, 0.0, "seconds");
+        check.at_least("/reading/per_word", self.reading.per_word.0, 0.0, "seconds");
+        check.at_least(
+            "/notices/pops_last",
+            self.notices.pops_last.0,
+            0.0,
+            "seconds",
+        );
+        check.at_least(
+            "/notices/intro_after",
+            self.notices.intro_after.0,
+            0.0,
+            "seconds",
+        );
+        check.at_least("/notices/feed_rows", self.notices.feed_rows, 1, "rows");
+        check.at_least(
+            "/notices/budget/burst",
+            self.notices.budget.burst,
+            1.0,
+            "notifications",
+        );
+        check.at_least(
+            "/notices/budget/refill_per_second",
+            self.notices.budget.refill_per_second,
+            f32::MIN_POSITIVE,
+            "notifications a second",
+        );
+        check.at_least(
+            "/history/merges_within",
+            self.history.merges_within.0,
+            0.0,
+            "seconds",
+        );
+        check.at_least(
+            "/unsaved_told_after",
+            self.unsaved_told_after,
+            1,
+            "failed checkpoints",
+        );
+        check.at_least("/history/kept", self.history.kept, 1, "records");
+        check_look(check, &self.look);
+        self.names.check("/names", check);
+        dialogue::camera::check(check, &self.dialogue_shots);
+    }
 }
 
 fn check_settings(loading: &mut Loading) {
     let content = loading.content();
     let settings = content.built::<GameSettings>();
-    let mut check = RowCheck::default();
-    if let Some(cycle) = &settings.daylight {
-        cycle.check("/daylight", &mut check);
-    }
-    check.at_least("/sight", settings.sight.0, 0.0, "meters");
-    check.at_least(
-        "/walk_destination_radius",
-        settings.walk_destination_radius.0,
-        f64::EPSILON,
-        "meters",
-    );
-    check.at_least(
-        "/walk_distance_cap",
-        settings.walk_distance_cap.0,
-        settings.walk_destination_radius.0,
-        "meters, as far as a walk may be headed",
-    );
-    settings.map_reaches.check("/map_reaches", &mut check);
-    check.at_least("/corpses_linger", settings.corpses_linger.0, 0.0, "seconds");
-    check.at_least("/respawn", settings.respawn.0, 0.0, "seconds");
-    check.at_least("/reach/talk", settings.reach.talk.0, 0.0, "meters");
-    check.at_least("/reach/use", settings.reach.to_use.0, 0.0, "meters");
-    check.at_least("/claims_last", settings.claims_last.0, 0.0, "seconds");
-    settings.resistance.check(&mut check);
-    settings.armor.check(&mut check);
-    let numbers = settings.damage_numbers.iter();
-    notification::pop::check_damage_steps(
-        "/damage_numbers",
-        numbers.map(|row| (row.from, row.size)),
-        &mut check,
-    );
-    if let Some(taken) = &settings.damage_taken {
-        let taken = taken.iter().map(|row| (row.from, row.size));
-        notification::pop::check_damage_steps("/damage_taken", taken, &mut check);
-    }
-    settings.player.check("/player", &mut check);
-    account::AccountRole::check_all(&settings.roles, "/roles", &mut check);
-    settings.vital_bars.check("/vital_bars", &mut check);
-    for (field, slots) in [
-        ("bag", settings.slots.bag),
-        ("hotbar", settings.slots.hotbar),
-        ("quest_log", settings.slots.quest_log),
-    ] {
-        check.at_least(format!("/slots/{field}"), slots, 1, "slots");
-    }
-    let drops = &settings.drops;
-    check.at_least("/drops/last", drops.last.0, 0.0, "seconds");
-    check.at_least("/drops/scatter", drops.scatter.0, 0.0, "meters");
-    check.at_least("/drops/pickup_reach", drops.pickup_reach.0, 0.0, "meters");
-    check.at_least("/drops/click_reach", drops.click_reach.0, 0.0, "meters");
-    check.at_least("/drops/outline", drops.outline.0, 0.0, "pixels");
-    check.at_least("/drops/outline_hover", drops.outline_hover.0, 0.0, "pixels");
-    check.at_least("/drops/least_size", drops.least_size.0, 0.0, "meters");
-    check.at_least("/drops/fades_for", drops.fades_for.0, 0.0, "seconds");
-    check.at_least("/drops/names_reach", drops.names_reach.0, 0.0, "meters");
-    check.at_least(
-        "/requests/card_shows",
-        settings.requests.card_shows.0,
-        0.0,
-        "seconds",
-    );
-    check.at_least("/chat/lines", settings.chat.lines, 1, "lines");
-    check.at_least("/chat/within", settings.chat.within.0, 0.0, "seconds");
-    check.at_least("/chat/kept_lines", settings.chat.kept_lines, 1, "lines");
-    check.at_least("/search_letters", settings.search_letters, 1, "letters");
-    check.at_least(
-        "/chat/name_colors",
-        settings.chat.name_colors.len(),
-        1,
-        "colors",
-    );
-    if let Some(friends) = &settings.friends {
-        check.at_least("/friends/most", friends.most, 1, "friends");
-        check.at_least("/friends/requests", friends.requests, 1, "requests");
-        check.at_least(
-            "/friends/request_lasts",
-            friends.request_lasts.0,
-            0.0,
-            "seconds",
-        );
-    }
-    if let Some(mail) = &settings.mail {
-        check.at_least("/mail/inbox", mail.inbox, 1, "letters");
-        check.at_least("/mail/title_length", mail.title_length, 1, "characters");
-        check.at_least("/mail/text_length", mail.text_length, 1, "characters");
-        check.at_least("/mail/a_minute", mail.a_minute, 1, "letters");
-    }
-    if let Some(party) = &settings.party {
-        check.at_least("/party/size", party.size, 2, "members");
-        check.at_least("/party/invite_lasts", party.invite_lasts.0, 0.0, "seconds");
-        check.at_least("/party/call_lasts", party.call_lasts.0, 1.0, "seconds");
-        check.at_least("/party/absent_for", party.absent_for.0, 0.0, "seconds");
-        check.at_least("/party/range", party.range.0, 0.0, "meters");
-        check.at_least(
-            "/party/experience/bonus",
-            party.experience.bonus,
-            0.0,
-            "percent",
-        );
-    }
-    if let Some(trade) = &settings.trade {
-        check.at_least("/trade/reach", trade.reach.0, 0.0, "meters");
-        check.at_least("/trade/slots", trade.slots, 1, "items");
-        check.at_least("/trade/accept_waits", trade.accept_waits.0, 0.0, "seconds");
-    }
-    if let Some(market) = &settings.market {
-        check.at_least("/market/durations", market.durations.len(), 1, "lengths");
-        for (index, duration) in market.durations.iter().enumerate() {
-            check.at_least(
-                format!("/market/durations/{index}"),
-                duration.0,
-                1.0,
-                "seconds",
-            );
-        }
-        check.at_least(
-            "/market/max_goods_items",
-            market.max_goods_items,
-            1,
-            "items",
-        );
-        check.at_least(
-            "/market/max_price_items",
-            market.max_price_items,
-            1,
-            "items",
-        );
-        check.at_least("/market/max_listings", market.max_listings, 1, "listings");
-        check.at_least("/market/page_rows", market.page_rows, 1, "rows");
-    }
-    settings.cards.check("/cards", &mut check);
-    check_typing(&mut check, &settings.typing);
-    check_lettering(&mut check, &settings.lettering);
-    check_speech(&mut check, &settings.speech);
-    check_hearing(&mut check, &settings.hearing);
-    check.at_least("/reading/glance", settings.reading.glance.0, 0.0, "seconds");
-    check.at_least(
-        "/reading/per_word",
-        settings.reading.per_word.0,
-        0.0,
-        "seconds",
-    );
-    check.at_least(
-        "/notices/pops_last",
-        settings.notices.pops_last.0,
-        0.0,
-        "seconds",
-    );
-    check.at_least(
-        "/notices/intro_after",
-        settings.notices.intro_after.0,
-        0.0,
-        "seconds",
-    );
-    check.at_least("/notices/feed_rows", settings.notices.feed_rows, 1, "rows");
-    check.at_least(
-        "/notices/budget/burst",
-        settings.notices.budget.burst,
-        1.0,
-        "notifications",
-    );
-    check.at_least(
-        "/notices/budget/refill_per_second",
-        settings.notices.budget.refill_per_second,
-        f32::MIN_POSITIVE,
-        "notifications a second",
-    );
-    check.at_least(
-        "/history/merges_within",
-        settings.history.merges_within.0,
-        0.0,
-        "seconds",
-    );
-    check.at_least(
-        "/unsaved_told_after",
-        settings.unsaved_told_after,
-        1,
-        "failed checkpoints",
-    );
-    check.at_least("/history/kept", settings.history.kept, 1, "records");
-    check_look(&mut check, &settings.look);
-    settings.names.check("/names", &mut check);
-    dialogue::camera::check(&mut check, &settings.dialogue_shots);
-    for error in check.into_errors() {
-        loading.json_error(SETTINGS_FILE, &error.pointer, error.problem);
-    }
     area_instance::check_all(loading, &content, settings);
     item::deliver::check(loading, &content, settings);
     market::check(loading, &content, settings);

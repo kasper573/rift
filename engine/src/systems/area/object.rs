@@ -905,7 +905,7 @@ pub fn check_named(loading: &mut Loading) {
 fn lived_in(content: &Content, row: OwnerRow) -> Vec<AreaId> {
     if row.kind == NPC_RUNNER {
         let npc: NpcId = row.id();
-        let lives = |area: &AreaId| area::npcs(area::placed(content, *area)).any(|one| one == npc);
+        let lives = |area: &AreaId| area::npcs(area::laid(content, *area)).any(|one| one == npc);
         content.ids::<AreaDef>().filter(lives).collect()
     } else if row.kind == OBJECT_RUNNER || row.kind == area::AREA_RUNNER {
         vec![row.id()]

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
-use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use bevy::shader::Shader;
 use rayon::prelude::*;
@@ -13,8 +13,8 @@ use strum::{IntoStaticStr, VariantArray};
 use super::uniform::{MAX_PATH_POINTS, ParamsUniform, ShaderValue};
 use super::{MovingShape, ParamValue, Stage, Stages};
 use crate::core::content::{
-    Bundle, Content, ContentFile, ContentId, ContentProblem, ErrorPlace, FileShape, FileWriter,
-    InOrder, Loading, PartSpec, Parts, RowCheck, SchemaMark, fields_file,
+    BuiltOfRows, Bundle, Content, ContentFile, ContentId, ContentProblem, ErrorPlace, FileShape,
+    FileWriter, InOrder, Loading, PartSpec, Parts, RowCheck, SchemaMark, fields_file, pieces_of,
 };
 use crate::core::render::origin::ORIGIN_REACH;
 use crate::core::units::Meters;
@@ -161,7 +161,7 @@ pub enum ParamKind {
 }
 
 /// What a shader is drawn on, as the prelude's `site.kind` and `SITE_*` constants name it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray, IntoStaticStr)]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum SiteKind {
     Actor,
@@ -209,7 +209,7 @@ pub struct ParamSlot {
 
 /// Every shader row as composed, built once at load so every client compiles the same text the
 /// load validated.
-pub struct CompiledVfxShaders(pub HashMap<VfxShaderId, CompiledVfxShader>);
+pub struct CompiledVfxShaders(pub HashMap<VfxShaderId, Arc<CompiledVfxShader>>);
 
 /// A shader row's composed source, and the asset a program that draws holds it as.
 pub struct CompiledVfxShader {
@@ -217,6 +217,13 @@ pub struct CompiledVfxShader {
     name: String,
     wesl: bool,
     asset: OnceLock<Shader>,
+}
+
+impl BuiltOfRows for CompiledVfxShaders {
+    fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
+        let shaders = self.0.iter();
+        pieces_of(shaders.map(|(id, shader)| (id, (&shader.source, &shader.name, shader.wesl))))
+    }
 }
 
 impl CompiledVfxShaders {
@@ -615,9 +622,12 @@ pub fn check_param_name(check: &mut RowCheck, pointer: &str, name: &str) {
     }
 }
 
+/// Composes every shader that is to be worked out, beside those composed already.
 pub fn compile_all(loading: &mut Loading) {
     let content = loading.content();
-    let mut compiled = HashMap::new();
+    let known = content.try_built::<CompiledVfxShaders>();
+    let mut compiled = known.map_or_else(HashMap::new, |known| known.0.clone());
+    compiled.retain(|id, _| !loading.is_over(VfxShaderDef::TABLE, id.raw()));
     for (id, def) in loading.rows::<VfxShaderDef>(&content) {
         let path = id.path(&content);
         let checked = if loading.rechecks(VfxShaderDef::TABLE, path) {
@@ -628,7 +638,7 @@ pub fn compile_all(loading: &mut Loading) {
         match checked {
             Ok(composed) => {
                 let shader = CompiledVfxShader::of(path, composed, def.stage.composes_wesl());
-                compiled.insert(id, shader);
+                compiled.insert(id, Arc::new(shader));
             }
             Err(error) if error.fault == ShaderFault::MovesUntold => loading.file_error(
                 fields_file(path),

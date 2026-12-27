@@ -150,7 +150,7 @@ fn doer(content: &Content, row: OwnerRow) -> Doer {
     let object = row.object.filter(|_| row.kind == OBJECT_RUNNER);
     let object = object.and_then(|index| {
         let (_, object) =
-            area::objects(area::placed(content, row.id())).find(|(at, _)| *at == index)?;
+            area::objects(area::laid(content, row.id())).find(|(at, _)| *at == index)?;
         Some(object.display_name(index))
     });
     Doer {

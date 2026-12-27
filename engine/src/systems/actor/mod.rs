@@ -88,11 +88,17 @@ pub fn content(registry: &mut ContentRegistry) {
         .named::<StanceRow>()
         .row::<LookRow>()
         .named::<LookRow>()
-        .hook(LoadStep::Files, model::build_all)
-        .hook(LoadStep::Across, stance::check_all)
-        .hook(LoadStep::Across, paints::find_shown)
-        .hook(LoadStep::Across, look_def::check_all)
-        .hook(LoadStep::Whole, findings::look_over);
+        // A body stands in every stance that is made of one of its own.
+        .rests_on::<BodyDef, _>(|content| {
+            let stances = content.table::<StanceRow>().iter();
+            let stances = stances.map(|(id, stance)| (id, stance.clone()));
+            stances.collect::<Vec<_>>()
+        })
+        .builds(LoadStep::Files, model::build_all)
+        .judges(LoadStep::Across, stance::check_all)
+        .builds(LoadStep::Across, paints::find_shown)
+        .judges(LoadStep::Across, look_def::check_all)
+        .judges(LoadStep::Whole, findings::look_over);
 }
 
 #[derive(

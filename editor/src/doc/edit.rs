@@ -2,7 +2,9 @@ use engine::core::content::{ContentScope, with_content};
 use engine::systems::area::AreaModule;
 use engine::systems::area::scene::SceneNode;
 
-use super::ops::{Hand, Held, NodeMove, NodePath, SceneOp, follow_through, node_at_mut};
+use super::ops::{
+    Hand, Held, NodeMove, NodePath, OpMissed, SceneOp, apply_all, follow_through, node_at_mut,
+};
 
 /// A scene's nodes being changed, every change kept as the change that takes it back, so the
 /// whole edit is undone by making those in reverse.
@@ -30,6 +32,29 @@ pub struct SceneChanges {
 }
 
 impl SceneChanges {
+    /// Makes `ops` in `nodes`, in order, telling what they did: nothing where one can't be made.
+    pub(crate) fn made(
+        nodes: &mut Vec<SceneNode>,
+        ops: Vec<SceneOp>,
+    ) -> Result<SceneChanges, OpMissed> {
+        let undo = apply_all(nodes, ops.clone())?;
+        let moves = NodeMove::of(&ops);
+        let mut made = 0;
+        let mut touched = Vec::new();
+        for op in &ops {
+            made += usize::from(op.moved().is_some());
+            if let SceneOp::Insert { at, .. } | SceneOp::Replace { at, .. } = op {
+                touched.push((made, at.clone()));
+            }
+        }
+        Ok(SceneChanges {
+            undo,
+            redo: ops,
+            touched: standing(touched, &moves),
+            moves,
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.undo.is_empty()
     }
@@ -234,17 +259,11 @@ impl<'a> SceneEdit<'a> {
             })
             .collect();
         undo.reverse();
-        let mut touched: Vec<NodePath> = touched
-            .into_iter()
-            .filter_map(|(after, at)| follow_through(&moves[after..], &at))
-            .collect();
-        touched.sort();
-        touched.dedup();
         SceneChanges {
             undo,
             redo,
+            touched: standing(touched, &moves),
             moves,
-            touched,
         }
     }
 
@@ -255,6 +274,18 @@ impl<'a> SceneEdit<'a> {
         self.undo.push(back);
         Some(())
     }
+}
+
+/// Where the nodes of `touched`, each where it stood once that many of `moves` were made, stand
+/// after all of them, in order.
+fn standing(touched: Vec<(usize, NodePath)>, moves: &[NodeMove]) -> Vec<NodePath> {
+    let mut standing: Vec<NodePath> = touched
+        .into_iter()
+        .filter_map(|(after, at)| follow_through(&moves[after..], &at))
+        .collect();
+    standing.sort();
+    standing.dedup();
+    standing
 }
 
 /// A change an edit made, as it makes it again from the scene as it was.

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use bevy::math::Quat;
 
-use super::appearance::BodyLook;
+use super::appearance::{BodyLook, BodySize};
 use super::body::{
     self, BodyDef, BodyId, CarriedArm, Doing, FeetGait, MAX_PIECE_BYTES, OneOrMore, PieceTexture,
     Play, Plays, WardrobeGroup, WardrobePiece,
@@ -23,12 +23,14 @@ use super::stance::{StanceId, StanceRow};
 use super::{Action, Pose};
 use crate::core::content::gltf::{self, GltfInfo, NodeTree};
 use crate::core::content::media::GltfInfos;
-use crate::core::content::{Content, ContentProblem, FileHashes, FileSize, Loading, RowCheck};
+use crate::core::content::{
+    BuiltOfRows, Content, ContentProblem, FileHashes, FileSize, Loading, RowCheck, pieces_of,
+};
 use crate::core::geometry::Capsule;
 use crate::core::render::world::body::{Figure, Skin};
 use crate::core::render::world::paint::{Paint, PaintLayer};
 use crate::core::units::{Meters, MetersPerSec, Millis, PlaybackRate, Seconds};
-use crate::core::vfx::{SiteKind, check_play, check_played};
+use crate::core::vfx::{PlayedVfx, SiteKind, check_play};
 
 // A character is downloaded by every client that sees it, and drawn many times a frame.
 pub const MAX_CHARACTER_TRIANGLES: usize = 8000;
@@ -36,20 +38,45 @@ pub const MAX_CHARACTER_TRIANGLES: usize = 8000;
 // A mask of a body's graph has 64 bits, one of them for the joints no clip is kept to.
 const MAX_SPLITS: usize = 63;
 
-/// Refuses an effect of a body that the body cannot carry, and one given what it doesn't declare.
+/// The effects bodies play.
+pub fn plays(content: &Content) -> Vec<PlayedVfx> {
+    let bodies = content.table::<BodyDef>().iter();
+    let plays = bodies.flat_map(|(id, body)| {
+        let by = id.path(content);
+        let plays = body.effects.iter();
+        plays.map(move |play| PlayedVfx::by(by, play.effect, &[SiteKind::Object]))
+    });
+    plays.collect()
+}
+
+/// Refuses an effect of a body that is given what it doesn't declare.
 pub fn check_vfx(loading: &mut Loading) {
     let content = loading.content();
     for (id, body) in loading.rows::<BodyDef>(&content) {
         let mut check = RowCheck::default();
         for (index, play) in body.effects.iter().enumerate() {
-            check_played(loading, play.effect, &[SiteKind::Object], id.path(&content));
             check_play(&content, play, &format!("/effects/{index}"), &mut check);
         }
         loading.row_errors(id, check);
     }
 }
 
-pub struct Models(Vec<Option<ActorModel>>);
+pub struct Models(Vec<Option<Arc<ActorModel>>>);
+
+impl BuiltOfRows for Models {
+    fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
+        let pieces = content.built::<Pieces>();
+        let bodies = content.table::<BodyDef>().ids();
+        let models = bodies.map(|id| (id, self.0.get(id.index()).and_then(Option::as_ref)));
+        pieces_of(models.map(|(id, model)| (id, model.map(|model| model.told(pieces)))))
+    }
+}
+
+impl BuiltOfRows for Declared {
+    fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
+        pieces_of(&self.0)
+    }
+}
 
 /// Every name some body plays something under, besides those only the engine asks for: what a move
 /// or a gesture may be asked for by. With each, a clip some body plays for it that lands no hit.
@@ -115,13 +142,17 @@ fn is_engines(name: &PlayName) -> bool {
     body::ENGINE_PLAYS.contains(&name) && !body::RESTING_PLAYS.contains(&name)
 }
 
-/// Builds every body: those based on another on the rig they share with it.
+/// Builds every body, where any is to be worked out: those based on another on the rig they share
+/// with it.
 pub fn build_all(loading: &mut Loading) {
+    if !loading.any_differ::<BodyDef>() {
+        return;
+    }
     let content = loading.content();
     let infos = &content.built::<GltfInfos>().0;
     let hashes = content.built::<FileHashes>();
     let table = content.table::<BodyDef>();
-    let rows = loading.rows::<BodyDef>(&content);
+    let rows = loading.standing::<BodyDef>(&content);
     let loaded: BTreeSet<BodyId> = rows.iter().map(|(id, _)| *id).collect();
     let base_of = |id: BodyId| table.based_on(id).map(|base| (base, base.get(&content)));
     let pieces = Pieces::of_bodies(
@@ -187,7 +218,7 @@ pub fn build_all(loading: &mut Loading) {
             refused.insert(id, check);
         }
     }
-    let mut models: Vec<Option<ActorModel>> = table.ids().map(|_| None).collect();
+    let mut models: Vec<Option<Arc<ActorModel>>> = table.by_id(|_| None);
     for Family { files, bodies } in families {
         let rig = files.build();
         for (id, moves) in bodies {
@@ -195,7 +226,18 @@ pub fn build_all(loading: &mut Loading) {
                 continue;
             }
             let model = ActorModel::new(&content, id, &pieces, rig.clone(), moves, infos);
-            models[id.index()] = Some(model);
+            models[id.index()] = Some(Arc::new(model));
+        }
+    }
+    let followed = loading.followed();
+    if let Some(was) = followed
+        && let (Some(stood), Some(numbered_by)) =
+            (was.try_built::<Models>(), was.try_built::<Pieces>())
+    {
+        for id in refused.keys() {
+            let stood = stood.0.get(id.index()).and_then(Option::as_ref);
+            let numbered = stood.map(|model| Arc::new(model.renumbered(numbered_by, &pieces)));
+            models[id.index()] = numbered;
         }
     }
     for (id, check) in refused {
@@ -219,6 +261,7 @@ type Cells = BTreeMap<PlayName, ClipCell>;
 pub type HeldJoints = Vec<(usize, Quat)>;
 
 /// Everything a body does with its joints, worked out from its file and the files of its rig.
+#[derive(Clone)]
 struct Moves {
     always: Cells,
     stances: HashMap<StanceId, Cells>,
@@ -627,6 +670,7 @@ pub fn fit_report(tree: &NodeTree, path: &str, file: &str, info: &GltfInfo) -> F
 }
 
 /// A body as the game plays it.
+#[derive(Clone)]
 pub struct ActorModel {
     id: BodyId,
     def: Arc<BodyDef>,
@@ -746,7 +790,60 @@ impl ActorModel {
     /// refused rows.
     pub fn loaded(content: &Content, body: BodyId) -> Option<&ActorModel> {
         let models = content.try_built::<Models>()?;
-        models.0.get(body.index()).and_then(Option::as_ref)
+        models.0.get(body.index())?.as_deref()
+    }
+
+    /// The body with every piece that `was` numbered numbered as `now` has it, without those gone.
+    fn renumbered(&self, was: &Pieces, now: &Pieces) -> ActorModel {
+        let numbered = |piece: &PieceId| now.identified(&was.get(*piece)?.identity);
+        let pieces = self.pieces.iter();
+        ActorModel {
+            wears: self.wears.iter().filter_map(numbered).collect(),
+            pieces: pieces
+                .filter_map(|(piece, worn)| Some((numbered(piece)?, worn.clone())))
+                .collect(),
+            ..self.clone()
+        }
+    }
+
+    /// All that its body plays, wears and is drawn as, each piece by its identity among `pieces`.
+    fn told(&self, pieces: &Pieces) -> String {
+        let ActorModel {
+            id: _,
+            def,
+            rig,
+            moves,
+            marked,
+            gaits,
+            wears,
+            pieces: worn,
+            skin,
+        } = self;
+        let Moves {
+            always,
+            stances,
+            hands,
+            clasps,
+            straps,
+            layers,
+            carries,
+        } = moves;
+        let identity = |piece: &PieceId| pieces.get(*piece).map(|entry| &entry.identity);
+        let by_name = |stance: &StanceId| format!("{stance:?}");
+        let stances: BTreeMap<_, _> = (stances.iter())
+            .map(|(stance, cells)| (by_name(stance), cells))
+            .collect();
+        let gaits: BTreeMap<_, _> = (gaits.iter())
+            .map(|(stance, gaits)| (stance.as_ref().map(by_name), gaits))
+            .collect();
+        let worn: BTreeMap<_, _> = worn.iter().map(|(id, worn)| (identity(id), worn)).collect();
+        let wears: Vec<_> = wears.iter().map(identity).collect();
+        let def = serde_json::to_string(&**def).unwrap_or_else(|error| error.to_string());
+        format!(
+            "{def} {:?} {:?} {always:?} {stances:?} {hands:?} {clasps:?} {straps:?} {layers:?} \
+             {carries:?} {marked:?} {gaits:?} {wears:?} {worn:?} {skin:?}",
+            rig.clips, rig.kept
+        )
     }
 
     fn new(
@@ -900,6 +997,11 @@ impl ActorModel {
 
     pub fn scale(&self) -> f32 {
         self.def.size.0
+    }
+
+    /// How many times as big as its model an actor `size` times the body's own size is drawn.
+    pub fn drawn_scale(&self, size: BodySize) -> f32 {
+        self.scale() * size.0
     }
 
     /// Where among its rig's clips is the clip a turntable stands the body in for `motion` in

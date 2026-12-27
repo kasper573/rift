@@ -679,7 +679,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     };
     let looks = &mut views.look;
     let now = Shown {
-        generation: project.generation,
+        generation: project.content_generation,
         files: project.files.clone(),
         content: content.clone(),
     };

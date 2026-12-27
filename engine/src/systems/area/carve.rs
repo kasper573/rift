@@ -1,17 +1,17 @@
 //! Where the props that carve stand in the walls that take them: each wall a gate stands in is cut
 //! to the gate's outline round it, in its model and on the ground one walks over.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use bevy::math::{DVec2, DVec3};
+use bevy::math::{DVec2, DVec3, Vec3Swizzles};
 use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
 
 use crate::core::carve::Opening;
 use crate::core::content::Content;
 use crate::core::content::gltf::MeshBounds;
 use crate::core::math::{Offset, Pos};
-use crate::core::units::{Degrees, Meters};
+use crate::core::units::{Degrees, MeterPos, Meters};
 use crate::systems::area::prop::{PropId, PropPlacement};
 
 /// The walls of an area cut by the gates set into them: each placed wall a gate stands in, by its
@@ -19,7 +19,7 @@ use crate::systems::area::prop::{PropId, PropPlacement};
 /// model is cut by, which walls cut alike share.
 #[derive(Clone, Debug, Default)]
 pub struct Carvings {
-    by_source: HashMap<u32, Carved>,
+    by_source: BTreeMap<u32, Carved>,
     pub cuts: Vec<CutModel>,
 }
 
@@ -177,15 +177,21 @@ struct Gate {
     through: DVec3,
     across: DVec3,
     deep: f64,
+    /// How far from its foot it reaches at most, seen from above.
+    wide: f64,
 }
 
 impl Gate {
     fn of(content: &Content, prop: PropId) -> Option<Gate> {
         let carving = &prop.get(content).opening.as_ref()?.cut;
+        let (through, across) = (carving.through.way(), carving.through.across());
+        let reaches =
+            |at: &DVec2| (across * at.x).xz().length() + (through * carving.deep).xz().length();
         (carving.outline.len() >= 3).then(|| Gate {
+            wide: carving.outline.iter().map(reaches).fold(0.0, f64::max),
             outline: carving.outline.clone(),
-            through: carving.through.way(),
-            across: carving.through.across(),
+            through,
+            across,
             deep: carving.deep,
         })
     }
@@ -193,8 +199,14 @@ impl Gate {
     /// Whether the gate at `gate` reaches into the wall at `wall`, whose model fills `bounds`, seen
     /// from above: as it would standing at any height.
     fn meets_across(&self, gate: &Frame, wall: &Frame, bounds: &MeshBounds) -> bool {
-        let (low, high) = self.reach(gate, wall);
         let (min, max) = (bounds.min.as_dvec3(), bounds.max.as_dvec3());
+        let wall_wide = min.abs().max(max.abs()).xz().length() * wall.scale;
+        // Nearly every gate of an area is far from any one wall, which is told far sooner than
+        // whether two near each other meet.
+        if gate.at.distance(wall.at).0 > self.wide * gate.scale + wall_wide {
+            return false;
+        }
+        let (low, high) = self.reach(gate, wall);
         low.x <= max.x && low.z <= max.z && high.x >= min.x && high.z >= min.z
     }
 

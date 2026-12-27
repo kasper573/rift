@@ -563,16 +563,16 @@ impl InstanceRecord {
 
 /// An [`InstanceRecord`] laid out as the slab and its shaders read it, each lean packed in 16 bits.
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SlabRecord {
-    position: [f32; 3],
-    yaw: f32,
-    scale: f32,
-    prop: u32,
-    seed: u32,
-    anchor: u32,
-    lean: u32,
-    housed: u32,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub scale: f32,
+    pub prop: u32,
+    pub seed: u32,
+    pub anchor: u32,
+    pub lean: u32,
+    pub housed: u32,
 }
 
 /// Where one scenery's prop instances lie in its arena's slab, chunk by chunk, each chunk by a key
@@ -1094,8 +1094,10 @@ impl PropModels {
     pub fn want(&mut self, gltf: &Handle<Gltf>, carvable: bool, leaf: Option<&str>) -> ModelKey {
         use std::collections::hash_map::Entry;
         let key = ModelKey::Whole(gltf.id());
-        if let Some(leaf) = leaf {
-            self.leaves.insert(gltf.id(), leaf.to_owned());
+        let was = leaf.and_then(|leaf| self.leaves.insert(gltf.id(), leaf.to_owned()));
+        if was.is_some_and(|was| Some(&*was) != leaf) {
+            self.renew(gltf, ModelState::Loading);
+            self.anew.push(gltf.clone());
         }
         let newly_taken_from = (carvable || leaf.is_some()) && self.taken_from.insert(gltf.id());
         match self.models.entry(key) {

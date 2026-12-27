@@ -215,7 +215,7 @@ fn start_drops(
                 let (item, _, reservation) = drops.get(entity).ok()?;
                 let rarity = item.item.get(&content).rarity;
                 let sfx = rarity.get(&content).lands_sound?;
-                item::takeable(reservation, &taker).then_some((rarity.rank(), entity, sfx))
+                item::takeable(reservation, &taker).then_some((rarity.rank(&content), entity, sfx))
             })
             .max_by_key(|(rank, ..)| *rank);
         for (index, &entity) in dropped.items.iter().enumerate() {
@@ -434,7 +434,7 @@ fn play_effects(world: &mut World) {
             plays.lies_with.is_some() || (*landed && plays.lands_with.is_some())
         })
         .collect();
-    let rank = |dropped: &DroppedItem| dropped.item.get(&content).rarity.rank();
+    let rank = |dropped: &DroppedItem| dropped.item.get(&content).rarity.rank(&content);
     asking.sort_by(|a, b| rank(&b.1).cmp(&rank(&a.1)).then(a.2.total_cmp(&b.2)));
     asking.truncate(places);
     let lying: Vec<Entity> = world

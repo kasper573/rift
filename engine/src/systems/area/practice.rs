@@ -2,11 +2,11 @@
 //! tiles under a plain sky, made up beside a game's own content, so whatever plays there needs
 //! nothing of the game's world.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use super::{
-    Area, AreaDef, AreaId, AreaLight, Areas, Kept, MadeGround, PlacedModules, ReliefLimits,
-    TerrainDef, TerrainId, UPRIGHT, Weather, WeatherDef, picture_of,
+    AreaDef, AreaId, AreaLight, Areas, MadeGround, ReliefLimits, TerrainDef, TerrainId, UPRIGHT,
+    Weather, WeatherDef,
 };
 use crate::core::content::{Content, GameText, NameForms};
 use crate::core::ground::{
@@ -32,6 +32,25 @@ pub const PRACTICE_SIZE: GroundSize = GroundSize {
     width: 64,
     height: 64,
 };
+
+const RELIEF: ReliefLimits = ReliefLimits {
+    lowest: Meters(-8.0),
+    highest: Meters(8.0),
+};
+
+/// How the practice ground of every content lies, for all of them to share: one is laid beside a
+/// game at each edit of it.
+static GROUND: LazyLock<LaidTiles> = LazyLock::new(|| LaidTiles {
+    heights: Heightfield::flat(PRACTICE_SIZE, RELIEF.relief()),
+    paint: tiled(PRACTICE_SIZE),
+    liquid: LiquidSurface::dry(PRACTICE_SIZE, RELIEF.relief()),
+});
+
+struct LaidTiles {
+    heights: Heightfield,
+    paint: PaintMap,
+    liquid: LiquidSurface,
+}
 
 const TILE: Meters = Meters(2.0);
 const LIGHT: Rgba = Rgba(0x7696_56ff);
@@ -64,10 +83,6 @@ pub fn with_practice_ground(content: &Content) -> Content {
     let (content, weather) = content.with_row("/practice/calm.weather", calm);
     let tiles = [light, dark];
     let size = PRACTICE_SIZE;
-    let relief = ReliefLimits {
-        lowest: Meters(-8.0),
-        highest: Meters(8.0),
-    };
     let def = AreaDef {
         name: GameText::default(),
         forms: NameForms::default(),
@@ -83,27 +98,21 @@ pub fn with_practice_ground(content: &Content) -> Content {
         private: None,
         terrains: Numbered::of(tiles),
         liquids: Numbered::default(),
-        relief,
+        relief: RELIEF,
         left_out: Vec::new(),
         made: MadeGround::default(),
         scene: Arc::default(),
-        heights: Heightfield::flat(size, relief.relief()),
-        paint: tiled(size),
-        liquid: LiquidSurface::dry(size, relief.relief()),
+        heights: GROUND.heights.clone(),
+        paint: GROUND.paint.clone(),
+        liquid: GROUND.liquid.clone(),
         liquid_map: LiquidMap::plain(size),
         rain: RainMap::everywhere(size),
         warmth: WarmthMap::climates(size),
     };
-    let area = picture_of(&content, &def, Kept::All).map(|picture| picture.area);
     let (content, id) = content.with_row("/practice/ground.area", def);
-    let mut areas: Vec<Option<Arc<Area>>> = content.built::<Areas>().0.clone();
-    areas.resize(id.index(), None);
-    areas.push(area);
-    let mut placed = content.built::<PlacedModules>().0.clone();
-    placed.resize(id.index() + 1, Arc::default());
+    let areas = content.built::<Areas>().with_one_after(id);
     content
-        .with_built(Areas(areas))
-        .with_built(PlacedModules(placed))
+        .with_built(areas)
         .with_built(PracticeGround { area: id, tiles })
 }
 
