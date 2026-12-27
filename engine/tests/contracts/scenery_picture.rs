@@ -889,8 +889,9 @@ fn a_lamps_shadows_follow_what_casts_them_and_are_drawn_only_as_it_changes() {
 /// A lamp's shadow maps are drawn again only as what stands within the lamp's reach changes, and
 /// then only those that hold it: a door swung, a lasting effect and swaying reeds out of its
 /// reach have none drawn, a door swung within it has some drawn but not all, and reeds swaying
-/// within it have theirs drawn every frame. A mesh of no prop stands still as a prop does.
-/// A shader that never comes, of something out of its reach, costs it nothing.
+/// within it have theirs drawn every frame. A mesh of no prop stands still as a prop does. A prop
+/// whose material is made anew has those that hold it drawn, and none out of the lamp's reach. A
+/// shader that never comes, of something out of its reach, costs it nothing.
 #[test]
 fn a_lamps_shadow_maps_are_drawn_again_only_where_what_they_hold_changes() {
     let gpu = crate::gpu::exclusive();
@@ -959,13 +960,35 @@ fn a_lamps_shadow_maps_are_drawn_again_only_where_what_they_hold_changes() {
         "moved, it has only the maps that hold it drawn again: {moved:?}"
     );
 
-    for rewritten in [rewrite_every::<WorldMaterial>, rewrite_every::<Mesh>] {
-        rewritten(app.world_mut());
-        assert!(
-            drawn_until_still(app).drawn > 0,
-            "what is written anew is drawn anew, and then stands still again"
-        );
-    }
+    rewrite(app.world_mut(), |_: &Mesh| true);
+    assert!(
+        drawn_until_still(app).drawn > 0,
+        "a shape written anew is drawn anew, and then stands still again"
+    );
+
+    let hearth_made_anew = |app: &mut App| {
+        rewrite(app.world_mut(), |material: &WorldMaterial| {
+            material.base.base_color.to_linear() == LinearRgba::BLACK
+        });
+    };
+    hearth_made_anew(app);
+    let drawn = frames(app, 8, |app| lamp_maps(app).drawn);
+    assert!(
+        drawn.iter().all(|&drawn| drawn == 0),
+        "a prop out of a lamp's reach whose material is made anew has none of its shadows drawn \
+         again: {drawn:?}"
+    );
+    let by_the_hearth = ORIGIN.world_point(Pos::new(SMOKES.x - 3.0, SMOKES.y), Meters(1.2));
+    app.world_mut()
+        .entity_mut(lamp)
+        .insert(Transform::from_translation(by_the_hearth));
+    drawn_until_still(app);
+    hearth_made_anew(app);
+    let remade = drawn_until_still(app);
+    assert!(
+        remade.drawn > 0 && remade.drawn < remade.tested,
+        "within it, it has the maps that hold it drawn again, and no other: {remade:?}"
+    );
 
     let by_the_reeds = ORIGIN.world_point(REEDS, Meters(3.0));
     app.world_mut()
@@ -1008,10 +1031,14 @@ fn a_lamps_shadow_maps_are_drawn_again_only_where_what_they_hold_changes() {
     );
 }
 
-/// Writes every asset of a kind anew, as it was.
-fn rewrite_every<A: Asset>(world: &mut World) {
+/// Writes the assets of a kind that are `which` anew, as they were.
+fn rewrite<A: Asset>(world: &mut World, which: impl Fn(&A) -> bool) {
     let mut assets = world.resource_mut::<Assets<A>>();
-    let ids: Vec<_> = assets.ids().collect();
+    let ids: Vec<_> = (assets.iter())
+        .filter(|(_, asset)| which(asset))
+        .map(|(id, _)| id)
+        .collect();
+    assert!(!ids.is_empty(), "there is something to write anew");
     for id in ids {
         let _: Option<&mut A> = assets.get_mut(id).as_deref_mut();
     }
