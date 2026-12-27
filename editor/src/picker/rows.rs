@@ -33,6 +33,8 @@ pub struct RowSource {
     words: Vec<(String, String)>,
     /// What those are listed under.
     words_under: String,
+    /// The names of the inputs that may be picked besides.
+    inputs: Vec<String>,
 }
 
 impl RowSource {
@@ -48,6 +50,7 @@ impl RowSource {
             makes: true,
             words: Vec::new(),
             words_under: String::new(),
+            inputs: Vec::new(),
         }
     }
 
@@ -73,7 +76,8 @@ impl RowSource {
         }
     }
 
-    pub(super) fn or_words(self, words: Vec<(String, String)>) -> RowSource {
+    /// The source of a field one of a few `words` may stand in too.
+    pub(crate) fn or_words(self, words: Vec<(String, String)>) -> RowSource {
         RowSource { words, ..self }
     }
 
@@ -88,32 +92,31 @@ impl RowSource {
     }
 
     /// The source of a field an input may stand in: `inputs` are the names of those that fit.
-    pub(super) fn or_inputs(self, inputs: &[&str]) -> RowSource {
-        let named = inputs
-            .iter()
-            .map(|name| ((*name).to_owned(), (*name).to_owned()));
-        RowSource {
-            words: named.collect(),
-            words_under: "Inputs".to_owned(),
-            ..self
-        }
+    pub(crate) fn or_inputs(self, inputs: Vec<String>) -> RowSource {
+        RowSource { inputs, ..self }
     }
 
     fn word(&self, pick: &PickedKey) -> Option<&str> {
         let called = self.words.iter().find(|(word, _)| *word == pick.key);
-        called.map(|(_, called)| called.as_str())
+        let input = self.inputs.iter().find(|input| **input == pick.key);
+        let called = called.map(|(_, called)| called);
+        called.or(input).map(String::as_str)
     }
 
-    /// The words that may be picked besides things, as what the list offers.
+    /// The words and the inputs that may be picked besides things, as what the list offers.
     fn or_words_listed(&self, cx: &FormCx) -> Vec<PickerCandidate> {
         let fit = (self.words.iter()).filter(|(word, _)| does::fits_now(cx, &self.path, word));
-        fit.map(|(word, called)| PickerCandidate {
-            pick: PickedKey::new(self.kind(), word.as_str()),
-            name: called.clone(),
-            folder: self.words_under.clone(),
-            note: None,
-        })
-        .collect()
+        let words = fit.map(|(word, called)| (word, called, self.words_under.as_str()));
+        let inputs = self.inputs.iter().map(|input| (input, input, INPUTS));
+        let listed = words.chain(inputs);
+        listed
+            .map(|(key, called, under)| PickerCandidate {
+                pick: PickedKey::new(self.kind(), key.as_str()),
+                name: called.clone(),
+                folder: under.to_owned(),
+                note: None,
+            })
+            .collect()
     }
 
     fn spoken(&self) -> String {
@@ -121,6 +124,9 @@ impl RowSource {
         ones.collect::<Vec<_>>().join(" or ")
     }
 }
+
+/// What the inputs a field takes are listed under.
+const INPUTS: &str = "Inputs";
 
 impl PickSource for RowSource {
     fn kind(&self) -> &str {
@@ -262,9 +268,11 @@ fn memory_lists(source: &RowSource, cx: &FormCx) -> PickedLists {
         candidates: source.or_words_listed(cx),
         homes: memories::homes(cx.project, page),
     };
-    if !picked.candidates.is_empty() {
-        let under = source.words_under.clone();
-        picked.groups.push((under.clone(), under));
+    for listed in &picked.candidates {
+        let under = (listed.folder.clone(), listed.folder.clone());
+        if !picked.groups.contains(&under) {
+            picked.groups.push(under);
+        }
     }
     for list in used.lists_first(cx.project) {
         let memories = list.memories.iter();

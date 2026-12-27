@@ -67,7 +67,7 @@ fn of_shape(
     if let Some(one) = schema::step_of(cx.root, field) {
         return at_each_step(ui, cx, &one, value, path);
     }
-    if let Some(shape) = schema::stacks_of(cx.root, field) {
+    if let Some(shape) = schema::all_counted_of(cx.root, field) {
         return counted::list(ui, cx, (field, &shape), value, path);
     }
     if let Some(shape) = schema::stack_of(cx.root, schema) {

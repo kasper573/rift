@@ -185,11 +185,12 @@ pub fn row(ui: &mut Ui, cx: &mut FormCx, table: &str, key: &mut String, path: &s
     changed
 }
 
-/// The same as wide as what it names, up to the room there is, and with no arrow to its page.
+/// The same as wide as what it names, up to the room there is, and with no arrow to its page: it may
+/// hold one of `words` too, each with what it is called, or one of `inputs`.
 pub(crate) fn fitted_row(
     ui: &mut Ui,
     cx: &mut FormCx,
-    table: &str,
+    (table, words, inputs): (&str, Vec<(String, String)>, Vec<String>),
     key: &mut String,
     path: &str,
 ) -> bool {
@@ -197,7 +198,9 @@ pub(crate) fn fitted_row(
     let changed = picked_in_chip(
         ui,
         cx,
-        &RowSource::table(table, path),
+        &RowSource::table(table, path)
+            .or_words(words)
+            .or_inputs(inputs),
         &mut pick,
         path,
         true,
@@ -253,7 +256,8 @@ pub(crate) fn row_or_input(
     key: &mut String,
     path: &str,
 ) -> bool {
-    let source = RowSource::table(table, path).or_inputs(inputs);
+    let source = RowSource::table(table, path)
+        .or_inputs(inputs.iter().map(|&name| name.to_owned()).collect());
     let mut pick = PickedKey::new(table, key.as_str());
     let changed = field(ui, cx, &source, &mut pick, path);
     if changed {

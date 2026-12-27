@@ -148,19 +148,22 @@ pub enum Goods {
     Named(Named<ItemDef>),
 }
 
-const THIS: &str = "this";
-
 impl From<Formula> for Goods {
     fn from(formula: Formula) -> Goods {
         Goods::Named(formula.into())
     }
 }
 
+impl Goods {
+    /// What the item whose steps these are is written as.
+    pub const THIS: &'static str = "this";
+}
+
 impl<'de> Mixed<'de> for Goods {
     const EXPECTING: &'static str = "the path of an item, `this` or an input";
 
     fn from_text<E: de::Error>(text: &str) -> Result<Goods, E> {
-        if text == THIS {
+        if text == Goods::THIS {
             Ok(Goods::This)
         } else {
             Named::from_text(text).map(Goods::Named)
@@ -177,7 +180,7 @@ impl<'de> Deserialize<'de> for Goods {
 impl Serialize for Goods {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Goods::This => serializer.serialize_str(THIS),
+            Goods::This => serializer.serialize_str(Goods::THIS),
             Goods::Named(item) => item.serialize(serializer),
         }
     }
@@ -190,7 +193,7 @@ impl JsonSchema for Goods {
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let item = generator.subschema_for::<Named<ItemDef>>();
-        json_schema!({ "anyOf": [{ "type": "string", "const": THIS }, item] })
+        json_schema!({ "anyOf": [{ "type": "string", "const": Goods::THIS }, item] })
     }
 }
 
@@ -239,14 +242,14 @@ plain_steps! {
 #[serde(deny_unknown_fields)]
 pub struct TakenRow {
     pub item: Goods,
-    #[schemars(extend("default" = 1))]
+    #[schemars(extend("default" = 1), transform = SchemaMark::Count.with(true))]
     pub count: Option<WholeFormula>,
 }
 
 failing_steps! {
     TakeStep {
         items: Vec<TakenRow>,
-        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        #[schemars(title = "From", transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAnywhere,
     } fails [(REFUSED, UnableReason::MissingItems)]
         => |step, cx| {
@@ -262,9 +265,9 @@ failing_steps! {
         };
     GiveStep {
         item: Named<ItemDef>,
-        #[schemars(extend("default" = 1))]
+        #[schemars(extend("default" = 1), transform = SchemaMark::Count.with(true))]
         count: Option<WholeFormula>,
-        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        #[schemars(title = "To", transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAnywhere,
     }
         fails [(REFUSED, UnableReason::NobodyThere)]

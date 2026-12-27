@@ -233,7 +233,7 @@ pub(super) fn amount(
         let typed = ui.available_width() - UNIT_WIDTH - ui.spacing().item_spacing.x;
         ui.vertical(|ui| {
             ui.set_width(typed);
-            changed = line(ui, cx, (Some(unit), takes), &mut said, path);
+            changed = line(ui, cx, (Some(unit), takes, false), &mut said, path);
         });
         let boost = cx
             .boosts

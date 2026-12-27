@@ -10,6 +10,8 @@ use engine::systems::build::FloorDef;
 use engine::systems::command::input::InputKind;
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
 use engine::systems::dialogue::steps::DialogueStep;
+use engine::systems::item::ITEM_RUNNER;
+use engine::systems::item::steps::Goods;
 use engine::systems::npc::absence::AbsenceSpan;
 use engine::systems::npc::{NPC_RUNNER, NpcDef};
 use engine::systems::quest::QuestDef;
@@ -519,7 +521,8 @@ pub(crate) fn can_stand(cx: &FormCx, path: &str, word: &str) -> bool {
 }
 
 /// Whether `word` can be picked at `path` as the thing stands: a quest's card shows only what the
-/// quest has, and only a creature makes the gesture of a line.
+/// quest has, only a creature makes the gesture of a line, and only an item is the item whose script
+/// it is.
 pub(crate) fn fits_now(cx: &FormCx, path: &str, word: &str) -> bool {
     let pointer = forms::plain_pointer(path);
     if let Some(key) = cx.row_key.as_deref()
@@ -533,6 +536,9 @@ pub(crate) fn fits_now(cx: &FormCx, path: &str, word: &str) -> bool {
         return kind
             .zip(quest)
             .is_none_or(|(kind, quest)| quest.revealable().lacks(*kind).is_none());
+    }
+    if word == Goods::THIS {
+        return super::runs_as(cx, path) == Some(ITEM_RUNNER);
     }
     let by = pointer.strip_suffix(field!(DialogueStep, by));
     let Some(line) = by.filter(|line| line.ends_with(&format!("/{}", row::SAYS))) else {

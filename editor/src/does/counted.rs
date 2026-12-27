@@ -455,6 +455,7 @@ impl CountedRow {
             refused,
             focus: false,
             wraps: false,
+            close: false,
         };
         field.show(ui, typed, &language).line
     }

@@ -5,11 +5,13 @@ use serde_json::{Map, Value};
 use ui::counted::{self, CountedPart};
 use ui::draft::set_draft;
 use ui::egui::{self, Ui};
+use ui::field::{FieldRow, FieldState};
 use ui::list_row::RowMarks;
 use ui::words;
 
 use super::lists::{fresh_item, noun_at};
-use super::{FormChange, FormCx, cells, error_line, name_in, values};
+use super::{FieldOf, FormChange, FormCx, cells, error_line, name_in, values};
+use crate::does;
 use crate::lists;
 use crate::picker::{self, RowSource};
 use crate::schema::{self, SchemaKind, StackShape};
@@ -33,6 +35,39 @@ pub(super) fn pair(
         changed |= half(ui, cx, (thing, count), needed, held, path, part);
         cx.says_while_empty(None);
     });
+    changed
+}
+
+/// The field of `held`, which stands at `path`, that names a thing, on a row with its count before it.
+pub(super) fn row(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (thing, count): (FieldOf, FieldOf),
+    held: &mut Map<String, Value>,
+    path: &str,
+) -> FormChange {
+    let needed: Vec<&str> = [thing, count]
+        .into_iter()
+        .filter(|field| field.required)
+        .map(|field| field.name)
+        .collect();
+    let at = format!("{path}/{}", locate::escape(thing.name));
+    let refused = cx.wrong_at(&at).map(str::to_owned);
+    let mut changed = FormChange::default();
+    FieldRow {
+        label: &thing.label(),
+        about: None,
+        state: FieldState::Set { off: false },
+        refused: refused.as_deref(),
+        width: None,
+        room: cx.room,
+    }
+    .show(ui, |ui| {
+        let boxes = ((thing.name, thing.schema), (count.name, count.schema));
+        changed = pair(ui, cx, boxes, &needed, held, (path, None));
+    });
+    let at = format!("{path}/{}", locate::escape(count.name));
+    error_line(ui, cx, &at);
     changed
 }
 
@@ -78,18 +113,23 @@ fn count_box(
     path: &str,
     counts: bool,
 ) -> FormChange {
+    let begins = cx.state.counts_next.take_if(|next| next == path).is_some();
     let usual = schema::usual(field).filter(|_| counts);
     let mut shown = match (&*value, usual) {
         (Value::Null, Some(usual)) => usual.clone(),
         (held, _) => held.clone(),
     };
-    if cx.state.counts_next.take_if(|next| next == path).is_some() {
-        set_draft(ui, values::number_id(ui, path), "");
-        cx.autofocus = true;
-    }
     cx.says_while_empty(Some(counted::COUNT_HINT.to_owned()));
-    let number = schema::bounded(field, schema::non_null(cx.root, field)).into_owned();
-    let changed = values::number(ui, cx, &number, &mut shown, path, true);
+    let changed = if does::field::typed_here(cx.root, field) {
+        does::field::count(ui, cx, (field, begins), &mut shown, path)
+    } else {
+        if begins {
+            set_draft(ui, values::number_id(ui, path), "");
+            cx.autofocus = true;
+        }
+        let number = schema::bounded(field, schema::non_null(cx.root, field)).into_owned();
+        values::number(ui, cx, &number, &mut shown, path, true)
+    };
     cx.says_while_empty(None);
     if !changed.is_some() || shown.is_null() && value.is_null() {
         return FormChange::default();
@@ -105,16 +145,13 @@ fn thing_box(
     value: &mut Value,
     path: &str,
 ) -> FormChange {
-    let table = schema::table_of(schema::non_null(cx.root, field)).unwrap_or_default();
-    let mut key = value.as_str().unwrap_or_default().to_owned();
+    let Some((table, words)) = does::field::thing_or_word(cx.root, field) else {
+        return FormChange::default();
+    };
     if cx.takes_wait(path) {
         cx.autofocus = true;
     }
-    if !picker::fitted_row(ui, cx, table, &mut key, path) {
-        return FormChange::default();
-    }
-    *value = Value::String(key);
-    FormChange::at(path)
+    does::field::thing(ui, cx, (field, table, &words), value, path)
 }
 
 /// The one thing with its count that `value` is, or none of it yet.
@@ -155,7 +192,13 @@ pub(super) fn list(
         .iter()
         .map(|entry| {
             let key = entry.get(shape.thing).and_then(Value::as_str);
-            let named = key.map(|key| name_in(cx.project, shape.table, key));
+            let word = |key: &str| {
+                let mut words = shape.words.iter();
+                let (_, called) = words.find(|(word, _)| word == key)?;
+                Some(called.clone())
+            };
+            let named =
+                key.map(|key| word(key).unwrap_or_else(|| name_in(cx.project, shape.table, key)));
             named.unwrap_or_else(|| noun_at(path))
         })
         .collect();
@@ -181,7 +224,9 @@ pub(super) fn list(
         changed = FormChange::at(path);
     }
     let added = format!("{path}/{}", held.len());
-    let source = RowSource::table(shape.table, &added).asking();
+    let source = RowSource::table(shape.table, &added)
+        .or_words(shape.words.clone())
+        .asking();
     let begins = std::mem::take(&mut cx.autofocus) && held.is_empty();
     let asked = shown.adder.clicked() || begins;
     let picked = picker::asked_of(ui, cx, &shown.adder, &source, &added, asked);

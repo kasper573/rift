@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 
 use ui::words;
 
+use crate::does;
 use crate::project::{Project, ProjectFiles};
 
 pub struct SchemaShapes {
@@ -297,6 +298,8 @@ pub(crate) fn names_several<'a>(root: &'a Value, field: &'a Value) -> Option<&'a
 /// The fields of a stack of things: which it is of, and how many.
 pub(crate) struct StackShape<'a> {
     pub table: &'a str,
+    /// What may stand in the place of a thing, each with what it is called.
+    pub words: Vec<(String, String)>,
     pub thing: &'a str,
     pub count: &'a str,
 }
@@ -317,8 +320,25 @@ pub(crate) fn stacks_of<'a>(root: &'a Value, field: &'a Value) -> Option<StackSh
     }
 }
 
-/// How the object `field` names a thing and how many of it, where it says no more.
+/// How the object `field` names a thing and how many of it, where it says no more and each is
+/// written out.
 pub(crate) fn stack_of<'a>(root: &'a Value, field: &'a Value) -> Option<StackShape<'a>> {
+    let shape = counted_of(root, field)?;
+    let thing = property(non_null(root, field), shape.thing);
+    table_of(non_null(root, thing)).is_some().then_some(shape)
+}
+
+/// The same for the entries of the list `field`, where a script may work out either.
+pub(crate) fn all_counted_of<'a>(root: &'a Value, field: &'a Value) -> Option<StackShape<'a>> {
+    match kind(root, non_null(root, field)) {
+        SchemaKind::Array(items) => counted_of(root, items),
+        _ => None,
+    }
+}
+
+/// How the object `field` names a thing and how many of it, where it says no more. A script may
+/// work out either.
+fn counted_of<'a>(root: &'a Value, field: &'a Value) -> Option<StackShape<'a>> {
     let object = non_null(root, field);
     if !matches!(kind(root, object), SchemaKind::Object) {
         return None;
@@ -327,12 +347,19 @@ pub(crate) fn stack_of<'a>(root: &'a Value, field: &'a Value) -> Option<StackSha
     let [(thing, of), (count, number)] = fields.as_slice() else {
         return None;
     };
-    let table = table_of(non_null(root, of))?;
-    SchemaMark::Count.is_on(number).then_some(StackShape {
+    let (table, words) = does::field::thing_or_word(root, of)?;
+    counts(root, number, of).then_some(StackShape {
         table,
+        words,
         thing: thing.as_str(),
         count: count.as_str(),
     })
+}
+
+/// Whether the field `number`, which stands right after `thing`, is how many there are of what that
+/// names.
+pub(crate) fn counts(root: &Value, number: &Value, thing: &Value) -> bool {
+    SchemaMark::Count.is_on(number) && does::field::thing_or_word(root, thing).is_some()
 }
 
 /// What one entry of the list `field` is.

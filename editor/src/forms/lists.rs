@@ -179,7 +179,7 @@ pub(super) fn items_as(
 ) -> FormChange {
     let item = schema::resolve(cx.root, item_of);
     if own.is_none()
-        && let Some(shape) = schema::stacks_of(cx.root, list_of)
+        && let Some(shape) = schema::all_counted_of(cx.root, list_of)
     {
         return counted::list(ui, cx, (list_of, &shape), list, path);
     }

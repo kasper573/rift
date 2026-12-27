@@ -144,7 +144,7 @@ pub(crate) fn handed(
             cx.decided = around;
             changed
         }
-        _ => super::field::line(ui, cx, (None, taken), value, path),
+        _ => super::field::line(ui, cx, (None, taken, false), value, path),
     }
 }
 

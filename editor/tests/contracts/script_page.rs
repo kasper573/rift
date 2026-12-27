@@ -393,6 +393,71 @@ fn what_a_step_was_unable_for_is_asked_by_a_condition_on_its_reason() {
 }
 
 #[test]
+fn a_step_takes_and_gives_items_as_a_count_beside_the_item_it_is_of() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let coin = path("item", "coin");
+    let talk = json!({ "when_talked_to": { "reach": 2.0 } });
+    let steps = json!([
+        { "take": { "items": [{ "item": coin }], "who": told("player") } },
+        { "give": { "item": coin, "who": told("player") } },
+    ]);
+    let mut does = json!({ "script": chain(talk, steps) });
+    does["script"]["layout"] = json!({
+        "when_talked_to": { "at": [0, 0] },
+        "take": { "at": [270, 0] },
+        "give": { "at": [270, 270] },
+    });
+    let game = support::game()
+        .item("coin", json!({}))
+        .item("gem", json!({}))
+        .npc("bram", 8.0, does);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+
+    page.pick_node(&mut editor, "take");
+    let items = "/script/nodes/take/take/items";
+    let counted = |page: &Page, count: &str| {
+        let count = page.formula(count).unwrap_or_else(|| {
+            panic!(
+                "{count}: {:?} {:?}",
+                page.formulas.iter().map(|f| &f.pointer).collect::<Vec<_>>(),
+                page.drawn
+            )
+        });
+        let mut shown = page.drawn.0.iter().filter(|(text, _)| text == "coin");
+        let on_its_line = |at: egui::Rect| (at.center().y - count.center().y).abs() < 4.0;
+        assert!(
+            shown.any(|(_, at)| at.min.x > count.max.x && on_its_line(*at)),
+            "the item stands right of its count: {:?}",
+            page.drawn
+        );
+        count.center()
+    };
+    let count = counted(&page, &format!("{items}/0/count"));
+    page.type_at(&mut editor, count, "2 + random(1, 3)");
+    page.add_to(&mut editor, items);
+    assert_eq!(page.drawn.seen("This"), None, "bram is no item");
+    page.pick(&mut editor, "gem");
+    page.type_text(&mut editor, "3");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let taken = page.file(&mut editor)["script"]["nodes"]["take"]["take"]["items"].clone();
+    let random = json!({ "type": "random", "a": 1, "b": 3 });
+    let worked_out = json!({ "type": "+", "a": 2, "b": random });
+    let gem = path("item", "gem");
+    assert_eq!(
+        taken,
+        json!([{ "item": coin, "count": worked_out }, { "item": gem, "count": 3 }])
+    );
+
+    page.pick_node(&mut editor, "give");
+    let count = counted(&page, "/script/nodes/give/give/count");
+    page.type_at(&mut editor, count, "5");
+    let given = &page.file(&mut editor)["script"]["nodes"]["give"]["give"];
+    assert_eq!(given["count"], json!(5));
+    assert_eq!(support::refused(&mut editor), None);
+}
+
+#[test]
 fn a_node_goes_between_two_and_its_neighbours_join_when_it_is_removed() {
     let scratch = tempfile::tempdir().expect("scratch");
     let (mut editor, mut page) = toll(&scratch);
@@ -710,7 +775,7 @@ fn any_node_is_given_a_name_and_loses_it_where_it_stands() {
             "The toll"
         );
         assert_eq!(node(&page.thing, word).name.as_deref(), Some("The toll"));
-        let nothing = page.thing.scripts[0].rect.right_bottom() - egui::vec2(40.0, 40.0);
+        let nothing = page.thing.scripts[0].rect.center_bottom() - egui::vec2(0.0, 40.0);
         page.click(&mut editor, nothing);
         let named = page.drawn.at("The toll");
         page.clear_at(&mut editor, named);

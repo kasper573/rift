@@ -313,7 +313,7 @@ pub struct ShownFormula {
     pub pointer: String,
     pub text: String,
     pub rect: Rect,
-    /// The mark beside it that explains it.
+    /// What explains it under the pointer: the mark beside it, or the box where it has none.
     pub help: Rect,
     /// What it offers to go on with, while it is typed in.
     pub offers: Vec<String>,

@@ -1361,9 +1361,25 @@ pub(crate) fn fields(
                 schema,
                 required: required.contains(&name.as_str()),
             };
-            (field, Holding::of(cx.root, schema))
+            let counts = cx.in_node && schema::all_counted_of(cx.root, schema).is_some();
+            let holding = if counts {
+                Holding::Row
+            } else {
+                Holding::of(cx.root, schema)
+            };
+            (field, holding)
         })
         .collect();
+    let mut counts = HashMap::new();
+    if cx.in_node {
+        let named: Vec<FieldOf> = listed.iter().map(|(field, _)| *field).collect();
+        for pair in named.windows(2) {
+            if schema::counts(cx.root, pair[1].schema, pair[0].schema) {
+                counts.insert(pair[0].name, pair[1]);
+            }
+        }
+        listed.retain(|(field, _)| !counts.values().any(|count| count.name == field.name));
+    }
     let terms = if path.is_empty() {
         cx.terms.clone()
     } else {
@@ -1416,6 +1432,10 @@ pub(crate) fn fields(
                 *changed |= draws(ui, cx, object);
                 let rect = egui::Rect::from_min_size(top, HEADING);
                 cx.drawn(ui, &at, landing::around(rect));
+                continue;
+            }
+            if let Some(count) = counts.get(field.name) {
+                *changed |= counted::row(ui, cx, (*field, *count), object, path);
                 continue;
             }
             *changed |= match holding {

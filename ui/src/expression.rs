@@ -35,6 +35,8 @@ pub struct ExpressionField<'a> {
     pub focus: bool,
     /// Whether what doesn't fit on one line goes on under it.
     pub wraps: bool,
+    /// Whether it stands close to other boxes, with no mark beside it: the box itself explains it.
+    pub close: bool,
 }
 
 /// How the line of an expression reads.
@@ -52,6 +54,7 @@ pub struct ExpressionShown {
     pub line: Response,
     /// The whole box, without the mark beside it.
     pub rect: Rect,
+    /// What explains it under the pointer.
     pub help: Rect,
     /// What is listed.
     pub offered: Vec<Way>,
@@ -66,16 +69,25 @@ impl ExpressionField<'_> {
     ) -> ExpressionShown {
         let row = egui::vec2(ui.available_width(), CONTROL_HEIGHT);
         ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Min), |ui| {
-            let beside = HELP + ui.spacing().item_spacing.x;
-            let size = egui::vec2((row.x - beside).max(LEAST), CONTROL_HEIGHT);
+            let width = if self.close {
+                row.x
+            } else {
+                (row.x - HELP - ui.spacing().item_spacing.x).max(LEAST)
+            };
+            let size = egui::vec2(width, CONTROL_HEIGHT);
             let down = Layout::top_down(Align::Min);
             let boxed = ui.allocate_ui_with_layout(size, down, |ui| {
                 ui.set_width(size.x);
                 self.line(ui, typed, language)
             });
             let (line, offered) = boxed.inner;
-            let help = self.explain(ui);
             let rect = boxed.response.rect;
+            let help = if self.close {
+                self.explain(&line);
+                rect
+            } else {
+                self.mark(ui)
+            };
             if self.refused {
                 field::refuse(ui, rect);
             }
@@ -105,10 +117,12 @@ impl ExpressionField<'_> {
         };
         let line = input::boxed(ui, None, |ui| {
             ui.spacing_mut().item_spacing.x = SIGN_GAP;
-            let sign = egui::RichText::new(SIGN)
-                .font(Face::Mono.id(SIGN_SIZE))
-                .color(ink::EXPRESSION);
-            ui.add(egui::Label::new(sign).selectable(false));
+            if !self.close {
+                let sign = egui::RichText::new(SIGN)
+                    .font(Face::Mono.id(SIGN_SIZE))
+                    .color(ink::EXPRESSION);
+                ui.add(egui::Label::new(sign).selectable(false));
+            }
             if self.wraps {
                 widest.set(ui.available_width());
             }
@@ -132,14 +146,18 @@ impl ExpressionField<'_> {
         (line, ways.ways)
     }
 
-    fn explain(&self, ui: &mut Ui) -> Rect {
+    fn mark(&self, ui: &mut Ui) -> Rect {
         let size = egui::vec2(HELP, CONTROL_HEIGHT);
         let centred = Layout::centered_and_justified(egui::Direction::LeftToRight);
         let mark = ui.allocate_ui_with_layout(size, centred, |ui| {
             glyph::show(ui, Mark::Help, HELP, ink::INK3)
         });
-        let mark = mark.inner;
-        float::tooltip(&mark, |ui| {
+        self.explain(&mark.inner);
+        mark.inner.rect
+    }
+
+    fn explain(&self, under: &Response) {
+        float::tooltip(under, |ui| {
             if !self.help.about.is_empty() {
                 ui.label(self.help.about);
             }
@@ -148,7 +166,6 @@ impl ExpressionField<'_> {
             }
             ui.label("In the box, the down key lists everything that fits.");
         });
-        mark.rect
     }
 }
 

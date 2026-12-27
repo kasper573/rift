@@ -8,6 +8,7 @@ use engine::core::content::ContentFile;
 use engine::core::script::{ComesTo, Formula, ValueType};
 use engine::systems::skill::SkillDef;
 use serde_json::Value;
+use ui::draft::set_draft;
 use ui::egui::{Align, Id, Layout, Rect, Ui};
 use ui::expression::{ExpressionField, ExpressionHelp, ExpressionLanguage};
 use ui::face;
@@ -23,6 +24,7 @@ use crate::expression::{self, Names, Offer, ValueHere, Wrong, kind_of};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
 use crate::keymap::EditorKey;
 use crate::lists;
+use crate::picker;
 use crate::project::Project;
 use crate::relative::{is_relative, number_typed};
 use crate::rules;
@@ -79,8 +81,95 @@ pub(crate) fn any(
     value: &mut Value,
     path: &str,
 ) -> FormChange {
+    taking(ui, cx, shape, path, |ui, cx| {
+        control(ui, cx, shape, value, path)
+    })
+}
+
+/// The kind of thing a value of the shape `shape` names, and the words it may be in its place, each
+/// with what it is called.
+pub(crate) fn thing_or_word<'a>(
+    root: &'a Value,
+    shape: &'a Value,
+) -> Option<(&'a str, Vec<(String, String)>)> {
+    if let Some(table) = schema::table_of(schema::non_null(root, shape)) {
+        return Some((table, Vec::new()));
+    }
+    let beside = match held(root, shape) {
+        Held::Mixed(beside) if typed_here(root, shape) => beside,
+        _ => among(root, shape)?,
+    };
+    let mut table = None;
+    let mut words = Vec::new();
+    for (called, kind) in kinds_of(root, &beside, None) {
+        match kind {
+            MixedKind::Word(word) => words.push((word.as_str()?.to_owned(), called)),
+            MixedKind::Thing(of) if table.is_none() => table = Some(of),
+            _ => return None,
+        }
+    }
+    Some((table?, words))
+}
+
+/// The chip of `value`, of the shape `shape`, as wide as what it names: a thing of `table`, one of
+/// `words` or a value that names one.
+pub(crate) fn thing(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (shape, table, words): (&Value, &str, &[(String, String)]),
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    taking(ui, cx, shape, path, |ui, cx| {
+        let handed = values_naming(cx, table, path);
+        let read = value_read(cx, value);
+        let mut picked = read
+            .or_else(|| value.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let besides = (table, words.to_vec(), handed.clone());
+        if !picker::fitted_row(ui, cx, besides, &mut picked, path) {
+            return FormChange::default();
+        }
+        *value = as_picked(&handed, picked);
+        FormChange::at(path)
+    })
+}
+
+/// The box of the count `value`, of the shape `shape`, which stands close to what it counts. It
+/// `begins` empty, to be typed in at once.
+pub(crate) fn count(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (shape, begins): (&Value, bool),
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    taking(ui, cx, shape, path, |ui, cx| {
+        if begins {
+            set_draft(ui, line_id(ui, path), "");
+            cx.waits_at(path);
+        }
+        line(
+            ui,
+            cx,
+            (None, schema::comes_to(cx.root, shape), true),
+            value,
+            path,
+        )
+    })
+}
+
+/// What `draw` shows of the value at `path`, of the shape `shape`, where a value being dragged can be
+/// let go if it fits.
+fn taking(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    shape: &Value,
+    path: &str,
+    draw: impl FnOnce(&mut Ui, &mut FormCx) -> FormChange,
+) -> FormChange {
     let within = cx.in_hand.as_ref().map_or(0, |held| held.places.len());
-    let drawn = ui.scope(|ui| control(ui, cx, shape, value, path));
+    let drawn = ui.scope(|ui| draw(ui, cx));
     let takes = cx.decided.clone();
     if let Some(held) = &mut cx.in_hand
         && let Some(said) = said_in(cx.root, shape, takes, &held.value)
@@ -329,14 +418,20 @@ fn own_box(
             if !forms::reference_or_input(ui, cx, (table, &listed), &mut picked, path) {
                 return FormChange::default();
             }
-            *value = if handed.contains(&picked) {
-                expression::value_named(&picked)
-            } else {
-                Value::String(picked)
-            };
+            *value = as_picked(&handed, picked);
             cx.forget(path);
             FormChange::at(path)
         }
+    }
+}
+
+/// What a field holds once `picked` is picked in it: one of the values `handed` on to it by its name,
+/// or else a thing or a word.
+fn as_picked(handed: &[String], picked: String) -> Value {
+    if handed.contains(&picked) {
+        expression::value_named(&picked)
+    } else {
+        Value::String(picked)
     }
 }
 
@@ -402,16 +497,17 @@ fn counted(
     let takes = takes.filter(|takes| takes.held_by.is_none());
     match boost::unit_at(cx, shape, path) {
         Some(unit) => boost::amount(ui, cx, (unit, takes), value, path),
-        None => line(ui, cx, (None, takes), value, path),
+        None => line(ui, cx, (None, takes, false), value, path),
     }
 }
 
 /// The box the formula `value` is typed in, which `takes` what its field does something with. One
-/// counted in percent takes the sign after it.
+/// counted in percent takes the sign after it, and one that stands `close` to other boxes has no mark
+/// beside it.
 pub(super) fn line(
     ui: &mut Ui,
     cx: &mut FormCx,
-    (unit, takes): (Option<AmountUnit>, Option<ComesTo>),
+    (unit, takes, close): (Option<AmountUnit>, Option<ComesTo>, bool),
     value: &mut Value,
     path: &str,
 ) -> FormChange {
@@ -421,7 +517,7 @@ pub(super) fn line(
         Value::Null => String::new(),
         tree => expression::typed(tree, &names).unwrap_or_default(),
     };
-    let id = ui.id().with(path).with("formula");
+    let id = line_id(ui, path);
     let focus = cx.takes_wait(path);
     let kinds = kinds_taken(names.takes.as_ref());
     let hint = cx.said_while_empty().unwrap_or_default();
@@ -446,6 +542,7 @@ pub(super) fn line(
             refused: refused || wrong,
             focus,
             wraps,
+            close,
         };
         let shown = field.show(ui, draft, &language);
         left = shown.line.lost_focus();
@@ -522,6 +619,11 @@ pub(super) fn line(
             FormChange::default()
         }
     }
+}
+
+/// What the draft of the line at `path` typed in `ui` is kept under.
+fn line_id(ui: &Ui, path: &str) -> Id {
+    ui.id().with(path).with("formula")
 }
 
 /// Whether `value`, which stands at `path`, reads what the ways to its node hand on, from none of the
