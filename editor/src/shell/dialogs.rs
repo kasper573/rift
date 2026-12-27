@@ -123,7 +123,7 @@ pub(crate) fn create_game(editor: &mut Editor, mut dialog: NewGameDialog) {
     let (copies, folder) = (dialog.copies.clone(), dialog.folder.clone());
     editor.run_busy(
         format!("Making {name}"),
-        move |progress| match copies {
+        move |progress, _| match copies {
             None => templates::new_game(&name, &folder, progress),
             Some(source) => templates::new_game_from(&source, &name, &folder, progress),
         },

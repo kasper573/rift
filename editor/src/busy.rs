@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bevy::platform::cell::SyncCell;
-use engine::core::work::{WorkKind, WorkStep};
+use engine::core::work::{OffFrame, Work, WorkKind, WorkStep};
 use ui::egui::Context;
 
 use crate::app::Editor;
@@ -89,35 +89,24 @@ impl Editor {
     pub fn run_busy<T: Send + 'static>(
         &mut self,
         label: impl Into<String>,
-        work: impl FnOnce(&Progress) -> T + Send + 'static,
+        work: impl FnOnce(&Progress, &OffFrame) -> T + Send + 'static,
         then: impl FnOnce(&mut Editor, T) + Send + 'static,
     ) {
         let progress = Arc::new(Progress::default());
         let work: Job<T> = Box::new(work);
         let state = if self.busy.is_busy() {
-            OffFrameState::Waiting(work)
+            Handed::Waiting(work)
         } else {
-            OffFrameState::Running(self.start_off_frame(work, &progress))
+            Handed::Running(start(&self.work, work, &progress))
         };
         self.busy.push(Step {
             label: label.into(),
             progress,
-            wait: SyncCell::new(Box::new(OffFrame {
+            wait: SyncCell::new(Box::new(HandedOff {
                 state: Some(state),
                 then: Some(Box::new(then)),
             })),
         });
-    }
-
-    fn start_off_frame<T: Send + 'static>(
-        &self,
-        work: Job<T>,
-        progress: &Arc<Progress>,
-    ) -> JoinHandle<T> {
-        let progress = progress.clone();
-        self.work.thread(&STEP, move || {
-            crate::project::awaited().install(|| work(&progress))
-        })
     }
 
     /// Runs `then` once the open folder's loads are in, so what it asks of the folder's usages and
@@ -221,7 +210,7 @@ impl Editor {
         self.finish_held();
         while self.busy.is_busy() {
             if let Some(step) = self.busy.steps.front_mut() {
-                step.wait.get().block(&mut self.project);
+                (step.wait.get()).block(&self.work, &step.progress, &mut self.project);
             }
             self.tell_of_load();
             self.poll_busy();
@@ -266,37 +255,33 @@ trait Wait {
     fn poll(&mut self, editor: &mut Editor, progress: &Arc<Progress>) -> bool;
 
     /// Blocks until what the step waits on is done.
-    fn block(&mut self, project: &mut Option<Project>);
+    fn block(&mut self, work: &Work, progress: &Arc<Progress>, project: &mut Option<Project>);
 }
 
-type Job<T> = Box<dyn FnOnce(&Progress) -> T + Send>;
+type Job<T> = Box<dyn FnOnce(&Progress, &OffFrame) -> T + Send>;
 type Then<T> = Box<dyn FnOnce(&mut Editor, T) + Send>;
 type Act = Box<dyn FnOnce(&mut Editor) + Send>;
 
-struct OffFrame<T> {
-    state: Option<OffFrameState<T>>,
+struct HandedOff<T> {
+    state: Option<Handed<T>>,
     then: Option<Then<T>>,
 }
 
-enum OffFrameState<T> {
+enum Handed<T> {
     Waiting(Job<T>),
     Running(JoinHandle<T>),
     Made(T),
 }
 
-impl<T: Send + 'static> Wait for OffFrame<T> {
+impl<T: Send + 'static> Wait for HandedOff<T> {
     fn poll(&mut self, editor: &mut Editor, progress: &Arc<Progress>) -> bool {
         let state = match self.state.take().expect("a step finishes once") {
-            OffFrameState::Waiting(work) => {
-                OffFrameState::Running(editor.start_off_frame(work, progress))
-            }
-            OffFrameState::Running(running) if running.is_finished() => {
-                OffFrameState::Made(joined(running))
-            }
+            Handed::Waiting(work) => Handed::Running(start(&editor.work, work, progress)),
+            Handed::Running(running) if running.is_finished() => Handed::Made(joined(running)),
             state => state,
         };
         match state {
-            OffFrameState::Made(made) => {
+            Handed::Made(made) => {
                 (self.then.take().expect("a step finishes once"))(editor, made);
                 true
             }
@@ -307,13 +292,20 @@ impl<T: Send + 'static> Wait for OffFrame<T> {
         }
     }
 
-    fn block(&mut self, _: &mut Option<Project>) {
+    fn block(&mut self, work: &Work, progress: &Arc<Progress>, _: &mut Option<Project>) {
         self.state = self.state.take().map(|state| match state {
-            OffFrameState::Waiting(work) => OffFrameState::Made(work(&Progress::default())),
-            OffFrameState::Running(running) => OffFrameState::Made(joined(running)),
+            Handed::Waiting(job) => Handed::Made(joined(start(work, job, progress))),
+            Handed::Running(running) => Handed::Made(joined(running)),
             made => made,
         });
     }
+}
+
+fn start<T: Send + 'static>(work: &Work, job: Job<T>, progress: &Arc<Progress>) -> JoinHandle<T> {
+    let progress = progress.clone();
+    work.thread(&STEP, move |off| {
+        crate::project::awaited().install(|| job(&progress, off))
+    })
 }
 
 /// What the thread `running` made, or its panic, carried on here.
@@ -337,7 +329,7 @@ impl Wait for Once {
         true
     }
 
-    fn block(&mut self, project: &mut Option<Project>) {
+    fn block(&mut self, _: &Work, _: &Arc<Progress>, project: &mut Option<Project>) {
         if let Some(project) = project {
             (self.awaited.block)(project);
         }

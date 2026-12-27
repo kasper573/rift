@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::core::content::{Content, FolderReader, LoadError, LoadReport};
 use engine::core::jobs::Handoff;
-use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
+use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask};
 
 use crate::does::FightRoutines;
 use crate::findings::{self, CountedFindings};
@@ -74,12 +74,24 @@ struct StateOfGame {
 
 impl KeptOverview {
     /// What is told of the whole game of `project`, as it was last worked out. What it has come to
-    /// since is worked out next, once what was begun has been taken in.
+    /// since is worked out next, once what was begun has been taken in and the views draw the game
+    /// so.
     pub fn told(&self, project: &Project) -> Arc<GameOverview> {
         self.taken(project, Handoff::AsDone)
     }
 
-    /// Waits until what is told of the game is of the game as it is now.
+    /// Works out here what is told of the game as it is now.
+    pub fn work_out(&self, project: &Project, off: &OffFrame) {
+        let of = StateOfGame::of(project);
+        let told = Arc::new(GameOverview::of(&GameState::of(project), off));
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Kept {
+            told,
+            of: Some(of),
+            under_way: None,
+        };
+    }
+
+    /// Waits until what is told of the game is of the game as it is now, which the views draw by now.
     pub fn finish(&self, project: &Project) {
         while self.is_behind(project) {
             self.taken(project, Handoff::NextFrame);
@@ -98,7 +110,8 @@ impl KeptOverview {
             }
         }
         let now = StateOfGame::of(project);
-        if kept.under_way.is_none() && !kept.of.as_ref().is_some_and(|of| of.is(&now)) {
+        let is_told = kept.of.as_ref().is_some_and(|of| of.is(&now));
+        if kept.under_way.is_none() && !is_told && !project.following() {
             kept.under_way = Some((now, begin(&project.work, GameState::of(project))));
         }
         kept.told.clone()
@@ -164,10 +177,7 @@ impl StateOfGame {
 }
 
 fn begin(work: &Work, game: GameState) -> WorkTask<GameOverview> {
-    work.spawn(
-        &TELLING,
-        off_frame(move |off| awaited().install(|| GameOverview::of(&game, off))),
-    )
+    work.work_out_on(awaited(), &TELLING, move |off| GameOverview::of(&game, off))
 }
 
 impl GameOverview {

@@ -606,7 +606,7 @@ impl Waveforms {
         let held = self.0.get(clip).is_some_and(|(at, _)| *at == stamp);
         if !held && let Some(bytes) = project.files.get(clip) {
             let (sender, receiver) = channel();
-            project.work.thread(&SHAPING, move || {
+            project.work.thread(&SHAPING, move |_| {
                 let _ = sender.send(ClipShape::of(&bytes));
             });
             let coming = Waveform::Coming(ChannelInbox::new(receiver));

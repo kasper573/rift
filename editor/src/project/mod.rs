@@ -51,7 +51,7 @@ use engine::core::content::{gltf, media};
 use engine::core::par;
 use engine::core::timeline;
 use engine::core::vfx::CompiledVfxShaders;
-use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::core::work::{OffFrame, Work, WorkKind, WorkStep};
 use engine::systems::area::{self, AreaDef, AreaId};
 use engine::systems::probe::EditorSaved;
 use engine::systems::{self, GameSettings};
@@ -811,6 +811,7 @@ impl Project {
         root: &Path,
         (shapes, work): (&'static LazyLock<SchemaShapes>, Work),
         progress: &Progress,
+        off: &OffFrame,
     ) -> Result<Project, String> {
         if !root.join(SETTINGS_FILE).is_file() {
             return Err(format!("No {SETTINGS_FILE} in this folder"));
@@ -818,13 +819,13 @@ impl Project {
         // Every form drawn of the folder reads the shapes, and playing it asks for the content's
         // version: worked out beside the load, each on a thread of its own, so that no frame
         // waits on them and the load keeps its workers.
-        let shapes_made = work.thread(&READYING_FORMS, move || {
+        let shapes_made = work.thread(&READYING_FORMS, move |_| {
             LazyLock::force(shapes);
         });
-        let version_made = work.thread(&READYING_FORMS, || {
+        let version_made = work.thread(&READYING_FORMS, |_| {
             crate::app::content_version();
         });
-        let opened = Project::load_folder(root, (shapes, work), progress);
+        let opened = Project::load_folder(root, (shapes, work), progress, off);
         for made in [shapes_made, version_made] {
             if let Err(panic) = made.join() {
                 std::panic::resume_unwind(panic);
@@ -837,6 +838,7 @@ impl Project {
         root: &Path,
         (shapes, work): (&'static LazyLock<SchemaShapes>, Work),
         progress: &Progress,
+        off: &OffFrame,
     ) -> Result<Project, String> {
         save::clean_leftovers(root);
         progress.doing("Listing the folder's files", None);
@@ -901,8 +903,8 @@ impl Project {
             history_kept: 0,
         };
         project.open_load();
-        project.finish_following();
-        project.overview.finish(&project);
+        project.follow_here(off);
+        project.overview.work_out(&project, off);
         Ok(project)
     }
 
@@ -2179,7 +2181,7 @@ impl Project {
         };
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
-        self.work.thread(&CHECKING, move || {
+        self.work.thread(&CHECKING, move |_| {
             let outcome = background().install(|| {
                 Loaded::of(
                     &files,
@@ -2260,7 +2262,7 @@ impl Project {
         let known = kept.paths();
         let (sender, receiver) = mpsc::channel();
         self.looked_over = Some(ChannelInbox::new(receiver));
-        self.work.thread(&KEEPING_MODELS, move || {
+        self.work.thread(&KEEPING_MODELS, move |_| {
             let _ = sender.send(kept.look_over(&files, &usages, &named, &known));
         });
     }
@@ -2360,7 +2362,7 @@ impl Project {
         };
         let (sender, receiver) = mpsc::channel();
         self.writing = Some(ChannelInbox::new(receiver));
-        self.work.thread(&WRITING, move || {
+        self.work.thread(&WRITING, move |_| {
             let _ = sender.send(writing.run());
         });
     }

@@ -131,7 +131,7 @@ pub fn begin(editor: &mut Editor, place: SheetPlace, sources: Vec<PathBuf>) {
     let on_a_body = place.is_a_body();
     editor.run_busy(
         READING,
-        move |progress| {
+        move |progress, _| {
             progress.doing("Reading files", None);
             Arrival::read(&sources, on_a_body, &|_| progress.one_more())
         },

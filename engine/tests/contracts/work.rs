@@ -1,5 +1,6 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -7,10 +8,10 @@ use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::tasks::futures::check_ready;
-use engine::core::jobs;
 use engine::core::work::{
     OffFrame, ProbeWork, Work, WorkKind, WorkPlugin, WorkStep, WorkUnderWay, off_frame, wait_for,
 };
+use engine::core::{jobs, par};
 
 static READING: WorkKind = WorkKind::new("Reading", WorkStep::Loading);
 static STANDING: WorkKind = WorkKind::new("Standing", WorkStep::Standing);
@@ -31,7 +32,7 @@ fn work_is_told_as_under_way_while_it_lasts() {
     app.add_plugins((TaskPoolPlugin::default(), WorkPlugin));
     let work = app.world().resource::<Work>().clone();
     let (finish, finished) = mpsc::channel::<()>();
-    let reading = work.thread(&READING, move || {
+    let reading = work.thread(&READING, move |_| {
         let _ = finished.recv();
     });
     work.report_awaited(&STANDING, 2);
@@ -92,6 +93,54 @@ fn what_no_frame_may_work_out_is_worked_out_off_it() {
     }
     assert_ne!(check_ready(&mut task), Some(thread::current().id()));
     assert_eq!(wait_for(heavy), thread::current().id());
+}
+
+/// Work on a pool never waits for other work, which may need the very thread it holds: the wait is
+/// refused at once, however many threads are free. Work on a thread of its own may wait.
+#[test]
+fn work_on_a_pool_is_refused_a_wait_for_other_work() {
+    fn refused(work: &Work) -> bool {
+        let other = work.spawn(&READING, async {});
+        catch_unwind(AssertUnwindSafe(|| other.wait())).is_err()
+    }
+
+    let work = Work::default();
+    let handing_out = work.clone();
+    let spawned = work.spawn(&STANDING, async move { refused(&handing_out) });
+    assert!(spawned.wait());
+    let handing_out = work.clone();
+    let behind = work.behind(&STANDING, async move { refused(&handing_out) });
+    assert!(behind.wait());
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build();
+    let pool = pool.expect("a pool");
+    let handing_out = work.clone();
+    let on_rayons = work.work_out_on(&pool, &STANDING, move |_| refused(&handing_out));
+    assert!(on_rayons.wait());
+    let handing_out = work.clone();
+    let on_its_own = work.thread(&STANDING, move |_| refused(&handing_out));
+    assert!(!on_its_own.join().expect("it ends"));
+}
+
+/// What is made once is made by whoever asks for it, though a pass within the making has its thread
+/// take up more work of the pool that asks for the same: nobody waits for what its own thread makes.
+#[test]
+fn what_is_made_once_is_made_though_its_making_takes_up_work_that_asks_for_it() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+    let kept = OnceLock::new();
+    let asked = || {
+        *par::made_once(&kept, || {
+            rayon::yield_now();
+            thread::current().id()
+        })
+    };
+    let (one, other) = (Mutex::new(None), Mutex::new(None));
+    pool.expect("a pool").scope(|scope| {
+        scope.spawn(|_| *one.lock().expect("held") = Some(asked()));
+        scope.spawn(|_| *other.lock().expect("held") = Some(asked()));
+    });
+    let one = one.into_inner().expect("held");
+    assert!(one.is_some());
+    assert_eq!(one, other.into_inner().expect("held"));
 }
 
 /// A program ends only once the work off the frame it began is done, though the app that asked for

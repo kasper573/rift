@@ -9,7 +9,7 @@ use std::sync::Arc;
 use engine::core::content::{Content, FolderReader, Followed, WholeRow};
 use engine::core::jobs::Handoff;
 use engine::core::timeline;
-use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask, off_frame};
+use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask};
 use engine::systems::area::practice::with_practice_ground;
 use engine::systems::area::{self, AreaDef, AreaId};
 use rayon::prelude::*;
@@ -87,6 +87,13 @@ impl Project {
         }
     }
 
+    /// Works out here what the files as they stand make the game in hand.
+    pub(super) fn follow_here(&mut self, off: &OffFrame) {
+        while let Some(bringing) = self.next_bringing() {
+            self.hold(bringing.brought(off));
+        }
+    }
+
     /// Whether the game in hand is yet to be brought to the files, or to have the scenes the views
     /// show pictured.
     pub fn following(&self) -> bool {
@@ -94,18 +101,22 @@ impl Project {
     }
 
     fn begin_bringing(&mut self) {
-        if self.bringing.is_some() || !std::mem::take(&mut self.to_bring) {
-            return;
+        if self.bringing.is_none()
+            && let Some(bringing) = self.next_bringing()
+        {
+            let brought = move |off: &OffFrame| bringing.brought(off);
+            self.bringing = Some(self.work.work_out_on(awaited(), &FOLLOWING, brought));
         }
-        let Some(from) = self.brought_from() else {
-            return;
-        };
-        let bringing = Bringing {
-            from,
+    }
+
+    fn next_bringing(&mut self) -> Option<Bringing> {
+        if !std::mem::take(&mut self.to_bring) {
+            return None;
+        }
+        Some(Bringing {
+            from: self.brought_from()?,
             scenes: self.scenes_shown.clone(),
-        };
-        let brought = off_frame(move |off| bringing.brought(off));
-        self.bringing = Some(self.work.spawn(&FOLLOWING, brought));
+        })
     }
 
     /// What the views draw next is worked out from: nothing where they draw all of it already.
@@ -221,7 +232,7 @@ impl Bringing {
             BroughtFrom::InHand(staged, known) => (None, staged, known),
         };
         GameBrought {
-            pictured: awaited().install(|| known.of(&staged, self.scenes, off)),
+            pictured: known.of(&staged, self.scenes, off),
             game: game.map(|held| (held, staged)),
         }
     }
@@ -243,7 +254,7 @@ impl GameBefore {
             let Followed { content, left } =
                 timeline::time("editor: content follows its files", || {
                     let before = &held.content;
-                    awaited().install(|| reader.following(before, &changed, read, SPARE, off))
+                    reader.following(before, &changed, read, SPARE, off)
                 });
             let is_left = |file: &String| {
                 let thing = content_holding(file).unwrap_or(file);
@@ -252,7 +263,7 @@ impl GameBefore {
             (content, changed.into_iter().filter(is_left).collect())
         };
         if let Some(drawn) = drawn {
-            awaited().install(|| stand_as_before(&drawn, &content));
+            stand_as_before(&drawn, &content);
         }
         GameHeld {
             content,

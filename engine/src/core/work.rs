@@ -1,7 +1,7 @@
 //! Work under way: everything an app loads, readies or works out besides its frames, as whoever
 //! does it tells its [`Work`]. Nothing loads unseen: off-frame work is handed to a pool only
 //! through [`Work::spawn`], [`Work::refine`], [`Work::spawn_io`], [`Work::behind`],
-//! [`Work::spawn_on`] or [`Work::thread`], and an asset is loaded only through [`Work::loads`],
+//! [`Work::spawn_on`], [`Work::work_out_on`] or [`Work::thread`], and an asset is loaded only through [`Work::loads`],
 //! each under a [`WorkKind`] counted while it lasts (clippy refuses the pools' own spawns and the
 //! asset server's loads anywhere else). Work that is a state rather than a task, as what a view has
 //! yet to draw, its owner reports each frame ([`Work::report`]), and only such a state says a view
@@ -12,16 +12,19 @@
 //! on. Each app counts its own, so apps side by side in one process, as tests are, keep apart.
 //! What is too heavy for any frame says so by taking an [`OffFrame`].
 
+use std::cell::Cell;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, ready};
 
 use bevy::asset::{AssetPath, AssetServer, LoadBuilder};
 use bevy::prelude::*;
-use bevy::tasks::{IoTaskPool, Task, TaskPool, TaskPoolBuilder};
+use bevy::tasks::{IoTaskPool, Task, TaskPool, TaskPoolBuilder, block_on};
+use futures_util::Stream;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thread_priority::{ThreadPriority, set_current_thread_priority};
@@ -204,23 +207,27 @@ impl Work {
             TaskPoolBuilder::new()
                 .num_threads(THREADS_BEHIND)
                 .thread_name("Behind the view".to_owned())
-                .on_thread_spawn(give_way)
+                .on_thread_spawn(|| {
+                    give_way();
+                    ON_A_POOL.set(true);
+                })
                 .build()
         });
         self.counted(pool, kind, work)
     }
 
-    /// Runs `work` of `kind` on a thread of its own, for work that blocks as a pool's must not.
+    /// Runs `work` of `kind` on a thread of its own, for work that blocks as a pool's must not: work
+    /// on a pool that waits for other work ([`WorkTask::wait`]) is refused.
     #[allow(clippy::disallowed_methods)]
     pub fn thread<T: Send + 'static>(
         &self,
         kind: &'static WorkKind,
-        work: impl FnOnce() -> T + Send + 'static,
+        work: impl FnOnce(&OffFrame) -> T + Send + 'static,
     ) -> std::thread::JoinHandle<T> {
         let guard = self.begin(kind);
         std::thread::spawn(move || {
             let _guard = guard;
-            work()
+            work(&OffFrame(()))
         })
     }
 
@@ -237,6 +244,36 @@ impl Work {
             let _guard = guard;
             work();
         });
+    }
+
+    /// What `make` of `kind` comes to, worked out on `pool`, a pool of rayon's an app keeps for work of
+    /// its own: its passes run there too, with no other pool's thread held up to wait for them.
+    #[allow(clippy::disallowed_methods)]
+    pub fn work_out_on<T: Send + 'static>(
+        &self,
+        pool: &rayon::ThreadPool,
+        kind: &'static WorkKind,
+        make: impl FnOnce(&OffFrame) -> T + Send + 'static,
+    ) -> WorkTask<T> {
+        let guard = self.begin(kind);
+        let made = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&made);
+        let (ends, ended) = async_channel::bounded(1);
+        let wanted = Wanted::default();
+        let given_up = Arc::clone(&wanted.given_up);
+        pool.spawn(move || {
+            let _ends = ends;
+            let _guard = guard;
+            if !given_up.load(Ordering::Acquire) {
+                let came_to = catch_unwind(AssertUnwindSafe(|| make(&OffFrame(()))));
+                *lock(&kept) = Some(came_to);
+            }
+        });
+        let ended = Box::pin(ended);
+        WorkTask {
+            handed: Handed::ToRayon { ended, wanted },
+            made,
+        }
     }
 
     /// The asset at `path`, its load counted under `kind` until it has loaded or failed.
@@ -274,9 +311,12 @@ impl Work {
         let task = pool.spawn(async move {
             let _guard = guard;
             let came_to = work.await;
-            *lock(&kept) = Some(came_to);
+            *lock(&kept) = Some(Ok(came_to));
         });
-        WorkTask { task, made }
+        WorkTask {
+            handed: Handed::ToBevy(task),
+            made,
+        }
     }
 
     fn tallies<R>(&self, kind: &'static WorkKind, on: impl FnOnce(&mut Tally) -> R) -> R {
@@ -302,7 +342,9 @@ impl Work {
 }
 
 /// Held only while something is worked out off the frame, so whatever takes one is never worked out
-/// on a frame: a view has none to give. [`off_frame`] and [`wait_for`] alone make one.
+/// on a frame: a view has none to give. [`off_frame`], [`Work::thread`], [`Work::work_out_on`] and
+/// [`wait_for`] alone make one. Whoever holds one works out here what it needs, rather than hand it
+/// out and wait for it.
 pub struct OffFrame(());
 
 /// What `make` comes to, for a pool to work out: `work.spawn(&KIND, off_frame(|off| ..))`, or any
@@ -328,18 +370,61 @@ pub struct WorkAtRest {
 /// Dropped, the work is given up unless it is detached.
 #[derive(Debug)]
 pub struct WorkTask<T> {
-    task: Task<()>,
-    made: Arc<Mutex<Option<T>>>,
+    handed: Handed,
+    /// What it came to, or the panic it ended in.
+    made: Arc<Mutex<Option<std::thread::Result<T>>>>,
+}
+
+/// Whose pool works at it.
+#[derive(Debug)]
+enum Handed {
+    ToBevy(Task<()>),
+    ToRayon {
+        /// Closed once the work has ended.
+        ended: Pin<Box<async_channel::Receiver<()>>>,
+        wanted: Wanted,
+    },
+}
+
+/// Has work that hasn't begun given up once this is dropped, unless it is detached.
+#[derive(Debug, Default)]
+struct Wanted {
+    given_up: Arc<AtomicBool>,
+    detached: bool,
+}
+
+impl Drop for Wanted {
+    fn drop(&mut self) {
+        self.given_up.store(!self.detached, Ordering::Release);
+    }
 }
 
 impl<T> WorkTask<T> {
     pub fn is_finished(&self) -> bool {
-        lock(&self.made).is_some() || self.task.is_finished()
+        let ended = match &self.handed {
+            Handed::ToBevy(task) => task.is_finished(),
+            Handed::ToRayon { ended, .. } => ended.is_closed(),
+        };
+        ended || lock(&self.made).is_some()
+    }
+
+    /// What it comes to, waited for on this thread. Work on a pool that waits for other work may hold
+    /// the last thread that work can run on, which then is never done, so it is refused whether or not
+    /// a thread is free this time.
+    pub fn wait(self) -> T {
+        assert!(
+            !on_a_pool(),
+            "work on a pool waits for other work: it works that out itself, by its `OffFrame`"
+        );
+        block_on(self)
     }
 
     /// Lets the work go on with nobody to take what it comes to.
     pub fn detach(self) {
-        self.task.detach();
+        match self.handed {
+            Handed::ToBevy(task) => task.detach(),
+            Handed::ToRayon { mut wanted, .. } => wanted.detached = true,
+        }
     }
 }
 
@@ -347,12 +432,16 @@ impl<T> Future for WorkTask<T> {
     type Output = T;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
-        if let Some(made) = lock(&self.made).take() {
-            return Poll::Ready(made);
+        if lock(&self.made).is_none() {
+            match &mut self.handed {
+                Handed::ToBevy(task) => ready!(Pin::new(task).poll(cx)),
+                Handed::ToRayon { ended, .. } => {
+                    ready!(ended.as_mut().poll_next(cx));
+                }
+            }
         }
-        ready!(Pin::new(&mut self.task).poll(cx));
-        let made = lock(&self.made).take();
-        Poll::Ready(made.expect("a task is taken once"))
+        let made = lock(&self.made).take().expect("a task is taken once");
+        Poll::Ready(made.unwrap_or_else(|panic| resume_unwind(panic)))
     }
 }
 
@@ -470,10 +559,20 @@ fn refining_turns() -> &'static async_lock::Semaphore {
 /// What share of the threads for work the frames wait on refining work takes at most.
 const REFINING_SHARE: usize = 4;
 
+/// Whether this thread is one of a pool work is handed to.
+fn on_a_pool() -> bool {
+    ON_A_POOL.get() || rayon::current_thread_index().is_some()
+}
+
+thread_local! {
+    static ON_A_POOL: Cell<bool> = const { Cell::new(false) };
+}
+
 fn work_pool(threads: usize) -> TaskPool {
     TaskPoolBuilder::new()
         .num_threads(threads.max(1))
         .thread_name("Work".to_owned())
+        .on_thread_spawn(|| ON_A_POOL.set(true))
         .build()
 }
 

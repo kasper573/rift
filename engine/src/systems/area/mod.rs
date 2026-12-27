@@ -113,6 +113,7 @@ use crate::core::ground::{
     TileKey, TileVersion, UpperFloor, WarmthMap, frozen_over, painted_over,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
+use crate::core::par;
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::script::Scripts;
 use crate::core::spatial::SpatialIndex;
@@ -764,16 +765,19 @@ impl AreaStanding {
 
     /// The modules of the scene flattened, before they stand on the area's ground.
     fn flattened(&self, content: &Content, id: AreaId) -> &[Flattened] {
-        self.flattened.get_or_init(|| {
+        par::made_once(&self.flattened, || {
             let def = content.table::<AreaDef>().get(id);
             def.map_or_else(Vec::new, |def| flattened_scene(content, def, &|_| true))
         })
     }
 
     fn stands(&self, content: &Content, id: AreaId) -> &StandingArea {
-        self.stands.get_or_init(|| {
+        if let Some(stands) = self.stands.get() {
+            return stands;
+        }
+        let stands = par::made_once(&self.stands, || {
             let placed = self.flattened(content, id).to_vec();
-            let last = self.last_stood().take();
+            let last = self.last_stood().clone();
             let before = last.as_ref().and_then(|(earlier, last)| {
                 let last = last.stands.get()?;
                 AreaBefore::of(earlier, id.path(content), last)
@@ -793,7 +797,10 @@ impl AreaStanding {
                 placed,
                 area: Some(Arc::new(area)),
             }
-        })
+        });
+        // How it last stood holds a whole game, which nothing asks of from here on.
+        drop(self.last_stood().take());
+        stands
     }
 }
 

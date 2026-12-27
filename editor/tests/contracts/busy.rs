@@ -19,7 +19,7 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
     let (told, telling) = mpsc::channel::<()>();
     editor.run_busy(
         "Pondering",
-        move |progress| {
+        move |progress, _| {
             progress.doing("Thinking it over", None);
             let _ = told.send(());
             let _ = finished.recv();
@@ -83,7 +83,7 @@ fn work_the_editor_waits_on_never_gives_way_to_the_frames_that_draw_the_wait() {
     let (told, telling) = mpsc::channel();
     editor.run_busy(
         "Pondering",
-        move |_| {
+        move |_, _| {
             let _ = told.send(of_thread());
         },
         |_, ()| {},

@@ -23,7 +23,7 @@ use engine::core::content::{Content, ContentScope, fields_file, write};
 use engine::core::math::Pos;
 use engine::core::script::NodeDoes;
 use engine::core::units::Meters;
-use engine::core::work::{Work, WorkAtRest};
+use engine::core::work::{Work, WorkAtRest, wait_for};
 use engine::systems::GameSettings;
 use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::steps::{Destination, SendToStep};
@@ -151,7 +151,8 @@ pub fn open_project(folder: &Path) -> Project {
 
 fn open_project_beside(folder: &Path, work: Work) -> Project {
     let shapes = SchemaShapes::load();
-    Project::open(folder, (shapes, work), &Progress::default()).expect("opens")
+    let progress = Progress::default();
+    wait_for(|off| Project::open(folder, (shapes, work), &progress, off)).expect("opens")
 }
 
 /// Deletes what is at `paths`, waiting for the game to load again: what the line tells of it.

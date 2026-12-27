@@ -235,7 +235,7 @@ fn read_held(editor: &mut Editor, ctx: &Context) {
         None => {
             let sources = paths.clone();
             let read = move || Arrival::read(&sources, on_a_body, &|_| {});
-            HeldReading::Under(editor.work.thread(&READING_HELD, read))
+            HeldReading::Under(editor.work.thread(&READING_HELD, move |_| read()))
         }
     };
     editor.held = Some(HeldFiles {
@@ -287,7 +287,7 @@ pub(crate) fn take(editor: &mut Editor, ctx: &Context) {
         let held = held.filter(|held| held.paths == dropped && held.on_a_body == on_a_body);
         editor.run_busy(
             import::READING,
-            move |progress| match held {
+            move |progress, _| match held {
                 Some(held) => held.finished(),
                 None => Arrival::read(&dropped, on_a_body, &|_| progress.one_more()),
             },

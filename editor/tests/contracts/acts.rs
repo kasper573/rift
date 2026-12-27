@@ -1112,7 +1112,7 @@ fn a_deletion_is_judged_while_the_editor_waits_on_something_else() {
     support::followed(&mut editor);
     editor.run_busy(
         "Pondering",
-        move |_| {
+        move |_, _| {
             let _ = finished.recv();
         },
         |editor, ()| name(editor, "orc"),

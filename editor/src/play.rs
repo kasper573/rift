@@ -506,7 +506,7 @@ fn ready(editor: &mut Editor, from: PlayFrom, by: PlayedBy) {
     editor.play.last_from = from;
     editor.run_busy(
         "Checking the game can be played",
-        move |_| asked.ready(),
+        move |_, _| asked.ready(),
         |editor, ready| match ready {
             Ok(next) => match editor.play.running.as_mut() {
                 Some(running) => {

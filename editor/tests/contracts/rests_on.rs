@@ -3,8 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZero;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::thread;
 
 use bevy::math::Vec3;
 use editor::app::Editor;
@@ -17,7 +19,6 @@ use engine::core::content::{
 };
 use engine::core::math::Rng;
 use engine::systems::registry;
-use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use testkit::{
     box_glb, drawn_seed, held_otherwise, named_in_vain, one_of_each, path, plain_png, png, wav,
@@ -39,15 +40,21 @@ fn whatever_a_thing_can_rest_on_is_followed_from_the_frame_it_does() {
     let ways = shapes.ways(&files);
     let seed = drawn_seed();
     let next = AtomicUsize::new(0);
-    let walked = |_| {
+    let walked = || {
         let mut walk = Walk::new();
         while let Some((at, way)) = ways.iter().enumerate().nth(next.fetch_add(1, Relaxed)) {
             walk.takes(way, &shapes, &mut Rng::for_world(seed, at as u64));
         }
         walk.wrong
     };
-    let walks = (0..rayon::current_num_threads()).into_par_iter();
-    let wrong: Vec<String> = walks.with_max_len(1).flat_map_iter(walked).collect();
+    let wrong: Vec<String> = thread::scope(|scope| {
+        let threads = thread::available_parallelism().map_or(1, NonZero::get);
+        let walks: Vec<_> = (0..threads).map(|_| scope.spawn(walked)).collect();
+        let walks = walks.into_iter();
+        walks
+            .flat_map(|walk| walk.join().expect("a walk ends"))
+            .collect()
+    });
     assert!(
         wrong.is_empty(),
         "{} of {}: {wrong:#?}",

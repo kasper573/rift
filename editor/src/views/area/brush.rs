@@ -1163,7 +1163,7 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
     let unfinished = project.unfinished::<AreaDef>(&target);
     editor.run_busy(
         label.clone(),
-        move |_| -> std::io::Result<_> {
+        move |_, _| -> std::io::Result<_> {
             let changed = area.ground_files_changed(&before, &target);
             let written = reader.write_only(&target, &area, move |file| changed.contains(file))?;
             let fields = (area.terrains != before.terrains

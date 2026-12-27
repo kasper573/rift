@@ -115,7 +115,8 @@ impl Handoff {
     pub fn take<T>(self, task: WorkTask<T>) -> Result<T, WorkTask<T>> {
         match self {
             Handoff::AsDone if !task.is_finished() => Err(task),
-            Handoff::AsDone | Handoff::NextFrame => Ok(block_on(task)),
+            Handoff::AsDone => Ok(block_on(task)),
+            Handoff::NextFrame => Ok(task.wait()),
         }
     }
 }

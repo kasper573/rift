@@ -95,6 +95,17 @@ pub fn share_out<R: Send + 'static>(
     made.into_iter().map(|(_, made)| made).collect()
 }
 
+/// What `cell` holds, made here by `make` where it holds nothing yet. A pass within `make` has its
+/// thread take up other work of the pool meanwhile, and where that asks for the same it would wait
+/// for itself: so nobody waits for another that makes it, and of those made at once the first is kept.
+pub fn made_once<T>(cell: &OnceLock<T>, make: impl FnOnce() -> T) -> &T {
+    if let Some(made) = cell.get() {
+        return made;
+    }
+    let made = make();
+    cell.get_or_init(|| made)
+}
+
 /// Runs `work`, and every parallel pass within it, on a worker for every hardware thread, on a
 /// pool of its own for as long as it runs: what a program that draws a view loads before it has
 /// a view to draw, where the passes' own pool keeps to the few workers that run beside frames.

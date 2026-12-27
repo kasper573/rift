@@ -841,7 +841,7 @@ impl BuiltOfRows for PartiesAsked {
 pub fn parties(content: &Content) -> Option<&Parties> {
     let asked = content.try_built::<PartiesAsked>()?;
     let scripts = content.try_built::<Scripts>()?;
-    Some(asked.0.get_or_init(|| Parties::of(content, scripts)))
+    Some(par::made_once(&asked.0, || Parties::of(content, scripts)))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

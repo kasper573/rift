@@ -576,9 +576,9 @@ impl Editor {
         self.start.opening = Some(folder.clone());
         self.run_busy(
             format!("Opening {}", shell::start::game_name(&folder)),
-            move |progress| {
+            move |progress, off| {
                 let watcher = FolderWatcher::on(&root, FOLDER_QUIET);
-                let opened = Project::open(&root, (shapes, work), progress).map(|project| {
+                let opened = Project::open(&root, (shapes, work), progress, off).map(|project| {
                     let history = HistoryRead::of(history, &root, &project.files);
                     (project, history)
                 });
@@ -1202,7 +1202,7 @@ impl Editor {
             let reading = project.reading_disk(changed);
             editor.run_busy(
                 "Reading changes on disk",
-                move |progress| reading.read(progress),
+                move |progress, _| reading.read(progress),
                 |editor, read| editor.take_outside(read),
             );
         });
