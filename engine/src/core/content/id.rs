@@ -6,10 +6,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
+use std::ops::Bound::{Included, Unbounded};
 use std::sync::Arc;
 
 use bevy_platform::collections::HashMap;
 use bevy_platform::hash::NoOpHash;
+use imbl::OrdSet;
 use rayon::prelude::*;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::{self, Deserializer};
@@ -416,17 +418,31 @@ pub enum LeafProblem {
 /// once the problem is reported: most unknown paths are met while a value is tried as one shape
 /// of several and are never reported, and finding the nearest compares the path with every one.
 #[derive(Clone)]
-pub struct Among(Arc<Vec<String>>);
+pub enum Among {
+    /// Those of the files of one type, or of folders.
+    Named(Arc<Vec<String>>),
+    Media(OrdSet<Arc<str>>),
+}
 
 impl Among {
     fn nearest(&self, path: &str) -> Option<String> {
-        nearest_path(&self.0, path)
+        match self {
+            Among::Named(paths) => nearest_path(paths, path),
+            Among::Media(paths) => {
+                let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+                nearest_path(&paths, path)
+            }
+        }
     }
 }
 
 impl PartialEq for Among {
     fn eq(&self, other: &Among) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        match (self, other) {
+            (Among::Named(paths), Among::Named(others)) => Arc::ptr_eq(paths, others),
+            (Among::Media(paths), Among::Media(others)) => paths.ptr_eq(others),
+            _ => false,
+        }
     }
 }
 
@@ -434,7 +450,11 @@ impl Eq for Among {}
 
 impl std::fmt::Debug for Among {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "Among({} paths)", self.0.len())
+        let paths = match self {
+            Among::Named(paths) => paths.len(),
+            Among::Media(paths) => paths.len(),
+        };
+        write!(f, "Among({paths} paths)")
     }
 }
 
@@ -461,7 +481,7 @@ enum NamedBy {
 pub struct ContentScope {
     tables: Arc<ScopeTables>,
     named_by: NamedBy,
-    media: Option<Arc<Vec<String>>>,
+    media: Option<OrdSet<Arc<str>>>,
     bundles: Arc<[&'static str]>,
     renames: Option<Arc<BTreeMap<String, String>>>,
     /// What the things are called, where the scope knows: without, a text naming one reads as the
@@ -555,12 +575,12 @@ impl ContentScope {
         Arc::make_mut(&mut self.tables).insert(row_type, table);
     }
 
-    /// This scope with the rows of every list named as `named` tells, each by the id it has.
+    /// This scope with the rows of each list `named` tells of named as it tells, each by the id it has.
     pub(super) fn listing_rows(&self, named: &ListedNames) -> ContentScope {
         let mut scope = self.clone();
         for table in Arc::make_mut(&mut scope.tables).values_mut() {
-            if table.shape.is_row() {
-                table.files = named.of(table.name).numbered_as(&table.files);
+            if let Some(files) = named.of(table.name) {
+                table.files = files.numbered_as(&table.files);
             }
         }
         scope
@@ -721,10 +741,8 @@ impl ContentScope {
                 if files.id_at(from).is_none() {
                     *files = Arc::new(files.with(from));
                 }
-            } else if let Some(media) = scope.media.as_mut().map(Arc::make_mut)
-                && let Err(at) = media.binary_search(from)
-            {
-                media.insert(at, from.clone());
+            } else if let Some(media) = &mut scope.media {
+                media.insert(from.as_str().into());
             }
         }
         scope.renames = Some(Arc::new(renames.clone()));
@@ -809,7 +827,7 @@ impl ContentScope {
             return (by_file(), Some(LeafProblem::Unknown { among: None }));
         };
         if table.files.id_at(known_as).is_none() {
-            let among = Some(Among(table.files.paths().clone()));
+            let among = Some(Among::Named(table.files.paths().clone()));
             return (by_file(), Some(LeafProblem::Unknown { among }));
         }
         let Some(names) = &self.names else {
@@ -1006,9 +1024,8 @@ impl ContentScope {
     }
 
     /// Checks every media path read from here on against `files`.
-    pub fn media(&mut self, mut files: Vec<String>) {
-        files.sort_unstable();
-        self.media = Some(Arc::new(files));
+    pub fn media(&mut self, files: OrdSet<Arc<str>>) {
+        self.media = Some(files);
     }
 
     /// Reads a media path inside a folder named as a bundle of one of `tables` as a part of it.
@@ -1026,9 +1043,10 @@ impl ContentScope {
         let files = self.media.clone();
         let held: Vec<String> = files
             .iter()
-            .flat_map(|files| files.iter())
+            .flat_map(|files| files.range::<_, str>((Included(path), Unbounded)))
+            .take_while(|file| file.starts_with(path))
             .filter(|file| parent_of(file) == path && AssetKind::of(file) == Some(kind))
-            .cloned()
+            .map(|file| file.to_string())
             .collect();
         let problem = if unsafe_path(path) {
             Some(LeafProblem::Unsafe)
@@ -1040,7 +1058,7 @@ impl ContentScope {
                     .collect();
                 folders.dedup();
                 LeafProblem::Unknown {
-                    among: Some(Among(Arc::new(folders))),
+                    among: Some(Among::Named(Arc::new(folders))),
                 }
             })
         };
@@ -1065,11 +1083,9 @@ impl ContentScope {
             })
         } else {
             match &self.media {
-                Some(files) if files.binary_search_by(|f| f.as_str().cmp(path)).is_err() => {
-                    Some(LeafProblem::Unknown {
-                        among: Some(Among(files.clone())),
-                    })
-                }
+                Some(files) if !files.contains(path) => Some(LeafProblem::Unknown {
+                    among: Some(Among::Media(files.clone())),
+                }),
                 _ => None,
             }
         };
@@ -1093,7 +1109,7 @@ impl ContentScope {
             .map(|known| (known.name, known.files.clone()))
         {
             let problem = (files.id_at(text).is_none()).then(|| LeafProblem::Unknown {
-                among: Some(Among(files.paths().clone())),
+                among: Some(Among::Named(files.paths().clone())),
             });
             self.leaves.push(Leaf {
                 kind: LeafKind::Row(name),
@@ -1160,7 +1176,7 @@ impl ContentScope {
                 ContentId::new(u32::MAX),
                 Some(LeafProblem::Unknown {
                     among: files.map(|files| {
-                        Among(match self.named_by {
+                        Among::Named(match self.named_by {
                             NamedBy::Path => files.paths().clone(),
                             NamedBy::Identity => Arc::new(files.identities()),
                         })

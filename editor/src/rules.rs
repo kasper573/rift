@@ -495,7 +495,8 @@ pub(crate) fn repoint(
     let (table, _) = row_of(path).ok_or("it is no row of a list")?;
     let now = path_of(table, to);
     let mut by_file: BTreeMap<&str, Vec<&ContentUsage>> = BTreeMap::new();
-    for usage in project.places_naming(path) {
+    let usages = project.usages_now();
+    for usage in usages.outside_of(path, &project.files) {
         by_file.entry(&usage.file).or_default().push(usage);
     }
     for (file, usages) in &mut by_file {

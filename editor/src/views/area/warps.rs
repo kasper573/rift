@@ -2,6 +2,7 @@
 //! there. [`WarpStep::script`] is the one place that knows how a warp says it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use super::draw::{DrawCx, DrawnChange, Gesture, Laid, Lays, Refused, box_outline};
 use super::{AreaSnapshot, nodes};
@@ -287,7 +288,7 @@ impl WarpPlan {
                 let SceneNode::Module(module) = child else {
                     continue;
                 };
-                match module.as_mut() {
+                match Arc::make_mut(module) {
                     AreaModule::Place(place) => place.script = here_does.clone(),
                     AreaModule::Thing(thing) => thing.prop = prop,
                     _ => {}
@@ -298,7 +299,7 @@ impl WarpPlan {
         let read = |path: &str| -> Result<nodes::SceneBundle, String> {
             match nodes::bundle_in(project, path) {
                 Some(read) => read.read_among(&reader, &after),
-                None => Ok(nodes::SceneBundle::Area(std::sync::Arc::new(
+                None => Ok(nodes::SceneBundle::Area(Arc::new(
                     after
                         .read::<AreaDef>(path)
                         .map_err(|_| format!("{} doesn't read", title_of_file(path)))?,

@@ -251,9 +251,9 @@ impl ErrorPlace {
     }
 }
 
-type SortKey<'a> = (u8, &'a str, usize, usize, String, &'a str);
+pub(super) type SortKey<'a> = (u8, &'a str, usize, usize, String, &'a str);
 
-fn sort_key(error: &LoadError) -> SortKey<'_> {
+pub(super) fn sort_key(error: &LoadError) -> SortKey<'_> {
     let (line, column, within) = match &error.at {
         ErrorPlace::WholeFile => (0, 0, String::new()),
         ErrorPlace::Json {

@@ -3,6 +3,7 @@
 //! reverse order, which answer the step again.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use engine::systems::area::AreaModule;
 use engine::systems::area::scene::SceneNode;
@@ -23,7 +24,7 @@ pub enum SceneOp {
     /// Puts the node held as `held` down at `at`.
     Land { at: NodePath, held: Held },
     /// Puts `node` in place of the module at `at`.
-    Replace { at: NodePath, node: Box<AreaModule> },
+    Replace { at: NodePath, node: Arc<AreaModule> },
     /// Calls the node at `at` by `name`, keeping what a group holds.
     Rename { at: NodePath, name: Option<String> },
 }

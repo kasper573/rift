@@ -8,6 +8,7 @@ pub mod journal;
 pub mod kept;
 pub mod lent;
 pub mod lock;
+mod naming;
 mod pictured;
 pub mod save;
 mod scene_files;
@@ -27,14 +28,16 @@ pub use history::{EditHistory, EditStep, RowSelection};
 pub use kept::KeptModels;
 pub(crate) use kept::size_of;
 use lent::LentModels;
-pub use pictured::{PicturedScene, ScenesShown};
+pub use pictured::{PicturedScene, SceneShown, ScenesShown};
 pub use scene_files::SceneChange;
 pub(crate) use scene_files::{file_pointer, keeps_area_scene, scene_file, scene_kept_in};
 pub(crate) use stated::StatedFile;
 pub use typed::IdPaths;
 
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::borrow::Cow;
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -47,8 +50,8 @@ use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentProblem, FieldsFile,
     FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, LoadWarnings, MISSING_FILE,
-    MadeBefore, NEEDED, ReadSoFar, Reference, SETTINGS, SETTINGS_FILE, SpareDefault, Unreadable,
-    Weight, WholeRow, WrittenFiles, fields_file, identified, parent_of, table_of,
+    MadeBefore, NEEDED, ReadSoFar, SETTINGS, SETTINGS_FILE, SpareDefault, Unreadable, Weight,
+    WholeRow, WrittenFiles, fields_file, identified, parent_of, table_of,
 };
 use engine::core::content::{gltf, media};
 use engine::core::par;
@@ -61,8 +64,9 @@ use engine::systems::{self, GameSettings};
 
 use self::clips::HeldClips;
 use self::files::{Vouched, content_holding, content_of};
-use self::following::BringingTask;
+use self::following::{BringingTask, CatchingUpTask};
 use self::journal::{HistoryKeeper, HistoryRead};
+use self::naming::{NamedFiles, SceneDone};
 use self::pictured::PicturedScenes;
 use self::save::{HistoryKept, WriteRefusal, Writing, WritingDone};
 use self::stated::StatedNodes;
@@ -590,7 +594,7 @@ pub struct Project {
     /// without them, and not played.
     pub gaps: Arc<[LoadError]>,
     pub history: EditHistory,
-    /// What names what among the files, from the frame an edit is made on.
+    /// What names what among the files, as the views show it: brought along with the game they draw.
     pub usages: Arc<ContentUsages>,
     /// What named what among the files loaded last.
     loaded_usages: Arc<ContentUsages>,
@@ -625,15 +629,17 @@ pub struct Project {
     /// The scenes the views show, and their pictures of the content in hand.
     scenes_shown: ScenesShown,
     pictured: PicturedScenes,
-    /// Whether the game is to be brought to the files, or to have the scenes shown pictured.
-    to_bring: bool,
-    /// The job doing so, off the frame.
+    /// The job bringing the game to the files, and that working out what isn't in sight after it.
     bringing: Option<BringingTask>,
+    catching_up: Option<CatchingUpTask>,
     /// Whether the game is to be brought there from the content loaded last, rather than from the
     /// one in hand.
     from_loaded: bool,
-    /// The files the usages in hand are of.
+    /// The files the usages in hand are of, and what was done to scenes since.
     named: ProjectFiles,
+    scenes_done: Vec<SceneDone>,
+    /// What names what among files no job has brought the usages to yet, where an act went by it.
+    named_now: Mutex<Option<NamedFiles>>,
     loading: Option<ChannelInbox<Result<Loaded, LoadReport>>>,
     /// The revision of the files the load under way is of.
     judging: u64,
@@ -765,12 +771,6 @@ pub struct RefusedEdit {
     usages: Arc<ContentUsages>,
 }
 
-/// What a folder holds, and what names what in it.
-struct NamedFiles {
-    files: ProjectFiles,
-    usages: ContentUsages,
-}
-
 /// What of the steps made after a refused edit doesn't fit the game without it.
 pub(crate) struct UnfitSteps {
     /// Those that went back, the first made first.
@@ -868,10 +868,12 @@ impl Project {
             behind: BTreeSet::new(),
             scenes_shown: ScenesShown::new(),
             pictured: PicturedScenes::default(),
-            to_bring: false,
             bringing: None,
+            catching_up: None,
             from_loaded: false,
             named: files.clone(),
+            scenes_done: Vec::new(),
+            named_now: Mutex::default(),
             loading: None,
             judging: 0,
             files,
@@ -913,7 +915,7 @@ impl Project {
             keeper: None,
             history_kept: 0,
         };
-        project.open_load();
+        project.open_load(off);
         project.follow_here(off);
         project.overview.work_out(&project, off);
         Ok(project)
@@ -1067,12 +1069,12 @@ impl Project {
     /// them to every rule meanwhile: the problems found come in as they would from any load, while
     /// the content worked on stays the one already loaded. A game something is wrong with opens
     /// without the things it is wrong with, so they can be mended here.
-    fn open_load(&mut self) {
+    fn open_load(&mut self, off: &OffFrame) {
         self.loading = None;
         let opening = (LoadPurpose::Play, Beside::NoView);
         let read = |how: Read| {
             let before = (MadeBefore::default(), &*self.clips);
-            Loaded::of(&self.files, opening, None, before, how)
+            Loaded::of(&self.files, opening, None, before, how, off)
         };
         match read(Read::Whole) {
             Ok(loaded) => {
@@ -1177,14 +1179,18 @@ impl Project {
 
     /// Waits out every pending load, so what is asked of the content is what loaded.
     pub fn settle(&mut self) {
+        self.finish_loads();
+        self.finish_following();
+        self.overview.finish(self);
+    }
+
+    fn finish_loads(&mut self) {
         while self.loading.is_some() {
             let outcome = self.loading.take().and_then(|loading| loading.recv());
             if let Some(outcome) = outcome {
                 self.take(outcome);
             }
         }
-        self.finish_following();
-        self.overview.finish(self);
     }
 
     fn take(&mut self, outcome: Result<Loaded, LoadReport>) {
@@ -1193,7 +1199,7 @@ impl Project {
             ..
         }) = &outcome
         {
-            self.files.vouch(vouched.clone());
+            drop_in_background(self.files.vouch(vouched.clone()));
         }
         let current = self.judging == self.files.revision();
         let judged = self.judging == self.judged().revision();
@@ -1259,8 +1265,9 @@ impl Project {
             return;
         };
         let steps = self.history.since(&first.history);
-        let (files, history) = (first.files.clone(), first.history.clone());
+        let (files, history) = (first.files.put_back(), first.history.clone());
         let known = first.report.clone();
+        let usages = self.usages_now();
         let taken_back = RefusedEdit {
             label: with_later(
                 steps.first().map_or(&first.label, |step| &step.label),
@@ -1270,10 +1277,11 @@ impl Project {
             edits,
             files: std::mem::replace(&mut self.files, files),
             history: std::mem::replace(&mut self.history, history),
-            usages: self.usages.clone(),
+            usages,
         };
         self.refused.push_back(taken_back);
         self.report = known;
+        self.name_as_loaded();
         self.hold_loaded();
         self.begin_load();
     }
@@ -1340,7 +1348,7 @@ impl Project {
     /// from disk is files that load.
     fn settle_unverified(&mut self) {
         if !self.unverified.is_empty() {
-            self.settle();
+            self.finish_loads();
         }
     }
 
@@ -1457,12 +1465,15 @@ impl Project {
         // The game decodes only the media its content names, so a media file is checked through
         // whatever names it, and whatever named a file removed must do without it.
         for change in &changes {
-            let naming = match content_holding(&change.file) {
-                Some(content) if change.bytes.is_none() => self.usages.of_content(content),
-                Some(_) => continue,
-                None => self.usages.of_media(&change.file),
+            let usages = || self.usages_now();
+            let named_by = |naming: &[ContentUsage]| -> Vec<String> {
+                naming.iter().map(|usage| usage.file.clone()).collect()
             };
-            touched.extend(naming.iter().map(|usage| usage.file.clone()));
+            touched.extend(match content_holding(&change.file) {
+                Some(content) if change.bytes.is_none() => named_by(usages().of_content(content)),
+                Some(_) => continue,
+                None => named_by(usages().of_media(&change.file)),
+            });
         }
         // What a scene names is read as the change to it is made.
         for scene in scenes.iter().filter(|scene| !scene.changes.is_empty()) {
@@ -1655,22 +1666,21 @@ impl Project {
                     after: next.same_as(&file),
                     before_hash: self.files.later_hash(&file),
                     after_hash: next.later_hash(&file),
-                    original: self.files.get(&file).filter(|_| !written_alike),
+                    original: (!written_alike).then(|| self.files.get(&file)).flatten(),
                 }
             })
             .collect();
+        for scene in &scenes {
+            self.moved(&scene.bundle, scene.changes.moves.clone());
+        }
+        let were = self.files.clone();
         self.adopt((next, next_reader), problems);
         for change in &mut changes {
             change.same_as = self.files.same_as(&change.file);
         }
         let read = read.into_iter().map(|row| (row.read, Some(row.names)));
         self.typed.keep(&self.files, read);
-        let naming = self.scenes_naming(&scenes);
-        self.keep_scenes(&scenes, &naming);
-        self.follow(&naming);
-        for scene in &scenes {
-            self.moved(&scene.bundle, scene.changes.moves.clone());
-        }
+        self.note_scenes(scenes, &were);
         let later = || LaterEdit {
             after: changes.clone(),
             before: &before,
@@ -1740,6 +1750,7 @@ impl Project {
         let mut apart = self.files.apart_from(left);
         let mut stand: Vec<_> = refused.history.since(before).into_iter().cloned().collect();
         let mut went_back = Vec::new();
+        let ours = self.usages_now();
         let mut now = loop {
             while let Some(at) = stand.iter().position(|step| step.touches(&apart)) {
                 let gone = stand.remove(at);
@@ -1751,7 +1762,7 @@ impl Project {
             for file in &kept {
                 files.hold_as(file, &refused.files);
             }
-            let usages = self.usages.with_those_of(&kept, &refused.usages);
+            let usages = Arc::new(ours.with_those_of(&kept, &refused.usages));
             let now = NamedFiles { files, usages };
             let unmet = self.unmet(&kept, (&refused.files, &self.files), &now);
             if unmet.is_empty() {
@@ -1774,7 +1785,10 @@ impl Project {
                 self.history.stand(step.clone());
             }
         }
-        self.usages = Arc::new(now.usages.clone());
+        self.name_as(NamedFiles {
+            files: self.files.clone(),
+            usages: now.usages.clone(),
+        });
         let apart = now.files.apart_from(&refused.files);
         let mut undone = refused.history.undone_steps();
         let mut theirs = refused.files.clone();
@@ -1796,11 +1810,7 @@ impl Project {
         let files = now.files.with(&written);
         let changed = files.changed_since(&now.files);
         let reader = self.reader_of(&files);
-        let usages = now.usages.following(&reader, &files, &changed, |_| None);
-        let next = NamedFiles {
-            usages: usages.unwrap_or_else(|| now.usages.clone()),
-            files,
-        };
+        let (next, _) = now.followed(&reader, &files, &[]);
         let made = theirs.with(&written);
         let mut scenes = step.scenes.iter();
         let fits = scenes.all(|scene| scene_files::ops_among(&scene.ops, reader.scope()).is_some())
@@ -1963,16 +1973,20 @@ impl Project {
         let mut made = Vec::new();
         for scene in scenes.iter_mut() {
             let file = scene_file(&scene.bundle);
-            let named = self.usages.of_file(&file);
+            let usages = LazyCell::new(|| self.usages_now());
             let read = crate::views::area::nodes::bundle_in(self, &scene.bundle)?;
+            let named = || Some(Cow::Borrowed(usages.of_file(&file)));
             let read = scene_files::read_among(read, named, (&standing, &reader))?;
             let ops = scene_files::ops_among(&scene.ops, reader.scope())?;
             let mut nodes = read.nodes().to_vec();
             let changes = SceneChanges::made(&mut nodes, ops).ok()?;
             let changed = SceneChange::of(&reader, &scene.bundle, read.with_nodes(nodes), changes);
             let changed = changed.ok()?;
-            let named = scene_files::scene_references(&reader, named, &changed)?;
-            let read = scene_files::read_among(changed.scene, &named, (&reader, &left))?;
+            let named = || {
+                let named = usages.of_file(&file);
+                scene_files::scene_references(&reader, named, &changed).map(Cow::Owned)
+            };
+            let read = scene_files::read_among(changed.scene.clone(), named, (&reader, &left))?;
             let changed = SceneChange::of(&left, &scene.bundle, read, changed.changes).ok()?;
             let stood = self.files.same_as(&file);
             let same_as = match side {
@@ -2010,13 +2024,12 @@ impl Project {
         } else {
             ProblemsChanged::default()
         };
-        self.adopt((next, reader), problems);
-        let naming = self.scenes_naming(&kept);
-        self.keep_scenes(&kept, &naming);
-        self.follow(&naming);
-        for scene in kept {
-            self.moved(&scene.bundle, scene.changes.moves);
+        for scene in &kept {
+            self.moved(&scene.bundle, scene.changes.moves.clone());
         }
+        let were = self.files.clone();
+        self.adopt((next, reader), problems);
+        self.note_scenes(kept, &were);
         Some(())
     }
 
@@ -2032,46 +2045,6 @@ impl Project {
     /// in the order they were made.
     pub(crate) fn take_nodes_moved(&mut self) -> Vec<(String, Vec<NodeMove>)> {
         std::mem::take(&mut self.nodes_moved)
-    }
-
-    /// Keeps each scene of `scenes` as the read of its bundle, so no view reads again what an edit
-    /// just made: with what it names, where `naming` tells it.
-    fn keep_scenes(&self, scenes: &[SceneChange], naming: &ScenesNaming) {
-        let rows = scenes.iter().map(|scene| {
-            let file = scene_file(&scene.bundle);
-            let fields = fields_file(&scene.bundle);
-            // What the rest of the bundle names is told only by the content that holds it.
-            let rest_held = fields == file || self.content_holds(&fields);
-            let now = naming.get(&file).filter(|_| rest_held);
-            let names = self.content.as_ref().zip(now);
-            let names =
-                names.and_then(|(content, now)| scene_files::scene_names(content, scene, now));
-            (scene_files::scene_read(scene), names)
-        });
-        self.typed.keep(&self.files, rows);
-    }
-
-    /// What each scene of `scenes` that is an area's names now, by its file: told by what it named and
-    /// what changed in it, as reading all of the file again would tell.
-    fn scenes_naming(&self, scenes: &[SceneChange]) -> ScenesNaming {
-        let reader = self.reader();
-        let naming = scenes.iter().filter_map(|scene| {
-            let file = scene_file(&scene.bundle);
-            if !keeps_area_scene(&file) {
-                return None;
-            }
-            let before = self.usages.of_file(&file);
-            let named = scene_files::scene_references(&reader, before, scene)?;
-            Some((file, named.into()))
-        });
-        naming.collect()
-    }
-
-    /// What each file of `changed` that is still to be written names, as the usages in hand tell.
-    fn unwritten_naming(&self, changed: &[String]) -> ScenesNaming {
-        let unwritten = changed.iter().filter(|file| !self.files.is_written(file));
-        let naming = unwritten.map(|file| (file.clone(), self.usages.of_file(file).into()));
-        naming.collect()
     }
 
     /// Takes `next` for the files, which `reader` reads, with what that does to their `problems`
@@ -2103,23 +2076,6 @@ impl Project {
         self.begin_load();
     }
 
-    /// Has the usages in hand name what the files as they stand do, and the game the views draw be
-    /// brought to them. `scenes` tells what scenes name that need not be read.
-    fn follow(&mut self, scenes: &ScenesNaming) {
-        self.follow_names(scenes);
-        self.bring();
-    }
-
-    fn follow_names(&mut self, scenes: &ScenesNaming) {
-        let changed = self.files.changed_since(&self.named);
-        let told = |file: &str| scenes.get(file).cloned();
-        let usages = (self.usages).following(&self.reader(), &self.files, &changed, told);
-        if let Some(usages) = usages {
-            self.usages = Arc::new(usages);
-        }
-        self.named = self.files.clone();
-    }
-
     /// The step of the files that the content in hand holds: whatever shows an act by itself lets go
     /// of it once this has come to the step that made it.
     pub fn content_step(&self) -> Option<FilesStep> {
@@ -2133,20 +2089,15 @@ impl Project {
 
     /// Has the views draw the game loaded last, brought to the files from there.
     fn hold_loaded(&mut self) {
-        self.name_as_loaded();
         self.from_loaded = true;
-        self.bring();
     }
 
-    /// Takes the usages of the files loaded last in hand, and follows the files from there.
+    /// Goes by what named what among the files loaded last.
     fn name_as_loaded(&mut self) {
-        let Some(loaded) = self.loaded_from.clone() else {
-            return;
-        };
-        let scenes = self.unwritten_naming(&self.files.changed_since(&loaded));
-        self.usages = self.loaded_usages.clone();
-        self.named = loaded;
-        self.follow_names(&scenes);
+        if let Some(files) = self.loaded_from.clone() {
+            let usages = self.loaded_usages.clone();
+            self.name_as(NamedFiles { files, usages });
+        }
     }
 
     /// The content in hand with the practice ground every stage stands on: every id of the one
@@ -2158,11 +2109,7 @@ impl Project {
     /// Every place that names the thing or the file at `path` from outside it: what is counted
     /// as using it, wherever that is told.
     pub(crate) fn places_naming(&self, path: &str) -> Vec<&ContentUsage> {
-        let named = self.usages.of_content(path).iter();
-        named
-            .chain(self.usages.of_media(path))
-            .filter(|usage| !self.files.is_file_of(path, &usage.file))
-            .collect()
+        self.usages.outside_of(path, &self.files).collect()
     }
 
     /// What reaches the thing at `path` by its kind and names it nowhere.
@@ -2197,21 +2144,25 @@ impl Project {
             self.unused.clone(),
             self.clips.clone(),
         );
-        let before = MadeBefore {
-            loaded: self.loaded.clone(),
-            held: self.content.clone(),
-            ids: Some(self.reader_of(&files).scope().paths_only()),
-        };
+        let (reader, were) = (self.reader(), self.files.clone());
+        let (loaded, held) = (self.loaded.clone(), self.content.clone());
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
-        self.work.thread(&CHECKING, move |_| {
+        self.work.thread(&CHECKING, move |off| {
             let outcome = background().install(|| {
+                let reader = read_on((&reader, &were), &files);
+                let before = MadeBefore {
+                    loaded,
+                    held,
+                    ids: Some(reader.scope().paths_only()),
+                };
                 Loaded::of(
                     &files,
                     (LoadPurpose::Check, Beside::Views),
                     Some((&last, &unused)),
                     (before, &clips),
                     Read::Whole,
+                    off,
                 )
             });
             let _ = sender.send(outcome);
@@ -2234,12 +2185,13 @@ impl Project {
         self.generation += 1;
         // What stands in for a thing that lacks a value, and whether the thing still lacks it, can
         // rest on what only a whole load holds the game to, so the load has the last word on it.
+        if self.content.is_none() {
+            self.name_as_loaded();
+        }
         let either = [&self.loaded, &self.content];
         let stands_in = either.into_iter().flatten().any(Content::stands_in);
         if self.content.is_none() || stands_in || !self.behind.is_empty() {
             self.hold_loaded();
-        } else {
-            self.name_as_loaded();
         }
     }
 
@@ -2273,7 +2225,7 @@ impl Project {
     /// background.
     pub(crate) fn keep_models(&mut self, kept: KeptModels) {
         self.kept_models = Some(kept.clone());
-        let (files, usages) = (self.files.clone(), self.usages.clone());
+        let (files, usages) = (self.files.clone(), self.usages_now());
         let steps = self.history.steps().iter();
         let named = steps.flat_map(|step| {
             let before = step.before.iter().map(|before| before.file.clone());
@@ -2411,7 +2363,7 @@ impl Project {
     /// Waits until the disk holds everything the loads vouch for, or says why it can't.
     pub fn write_out(&mut self) -> Result<(), WriteRefusal> {
         loop {
-            self.settle();
+            self.finish_loads();
             if let Some(done) = self.writing.take().and_then(|writing| writing.recv()) {
                 self.take_written(done);
                 if let Some(refusal) = self.unwritten() {
@@ -2510,7 +2462,6 @@ impl Project {
             self.history.forget(&rest);
             self.saved_outside(saved);
             self.reload();
-            self.follow(&ScenesNaming::new());
         }
         taken.into_iter().collect()
     }
@@ -2521,10 +2472,11 @@ impl Project {
         &self,
         taken: &BTreeSet<String>,
     ) -> (Vec<(FileChange, FileAfter)>, BTreeSet<String>) {
+        let usages = self.usages_now();
         let mut saved = Vec::new();
         let mut rest = BTreeSet::new();
         for file in taken {
-            let model = kept::is_used(&self.usages, file);
+            let model = kept::is_used(&usages, file);
             let kept = self.kept_models.as_ref().filter(|_| model);
             let was = match kept {
                 Some(kept) => kept.of(file).map(FileBytes::from),
@@ -2609,7 +2561,7 @@ impl Project {
     pub fn reloaded_outside(&mut self, rewrote: usize) {
         self.outside_rewrote = if self.report.is_some() { rewrote } else { 0 };
         self.moved_outside = match self.report {
-            Some(_) => moved_outside(&self.usages, &self.files),
+            Some(_) => moved_outside(&self.usages_now(), &self.files),
             None => Vec::new(),
         };
     }
@@ -2648,6 +2600,7 @@ impl Loaded {
         last: Option<(&ContentUsages, &Arc<UnusedContent>)>,
         (before, clips): (MadeBefore, &HeldClips),
         read: Read,
+        _: &OffFrame,
     ) -> Result<Loaded, LoadReport> {
         let began = Instant::now();
         let reader = FolderReader::new(systems::registry(), Arc::new(files.clone()));
@@ -2825,15 +2778,7 @@ impl LeftFiles {
 
 /// What reads `files`, which `reader` read as they were: the ids it gives files stand for them still.
 fn read_on((reader, were): (&FolderReader, &ProjectFiles), files: &ProjectFiles) -> FolderReader {
-    let folder = Arc::new(files.clone());
-    let changed = files.changed_since(were);
-    let mut stay = changed.iter();
-    if stay.all(|path| files.contains(path) == were.contains(path)) {
-        return reader.rereading(folder, &changed);
-    }
-    reader
-        .relisting(folder.clone(), &changed)
-        .unwrap_or_else(|| reader.listed_again(folder, &changed))
+    reader.reading(Arc::new(files.clone()), &files.changed_since(were))
 }
 
 /// An edit worked out against the files as they stand, to be checked on any thread.
@@ -2855,9 +2800,6 @@ pub struct PreparedEdit {
     /// Whether the touched files are told to have problems.
     told: bool,
 }
-
-/// What scene files still to be written name, by their paths.
-type ScenesNaming = HashMap<String, Arc<[Reference]>>;
 
 /// The problems the touched files have as they stand: found already, or to be found by reading
 /// them.

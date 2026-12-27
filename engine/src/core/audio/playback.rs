@@ -118,7 +118,7 @@ pub fn check_copies(loading: &mut Loading) {
             let (sound, rest) = name.split_once('.')?;
             let almost =
                 rest.starts_with(SfxDef::TABLE) && AssetKind::of(name)? == AssetKind::Audio;
-            almost.then(|| (file.clone(), format!("{sound}.{}", SfxDef::TABLE)))
+            almost.then(|| (file.to_string(), format!("{sound}.{}", SfxDef::TABLE)))
         })
         .collect();
     for (file, sound) in copies {

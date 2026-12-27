@@ -66,6 +66,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
 strum = { version = "0.28" }
 indexmap = { version = "2", features = ["serde"] }
+imbl = "7"
 strsim = "0.11"
 winnow = "1"
 unicode-normalization = "0.1"

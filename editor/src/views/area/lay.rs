@@ -2,6 +2,7 @@
 //! words, or why it lays nothing.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use bevy::math::DVec2;
 use engine::core::content::{Content, ContentFile, ContentScope, Over, Said, numbered, table_of};
@@ -527,6 +528,7 @@ fn turn_tree(node: &mut SceneNode) {
     match node {
         SceneNode::Group(group) => group.children.iter_mut().for_each(turn_tree),
         SceneNode::Module(module) => {
+            let module = Arc::make_mut(module);
             module.land(|at| Pos::new(-at.y, at.x));
             shapes::turn(module, true);
         }

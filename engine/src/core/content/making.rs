@@ -157,7 +157,7 @@ impl Making<'_> {
                 Err(kept)
                     if around || (kept.report.errors.is_empty() && !kept.gapped.is_empty()) =>
                 {
-                    reader = reader.rereading(completed, &defaults);
+                    reader = reader.reading(completed, &defaults);
                     add_gaps(&mut gaps, &kept.gaps, |gap| defaults.contains(&gap.file));
                     first = kept;
                 }
@@ -294,12 +294,10 @@ pub(super) struct StandingIn {
     folder: PatchedFolder,
     /// What reads the folder as nothing stands in it.
     stated: FolderReader,
-    /// What reads the folder as it was before `rewritten` and `relisted` tell of it.
+    /// What reads the folder as it was before `unread` tells of it.
     reader: FolderReader,
-    /// The files other bytes stand in for since.
-    rewritten: Vec<String>,
-    /// Whether something was left out since.
-    relisted: bool,
+    /// The files other bytes stand in for since, or that were left out.
+    unread: Vec<String>,
     /// The rows taken out of the rules, and those that went with the file of their list.
     rows_out: HashSet<FileKey>,
     /// The game a thing is read as it last was in.
@@ -337,8 +335,7 @@ impl StandingIn {
             },
             reader: stated.again(),
             stated,
-            rewritten: Vec::new(),
-            relisted: false,
+            unread: Vec::new(),
             rows_out: HashSet::new(),
             held,
             named_by,
@@ -353,12 +350,9 @@ impl StandingIn {
 
     /// What reads the folder as it stands.
     pub fn reader(&mut self) -> &FolderReader {
-        let rewritten = std::mem::take(&mut self.rewritten);
-        let folder = || Arc::new(self.folder.clone());
-        if std::mem::take(&mut self.relisted) {
-            self.reader = self.reader.listed_again(folder(), &rewritten);
-        } else if !rewritten.is_empty() {
-            self.reader = self.reader.rereading(folder(), &rewritten);
+        let changed = std::mem::take(&mut self.unread);
+        if !changed.is_empty() {
+            self.reader = self.reader.reading(Arc::new(self.folder.clone()), &changed);
         }
         &self.reader
     }
@@ -489,8 +483,8 @@ impl StandingIn {
             self.relist(file, None);
             self.rows_out.insert(file.clone());
         } else {
+            self.unread.extend(self.stated.listing().files_of(&file.1));
             self.folder.left_out.insert(file.1.clone());
-            self.relisted = true;
         }
         let naming = self.named_by.get(file).into_iter().flatten();
         let naming: Vec<FileKey> = naming
@@ -834,7 +828,8 @@ impl StandingIn {
     /// Where the rules list the row `file`: nowhere for a file of its own.
     fn place_of(&self, file: &FileKey) -> Option<String> {
         let row = self.is_listed(file).then_some(file)?;
-        let names = ListedNames::of_rules(self.registry, &self.folder).of(row.0);
+        let named = ListedNames::of_rules(self.registry, &self.folder);
+        let names = named.of(row.0)?;
         Some(row_pointer(row.0, names.id_at(&row.1)? as usize))
     }
 
@@ -880,7 +875,7 @@ impl StandingIn {
     }
 
     fn put(&mut self, file: String, bytes: Arc<[u8]>) {
-        self.rewritten.push(file.clone());
+        self.unread.push(file.clone());
         self.folder.patched.insert(file, bytes);
     }
 
@@ -890,7 +885,7 @@ impl StandingIn {
             Some(bytes) => self.put(file, bytes),
             None => {
                 self.folder.patched.remove(&file);
-                self.rewritten.push(file);
+                self.unread.push(file);
             }
         }
     }
@@ -935,6 +930,13 @@ impl PatchedFolder {
             patched,
         }
     }
+
+    /// Whether the file or folder at `path` is, or is part of, a thing left out.
+    fn leaves_out(&self, path: &str) -> bool {
+        let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+        let mut things = folders.chain([path]).chain(without_extension(path));
+        !self.left_out.is_empty() && things.any(|thing| self.left_out.contains(thing))
+    }
 }
 
 /// What reads the folder `reader` does, with each of `things` as it stood when `content` was made
@@ -959,11 +961,15 @@ pub(super) fn standing_as(
         left_out: out.into_iter().cloned().collect(),
         ..PatchedFolder::over(folder.clone(), patched.collect())
     };
-    let patched: Vec<String> = folder.patched.keys().cloned().collect();
-    match (folder.left_out.is_empty(), patched.is_empty()) {
-        (true, true) => reader.again(),
-        (true, false) => reader.rereading(Arc::new(folder), &patched),
-        (false, _) => reader.listed_again(Arc::new(folder), &patched),
+    let left_out = folder
+        .left_out
+        .iter()
+        .flat_map(|thing| listing.files_of(thing));
+    let otherwise: Vec<String> = left_out.chain(folder.patched.keys().cloned()).collect();
+    if otherwise.is_empty() {
+        reader.again()
+    } else {
+        reader.reading(Arc::new(folder), &otherwise)
     }
 }
 
@@ -979,8 +985,7 @@ impl ContentFolder for PatchedFolder {
                 "" => entry.name.clone(),
                 dir => format!("{dir}/{}", entry.name),
             };
-            let thing = without_extension(&path).unwrap_or(&path);
-            !self.left_out.contains(thing)
+            !self.leaves_out(&path)
         });
         entries
     }
@@ -1003,8 +1008,15 @@ impl ContentFolder for PatchedFolder {
         self.under.checked_parts(bundle, parts)
     }
 
+    fn changed_since_checked(&self) -> Option<Vec<String>> {
+        let mut changed = self.under.changed_since_checked()?;
+        changed.extend(self.patched.keys().cloned());
+        Some(changed)
+    }
+
     fn version(&self, file: &str) -> Option<FileVersion> {
         match self.patched.get(file) {
+            _ if self.leaves_out(file) => None,
             Some(bytes) => Some(FileVersion::of_bytes(bytes)),
             None => self.under.version(file),
         }

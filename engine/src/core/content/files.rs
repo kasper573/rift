@@ -1,13 +1,15 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
+
+use imbl::{OrdMap, OrdSet};
 
 use crate::core::content::AssetKind;
 
 use super::bundle::PartSpec;
 use super::id::nearest;
 use super::load::{ContentFolder, FolderEntry};
-use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE};
+use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, sort_key};
 
 /// The game's own settings, laid over what the starter's settings state.
 pub const SETTINGS_FILE: &str = "game.settings.json";
@@ -140,40 +142,37 @@ pub struct FileType {
     pub defaulted: bool,
 }
 
-/// The path of every content file and media file of a folder, from the game folder: a bundle by
-/// its folder, a media file outside every bundle by its file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GameFiles {
-    pub content: BTreeSet<String>,
-    pub media: BTreeSet<String>,
-}
-
-/// Everything a walk of the folder found, sorted by kind.
+/// Everything the folder holds, sorted by kind. A copy costs nothing and a change costs what it
+/// touches, however much the folder holds.
 #[derive(Clone, Default)]
 pub struct Listing {
     pub settings: bool,
     pub rules: bool,
     /// The types whose default file is there, the settings among them.
     pub defaults: BTreeSet<&'static str>,
-    /// Every content file's path, by table, sorted bytewise.
-    pub content: BTreeMap<&'static str, Vec<String>>,
+    /// Every content file's path, by table.
+    pub content: BTreeMap<&'static str, OrdSet<Arc<str>>>,
     /// Every part of every bundle, by the bundle's path, each path from inside the bundle.
-    pub parts: HashMap<String, Vec<String>>,
-    pub media: Vec<String>,
-    pub notes: Vec<String>,
-    pub other: Vec<String>,
+    pub parts: OrdMap<Arc<str>, Arc<[String]>>,
+    pub media: OrdSet<Arc<str>>,
+    pub notes: OrdSet<Arc<str>>,
+    pub other: OrdSet<Arc<str>>,
 }
 
 impl Listing {
-    pub fn files(&self) -> GameFiles {
-        GameFiles {
-            content: self.content.values().flatten().cloned().collect(),
-            media: self.media.iter().cloned().collect(),
-        }
+    /// Every content file's path of the type named `table`, sorted bytewise.
+    pub fn paths_of(&self, table: &str) -> impl Iterator<Item = &str> {
+        let paths = self.content.get(table).into_iter().flatten();
+        paths.map(AsRef::as_ref)
     }
 
-    pub fn paths_of(&self, table: &str) -> Vec<String> {
-        self.content.get(table).cloned().unwrap_or_default()
+    /// Whether the content file at `path` of the type named `table` is there.
+    pub fn holds(&self, table: &str, path: &str) -> bool {
+        (self.content.get(table)).is_some_and(|paths| paths.contains(path))
+    }
+
+    pub fn parts_of(&self, path: &str) -> &[String] {
+        self.parts.get(path).map_or(&[], |parts| parts)
     }
 
     /// The thing the listing holds that `file` is a part of, when it is one.
@@ -185,7 +184,7 @@ impl Listing {
             .find_map(|path| {
                 self.parts
                     .get_key_value(path)
-                    .map(|(path, _)| path.as_str())
+                    .map(|(path, _)| path.as_ref())
             })
     }
 
@@ -196,6 +195,201 @@ impl Listing {
             None => vec![path.to_owned()],
         }
     }
+
+    /// Whether `file` states what the game is: the settings, the rules, a default file, or any file
+    /// a content file is kept in.
+    pub fn states(&self, file: &str) -> bool {
+        match self.bundle_holding(file) {
+            Some(path) => {
+                let parts = self.parts_of(path).iter();
+                parts.into_iter().any(|part| part_file(path, part) == file)
+            }
+            None => match file {
+                SETTINGS_FILE => self.settings,
+                RULES_FILE => self.rules,
+                _ => {
+                    default_named(file).is_some_and(|table| self.defaults.contains(table))
+                        || table_of(file).is_some_and(|table| self.holds(table, file))
+                }
+            },
+        }
+    }
+
+    /// This listing of the folder `was`, and the `errors` making it found, as listing `folder` makes
+    /// them: it holds what that did but for the files at `changed`. None where none of those came or
+    /// went.
+    pub(super) fn relisted(
+        &self,
+        errors: &[LoadError],
+        (was, folder): (&dyn ContentFolder, &dyn ContentFolder),
+        changed: &[String],
+        types: &[FileType],
+    ) -> Option<(Listing, Vec<LoadError>)> {
+        let moved: BTreeSet<Entry> = (changed.iter())
+            .filter(|file| was.holds(file) != folder.holds(file))
+            .filter_map(|file| Entry::of(file, types))
+            .collect();
+        if moved.is_empty() {
+            return None;
+        }
+        let folders: BTreeSet<&str> = (moved.iter())
+            .flat_map(|entry| std::iter::successors(Some(entry.path()), |path| above(path)))
+            .filter_map(above)
+            .collect();
+        let told_again = |error: &&LoadError| {
+            moved.iter().any(|entry| entry.told(error))
+                || error.problem.rule == CASE_CLASH && folders.contains(parent_of(&error.file))
+        };
+        let mut listing = self.clone();
+        let mut errors: Vec<LoadError> =
+            (errors.iter().filter(|error| !told_again(error)).cloned()).collect();
+        for dir in folders {
+            clashes(dir, &entries(folder, dir), &mut errors);
+        }
+        for entry in moved {
+            listing.list(folder, &entry, types, &mut errors);
+        }
+        errors.sort_by(|one, other| sort_key(one).cmp(&sort_key(other)));
+        Some((listing, errors))
+    }
+
+    /// Lists `entry` as `folder` holds it, there or not.
+    fn list(
+        &mut self,
+        folder: &dyn ContentFolder,
+        entry: &Entry,
+        types: &[FileType],
+        errors: &mut Vec<LoadError>,
+    ) {
+        match *entry {
+            Entry::Folder(path) => {
+                let there = !folder.entries(path).is_empty();
+                match classify(path, true, types) {
+                    Ok(Some(GameFile::Content { table, .. })) => {
+                        let parts = there.then(|| bundle_parts(folder, path, types, errors));
+                        self.hold_parts(table, path, parts);
+                    }
+                    Err(problem) if there => errors.push(of_file(path, problem)),
+                    _ => {}
+                }
+            }
+            Entry::Beside(path) => {
+                let Some(ty) = type_of(path, types) else {
+                    return;
+                };
+                let parts = files_beside(folder, path, ty.shape);
+                errors.extend(several_files(path, &parts));
+                self.hold_parts(ty.table, path, (!parts.is_empty()).then_some(parts));
+            }
+            Entry::File(path) => {
+                let there = folder.holds(path);
+                match classify(path, false, types) {
+                    Ok(Some(file)) => self.hold(path, file, there),
+                    Err(problem) if there => errors.push(of_file(path, problem)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Holds the thing at `path` with `parts`, or no longer where it has none.
+    fn hold_parts(&mut self, table: &'static str, path: &str, parts: Option<Vec<String>>) {
+        self.hold_content(table, path, parts.is_some());
+        match parts {
+            Some(parts) => self.parts.insert(path.into(), parts.into()),
+            None => self.parts.remove(path),
+        };
+    }
+
+    fn hold_content(&mut self, table: &'static str, path: &str, there: bool) {
+        held(self.content.entry(table).or_default(), path, there);
+    }
+
+    /// Holds the file at `path`, which is `file`, or no longer where it isn't there.
+    fn hold(&mut self, path: &str, file: GameFile, there: bool) {
+        match file {
+            GameFile::Settings => self.settings = there,
+            GameFile::Rules => self.rules = there,
+            GameFile::Default(table) => {
+                if there {
+                    self.defaults.insert(table);
+                } else {
+                    self.defaults.remove(table);
+                }
+            }
+            GameFile::Content { table, .. } => self.hold_content(table, path, there),
+            GameFile::Media(_) => held(&mut self.media, path, there),
+            GameFile::Note => held(&mut self.notes, path, there),
+            GameFile::Other => held(&mut self.other, path, there),
+        }
+    }
+}
+
+fn held(paths: &mut OrdSet<Arc<str>>, path: &str, there: bool) {
+    if there {
+        paths.insert(path.into());
+    } else {
+        paths.remove(path);
+    }
+}
+
+/// What the folder is listed by: a file, or what several are parts of.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Entry<'p> {
+    /// A bundle, or a folder that says it is one and may not.
+    Folder(&'p str),
+    /// A thing whose files lie beside one another, its path leaving out their extensions.
+    Beside(&'p str),
+    File(&'p str),
+}
+
+impl<'p> Entry<'p> {
+    /// What `file` is listed by: none for one that is hidden.
+    fn of(file: &'p str, types: &[FileType]) -> Option<Entry<'p>> {
+        for (end, _) in file.match_indices('/') {
+            let dir = &file[..end];
+            if name_in_folder(dir).starts_with('.') {
+                return None;
+            }
+            if !matches!(classify(dir, true, types), Ok(None)) {
+                return Some(Entry::Folder(dir));
+            }
+        }
+        match classify(file, false, types) {
+            Ok(None) => None,
+            Ok(Some(GameFile::Content { shape, .. })) if shape.leaves_extension_out() => {
+                Some(Entry::Beside(file.rsplit_once('.')?.0))
+            }
+            _ => Some(Entry::File(file)),
+        }
+    }
+
+    fn path(&self) -> &'p str {
+        match *self {
+            Entry::Folder(path) | Entry::Beside(path) | Entry::File(path) => path,
+        }
+    }
+
+    /// Whether `error` was found listing this.
+    fn told(&self, error: &LoadError) -> bool {
+        let inside = error.file.strip_prefix(self.path());
+        inside.is_some_and(|inside| inside.is_empty() || inside.starts_with('/'))
+    }
+}
+
+/// The folder `path` is in: none for the game folder itself, which is no path.
+fn above(path: &str) -> Option<&str> {
+    (!path.is_empty()).then(|| parent_of(path))
+}
+
+fn name_in_folder(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The type among `types` of the thing at `path`.
+fn type_of<'t>(path: &str, types: &'t [FileType]) -> Option<&'t FileType> {
+    let table = table_of(path)?;
+    types.iter().find(|ty| ty.table == table)
 }
 
 /// What `name`, the last part of `path`, says it is. A name that says nothing the game reads is
@@ -205,7 +399,7 @@ pub fn classify(
     dir: bool,
     types: &[FileType],
 ) -> Result<Option<GameFile>, ContentProblem> {
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = name_in_folder(path);
     if name.starts_with('.') {
         return Ok(None);
     }
@@ -530,12 +724,7 @@ pub fn list_files(folder: &dyn ContentFolder, types: &[FileType]) -> (Listing, V
     let mut listing = Listing::default();
     let mut errors = Vec::new();
     walk(folder, "", types, &mut listing, &mut errors);
-    for paths in listing.content.values_mut() {
-        paths.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    }
-    listing.media.sort_unstable();
-    listing.notes.sort_unstable();
-    listing.other.sort_unstable();
+    errors.sort_by(|one, other| sort_key(one).cmp(&sort_key(other)));
     (listing, errors)
 }
 
@@ -554,14 +743,6 @@ fn walk(
         match classify(&path, entry.dir, types) {
             Ok(None) if entry.dir => walk(folder, &path, types, listing, errors),
             Ok(None) => {}
-            Ok(Some(GameFile::Settings)) => listing.settings = true,
-            Ok(Some(GameFile::Rules)) => listing.rules = true,
-            Ok(Some(GameFile::Default(table))) => {
-                listing.defaults.insert(table);
-            }
-            Ok(Some(GameFile::Note)) => listing.notes.push(path),
-            Ok(Some(GameFile::Other)) => listing.other.push(path),
-            Ok(Some(GameFile::Media(_))) => listing.media.push(path),
             Ok(Some(GameFile::Content { table, shape })) if shape.leaves_extension_out() => {
                 if let Some((thing, ext)) = path.rsplit_once('.') {
                     let (_, parts) = beside
@@ -570,28 +751,25 @@ fn walk(
                     parts.push(extension_part(ext));
                 }
             }
-            Ok(Some(GameFile::Content { table, shape })) => {
-                if shape == FileShape::Bundle {
-                    let declared = types
-                        .iter()
-                        .find(|ty| ty.table == table)
-                        .map_or(&[][..], |ty| ty.parts);
-                    let parts = bundle_parts(folder, &path, declared, errors);
-                    listing.parts.insert(path.clone(), parts);
-                }
-                listing.content.entry(table).or_default().push(path);
+            Ok(Some(GameFile::Content { table, .. })) if entry.dir => {
+                let parts = bundle_parts(folder, &path, types, errors);
+                listing.hold_parts(table, &path, Some(parts));
             }
-            Err(problem) => errors.push(LoadError {
-                file: path,
-                at: ErrorPlace::WholeFile,
-                problem,
-            }),
+            Ok(Some(file)) => listing.hold(&path, file, true),
+            Err(problem) => errors.push(of_file(&path, problem)),
         }
     }
     for (path, (table, parts)) in beside {
         errors.extend(several_files(&path, &parts));
-        listing.content.entry(table).or_default().push(path.clone());
-        listing.parts.insert(path, parts);
+        listing.hold_parts(table, &path, Some(parts));
+    }
+}
+
+fn of_file(path: &str, problem: ContentProblem) -> LoadError {
+    LoadError {
+        file: path.to_owned(),
+        at: ErrorPlace::WholeFile,
+        problem,
     }
 }
 
@@ -616,6 +794,9 @@ fn several_files(path: &str, parts: &[String]) -> Option<LoadError> {
     })
 }
 
+/// The rule a file or folder breaks whose name another beside it has but for case.
+const CASE_CLASH: &str = "case clash";
+
 /// The rule a thing breaks that is one file, when there are several.
 const SEVERAL_FILES: &str = "two files for one";
 
@@ -632,46 +813,6 @@ fn extension_left_out<'t, 'r>(
     (!ext.contains('.')).then_some((ty, ext))
 }
 
-/// `listing`, and the `errors` listing a folder found, as listing `folder` again finds them when
-/// only the parts of `bundles`, each a bundle the listing holds, changed: those bundles listed
-/// again, and the rest as it was.
-pub fn relist_bundles(
-    listing: &Listing,
-    errors: &[LoadError],
-    folder: &dyn ContentFolder,
-    bundles: &BTreeSet<&str>,
-    types: &[FileType],
-) -> (Listing, Vec<LoadError>) {
-    let mut listing = listing.clone();
-    let mut errors: Vec<LoadError> = errors
-        .iter()
-        .filter(|error| !bundles.iter().any(|bundle| of_bundle(error, bundle)))
-        .cloned()
-        .collect();
-    for &bundle in bundles {
-        let declared = listing
-            .content
-            .iter()
-            .find(|(_, paths)| {
-                paths
-                    .binary_search_by(|path| path.as_bytes().cmp(bundle.as_bytes()))
-                    .is_ok()
-            })
-            .and_then(|(table, _)| types.iter().find(|ty| ty.table == *table))
-            .map_or(&[][..], |ty| ty.parts);
-        let parts = match types.iter().find(|ty| Some(ty.table) == table_of(bundle)) {
-            Some(ty) if ty.shape.leaves_extension_out() => {
-                let parts = files_beside(folder, bundle, ty.shape);
-                errors.extend(several_files(bundle, &parts));
-                parts
-            }
-            _ => bundle_parts(folder, bundle, declared, &mut errors),
-        };
-        listing.parts.insert(bundle.to_owned(), parts);
-    }
-    (listing, errors)
-}
-
 /// The files `folder` holds of the thing at `path`, by their extensions.
 pub(super) fn files_beside(
     folder: &dyn ContentFolder,
@@ -683,29 +824,21 @@ pub(super) fn files_beside(
         .iter()
         .chain(matches!(shape, FileShape::Media(_)).then_some(&"json"))
         .map(|ext| extension_part(ext))
-        .filter(|part| folder.version(&part_file(path, part)).is_some())
+        .filter(|part| folder.holds(&part_file(path, part)))
         .collect();
     parts.sort_unstable();
     parts
 }
 
-/// Whether listing the parts of `bundle` reported `error`.
-fn of_bundle(error: &LoadError, bundle: &str) -> bool {
-    error
-        .file
-        .strip_prefix(bundle)
-        .is_some_and(|rest| rest.starts_with('/'))
-        || (error.file == bundle && [MISSING_FILE, SEVERAL_FILES].contains(&error.problem.rule))
-}
-
-/// Every file of the bundle at `path`, from inside it, reporting a missing config and every file
-/// its type doesn't declare.
+/// Every file of the bundle at `path`, of one of `types`, from inside it, reporting a missing config
+/// and every file its type doesn't declare.
 fn bundle_parts(
     folder: &dyn ContentFolder,
     path: &str,
-    declared: &[PartSpec],
+    types: &[FileType],
     errors: &mut Vec<LoadError>,
 ) -> Vec<String> {
+    let declared = type_of(path, types).map_or(&[][..], |ty| ty.parts);
     let mut files = Vec::new();
     every_file(folder, path, "", &mut files, errors);
     if !files.iter().any(|file| file == CONFIG_FILE) {
@@ -771,7 +904,7 @@ fn clashes(dir: &str, entries: &[FolderEntry], errors: &mut Vec<LoadError>) {
                 file: join(dir, &entry.name),
                 at: ErrorPlace::WholeFile,
                 problem: ContentProblem::new(
-                    "case clash",
+                    CASE_CLASH,
                     format!("{} and {}", join(dir, &first.name), join(dir, &entry.name)),
                     "names unique in their folder ignoring case",
                 ),

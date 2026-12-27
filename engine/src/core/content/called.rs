@@ -86,7 +86,7 @@ impl ThingNames {
 
     /// Whether the folder holds the file of the thing at `path`.
     pub fn holds(&self, path: &str) -> bool {
-        self.folder.version(&fields_file(path)).is_some()
+        self.folder.holds(&fields_file(path))
     }
 
     /// The places in the thing at `path` that players read the names of.

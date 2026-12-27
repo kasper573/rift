@@ -1,6 +1,7 @@
 //! *Save for reuse…*: a saved group made of what is selected, whose first copy takes its place.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use ui::egui::{self, RichText};
 use ui::input::InputField;
 use ui::{dialog, form, theme};
@@ -221,7 +222,7 @@ pub(crate) fn shift_tree(node: &mut SceneNode, dx: f64, dy: f64) {
                 shift_tree(child, dx, dy);
             }
         }
-        SceneNode::Module(module) => module.shift(dx, dy),
+        SceneNode::Module(module) => Arc::make_mut(module).shift(dx, dy),
     }
 }
 

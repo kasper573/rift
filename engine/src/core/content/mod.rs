@@ -40,10 +40,10 @@ pub use bundle::{Bundle, PartSpec, Parts, StoredPart};
 pub use called::PlacesOf;
 pub use check::{RowCheck, RowError};
 pub use files::{
-    CONFIG_FILE, DATA_PART, FileShape, FileType, GameFile, GameFiles, Listing, NOTE_EXTENSION,
-    RULES_FILE, SETTINGS, SETTINGS_FILE, STARTER_DIR, bundle_of, bundle_tables, content_path,
-    default_file, fields_file, fields_text, is_device, list_files, name_of, numbered,
-    opening_comment, parent_of, part_file, shape_of, table_of, valid_name, without_extension,
+    CONFIG_FILE, DATA_PART, FileShape, FileType, GameFile, Listing, NOTE_EXTENSION, RULES_FILE,
+    SETTINGS, SETTINGS_FILE, STARTER_DIR, bundle_of, bundle_tables, content_path, default_file,
+    fields_file, fields_text, is_device, list_files, name_of, numbered, opening_comment, parent_of,
+    part_file, shape_of, table_of, valid_name, without_extension,
 };
 pub use id::{
     ContentId, ContentScope, EnteredContent, enter_content, nearest, rescoped, with_content,

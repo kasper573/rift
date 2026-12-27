@@ -36,7 +36,7 @@ use crate::rows::{is_beside, is_scene};
 use crate::rules;
 use crate::scene_graph;
 use crate::schema::{self, SchemaKind};
-use crate::usages::ContentUsage;
+use crate::usages::{ContentUsage, ContentUsages};
 use crate::views::area;
 use crate::views::area::life::Emptied;
 
@@ -415,7 +415,7 @@ impl Deletion {
         let rows = gone.iter().flat_map(|path| rules::rows_of(project, path));
         let rows: Vec<String> = rows.collect();
         let every: Vec<String> = gone.iter().chain(&rows).cloned().collect();
-        let named = named_from_outside(project, &every).len();
+        let named = named_from_outside(project, &project.usages_now(), &every).len();
         let called = |path: String| {
             let name = thing_name(project, names, &path);
             (path, name)
@@ -455,7 +455,8 @@ fn plan_deletion(
     let gone: Vec<String> = deletion.every().map(str::to_owned).collect();
     let mut lines = false;
     let mut by_file: BTreeMap<&str, Vec<&ContentUsage>> = BTreeMap::new();
-    let usages = named_from_outside(project, &gone);
+    let usages = project.usages_now();
+    let usages = named_from_outside(project, &usages, &gone);
     for usage in &usages {
         by_file.entry(&usage.file).or_default().push(usage);
     }
@@ -500,13 +501,17 @@ fn plan_deletion(
 }
 
 /// Every place outside `gone` that names one of them, but for what is based on one.
-fn named_from_outside<'p>(project: &'p Project, gone: &[String]) -> Vec<&'p ContentUsage> {
+fn named_from_outside<'u>(
+    project: &'u Project,
+    usages: &'u ContentUsages,
+    gone: &'u [String],
+) -> Vec<&'u ContentUsage> {
     let own: HashSet<String> = gone
         .iter()
         .flat_map(|path| project.files.files_of(path))
         .collect();
     gone.iter()
-        .flat_map(|path| project.places_naming(path))
+        .flat_map(|path| usages.outside_of(path, &project.files))
         .filter(|usage| !own.contains(&usage.file) && !bases(usage))
         .collect()
 }

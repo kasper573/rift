@@ -29,7 +29,7 @@ pub(crate) fn follow_input(
         return;
     }
     let own = fields_file(key);
-    for usage in project.usages.of_content(key) {
+    for usage in project.usages_now().of_content(key) {
         // A step that runs a part of a routine says what fills it in as a thing that shares it does.
         let Some(at) = usage.pointer.strip_suffix(field!(RoutineUse, routine)) else {
             continue;

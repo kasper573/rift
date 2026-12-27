@@ -73,7 +73,7 @@ pub(crate) fn move_by(nodes: &mut [SceneNode], by: Offset<Meters>) {
     for node in nodes {
         match node {
             SceneNode::Group(group) => move_by(&mut group.children, by),
-            SceneNode::Module(module) => module.land(|at| exact(at + by)),
+            SceneNode::Module(module) => Arc::make_mut(module).land(|at| exact(at + by)),
         }
     }
 }
@@ -90,7 +90,7 @@ pub(crate) fn raise(nodes: &mut [SceneNode], by: Meters) {
     for node in nodes {
         match node {
             SceneNode::Group(group) => raise(&mut group.children, by),
-            SceneNode::Module(module) => match &mut **module {
+            SceneNode::Module(module) => match Arc::make_mut(module) {
                 AreaModule::Floor(floor) => floor.height = floor.height + by,
                 AreaModule::Building(building) => {
                     building.base = building.base.map(|base| base + by);

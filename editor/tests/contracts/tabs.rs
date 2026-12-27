@@ -242,7 +242,7 @@ fn undo_and_redo_show_the_page_a_step_was_made_on_whichever_page_its_file_has() 
 
     undone_and_done_again(&mut editor, &EditorPage::Interface);
     support::written(&mut editor);
-    editor.close_project();
+    support::close(&mut editor);
 
     let mut again = support::start(&scratch);
     for made_on in [EditorPage::Interface, crier] {
@@ -263,7 +263,7 @@ fn a_game_opens_again_on_the_pages_it_was_left_on() {
     }
     editor.show_tab(0);
     Window::new(1600.0).frame(&mut editor, Vec::new());
-    editor.close_project();
+    support::close(&mut editor);
     assert!(editor.tabs.is_empty());
 
     editor.open_folder(&folder);

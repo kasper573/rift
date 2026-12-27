@@ -55,7 +55,7 @@ fn a_session_is_taken_back_step_by_step_in_the_next_one_to_the_last_byte() {
         ]
     );
     assert!(game.join(made).exists());
-    editor.close_project();
+    support::close(&mut editor);
     let left = bytes_under(&game);
 
     let mut editor = support::start(&scratch);
@@ -70,7 +70,7 @@ fn a_session_is_taken_back_step_by_step_in_the_next_one_to_the_last_byte() {
         support::written(&mut editor);
     }
     assert_same(&bytes_under(&game), &left);
-    editor.close_project();
+    support::close(&mut editor);
     assert_eq!(words(&support::start(&scratch)), said);
 }
 
@@ -211,7 +211,7 @@ fn a_step_is_offered_only_while_its_files_are_as_it_left_them_and_none_before_it
         });
     }
     let said = words(&editor);
-    editor.close_project();
+    support::close(&mut editor);
 
     let orc = game.join(fields_file(&path("npc", "orc")));
     let changed = std::fs::read_to_string(&orc)
@@ -233,7 +233,7 @@ fn a_step_is_offered_only_while_its_files_are_as_it_left_them_and_none_before_it
         changed,
         "what the other program wrote stands"
     );
-    editor.close_project();
+    support::close(&mut editor);
     assert_eq!(words(&support::start(&scratch)), Vec::<String>::new());
 }
 
@@ -259,7 +259,7 @@ fn a_history_that_does_not_read_is_set_aside_and_stops_nothing() {
             let leash = orc["leash"].as_f64().expect("a leash");
             orc["leash"] = json!(leash + 1.0);
         });
-        editor.close_project();
+        support::close(&mut editor);
         assert_eq!(words(&support::start(&scratch)).len(), 1);
     }
 }
@@ -302,7 +302,7 @@ fn a_history_that_names_a_file_outside_the_game_writes_nothing_there() {
 
         let mut editor = support::start(&scratch);
         editor.undo();
-        editor.close_project();
+        support::close(&mut editor);
 
         assert_eq!(
             std::fs::read_to_string(&secret).expect("still there"),
@@ -345,7 +345,7 @@ fn an_edit_never_writes_outside_the_game_through_a_link() {
     std::fs::remove_dir_all(game.join("own")).expect("the folder goes");
     link(outside.path(), &game.join("own"));
     editor.undo();
-    editor.close_project();
+    support::close(&mut editor);
 
     let there: Vec<PathBuf> = bytes_under(outside.path()).into_keys().collect();
     assert_eq!(there, [PathBuf::from("plan.md")]);
@@ -413,7 +413,7 @@ fn with_a_step() -> (tempfile::TempDir, PathBuf) {
     set(&mut editor, &path("npc", "orc"), |orc| {
         orc["leash"] = json!(9.0);
     });
-    editor.close_project();
+    support::close(&mut editor);
     let history = history_of(&scratch);
     (scratch, history)
 }

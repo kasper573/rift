@@ -1,7 +1,8 @@
 //! The game the views draw is brought to its files off the frame. An act changes the files, which is
 //! all its frame pays for; a job works out the whole of what they make the game, and a frame swaps
 //! that in once it is done. One job is under way at a time, always finished and always shown; what
-//! was done meanwhile the next takes up together.
+//! was done meanwhile the next takes up together. It waits for no more than what is in sight: how the
+//! other areas an edit reaches stand, and the scenes of pages behind others, are worked out after it.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -15,10 +16,12 @@ use engine::systems::area::{self, AreaDef, AreaId};
 use rayon::prelude::*;
 
 use super::files::content_holding;
-use super::pictured::{PicturedScenes, ScenesShown};
-use super::{Project, ProjectFiles, SPARE, awaited, drop_in_background};
+use super::naming::{NamedFiles, SceneDone, scene_rows};
+use super::pictured::{PicturedScenes, SceneShown, ScenesToPicture};
+use super::{Project, ProjectFiles, SPARE, awaited, background, drop_in_background};
 
 static FOLLOWING: WorkKind = WorkKind::new("Taking in the edit", WorkStep::Standing);
+static CATCHING_UP: WorkKind = WorkKind::new("Standing the other areas", WorkStep::Refining);
 
 /// The content of the game with the files it holds the game of.
 #[derive(Clone)]
@@ -34,52 +37,51 @@ pub(super) struct GameHeld {
 
 /// What the views draw next, all of it worked out.
 pub(super) struct GameBrought {
+    named: NamedFiles,
     /// The game, with its content laid out with the practice ground every stage stands on: every id
     /// of the one stands for the same in the other. None where the one in hand is of the files.
     game: Option<(GameHeld, Content)>,
+    /// The scenes in sight that weren't pictured of it yet.
     pictured: PicturedScenes,
 }
 
 /// What the views draw next is worked out from.
 struct Bringing {
-    from: BroughtFrom,
-    scenes: ScenesShown,
+    named: NamedFiles,
+    files: ProjectFiles,
+    reader: Arc<FolderReader>,
+    scenes_done: Vec<SceneDone>,
+    /// None where no load made a game yet.
+    from: Option<BroughtFrom>,
+    scenes: ScenesToPicture,
 }
 
 enum BroughtFrom {
     /// A game some files have changed since.
     Before(Box<GameBefore>),
-    /// The game in hand, which is of the files: its content with the practice ground, and the
-    /// pictures made of that.
-    InHand(Content, PicturedScenes),
+    /// The game in hand, which is of the files: its content with the practice ground.
+    InHand(Content),
 }
 
 struct GameBefore {
     held: GameHeld,
-    /// The content the views draw until then.
-    drawn: Option<Content>,
-    files: ProjectFiles,
     /// The files that hold something else than the content does.
     changed: Vec<String>,
-    reader: Arc<FolderReader>,
     /// The rows of the files that were read already.
     read: Vec<WholeRow>,
 }
 
 impl Project {
-    /// Has the game in hand brought to the files as they stand, by a job begun once all that is
-    /// done this frame is done, or once the job under way is.
-    pub(super) fn bring(&mut self) {
-        self.to_bring = true;
-    }
-
     /// Takes in what a job has worked out, where one is done, and begins the next where it is due.
     pub(crate) fn poll_bringing(&mut self) {
         self.take_brought(Handoff::AsDone);
         self.begin_bringing();
+        self.take_caught_up();
+        self.begin_catching_up();
     }
 
-    /// Waits until the game in hand is what the files as they stand make it.
+    /// Waits until the game in hand is what the files as they stand make it, and what is in sight is
+    /// pictured of it.
     pub fn finish_following(&mut self) {
         self.begin_bringing();
         while self.take_brought(Handoff::NextFrame) {
@@ -94,10 +96,18 @@ impl Project {
         }
     }
 
-    /// Whether the game in hand is yet to be brought to the files, or to have the scenes the views
-    /// show pictured.
+    /// Whether the game in hand is yet to be brought to the files, or to have the scenes in sight
+    /// pictured.
     pub fn following(&self) -> bool {
-        self.to_bring || self.bringing.is_some()
+        self.bringing.is_some() || self.is_behind()
+    }
+
+    fn is_behind(&self) -> bool {
+        let is_of = |held: &ProjectFiles| held.revision() == self.files.revision();
+        self.from_loaded
+            || !is_of(&self.named)
+            || self.followed.as_ref().is_some_and(|held| !is_of(held))
+            || (self.staged.is_some() && self.unpictured_in_sight().next().is_some())
     }
 
     fn begin_bringing(&mut self) {
@@ -110,16 +120,39 @@ impl Project {
     }
 
     fn next_bringing(&mut self) -> Option<Bringing> {
-        if !std::mem::take(&mut self.to_bring) {
+        if !self.is_behind() {
+            return None;
+        }
+        let from = self.brought_from();
+        let scenes = match &from {
+            None => Vec::new(),
+            Some(BroughtFrom::InHand(_)) => to_picture(self.unpictured_in_sight()),
+            Some(BroughtFrom::Before(_)) => {
+                to_picture(self.scenes_shown.iter().filter(|(_, shown)| shown.in_sight))
+            }
+        };
+        let named = self.named_files();
+        if matches!(from, None | Some(BroughtFrom::InHand(_)))
+            && scenes.is_empty()
+            && self.files.changed_since(&named.files).is_empty()
+        {
+            self.name_as(NamedFiles {
+                files: self.files.clone(),
+                ..named
+            });
             return None;
         }
         Some(Bringing {
-            from: self.brought_from()?,
-            scenes: self.scenes_shown.clone(),
+            named,
+            files: self.files.clone(),
+            reader: self.reader(),
+            scenes_done: self.scenes_done.clone(),
+            from,
+            scenes,
         })
     }
 
-    /// What the views draw next is worked out from: nothing where they draw all of it already.
+    /// What the views draw next is worked out from: none where no load made a game yet.
     fn brought_from(&mut self) -> Option<BroughtFrom> {
         let from_loaded = std::mem::take(&mut self.from_loaded);
         let held = if from_loaded {
@@ -128,22 +161,17 @@ impl Project {
             self.game_held()
         }?;
         let mut changed = self.files.changed_since(&held.files);
-        changed.extend(held.behind.iter().cloned());
         if changed.is_empty() && !from_loaded {
             self.followed = Some(self.files.clone());
-            let lacks = !self.pictured.hold(&self.scenes_shown);
-            let staged = self.staged.clone().filter(|_| lacks)?;
-            return Some(BroughtFrom::InHand(staged, self.pictured.clone()));
+            return self.staged.clone().map(BroughtFrom::InHand);
         }
+        changed.extend(held.behind.iter().cloned());
         let reader = self.reader();
         let things = changed.iter().flat_map(|file| reader.read_from(file));
         let read = self.typed.held(&self.files, &things.collect());
         Some(BroughtFrom::Before(Box::new(GameBefore {
             held,
-            drawn: self.content.clone(),
-            files: self.files.clone(),
             changed,
-            reader,
             read,
         })))
     }
@@ -166,9 +194,14 @@ impl Project {
 
     /// Has the views draw `brought` from this frame on.
     fn hold(&mut self, brought: GameBrought) {
-        let GameBrought { game, pictured } = brought;
-        drop_in_background(std::mem::replace(&mut self.pictured, pictured));
+        let GameBrought {
+            named,
+            game,
+            pictured,
+        } = brought;
+        self.name_as(named);
         let Some((held, staged)) = game else {
+            self.pictured.take_in(pictured, &self.scenes_shown);
             return;
         };
         let GameHeld {
@@ -192,11 +225,59 @@ impl Project {
             self.content.replace(content),
             self.staged.replace(staged),
             self.followed.replace(files),
+            std::mem::replace(&mut self.pictured, pictured),
         );
         drop_in_background(replaced);
         self.behind = behind;
         self.content_generation += 1;
         self.generation += 1;
+    }
+
+    fn take_caught_up(&mut self) {
+        let Some(task) = self.catching_up.take() else {
+            return;
+        };
+        match Handoff::AsDone.take(task) {
+            Ok(CaughtUp { of, game, pictured }) => {
+                // What was brought in hand since is caught up with by itself.
+                if self.staged.as_ref().is_some_and(|staged| staged.is(&of)) {
+                    let (content, staged) = game;
+                    drop_in_background((
+                        self.content.replace(content),
+                        self.staged.replace(staged),
+                    ));
+                    self.pictured.take_in(pictured, &self.scenes_shown);
+                }
+            }
+            Err(task) => self.catching_up = Some(task),
+        }
+    }
+
+    /// Has what no view in sight waits for worked out of the game in hand, once nothing in sight waits.
+    fn begin_catching_up(&mut self) {
+        if self.catching_up.is_some() || self.following() {
+            return;
+        }
+        let Some((content, staged)) = self.content.clone().zip(self.staged.clone()) else {
+            return;
+        };
+        let areas: Vec<AreaId> = area::behind(&content).collect();
+        let scenes = to_picture(self.unpictured());
+        if areas.is_empty() && scenes.is_empty() {
+            return;
+        }
+        let caught_up = move |off: &OffFrame| {
+            let content = standing_again(&content, &areas, off);
+            let of = staged;
+            let staged = with_practice_ground(&content, off);
+            CaughtUp {
+                pictured: PicturedScenes::of(&staged, scenes, off),
+                game: (content, staged),
+                of,
+            }
+        };
+        let task = self.work.work_out_on(background(), &CATCHING_UP, caught_up);
+        self.catching_up = Some(task);
     }
 
     fn game_held(&self) -> Option<GameHeld> {
@@ -221,31 +302,63 @@ impl Project {
 /// What the views draw next being worked out, until a frame takes it in.
 pub(super) type BringingTask = WorkTask<GameBrought>;
 
+/// The game in hand with all of it standing, and the scenes of pages behind others pictured of it.
+pub(super) struct CaughtUp {
+    /// The content in hand it was worked out of, with the practice ground.
+    of: Content,
+    game: (Content, Content),
+    pictured: PicturedScenes,
+}
+
+pub(super) type CatchingUpTask = WorkTask<CaughtUp>;
+
 impl Bringing {
     fn brought(self, off: &OffFrame) -> GameBrought {
-        let (game, staged, known) = match self.from {
-            BroughtFrom::Before(before) => {
-                let held = before.followed(off);
+        let Bringing {
+            named,
+            files,
+            reader,
+            scenes_done,
+            from,
+            scenes,
+        } = self;
+        let (named, scenes_named) = named.followed(&reader, &files, &scenes_done);
+        let (game, staged) = match from {
+            Some(BroughtFrom::Before(mut before)) => {
+                let held = &before.held;
+                let game = (&held.content, &held.behind);
+                let rows = scene_rows(game, (&held.files, &files), &scenes_done, &scenes_named);
+                before.read.extend(rows);
+                let mut held = before.followed(&reader, files, off);
+                let in_sight = scenes.iter();
+                let in_sight =
+                    in_sight.filter_map(|(bundle, _)| held.content.by_path::<AreaDef>(bundle));
+                held.content = standing_again(&held.content, &in_sight.collect::<Vec<_>>(), off);
                 let staged = with_practice_ground(&held.content, off);
-                (Some(held), staged, PicturedScenes::default())
+                (Some(held), staged)
             }
-            BroughtFrom::InHand(staged, known) => (None, staged, known),
+            Some(BroughtFrom::InHand(staged)) => (None, staged),
+            None => {
+                return GameBrought {
+                    named,
+                    game: None,
+                    pictured: PicturedScenes::default(),
+                };
+            }
         };
         GameBrought {
-            pictured: known.of(&staged, self.scenes, off),
+            named,
+            pictured: PicturedScenes::of(&staged, scenes, off),
             game: game.map(|held| (held, staged)),
         }
     }
 }
 
 impl GameBefore {
-    fn followed(self, off: &OffFrame) -> GameHeld {
+    fn followed(self, reader: &FolderReader, files: ProjectFiles, off: &OffFrame) -> GameHeld {
         let GameBefore {
             held,
-            drawn,
-            files,
             changed,
-            reader,
             read,
         } = self;
         let (content, behind) = if changed.is_empty() {
@@ -262,9 +375,6 @@ impl GameBefore {
             };
             (content, changed.into_iter().filter(is_left).collect())
         };
-        if let Some(drawn) = drawn {
-            stand_as_before(&drawn, &content);
-        }
         GameHeld {
             content,
             files,
@@ -274,15 +384,16 @@ impl GameBefore {
     }
 }
 
-/// Has every area that `was` had standing stand in `content` too, so no view that asks for one works
-/// it out.
-fn stand_as_before(was: &Content, content: &Content) {
-    let ids: Vec<AreaId> = content.ids::<AreaDef>().collect();
-    let stood = |id: &AreaId| {
-        let before = was.by_path::<AreaDef>(id.path(content));
-        before.is_some_and(|before| area::has_stood(was, before))
-    };
-    ids.into_par_iter().filter(stood).for_each(|id| {
-        area::loaded(content, id);
+fn to_picture<'s>(scenes: impl Iterator<Item = (&'s String, &'s SceneShown)>) -> ScenesToPicture {
+    scenes
+        .map(|(bundle, shown)| (bundle.clone(), shown.hidden.clone()))
+        .collect()
+}
+
+/// `content` with `areas` standing as it has them.
+fn standing_again(content: &Content, areas: &[AreaId], _: &OffFrame) -> Content {
+    areas.par_iter().for_each(|area| {
+        area::loaded(content, *area);
     });
+    content.clone()
 }

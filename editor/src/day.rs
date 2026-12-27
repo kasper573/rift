@@ -286,7 +286,7 @@ pub(crate) fn uses(project: &Project) -> Vec<TimeUse> {
             let file = scene_file(&path);
             scene::walk(nodes, &mut |pointer, node, _| {
                 if let SceneNode::Module(node) = node
-                    && let Ok(json) = reader.to_json(node)
+                    && let Ok(json) = reader.to_json(&**node)
                 {
                     uses.extend(named_in(
                         &reader,

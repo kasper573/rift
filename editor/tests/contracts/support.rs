@@ -222,6 +222,12 @@ pub fn written(editor: &mut Editor) -> &mut Project {
     project
 }
 
+/// Closes the open game, everything done to it being on disk then.
+pub fn close(editor: &mut Editor) {
+    editor.close_project();
+    editor.finish_busy();
+}
+
 /// An editor started anew on the game `scratch` holds, as its user starts one: with the settings
 /// and the undo history they left.
 pub fn start(scratch: &tempfile::TempDir) -> Editor {

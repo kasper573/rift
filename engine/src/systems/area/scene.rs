@@ -29,11 +29,12 @@ pub const SCENE: PartSpec = PartSpec::File {
 /// Groups of a scene nest at most this deep.
 pub const MAX_GROUP_DEPTH: usize = 16;
 
-/// One node of a scene. A group only sorts what it holds; every other node is a module.
+/// One node of a scene. A group only sorts what it holds; every other node is a module, which the
+/// scenes an edit leads through share as long as none changes it.
 #[derive(Clone)]
 pub enum SceneNode {
     Group(SceneGroup),
-    Module(Box<AreaModule>),
+    Module(Arc<AreaModule>),
 }
 
 #[derive(Clone, Default)]
@@ -44,7 +45,7 @@ pub struct SceneGroup {
 
 impl SceneNode {
     pub fn module(module: AreaModule) -> SceneNode {
-        SceneNode::Module(Box::new(module))
+        SceneNode::Module(Arc::new(module))
     }
 
     /// The module the node is: none for a group.
@@ -57,7 +58,7 @@ impl SceneNode {
 
     pub fn as_module_mut(&mut self) -> Option<&mut AreaModule> {
         match self {
-            SceneNode::Module(module) => Some(module),
+            SceneNode::Module(module) => Some(Arc::make_mut(module)),
             SceneNode::Group(_) => None,
         }
     }
@@ -81,7 +82,7 @@ impl SceneNode {
     pub fn name_mut(&mut self) -> &mut Option<String> {
         match self {
             SceneNode::Group(group) => &mut group.name,
-            SceneNode::Module(module) => module.name_mut(),
+            SceneNode::Module(module) => Arc::make_mut(module).name_mut(),
         }
     }
 }

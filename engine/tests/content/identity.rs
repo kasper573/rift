@@ -154,16 +154,13 @@ fn a_reader_and_a_load_follow_an_identity_edited_in_place() {
     let apple = path("item", "apple");
     let changed = [apple.clone()];
     let first = reader(&before);
-    let reread = first.rereading(Arc::new(after.folder()), &changed);
+    let reread = first.reading(Arc::new(after.folder()), &changed);
     let anew = reader(&after);
-    let listed = first.listed_again(Arc::new(after.folder()), &changed);
     let id = |reader: &FolderReader| reader.id_of::<ItemDef>(&apple).expect("the apple");
-    for (how, reader) in [("reread", &reread), ("listed again", &listed)] {
-        let known_as = reader.scope().identity_at(&apple);
-        assert_eq!(known_as, Some("zinc.item.json"), "{how}");
-        assert_eq!(known_as, anew.scope().identity_at(&apple), "{how}");
-        assert_eq!(id(reader), id(&first), "{how}: its id stays its own");
-    }
+    let goes_by = reread.scope().identity_at(&apple);
+    assert_eq!(goes_by, Some("zinc.item.json"));
+    assert_eq!(goes_by, anew.scope().identity_at(&apple));
+    assert_eq!(id(&reread), id(&first), "its id stays its own");
 
     let naming = |game: Game| {
         game.memory("tried", "never").item("chest", plain()).quest(

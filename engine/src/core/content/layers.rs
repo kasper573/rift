@@ -138,7 +138,7 @@ impl LayerFile {
 fn states_nothing(folder: &dyn ContentFolder, file: &str) -> bool {
     let there = |path: &str, shape: FileShape| {
         let mut files = shape.extensions().iter();
-        files.any(|ext| folder.version(&format!("{path}.{ext}")).is_some())
+        files.any(|ext| folder.holds(&format!("{path}.{ext}")))
     };
     may_be_left_out(file)
         && without_extension(file)

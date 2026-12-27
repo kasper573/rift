@@ -48,11 +48,11 @@ pub struct ProjectFiles {
     vouched: Option<Arc<Vouched>>,
 }
 
-/// The files of a copy that loaded whole, by their stamps there, with their hashes, and the parts
-/// its bundles held: what the folder vouches for to the loader while a file keeps its stamp, and
-/// a bundle the parts it held.
+/// The files of a copy that loaded whole, with their hashes, and the parts its bundles held: what the
+/// folder vouches for to the loader while a file is as it was there, and a bundle holds what it held.
 pub(crate) struct Vouched {
-    files: HashMap<String, (FileStamp, FileHash)>,
+    entries: OrdMap<String, Entry>,
+    hashes: HashMap<String, FileHash>,
     parts: BundlePartLists,
 }
 
@@ -64,15 +64,17 @@ impl Vouched {
         parts: &BundlePartLists,
     ) -> Vouched {
         Vouched {
-            parts: BundlePartLists(parts.0.clone()),
-            files: hashes
-                .0
-                .iter()
-                .filter_map(|(file, hash)| {
-                    Some((file.clone(), (sound.stamp_of(file)?, hash.clone())))
-                })
+            entries: sound.entries.clone(),
+            hashes: (hashes.0.iter())
+                .map(|(file, hash)| (file.clone(), hash.clone()))
                 .collect(),
+            parts: BundlePartLists(parts.0.clone()),
         }
+    }
+
+    /// The hash of the file at `path`, where `entry` is what stood there.
+    fn hash(&self, path: &str, entry: &Entry) -> Option<&FileHash> {
+        (self.entries.get(path) == Some(entry)).then(|| self.hashes.get(path))?
     }
 }
 
@@ -364,15 +366,6 @@ impl ProjectFiles {
         changed
     }
 
-    /// Whether the bytes of the file at `path` are there to be read, rather than still to be made of
-    /// what an edit put there.
-    pub(crate) fn is_written(&self, path: &str) -> bool {
-        match self.entries.get(path) {
-            Some(Entry::Edited(edited)) => edited.make.is_none() || edited.bytes.get().is_some(),
-            _ => true,
-        }
-    }
-
     /// The hash of the file at `path` as it stands, worked out when it is first asked for, on
     /// whatever thread asks.
     pub(crate) fn later_hash(&self, path: &str) -> LaterHash {
@@ -410,15 +403,25 @@ impl ProjectFiles {
         }
     }
 
-    /// Vouches to the loader for `vouched`, wherever these files hold them still.
-    pub(crate) fn vouch(&mut self, vouched: Arc<Vouched>) {
-        self.vouched = Some(vouched);
+    /// Vouches to the loader for `vouched`, wherever these files hold them still, and gives what was
+    /// vouched for before.
+    pub(crate) fn vouch(&mut self, vouched: Arc<Vouched>) -> Option<Arc<Vouched>> {
+        self.vouched.replace(vouched)
     }
 
     /// Which change the files are at: files at the same revision hold the same, whichever copy
     /// they are, so what is worked out from them keeps while it stays.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// These, taken up again after what came of them was given up: a change of its own, later than
+    /// any before.
+    pub(crate) fn put_back(&self) -> ProjectFiles {
+        ProjectFiles {
+            revision: next_revision(),
+            ..self.clone()
+        }
     }
 
     /// Which change the files are at, told apart from an earlier one.
@@ -552,14 +555,7 @@ impl ProjectFiles {
     /// Every file and kept folder whose bytes may differ from those `before` holds: an edit, or a
     /// file taken from disk. It costs what changed, however many files are alike.
     pub fn changed_since(&self, before: &ProjectFiles) -> Vec<String> {
-        before
-            .entries
-            .diff(&self.entries)
-            .map(|change| match change {
-                DiffItem::Add(path, _) | DiffItem::Remove(path, _) => path.clone(),
-                DiffItem::Update { new: (path, _), .. } => path.clone(),
-            })
-            .collect()
+        changed_among(&before.entries, &self.entries)
     }
 
     /// Whether the file or kept folder at `path` differs from what is on disk.
@@ -679,12 +675,10 @@ impl ProjectFiles {
     /// ever worked it out.
     pub(crate) fn known_hash(&self, path: &str, file: DiskFile) -> Option<String> {
         self.cache.hashes.get(&(path.to_owned(), file)).or_else(|| {
-            let (stamp, hash) = self.vouched.as_ref()?.files.get(path)?;
-            match self.entries.get(path)? {
-                Entry::OnDisk {
-                    stamp: now,
-                    file: at,
-                } if now == stamp && *at == file => Some(hash.hash.clone()),
+            let entry = self.entries.get(path)?;
+            let hash = self.vouched.as_ref()?.hash(path, entry)?;
+            match entry {
+                Entry::OnDisk { file: at, .. } if *at == file => Some(hash.hash.clone()),
                 _ => None,
             }
         })
@@ -741,8 +735,13 @@ impl ContentFolder for ProjectFiles {
     }
 
     fn checked(&self, file: &str) -> Option<FileHash> {
-        let (stamp, hash) = self.vouched.as_ref()?.files.get(file)?;
-        (self.stamp_of(file) == Some(*stamp)).then(|| hash.clone())
+        let entry = self.entries.get(file)?;
+        self.vouched.as_ref()?.hash(file, entry).cloned()
+    }
+
+    fn changed_since_checked(&self) -> Option<Vec<String>> {
+        let vouched = self.vouched.as_ref()?;
+        Some(changed_among(&vouched.entries, &self.entries))
     }
 
     fn checked_parts(&self, bundle: &str, parts: &FileHash) -> bool {
@@ -759,6 +758,19 @@ impl ContentFolder for ProjectFiles {
             Entry::OnDisk { file: on_disk, .. } => Some(on_disk.version()),
         }
     }
+
+    fn holds(&self, file: &str) -> bool {
+        (self.entries.get(file)).is_some_and(|entry| !matches!(entry, Entry::Folder))
+    }
+}
+
+/// Every path whose entry differs between `were` and `now`.
+fn changed_among(were: &OrdMap<String, Entry>, now: &OrdMap<String, Entry>) -> Vec<String> {
+    let changed = were.diff(now).map(|change| match change {
+        DiffItem::Add(path, _) | DiffItem::Remove(path, _) => path.clone(),
+        DiffItem::Update { new: (path, _), .. } => path.clone(),
+    });
+    changed.collect()
 }
 
 /// Entries alike hold the same bytes; entries unalike may still hold the same.

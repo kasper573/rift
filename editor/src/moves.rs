@@ -82,7 +82,11 @@ pub(crate) fn free_path_among(
     leaving: &[String],
     arriving: &[String],
 ) -> String {
-    let mut taken = names_in(files, folder, leaving);
+    let (stem, rest) = file
+        .split_once('.')
+        .map_or((file, ""), |(stem, rest)| (stem, rest));
+    let base = unnumbered(stem, '_');
+    let mut taken = names_beginning(files, folder, base, leaving);
     taken.extend(
         arriving
             .iter()
@@ -96,10 +100,6 @@ pub(crate) fn free_path_among(
     if !taken.contains(&file.to_lowercase()) {
         return at(file);
     }
-    let (stem, rest) = file
-        .split_once('.')
-        .map_or((file, ""), |(stem, rest)| (stem, rest));
-    let base = unnumbered(stem, '_');
     let dot = if rest.is_empty() { "" } else { "." };
     (2..)
         .map(|n| format!("{base}_{n}{dot}{rest}"))
@@ -139,7 +139,8 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Cont
     let files = &project.files;
     let mut edit = ContentEdit::new(label);
     edit.moves = moves.to_vec();
-    let named = named_inside(&project.usages, moves);
+    let usages = project.usages_now();
+    let named = named_inside(&usages, moves);
     rewrite_named(project, &mut edit, &named)?;
     rewrite_models(project, &mut edit, &named, moves);
     let reader = project.reader();
@@ -202,10 +203,10 @@ pub(crate) fn point_there(editor: &mut Editor) {
 
 fn repoint_named(editor: &mut Editor, moved: &[MovedOutside]) -> Result<(), String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let usages = project.usages_now();
     let named: Vec<(&ContentUsage, String, String)> = moved
         .iter()
         .flat_map(|step| {
-            let usages = &project.usages;
             usages
                 .of_content(&step.from)
                 .iter()
@@ -513,13 +514,22 @@ fn named_inside<'u>(
     named
 }
 
-fn names_in(files: &ProjectFiles, folder: &str, leaving: &[String]) -> HashSet<String> {
+/// The names in `folder` that begin with `begins`, ignoring case, in lower case.
+fn names_beginning(
+    files: &ProjectFiles,
+    folder: &str,
+    begins: &str,
+    leaving: &[String],
+) -> HashSet<String> {
     let prefix = match folder {
         "" => String::new(),
         folder => folder_entry(folder),
     };
-    files
-        .paths_under(&prefix)
+    let index = files.index();
+    let there = index.children.get(folder).into_iter().flatten();
+    there
+        .filter(|path| begins_alike(file_name(path), begins))
+        .flat_map(|path| files.paths_under(path))
         .filter(|entry| {
             !leaving
                 .iter()
@@ -534,4 +544,10 @@ fn names_in(files: &ProjectFiles, folder: &str, leaving: &[String]) -> HashSet<S
         .filter(|name| !name.is_empty())
         .map(str::to_lowercase)
         .collect()
+}
+
+fn begins_alike(name: &str, begins: &str) -> bool {
+    let mut name = name.chars().flat_map(char::to_lowercase);
+    let mut begins = begins.chars().flat_map(char::to_lowercase);
+    begins.all(|letter| name.next() == Some(letter))
 }

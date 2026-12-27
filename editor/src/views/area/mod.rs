@@ -119,7 +119,9 @@ use crate::app::Editor;
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
 use crate::keymap::EditorKey;
 use crate::names::Naming;
-use crate::project::{AreaCameraState, FilesStep, PicturedScene, RowSelection, ScenesShown};
+use crate::project::{
+    AreaCameraState, FilesStep, PicturedScene, RowSelection, SceneShown, ScenesShown,
+};
 use crate::shown;
 use crate::tabs::EditorPage;
 use crate::user::SceneRows;
@@ -489,21 +491,21 @@ impl AreaViews {
     }
 }
 
-/// The scenes the views show: those of the pages open, and whichever else was asked for since this was
-/// last told.
+/// The scenes the views show: those drawn since this was last told, which are in sight, and those of
+/// the other pages open.
 pub(crate) fn scenes_shown(editor: &mut Editor) -> ScenesShown {
     let open: HashSet<&str> = editor.tabs.pages().filter_map(EditorPage::scene).collect();
     let views = editor.views.area.views.values_mut();
     let shown = views.filter_map(|view| {
-        let asked = std::mem::take(&mut view.asked);
-        (asked || open.contains(view.bundle.as_str())).then(|| view.bundle.clone())
+        let in_sight = std::mem::take(&mut view.asked);
+        (in_sight || open.contains(view.bundle.as_str())).then(|| (view.bundle.clone(), in_sight))
     });
-    let bundles: Vec<String> = shown.collect();
-    let hidden = |bundle: String| {
+    let shown: Vec<(String, bool)> = shown.collect();
+    let shown = shown.into_iter().map(|(bundle, in_sight)| {
         let hidden = flagged_rows(editor, &bundle).hidden;
-        (bundle, hidden)
-    };
-    bundles.into_iter().map(hidden).collect()
+        (bundle, SceneShown { hidden, in_sight })
+    });
+    shown.collect()
 }
 
 /// How much of the ground round what a saved group holds is seen as it opens.

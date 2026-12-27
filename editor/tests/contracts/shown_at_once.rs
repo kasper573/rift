@@ -15,7 +15,7 @@ use editor::views::area::brush::{Brush, PlayedOn, SculptMode, Stroke, StrokeKind
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind, ReadyCard};
 use editor::views::area::viewport::Request;
-use editor::views::area::{AreaSnapshot, nodes, view_key};
+use editor::views::area::{AreaSnapshot, nodes, scene_tree, view_key};
 use editor::views::preview_face::PreviewFace;
 use editor::views::prop;
 use engine::core::content::{
@@ -31,7 +31,10 @@ use engine::systems::actor::BodyDef;
 use engine::systems::actor::appearance::BodySize;
 use engine::systems::area::prop::{PropDef, PropLight, PropPlacement, Scatter};
 use engine::systems::area::scene::scene_file;
-use engine::systems::area::{AreaDef, AreaModule, AreaPlace, LaidModule, TerrainDef, WeatherDef};
+use engine::systems::area::thing::Thing;
+use engine::systems::area::{
+    self, AreaDef, AreaModule, AreaPlace, LaidModule, TerrainDef, WeatherDef,
+};
 use engine::systems::build::building::{BuildingDressing, DressedBy};
 use engine::systems::build::{BuildingDef, FloorDef, WallDef};
 use engine::systems::combat::damage_type::DamageTypeDef;
@@ -780,6 +783,42 @@ fn a_run_of_edits_shows_as_it_goes_on_each_time_whole() {
     }
 }
 
+/// What an area comes to name in one change shows in it as that changes from then on, whatever else is
+/// changed of the area before the first shows.
+#[test]
+fn what_an_area_comes_to_name_amid_other_changes_shows_there_as_it_changes_after() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut at = 0;
+    let game = village().prop("cart", box_footprint(1.0, 1.0));
+    let game = game.edit_scene(support::AREA, |scene| {
+        let scene = scene.as_array_mut().expect("a scene of nodes");
+        at = scene.len();
+        scene.extend([20.0, 24.0].map(|x| {
+            json!({ "type": "thing", "prop": path("prop", BARREL), "at": { "x": x, "y": 20.0 } })
+        }));
+    });
+    let mut editor = support::open(game, &scratch);
+    support::shown(&mut editor, &area());
+    let cart = id_of::<PropDef>(&editor, "cart");
+    let change_thing = |editor: &mut Editor, at: usize, change: &dyn Fn(&mut Thing)| {
+        change_module(editor, &format!("/{at}"), |module| match module {
+            AreaModule::Thing(thing) => change(thing),
+            other => panic!("a thing: {:?}", other.kind()),
+        });
+    };
+
+    change_thing(&mut editor, at, &|thing| thing.prop = Some(cart));
+    change_thing(&mut editor, at + 1, &|thing| thing.at.y = 24.0);
+    support::shown(&mut editor, &area());
+    rewrite(&mut editor, &path("prop", "cart"), |text| {
+        let mut cart: Value = serde_json::from_str(&text).expect("json");
+        cart["footprint"] = box_footprint(3.0, 3.0);
+        cart.to_string()
+    });
+    support::shown(&mut editor, &area());
+    holds_what_a_load_does(&editor, "what the area names wider");
+}
+
 /// How many use a thing is told on its page as soon as one more does.
 #[test]
 fn what_uses_a_thing_is_told_on_its_page_before_the_game_has_loaded_with_it() {
@@ -916,6 +955,127 @@ fn a_thing_renamed_or_moved_is_so_at_once_and_back_where_it_was_once_a_load_refu
         assert!(held(&editor, &crier) && !held(&editor, &to), "{what}: back");
         assert_eq!(page(&editor), Some(crier.clone()), "{what}: and its page");
     }
+}
+
+/// A scene shown otherwise only while the game is being worked out is pictured as it is shown in the
+/// end: with a row that was hidden for a moment, and whole though its page was closed meanwhile.
+#[test]
+fn a_scene_shown_otherwise_for_a_moment_is_pictured_as_it_is_shown_after() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(yard(), &scratch);
+    let barrels = |editor: &mut Editor| {
+        let view = support::shown(editor, &area());
+        view.picture.area.placed_props().count()
+    };
+    let there = barrels(&mut editor);
+    let hides =
+        |editor: &mut Editor| scene_tree::toggle_hidden(editor, &area(), &["/0".to_owned()]);
+    let begin = |editor: &mut Editor| {
+        editor.follow_files();
+        let project = editor.project.as_ref().expect("a project");
+        assert!(project.following(), "it is being worked out");
+    };
+
+    hides(&mut editor);
+    AreaSnapshot::for_bundle(&mut editor, &area());
+    begin(&mut editor);
+    hides(&mut editor);
+    assert_eq!(barrels(&mut editor), there, "the row is shown again");
+
+    // Nothing draws it from the second of these frames on.
+    editor.follow_files();
+    let barrel = path("prop", BARREL);
+    assert!(changed(&mut editor, &barrel, |barrel: &mut PropDef| {
+        barrel.light = Some(PropLight::starting(Rgb::WHITE, Pos::origin(), Meters(1.0)));
+    }));
+    begin(&mut editor);
+    assert_eq!(barrels(&mut editor), there, "the page is open again");
+}
+
+/// An edit is drawn before the areas it reaches have stood again with it, but for the one in sight.
+/// They do once nothing in sight waits, and hold what a load does then.
+#[test]
+fn an_edit_shows_before_the_areas_out_of_sight_have_stood_with_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(village(), &scratch);
+    let barrel = path("prop", BARREL);
+    let widen = |editor: &mut Editor, side: f64| {
+        rewrite(editor, &barrel, |text| {
+            let mut barrel: Value = serde_json::from_str(&text).expect("json");
+            barrel["footprint"] = box_footprint(side, side);
+            barrel.to_string()
+        });
+    };
+    let waits = |editor: &Editor| {
+        let content = editor
+            .project
+            .as_ref()
+            .and_then(|project| project.content.as_ref());
+        area::behind(content.expect("content")).next().is_some()
+    };
+
+    widen(&mut editor, 2.0);
+    assert!(waits(&editor), "it is drawn without waiting for the area");
+    support::come(&editor.work.clone(), "the area as the edit has it", || {
+        editor.poll_project();
+        (!waits(&editor)).then_some(())
+    });
+    holds_what_a_load_does(&editor, "the barrel's outline");
+
+    support::shown(&mut editor, &area());
+    widen(&mut editor, 3.0);
+    assert!(!waits(&editor), "the area in sight shows it with the rest");
+}
+
+/// An edit a load refuses while it is still being taken in isn't what is drawn in the end, and one
+/// the game is closed amid is in the game opened next.
+#[test]
+fn an_edit_refused_or_closed_on_while_it_is_taken_in_ends_as_the_files_do() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let beast = json!({ "name": "Wolf", "look": { "body": path("body", "beast") } });
+    let game = support::large_game().body("beast", 1.0);
+    let mut editor = support::open(game.npc("wolf", 20.0, beast), &scratch);
+    let wolf = path("npc", "wolf");
+    let called = |editor: &Editor| {
+        let content = editor
+            .project
+            .as_ref()
+            .and_then(|project| project.content.as_ref());
+        let content = content.expect("content");
+        let creature = content.by_path::<NpcDef>(&wolf).expect("the wolf");
+        creature.get(content).name.to_string()
+    };
+    let rename = |editor: &mut Editor, name: &str| {
+        assert!(changed(editor, &wolf, |wolf: &mut NpcDef| wolf.name = name.into()));
+        editor.poll_project();
+        assert!(editor.project.as_ref().expect("a project").following());
+    };
+    let named = called(&editor);
+    let scene = scene_file(&area());
+    let nodes = support::files(&mut editor).json_owned(&scene);
+    let mut nodes = nodes.expect("the scene reads");
+    let unread = json!({ "type": "no such module" });
+    nodes.as_array_mut().expect("nodes").insert(0, unread);
+    let mut broken = ContentEdit::new("Break the scene");
+    broken.write(scene, json_bytes(&nodes));
+    editor
+        .try_apply(broken)
+        .expect("too large to check on a frame");
+    rename(&mut editor, "Refused");
+    support::settled(&mut editor);
+    assert_eq!(
+        called(&editor),
+        named,
+        "taken back with what it was made on"
+    );
+
+    rename(&mut editor, "Grey wolf");
+    editor.close_project();
+    assert!(editor.project.is_some(), "it is saved beside the frames");
+    editor.finish_busy();
+    assert!(editor.project.is_none());
+    drop(editor);
+    assert_eq!(called(&support::reopen(&scratch)), "Grey wolf");
 }
 
 /// Edits made faster than a view can be brought to them never hold it up: what was begun for one is

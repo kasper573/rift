@@ -258,7 +258,7 @@ pub(crate) fn finish_close(editor: &mut Editor, then: CloseThen) {
     match then {
         CloseThen::Quit => {
             editor.close_project();
-            editor.quit = true;
+            editor.when_idle("Closing the game", |editor| editor.quit = true);
         }
         CloseThen::Close => editor.close_project(),
         CloseThen::Open(folder) => editor.open_folder(&folder),

@@ -902,6 +902,13 @@ pub trait ContentFolder: Send + Sync {
         None
     }
 
+    /// Every file that came, went or changed since the folder loaded whole as this build's loader
+    /// checked it, which vouches for all it held but these. None where only asking the folder of
+    /// each file tells.
+    fn changed_since_checked(&self) -> Option<Vec<String>> {
+        None
+    }
+
     /// Notes that this build's loader checked each of `files`, of the hash beside it, in this
     /// folder as it loaded whole: a folder that keeps such notes vouches for each file until it
     /// changes.
@@ -929,6 +936,12 @@ pub trait ContentFolder: Send + Sync {
     /// folder knows it, else its size and the time it last changed. None where there is no such
     /// file.
     fn version(&self, file: &str) -> Option<FileVersion>;
+
+    /// Whether there is such a file: what a folder that has to work out a file's version answers
+    /// without it.
+    fn holds(&self, file: &str) -> bool {
+        self.version(file).is_some()
+    }
 
     /// Whether the version of `file` tells it apart only while what the program holds in memory
     /// stays as it is, so nothing worked out from it is kept for another program to read.
@@ -1568,7 +1581,7 @@ pub(super) fn follow_files(
     };
     let mut things = of_files(&mut changed.iter());
     let was = content.try_built::<LoadedFrom>();
-    let is_there = |folder: &dyn ContentFolder, file: &String| folder.version(file).is_some();
+    let is_there = |folder: &dyn ContentFolder, file: &String| folder.holds(file);
     let moved = changed.iter().filter(|file| {
         was.is_none_or(|was| is_there(&*was.0, file) != is_there(&*reader.folder, file))
     });
@@ -1866,7 +1879,6 @@ impl Following<'_> {
             lists,
         });
         if !self.moved.is_empty() {
-            loading.builder.built(listing.files());
             loading.builder.built_of_rows(BundlePartLists::of(listing));
         }
         loading.builder.built(LoadedFrom(folder.clone()));
@@ -2014,7 +2026,7 @@ impl Following<'_> {
     fn read_over(&mut self, files: BTreeMap<String, Arc<[u8]>>) {
         let over: Vec<String> = files.keys().cloned().collect();
         let folder = Arc::new(PatchedFolder::over(self.reader.folder.clone(), files));
-        self.reader = self.reader.rereading(folder, &over);
+        self.reader = self.reader.reading(folder, &over);
         self.read.clear();
         self.changed.extend(over);
     }
@@ -2294,20 +2306,15 @@ pub(super) fn contents_of(
         return vec![file.to_owned()];
     }
     if let Some(table) = registry.default_of(file) {
-        let mut over = listing.paths_of(table);
-        over.push(match table {
-            SETTINGS => SETTINGS_FILE.to_owned(),
-            _ => file.to_owned(),
-        });
-        return over;
+        let itself = match table {
+            SETTINGS => SETTINGS_FILE,
+            _ => file,
+        };
+        let over = listing.paths_of(table).chain([itself]);
+        return over.map(str::to_owned).collect();
     }
     let held = listing.bundle_holding(file).unwrap_or(file);
-    let listed = listing.content.values().any(|paths| {
-        paths
-            .binary_search_by(|path| path.as_bytes().cmp(held.as_bytes()))
-            .is_ok()
-    });
-    if !listed {
+    if !table_of(held).is_some_and(|table| listing.holds(table, held)) {
         return Vec::new();
     }
     let mut contents = vec![held.to_owned()];
@@ -2561,16 +2568,8 @@ impl Loading {
     /// The content file `file` is, or is a part of.
     fn thing_of(&self, file: &str) -> Option<FileKey> {
         let path = self.listing.bundle_holding(file).unwrap_or(file);
-        let holds = |paths: &Vec<String>| {
-            let found = paths.binary_search_by(|held| held.as_bytes().cmp(path.as_bytes()));
-            found.is_ok()
-        };
-        let (table, _) = self
-            .listing
-            .content
-            .iter()
-            .find(|(_, paths)| holds(paths))?;
-        Some((*table, path.to_owned()))
+        let (table, paths) = self.listing.content.get_key_value(table_of(path)?)?;
+        paths.contains(path).then(|| (*table, path.to_owned()))
     }
 
     /// Something the game loads with but should know it pays for, at `pointer` in `file`.
@@ -2816,21 +2815,27 @@ impl Loading {
         only: Option<&HashSet<String>>,
         scope: &ContentScope,
     ) {
-        self.builder.built(self.listing.files());
         if let Some(names) = scope.names_read() {
             self.builder.built(names);
         }
 
+        let listing = self.listing.clone();
+        let asked: Option<BTreeSet<&String>> = only.map(|only| only.iter().collect());
         let jobs: Vec<(usize, String)> = registry
             .row_loaders()
             .iter()
             .enumerate()
             .flat_map(|(index, loader)| {
-                self.listing
-                    .paths_of(loader.name())
-                    .into_iter()
-                    .filter(|path| only.is_none_or(|only| only.contains(path)))
-                    .map(move |path| (index, path))
+                let paths: Vec<String> = match &asked {
+                    None => listing.paths_of(loader.name()).map(str::to_owned).collect(),
+                    Some(only) => {
+                        let of_type = only
+                            .iter()
+                            .filter(|path| listing.holds(loader.name(), path));
+                        of_type.map(|path| (*path).clone()).collect()
+                    }
+                };
+                paths.into_iter().map(move |path| (index, path))
             })
             .collect();
         let jobs: Vec<(usize, String, bool)> = jobs
@@ -2848,7 +2853,6 @@ impl Loading {
             })
             .collect();
         let root = self.folder.clone();
-        let listing = self.listing.clone();
         let kept = KeptRows::of(self, registry, scope);
         let under = Under::of(
             root.as_ref(),
@@ -3136,7 +3140,7 @@ impl Loading {
                 let there = listing.defaults.contains(table);
                 let used = match table {
                     SETTINGS => listing.settings,
-                    _ => (listing.content.get(table)).is_some_and(|paths| !paths.is_empty()),
+                    _ => listing.paths_of(table).next().is_some(),
                 };
                 let asked = (there || used) && only.is_none_or(|only| only.contains(&file));
                 if !asked {
@@ -3258,7 +3262,7 @@ impl Loading {
         // What a model misses, the check of it tells.
         let pictures: Vec<String> = named
             .into_iter()
-            .filter(|file| !hashes.contains_key(file) && self.folder.version(file).is_some())
+            .filter(|file| !hashes.contains_key(file) && self.folder.holds(file))
             .collect();
         self.media.extend(pictures.iter().cloned());
         let pictures = pictures.into_iter().map(|file| (file, thorough)).collect();
@@ -3279,7 +3283,7 @@ impl Loading {
         let mut asked: BTreeSet<String> = BTreeSet::new();
         for &file in changed {
             // What still names a file that is gone reads it again once it is back.
-            if self.folder.version(file).is_none() {
+            if !self.folder.holds(file) {
                 continue;
             }
             let known = hashes.remove(file).is_some();
@@ -3296,7 +3300,7 @@ impl Loading {
         let pictures: Vec<(String, bool)> = pictures
             .into_iter()
             .filter(|file| !hashed.contains_key(file) && !hashes.contains_key(file))
-            .filter(|file| self.folder.version(file).is_some())
+            .filter(|file| self.folder.holds(file))
             .map(|file| (file, false))
             .collect();
         hashes.extend(hashed);
@@ -3487,7 +3491,7 @@ impl BundlePartLists {
             listing
                 .parts
                 .iter()
-                .map(|(bundle, parts)| (bundle.clone(), parts_hash(parts)))
+                .map(|(bundle, parts)| (bundle.to_string(), parts_hash(parts)))
                 .collect(),
         )
     }
@@ -3520,17 +3524,29 @@ impl Unvouched {
         .with_bundles(folder, listing)
     }
 
-    /// The content files of `listing` that `folder` doesn't vouch for, the folder asked of each
-    /// file in turn on this thread: what a reader works out lazily, behind a lock the workers of
-    /// a parallel load may be waiting on, where work handed to those workers would never run.
+    /// The content files of `listing` that `folder` doesn't vouch for, those it says changed or, where
+    /// it can't say, the folder asked of each in turn on this thread: what a reader works out lazily,
+    /// behind a lock the workers of a parallel load may be waiting on, where work handed to those
+    /// workers would never run.
     pub(super) fn of_in_turn(folder: &dyn ContentFolder, listing: &Listing) -> Unvouched {
-        Unvouched::partitioned(
-            content_files(listing)
-                .into_iter()
-                .map(|file| (folder.checked(&file), file))
-                .collect(),
-        )
-        .with_bundles(folder, listing)
+        let Some(changed) = folder.changed_since_checked() else {
+            let files = content_files(listing).into_iter();
+            let checked = files.map(|file| (folder.checked(&file), file));
+            return Unvouched::partitioned(checked.collect()).with_bundles(folder, listing);
+        };
+        let held: BTreeSet<&str> = (changed.iter())
+            .filter_map(|file| listing.bundle_holding(file))
+            .collect();
+        let regrouped = held.into_iter().filter(|bundle| {
+            let parts = parts_hash(listing.parts_of(bundle));
+            !folder.checked_parts(bundle, &parts)
+        });
+        let regrouped: Vec<String> = regrouped.map(str::to_owned).collect();
+        let stating = changed.into_iter().filter(|file| listing.states(file));
+        Unvouched {
+            files: stating.chain(regrouped).collect(),
+            vouched: HashMap::new(),
+        }
     }
 
     /// These, and every bundle of `listing` whose parts `folder` doesn't vouch for: one a part
@@ -3541,7 +3557,7 @@ impl Unvouched {
                 .parts
                 .iter()
                 .filter(|(bundle, parts)| !folder.checked_parts(bundle, &parts_hash(parts)))
-                .map(|(bundle, _)| bundle.clone()),
+                .map(|(bundle, _)| bundle.to_string()),
         );
         self
     }
@@ -3586,14 +3602,9 @@ impl Unvouched {
         path: &str,
         base: Option<&str>,
     ) -> bool {
-        let rows = listing.content.get(table).map_or(&[][..], Vec::as_slice);
         self.files.iter().any(|file| {
             let row = listing.bundle_holding(file).unwrap_or(file);
-            row == path
-                || Some(row) == base
-                || rows
-                    .binary_search_by(|listed| listed.as_str().cmp(row))
-                    .is_err()
+            row == path || Some(row) == base || !listing.holds(table, row)
         })
     }
 }
@@ -3610,10 +3621,7 @@ fn content_files(listing: &Listing) -> Vec<String> {
     files.extend(listing.defaults.iter().map(|table| default_file(table)));
     for paths in listing.content.values() {
         for path in paths {
-            match listing.parts.get(path) {
-                Some(parts) => files.extend(parts.iter().map(|part| part_file(path, part))),
-                None => files.push(path.clone()),
-            }
+            files.extend(listing.files_of(path));
         }
     }
     files
@@ -3796,15 +3804,15 @@ pub(super) fn listing_scope(
     let mut stated: HashMap<String, Header> = headers.into_iter().collect();
     let mut scope = ContentScope::new();
     for loader in registry.row_loaders() {
-        let files = listing.paths_of(loader.name()).into_iter().map(|path| {
-            let header = stated.remove(&path).unwrap_or_default();
-            (path, header)
+        let files = listing.paths_of(loader.name()).map(|path| {
+            let header = stated.remove(path).unwrap_or_default();
+            (path.to_owned(), header)
         });
         let table = ScopeTable {
             name: loader.name(),
             shape: loader.shape(),
             files: match loader.shape() {
-                shape if shape.is_row() => named.of(loader.name()),
+                shape if shape.is_row() => named.of(loader.name()).cloned().unwrap_or_default(),
                 _ => Arc::new(FileNames::new(files)),
             },
         };
@@ -3822,6 +3830,7 @@ pub(super) fn headed_files(registry: &ContentRegistry, listing: &Listing) -> Vec
         .iter()
         .filter(|loader| loader.heads().any())
         .flat_map(|loader| listing.paths_of(loader.name()))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -3860,11 +3869,11 @@ impl Reads<'_> {
             .called(self.scope, loader.name(), path, &layers.value);
         let mut parsed = parse_laid(&layers, loader, &name, self.scope);
         if let Some(row) = parsed.row.as_mut() {
-            let parts = self.listing.parts.get(path).map_or(&[][..], Vec::as_slice);
+            let parts = self.listing.parts_of(path);
             let reader = Parts::new(path, parts, self.root, self.scope, thorough);
             let mut reader = reader.once_stood(stood);
             if let Some(base) = &layers.own.header.based_on {
-                let parts = self.listing.parts.get(base).map_or(&[][..], Vec::as_slice);
+                let parts = self.listing.parts_of(base);
                 reader = reader.based_on(base, parts);
             }
             loader.read_parts(row.as_mut(), &mut reader);
@@ -5520,7 +5529,7 @@ pub fn write_into(
         defaults: registry
             .defaulted()
             .into_iter()
-            .filter(|table| folder.version(&default_file(table)).is_some())
+            .filter(|table| folder.holds(&default_file(table)))
             .collect(),
         ..Listing::default()
     };

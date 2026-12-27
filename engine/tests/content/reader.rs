@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use engine::core::audio::playback::SfxDef;
-use engine::core::content::{FolderReader, write};
+use engine::core::content::{CONFIG_FILE, FolderReader, RULES_FILE, SETTINGS_FILE, write};
 use engine::systems::GameSettings;
 use engine::systems::actor::BodyDef;
 use engine::systems::area::{AreaDef, TerrainDef};
@@ -247,68 +247,156 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
     }
 }
 
+/// Whatever comes to a folder or goes from it, a reader that follows it from the one before reads it
+/// as one made anew does: the same files under the same names, with the same said to be wrong. What was
+/// there goes on by the id it had.
 #[test]
-fn a_reader_relisted_after_a_bundle_gains_or_loses_parts_reads_the_folder_as_one_made_anew() {
-    let game = game();
+fn a_reader_that_follows_what_comes_and_goes_reads_the_folder_as_one_made_anew() {
+    let game = sand(
+        game().memory("met", "never").npc("wolf", 8.0, json!({})),
+        &path("sound", "step"),
+    )
+    .npc("cub", 8.0, json!({ "based_on": path("npc", "wolf") }));
+    let start = game.folder();
     let area = path("area", "start");
-    let before = reader(&game);
-    let folder = game.folder();
-    let part = folder
-        .files
-        .keys()
-        .find(|file| file.starts_with(&format!("{area}/")) && !file.ends_with(".json"))
-        .expect("a ground part")
-        .clone();
-    let errors = |reader: &FolderReader, folder: &engine::core::content::MemoryFolder| {
-        let files: Vec<String> = folder.files.keys().cloned().collect();
-        let mut errors: Vec<String> = reader
-            .check(&files)
-            .errors
-            .iter()
-            .map(|error| format!("{error:?}"))
-            .collect();
-        errors.sort();
-        errors
+    let wolf = path("npc", "wolf");
+    let held = |wanted: &dyn Fn(&str) -> bool| {
+        let file = start.files.keys().find(|file| wanted(file));
+        file.expect("a file of the game").clone()
     };
-    let stray = |name: &str| format!("{area}/{name}");
-    for (gained, lost) in [
-        (vec![stray("stray.bin")], None),
-        (vec![], Some(part.clone())),
+    let part = held(&|file| file.starts_with(&format!("{area}/")) && !file.ends_with(".json"));
+    let clip = held(&|file| file.starts_with(&path("sound", "step")));
+    let memories = held(&|file| file.ends_with(".memory_list.json"));
+    let default = held(&|file| file.starts_with("starter/default."));
+    let whole_area: Vec<String> = (start.files.keys())
+        .filter(|file| file.starts_with(&format!("{area}/")))
+        .cloned()
+        .collect();
+    let gone = |files: &[&str]| {
+        files
+            .iter()
+            .map(|file| ((*file).to_owned(), None))
+            .collect()
+    };
+    let made = |to: &str, from: &str| (to.to_owned(), Some(from.to_owned()));
+    let moved = |from: &str, to: &str| vec![(from.to_owned(), None), made(to, &wolf)];
+    let there = |files: &[String]| files.iter().map(|file| made(file, file)).collect();
+    type Step = Vec<(String, Option<String>)>;
+    let steps: Vec<(&str, Step)> = vec![
         (
-            vec![stray("stray.bin"), stray("Stray.bin")],
-            Some(part.clone()),
+            "a part no area has comes",
+            vec![made(&format!("{area}/stray.bin"), &clip)],
         ),
-    ] {
-        let strays = !gained.is_empty();
-        let mut after = game.folder();
-        let mut changed = gained.clone();
-        for file in gained {
-            after.files.insert(file, Arc::from(&b"stray"[..]));
+        (
+            "another so named but for case",
+            vec![made(&format!("{area}/Stray.bin"), &clip)],
+        ),
+        (
+            "they go",
+            gone(&[&format!("{area}/stray.bin"), &format!("{area}/Stray.bin")]),
+        ),
+        ("a part goes", gone(&[&part])),
+        ("it comes back", vec![made(&part, &part)]),
+        (
+            "a file goes to another folder",
+            moved(&wolf, &format!("wilds/{wolf}")),
+        ),
+        ("it comes back", moved(&format!("wilds/{wolf}"), &wolf)),
+        ("one is made", vec![made(&path("npc", "fox"), &wolf)]),
+        (
+            "one so named but for case",
+            vec![made("Fox.npc.json", &wolf)],
+        ),
+        ("both go", gone(&[&path("npc", "fox"), "Fox.npc.json"])),
+        ("a clip goes", gone(&[&clip])),
+        (
+            "it comes back beside another",
+            vec![
+                made(&clip, &clip),
+                made(&format!("{}.wav", path("sound", "step")), &clip),
+            ],
+        ),
+        (
+            "one of a kind there is none of",
+            vec![made("fox.beast.json", &wolf)],
+        ),
+        ("one is hidden", vec![made(".kept/fox.npc.json", &wolf)]),
+        (
+            "a folder so named but for case",
+            vec![
+                made("Sounds/howl.ogg", &clip),
+                made("sounds/howl.ogg", &clip),
+            ],
+        ),
+        (
+            "a folder badly named",
+            vec![made(&format!("Bad Name.area/{CONFIG_FILE}"), &wolf)],
+        ),
+        (
+            "they go",
+            gone(&[
+                "fox.beast.json",
+                ".kept/fox.npc.json",
+                "Sounds/howl.ogg",
+                &format!("Bad Name.area/{CONFIG_FILE}"),
+            ]),
+        ),
+        ("a list goes", gone(&[&memories])),
+        (
+            "it comes back elsewhere",
+            vec![made(&format!("deep/{memories}"), &memories)],
+        ),
+        ("a default goes", gone(&[&default])),
+        (
+            "the area goes",
+            whole_area.iter().map(|file| (file.clone(), None)).collect(),
+        ),
+        (
+            "the settings and the rules go",
+            gone(&[SETTINGS_FILE, RULES_FILE]),
+        ),
+        (
+            "all come back",
+            there(&start.files.keys().cloned().collect::<Vec<_>>()),
+        ),
+    ];
+    let mut folder = game.folder();
+    let mut follows = reader(&game);
+    for (what, step) in steps {
+        let changed: Vec<String> = step.iter().map(|(file, _)| file.clone()).collect();
+        for (file, from) in step {
+            match from {
+                Some(from) => folder.files.insert(file, start.files[&from].clone()),
+                None => folder.files.remove(&file),
+            };
         }
-        if let Some(lost) = lost {
-            after.files.remove(&lost);
-            changed.push(lost);
-        }
-        let after = Arc::new(after);
-        let relisted = before
-            .relisting(after.clone(), &changed)
-            .expect("only the bundle's parts changed");
-        let anew = FolderReader::new(game.registry(), after.clone());
+        let there = Arc::new(folder.clone());
+        let before = follows;
+        follows = before.reading(there.clone(), &changed);
+        let anew = FolderReader::new(game.registry(), there);
 
-        let found = errors(&anew, &after);
-        assert_eq!(strays, !found.is_empty(), "{found:?}");
-        assert_eq!(errors(&relisted, &after), found, "{changed:?}");
-        assert_eq!(
-            relisted.read::<AreaDef>(&area).is_ok(),
-            anew.read::<AreaDef>(&area).is_ok(),
-            "{changed:?}"
-        );
+        let files: Vec<String> = folder.files.keys().chain(&changed).cloned().collect();
+        let wrong = |reader: &FolderReader| {
+            let errors = reader.check(&files).errors;
+            let mut errors: Vec<String> = errors.iter().map(|error| format!("{error:?}")).collect();
+            errors.sort();
+            errors
+        };
+        assert_eq!(wrong(&follows), wrong(&anew), "{what}");
+        for table in game.registry().table_names() {
+            let named = |reader: &FolderReader| reader.scope().files_named(table).cloned();
+            let names = [&follows, &anew, &before].map(named);
+            let [Some(names), Some(fresh), Some(had)] = names else {
+                panic!("{what}: every type is there");
+            };
+            assert_eq!(names.paths(), fresh.paths(), "{what}");
+            assert_eq!(names.identities(), fresh.identities(), "{what}");
+            for path in names.paths().iter() {
+                assert_eq!(names.base_of(path), fresh.base_of(path), "{what}: {path}");
+                if let Some(id) = had.id_at(path) {
+                    assert_eq!(names.id_at(path), Some(id), "{what}: {path}");
+                }
+            }
+        }
     }
-    let outside = game.folder();
-    assert!(
-        before
-            .relisting(Arc::new(outside), &[path("sound", "new")])
-            .is_none(),
-        "a path outside every bundle lists the folder anew"
-    );
 }

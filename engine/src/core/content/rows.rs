@@ -43,7 +43,7 @@ pub struct Worded<Own> {
     pub id: Option<String>,
 }
 
-/// The names of the rows of every list, by the type each holds.
+/// The names of the rows of lists, by the type each holds.
 #[derive(Default)]
 pub(super) struct ListedNames(HashMap<&'static str, Arc<FileNames>>);
 
@@ -57,16 +57,31 @@ impl ListedNames {
     ) -> ListedNames {
         let ListedNames(mut named) = ListedNames::of_rules(registry, folder);
         for loader in registry.row_loaders() {
-            let FileShape::RowOf(lists) = loader.shape() else {
-                continue;
-            };
-            let files = listing.paths_of(lists).into_iter();
-            let rows = files.flat_map(|file| {
-                let lists = lists_in(folder, &file);
-                rows_in(&lists, loader.name(), &file)
-            });
-            named.insert(loader.name(), Arc::new(FileNames::among_lists(rows)));
+            if let FileShape::RowOf(lists) = loader.shape() {
+                let names = in_files(loader.as_ref(), lists, folder, listing);
+                named.insert(loader.name(), names);
+            }
         }
+        ListedNames(named)
+    }
+
+    /// What those of the lists name their rows that a file of `changed` keeps, or kept.
+    pub fn read_again(
+        registry: &ContentRegistry,
+        folder: &dyn ContentFolder,
+        listing: &Listing,
+        changed: &[String],
+    ) -> ListedNames {
+        let mut named = if changed.iter().any(|file| file == RULES_FILE) {
+            ListedNames::of_rules(registry, folder).0
+        } else {
+            HashMap::new()
+        };
+        let lists: BTreeSet<&str> = changed.iter().filter_map(|file| table_of(file)).collect();
+        named.extend(lists.into_iter().filter_map(|lists| {
+            let loader = listed_by(registry, lists)?;
+            Some((loader.name(), in_files(loader, lists, folder, listing)))
+        }));
         ListedNames(named)
     }
 
@@ -80,9 +95,21 @@ impl ListedNames {
         ListedNames(named.collect())
     }
 
-    pub fn of(&self, table: &str) -> Arc<FileNames> {
-        self.0.get(table).cloned().unwrap_or_default()
+    pub fn of(&self, table: &str) -> Option<&Arc<FileNames>> {
+        self.0.get(table)
     }
+}
+
+/// What the files of the type `lists` among `listing` name the rows `loader` reads.
+fn in_files(
+    loader: &dyn TableLoader,
+    lists: &str,
+    folder: &dyn ContentFolder,
+    listing: &Listing,
+) -> Arc<FileNames> {
+    let rows = (listing.paths_of(lists))
+        .flat_map(|file| rows_in(&lists_in(folder, file), loader.name(), file));
+    Arc::new(FileNames::among_lists(rows))
 }
 
 /// Whether `file` lists rows: the rules, or a file of a type that keeps a list of another's.
@@ -309,7 +336,8 @@ pub(super) fn row_at(
     let mut steps = pointer.split('/').skip(1);
     let loader = registry.loader_named(steps.next()?)?;
     let at = steps.next()?.parse().ok()?;
-    let names = ListedNames::of_rules(registry, folder).of(loader.name());
+    let named = ListedNames::of_rules(registry, folder);
+    let names = named.of(loader.name())?;
     Some((loader.name(), names.path(at)?.to_owned()))
 }
 
@@ -322,7 +350,8 @@ pub(super) fn rules_with(
     own: Option<Value>,
 ) -> Option<Value> {
     let mut rules: Value = serde_json::from_slice(&folder.read(RULES_FILE).ok()?).ok()?;
-    let names = ListedNames::of_rules(registry, folder).of(table);
+    let named = ListedNames::of_rules(registry, folder);
+    let names = named.of(table)?;
     let id = names.id_at(word)?;
     let rows = rules.pointer_mut(&format!("/{table}"))?.as_array_mut()?;
     match own {

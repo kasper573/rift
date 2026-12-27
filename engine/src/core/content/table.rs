@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use super::based::Laid;
 use super::built::{BuiltOfRows, ToldPieces};
 use super::check::RowCheck;
-use super::files::{FileShape, GameFiles};
+use super::files::FileShape;
 use super::id::{ContentId, ContentScope, ScopeTable, ScopeTables, with_content};
 use super::identity::{FileNames, Header, RowPlace};
 use super::load::{ParseError, parse_value};
@@ -290,10 +290,11 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
     fn read_rows(&self) -> Vec<ReadRow> {
         self.ids()
             .filter_map(|id| {
+                let row = self.rows[id.index()].clone()?;
                 Some(ReadRow {
                     path: self.path(id).to_owned(),
                     row_type: TypeId::of::<Row>(),
-                    row: self.rows[id.index()].clone()?,
+                    row,
                 })
             })
             .collect()
@@ -456,17 +457,6 @@ impl Content {
                 std::any::type_name::<T>()
             )
         })
-    }
-
-    /// The path of every content file and media file. Content put together without the loader
-    /// has none.
-    pub fn files(&self) -> &GameFiles {
-        static NONE: std::sync::LazyLock<GameFiles> = std::sync::LazyLock::new(GameFiles::default);
-        self.0
-            .built
-            .get(&TypeId::of::<GameFiles>())
-            .and_then(|built| built.value.downcast_ref())
-            .unwrap_or(&NONE)
     }
 
     pub fn has_built<T: Any + Send + Sync>(&self) -> bool {

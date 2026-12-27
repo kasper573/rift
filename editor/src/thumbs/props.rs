@@ -285,7 +285,7 @@ fn laid_by(content: &Content, card: &Armed) -> Vec<SceneNode> {
     match kind {
         Some(kind) => {
             let house = AreaModule::Building(lay::sample_house(kind));
-            vec![SceneNode::Module(Box::new(house))]
+            vec![SceneNode::module(house)]
         }
         None => catalogue::held_in(content, card),
     }

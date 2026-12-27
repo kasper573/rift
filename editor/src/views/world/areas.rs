@@ -11,11 +11,11 @@ use crate::project::files::content_holding;
 use crate::project::{ContentEdit, FileBytes, Project, scene_kept_in};
 use crate::rows;
 use crate::tabs::EditorPage;
-use crate::usages::ContentUsage;
+use crate::usages::{ContentUsage, ContentUsages};
 
 /// The areas that use the thing at `key`, in the order of their paths.
 pub(crate) fn using(project: &Project, key: &str) -> Vec<String> {
-    let areas = naming(project, key).into_iter();
+    let areas = naming(project, &project.usages, key).into_iter();
     areas.map(|(area, _)| area).collect()
 }
 
@@ -54,7 +54,8 @@ pub(crate) fn make_own(
 ) -> Result<String, String> {
     let (called, area_called) = (editor.name_of(key), editor.name_of(area));
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let (_, named) = naming(project, key)
+    let usages = project.usages_now();
+    let (_, named) = naming(project, &usages, key)
         .into_iter()
         .find(|(naming, _)| naming == area)
         .ok_or_else(|| format!("{area_called} doesn't use {called}"))?;
@@ -81,12 +82,16 @@ pub(crate) fn make_own(
 /// The areas that name the thing at `path` as the game reads each, in the order of their paths,
 /// with where: in its own file, in that of one it is based on, or in what every area starts with.
 /// A scene names a ground only as where something lives, which lays none of it.
-fn naming<'p>(project: &'p Project, path: &str) -> Vec<(String, Vec<&'p ContentUsage>)> {
-    let mut usages = project.places_naming(path);
-    usages.retain(|usage| {
+fn naming<'u>(
+    project: &'u Project,
+    usages: &'u ContentUsages,
+    path: &'u str,
+) -> Vec<(String, Vec<&'u ContentUsage>)> {
+    let usages = usages.outside_of(path, &project.files).filter(|usage| {
         let thing = content_holding(&usage.file).unwrap_or(&usage.file);
         table_of(thing) == Some(AreaDef::TABLE) && scene_kept_in(&usage.file).is_none()
     });
+    let usages: Vec<&ContentUsage> = usages.collect();
     let mut areas = project.names_of(AreaDef::TABLE);
     areas.sort();
     areas

@@ -1343,7 +1343,7 @@ pub(super) fn rename_objects(node: &mut SceneNode, taken: &mut HashSet<String>) 
             }
         }
         SceneNode::Module(module) => {
-            if let AreaModule::Thing(thing) = module.as_mut()
+            if let AreaModule::Thing(thing) = Arc::make_mut(module)
                 && let Some(name) = &mut thing.name
             {
                 let fresh = crate::rows::free_name(name, taken);
@@ -1490,7 +1490,7 @@ fn rename_in_texts(
     bundle: &str,
     (from, to): (&str, &str),
 ) {
-    for usage in project.usages.of_content(bundle) {
+    for usage in project.usages_now().of_content(bundle) {
         let named = usage
             .in_text
             .as_ref()

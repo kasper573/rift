@@ -809,10 +809,15 @@ fn standing(content: &Content, area: AreaId) -> Option<&Arc<AreaStanding>> {
     content.built::<Areas>().0.get(area.index())
 }
 
-/// Whether the area at `area` stands in `content`, or stood before what it is made of changed.
-pub fn has_stood(content: &Content, area: AreaId) -> bool {
-    standing(content, area)
-        .is_some_and(|standing| standing.stands.get().is_some() || standing.last_stood().is_some())
+/// The areas of `content` that don't stand as it has them yet.
+pub fn behind(content: &Content) -> impl Iterator<Item = AreaId> {
+    let areas = content.ids::<AreaDef>();
+    areas.filter(|area| is_behind(content, *area))
+}
+
+/// Whether `area` is yet to stand as `content` has it.
+pub fn is_behind(content: &Content, area: AreaId) -> bool {
+    standing(content, area).is_some_and(|standing| standing.stands.get().is_none())
 }
 
 /// The modules of the scene of `area` flattened, each where its file lays it: what is asked of them

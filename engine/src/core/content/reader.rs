@@ -1,6 +1,6 @@
 use std::any::{Any, TypeId};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::sync::{Arc, OnceLock};
 
@@ -10,8 +10,7 @@ use serde_json::{Map, Value};
 use super::based::{Laid, Layer, Sources};
 use super::files::{
     DATA_PART, FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file,
-    files_beside, list_files, may_be_left_out, part_file, relist_bundles, shape_of, table_of,
-    with_fields, without_extension,
+    list_files, may_be_left_out, part_file, table_of, with_fields, without_extension,
 };
 use super::id::{ContentId, ContentScope, with_content};
 use super::identity::{Filed, Header, Heads, apart, read_header};
@@ -24,7 +23,7 @@ use super::load::{
 };
 use super::making::SpareDefault;
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight};
-use super::rows::{ListedNames, arranged_rules, lists_rows, read_rules};
+use super::rows::{ListedNames, arranged_rules, read_rules};
 use super::table::{Content, ContentFile};
 use super::text::with_references;
 use crate::core::work::OffFrame;
@@ -42,7 +41,7 @@ pub struct FolderReader {
 /// What the folder's paths say it holds: worked out once for every reader of the same paths.
 struct Listed {
     listing: Arc<Listing>,
-    errors: Vec<LoadError>,
+    errors: Arc<[LoadError]>,
     scope: ContentScope,
 }
 
@@ -89,72 +88,54 @@ pub struct DefaultUse {
 pub type Unreadable = Vec<LoadError>;
 
 impl FolderReader {
-    pub fn new(registry: &'static ContentRegistry, folder: Arc<dyn ContentFolder>) -> FolderReader {
-        FolderReader::listed(registry, folder.clone(), None, |path| {
-            read_header(folder.as_ref(), path)
-        })
-    }
-
-    /// What reads `folder`, which holds this reader's folder's files but for those at `changed`:
-    /// listed afresh, and only those of its files read again for what they go by. Each goes by the id
-    /// it has here.
-    pub fn listed_again(&self, folder: Arc<dyn ContentFolder>, changed: &[String]) -> FolderReader {
-        let changed: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
-        let ids = Some(&self.listed.scope);
-        FolderReader::listed(self.registry, folder.clone(), ids, |path| {
-            let known = self.listed.scope.header_at(path);
-            let changed = changed.contains(fields_file(path).as_str());
-            match known.filter(|_| !changed && self.listed.scope.identity_at(path).is_some()) {
-                Some(header) => header,
-                None => read_header(folder.as_ref(), path),
-            }
-        })
-    }
-
     // The files are read in turn on this thread: a reader may be made behind a lock the workers
     // of a parallel load wait on, where work handed to those workers would never run.
-    fn listed(
-        registry: &'static ContentRegistry,
-        folder: Arc<dyn ContentFolder>,
-        ids: Option<&ContentScope>,
-        header: impl Fn(&str) -> Header,
-    ) -> FolderReader {
+    pub fn new(registry: &'static ContentRegistry, folder: Arc<dyn ContentFolder>) -> FolderReader {
         let (listing, errors) = list_files(folder.as_ref(), &registry.file_types());
         let headers = headed_files(registry, &listing)
             .into_iter()
             .map(|path| {
-                let header = header(&path);
+                let header = read_header(folder.as_ref(), &path);
                 (path, header)
             })
             .collect();
         let named = ListedNames::read(registry, folder.as_ref(), &listing);
         let scope = listing_scope(registry, &folder, &listing, headers, &named);
-        let scope = ids.map_or_else(|| scope.clone(), |ids| scope.numbered_as(ids));
-        FolderReader {
-            registry,
-            folder,
-            listed: Arc::new(Listed {
-                listing: Arc::new(listing),
-                errors,
-                scope,
-            }),
-            unvouched: OnceLock::new(),
-        }
+        let listed = Listed {
+            listing: Arc::new(listing),
+            errors: errors.into(),
+            scope,
+        };
+        FolderReader::of_listed(registry, folder, Arc::new(listed))
     }
 
-    /// What reads `folder`, which holds the very paths this reader's folder holds with other bytes
-    /// at `changed`, without listing it again: listing a whole folder costs far more than an edit
-    /// to a file's fields does.
-    pub fn rereading(&self, folder: Arc<dyn ContentFolder>, changed: &[String]) -> FolderReader {
-        let restated = self.restated(folder.as_ref(), changed);
-        let listed = Arc::new(Listed {
-            listing: self.listed.listing.clone(),
-            errors: self.listed.errors.clone(),
-            scope: (restated.as_ref().unwrap_or(&self.listed.scope))
-                .calling_as_in(folder.clone(), changed),
-        });
+    /// What reads `folder`, which holds this reader's folder's files but for those at `changed`:
+    /// only what came or went is listed again, and only what changed is read for what it goes by.
+    /// Each file goes by the id it has here.
+    pub fn reading(&self, folder: Arc<dyn ContentFolder>, changed: &[String]) -> FolderReader {
+        let was = &self.listed;
+        let types = self.registry.file_types();
+        let folders = (self.folder.as_ref(), folder.as_ref());
+        let relisted = (was.listing).relisted(&was.errors, folders, changed, &types);
+        let (listing, errors) = match relisted {
+            Some((listing, errors)) => (Arc::new(listing), errors.into()),
+            None => (was.listing.clone(), was.errors.clone()),
+        };
+        let listed = Listed {
+            scope: self.scope_among(&listing, &folder, changed),
+            listing,
+            errors,
+        };
+        FolderReader::of_listed(self.registry, folder, Arc::new(listed))
+    }
+
+    fn of_listed(
+        registry: &'static ContentRegistry,
+        folder: Arc<dyn ContentFolder>,
+        listed: Arc<Listed>,
+    ) -> FolderReader {
         FolderReader {
-            registry: self.registry,
+            registry,
             folder,
             listed,
             unvouched: OnceLock::new(),
@@ -163,87 +144,59 @@ impl FolderReader {
 
     /// What reads the very folder this reader does.
     pub(super) fn again(&self) -> FolderReader {
-        FolderReader {
-            registry: self.registry,
-            folder: self.folder.clone(),
-            listed: self.listed.clone(),
-            unvouched: OnceLock::new(),
-        }
+        FolderReader::of_listed(self.registry, self.folder.clone(), self.listed.clone())
     }
 
-    /// The scope of this reader's paths once the files at `changed` hold what `folder` does, where
-    /// that changes the header of any of them, or what a list names.
-    fn restated(&self, folder: &dyn ContentFolder, changed: &[String]) -> Option<ContentScope> {
-        let scope = &self.listed.scope;
-        let listed = changed
-            .iter()
-            .any(|file| lists_rows(self.registry, file))
-            .then(|| {
-                let named = ListedNames::read(self.registry, folder, &self.listed.listing);
-                scope.listing_rows(&named)
-            });
-        let restated: Vec<(String, Header)> = changed
-            .iter()
-            .filter_map(|file| {
-                let path = self.listed.listing.bundle_holding(file).unwrap_or(file);
-                let loader = self.registry.loader_named(table_of(path)?)?;
-                if !loader.heads().any() || fields_file(path) != *file {
-                    return None;
-                }
-                let known = scope.header_at(path)?;
-                let header = read_header(folder, path);
-                (header != known).then(|| (path.to_owned(), header))
+    /// The scope of the paths `listing` holds of `folder`, whose files are this reader's folder's but
+    /// for those at `changed`.
+    fn scope_among(
+        &self,
+        listing: &Listing,
+        folder: &Arc<dyn ContentFolder>,
+        changed: &[String],
+    ) -> ContentScope {
+        let was = &self.listed.scope;
+        let things: BTreeSet<&str> = (changed.iter())
+            .map(|file| {
+                let holding = listing.bundle_holding(file);
+                let holding = holding.or_else(|| self.listed.listing.bundle_holding(file));
+                holding.unwrap_or(file)
             })
             .collect();
-        if restated.is_empty() {
-            return listed;
+        let mut gone = HashSet::new();
+        let mut stated = Vec::new();
+        for path in things {
+            let loader = table_of(path).and_then(|table| self.registry.loader_named(table));
+            let Some(loader) = loader.filter(|loader| !loader.shape().is_row()) else {
+                continue;
+            };
+            let known = was.identity_at(path).and_then(|_| was.header_at(path));
+            if !listing.holds(loader.name(), path) {
+                gone.extend(known.map(|_| (loader.name(), path.to_owned())));
+                continue;
+            }
+            if known.is_some() && !changed.contains(&fields_file(path)) {
+                continue;
+            }
+            let header = if loader.heads().any() {
+                read_header(folder.as_ref(), path)
+            } else {
+                Header::default()
+            };
+            if known != Some(header.clone()) {
+                stated.push((path.to_owned(), header));
+            }
         }
-        Some(listed.as_ref().unwrap_or(scope).followed_by(&restated))
-    }
-
-    /// What reads `folder`, which holds this reader's folder's paths but for the parts of bundles
-    /// at `changed`, added, taken away or rewritten, without listing more of it again than those
-    /// bundles: none where a path of `changed` lies outside every bundle this reader's folder
-    /// holds, or a bundle holding one is gone, so only listing the whole folder tells what it
-    /// holds.
-    pub fn relisting(
-        &self,
-        folder: Arc<dyn ContentFolder>,
-        changed: &[String],
-    ) -> Option<FolderReader> {
-        let listing = &self.listed.listing;
-        let bundles = changed
-            .iter()
-            .map(|path| listing.bundle_holding(path))
-            .collect::<Option<BTreeSet<&str>>>()?;
-        if bundles
-            .iter()
-            .any(|bundle| !holds_any_of(folder.as_ref(), bundle))
-        {
-            return None;
-        }
-        let (listing, errors) = relist_bundles(
-            listing,
-            &self.listed.errors,
-            folder.as_ref(),
-            &bundles,
-            &self.registry.file_types(),
-        );
-        let scope = self
-            .restated(folder.as_ref(), changed)
-            .as_ref()
-            .unwrap_or(&self.listed.scope)
-            .calling_as_in(folder.clone(), changed);
-        Some(FolderReader {
-            registry: self.registry,
-            folder,
-            listed: Arc::new(Listed {
-                listing: Arc::new(listing),
-                errors,
-                scope,
-            }),
-            unvouched: OnceLock::new(),
-        })
+        // Those that never were here are given ids in the order a load of them alone gives them.
+        stated.sort_by(|(one, header), (other, others)| {
+            let identity =
+                |path: &str, header: &Header| header.id.clone().unwrap_or(path.to_owned());
+            (identity(one, header), one).cmp(&(identity(other, others), other))
+        });
+        let named = ListedNames::read_again(self.registry, folder.as_ref(), listing, changed);
+        let mut scope = was.without(&gone).followed_by(&stated).listing_rows(&named);
+        scope.media(listing.media.clone());
+        scope.calling_as_in(folder.clone(), changed)
     }
 
     /// The problems the files at `files` have on their own, as a load reports them: what their
@@ -862,11 +815,11 @@ impl FolderReader {
     /// and how many state another.
     pub fn default_uses(&self, table: &str, pointers: &[String]) -> Vec<DefaultUse> {
         let mut uses = vec![DefaultUse::default(); pointers.len()];
-        let paths = match table {
-            SETTINGS => vec![SETTINGS_FILE.to_owned()],
-            _ => self.listed.listing.paths_of(table),
+        let paths: Vec<&str> = match table {
+            SETTINGS => vec![SETTINGS_FILE],
+            _ => self.listed.listing.paths_of(table).collect(),
         };
-        for (_, layers) in paths.iter().filter_map(|path| self.layers_at(path)) {
+        for (_, layers) in paths.into_iter().filter_map(|path| self.layers_at(path)) {
             for (pointer, uses) in pointers.iter().zip(&mut uses) {
                 let taken = layers.from.taken_off(pointer).is_none()
                     && layers.from.of(pointer) == Layer::Default;
@@ -1112,12 +1065,7 @@ impl FolderReader {
         files: &BTreeMap<String, Vec<u8>>,
     ) -> Vec<String> {
         let written = loader.written_parts();
-        self.listed
-            .listing
-            .parts
-            .get(path)
-            .into_iter()
-            .flatten()
+        (self.listed.listing.parts_of(path).iter())
             .filter(|part| {
                 written.iter().any(|spec| spec.matches(part))
                     || may_be_left_out(&part_file(path, part))
@@ -1137,16 +1085,6 @@ pub enum FieldsFile {
     Holds(Vec<u8>),
     /// It states nothing any more, so it isn't there.
     Gone,
-}
-
-/// Whether `folder` holds a file of the thing at `path`, kept in more than one.
-fn holds_any_of(folder: &dyn ContentFolder, path: &str) -> bool {
-    match shape_of(path) {
-        Some(shape) if shape.leaves_extension_out() => {
-            !files_beside(folder, path, shape).is_empty()
-        }
-        _ => !folder.entries(path).is_empty(),
-    }
 }
 
 /// Writes `to` where `value` holds `reference`: the string there, or the key it is.

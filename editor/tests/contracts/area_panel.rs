@@ -51,9 +51,7 @@ fn things(editor: &mut Editor) -> Vec<(String, Pos<engine::core::units::Meters>)
 
 fn thing_at(name: &str, x: f64, y: f64) -> SceneNode {
     let mut node = support::thing(name);
-    if let SceneNode::Module(module) = &mut node
-        && let AreaModule::Thing(thing) = &mut **module
-    {
+    if let Some(AreaModule::Thing(thing)) = node.as_module_mut() {
         thing.at = Pos::new(x, y);
     }
     node

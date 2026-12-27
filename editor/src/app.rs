@@ -694,13 +694,18 @@ impl Editor {
         }
     }
 
+    /// Closes the open game once everything done to it is on disk, or can't be for now.
     pub fn close_project(&mut self) {
+        self.when_written("Closing the game", Editor::let_go);
+    }
+
+    fn let_go(&mut self) {
         self.save_settings();
         self.play.running = None;
         self.views.close();
         self.watcher = None;
-        if let Some(mut project) = self.project.take() {
-            if let Err(refusal) = project.write_out() {
+        if let Some(project) = self.project.take() {
+            if let Some(refusal) = project.unwritten() {
                 self.say(format!(
                     "Closed without what couldn't be saved: {}: {}",
                     title_of_file(&refusal.file),
@@ -1111,12 +1116,14 @@ impl Editor {
         if let Some(project) = &mut self.project {
             project.poll();
             self.tell_of_load();
-            self.follow_files();
+        }
+        if let Some(project) = &mut self.project {
+            project.poll_bringing();
         }
     }
 
     /// Has the game the views draw be brought to the files as this frame leaves them, and hold the
-    /// scenes the views show.
+    /// scenes the views show, once they are drawn.
     pub fn follow_files(&mut self) {
         let scenes = views::area::scenes_shown(self);
         if let Some(project) = &mut self.project {

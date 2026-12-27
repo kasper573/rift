@@ -50,7 +50,7 @@ impl FolderReader {
             let patched = BTreeMap::from([(file.clone(), bytes.into())]);
             let folder: Arc<dyn ContentFolder> =
                 Arc::new(PatchedFolder::over(self.folder.clone(), patched));
-            let without = self.rereading(folder, std::slice::from_ref(&file));
+            let without = self.reading(folder, std::slice::from_ref(&file));
             let parsed = without.parse_in(loader, path, without.scope());
             if parsed.errors.is_empty() {
                 let row = Arc::from(parsed.row?.downcast::<Row>().ok()?);

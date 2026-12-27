@@ -1,4 +1,5 @@
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
@@ -6,8 +7,8 @@ use std::sync::Arc;
 use engine::core::content::check::RowError;
 use engine::core::content::id::LeafKind;
 use engine::core::content::{
-    Content, ContentFile, ContentScope, FileWriter, FolderReader, ReadRow, Reference, RowCheck,
-    RowNames, table_of, with_content,
+    ContentFile, ContentScope, FileWriter, FolderReader, ReadRow, Reference, RowCheck, RowNames,
+    table_of, with_content,
 };
 use engine::systems::area::AreaDef;
 use engine::systems::area::group::{CHILDREN, GroupDef};
@@ -156,7 +157,7 @@ pub(crate) fn writes_alike(
 ) -> bool {
     let file = scene_file(bundle);
     let held = files.with(&[FileChange::new(file.clone(), Some(bytes.clone()))]);
-    let reader = reader.rereading(Arc::new(held), &[file]);
+    let reader = reader.reading(Arc::new(held), &[file]);
     let again = match table_of(bundle) {
         Some(AreaDef::TABLE) => (reader.read::<AreaDef>(bundle).ok())
             .and_then(|area| nodes_written(bundle, &area.scene, reader.scope())),
@@ -181,18 +182,16 @@ pub(crate) fn scene_read(change: &SceneChange) -> ReadRow {
     }
 }
 
-/// What the bundle `change` left names, whose scene names `now`: the rest as it named it in
-/// `content`, which holds it as it stood. None where `content` holds no such bundle.
+/// What a bundle names that named `before`, once `change` is done to its scene, which names nothing
+/// but `now` from then on.
 pub(crate) fn scene_names(
-    content: &Content,
+    before: &RowNames,
     change: &SceneChange,
     now: &[Reference],
-) -> Option<Arc<RowNames>> {
-    let named = content.row_names(&change.bundle)?;
+) -> Option<RowNames> {
     let put = put_in(change)?;
     let (_, read) = with_content(change.scope.clone(), || scene::read_nodes(&put));
-    let file = scene_file(&change.bundle);
-    Some(Arc::new(named.with_part(&file, &read, now)))
+    Some(before.with_part(&scene_file(&change.bundle), &read, now))
 }
 
 /// What the scene of the bundle `change` left names and where, read among the files of `reader`:
@@ -273,9 +272,9 @@ fn put_in(change: &SceneChange) -> Option<serde_json::Value> {
 
 /// `scene`, read by `was`, as `now` reads it: what of an area's names a file that goes by another id
 /// there is read again, as `named` tells what its scene names, and a saved group's scene whole.
-pub(crate) fn read_among(
+pub(crate) fn read_among<'n>(
     scene: SceneBundle,
-    named: &[Reference],
+    named: impl FnOnce() -> Option<Cow<'n, [Reference]>>,
     (was, now): (&FolderReader, &FolderReader),
 ) -> Option<SceneBundle> {
     if was.scope().same_ids(now.scope()) {
@@ -285,6 +284,7 @@ pub(crate) fn read_among(
         return scene.read_among(was, now).ok();
     }
     let apart = was.scope().numbered_apart(now.scope());
+    let named = named()?;
     let naming = named.iter().filter(|reference| match reference.kind {
         LeafKind::Row(table) => apart.contains(&(table, reference.value.clone())),
         _ => false,

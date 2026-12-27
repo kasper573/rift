@@ -221,7 +221,7 @@ impl ContentUsages {
 
     /// These usages with what `files` hold at `changed` read in place of what stood there: none
     /// where that names all it did where it did. What `told` tells a file names isn't read from it: an
-    /// area's scene is still to be written until something asks for its bytes.
+    /// area's scene is yet to be written until something asks for its bytes.
     pub fn following(
         &self,
         reader: &FolderReader,
@@ -238,10 +238,7 @@ impl ContentUsages {
                     held: None,
                     references,
                 }),
-                None if files.is_written(file) => {
-                    ReadFile::of(reader, file, (stamp, files.get(file)?))
-                }
-                None => None,
+                None => ReadFile::of(reader, file, (stamp, files.get(file)?)),
             }
         };
         let changed = changed.iter().filter(|file| names_any(file));
@@ -380,6 +377,16 @@ impl ContentUsages {
 
     pub(crate) fn of_media(&self, path: &str) -> &[ContentUsage] {
         self.media.get(path).map_or(&[], |places| places.as_slice())
+    }
+
+    /// Every place that names the thing or the file at `path` from outside it, of `files`.
+    pub(crate) fn outside_of<'u, 'p>(
+        &'u self,
+        path: &'p str,
+        files: &'p ProjectFiles,
+    ) -> impl Iterator<Item = &'u ContentUsage> {
+        let named = self.of_content(path).iter().chain(self.of_media(path));
+        named.filter(move |usage| !files.is_file_of(path, &usage.file))
     }
 }
 

@@ -43,7 +43,7 @@ base64 = "0.23"
 walkdir.workspace = true
 geo = { version = "0.33", default-features = false }
 tempfile.workspace = true
-imbl = "7"
+imbl.workspace = true
 quick_cache = "0.7"
 jwalk = "0.9"
 clap.workspace = true
