@@ -1,4 +1,5 @@
 use engine::systems::area::stages::{COVER, PROP};
+use std::io::Write;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -875,10 +876,13 @@ fn a_lamps_shadows_follow_what_casts_them_and_are_drawn_only_as_it_changes() {
         "what is no prop casts its shadow too, whichever way of the lamp it stands: {shaded:?} against {lit:?}"
     );
     if !staged.counts_on_the_card.load(Ordering::Relaxed) {
-        eprintln!(
+        // The test harness keeps to itself what a test that passes prints.
+        writeln!(
+            std::io::stderr(),
             "not checked here: that no lamp's map takes another's count of meshes, as the graphics \
              card counts none of what it draws"
-        );
+        )
+        .expect("stderr");
     }
 }
 
