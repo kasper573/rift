@@ -377,11 +377,14 @@ pub fn lay_held(editor: &mut Editor, bundle: &str, gesture: &Gesture) -> bool {
 /// The open view of `bundle` as it shows the scene once it has caught up with its files, as the
 /// frames after a change show it.
 pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
-    come(
+    let shown = come(
         &editor.work.clone(),
         "the scene as its files hold it",
         || AreaSnapshot::for_bundle(editor, bundle).filter(|snapshot| !snapshot.behind),
-    )
+    );
+    let now = editor.project.as_ref().map(|project| project.files.step());
+    assert_eq!(Some(shown.step), now, "it holds every change made");
+    shown
 }
 
 /// A thing named `name` at a point of the map, seen by nobody.

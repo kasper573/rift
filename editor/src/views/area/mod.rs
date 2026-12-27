@@ -117,7 +117,7 @@ use crate::app::Editor;
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
 use crate::keymap::EditorKey;
 use crate::names::Naming;
-use crate::project::{AreaCameraState, RowSelection};
+use crate::project::{AreaCameraState, FilesStep, RowSelection};
 use crate::shown;
 use crate::tabs::EditorPage;
 use crate::user::SceneRows;
@@ -1613,6 +1613,8 @@ pub struct AreaSnapshot {
     pub content: Content,
     pub bundle: String,
     parts: SnapshotParts,
+    /// The step of the files that `content` and what it is pictured as hold.
+    pub step: FilesStep,
     /// Whether the bundle's files changed since and are being read again: an edit begun on it
     /// waits until they are read.
     pub behind: bool,
@@ -1630,6 +1632,7 @@ impl Deref for AreaSnapshot {
 struct SnapshotCache {
     generation: u64,
     revision: u64,
+    step: FilesStep,
     snapshot: SnapshotParts,
 }
 
@@ -1753,6 +1756,7 @@ impl AreaSnapshot {
         let content = project.staged()?;
         let generation = project.content_generation;
         let revision = project.files.revision();
+        let mut step = project.content_step()?;
         let view = editor.views.area.views.get(view_key)?;
         let bundle = view.bundle.clone();
         if pictured(&content, &bundle).is_none() {
@@ -1778,6 +1782,7 @@ impl AreaSnapshot {
                 && let Some(cache) = &view.cache =>
             {
                 behind = true;
+                step = cache.step;
                 cache.snapshot.clone()
             }
             None => {
@@ -1803,13 +1808,20 @@ impl AreaSnapshot {
                 let drawn = view.cache.replace(SnapshotCache {
                     generation,
                     revision,
+                    step,
                     snapshot: parts.clone(),
                 });
                 crate::project::drop_in_background(drawn);
                 parts
             }
         };
-        Some(Self::from_parts(content, bundle, parts, behind))
+        Some(Self {
+            content,
+            bundle,
+            parts,
+            step,
+            behind,
+        })
     }
 
     /// The snapshot of `bundle`, through its view when one is open.
@@ -1825,10 +1837,17 @@ impl AreaSnapshot {
     /// scene before it writes, which a view may show a change late.
     pub fn read_now(editor: &mut Editor, bundle: &str) -> Option<Self> {
         let content = editor.staged()?;
+        let step = editor.project.as_ref()?.content_step()?;
         let doc = Arc::new(SceneDoc::of(nodes::bundle_of(editor, bundle)?));
         let names = editor.shown_names();
         let parts = SnapshotParts::read(editor, &content, bundle, names, doc, None)?;
-        Some(Self::from_parts(content, bundle.to_owned(), parts, false))
+        Some(Self {
+            content,
+            bundle: bundle.to_owned(),
+            parts,
+            step,
+            behind: false,
+        })
     }
 
     /// What a view of this shows once its scene stands in `picture` instead.
@@ -1843,15 +1862,6 @@ impl AreaSnapshot {
                 &self.doc,
             )),
             ..self.parts.clone()
-        }
-    }
-
-    fn from_parts(content: Content, bundle: String, parts: SnapshotParts, behind: bool) -> Self {
-        Self {
-            content,
-            bundle,
-            parts,
-            behind,
         }
     }
 

@@ -32,12 +32,13 @@ fn main() {
     {
         check_json_keys(package, &mut violations);
     }
+    check_frames_wait_for_nothing(package("editor"), &mut violations);
     check_standalone(&metadata, &mut violations);
     builds::check(metadata.workspace_root.as_std_path(), &mut violations);
 
     if violations.is_empty() {
         println!(
-            "lint: layering, standalone crates, content keys, JSON keys, mapped messages and build profiles OK"
+            "lint: layering, standalone crates, content keys, JSON keys, mapped messages, frames that wait for nothing and build profiles OK"
         );
         return;
     }
@@ -102,6 +103,19 @@ fn check_mapped_messages(package: &Package, out: &mut Vec<String>) {
                     "[{name}] src/{rel}:{line}: `{method}::<{message}>` — the message names entities: register it mapped"
                 ));
             }
+        }
+    }
+}
+
+/// A program that draws hands what takes long to the threads off its frames: waiting for it instead
+/// compiles, and holds the frame up for as long as it takes.
+fn check_frames_wait_for_nothing(package: &Package, out: &mut Vec<String>) {
+    let name = &package.name;
+    for (rel, file) in rust_files(package) {
+        for (line, call) in visited(&file, Waits::default()).hits {
+            out.push(format!(
+                "[{name}] src/{rel}:{line}: `{call}` — a frame waits for nothing: hand it to `engine::core::work::Work`"
+            ));
         }
     }
 }
@@ -276,6 +290,26 @@ impl<'ast> Visit<'ast> for PlainMessages {
             ));
         }
         visit::visit_expr_method_call(self, call);
+    }
+}
+
+const WAITS: &[&str] = &["wait_for", "block_on"];
+
+#[derive(Default)]
+struct Waits {
+    hits: Vec<(usize, String)>,
+}
+
+impl<'ast> Visit<'ast> for Waits {
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*call.func
+            && let Some(last) = path.path.segments.last()
+            && WAITS.contains(&last.ident.to_string().as_str())
+        {
+            let line = last.ident.span().start().line;
+            self.hits.push((line, last.ident.to_string()));
+        }
+        visit::visit_expr_call(self, call);
     }
 }
 

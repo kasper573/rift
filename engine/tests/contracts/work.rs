@@ -8,7 +8,9 @@ use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::tasks::futures::check_ready;
 use engine::core::jobs;
-use engine::core::work::{ProbeWork, Work, WorkKind, WorkPlugin, WorkStep, WorkUnderWay};
+use engine::core::work::{
+    OffFrame, ProbeWork, Work, WorkKind, WorkPlugin, WorkStep, WorkUnderWay, off_frame, wait_for,
+};
 
 static READING: WorkKind = WorkKind::new("Reading", WorkStep::Loading);
 static STANDING: WorkKind = WorkKind::new("Standing", WorkStep::Standing);
@@ -73,6 +75,23 @@ fn work_at_rest_has_brought_all_it_brings() {
         rested = now;
     }
     assert_eq!(work.at_rest(), Some(rested));
+}
+
+/// What no frame may work out is worked out by the work handed off it, on another thread than the
+/// one that asked, and by whoever has no frames to hold up and waits.
+#[test]
+fn what_no_frame_may_work_out_is_worked_out_off_it() {
+    fn heavy(_: &OffFrame) -> thread::ThreadId {
+        thread::current().id()
+    }
+
+    let work = Work::default();
+    let mut task = work.spawn(&STANDING, off_frame(heavy));
+    while !task.is_finished() {
+        thread::yield_now();
+    }
+    assert_ne!(check_ready(&mut task), Some(thread::current().id()));
+    assert_eq!(wait_for(heavy), thread::current().id());
 }
 
 /// A program ends only once the work off the frame it began is done, though the app that asked for

@@ -10,6 +10,7 @@
 //! what it still lacks. Whatever shows progress (a covered screen's corner, the editor's footer, a
 //! probe) reads [`WorkUnderWay`] and knows no kind of work: a kind first used is listed from then
 //! on. Each app counts its own, so apps side by side in one process, as tests are, keep apart.
+//! What is too heavy for any frame says so by taking an [`OffFrame`].
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -298,6 +299,22 @@ impl Work {
         };
         on(&mut tallies[at])
     }
+}
+
+/// Held only while something is worked out off the frame, so whatever takes one is never worked out
+/// on a frame: a view has none to give. [`off_frame`] and [`wait_for`] alone make one.
+pub struct OffFrame(());
+
+/// What `make` comes to, for a pool to work out: `work.spawn(&KIND, off_frame(|off| ..))`, or any
+/// other of the ways [`Work`] hands a future off the frame.
+pub async fn off_frame<T>(make: impl FnOnce(&OffFrame) -> T) -> T {
+    make(&OffFrame(()))
+}
+
+/// What `make` comes to, worked out here while the caller waits: for a program with no frames to
+/// hold up, as a server, a tool and a test are.
+pub fn wait_for<T>(make: impl FnOnce(&OffFrame) -> T) -> T {
+    make(&OffFrame(()))
 }
 
 /// An app's work with none under way, by how much of it has ever begun.

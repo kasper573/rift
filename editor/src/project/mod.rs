@@ -16,7 +16,7 @@ pub mod watch;
 use self::history::{FileAfter, HeldAfter, LaterEdit, StepVersion};
 pub use clips::clip_of;
 pub use files::{
-    FileBytes, FileChange, FileStamp, LaterHash, OnDisk, ProjectFiles, hash, json_bytes,
+    FileBytes, FileChange, FileStamp, FilesStep, LaterHash, OnDisk, ProjectFiles, hash, json_bytes,
 };
 pub use gltfs::GltfCache;
 pub use history::{EditHistory, EditStep, RowSelection};
@@ -2068,6 +2068,7 @@ impl Project {
         let usages = (self.usages).following(&reader, &self.files, &changed, unwritten);
         changed.extend(std::mem::take(&mut self.behind));
         if changed.is_empty() {
+            self.followed = Some(self.files.clone());
             return;
         }
         let things: BTreeSet<String> = (changed.iter())
@@ -2093,6 +2094,12 @@ impl Project {
         drop_in_background(self.content.replace(content));
         self.content_generation += 1;
         self.generation += 1;
+    }
+
+    /// The step of the files that the content in hand holds: whatever shows an act by itself lets go
+    /// of it once this has come to the step that made it.
+    pub fn content_step(&self) -> Option<FilesStep> {
+        self.followed.as_ref().map(ProjectFiles::step)
     }
 
     /// The files that differ from those the content loaded last was loaded of.

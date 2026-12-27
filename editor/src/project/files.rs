@@ -20,6 +20,7 @@ use imbl::{OrdMap, OrdSet};
 use quick_cache::sync::Cache;
 use quick_cache::{Options, OptionsBuilder, Weighter};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 pub use super::index::FolderIndex;
 
@@ -414,6 +415,11 @@ impl ProjectFiles {
     /// they are, so what is worked out from them keeps while it stays.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Which change the files are at, told apart from an earlier one.
+    pub fn step(&self) -> FilesStep {
+        FilesStep(self.revision)
     }
 
     /// Which paths the files are at: files at the same paths revision hold the same paths,
@@ -838,6 +844,11 @@ impl Weighter<FileStamp, ParsedJson> for ByteWeight {
 fn parse_json(file: &str, bytes: &[u8]) -> Option<Arc<serde_json::Value>> {
     fields_in(file, bytes).map(Arc::new)
 }
+
+/// Which change the files of a project are at, the later the greater: what is made of the files at a
+/// step holds every change up to it, one that takes another back among them.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FilesStep(u64);
 
 /// A revision no files or hashes have had before, so no two different states share one.
 fn next_revision() -> u64 {
