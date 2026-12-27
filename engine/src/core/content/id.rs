@@ -534,6 +534,23 @@ impl ContentScope {
                 }))
     }
 
+    /// Every content file here that goes by another id in `other`, or isn't there, by its type's
+    /// name and its path: a value that names none of them reads the same in both.
+    pub fn numbered_apart(&self, other: &ContentScope) -> HashSet<FileKey> {
+        let mut apart = HashSet::new();
+        for (row_type, table) in self.tables.iter() {
+            let files = other.files_of_type(*row_type);
+            if files.is_some_and(|files| Arc::ptr_eq(files, &table.files)) {
+                continue;
+            }
+            let there = |path: &str| files.and_then(|files| files.id_at(path));
+            let paths = table.files.paths().iter();
+            let paths = paths.filter(|path| there(path) != table.files.id_at(path));
+            apart.extend(paths.map(|path| (table.name, path.clone())));
+        }
+        apart
+    }
+
     pub(super) fn insert_table(&mut self, row_type: TypeId, table: ScopeTable) {
         Arc::make_mut(&mut self.tables).insert(row_type, table);
     }

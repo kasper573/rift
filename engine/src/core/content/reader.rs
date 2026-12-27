@@ -465,7 +465,8 @@ impl FolderReader {
 
     /// The files of the content file at `path` once every path `renames` names as a key is
     /// written as its value: the file read as its type reads it, each of those paths still read
-    /// where it was, and written back as the game writes it.
+    /// where it was, and written back as the game writes it. Refused for a bundle with a part that
+    /// names things, which can be too large to read and write whole for the few places that change.
     pub fn rewritten(
         &self,
         path: &str,
@@ -474,6 +475,11 @@ impl FolderReader {
         let loader = table_of(path)
             .and_then(|table| self.registry.loader_named(table))
             .ok_or_else(|| format!("{path} is no content file this game registers"))?;
+        if self.registry.names_in_parts(loader.name()) {
+            return Err(format!(
+                "{path} has parts that name things, each to be changed where it is held"
+            ));
+        }
         let scope = self.listed.scope.renaming(renames);
         let parsed = self.parse_in(loader, path, &scope);
         if parsed.gapped {
@@ -488,6 +494,34 @@ impl FolderReader {
         Ok(self.all_of(loader, path, files))
     }
 
+    /// [`FolderReader::rewritten`] of the file that keeps the fields of the thing at `path` alone,
+    /// none of its parts read.
+    pub fn rewritten_fields(
+        &self,
+        path: &str,
+        renames: &BTreeMap<String, String>,
+    ) -> Result<Vec<u8>, String> {
+        let loader = table_of(path)
+            .and_then(|table| self.registry.loader_named(table))
+            .ok_or_else(|| format!("{path} is no content file this game registers"))?;
+        let scope = self.listed.scope.renaming(renames);
+        let file = fields_file(path);
+        let unread = || format!("{path} doesn't read");
+        let own = Arc::new(LayerFile::read(self.folder.as_ref(), &file, loader.heads()));
+        let layers = self.layers_in(loader, path, own, &scope);
+        let parsed = parse_laid(&layers.map_err(|_| unread())?, loader, path, &scope);
+        if parsed.gapped {
+            return self.repointed_file(&file, renames).ok_or_else(unread);
+        }
+        let row = read_whole(parsed.row, parsed.errors, path).map_err(|errors| told(&errors))?;
+        let stated = |laying: &dyn Laying, path: &str| self.stated(loader, laying, path, &scope);
+        let written = write_in(&scope, FileWriter::in_memory(), |writer| {
+            loader.write_fields(row.as_ref(), path, &States::Own(&stated), writer)
+        });
+        let mut written = written.map_err(|error| error.to_string())?;
+        written.remove(&file).ok_or_else(unread)
+    }
+
     /// [`FolderReader::rewritten`] of what no type reads whole, a default file or a thing that
     /// lacks a value: each reference written anew where it stands.
     fn repointed(&self, path: &str, renames: &BTreeMap<String, String>) -> WrittenFiles {
@@ -497,25 +531,30 @@ impl FolderReader {
             None => vec![fields_file(path)],
         };
         let written = files.into_iter().filter_map(|file| {
-            if !self.registry.names_content(&file) {
-                return None;
-            }
-            let text = String::from_utf8(self.folder.read(&file).ok()?).ok()?;
-            let mut value: Value = serde_json::from_str(&text).ok()?;
-            let mut references = self.registry.references(self, &file, &text);
-            // A key renamed moves all it holds, so what lies deepest is rewritten first.
-            references.sort_by_key(|reference| Reverse(reference.pointer.matches('/').count()));
-            for reference in &references {
-                if let Some(to) = renames.get(&reference.value) {
-                    renamed_at(&mut value, reference, to);
-                }
-            }
-            Some((file, json_bytes(&value)?))
+            let bytes = self.repointed_file(&file, renames)?;
+            Some((file, bytes))
         });
         WrittenFiles {
             files: written.collect(),
             removed: Vec::new(),
         }
+    }
+
+    fn repointed_file(&self, file: &str, renames: &BTreeMap<String, String>) -> Option<Vec<u8>> {
+        if !self.registry.names_content(file) {
+            return None;
+        }
+        let text = String::from_utf8(self.folder.read(file).ok()?).ok()?;
+        let mut value: Value = serde_json::from_str(&text).ok()?;
+        let mut references = self.registry.references(self, file, &text);
+        // A key renamed moves all it holds, so what lies deepest is rewritten first.
+        references.sort_by_key(|reference| Reverse(reference.pointer.matches('/').count()));
+        for reference in &references {
+            if let Some(to) = renames.get(&reference.value) {
+                renamed_at(&mut value, reference, to);
+            }
+        }
+        json_bytes(&value)
     }
 
     /// What becomes of `file` once it is written as the game writes it, all it holds in the order its

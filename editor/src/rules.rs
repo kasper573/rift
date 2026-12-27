@@ -2,11 +2,9 @@
 //! another type keep: the path each goes by among them, the words for its kind, and where it is
 //! listed.
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use engine::core::card::CardStyleRow;
-use engine::core::content::locate::unescape;
 use engine::core::content::{
     ContentFile, FileShape, FolderReader, RULES_FILE, Worded, row_pointer, table_of, word_for,
 };
@@ -34,7 +32,7 @@ use crate::names::{in_words, title_of_file};
 use crate::project::{ContentEdit, Project, ProjectFiles};
 use crate::rows::{free_name, numbered_as, place_for};
 use crate::schema::{self, SchemaShapes};
-use crate::usages::ContentUsage;
+use crate::usages::{ContentUsage, deepest_first};
 
 /// Whether the things of `table` are rows of lists.
 pub(crate) fn lists(table: &str) -> bool {
@@ -501,39 +499,20 @@ pub(crate) fn repoint(
         by_file.entry(&usage.file).or_default().push(usage);
     }
     for (file, usages) in &mut by_file {
-        // A key renamed moves all it holds, so what lies deepest is rewritten first.
-        usages.sort_by_key(|usage| Reverse(usage.pointer.matches('/').count()));
-        let written = edit.update_json(&project.files, file, |json| {
+        deepest_first(usages);
+        let pointers = usages.iter().map(|usage| usage.pointer.as_str());
+        let written = edit.update_at_places(project, file, pointers, |json| {
             for usage in usages.iter() {
                 if usage.named_in(json).as_deref() != Some(path) {
                     return None;
                 }
-                if usage.in_text.is_some() {
-                    usage.rewrite_in_text(json, |thing| thing.renamed(path, &now))?;
-                } else {
-                    name_there(json, usage, to)?;
-                }
+                usage.point_to(json, (path, &now))?;
             }
             Some(())
         });
         written.ok_or("a file that names it changed; try again once the game has loaded")?;
     }
     Ok(())
-}
-
-fn name_there(json: &mut Value, usage: &ContentUsage, to: &str) -> Option<()> {
-    if !usage.key {
-        *json.pointer_mut(&usage.pointer)? = Value::String(to.to_owned());
-        return Some(());
-    }
-    let (map, key) = usage.pointer.rsplit_once('/')?;
-    let key = unescape(key);
-    let held = json.pointer_mut(map)?.as_object_mut()?;
-    *held = std::mem::take(held)
-        .into_iter()
-        .map(|(name, value)| (if name == key { to.to_owned() } else { name }, value))
-        .collect();
-    Some(())
 }
 
 /// Takes the row at `path` out of its table.

@@ -28,9 +28,6 @@ pub(super) fn of(project: &Project, step: &EditStep) -> String {
 }
 
 fn told(project: &Project, step: &EditStep) -> Option<String> {
-    if !step.scenes.is_empty() {
-        return None;
-    }
     if let [PathMove { from, to }] = &step.moves[..]
         && table_of(from).is_none()
     {
@@ -40,6 +37,9 @@ fn told(project: &Project, step: &EditStep) -> Option<String> {
         } else {
             format!("{} moved to {}", group(from), group(parent_of(to)))
         });
+    }
+    if !step.scenes.is_empty() {
+        return None;
     }
     let after = project.reader();
     let mut made = Vec::new();

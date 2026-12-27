@@ -12,7 +12,7 @@ use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::{self, GameSettings};
 use serde_json::Value;
 
-use super::files::{FileStamp, ProjectFiles};
+use super::files::{FileStamp, ProjectFiles, content_holding};
 
 /// The project's files read as the types the game reads them as, each read only when asked for and
 /// again only once its files change or the folder's paths do: everything the editor knows of a
@@ -241,7 +241,21 @@ impl TypedFiles {
         })
     }
 
+    /// Has `reader`, which reads `files`, read them from now on.
+    pub(super) fn read_by(&self, files: &ProjectFiles, reader: Arc<FolderReader>) {
+        self.with_reader(files, Some(reader), |_| ());
+    }
+
     fn with<R>(&self, files: &ProjectFiles, f: impl FnOnce(&mut Typed) -> R) -> R {
+        self.with_reader(files, None, f)
+    }
+
+    fn with_reader<R>(
+        &self,
+        files: &ProjectFiles,
+        reader: Option<Arc<FolderReader>>,
+        f: impl FnOnce(&mut Typed) -> R,
+    ) -> R {
         let mut at = self
             .at
             .lock()
@@ -249,22 +263,23 @@ impl TypedFiles {
         let typed = match at.take() {
             Some(typed) if typed.files.revision() == files.revision() => at.insert(typed),
             mut last => {
-                let folder = Arc::new(files.clone());
                 let (reader, mut read) = match last.as_mut() {
                     Some(last) => {
                         let changed = files.changed_since(&last.files);
-                        let listed = if last.files.paths_revision() == files.paths_revision() {
-                            Some(last.reader.rereading(folder.clone(), &changed))
+                        let reader = reader.unwrap_or_else(|| {
+                            Arc::new(super::read_on((&last.reader, &last.files), files))
+                        });
+                        // What a read makes of a file of media hangs on whether it is there.
+                        let media_moved = changed.iter().any(|path| {
+                            content_holding(path).is_none()
+                                && files.contains(path) != last.files.contains(path)
+                        });
+                        let same_ids = reader.scope().same_ids(last.reader.scope());
+                        let mut read = if same_ids && !media_moved {
+                            std::mem::take(&mut last.read)
                         } else {
-                            last.reader.relisting(folder.clone(), &changed)
+                            HashMap::new()
                         };
-                        let mut read = listed
-                            .as_ref()
-                            .filter(|reader| reader.scope().same_ids(last.reader.scope()))
-                            .map(|_| std::mem::take(&mut last.read))
-                            .unwrap_or_default();
-                        let reader =
-                            listed.unwrap_or_else(|| last.reader.listed_again(folder, &changed));
                         // A thing read before parts came or went read none of those it gained.
                         read.retain(|(_, path), _| {
                             !changed.iter().any(|file| {
@@ -276,10 +291,13 @@ impl TypedFiles {
                         });
                         (reader, read)
                     }
-                    None => (
-                        FolderReader::new(systems::registry(), folder),
-                        HashMap::new(),
-                    ),
+                    None => {
+                        let folder = Arc::new(files.clone());
+                        let reader = reader.unwrap_or_else(|| {
+                            Arc::new(FolderReader::new(systems::registry(), folder))
+                        });
+                        (reader, HashMap::new())
+                    }
                 };
                 let renaming = last.as_ref().map_or_else(HashSet::new, |last| {
                     let changed = files.changed_since(&last.files);
@@ -300,7 +318,7 @@ impl TypedFiles {
                 super::drop_in_background((last, stale));
                 at.insert(Typed {
                     files: files.clone(),
-                    reader: Arc::new(reader),
+                    reader,
                     read,
                     reading: HashMap::new(),
                     loaded,

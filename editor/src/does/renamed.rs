@@ -39,7 +39,7 @@ pub(crate) fn follow_input(
             rename_key(thing.pointer_mut(&with), (&old, &new));
             continue;
         }
-        edit.update_json(&project.files, &usage.file, |json| {
+        edit.update_at_places(project, &usage.file, [usage.pointer.as_str()], |json| {
             let filled = json.pointer_mut(&with)?;
             filled.get(&old)?;
             rename_key(Some(filled), (&old, &new));

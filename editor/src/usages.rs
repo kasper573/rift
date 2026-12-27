@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,6 +56,29 @@ impl ContentUsage {
             .as_object()?
             .contains_key(&key)
             .then_some(key)
+    }
+
+    /// Has `file` name what is at the path `to` here, where it names what is at `from`.
+    pub(crate) fn point_to(&self, file: &mut Value, (from, to): (&str, &str)) -> Option<()> {
+        if self.in_text.is_some() {
+            return self.rewrite_in_text(file, |thing| thing.renamed(from, to));
+        }
+        let to = match rules::row_of(to).filter(|_| self.row_of.is_some()) {
+            Some((_, word)) => word,
+            None => to,
+        };
+        if !self.key {
+            *file.pointer_mut(&self.pointer)? = Value::String(to.to_owned());
+            return Some(());
+        }
+        let (map, key) = self.pointer.rsplit_once('/')?;
+        let key = unescape(key);
+        let held = file.pointer_mut(map)?.as_object_mut()?;
+        *held = std::mem::take(held)
+            .into_iter()
+            .map(|(name, value)| (if name == key { to.to_owned() } else { name }, value))
+            .collect();
+        Some(())
     }
 
     /// Has the text at the usage's place hold what `to` makes of each reference to what the usage
@@ -196,27 +220,29 @@ impl ContentUsages {
     }
 
     /// These usages with what `files` hold at `changed` read in place of what stood there: none
-    /// where that names all it did where it did. What a file still to be written names, as an area's
-    /// scene is until something asks for its bytes, `unwritten` tells.
+    /// where that names all it did where it did. What `told` tells a file names isn't read from it: an
+    /// area's scene is still to be written until something asks for its bytes.
     pub fn following(
         &self,
         reader: &FolderReader,
         files: &ProjectFiles,
         changed: &[String],
-        unwritten: impl Fn(&str) -> Option<Arc<[Reference]>>,
+        told: impl Fn(&str) -> Option<Arc<[Reference]>>,
     ) -> Option<ContentUsages> {
         let read = |file: &str| {
             let stamp = files.stamp_of(file)?;
-            if files.is_written(file) {
-                return ReadFile::of(reader, file, (stamp, files.get(file)?));
+            match told(file) {
+                Some(references) => Some(ReadFile {
+                    file: file.to_owned(),
+                    stamp,
+                    held: None,
+                    references,
+                }),
+                None if files.is_written(file) => {
+                    ReadFile::of(reader, file, (stamp, files.get(file)?))
+                }
+                None => None,
             }
-            let references = unwritten(file)?;
-            Some(ReadFile {
-                file: file.to_owned(),
-                stamp,
-                held: None,
-                references,
-            })
         };
         let changed = changed.iter().filter(|file| names_any(file));
         let read = changed.map(|file| (file, read(file)));
@@ -355,6 +381,12 @@ impl ContentUsages {
     pub(crate) fn of_media(&self, path: &str) -> &[ContentUsage] {
         self.media.get(path).map_or(&[], |places| places.as_slice())
     }
+}
+
+/// Puts what lies deepest first, for each to be named otherwise in turn: a key renamed moves all it
+/// holds.
+pub(crate) fn deepest_first(usages: &mut [&ContentUsage]) {
+    usages.sort_by_key(|usage| Reverse(usage.pointer.matches('/').count()));
 }
 
 fn new_naming() -> u64 {

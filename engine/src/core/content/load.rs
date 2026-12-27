@@ -700,6 +700,11 @@ impl ContentRegistry {
             || self.json_part_of(file).is_some()
     }
 
+    /// Whether the bundles of the type named `table` have a part that names content.
+    pub(super) fn names_in_parts(&self, table: &str) -> bool {
+        self.json_parts.iter().any(|part| part.table == table)
+    }
+
     fn json_part_of<'f>(&self, file: &'f str) -> Option<(&JsonPart, &'f str)> {
         let (bundle, part) = self.bundle_of(file)?;
         let table = table_of(bundle)?;

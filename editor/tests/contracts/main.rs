@@ -46,6 +46,7 @@ mod returned_bodies;
 mod returned_kinds;
 mod row_forms;
 mod rule_pages;
+mod scene_acts;
 mod scene_graph;
 mod scene_nodes;
 mod scene_ops;

@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::Editor;
 use crate::names::title_of_file;
-use crate::project::files::{FolderIndex, content_of, folder_entry, is_folder};
-use crate::project::{ContentEdit, FileBytes, MovedOutside, Project, ProjectFiles};
-use crate::usages::{ContentUsage, ContentUsages, is_model};
+use crate::project::files::{FolderIndex, content_holding, content_of, folder_entry, is_folder};
+use crate::project::{
+    ContentEdit, FileBytes, MovedOutside, Project, ProjectFiles, keeps_area_scene, scene_file,
+};
+use crate::usages::{ContentUsage, ContentUsages, deepest_first, is_model};
 use ui::words;
 
 /// A file, bundle, media file or folder going from one path to another.
@@ -148,7 +150,7 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Cont
             .cloned()
             .collect();
         for entry in entries {
-            let Some(bytes) = edit.pending_bytes(files, &entry) else {
+            let Some(bytes) = edit.bytes_after(project, &entry) else {
                 continue;
             };
             let moved = if is_folder(&entry) {
@@ -341,35 +343,54 @@ fn rewrite_named(
         .iter()
         .map(|(_, from, to)| (from.clone(), to.clone()))
         .collect();
-    rewrite_renamed(
-        project,
-        edit,
-        named.iter().map(|(usage, ..)| usage.file.as_str()),
-        &renames,
-    )
+    let usages = named.iter().map(|(usage, ..)| *usage);
+    rewrite_renamed(project, edit, usages, &renames)
 }
 
-/// Writes every path `renames` names as a key as its value in the content files and settings
-/// that `files` belong to, each read as its type and written back as the game writes it, as the
-/// folder stands once `edit` is applied.
-pub(crate) fn rewrite_renamed<'f>(
+/// Writes every path `renames` names as a key as its value in the files of `usages`, each read as its
+/// type and written back as the game writes it, as the folder stands once `edit` is applied: in the
+/// scene of an area only the nodes that name one.
+pub(crate) fn rewrite_renamed<'u>(
     project: &Project,
     edit: &mut ContentEdit,
-    files: impl IntoIterator<Item = &'f str>,
+    usages: impl IntoIterator<Item = &'u ContentUsage>,
     renames: &BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let holders: BTreeSet<&str> = files
-        .into_iter()
-        .filter_map(|file| match file {
-            file if file == SETTINGS_FILE || is_whole(file) => Some(file),
-            file => content_of(file).map(|(_, path)| path),
+    let mut scenes: BTreeMap<&str, Vec<&ContentUsage>> = BTreeMap::new();
+    let mut holders: BTreeSet<&str> = BTreeSet::new();
+    for usage in usages {
+        match usage.file.as_str() {
+            file if keeps_area_scene(file) => scenes.entry(file).or_default().push(usage),
+            file if file == SETTINGS_FILE || is_whole(file) || is_of_an_area(file) => {
+                holders.insert(file);
+            }
+            file => holders.extend(content_of(file).map(|(_, path)| path)),
+        }
+    }
+    for (file, usages) in &mut scenes {
+        deepest_first(usages);
+        let pointers = usages.iter().map(|usage| usage.pointer.as_str());
+        edit.update_at_places(project, file, pointers, |json| {
+            for usage in usages.iter() {
+                let named = usage.named_in(json)?;
+                if let Some(to) = renames.get(&named) {
+                    usage.point_to(json, (&named, to))?;
+                }
+            }
+            Some(())
         })
-        .collect();
+        .ok_or_else(|| format!("{} changed since it was read", title_of_file(file)))?;
+    }
     if holders.is_empty() {
         return Ok(());
     }
     let reader = project.reader_after(edit);
     for holder in &holders {
+        if let Some(area) = content_holding(holder).filter(|_| is_of_an_area(holder)) {
+            let fields = reader.rewritten_fields(area, renames)?;
+            edit.write_as_is((*holder).to_owned(), FileBytes::from(fields));
+            continue;
+        }
         if *holder == SETTINGS_FILE {
             edit.take_written_settings(reader.rewritten_settings(renames)?);
             continue;
@@ -424,6 +445,11 @@ pub(crate) fn model_moved(
     })?;
     let signed = gltf::is_signed(bytes).then(|| gltf::sign(&moved)).flatten();
     Some(signed.unwrap_or(moved))
+}
+
+/// Whether `file` is one of an area's, whose scene is kept beside its fields.
+fn is_of_an_area(file: &str) -> bool {
+    content_holding(file).is_some_and(|thing| keeps_area_scene(&scene_file(thing)))
 }
 
 /// Whether `file` is read as no type's own, so its names are rewritten where they stand.

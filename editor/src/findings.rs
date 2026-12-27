@@ -311,7 +311,8 @@ pub fn point_to(editor: &mut Editor, thing: &str, missing: &str, to: &str) -> Re
     }
     let mut edit = ContentEdit::new(format!("Point {} to {}", name_of(thing), name_of(to)));
     for (file, pointers) in places {
-        edit.update_json(&project.files, &file, |json| {
+        let places = pointers.iter().map(String::as_str);
+        edit.update_at_places(project, &file, places, |json| {
             for pointer in &pointers {
                 if let Some(named) = json.pointer_mut(pointer).filter(|value| value.is_string()) {
                     *named = Value::String(to.to_owned());

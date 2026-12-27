@@ -1498,7 +1498,7 @@ fn rename_in_texts(
         if named != Some(from) {
             continue;
         }
-        edit.update_json(&project.files, &usage.file, |json| {
+        edit.update_at_places(project, &usage.file, [usage.pointer.as_str()], |json| {
             usage.rewrite_in_text(json, |thing| {
                 let renamed = ThingRef {
                     place: Some(to.to_owned()),

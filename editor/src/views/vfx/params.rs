@@ -31,8 +31,9 @@ use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx};
 use crate::names::title_of_file;
 use crate::project::files::content_holding;
-use crate::project::{ContentEdit, FileBytes, Project};
+use crate::project::{ContentEdit, FileBytes, Project, scene_kept_in};
 use crate::rows;
+use crate::scene_graph::written_node;
 use crate::schema;
 
 const PARAM_INDENT: f32 = 22.0;
@@ -260,21 +261,21 @@ fn wherever_set(
             continue;
         };
         let file = usage.file.as_str();
-        let Some(set) = content_holding(file)
-            .and_then(|thing| Some((table_of(thing)?, project.files.json(file)?)))
-            .and_then(|(table, json)| {
-                let root = project.shapes.shape_of(table);
-                let schema = schema::at_pointer(root, root, &json, holder)?;
-                let fields = schema::properties(schema);
-                let mut set = fields
-                    .into_iter()
-                    .filter(|(_, field)| SchemaMark::ParamsOf.text_on(field) == Some(named_at));
-                set.next().map(|(name, _)| name.clone())
-            })
-        else {
-            continue;
-        };
-        edit.update_json(&project.files, file, |json| {
+        edit.update_at_places(project, file, [usage.pointer.as_str()], |json| {
+            let (root, thing) = match scene_kept_in(file) {
+                Some(_) => (&project.shapes.scene_module, written_node(holder)),
+                None => {
+                    let table = table_of(content_holding(file)?)?;
+                    (project.shapes.shape_of(table), String::new())
+                }
+            };
+            let held = json.pointer(&thing)?;
+            let schema = schema::at_pointer(root, root, held, holder.strip_prefix(&thing)?)?;
+            let fields = schema::properties(schema);
+            let mut set = fields
+                .into_iter()
+                .filter(|(_, field)| SchemaMark::ParamsOf.text_on(field) == Some(named_at));
+            let set = set.next().map(|(name, _)| name.clone())?;
             let set = json.pointer_mut(holder)?.as_object_mut()?.get_mut(&set)?;
             change(set.as_object_mut()?);
             Some(())

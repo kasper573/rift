@@ -55,6 +55,29 @@ impl SceneChanges {
         })
     }
 
+    /// These changes and `later`, made after them, as one.
+    pub(crate) fn then(self, later: SceneChanges) -> SceneChanges {
+        let mut undo = later.undo;
+        undo.extend(self.undo);
+        let mut redo = self.redo;
+        redo.extend(later.redo);
+        let stand = self.touched.iter();
+        let mut touched: Vec<NodePath> = stand
+            .filter_map(|at| follow_through(&later.moves, at))
+            .chain(later.touched)
+            .collect();
+        touched.sort();
+        touched.dedup();
+        let mut moves = self.moves;
+        moves.extend(later.moves);
+        SceneChanges {
+            undo,
+            redo,
+            moves,
+            touched,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.undo.is_empty()
     }

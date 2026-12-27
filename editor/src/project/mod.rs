@@ -11,6 +11,7 @@ pub mod lock;
 mod pictured;
 pub mod save;
 mod scene_files;
+mod stated;
 mod step_words;
 mod typed;
 pub mod watch;
@@ -27,7 +28,8 @@ pub(crate) use kept::size_of;
 use lent::LentModels;
 pub use pictured::{PicturedScene, ScenesShown};
 pub use scene_files::SceneChange;
-pub(crate) use scene_files::{file_pointer, scene_file, scene_kept_in};
+pub(crate) use scene_files::{file_pointer, keeps_area_scene, scene_file, scene_kept_in};
+pub(crate) use stated::StatedFile;
 pub use typed::IdPaths;
 
 use rayon::prelude::*;
@@ -62,6 +64,7 @@ use self::following::BringingTask;
 use self::journal::{HistoryKeeper, HistoryRead};
 use self::pictured::PicturedScenes;
 use self::save::{HistoryKept, WriteRefusal, Writing, WritingDone};
+use self::stated::StatedNodes;
 use self::watch::FolderChange;
 use crate::busy::Progress;
 use crate::doc::SceneChanges;
@@ -88,6 +91,9 @@ pub struct ContentEdit {
     /// The scenes it changes, each as its bundle reads after it: written to their files only once
     /// something reads them.
     pub scenes: Vec<SceneChange>,
+    /// The nodes of areas' scenes it states anew, by area: among the files it leaves, which can
+    /// call what they name otherwise.
+    nodes: BTreeMap<String, StatedNodes>,
     pub merge: bool,
     /// The label of the last step this edit joins, taking its own label, when that step is still
     /// the last one made.
@@ -109,6 +115,7 @@ impl ContentEdit {
             label: label.into(),
             changes: Vec::new(),
             scenes: Vec::new(),
+            nodes: BTreeMap::new(),
             merge: false,
             amends: None,
             moves: Vec::new(),
@@ -145,14 +152,7 @@ impl ContentEdit {
     /// Writes `file` with what `bytes` hold: where it is a file the game writes, as JSON or as the
     /// fields code opens with, laid out as the game writes it once the edit is prepared.
     pub fn write(&mut self, file: impl Into<String>, bytes: FileBytes) -> &mut ContentEdit {
-        let file = file.into();
-        self.as_is.remove(&file);
-        self.changes.retain(|change| change.file != file);
-        self.changes.push(FileChange {
-            file,
-            bytes: Some(bytes),
-        });
-        self
+        self.put(file.into(), Some(bytes))
     }
 
     /// Writes `file` with the very `bytes` given: those the game's own writer made, those the file
@@ -193,12 +193,18 @@ impl ContentEdit {
         self.write(file, json_bytes(value))
     }
 
+    /// Has `update` change all that `file` states: nothing where it gives none. The scene of an area
+    /// is changed node by node instead, by [`ContentEdit::update_at_places`].
     pub fn update_json(
         &mut self,
         files: &ProjectFiles,
         file: &str,
         update: impl FnOnce(&mut serde_json::Value) -> Option<()>,
     ) -> Option<()> {
+        if keeps_area_scene(file) {
+            debug_assert!(false, "{file} is read and written whole");
+            return None;
+        }
         let mut json = self.pending_json(files, file)?;
         update(&mut json)?;
         self.write_fields(files, file, &json);
@@ -217,26 +223,24 @@ impl ContentEdit {
         change: impl FnOnce(&mut T),
     ) -> Result<(), String> {
         let reader = project.reader();
-        let stated = self
-            .pending_json(&project.files, file)
+        let mut stated = self
+            .stated(project, file, [pointer])
             .ok_or_else(|| format!("{} doesn't read", title_of_file(file)))?;
-        let under = match stated.pointer(pointer) {
+        let under = match stated.json.pointer(pointer) {
             Some(_) => None,
             None => laid_path(file).and_then(|path| Some((path, project.laid_json(path)?))),
         };
-        let mut json = match &under {
-            Some((_, laid)) => (**laid).clone(),
-            None => stated,
-        };
+        let mut laid = under.as_ref().map(|(_, laid)| (**laid).clone());
+        let json = laid.as_mut().unwrap_or(&mut stated.json);
         let at = json
             .pointer_mut(pointer)
             .ok_or_else(|| format!("{pointer} is gone from {}", title_of_file(file)))?;
         let mut value: T = reader.from_json(at)?;
         change(&mut value);
         *at = reader.to_json(&value)?;
-        match under {
-            Some((path, _)) => self.write_laid(project, path, &json),
-            None => self.write_fields(&project.files, file, &json),
+        match under.zip(laid) {
+            Some(((path, _), laid)) => self.write_laid(project, path, &laid),
+            None => self.state(project, file, stated),
         };
         Ok(())
     }
@@ -380,10 +384,16 @@ impl ContentEdit {
     }
 
     pub fn remove(&mut self, file: impl Into<String>) -> &mut ContentEdit {
-        let file = file.into();
+        self.put(file.into(), None)
+    }
+
+    fn put(&mut self, file: String, bytes: Option<FileBytes>) -> &mut ContentEdit {
+        if let Some(area) = scene_kept_in(&file) {
+            self.nodes.remove(area);
+        }
         self.as_is.remove(&file);
         self.changes.retain(|change| change.file != file);
-        self.changes.push(FileChange { file, bytes: None });
+        self.changes.push(FileChange { file, bytes });
         self
     }
 }
@@ -1006,15 +1016,7 @@ impl Project {
 
     /// What reads `files`, the project's files as an edit would leave them.
     fn reader_of(&self, files: &ProjectFiles) -> FolderReader {
-        let folder = Arc::new(files.clone());
-        let changed = files.changed_since(&self.files);
-        let reader = self.reader();
-        if files.paths_revision() == self.files.paths_revision() {
-            return reader.rereading(folder, &changed);
-        }
-        reader
-            .relisting(folder.clone(), &changed)
-            .unwrap_or_else(|| reader.listed_again(folder, &changed))
+        read_on((&self.reader(), &self.files), files)
     }
 
     /// What reads the game as it is now as a server does, on any thread: the game a play starts
@@ -1379,7 +1381,7 @@ impl Project {
 
     /// `edit` worked out against the files as they stand, ready to be checked on any thread: none
     /// when it changes nothing.
-    pub fn prepare(&self, edit: ContentEdit) -> Result<Option<PreparedEdit>, Box<EditRefusal>> {
+    pub fn prepare(&self, mut edit: ContentEdit) -> Result<Option<PreparedEdit>, Box<EditRefusal>> {
         if let Some(reason) = &self.read_only {
             return Err(Box::new(EditRefusal {
                 file: String::new(),
@@ -1392,10 +1394,16 @@ impl Project {
                 errors: 1,
             }));
         }
+        let mut left = LeftFiles {
+            files: self.files.clone(),
+            reader: self.reader(),
+        };
+        self.take_stated(&mut edit, &mut left);
         let ContentEdit {
             label,
             changes,
             scenes,
+            nodes: _,
             merge,
             amends,
             moves,
@@ -1403,7 +1411,7 @@ impl Project {
             as_is,
         } = edit;
         let mut changes = changes;
-        self.lay_out(&mut changes, &as_is);
+        self.lay_out(&mut changes, &as_is, &mut left);
         let mut changes: Vec<FileChange> = changes
             .into_iter()
             .filter(
@@ -1436,7 +1444,7 @@ impl Project {
                 }));
             }
         }
-        self.identify_made(&mut changes);
+        self.identify_made(&mut changes, &mut left);
         let filled = self.filled_folders(&changes);
         changes.extend(filled.into_iter().map(|entry| FileChange {
             file: entry,
@@ -1452,6 +1460,10 @@ impl Project {
                 None => self.usages.of_media(&change.file),
             };
             touched.extend(naming.iter().map(|usage| usage.file.clone()));
+        }
+        // What a scene names is read as the change to it is made.
+        for scene in scenes.iter().filter(|scene| !scene.changes.is_empty()) {
+            touched.remove(&scene_file(&scene.bundle));
         }
         let touched: Vec<String> = touched.into_iter().collect();
         // Files that loaded whole and haven't changed since have no errors an edit may keep.
@@ -1469,6 +1481,7 @@ impl Project {
         for scene in scenes.iter().filter(|scene| !scene.changes.is_empty()) {
             scene_files::put_scene(&mut next, scene, None);
         }
+        left.become_those(&next);
         Ok(Some(PreparedEdit {
             label,
             merge,
@@ -1476,7 +1489,7 @@ impl Project {
             moves,
             leaves_out,
             from: self.files.revision(),
-            next_reader: self.reader_of(&next),
+            next_reader: left.reader,
             next,
             changes,
             scenes,
@@ -1496,7 +1509,7 @@ impl Project {
     /// Has each file `changes` write that the game writes, as JSON or as the fields code opens
     /// with, written as the game writes it, and gone where the game keeps none, but for those of
     /// `as_is`. A file that doesn't read whole stays as it is until it does.
-    fn lay_out(&self, changes: &mut [FileChange], as_is: &BTreeSet<String>) {
+    fn lay_out(&self, changes: &mut [FileChange], as_is: &BTreeSet<String>, left: &mut LeftFiles) {
         let laid = |change: &FileChange| {
             change.bytes.is_some()
                 && (change.file.ends_with(".json") || files::holds_fields(&change.file))
@@ -1505,9 +1518,9 @@ impl Project {
         if !changes.iter().any(laid) {
             return;
         }
-        let reader = self.reader_of(&self.files.with(changes));
+        left.become_those(&self.files.with(changes));
         for change in changes.iter_mut().filter(|change| laid(change)) {
-            match reader.as_written(&change.file) {
+            match left.reader.as_written(&change.file) {
                 Some(FieldsFile::Holds(bytes)) => change.bytes = Some(FileBytes::from(bytes)),
                 Some(FieldsFile::Gone) => change.bytes = None,
                 None => {}
@@ -1518,7 +1531,7 @@ impl Project {
     /// Gives each content file `changes` makes an identity of its own where the one it has is
     /// another file's: a file made where another was made, or copied with what it goes by. What a
     /// player holds of the other file stays that file.
-    fn identify_made(&self, changes: &mut [FileChange]) {
+    fn identify_made(&self, changes: &mut [FileChange], left: &mut LeftFiles) {
         let made: Vec<(usize, String)> = changes
             .iter()
             .enumerate()
@@ -1532,14 +1545,14 @@ impl Project {
         if made.is_empty() {
             return;
         }
-        let mut reader = self.reader_of(&self.files.with(changes));
+        left.become_those(&self.files.with(changes));
         // One that states what it goes by moved here with it, so one that states nothing yields.
         let (stating, silent): (Vec<_>, Vec<_>) = made
             .into_iter()
-            .partition(|(_, path)| reader.scope().identity_at(path) != Some(path.as_str()));
+            .partition(|(_, path)| left.reader.scope().identity_at(path) != Some(path.as_str()));
         for (at, path) in silent.into_iter().chain(stating) {
-            let Some(names) = table_of(&path).and_then(|table| reader.scope().files_named(table))
-            else {
+            let named = table_of(&path);
+            let Some(names) = named.and_then(|table| left.reader.scope().files_named(table)) else {
                 continue;
             };
             if names.sharing(&path).is_empty() {
@@ -1555,8 +1568,7 @@ impl Project {
                 continue;
             };
             change.bytes = Some(FileBytes::from(bytes));
-            let file = change.file.clone();
-            reader = reader.rereading(Arc::new(self.files.with(changes)), &[file]);
+            left.become_those(&self.files.with(changes));
         }
     }
 
@@ -1575,6 +1587,7 @@ impl Project {
                 as_is: laid.collect(),
                 changes: checked.changes,
                 scenes: checked.scenes,
+                nodes: BTreeMap::new(),
                 merge: checked.merge,
                 amends: checked.amends,
                 moves: checked.moves,
@@ -1595,6 +1608,7 @@ impl Project {
             moves,
             leaves_out,
             next,
+            next_reader,
             mut changes,
             scenes,
             checked,
@@ -1645,7 +1659,7 @@ impl Project {
                 }
             })
             .collect();
-        self.adopt(next, problems);
+        self.adopt((next, next_reader), problems);
         let read = read.into_iter().map(|row| (row.read, Some(row.names)));
         self.typed.keep(&self.files, read);
         let naming = self.scenes_naming(&scenes);
@@ -1945,23 +1959,18 @@ impl Project {
         let reader = self.reader_of(&self.files.with(&made_files));
         let mut made = Vec::new();
         for scene in scenes.iter_mut() {
+            let file = scene_file(&scene.bundle);
+            let named = self.usages.of_file(&file);
             let read = crate::views::area::nodes::bundle_in(self, &scene.bundle)?;
-            let read = if standing.scope().same_ids(reader.scope()) {
-                read
-            } else {
-                read.read_among(&standing, &reader).ok()?
-            };
+            let read = scene_files::read_among(read, named, (&standing, &reader))?;
             let ops = scene_files::ops_among(&scene.ops, reader.scope())?;
             let mut nodes = read.nodes().to_vec();
             let changes = SceneChanges::made(&mut nodes, ops).ok()?;
-            let read = read.with_nodes(nodes);
-            let read = if left.scope().same_ids(reader.scope()) {
-                read
-            } else {
-                read.read_among(&reader, &left).ok()?
-            };
-            let changed = SceneChange::of(&left, &scene.bundle, read, changes).ok()?;
-            let file = scene_file(&scene.bundle);
+            let changed = SceneChange::of(&reader, &scene.bundle, read.with_nodes(nodes), changes);
+            let changed = changed.ok()?;
+            let named = scene_files::scene_references(&reader, named, &changed)?;
+            let read = scene_files::read_among(changed.scene, &named, (&reader, &left))?;
+            let changed = SceneChange::of(&left, &scene.bundle, read, changed.changes).ok()?;
             let stood = self.files.same_as(&file);
             let same_as = match side {
                 StepSide::Before => scene.before,
@@ -1991,14 +2000,14 @@ impl Project {
             kept.push(changed);
         }
         let touched: Vec<String> = next.changed_since(&self.files);
-        let reader = self.reader_of(&next);
+        let reader = Arc::new(self.reader_of(&next));
         let problems = if checks_within((&reader, &next), &touched, CHECKED_ON_THE_FRAME) {
             let before = problems_of(&self.reader(), &touched);
             ProblemsChanged::between(&before, &reader.check(&touched).errors)
         } else {
             ProblemsChanged::default()
         };
-        self.adopt(next, problems);
+        self.adopt((next, reader), problems);
         let naming = self.scenes_naming(&kept);
         self.keep_scenes(&kept, &naming);
         self.follow(&naming);
@@ -2026,7 +2035,11 @@ impl Project {
     /// just made: with what it names, where `naming` tells it.
     fn keep_scenes(&self, scenes: &[SceneChange], naming: &ScenesNaming) {
         let rows = scenes.iter().map(|scene| {
-            let now = naming.get(&scene_file(&scene.bundle));
+            let file = scene_file(&scene.bundle);
+            let fields = fields_file(&scene.bundle);
+            // What the rest of the bundle names is told only by the content that holds it.
+            let rest_held = fields == file || self.content_holds(&fields);
+            let now = naming.get(&file).filter(|_| rest_held);
             let names = self.content.as_ref().zip(now);
             let names =
                 names.and_then(|(content, now)| scene_files::scene_names(content, scene, now));
@@ -2035,12 +2048,13 @@ impl Project {
         self.typed.keep(&self.files, rows);
     }
 
-    /// What each scene of `scenes` names now, by its file, where the file is still to be written.
+    /// What each scene of `scenes` that is an area's names now, by its file: told by what it named and
+    /// what changed in it, as reading all of the file again would tell.
     fn scenes_naming(&self, scenes: &[SceneChange]) -> ScenesNaming {
         let reader = self.reader();
         let naming = scenes.iter().filter_map(|scene| {
             let file = scene_file(&scene.bundle);
-            if self.files.is_written(&file) {
+            if !keeps_area_scene(&file) {
                 return None;
             }
             let before = self.usages.of_file(&file);
@@ -2057,8 +2071,13 @@ impl Project {
         naming.collect()
     }
 
-    /// Takes `next` for the files, with what that does to their `problems` until a load tells anew.
-    fn adopt(&mut self, next: ProjectFiles, problems: ProblemsChanged) {
+    /// Takes `next` for the files, which `reader` reads, with what that does to their `problems`
+    /// until a load tells anew.
+    fn adopt(
+        &mut self,
+        (next, reader): (ProjectFiles, Arc<FolderReader>),
+        problems: ProblemsChanged,
+    ) {
         let ProblemsChanged {
             mut mended,
             lacking,
@@ -2071,6 +2090,7 @@ impl Project {
             .filter(|gap| states(&next, gap) && !states(&self.files, gap));
         mended.extend(given.map(error_key));
         self.files = next;
+        self.typed.read_by(&self.files, reader);
         let stands = |error: &&LoadError| !mended.contains(&error_key(error));
         let gaps = self.gaps.iter().filter(&stands).cloned();
         self.gaps = gaps.chain(lacking).collect();
@@ -2081,7 +2101,7 @@ impl Project {
     }
 
     /// Has the usages in hand name what the files as they stand do, and the game the views draw be
-    /// brought to them. `scenes` tells what the scenes still to be written name.
+    /// brought to them. `scenes` tells what scenes name that need not be read.
     fn follow(&mut self, scenes: &ScenesNaming) {
         self.follow_names(scenes);
         self.bring();
@@ -2089,8 +2109,8 @@ impl Project {
 
     fn follow_names(&mut self, scenes: &ScenesNaming) {
         let changed = self.files.changed_since(&self.named);
-        let unwritten = |file: &str| scenes.get(file).cloned();
-        let usages = (self.usages).following(&self.reader(), &self.files, &changed, unwritten);
+        let told = |file: &str| scenes.get(file).cloned();
+        let usages = (self.usages).following(&self.reader(), &self.files, &changed, told);
         if let Some(usages) = usages {
             self.usages = Arc::new(usages);
         }
@@ -2785,6 +2805,33 @@ fn moved_outside(usages: &ContentUsages, files: &ProjectFiles) -> Vec<MovedOutsi
     moved
 }
 
+/// The files an edit leaves as far as it is worked out, and what reads them: the folder is listed
+/// again only as paths come or go, however many steps working it out takes.
+struct LeftFiles {
+    files: ProjectFiles,
+    reader: Arc<FolderReader>,
+}
+
+impl LeftFiles {
+    fn become_those(&mut self, files: &ProjectFiles) {
+        self.reader = Arc::new(read_on((&self.reader, &self.files), files));
+        self.files = files.clone();
+    }
+}
+
+/// What reads `files`, which `reader` read as they were: the ids it gives files stand for them still.
+fn read_on((reader, were): (&FolderReader, &ProjectFiles), files: &ProjectFiles) -> FolderReader {
+    let folder = Arc::new(files.clone());
+    let changed = files.changed_since(were);
+    let mut stay = changed.iter();
+    if stay.all(|path| files.contains(path) == were.contains(path)) {
+        return reader.rereading(folder, &changed);
+    }
+    reader
+        .relisting(folder.clone(), &changed)
+        .unwrap_or_else(|| reader.listed_again(folder, &changed))
+}
+
 /// An edit worked out against the files as they stand, to be checked on any thread.
 pub struct PreparedEdit {
     label: String,
@@ -2795,7 +2842,7 @@ pub struct PreparedEdit {
     /// The revision of the files it was worked out against.
     from: u64,
     next: ProjectFiles,
-    next_reader: FolderReader,
+    next_reader: Arc<FolderReader>,
     changes: Vec<FileChange>,
     scenes: Vec<SceneChange>,
     /// The files whose problems the edit may change.
@@ -2824,6 +2871,7 @@ pub struct CheckedEdit {
     leaves_out: bool,
     from: u64,
     next: ProjectFiles,
+    next_reader: Arc<FolderReader>,
     changes: Vec<FileChange>,
     scenes: Vec<SceneChange>,
     /// The problems it brings into the files it touches that they did not have before.
@@ -2877,7 +2925,7 @@ impl CheckedEdit {
 impl PreparedEdit {
     /// Whether its check may be waited for within a frame.
     pub fn checks_on_the_frame(&self) -> bool {
-        let after = (&self.next_reader, &self.next);
+        let after = (&*self.next_reader, &self.next);
         checks_within(after, &self.touched, CHECKED_ON_THE_FRAME)
     }
 
@@ -2892,6 +2940,7 @@ impl PreparedEdit {
             from: self.from,
             checked: None,
             next: self.next,
+            next_reader: self.next_reader,
             changes: self.changes,
             scenes: self.scenes,
             introduced: Vec::new(),
@@ -2929,6 +2978,7 @@ impl PreparedEdit {
                 errors,
             }),
             next: self.next,
+            next_reader: self.next_reader,
             changes: self.changes,
             scenes: self.scenes,
             introduced,

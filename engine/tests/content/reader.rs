@@ -140,16 +140,15 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
         let turf = path("terrain", testkit::TURF);
         let meadow = path("terrain", "meadow");
 
-        let written = reader(&game)
-            .rewritten(&area, &renames(&[(&turf, &meadow)]))
+        let config = reader(&game)
+            .rewritten_fields(&area, &renames(&[(&turf, &meadow)]))
             .expect("rewritten");
 
-        let config = text(&written.files, &format!("{area}/config.json"));
+        let config = String::from_utf8(config).expect("text");
         assert!(
             config.contains(&meadow) && !config.contains(&turf),
             "{config}"
         );
-        assert!(written.removed.is_empty());
     }
     {
         let game = game().sfx("hit");

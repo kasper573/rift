@@ -1,8 +1,10 @@
 use std::any::{Any, TypeId};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
 use engine::core::content::check::RowError;
+use engine::core::content::id::LeafKind;
 use engine::core::content::{
     Content, ContentFile, ContentScope, FileWriter, FolderReader, ReadRow, Reference, RowCheck,
     RowNames, table_of, with_content,
@@ -15,7 +17,7 @@ use engine::systems::{self};
 use super::files::{FileBytes, FileChange, FileStamp, ProjectFiles};
 use super::journal::JournalOp;
 use crate::doc::history::SceneOps;
-use crate::doc::ops::{Held, NodePath, SceneOp, follow_through};
+use crate::doc::ops::{Held, NodePath, SceneOp, follow_through, node_at_mut};
 use crate::doc::{SceneChanges, node_at, pointer_of};
 use crate::views::area::nodes::{SceneBundle, StagedGroup};
 
@@ -76,6 +78,11 @@ pub(crate) fn scene_file(bundle: &str) -> String {
 pub(crate) fn scene_kept_in(file: &str) -> Option<&str> {
     let (_, bundle) = super::files::content_of(file)?;
     (scene_file(bundle) == file).then_some(bundle)
+}
+
+/// Whether `file` keeps the scene of an area.
+pub(crate) fn keeps_area_scene(file: &str) -> bool {
+    scene_kept_in(file).is_some_and(|bundle| table_of(bundle) == Some(AreaDef::TABLE))
 }
 
 /// Where the file of `bundle` holds the node at `pointer` of its scene.
@@ -236,7 +243,7 @@ pub(crate) fn scene_references(
 }
 
 /// The node the place at `pointer` of a scene is in, and what of the pointer lies within the node.
-fn node_of(pointer: &str) -> Option<(NodePath, &str)> {
+pub(super) fn node_of(pointer: &str) -> Option<(NodePath, &str)> {
     let mut path = NodePath::new();
     let mut rest = pointer;
     loop {
@@ -265,6 +272,53 @@ fn put_in(change: &SceneChange) -> Option<serde_json::Value> {
     with_content(change.scope.clone(), || scene::write_nodes(&nodes))
         .0
         .ok()
+}
+
+/// `scene`, read by `was`, as `now` reads it: what of an area's names a file that goes by another id
+/// there is read again, as `named` tells what its scene names, and a saved group's scene whole.
+pub(crate) fn read_among(
+    scene: SceneBundle,
+    named: &[Reference],
+    (was, now): (&FolderReader, &FolderReader),
+) -> Option<SceneBundle> {
+    if was.scope().same_ids(now.scope()) {
+        return Some(scene);
+    }
+    if let SceneBundle::Group(_) = scene {
+        return scene.read_among(was, now).ok();
+    }
+    let apart = was.scope().numbered_apart(now.scope());
+    let naming = named.iter().filter(|reference| match reference.kind {
+        LeafKind::Row(table) => apart.contains(&(table, reference.value.clone())),
+        _ => false,
+    });
+    let naming: BTreeSet<NodePath> = naming
+        .filter_map(|reference| Some(node_of(&reference.pointer)?.0))
+        .collect();
+    if naming.is_empty() {
+        return Some(scene);
+    }
+    let mut nodes = scene.nodes().to_vec();
+    for at in naming {
+        let node = node_at_mut(&mut nodes, &at)?;
+        *node = node_read(&node_written(node, was.scope())?, now.scope())?;
+    }
+    Some(scene.with_nodes(nodes))
+}
+
+/// `node`, its ids among `scope`'s paths, as a scene file states it: none for a group.
+pub(super) fn node_written(node: &SceneNode, scope: &ContentScope) -> Option<serde_json::Value> {
+    node.as_module()?;
+    let nodes = std::slice::from_ref(node);
+    let written = with_content(scope.clone(), || scene::write_nodes(nodes)).0;
+    written.ok()?.as_array_mut()?.pop()
+}
+
+/// The node `json` states, its ids among `scope`'s paths.
+pub(super) fn node_read(json: &serde_json::Value, scope: &ContentScope) -> Option<SceneNode> {
+    let json = serde_json::Value::Array(vec![json.clone()]);
+    let read = with_content(scope.clone(), || scene::read_nodes(&json)).0;
+    read.ok()?.pop()
 }
 
 /// The ops of a step of the history with the files they name by their ids among `scope`: none where

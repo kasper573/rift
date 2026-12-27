@@ -30,7 +30,7 @@ use crate::names::title_of_file;
 use crate::project::files::{FolderIndex, content_holding, folder_entry};
 use crate::project::{
     AppliedStep, ContentEdit, EditRefusal, EditStep, EditViewpoint, FileBytes, Project,
-    RefusedEdit, UnfitSteps, scene_kept_in,
+    RefusedEdit, StatedFile, UnfitSteps, scene_kept_in,
 };
 use crate::rows::{is_beside, is_scene};
 use crate::rules;
@@ -469,15 +469,15 @@ fn plan_deletion(
         }
         Some(to) => {
             let renames = gone.iter().map(|gone| (gone.clone(), to.to_owned()));
-            let files = by_file.keys().copied();
-            moves::rewrite_renamed(project, &mut edit, files, &renames.collect())
+            let usages = usages.iter().copied();
+            moves::rewrite_renamed(project, &mut edit, usages, &renames.collect())
                 .map_err(|reason| Refused::told(&reason))?;
         }
         None => {
             for (file, usages) in &by_file {
-                let taken = without(project, &deletion, file, usages, left_empty)?;
+                let taken = without(project, (&deletion, &edit), file, usages, left_empty)?;
                 lines |= taken.lines;
-                edit.write_fields(&project.files, file, &taken.value);
+                edit.state(project, file, taken.stated);
             }
         }
     }
@@ -544,14 +544,14 @@ fn files_at(project: &Project, path: &str) -> Vec<String> {
 /// What a file holds once nothing in it names what goes, and the lines of its lists taken out for
 /// naming it that could stay there empty.
 struct Taken {
-    value: Value,
+    stated: StatedFile,
     /// Whether a line went with it that could stay there empty.
     lines: bool,
 }
 
 fn without(
     project: &Project,
-    deletion: &Deletion,
+    (deletion, edit): (&Deletion, &ContentEdit),
     file: &str,
     usages: &[&ContentUsage],
     left_empty: bool,
@@ -560,12 +560,14 @@ fn without(
         by: Some(file.to_owned()),
         reason: reason.to_owned(),
     };
-    let json = (!is_beside(file)).then(|| project.files.json_owned(file));
-    let mut value = json
+    let pointers = usages.iter().map(|usage| usage.pointer.as_str());
+    let stated = (!is_beside(file)).then(|| edit.stated(project, file, pointers));
+    let mut stated = stated
         .flatten()
         .ok_or_else(|| needs("what names it there can't be taken out by itself"))?;
+    let value = &mut stated.json;
     let still_named = |usage: &&ContentUsage| {
-        let named = usage.named_in(&value);
+        let named = usage.named_in(value);
         named.is_some_and(|named| deletion.holds(&named))
     };
     if !usages.iter().all(still_named) {
@@ -578,7 +580,7 @@ fn without(
         (usages.iter().copied()).partition(|usage| usage.in_text.is_some());
     // The words stay as players read them, so a text that named what goes still reads whole.
     for usage in in_texts {
-        usage.rewrite_in_text(&mut value, |thing| {
+        usage.rewrite_in_text(value, |thing| {
             Some(reader.scope().read_text(&thing.written()))
         });
     }
@@ -586,15 +588,15 @@ fn without(
     let mut lines = false;
     let mut cuts: BTreeSet<String> = BTreeSet::new();
     for usage in usages {
-        let line = shape.line_of(&value, &usage.pointer);
+        let line = shape.line_of(value, &usage.pointer);
         let holds_more = line.is_some_and(|line| line != usage.pointer);
-        let cut = shape.cut(&value, &usage.pointer, left_empty && holds_more);
+        let cut = shape.cut(value, &usage.pointer, left_empty && holds_more);
         lines |= cut.line && holds_more;
         cuts.insert(cut.pointer);
     }
-    while let Some((list, formula)) = shape.emptied_formula(&value, &cuts) {
+    while let Some((list, formula)) = shape.emptied_formula(value, &cuts) {
         cuts.retain(|cut| !cut.starts_with(&format!("{list}/")));
-        cuts.insert(shape.cut(&value, &formula, false).pointer);
+        cuts.insert(shape.cut(value, &formula, false).pointer);
     }
     for emptied in emptied_nodes(project, file, &cuts) {
         if !emptied.counted {
@@ -624,12 +626,19 @@ fn without(
             wiring::settle(thing);
         }
     }
+    let (things, cuts): (BTreeSet<String>, BTreeSet<String>) =
+        (cuts.into_iter()).partition(|cut| shape.scene && scene_graph::written_node(cut) == *cut);
     let cuts: BTreeSet<Vec<PointerStep>> = cuts.iter().map(|cut| steps_of(cut)).collect();
     // The last first, so that taking one out never moves another still to go.
     for cut in cuts.iter().rev() {
-        take(&mut value, cut);
+        take(value, cut);
     }
-    Ok(Taken { value, lines })
+    for thing in things {
+        if let Some(place) = value.pointer_mut(&thing) {
+            *place = Value::Null;
+        }
+    }
+    Ok(Taken { stated, lines })
 }
 
 /// The entries of the scene file `file` that nobody is left in once `taken` go: the lives and the

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::deletion;
-use editor::project::ContentEdit;
+use editor::project::{ContentEdit, json_bytes};
 use editor::row_form;
 use editor::rows;
 use editor::tabs::page_in_front;
@@ -786,14 +786,12 @@ fn a_thing_renamed_or_moved_is_so_at_once_and_back_where_it_was_once_a_load_refu
         let mut editor = support::open(game, &scratch);
         editor.open_path(&crier);
         let scene = scene_file(&area());
+        let nodes = support::files(&mut editor).json_owned(&scene);
+        let mut nodes = nodes.expect("the scene reads");
+        let unread = json!({ "type": "no such module" });
+        nodes.as_array_mut().expect("nodes").insert(0, unread);
         let mut broken = ContentEdit::new("Break the scene");
-        broken
-            .update_json(support::files(&mut editor), &scene, |nodes| {
-                let nodes = nodes.as_array_mut()?;
-                nodes.insert(0, json!({ "type": "no such module" }));
-                Some(())
-            })
-            .expect("the scene reads");
+        broken.write(scene, json_bytes(&nodes));
         editor
             .try_apply(broken)
             .expect("too large to check on a frame");

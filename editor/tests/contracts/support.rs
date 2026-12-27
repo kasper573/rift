@@ -19,16 +19,16 @@ use editor::views::area::nodes::SceneTree;
 use editor::views::area::{AreaSnapshot, view_key};
 use engine::core::content::files::without_extension;
 use engine::core::content::over::Over;
-use engine::core::content::{Content, ContentScope, fields_file, write};
+use engine::core::content::{Content, ContentFile, ContentScope, fields_file, table_of, write};
 use engine::core::math::Pos;
 use engine::core::script::NodeDoes;
 use engine::core::units::Meters;
 use engine::core::work::{Work, WorkAtRest, wait_for};
 use engine::systems::GameSettings;
-use engine::systems::area::scene::{SceneGroup, SceneNode};
+use engine::systems::area::scene::{SceneGroup, SceneNode, scene_file};
 use engine::systems::area::steps::{Destination, SendToStep};
 use engine::systems::area::thing::Thing;
-use engine::systems::area::{AreaModule, AreaPlace};
+use engine::systems::area::{AreaDef, AreaModule, AreaPlace};
 use engine::systems::area_instance::steps::EnterInstanceStep;
 use engine::systems::interact::ThingUse;
 use engine::systems::movement::Bodies;
@@ -98,10 +98,16 @@ pub fn written_as_the_game_writes_it(editor: &mut Editor, act: &str) -> usize {
     let states = |file: &str| {
         file.ends_with(".json") || without_extension(file).is_some_and(|of| fields_file(of) == file)
     };
-    let files: Vec<&str> = step
-        .after
+    let after = step.after.iter().map(|after| after.file.clone());
+    let scenes = step
+        .scenes
         .iter()
-        .map(|after| after.file.as_str())
+        .map(|scene| match table_of(&scene.bundle) {
+            Some(AreaDef::TABLE) => scene_file(&scene.bundle),
+            _ => scene.bundle.clone(),
+        });
+    let files: Vec<String> = after
+        .chain(scenes)
         .filter(|file| states(file) && project.files.contains(file))
         .collect();
     for file in &files {
