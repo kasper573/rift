@@ -2656,6 +2656,7 @@ impl Loaded {
                 UnusedContent::find(files, &usages)
             })),
         };
+        let told_of = content.as_files_hold();
         let gaps: Arc<[LoadError]> = content.gaps().into();
         let whole = content.flaws().is_empty() && gaps.is_empty();
         let vouched = (purpose == LoadPurpose::Check && whole).then(|| {
@@ -2685,10 +2686,10 @@ impl Loaded {
             clips: (purpose == LoadPurpose::Check).then(|| HeldClips::of(files, clips)),
             flaws: (purpose == LoadPurpose::Check).then(|| content.flaws().into()),
             warnings: (purpose == LoadPurpose::Check)
-                .then(|| content.built::<LoadWarnings>().0.as_slice().into()),
+                .then(|| told_of.built::<LoadWarnings>().0.as_slice().into()),
             hints: (purpose == LoadPurpose::Check)
-                .then(|| crate::views::area::problems::warp_hints(&content).into()),
-            unfinished: unfinished_models(&content),
+                .then(|| crate::views::area::problems::warp_hints(told_of).into()),
+            unfinished: unfinished_models(told_of),
             gaps,
             vouched,
             asset_copies,

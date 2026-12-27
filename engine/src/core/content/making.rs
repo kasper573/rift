@@ -30,6 +30,8 @@ use super::text::{ThingRef, with_references};
 /// Loads the game in `folder` for whoever makes it, as [`super::load_again`] does for whoever plays
 /// it: what the game still lacks doesn't keep it from loading, and [`Content::gaps`] tells it. What
 /// a type's default file lacks is read as `spare`, another default file of the type, states it.
+/// Whether the game loads, and all that is told of it, hangs on its files alone, never on what it was
+/// `before`: whoever opens it next finds it so.
 pub fn load_making(
     registry: &'static ContentRegistry,
     folder: Arc<dyn ContentFolder>,
@@ -124,7 +126,7 @@ impl Making<'_> {
         let mut first = match read(folder.clone(), Stance::Making) {
             Ok(content) => return Ok(content),
             Err(kept) if !around && (kept.gapped.is_empty() || !kept.report.errors.is_empty()) => {
-                return Err(held(*kept, &[]));
+                return Err(told_with(kept.report, &kept.gaps, &[]));
             }
             Err(kept) => kept,
         };
@@ -162,38 +164,57 @@ impl Making<'_> {
                 Err(_) => {}
             }
         }
+        // What the game was before says nothing of what opening it finds: it only has more of it to
+        // look at meanwhile.
+        let afresh = self.stand_in((reader.again(), None), &first, gaps.clone(), &load)?;
+        let Some(held) = self.before.held.clone() else {
+            return Ok(afresh);
+        };
+        let held = self.stand_in((reader, Some(held)), &first, gaps, &load);
+        Ok(held.map_or_else(|_| afresh.clone(), |held| held.of_files_held_as(&afresh)))
+    }
+
+    /// The game `reader` reads, which `first` kept from loading for its `gaps`, with something else
+    /// in the place of what lacks a value: a thing as it last was in `held`, or less of it or none.
+    fn stand_in(
+        &self,
+        (reader, held): (FolderReader, Option<Content>),
+        first: &KeptFrom,
+        mut gaps: Vec<LoadError>,
+        load: &impl Fn(Arc<dyn ContentFolder>) -> Result<Content, Box<KeptFrom>>,
+    ) -> Result<Content, LoadReport> {
+        let around = self.faults == Faults::Around;
         let naming = naming_each(each_named(&first.names));
-        let mut standing = StandingIn::new(reader, self.before.held.clone(), naming);
+        let mut standing = StandingIn::new(reader, held, naming);
         standing.around = around;
-        let mut kept = first;
-        let faulty = standing.answer(&kept.gapped, &kept.report.errors);
-        standing.stand_in(faulty, &kept.gaps);
-        if around {
-            standing.settings_without(&kept);
-        }
-        // Each turn stands in for a file more or takes more out of one, so what the game holds
-        // bounds the turns.
-        while standing.settle() {
-            kept = match load(Arc::new(standing.folder.clone())) {
+        let mut last: Option<Box<KeptFrom>> = None;
+        loop {
+            let kept = last.as_deref().unwrap_or(first);
+            let faulty = standing.answer(&kept.gapped, &kept.report.errors);
+            standing.stand_in(faulty, &kept.gaps);
+            if around {
+                standing.settings_without(kept);
+            }
+            // Each turn stands in for a file more or takes more out of one, so what the game holds
+            // bounds the turns.
+            if !standing.settle() {
+                // A file nothing stands in for is there, and lacks only what is told of it.
+                let mut report = kept.report.clone();
+                report.errors.retain(|error| !standing.stands_in_for(error));
+                return Err(told_with(report, &kept.gaps, &gaps));
+            }
+            match load(Arc::new(standing.folder.clone())) {
                 Ok(content) => {
                     let stood_in = |error: &LoadError| standing.stands_in_for(error);
                     let content = still_lacking(&content, &gaps, stood_in);
                     return Ok(content.standing_in(standing.things()));
                 }
-                Err(kept) => kept,
-            };
-            add_gaps(&mut gaps, &kept.gaps, |gap| standing.stands_in_for(gap));
-            let faulty = standing.answer(&kept.gapped, &kept.report.errors);
-            standing.stand_in(faulty, &kept.gaps);
-            if around {
-                standing.settings_without(&kept);
+                Err(kept) => {
+                    add_gaps(&mut gaps, &kept.gaps, |gap| standing.stands_in_for(gap));
+                    last = Some(kept);
+                }
             }
         }
-        // A file nothing stands in for is there, and lacks only what is told of it.
-        kept.report
-            .errors
-            .retain(|error| !standing.stands_in_for(error));
-        Err(held(*kept, &gaps))
     }
 }
 
@@ -259,10 +280,10 @@ pub(super) fn each_named(
     (names.iter()).flat_map(|(file, named)| named.iter().map(move |named| (file, named)))
 }
 
-/// The report of a game nothing could stand in for: all that is wrong, and what it lacks.
-fn held(kept: KeptFrom, gaps: &[LoadError]) -> LoadReport {
-    let mut report = kept.report;
-    let lacking = if gaps.is_empty() { &kept.gaps } else { gaps };
+/// `report`, of a game nothing could stand in for, with all the game lacks: its `gaps` where any are
+/// told, and otherwise those `found` with what is wrong.
+fn told_with(mut report: LoadReport, found: &[LoadError], gaps: &[LoadError]) -> LoadReport {
+    let lacking = if gaps.is_empty() { found } else { gaps };
     report.errors.extend(lacking.iter().cloned());
     report
 }

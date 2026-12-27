@@ -1392,10 +1392,26 @@ pub struct LoadWarnings(pub Vec<LoadError>);
 /// same folder after it need only hold to them what differs.
 struct PassedThorough;
 
+/// Built into content that holds a thing as it last was: the game as its files alone hold it.
+struct AsFilesHold(Content);
+
 impl Content {
+    /// The game as its files alone hold it, of which all that is told of it is told: this content,
+    /// but where that holds a thing as it last was, for what the thing lacks since.
+    pub fn as_files_hold(&self) -> &Content {
+        self.try_built::<AsFilesHold>()
+            .map_or(self, |AsFilesHold(content)| content)
+    }
+
+    /// This content as one of the files that alone hold the game as `afresh` does.
+    pub(super) fn of_files_held_as(&self, afresh: &Content) -> Content {
+        self.with_built(AsFilesHold(afresh.clone()))
+    }
+
     /// The flaws the game loaded with.
     pub fn flaws(&self) -> &[LoadError] {
-        self.try_built::<LoadFlaws>()
+        self.as_files_hold()
+            .try_built::<LoadFlaws>()
             .and_then(|flaws| flaws.0.as_ref())
             .map_or(&[], |report| &report.errors)
     }
@@ -1403,7 +1419,9 @@ impl Content {
     /// Every value the game still lacks before it can be played, where it was loaded to be worked
     /// on.
     pub fn gaps(&self) -> &[LoadError] {
-        self.try_built::<LoadGaps>().map_or(&[], |gaps| &gaps.0)
+        self.as_files_hold()
+            .try_built::<LoadGaps>()
+            .map_or(&[], |gaps| &gaps.0)
     }
 
     /// This content as that of a game that still lacks `gaps`.
@@ -1433,6 +1451,7 @@ impl Content {
     /// The content as a game is held to it: refused for the flaws it loaded with.
     pub fn held(self) -> Result<Content, LoadReport> {
         match self
+            .as_files_hold()
             .try_built::<LoadFlaws>()
             .and_then(|flaws| flaws.0.clone())
         {
@@ -3674,12 +3693,14 @@ impl Differing {
 }
 
 /// The rows a load takes in from the content an earlier thorough load made, every rule held:
-/// those of every file the folder vouches for, read among the same files by the same ids, so
-/// every reference in them still names what it named, and each text reads as it read.
+/// those of every file the folder vouches for, read from the very bytes it vouches for, among the
+/// same files by the same ids, so every reference in them still names what it named, and each text
+/// reads as it read.
 struct KeptRows {
     earlier: Content,
-    /// Every row with a file the folder doesn't vouch for.
-    unvouched: HashSet<String>,
+    /// Every row with a file the folder doesn't vouch for, or that the earlier load read other bytes
+    /// of: it may have read something else in its place, or been of another version of it.
+    apart: HashSet<String>,
 }
 
 impl KeptRows {
@@ -3687,14 +3708,19 @@ impl KeptRows {
         let earlier = loading.passed_earlier()?;
         let read = earlier.try_built::<RowsRead>()?;
         let alike = read.scope.same_ids(scope) && read.listing.media == loading.listing.media;
-        alike.then(|| KeptRows {
+        if !alike {
+            return None;
+        }
+        let hashes = &earlier.built::<FileHashes>().0;
+        let Unvouched { files, vouched } = &loading.unvouched;
+        let read_otherwise = (vouched.iter())
+            .filter(|(file, hash)| hashes.get(*file) != Some(*hash))
+            .map(|(file, _)| file);
+        let apart = (files.iter().chain(read_otherwise))
+            .flat_map(|file| contents_of(registry, &loading.listing, scope, file));
+        Some(KeptRows {
             earlier: earlier.clone(),
-            unvouched: loading
-                .unvouched
-                .files
-                .iter()
-                .flat_map(|file| contents_of(registry, &loading.listing, scope, file))
-                .collect(),
+            apart: apart.collect(),
         })
     }
 
@@ -3704,7 +3730,7 @@ impl KeptRows {
         path: &str,
         scope: &ContentScope,
     ) -> Option<(Arc<dyn Any + Send + Sync>, Arc<RowNames>)> {
-        if self.unvouched.contains(path) {
+        if self.apart.contains(path) {
             return None;
         }
         let read = self.earlier.built::<RowsRead>();

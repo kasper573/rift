@@ -766,6 +766,190 @@ fn what_was_done_after_a_deletion_that_is_refused_stands_where_it_still_fits() {
     assert_eq!(unfit, cases.map(|(_, unfit)| format!("{unfit} {since}")));
 }
 
+/// An act is judged by what its files hold, as whoever opens the game next finds them, whatever else
+/// was loading as it was done. One that leaves a game that wouldn't open goes back, though all it does
+/// is take a value away; one that leaves a game that opens stands, and what the game lacks since is
+/// told as opening it tells it, and goes on being, whatever is done next: an edit of something else,
+/// loading it again, a change another program makes, and undo and redo.
+#[test]
+fn an_act_is_judged_as_opening_the_game_judges_it() {
+    let gone = |fields: &mut Value, field: &str| {
+        fields.as_object_mut().expect("fields").remove(field);
+    };
+    let nameless = |fields: &mut Value| gone(fields, "name");
+    let iconless = |fields: &mut Value| gone(fields, "icon");
+    let nameless_hats = |rules: &mut Value| {
+        let rows = rules["categories"].as_array_mut().expect("categories");
+        nameless(
+            rows.iter_mut()
+                .find(|row| row["word"] == "hats")
+                .expect("hats"),
+        );
+    };
+    let (cap, plank, wolf) = (
+        path("item", "cap"),
+        path("prop", "plank"),
+        path("npc", "wilds/wolf"),
+    );
+    let (greets, mend) = (path("routine", "greets"), path("skill", "mend"));
+    let asks_more = |routine: &mut Value| routine["asks"]["tip"] = json!({});
+    let asks_other = |routine: &mut Value| routine["asks"] = json!({ "tip": {} });
+    type Act<'a> = Box<dyn Fn(&mut Editor) + 'a>;
+    type Made<'a> = Box<dyn Fn(Game) -> Game + 'a>;
+    let acts: [(&str, Vec<Act>, Option<Made>); 11] = [
+        (
+            "a value of a file goes that what others name rests on",
+            vec![Box::new(|editor| change_file(editor, &cap, nameless))],
+            Some(Box::new(|game| game.edit("item", "cap", nameless))),
+        ),
+        (
+            "a value of a row of the rules goes that what others name rests on",
+            vec![Box::new(|editor| {
+                change_file(editor, RULES_FILE, nameless_hats);
+            })],
+            Some(Box::new(|game| game.edit("categories", "hats", nameless))),
+        ),
+        (
+            "what gives a value that others rest on is deleted",
+            vec![Box::new(|editor| {
+                deletion::delete(editor, vec!["icons/cap.png".to_owned()]);
+            })],
+            Some(Box::new(|game| game.edit("item", "cap", iconless))),
+        ),
+        (
+            "what gives a value that nothing rests on is deleted",
+            vec![Box::new(|editor| {
+                deletion::delete(editor, vec![plank.clone()]);
+            })],
+            None,
+        ),
+        (
+            "a value goes that nothing rests on",
+            vec![Box::new(|editor| change_file(editor, &wolf, nameless))],
+            None,
+        ),
+        (
+            "what others use asks for more",
+            vec![Box::new(|editor| change_file(editor, &greets, asks_more))],
+            None,
+        ),
+        (
+            "what others use asks for more, then no more for what they give it",
+            vec![
+                Box::new(|editor| change_file(editor, &greets, asks_more)),
+                Box::new(|editor| change_file(editor, &greets, asks_other)),
+            ],
+            Some(Box::new(|game| game.edit("routine", "greets", asks_other))),
+        ),
+        (
+            "what others use has to be aimed",
+            vec![Box::new(|editor| {
+                change_file(editor, &mend, |mend| mend["target"] = json!("enemy"));
+            })],
+            None,
+        ),
+        (
+            "what others name is renamed",
+            vec![Box::new(|editor| {
+                drop(rows::rename(editor, &plank, "Board").expect("renamed"))
+            })],
+            None,
+        ),
+        (
+            "what others name is moved",
+            vec![Box::new(|editor| {
+                rows::move_into(editor, std::slice::from_ref(&plank), "wood").expect("moved")
+            })],
+            None,
+        ),
+        (
+            "a thing of a scene goes",
+            vec![Box::new(|editor| {
+                let changed = nodes::change_scene(editor, &area(), |scene| {
+                    nodes::restructure(scene, |tree| tree.remove(&["/0".to_owned()]));
+                    Some("Take it away".to_owned())
+                });
+                assert!(changed);
+            })],
+            None,
+        ),
+    ];
+    for (what, acts, unopened) in &acts {
+        let (act, before_it) = acts.split_last().expect("an act");
+        for loading in [false, true] {
+            let what = format!("{what}, with another edit loading: {loading}");
+            let scratch = tempfile::tempdir().expect("scratch");
+            let mut editor = support::open(guild(), &scratch);
+            for act in before_it {
+                act(&mut editor);
+                support::judged(&mut editor);
+            }
+            if loading {
+                name(&mut editor, "orc");
+            }
+            let before = steps(&editor).len();
+            act(&mut editor);
+            support::judged(&mut editor);
+
+            let stands = steps(&editor).len() > before;
+            assert_eq!(stands, unopened.is_none(), "{what}");
+            told_as_opened(&mut editor, &scratch, &what);
+            if let Some(made) = unopened {
+                let scratch = tempfile::tempdir().expect("scratch");
+                let opened = support::open_as_is(made(guild()), &scratch);
+                assert!(
+                    !opened.project.is_some_and(|project| project.loads()),
+                    "{what}"
+                );
+            }
+        }
+
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut editor = support::open(guild(), &scratch);
+        for act in acts {
+            act(&mut editor);
+            support::judged(&mut editor);
+        }
+        let boar = path("npc", "wilds/boar");
+        let next: [(&str, Act); 6] = [
+            ("another edit", Box::new(|editor| name(editor, "chief"))),
+            ("one more", Box::new(|editor| name(editor, "orc"))),
+            (
+                "loading it again",
+                Box::new(|editor| editor.project.as_mut().expect("a project").reload()),
+            ),
+            (
+                "a change on disk",
+                Box::new(|editor| {
+                    let mut fields = support::files(editor).json_owned(&boar).expect("the boar");
+                    fields["name"] = json!("Tusker");
+                    let on_disk = scratch.path().join("game").join(&boar);
+                    std::fs::write(on_disk, fields.to_string()).expect("saved");
+                    let project = editor.project.as_mut().expect("a project");
+                    project.outside_changes(FolderChange::Files(vec![boar.clone()]));
+                }),
+            ),
+            (
+                "undo to the start",
+                Box::new(|editor| {
+                    editor.project.as_mut().expect("a project").jump(0);
+                }),
+            ),
+            (
+                "redo to the end",
+                Box::new(|editor| {
+                    editor.project.as_mut().expect("a project").jump(usize::MAX);
+                }),
+            ),
+        ];
+        for (then, act) in next {
+            act(&mut editor);
+            support::judged(&mut editor);
+            told_as_opened(&mut editor, &scratch, &format!("{what}, then {then}"));
+        }
+    }
+}
+
 /// What another program saves while a deletion is being judged stands as it saved it, whatever becomes
 /// of the deletion.
 #[test]
@@ -980,6 +1164,47 @@ fn furs() -> Game {
         })
 }
 
+/// Those who sew [`furs`], where only who has the skill for it sews the cap, which looks as all hats
+/// do. A stag shares a way to greet, which it gives what that asks for, and a boar mends itself.
+fn guild() -> Game {
+    let icon = "icons/hero.png";
+    let greets = chain(
+        json!({ "when_talked_to": { "reach": 2.0 } }),
+        json!([{ "heal": { "amount": "full", "who": told("player") } }]),
+    );
+    let mends = chain(
+        json!({ "when_started": {} }),
+        json!([{ "use_skill": { "skill": path("skill", "mend"), "lent": true } }]),
+    );
+    let masters = json!([{ "book": path("recipe_book", "furs"), "recipe": "cap" }]);
+    furs()
+        .equipment_category("hats")
+        .edit("categories", "hats", |hats| hats["look"] = json!(path("prop", "plank")))
+        .edit("item", "cap", |cap| {
+            cap["category"] = json!("hats");
+            cap.as_object_mut().expect("fields").remove("look");
+        })
+        .edit("recipe_book", "furs", |furs| furs["recipes"][0]["mastery"] = json!(true))
+        .row(
+            "skill",
+            "sewing",
+            json!({ "name": "Sewing", "icon": icon, "target": "self", "points": [1], "masters": masters }),
+        )
+        .row(
+            "skill",
+            "mend",
+            json!({ "name": "Mend", "icon": icon, "target": "self", "points": [1] }),
+        )
+        .routine("greets", json!({ "asks": { "fee": {} }, "script": greets }))
+        .edit("npc", "wilds/stag", |stag| {
+            stag["routines"] = json!([{ "routine": path("routine", "greets"), "with": { "fee": 1 } }]);
+        })
+        .edit("npc", "wilds/boar", |boar| boar["script"] = mends)
+        .edit("class", "hero", |hero| {
+            hero["tree"] = json!([{ "key": "sewing", "skill": path("skill", "sewing"), "at": [0.0, 0.0] }]);
+        })
+}
+
 /// What the group of a [`den`] holds.
 fn herd(editor: &mut Editor) -> Value {
     let fields = support::files(editor).json(&path("group", "herd"));
@@ -1020,6 +1245,40 @@ fn state(editor: &mut Editor, label: &str, (path, field): (&str, &str), value: V
     })
     .expect("its fields are there");
     editor.try_apply(edit).expect("it holds it");
+}
+
+/// Has what the file at `path` states changed as `change` does.
+fn change_file(editor: &mut Editor, path: &str, change: impl FnOnce(&mut Value)) {
+    let files = editor.project.as_ref().expect("a project").files.clone();
+    let mut edit = ContentEdit::new("Change it");
+    edit.update_json(&files, &fields_file(path), |fields| {
+        change(fields);
+        Some(())
+    })
+    .expect("its fields are there");
+    editor.try_apply(edit).expect("it reads");
+}
+
+/// Holds what is told of the game in `editor` to what opening it anew from where `scratch` holds it
+/// tells.
+fn told_as_opened(editor: &mut Editor, scratch: &tempfile::TempDir, what: &str) {
+    support::written(editor);
+    let mut opened = support::reopen(scratch);
+    let loads = opened.project.as_ref().is_some_and(Project::loads);
+    assert!(loads, "{what}: it opens");
+    assert_eq!(problems(editor), problems(&mut opened), "{what}");
+}
+
+/// All that is told to be wrong with the game, whether or not it keeps the game from starting.
+fn problems(editor: &mut Editor) -> Vec<String> {
+    let told = [
+        editor::findings::problems(editor),
+        editor::findings::warnings(editor),
+    ];
+    told.iter()
+        .flatten()
+        .map(|finding| finding.sentence())
+        .collect()
 }
 
 /// Whether the game in hand, which every view shows, holds the creature at `path`.
