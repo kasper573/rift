@@ -1,16 +1,19 @@
-use egui::{Context, Pos2, Rect, Vec2};
+use egui::{Context, Pos2, Rect, Ui, Vec2};
 use strum::VariantArray;
 use ui::card::{
     self, ArtLook, BorderLook, Card, CardDress, CardPane, CardTilt, CornerLook, CrestLook,
     DividerLook, HaloLook, LabelLineLook, NameBandLook, PaperLook,
 };
 use ui::controls::{RowHover, RowLook};
-use ui::face::Face;
+use ui::face::{self, Face};
 use ui::float::CoverPenalty;
 use ui::glyph::{CardKind, Icon, Mark, Weight};
+use ui::input::InputField;
+use ui::keys::KeyCap;
+use ui::menu::MenuButton;
 use ui::motion::{self, SheetClock};
 use ui::sheet::{self, Depth, Pane, Sheet};
-use ui::{controls, ink, panel};
+use ui::{controls, ink, input, menu, panel};
 
 fn context() -> Context {
     let ctx = Context::default();
@@ -490,22 +493,88 @@ fn washes(shapes: &[egui::epaint::ClippedShape]) -> usize {
     shapes.iter().map(|clipped| count(&clipped.shape)).sum()
 }
 
+/// Controls of every kind stand side by side in one bar or another, and line up whichever they are.
 #[test]
-fn controls_stand_a_control_tall() {
+fn controls_of_every_kind_stand_as_tall_side_by_side() {
     let ctx = context();
     let mut heights = Vec::new();
     pass(&ctx, |ui| {
-        heights.push(controls::button(ui, "Buy").rect.height());
-        heights.push(controls::primary(ui, "Confirm").rect.height());
-        heights.push(controls::danger(ui, "Abandon").rect.height());
-        let mut value = 0.5;
-        heights.push(controls::slider(ui, &mut value, 0.0..=1.0).rect.height());
+        ui.horizontal(|ui| {
+            let mut laid = |kind: &'static str, add: &mut dyn FnMut(&mut Ui)| {
+                heights.push((kind, ui.scope(add).response.rect.height()));
+            };
+            let (mut on, mut slid) = (true, 0.5);
+            let (mut typed, mut sought) = ("Harbour".to_owned(), String::new());
+            let cap = KeyCap::text("Enter");
+            laid("button", &mut |ui| {
+                controls::button(ui, "Buy");
+            });
+            laid("primary", &mut |ui| {
+                controls::primary(ui, "Confirm");
+            });
+            laid("danger", &mut |ui| {
+                controls::danger(ui, "Abandon");
+            });
+            laid("marked", &mut |ui| {
+                controls::marked(ui, Mark::Plus, "Add");
+            });
+            laid("keyed", &mut |ui| {
+                controls::keyed(ui, "Play", Some(&cap), true);
+            });
+            laid("mode", &mut |ui| {
+                controls::mode(ui, Mark::Grip, "Select", true);
+            });
+            laid("toggle", &mut |ui| {
+                controls::marked_toggle(ui, Mark::Speaker, "Listen", &mut on);
+            });
+            laid("tool", &mut |ui| {
+                controls::tool(ui, Mark::Plus, "Closer", true);
+            });
+            laid("slider", &mut |ui| {
+                controls::slider(ui, &mut slid, 0.0..=1.0);
+            });
+            laid("dropdown", &mut |ui| {
+                controls::dropdown(ui, "Sort");
+            });
+            laid("combo", &mut |ui| {
+                let combo = controls::combo("combo").selected_text("Day");
+                combo.show_ui(ui, |_| {});
+            });
+            laid("menu", &mut |ui| {
+                menu::button(ui, "Seen at", |_| {});
+            });
+            laid("marked menu", &mut |ui| {
+                MenuButton::new("Show").marked(Mark::Eye).show(ui, |_| {});
+            });
+            laid("menu cut short", &mut |ui| {
+                let cut = MenuButton::new("Show what stands here").width(70.0);
+                cut.show(ui, |_| {});
+            });
+            laid("plain", &mut |ui| {
+                let _ = ui.button("Another program");
+            });
+            laid("plain with a mark", &mut |ui| {
+                ui.add(egui::Button::new((Mark::Eye.text(16.0), "Warnings")));
+            });
+            laid("plain menu", &mut |ui| {
+                ui.menu_button("When", |_| {});
+            });
+            laid("choice", &mut |ui| {
+                let _ = ui.selectable_label(true, face::body("Dawn"));
+            });
+            laid("box", &mut |ui| {
+                InputField::new(&mut typed).width(90.0).show(ui);
+            });
+            laid("search", &mut |ui| {
+                ui.set_max_width(90.0);
+                input::search(ui, &mut sought, "Filter…", None);
+            });
+        });
     });
-    assert!(
-        heights
-            .iter()
-            .all(|height| *height == controls::CONTROL_HEIGHT)
-    );
+    let uneven = (heights.iter())
+        .filter(|(_, height)| *height != controls::CONTROL_HEIGHT)
+        .collect::<Vec<_>>();
+    assert!(uneven.is_empty(), "{uneven:?}");
 }
 
 #[test]

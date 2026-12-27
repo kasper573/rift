@@ -18,7 +18,9 @@ use crate::{drag, ink, paint, sheet};
 pub const CONTROL_HEIGHT: f32 = 26.0;
 /// How far a row's content stands from its edges.
 pub const ROW_MARGIN: Margin = Margin::symmetric(8, 5);
-pub(crate) const BUTTON_PADDING: Vec2 = Vec2::new(12.0, 4.0);
+/// Egui makes a button taller than its least height once its words and this come to more, so no more
+/// stands over and under a line than [`CONTROL_HEIGHT`] leaves beside the tallest.
+pub(crate) const BUTTON_PADDING: Vec2 = Vec2::new(12.0, 2.0);
 pub const RADIUS: f32 = 4.0;
 /// How large the mark of a button is, and the gap between it and the button's words.
 const BUTTON_MARK: f32 = 13.0;
