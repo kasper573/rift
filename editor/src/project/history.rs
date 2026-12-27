@@ -107,6 +107,12 @@ pub(crate) struct LaterEdit<'a> {
 }
 
 impl EditStep {
+    /// Where taking the step back takes what it moved.
+    pub(crate) fn moves_back(&self) -> Vec<PathMove> {
+        let back = |step: &PathMove| PathMove::new(&step.to, &step.from);
+        self.moves.iter().rev().map(back).collect()
+    }
+
     /// Whether the step wrote any of `files`.
     pub(crate) fn touches(&self, files: &BTreeSet<String>) -> bool {
         self.after.iter().any(|after| files.contains(&after.file))
@@ -282,6 +288,17 @@ impl EditHistory {
     /// The steps that stand, the first made first.
     pub(crate) fn standing(&self) -> &[Arc<EditStep>] {
         &self.steps[..self.applied]
+    }
+
+    /// Where going from the steps that stand here to those that stand in `other` takes what they
+    /// moved, in the order they are gone over.
+    pub(crate) fn moves_to(&self, other: &EditHistory) -> Vec<Vec<PathMove>> {
+        let steps = self.standing().iter().zip(other.standing());
+        let shared = steps.take_while(|(here, there)| Arc::ptr_eq(here, there));
+        let shared = shared.count();
+        let back = (self.standing()[shared..].iter().rev()).map(|step| step.moves_back());
+        let on = (other.standing()[shared..].iter()).map(|step| step.moves.clone());
+        back.chain(on).collect()
     }
 
     pub(crate) fn revision(&self) -> u64 {

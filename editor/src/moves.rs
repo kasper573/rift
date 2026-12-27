@@ -178,12 +178,11 @@ fn known_as(fields: &FileBytes, path: &str, identity: Option<&str>) -> FileBytes
         .map_or_else(|| fields.clone(), FileBytes::from)
 }
 
-/// Points every reference to a path that moved on disk at where its file is now, as one step,
-/// once the folder's loads are in.
+/// Points every reference to a path that moved on disk at where its file is now, as one step.
 pub fn repoint(editor: &mut Editor, moved: &[MovedOutside]) -> Result<(), String> {
     let moved = moved.to_vec();
-    editor.act_when_settled("Pointing references where their files are", move |editor| {
-        repoint_settled(editor, &moved)
+    editor.act_when_idle("Pointing references where their files are", move |editor| {
+        repoint_named(editor, &moved)
     })
 }
 
@@ -199,8 +198,8 @@ pub(crate) fn point_there(editor: &mut Editor) {
     }
 }
 
-fn repoint_settled(editor: &mut Editor, moved: &[MovedOutside]) -> Result<(), String> {
-    let project = settled(editor)?;
+fn repoint_named(editor: &mut Editor, moved: &[MovedOutside]) -> Result<(), String> {
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
     let named: Vec<(&ContentUsage, String, String)> = moved
         .iter()
         .flat_map(|step| {
@@ -271,14 +270,6 @@ fn keep_identity(project: &Project, edit: &mut ContentEdit, step: &MovedOutside)
             edit.write(file, known);
         }
     }
-}
-
-/// The open folder with every pending load taken in, so its usages name what the files name now
-/// unless that load failed.
-pub fn settled(editor: &mut Editor) -> Result<&Project, String> {
-    let project = editor.project.as_mut().ok_or("no folder is open")?;
-    project.settle();
-    Ok(project)
 }
 
 /// What the line says of files moved on disk away from what names them: one file, a folder of
@@ -443,7 +434,7 @@ fn is_whole(file: &str) -> bool {
 /// Moves and renames as one step, and points every open tab and the selection at where things
 /// went.
 pub fn apply(editor: &mut Editor, moves: &[PathMove], label: String) -> Result<(), String> {
-    let project = settled(editor)?;
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
     let edit = plan(project, moves, label)?;
     editor.try_apply(edit)?;
     follow(editor, moves);

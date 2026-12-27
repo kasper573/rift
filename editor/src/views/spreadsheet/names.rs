@@ -218,7 +218,7 @@ fn settle(editor: &mut Editor, table: &str, naming: &RowNaming) -> Result<(), St
     }
     let old = editor.name_of(key);
     let (key, name) = (key.to_owned(), name.to_owned());
-    editor.act_when_settled(format!("Renaming {old}"), move |editor| {
+    editor.act_when_idle(format!("Renaming {old}"), move |editor| {
         rules::rename(editor, &key, &name)
     })
 }

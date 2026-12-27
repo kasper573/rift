@@ -600,8 +600,8 @@ pub fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<String, Str
         (old, name.to_owned())
     };
     let (table, step) = (table.map(str::to_owned), PathMove::new(path, to.clone()));
-    editor.act_when_settled(format!("Renaming {old}"), move |editor| {
-        rename_settled(editor, step, table.as_deref(), (&old, &name), &written)
+    editor.act_when_idle(format!("Renaming {old}"), move |editor| {
+        rename_to(editor, step, table.as_deref(), (&old, &name), &written)
     })?;
     Ok(to)
 }
@@ -646,14 +646,14 @@ fn renamed_file(project: &Project, path: &str, name: &str) -> Result<String, Str
     Ok(free)
 }
 
-fn rename_settled(
+fn rename_to(
     editor: &mut Editor,
     step: PathMove,
     table: Option<&str>,
     (old, name): (&str, &str),
     written: &str,
 ) -> Result<(), String> {
-    let project = moves::settled(editor)?;
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
     let made = table.and_then(|_| making_step(project, &step.from));
     let made = made.map(|made| (made.to_owned(), made.replace(old, name)));
     let label = match &made {
@@ -707,15 +707,15 @@ fn unidentified(edit: &mut ContentEdit, project: &Project, step: &PathMove) {
 }
 
 /// Moves what is at each path into the group `folder`, a new one where there is none, numbering a
-/// name taken there, once the folder's loads are in.
+/// name taken there.
 pub fn move_into(editor: &mut Editor, paths: &[String], folder: &str) -> Result<(), String> {
     let (paths, folder) = (paths.to_vec(), folder.to_owned());
-    editor.act_when_settled("Moving files", move |editor| {
-        move_into_settled(editor, &paths, &folder)
+    editor.act_when_idle("Moving files", move |editor| {
+        move_each_into(editor, &paths, &folder)
     })
 }
 
-fn move_into_settled(editor: &mut Editor, paths: &[String], folder: &str) -> Result<(), String> {
+fn move_each_into(editor: &mut Editor, paths: &[String], folder: &str) -> Result<(), String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let mut steps: Vec<PathMove> = Vec::new();
     for path in paths {

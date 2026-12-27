@@ -486,9 +486,8 @@ impl AppliedStep {
     }
 
     fn undone(step: &EditStep) -> AppliedStep {
-        let back = |step: &PathMove| PathMove::new(&step.to, &step.from);
         AppliedStep {
-            moves: vec![step.moves.iter().rev().map(back).collect()],
+            moves: vec![step.moves_back()],
             ..AppliedStep::of(step)
         }
     }
@@ -646,6 +645,8 @@ struct Checked {
 pub struct RefusedEdit {
     pub label: String,
     pub refusal: EditRefusal,
+    /// Where taking it back took what it moved, in the order its steps were gone over.
+    pub moves: Vec<Vec<PathMove>>,
 }
 
 struct Loaded {
@@ -1085,7 +1086,7 @@ impl Project {
             Err(report) => match self.unverified.take() {
                 Some(before) => {
                     self.files = before.files;
-                    self.history = before.history;
+                    let made = std::mem::replace(&mut self.history, before.history);
                     self.hold_loaded();
                     self.refused = Some(RefusedEdit {
                         label: match before.later {
@@ -1094,6 +1095,7 @@ impl Project {
                             later => format!("{} and the {later} edits after it", before.label),
                         },
                         refusal: EditRefusal::of_errors(&report.errors),
+                        moves: made.moves_to(&self.history),
                     });
                     self.begin_load();
                 }

@@ -142,17 +142,17 @@ impl Editor {
         self.once(label, WRITTEN, then);
     }
 
-    /// Does `act` once the open folder's loads are in, as [`Editor::when_settled`] runs it: what
+    /// Does `act` once every step the editor waits on is done, as [`Editor::when_idle`] runs it: what
     /// it refuses is given back when it runs at once, and told on the line when it has to wait.
-    pub fn act_when_settled(
+    pub fn act_when_idle(
         &mut self,
         label: impl Into<String>,
         act: impl FnOnce(&mut Editor) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        if !self.busy.is_busy() && (SETTLED.ready)(self) {
+        if !self.busy.is_busy() {
             return act(self);
         }
-        self.when_settled(label, move |editor| {
+        self.when_idle(label, move |editor| {
             if let Err(refusal) = act(editor) {
                 editor.warn(refusal);
             }

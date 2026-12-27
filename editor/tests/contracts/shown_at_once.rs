@@ -10,6 +10,7 @@ use editor::deletion;
 use editor::project::ContentEdit;
 use editor::row_form;
 use editor::rows;
+use editor::tabs::page_in_front;
 use editor::views::area::brush::{Brush, PlayedOn, SculptMode, Stroke, StrokeKind, commit};
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind, ReadyCard};
@@ -27,6 +28,7 @@ use engine::core::work::Work;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::appearance::BodySize;
 use engine::systems::area::prop::{PropDef, PropLight, PropPlacement, Scatter};
+use engine::systems::area::scene::scene_file;
 use engine::systems::area::{AreaDef, AreaModule, AreaPlace};
 use engine::systems::build::building::{BuildingDressing, DressedBy};
 use engine::systems::build::{BuildingDef, WallDef};
@@ -686,6 +688,71 @@ fn set(fields: &mut Value, pointer: &str, to: Value) {
     match holder {
         Value::Array(items) => items[field.parse::<usize>().expect("a place")] = to,
         other => other[field] = to,
+    }
+}
+
+/// A thing renamed or moved is so on the frame it is done, whatever the game is still loading with;
+/// and where that load refuses what was done before it, the thing is back where it was, and its page
+/// with it.
+#[test]
+fn a_thing_renamed_or_moved_is_so_at_once_and_back_where_it_was_once_a_load_refuses_it() {
+    type Act = fn(&mut Editor, &str) -> String;
+    let acts: [(&str, Act); 2] = [
+        ("renamed", |editor, crier| {
+            rows::rename(editor, crier, "Herald").expect("a name")
+        }),
+        ("moved", |editor, crier| {
+            rows::move_into(editor, &[crier.to_owned()], "square").expect("a group");
+            format!("square/{crier}")
+        }),
+    ];
+    let crier = path("npc", "crier");
+    let page = |editor: &Editor| page_in_front(editor)?.file();
+    let held = |editor: &Editor, at: &str| {
+        let content = editor
+            .project
+            .as_ref()
+            .and_then(|project| project.content.as_ref());
+        content.is_some_and(|content| content.by_path::<NpcDef>(at).is_some())
+    };
+    for (what, act) in acts {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let game = support::large_game().npc("crier", 8.0, json!({}));
+        let mut editor = support::open(game, &scratch);
+        editor.open_path(&crier);
+        let scene = scene_file(&area());
+        let mut broken = ContentEdit::new("Break the scene");
+        broken
+            .update_json(support::files(&mut editor), &scene, |nodes| {
+                let nodes = nodes.as_array_mut()?;
+                nodes.insert(0, json!({ "type": "no such module" }));
+                Some(())
+            })
+            .expect("the scene reads");
+        editor
+            .try_apply(broken)
+            .expect("too large to check on a frame");
+        assert!(waits_for_a_load(&editor), "{what}: the load is under way");
+
+        let to = act(&mut editor, &crier);
+
+        assert!(waits_for_a_load(&editor), "{what} while the game loads");
+        assert!(
+            !editor.busy.is_busy(),
+            "{what}: the editor waits on nothing"
+        );
+        assert_ne!(to, crier);
+        assert_eq!(
+            page(&editor),
+            Some(to.clone()),
+            "{what}: its page goes along"
+        );
+        assert!(held(&editor, &to) && !held(&editor, &crier), "{what}");
+
+        support::settled(&mut editor);
+        editor.tell_of_load();
+        assert!(held(&editor, &crier) && !held(&editor, &to), "{what}: back");
+        assert_eq!(page(&editor), Some(crier.clone()), "{what}: and its page");
     }
 }
 

@@ -691,12 +691,12 @@ impl Editor {
     }
 
     /// Applies `edit`, or gives why it was refused, for its caller to tell. One made while the
-    /// editor waits for the folder's loads is applied once they are in. One whose check reads more
-    /// than a frame can afford is applied unchecked: the load after it takes it back, and says so,
-    /// when the folder doesn't load with it.
+    /// editor waits on something is applied once that is done. One whose check reads more than a
+    /// frame can afford is applied unchecked: the load after it takes it back, and says so, when
+    /// the folder doesn't load with it.
     pub fn try_apply(&mut self, edit: ContentEdit) -> Result<(), String> {
         if self.busy.is_busy() {
-            self.when_settled(edit.label.clone(), move |editor| {
+            self.when_idle(edit.label.clone(), move |editor| {
                 editor.apply(edit);
             });
             return Ok(());
@@ -1087,6 +1087,9 @@ impl Editor {
         let Some(refused) = self.project.as_mut().and_then(Project::take_refused) else {
             return;
         };
+        for moves in &refused.moves {
+            crate::moves::follow(self, moves);
+        }
         let reason = self.refused(&refused.refusal);
         let revision = (self.project.as_ref()).map_or(0, |project| project.files.revision());
         self.form.took_back(&refused.refusal.pointer, revision);
