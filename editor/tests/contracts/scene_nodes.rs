@@ -12,7 +12,9 @@ use editor::views::area::draw::{self, CardInHand, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::reuse::save_for_reuse;
 use editor::views::area::warps::LeadsTo;
-use editor::views::area::{AreaAction, Inside, nodes, run_action, view_key};
+use editor::views::area::{
+    AreaAction, AreaSnapshot, Inside, automatic, nodes, run_action, view_key,
+};
 use engine::core::content::{Content, ContentFile};
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::{Offset, Pos, Rect, Size};
@@ -1958,62 +1960,82 @@ fn a_ladder_leads_from_the_storey_it_was_pressed_on_to_the_one_it_was_let_go_on(
     assert_eq!(points, [foot, top]);
 }
 
-/// A post of a fence is picked by a click on it and the fence by one between two, and the panel
-/// of the fence puts back a post left out.
+/// A prop that a fence or a scatter stands is picked by a click on it, and the fence or the scatter by
+/// one on its line clear of them. The panel of the fence puts back one left out.
 #[test]
-fn a_post_of_a_fence_is_left_out_and_put_back() {
-    let fence = json!([{
+fn a_prop_of_a_fence_or_a_scatter_is_left_out_and_put_back() {
+    let fence = json!({
         "type": "wall",
         "wall": path("wall", "fence"),
         "points": [{ "x": 20.0, "y": 20.0 }, { "x": 30.0, "y": 20.0 }],
-    }]);
-    let game = town()
-        .prop("rail", json!([]))
-        .row(
-            "wall",
-            "fence",
-            json!({ "made_of": path("prop", "rail"), "apart": 2.0, "height": 1.0, "thick": 0.1 }),
-        )
-        .edit_scene(support::AREA, |scene| *scene = fence);
-    let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = support::open(game, &scratch);
-    let stands = support::shown(&mut editor, &area());
-    let posts: Vec<Pos<Meters>> = (stands.area().automatic.iter())
-        .map(|(_, post)| post.middle())
+    });
+    let corners = [(20.0, 19.5), (30.0, 19.5), (30.0, 20.5), (20.0, 20.5)];
+    let outline: Vec<Value> = (corners.iter())
+        .map(|(x, y)| json!({ "x": x, "y": y }))
         .collect();
-    assert_eq!(posts.len(), 5);
-    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
-    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-    let around = Rect::new(Pos::new(18.0, 14.0), Size::new(14.0, 12.0));
-    let view = editor.views.area.view_mut(&view_key(&area()));
-    view.camera.frame(around);
-    let mut click = |editor: &mut Editor, at: Pos<Meters>, then: Vec<egui::Event>| {
-        let stage = support::stage_told(&mut frames, editor, &area(), vec![at], Vec::new());
-        for events in support::click(stage.spots[0].expect("it shows")) {
-            support::stage_told(&mut frames, editor, &area(), Vec::new(), events);
-        }
-        support::stage_told(&mut frames, editor, &area(), Vec::new(), then);
-        support::shown(editor, &area());
-        support::area_frames(&mut frames, editor, &area(), Vec::new())
-    };
-    click(&mut editor, posts[3].lerp(posts[4], 0.5), Vec::new());
-    assert_eq!(editor.selection.parts, ["/0"], "between two posts");
-    let delete = support::key(egui::Key::Delete, egui::Modifiers::NONE);
-    let panel = click(&mut editor, posts[1], delete);
-    let left_out = |editor: &Editor| {
-        let laid = nodes::modules(&support::scene(editor, &area()));
-        match laid.first().map(|placed| placed.module.clone()) {
+    let scatter = json!({
+        "type": "place",
+        "outlines": [outline],
+        "scatter": { "props": [path("prop", "rail")], "per_square_meter": 1.0, "size": [1.0, 1.0] },
+    });
+    for (kind, written) in [("fence", fence), ("scatter", scatter)] {
+        let game = town()
+            .prop("rail", json!([]))
+            .row(
+                "wall",
+                "fence",
+                json!({ "made_of": path("prop", "rail"), "apart": 2.0, "height": 1.0, "thick": 0.1 }),
+            )
+            .edit_scene(support::AREA, |scene| *scene = json!([written]));
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let mut editor = support::open(game, &scratch);
+        let stands = support::shown(&mut editor, &area());
+        let standing = |shown: &AreaSnapshot| -> Vec<Pos<Meters>> {
+            let around = Rect::new(Pos::new(18.0, 14.0), Size::new(14.0, 12.0));
+            (automatic::worked_within(shown, around).iter())
+                .map(|worked| worked.laid.middle())
+                .collect()
+        };
+        let mut props = standing(&stands);
+        props.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let count = props.len();
+        assert!(count > 1, "{kind}: {props:?}");
+        let gap = (props.windows(2))
+            .max_by(|a, b| a[0].distance_to(a[1]).total_cmp(&b[0].distance_to(b[1])))
+            .map(|two| two[0].lerp(two[1], 0.5))
+            .expect("two props");
+        let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+        support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        let around = Rect::new(Pos::new(18.0, 14.0), Size::new(14.0, 12.0));
+        let view = editor.views.area.view_mut(&view_key(&area()));
+        view.camera.frame(around);
+        let mut click = |editor: &mut Editor, at: Pos<Meters>, then: Vec<egui::Event>| {
+            let stage = support::stage_told(&mut frames, editor, &area(), vec![at], Vec::new());
+            for events in support::click(stage.spots[0].expect("it shows")) {
+                support::stage_told(&mut frames, editor, &area(), Vec::new(), events);
+            }
+            support::stage_told(&mut frames, editor, &area(), Vec::new(), then);
+            support::shown(editor, &area());
+            support::area_frames(&mut frames, editor, &area(), Vec::new())
+        };
+        click(&mut editor, gap, Vec::new());
+        assert_eq!(editor.selection.parts, ["/0"], "{kind}: clear of its props");
+        let delete = support::key(egui::Key::Delete, egui::Modifiers::NONE);
+        let panel = click(&mut editor, props[1], delete);
+        let laid = nodes::modules(&support::scene(&editor, &area()));
+        let left_out = match laid.first().map(|placed| placed.module.clone()) {
             Some(AreaModule::Wall(fence)) => fence.left_out.len(),
-            _ => panic!("the fence stands"),
-        }
-    };
-    assert_eq!(left_out(&editor), 1);
-    assert!(
-        panel.any(|text| text == "1 left out · Put back"),
-        "{panel:?}"
-    );
-    support::settled(&mut editor);
-    let worked = support::shown(&mut editor, &area());
-    let posts = worked.area().automatic.len();
-    assert_eq!(posts, 4, "one of five is gone from the stage");
+            Some(AreaModule::Place(place)) => place.left_out.len(),
+            _ => panic!("the {kind} stands"),
+        };
+        assert_eq!(left_out, 1, "{kind}");
+        assert!(
+            kind == "scatter" || panel.any(|text| text == "1 left out · Put back"),
+            "{kind}: {panel:?}"
+        );
+        support::settled(&mut editor);
+        let worked = support::shown(&mut editor, &area());
+        let left = standing(&worked).len();
+        assert_eq!(left, count - 1, "{kind}: one is gone from the stage");
+    }
 }

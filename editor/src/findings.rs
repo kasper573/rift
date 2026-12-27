@@ -697,11 +697,12 @@ fn and_more(more: usize, so: &str) -> String {
 pub(crate) fn in_names(project: &Project, said: &str) -> String {
     let words = said.split(' ').map(|word| {
         let path = word.trim_matches(|c: char| "`\"'();,.:".contains(c));
-        let is_path = table_of(path).is_some() || AssetKind::of(path).is_some();
+        let table = table_of(path).filter(|table| registry().shape_of(table).is_some());
+        let is_path = table.is_some() || AssetKind::of(path).is_some();
         if !is_path {
             return word.to_owned();
         }
-        let named = table_of(path).and_then(|table| shown_name(project, table, path));
+        let named = table.and_then(|table| shown_name(project, table, path));
         word.replace(path, &named.unwrap_or_else(|| title_of_file(path)))
     });
     words.collect::<Vec<_>>().join(" ")

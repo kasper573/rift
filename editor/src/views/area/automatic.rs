@@ -6,6 +6,8 @@ use engine::core::math::Rect;
 use engine::core::units::MeterSize;
 use engine::core::units::Meters;
 use engine::systems::area::automatic::{AutomaticPiece, LaidAutomatic, LeftOut};
+use engine::systems::area::place::AreaPlace;
+use engine::systems::area::prop::PropPlacement;
 use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::thing::Thing;
@@ -61,7 +63,7 @@ pub(super) fn overlay(painter: &egui::Painter, editor: &Editor, view_key: &str, 
     }
     if let Some(at) = frame.pointer
         && let Some(found) = match frame.hit_pointer() {
-            Some(node) => post_under(frame, &node, at),
+            Some(node) => prop_under(frame, &node, at),
             None => match beside(frame, at) {
                 Some(Beside::Piece(found)) => Some(found),
                 _ => None,
@@ -93,32 +95,63 @@ pub(super) fn under(frame: &AreaFrame, screen: Pos2) -> Option<Worked> {
         .map(|(_, found)| found)
 }
 
-/// The prop the line at `node` stands along it that shows at `screen`, a post of a fence or a lamp
-/// of a road, where it stands clear of the next one: so close together that they can't be told
-/// apart, the line itself is what a click takes.
-pub(super) fn post_under(frame: &AreaFrame, node: &str, screen: Pos2) -> Option<Worked> {
-    if !matches!(
-        frame.module(node)?,
-        AreaModule::Wall(_) | AreaModule::Way(_)
-    ) {
-        return None;
-    }
+/// The prop that what is written at `node` stands which shows at `screen`: a post of a fence or a
+/// lamp of a road where it stands clear of the next one, since so close together that they can't
+/// be told apart the line itself is what a click takes, and of those strewn over a place the
+/// nearest.
+pub(super) fn prop_under(frame: &AreaFrame, node: &str, screen: Pos2) -> Option<Worked> {
     let index = (frame.picture.placed.iter()).position(|placed| placed.origin == node)?;
-    let mut near = (frame.area().automatic.iter())
-        .filter(|(module, _)| *module as usize == index)
-        .filter_map(|(_, laid)| {
-            let placed = laid.prop.as_ref()?;
-            let height = super::model_height(&frame.content, placed.prop).unwrap_or(0.0);
-            let top = Meters(placed.rise.0 + height * f64::from(placed.scale));
-            let stands = [placed.rise, top].map(|up| frame.canvas.lifted(placed.at, up));
-            let off = (off_by(&stands, screen) - PROP_RING).max(0.0);
-            (off <= PICK_REACH).then_some((off, laid))
-        });
-    let (off, laid) = near.next()?;
-    (off <= 0.0 && near.next().is_none()).then(|| Worked {
-        laid: laid.clone(),
+    let off = |laid: &LaidAutomatic| {
+        let placed = laid.prop.as_ref()?;
+        let height = super::model_height(&frame.content, placed.prop).unwrap_or(0.0);
+        let top = Meters(placed.rise.0 + height * f64::from(placed.scale));
+        let stands = [placed.rise, top].map(|up| frame.canvas.lifted(placed.at, up));
+        Some((off_by(&stands, screen) - PROP_RING).max(0.0))
+    };
+    let laid = match frame.module(node)? {
+        AreaModule::Wall(_) | AreaModule::Way(_) => {
+            let mut near = (frame.area().automatic.iter())
+                .filter(|(module, _)| *module as usize == index)
+                .filter_map(|(_, laid)| Some((off(laid)?, laid)))
+                .filter(|(off, _)| *off <= PICK_REACH);
+            let (off, laid) = near.next()?;
+            (off <= 0.0 && near.next().is_none()).then(|| laid.clone())
+        }
+        AreaModule::Place(place) => {
+            let (off, laid) = (strewn_near(frame, place, screen)?.into_iter())
+                .filter(|(module, _)| *module as usize == index)
+                .filter_map(|(_, placed)| {
+                    let laid = LaidAutomatic::prop(placed);
+                    Some((off(&laid)?, laid))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))?;
+            (off <= 0.0 || frame.shows_prop_of(node, screen)).then_some(laid)
+        }
+        _ => None,
+    }?;
+    Some(Worked {
+        laid,
         by: WorkedBy::Module(index),
     })
+}
+
+/// The props strewn so near what shows at `screen` that one of the size `place` strews could show
+/// there, each with the module that strews it.
+fn strewn_near(
+    frame: &AreaFrame,
+    place: &AreaPlace,
+    screen: Pos2,
+) -> Option<Vec<(u32, PropPlacement)>> {
+    let scatter = place.scatter.as_ref()?;
+    let ground = frame.canvas.to_ground(screen)?;
+    let tallest = (scatter.props.iter())
+        .filter_map(|prop| super::model_height(&frame.content, *prop))
+        .fold(0.0, f64::max);
+    let ring = f64::from(PROP_RING / frame.canvas.scale().max(f32::EPSILON));
+    let leans = 1.0 / f64::from(frame.canvas.camera.pitch.0).tan();
+    let reach = tallest * f64::from(scatter.size.max) * leans + ring;
+    let near = Rect::new(ground, Default::default()).inflate(reach, reach);
+    Some(frame.area().strewn_by_module_within(near))
 }
 
 /// What a click where nothing placed is hit takes.
@@ -144,7 +177,7 @@ fn beside(frame: &AreaFrame, screen: Pos2) -> Option<Beside> {
     let Some((_, node)) = fence else {
         return under(frame, screen).map(Beside::Piece);
     };
-    Some(match post_under(frame, node, screen) {
+    Some(match prop_under(frame, node, screen) {
         Some(post) => Beside::Piece(post),
         None => Beside::Fence(node.to_owned()),
     })

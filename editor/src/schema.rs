@@ -1053,6 +1053,15 @@ impl<'a> Nearby<'a> {
         }
     }
 
+    /// The same, for a value only its maker knows what it is of: it names no thing of the game, so
+    /// each it needs is a gap to choose for.
+    pub fn leaving_choices(self) -> Nearby<'a> {
+        Nearby {
+            files: Nearby::nowhere().files,
+            ..self
+        }
+    }
+
     /// A place on the walkable cell nearest the corner of the area written into, or else of the
     /// area nearest the file written into: never in the character select scene, which is no
     /// place to be.

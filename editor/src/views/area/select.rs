@@ -137,9 +137,10 @@ pub(super) fn select_input(
         let plain = !EditorKey::ExtendSelection.held_among(modifiers)
             && !EditorKey::ToggleSelection.held_among(modifiers);
         match hit() {
-            // A post stands on its line: a click on the post itself takes the post.
-            Some(node) if plain && let Some(post) = automatic::post_under(frame, &node, screen) => {
-                automatic::pick(editor, view_key, frame, post);
+            // A post stands on its line, and a plant in what strews it: a click on the prop itself
+            // takes the prop.
+            Some(node) if plain && let Some(prop) = automatic::prop_under(frame, &node, screen) => {
+                automatic::pick(editor, view_key, frame, prop);
             }
             // A click on the copy that is selected already picks the part of it under the
             // pointer, so the first click takes the whole copy and the next one a part.

@@ -2650,6 +2650,14 @@ impl AreaFrame<'_> {
         })
     }
 
+    /// Whether the picture shows at `screen` a prop that what is written at `node` stands.
+    fn shows_prop_of(&self, node: &str, screen: Pos2) -> bool {
+        let shown = self
+            .pick_near(screen)
+            .and_then(|pick| pick.origin.as_deref());
+        shown == Some(node)
+    }
+
     /// What the world last found in the picture, when it looked near `screen`.
     fn pick_near(&self, screen: Pos2) -> Option<&StagePick> {
         let pixel = self.pixel(screen)?;

@@ -326,7 +326,7 @@ fn entry_at(project: &Project, thing: &str, fields: &Value, pointer: &str) -> Op
     let map = schema::field_at(root, fields, pointer)?;
     match schema::kind(root, schema::non_null(root, map)) {
         SchemaKind::Map(entries) => {
-            let nearby = Nearby::of(project, Some(thing));
+            let nearby = Nearby::of(project, Some(thing)).leaving_choices();
             Some(schema::template(root, entries, nearby))
         }
         _ => None,

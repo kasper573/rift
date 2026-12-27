@@ -149,8 +149,8 @@ fn each_edit_of_the_bodys_view_lands_in_its_file() {
     let mut frames = Frames::new(egui::vec2(1600.0, 1000.0));
     let drawn = frames.run(Vec::new(), |ui| body::show(&mut editor, ui, &key));
     assert!(
-        drawn.any(|text| text.contains("out of range")),
-        "why it can't be stands at the hitbox: {drawn:?}"
+        drawn.any(|text| text.contains("out of range") && text.contains("0.1 to 4")),
+        "why it can't be stands at the hitbox, by its numbers: {drawn:?}"
     );
 
     let third = BodyHand {

@@ -1367,6 +1367,22 @@ fn a_row_added_to_a_list_others_take_asks_which_one_it_is_and_says_who_takes_it(
     let mut skills = skills.filter(|list| list.pointer == "/skills");
     let open = skills.next().and_then(|list| list.rows.first()?.open);
     assert_eq!(open, Some(true), "a row of more than its thing lands open");
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = litter().quest(
+        "nets",
+        json!({ "blurb": "Go.", "goals": [], "hand_over": "Done." }),
+    );
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "quest", "nets");
+    page.add_to(&mut editor, "/goals");
+    let goal = page.file(&mut editor)["goals"][0].clone();
+    assert!(goal.get("bring").is_some(), "{goal}");
+    assert!(
+        !goal.to_string().contains(&path("item", "ore")),
+        "{goal}: however deep it stands in the row"
+    );
+    assert_eq!(asks(&page).as_deref(), Some("/goals/0/bring/item"));
 }
 
 /// A number of a file is no measure to round: the game plays by every digit of it.

@@ -1425,23 +1425,14 @@ fn kind_asked(
     Some(keyed_fresh(cx, kind.word, kind.holds))
 }
 
-/// A new row of the kind `word`, which holds what `holds` describes. Which thing it is about, only
-/// its maker knows: the row waits for it.
+/// A new row of the kind `word`, which holds what `holds` describes.
 fn keyed_fresh(cx: &FormCx, word: &str, holds: &Value) -> Value {
-    let mut body = schema::template(cx.root, holds, cx.nearby());
-    if cx.is_page
-        && let Some(fields) = body.as_object_mut()
-    {
-        for (name, field) in schema::properties(schema::non_null(cx.root, holds)) {
-            if schema::table_of(schema::non_null(cx.root, field)).is_some() {
-                fields.shift_remove(name);
-            }
-        }
-    }
+    let body = schema::template(cx.root, holds, cx.nearby().leaving_choices());
     Value::Object(Map::from_iter([(word.to_owned(), body)]))
 }
 
-/// A new entry of the list at `path`, valid as it lands and told from the others.
+/// A new entry of the list at `path`, told from the others. Which things it is about, only its
+/// maker knows: it waits for them.
 pub(super) fn fresh_item(cx: &FormCx, item_of: &Value, held: &[Value], path: &str) -> Value {
     let item = schema::resolve(cx.root, item_of);
     if let Some(Some(name)) = unlisted(cx, item, held, path) {
@@ -1450,24 +1441,15 @@ pub(super) fn fresh_item(cx: &FormCx, item_of: &Value, held: &[Value], path: &st
     if let Some(fresh) = crate::does::fresh_lasting(cx, item, path) {
         return fresh;
     }
+    let nearby = cx.nearby().leaving_choices();
     let mut fresh = match schema::kind(cx.root, item) {
         SchemaKind::Union(variants) => variants
             .first()
-            .map(|variant| schema::variant_template(cx.root, variant, cx.nearby())),
+            .map(|variant| schema::variant_template(cx.root, variant, nearby)),
         _ => None,
     }
-    .unwrap_or_else(|| schema::template(cx.root, item_of, cx.nearby()));
+    .unwrap_or_else(|| schema::template(cx.root, item_of, nearby));
     schema::name_newcomer(&mut fresh, held, &noun_at(path));
-    if cx.is_page
-        && let Some(fields) = fresh.as_object_mut()
-    {
-        // Which one it is, only its maker knows: the row waits for it.
-        for (name, field) in schema::properties(item) {
-            if schema::table_of(schema::non_null(cx.root, field)).is_some() {
-                fields.shift_remove(name);
-            }
-        }
-    }
     fresh
 }
 
@@ -1564,7 +1546,8 @@ pub(super) fn entries(
         }
     };
     if let Some(name) = added {
-        held.insert(name, schema::template(cx.root, values, cx.nearby()));
+        let fresh = schema::template(cx.root, values, cx.nearby().leaving_choices());
+        held.insert(name, fresh);
         changed = FormChange::at(path);
     }
     changed
@@ -1652,7 +1635,7 @@ fn by_thing(
         let at = format!("{path}/{}", locate::escape(&picked));
         let fresh = match own {
             Some(own) => (own.fresh)(cx, &picked),
-            None => schema::template(cx.root, values, cx.nearby()),
+            None => schema::template(cx.root, values, cx.nearby().leaving_choices()),
         };
         held.insert(picked, fresh);
         cx.state.adding_at(path, path);
