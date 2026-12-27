@@ -1,18 +1,13 @@
 use std::borrow::{Borrow, Cow};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 
-use bevy_ecs::prelude::*;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use ui::egui::{Pos2, Rect, Vec2};
 
-use crate::core::content::{Content, RowCheck, SchemaMark};
-use crate::core::script::{Formula, YesNoFormula, condition};
-use crate::core::text::LineText;
-use crate::systems::mention::Mention;
-use crate::systems::messages;
-use crate::systems::requirement;
+use super::learning::{LearnRequirement, LearnedFirst};
+use crate::core::content::{RowCheck, SchemaMark};
 use crate::systems::skill::{Rank, SkillId};
 
 /// How far apart two nodes must sit on the canvas, in canvas units, not to overlap.
@@ -30,7 +25,7 @@ pub struct NodeKey(pub String);
 #[serde(transparent)]
 pub struct SkillTree(pub Vec<SkillNode>);
 
-/// One skill of a tree: where it stands and what learning it asks for.
+/// One skill of a tree: where it stands and all that learning it asks for.
 #[derive(Clone)]
 pub struct SkillNode {
     /// What saves know the node by: the name the skill's file was made by, unless the file says
@@ -38,22 +33,7 @@ pub struct SkillNode {
     pub key: NodeKey,
     pub skill: SkillId,
     pub at: TreeCell,
-    /// What must be learned first.
-    pub after: Vec<LearnedFirst>,
-    /// From which level it can be learned.
-    pub level: Option<u32>,
-    pub requires: Option<YesNoFormula>,
-}
-
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LearnedFirst {
-    /// The skill to learn, one of the same tree.
-    pub skill: SkillId,
-    /// The rank of it that is enough.
-    #[schemars(extend("default" = 1))]
-    #[serde(default = "Rank::first", skip_serializing_if = "Rank::is_first")]
-    pub rank: Rank,
+    pub requires: Vec<LearnRequirement>,
 }
 
 #[derive(JsonSchema, Serialize, Deserialize)]
@@ -63,19 +43,11 @@ struct SkillNodeRow {
     skill: SkillId,
     /// The column and the row of the tree it stands at.
     at: TreeCell,
-    /// The skills that must be learned before it.
+    /// What learning it asks for, all of which must hold.
+    #[schemars(transform = SchemaMark::Ready.with(true))]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    after: Vec<LearnedFirst>,
-    /// The character level it can be learned from.
-    #[schemars(transform = SchemaMark::Blank.with("any level"))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    level: Option<u32>,
-    /// What else must hold for it to be learned, asked of the learner.
-    #[schemars(transform = SchemaMark::Blank.with("nothing more"))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Start.with(true))]
-    #[schemars(transform = SchemaMark::Condition.with(true))]
-    requires: Option<YesNoFormula>,
+    requires: Vec<LearnRequirement>,
     /// What saves know it by.
     #[schemars(transform = SchemaMark::Identity.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("the name the skill's file was made by"))]
@@ -89,8 +61,6 @@ impl Serialize for SkillNode {
         SkillNodeRow {
             skill: self.skill,
             at: self.at,
-            after: self.after.clone(),
-            level: self.level,
             requires: self.requires.clone(),
             key: Some(self.key.clone()).filter(|key| made_as.as_deref() != Some(key.as_str())),
         }
@@ -106,8 +76,6 @@ impl<'de> Deserialize<'de> for SkillNode {
             key: row.key.unwrap_or_else(made_as),
             skill: row.skill,
             at: row.at,
-            after: row.after,
-            level: row.level,
             requires: row.requires,
         })
     }
@@ -121,24 +89,6 @@ impl JsonSchema for SkillNode {
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         SkillNodeRow::json_schema(generator)
     }
-}
-
-/// One thing learning a node asks for.
-#[derive(Clone, Copy)]
-pub enum AccessRequirement<'t> {
-    Skill {
-        skill: SkillId,
-        /// The node of the tree that teaches it.
-        node: Option<&'t NodeKey>,
-        rank: Rank,
-    },
-    /// A level has been reached.
-    Level {
-        /// The level needed.
-        level: u32,
-    },
-    /// A condition holds.
-    Condition { condition: &'t Formula },
 }
 
 /// Where a node stands on the grid of its tree, as its column and its row. A fraction stands between
@@ -182,27 +132,11 @@ impl SkillTree {
         self.0.iter().find(|node| node.skill == skill)
     }
 
-    /// All that learning `node` asks for.
-    pub fn requirements<'t>(
-        &'t self,
-        node: &'t SkillNode,
-    ) -> impl Iterator<Item = AccessRequirement<'t>> {
-        let first = node.after.iter().map(|first| AccessRequirement::Skill {
-            skill: first.skill,
-            node: self.node_of(first.skill).map(|node| &node.key),
-            rank: first.rank,
-        });
-        let level = node.level.map(|level| AccessRequirement::Level { level });
-        let condition = node.requires.as_deref();
-        let condition = condition.map(|condition| AccessRequirement::Condition { condition });
-        first.chain(level).chain(condition)
-    }
-
     pub fn arrows(&self) -> Vec<UnlockArrow<'_>> {
         self.0
             .iter()
             .flat_map(|to| {
-                to.after.iter().filter_map(|first| {
+                to.first().filter_map(|first| {
                     Some(UnlockArrow {
                         from: &self.node_of(first.skill)?.key,
                         to: &to.key,
@@ -225,7 +159,7 @@ impl SkillTree {
     pub fn depends_on(&self, node: SkillId, on: SkillId) -> bool {
         let first = |skill: SkillId| {
             let node = self.node_of(skill).into_iter();
-            node.flat_map(|node| node.after.iter().map(|first| first.skill))
+            node.flat_map(|node| node.first().map(|first| first.skill))
         };
         let mut stack: Vec<SkillId> = first(node).collect();
         let mut seen = BTreeSet::new();
@@ -277,14 +211,23 @@ impl SkillTree {
                     format!("nodes at least {NODE_EXTENT} apart"),
                 );
             }
-            for (index, first) in node.after.iter().enumerate() {
-                let at = format!("/tree/{place}/after/{index}/skill");
-                if first.skill == node.skill {
+            for (index, asked) in node.requires.iter().enumerate() {
+                let at = format!("/tree/{place}/requires/{index}");
+                let before = &node.requires[..index];
+                if asked.level().is_some() && before.iter().any(|other| other.level().is_some()) {
+                    check.error(at, "level twice", &node.key, "one level for each skill");
+                    continue;
+                }
+                let Some(first) = asked.first().map(|first| first.skill) else {
+                    continue;
+                };
+                let at = format!("{at}/skill/skill");
+                if first == node.skill {
                     check.error(at, "needs itself", &node.key, "another node of the tree");
-                } else if self.node_of(first.skill).is_none() {
-                    let named = first.skill.made_as().unwrap_or_default();
+                } else if self.node_of(first).is_none() {
+                    let named = first.made_as().unwrap_or_default();
                     check.error(at, "not in this tree", named, "a skill this tree teaches");
-                } else if cycles.contains(&node.skill) && cycles.contains(&first.skill) {
+                } else if cycles.contains(&node.skill) && cycles.contains(&first) {
                     check.error(
                         at,
                         "cycle",
@@ -294,6 +237,18 @@ impl SkillTree {
                 }
             }
         }
+    }
+}
+
+impl SkillNode {
+    /// The skills of the tree to learn before it.
+    pub fn first(&self) -> impl Iterator<Item = &LearnedFirst> {
+        self.requires.iter().filter_map(LearnRequirement::first)
+    }
+
+    /// The level it can be learned from, where it asks for one.
+    pub fn level(&self) -> Option<u32> {
+        self.requires.iter().find_map(LearnRequirement::level)
     }
 }
 
@@ -356,54 +311,6 @@ impl CanvasRect {
                 8192.0,
                 side,
             );
-        }
-    }
-}
-
-impl AccessRequirement<'_> {
-    /// The one rule of access: whether someone holding `ranks` at `level` meets it, with
-    /// `condition` answering for the world.
-    pub fn met_by(
-        &self,
-        ranks: &BTreeMap<NodeKey, Rank>,
-        level: u32,
-        condition: impl Fn(&Formula) -> bool,
-    ) -> bool {
-        match self {
-            AccessRequirement::Skill { node, rank, .. } => {
-                node.is_some_and(|node| ranks.get(node).is_some_and(|held| held >= rank))
-            }
-            AccessRequirement::Level { level: needed } => level >= *needed,
-            AccessRequirement::Condition { condition: wanted } => condition(wanted),
-        }
-    }
-
-    /// `met_by` for an actor of the world, holding `ranks`.
-    pub fn met(
-        &self,
-        world: &World,
-        actor: Entity,
-        class: &super::ClassDef,
-        ranks: &BTreeMap<NodeKey, Rank>,
-    ) -> bool {
-        let level = class.level_at(super::xp_of(world, actor));
-        let content = world.resource::<Content>();
-        self.met_by(ranks, level, |condition| {
-            condition::holds(world, actor, &condition::lowered(content, condition))
-        })
-    }
-
-    pub fn line(&self, content: &Content) -> LineText {
-        let messages = messages::of(content);
-        match self {
-            AccessRequirement::Skill { skill, rank, .. } => {
-                let name = Mention::Skill(*skill).line(content);
-                messages.condition.skill_rank_of(rank.0, name)
-            }
-            AccessRequirement::Level { level } => messages.condition.level_of(*level),
-            AccessRequirement::Condition { condition } => {
-                requirement::describe(content, messages, &condition::lowered(content, condition))
-            }
         }
     }
 }

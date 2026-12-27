@@ -701,7 +701,7 @@ fn check_skills(content: &Content, character: &TestCharacterDef, check: &mut Row
         }
     }
     let level = class.level_at(character.xp);
-    let planned = match plan(content, class, &Learned::default(), &picks, level, |_| true) {
+    let planned = match plan(content, class, &Learned::default(), &picks, level, None) {
         Ok(planned) => planned,
         Err(refusal) => {
             let picked = class.tree.node(picks[refusal.pick()].0.as_str());

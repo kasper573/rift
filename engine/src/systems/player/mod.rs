@@ -29,7 +29,9 @@ use crate::core::content::{Content, ContentFile, ContentId, FolderReader, RowChe
 use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
 use crate::core::text::LineText;
-use crate::core::time::{DayClock, DayTold, TimeCourse, UnixMillis, WallClock, WeatherClock};
+use crate::core::time::{
+    DayClock, DayTold, TimeCourse, UnixMillis, UtcHour, WallClock, WeatherClock,
+};
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey};
 use crate::systems::account::{AccountId, AccountIdentity};
@@ -194,6 +196,8 @@ pub struct RespawnRequest;
 pub struct Welcome {
     pub id: ClientId,
     pub day: DayTold,
+    /// The hour a new day begins for what the game forgets or offers again daily.
+    pub resets: UtcHour,
     pub weather: Option<TimeCourse<usize>>,
     pub clouds: Offset<Meters>,
 }
@@ -431,7 +435,7 @@ pub fn welcome(world: &mut World) {
     if owed.is_empty() {
         return;
     }
-    let now = world.resource::<WallClock>().now;
+    let WallClock { now, reset } = *world.resource::<WallClock>();
     let day = world.get_resource::<DayClock>().and_then(|clock| clock.0);
     let weather = world
         .get_resource::<WeatherClock>()
@@ -448,6 +452,7 @@ pub fn welcome(world: &mut World) {
             Welcome {
                 id,
                 day: DayTold { now, day },
+                resets: reset,
                 weather,
                 clouds,
             },

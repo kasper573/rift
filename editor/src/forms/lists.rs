@@ -30,7 +30,7 @@ use crate::picker::{self, PickedKey, RowSource};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownList, ShownListRow};
-use crate::views::{npc, vfx};
+use crate::views::{class, npc, vfx};
 
 /// What the keys or the marks of a row do to its list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +216,8 @@ pub(super) fn items_as(
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut told: Vec<ShownListRow> = Vec::new();
     let probed = cx.is_told(ui);
+    let kinds = kinds_once(cx.root, item);
+    let taken = kinds.map_or_else(Vec::new, |kinds| taken_once(&kinds, held));
     let in_a_table = look == ItemLook::Cells && own_look.is_none() && count > 0;
     let as_table = in_a_table.then(|| {
         let cells = cells::cells_of(cx.root, item, &[]);
@@ -226,7 +228,9 @@ pub(super) fn items_as(
     let mut entries = |ui: &mut Ui, cx: &mut FormCx, mut table: Option<TableOf>| {
         for (index, entry) in held.iter_mut().enumerate() {
             let entry_path = format!("{path}/{index}");
+            let stands_once = taken.iter().any(|word| entry.get(word).is_some());
             let place = RowPlace {
+                copies: !stands_once,
                 id,
                 index,
                 count,
@@ -277,7 +281,8 @@ pub(super) fn items_as(
                     table_row(ui, cx, table, entry, &entry_path, &place, &mut changed)
                 }
                 (None, None) if look == ItemLook::Card => {
-                    match keyed_line(ui, cx, item, entry, &entry_path, &place, &mut changed) {
+                    let kinds = (item, taken.as_slice());
+                    match keyed_line(ui, cx, kinds, entry, &entry_path, &place, &mut changed) {
                         Some(line) => line,
                         None => entry_card(
                             ui,
@@ -383,7 +388,7 @@ pub(super) fn items_as(
     super::add_refused(ui, cx, &adder, path);
     // Where the one asked for lands, while it is asked for.
     let landing = id.with("lands");
-    let asks = asked_first(cx, item_of, path).is_some();
+    let asks = asked_first(cx, item_of, path).is_some() || kinds_once(cx.root, item_of).is_some();
     let below = match edit {
         Some(ListEdit::Below(index)) if asks => {
             edit = None;
@@ -581,6 +586,8 @@ struct RowPlace {
     count: usize,
     name: String,
     ordered: bool,
+    /// Whether the list may hold another of its kind.
+    copies: bool,
 }
 
 impl RowPlace {
@@ -590,7 +597,7 @@ impl RowPlace {
             index: self.index,
             name: &self.name,
             ordered: self.ordered,
-            copies: true,
+            copies: self.copies,
             kept: None,
         }
     }
@@ -743,10 +750,12 @@ fn entry_row(
 
 /// A row that says what it is by its one key and holds a few plain values, on one line: its kind,
 /// then its values. None for a row that holds more, which folds on a card.
+///
+/// It is picked among the kinds that may stand in the list, those `taken` by another row left out.
 fn keyed_line(
     ui: &mut Ui,
     cx: &mut FormCx,
-    item: &Value,
+    (item, taken): (&Value, &[&str]),
     entry: &mut Value,
     entry_path: &str,
     place: &RowPlace,
@@ -763,6 +772,7 @@ fn keyed_line(
     let kinds: Vec<(&String, &Value)> = schema::alternatives(schema::non_null(root, item))
         .iter()
         .filter_map(|kind| schema::only_field(schema::resolve(root, kind)))
+        .filter(|(kind, _)| *kind == word || !taken.contains(&kind.as_str()))
         .collect();
     let titles: Vec<String> = kinds.iter().map(|(kind, _)| schema::title(kind)).collect();
     let choices: Vec<Choice> = titles
@@ -785,21 +795,24 @@ fn keyed_line(
             super::report(ui, cx, told, said, &kind_shown);
             if let Some(index) = kind.inner {
                 let (kind, held) = kinds[index];
-                let mut row = Map::new();
-                row.insert(kind.clone(), schema::template(root, held, cx.nearby()));
-                *entry = Value::Object(row);
+                *entry = keyed_fresh(cx, kind, held);
                 *changed |= FormChange::at(entry_path);
             } else if let Some(held) = entry.get_mut(word.as_str()) {
-                let cells = cells::cells_of(root, body, &[]);
+                let unasked = class::unasked(cx, word, held);
+                let cells = cells::cells_of(root, body, unasked);
                 let room = {
                     let room = ui.available_width() - PRESSED;
                     CellRoom::shared(ui, cx, &cells, (room, std::slice::from_ref(held)))
                 };
-                *changed |= cells::labelled(ui, cx, (body, &cells, room), held, &held_at);
+                let edited = cells::labelled(ui, cx, (body, &cells, room), held, &held_at);
+                if edited.is_some() {
+                    class::settle(cx, word, held);
+                }
+                *changed |= edited;
             }
         });
         if let Some(held) = entry.get(word.as_str()) {
-            let cells = cells::cells_of(root, body, &[]);
+            let cells = cells::cells_of(root, body, class::unasked(cx, word, held));
             cells::wrong(ui, cx, &cells, held, &held_at);
         }
         error_line(ui, cx, entry_path);
@@ -807,11 +820,12 @@ fn keyed_line(
     Some(row_shown(ui, cx, shown, place))
 }
 
-/// `edit`, unless the order means nothing.
+/// `edit`, unless the order means nothing or the list holds no other of its kind.
 fn allowed(edit: Option<ListEdit>, place: &RowPlace) -> Option<ListEdit> {
     edit.filter(|edit| match edit {
         ListEdit::Move(..) => place.ordered,
-        ListEdit::Remove(_) | ListEdit::Copy(_) | ListEdit::Below(_) => true,
+        ListEdit::Copy(_) => place.copies,
+        ListEdit::Remove(_) | ListEdit::Below(_) => true,
     })
 }
 
@@ -945,10 +959,12 @@ fn marks(ui: &mut Ui, place: &RowPlace, stand: &mut RowMarks) -> Option<ListEdit
         stand.grip = Some(controls::drag_handle(ui, place.id, place.index).rect);
     }
     let said = format!("Copy {}", place.name);
-    let copy = glyph::button(ui, glyph::Mark::Duplicate, 16.0, theme::FAINT, &said);
-    stand.copy = Some(copy.rect);
-    if copy.clicked() {
-        edit = Some(ListEdit::Copy(place.index));
+    if place.copies {
+        let copy = glyph::button(ui, glyph::Mark::Duplicate, 16.0, theme::FAINT, &said);
+        stand.copy = Some(copy.rect);
+        if copy.clicked() {
+            edit = Some(ListEdit::Copy(place.index));
+        }
     }
     edit.or(removal(ui, place, stand))
 }
@@ -1269,6 +1285,15 @@ pub(super) fn waiting_box(
     if schema::table_of(item).is_some() {
         return None;
     }
+    if let Some((word, holds)) = schema::keyed_row(root, item, entry) {
+        let held = entry.get(word.as_str())?;
+        return waiting_box(
+            root,
+            holds,
+            held,
+            &format!("{row}/{}", locate::escape(word)),
+        );
+    }
     let asked = named_within(root, item)?;
     let ([field], [_]) = (asked.within.as_slice(), asked.tables.as_slice()) else {
         return None;
@@ -1328,12 +1353,92 @@ pub(super) fn fresh_once_asked(
     path: &str,
     wanted: bool,
 ) -> Option<Value> {
+    if let Some(kinds) = kinds_once(cx.root, item_of) {
+        return kind_asked(ui, cx, adder, (&kinds, held), wanted);
+    }
     let Some(asked) = asked_first(cx, item_of, path) else {
         return wanted.then(|| fresh_item(cx, item_of, held, path));
     };
     let added = format!("{path}/{}", held.len());
     let picked = asked.ask(ui, cx, adder, &added, wanted)?;
     Some(asked.answered(fresh_item(cx, item_of, held, path), &picked))
+}
+
+/// A kind of row of a list whose rows each say by their one key which they are.
+struct RowKind<'a> {
+    word: &'a str,
+    /// The shape of what a row holds under the word.
+    holds: &'a Value,
+    /// Whether a list holds one of them at most.
+    once: bool,
+}
+
+/// The kinds of the rows of a list of `item`, where one of them may stand in it once only.
+fn kinds_once<'a>(root: &'a Value, item: &'a Value) -> Option<Vec<RowKind<'a>>> {
+    let kinds = schema::alternatives(schema::non_null(root, item)).iter();
+    let kinds = kinds.map(|kind| {
+        let kind = schema::resolve(root, kind);
+        let (word, holds) = schema::only_field(kind)?;
+        Some(RowKind {
+            word,
+            holds,
+            once: SchemaMark::Once.is_on(kind),
+        })
+    });
+    let kinds: Vec<RowKind> = kinds.collect::<Option<_>>()?;
+    kinds.iter().any(|kind| kind.once).then_some(kinds)
+}
+
+/// The words of those of `kinds` that `held` has a row of and can take no other.
+fn taken_once<'a>(kinds: &[RowKind<'a>], held: &[Value]) -> Vec<&'a str> {
+    let stands = |kind: &&RowKind| held.iter().any(|row| row.get(kind.word).is_some());
+    let taken = kinds.iter().filter(|kind| kind.once).filter(stands);
+    taken.map(|kind| kind.word).collect()
+}
+
+/// A new row of the one of `kinds` picked in the menu under `adder`, which opens once `wanted`.
+fn kind_asked(
+    ui: &Ui,
+    cx: &FormCx,
+    adder: &egui::Response,
+    (kinds, held): (&[RowKind], &[Value]),
+    wanted: bool,
+) -> Option<Value> {
+    let taken = taken_once(kinds, held);
+    let menu = egui::Popup::menu(adder);
+    if wanted && !adder.clicked() {
+        egui::Popup::open_id(ui.ctx(), menu.get_id());
+    }
+    let picked = menu.show(|ui| {
+        let mut picked = None;
+        for kind in kinds {
+            let stands = taken.contains(&kind.word);
+            let entry = ui::menu::entry_if(ui, !stands, schema::title(kind.word));
+            let entry = ui::menu::refused(entry, stands.then_some("already there"));
+            if entry.clicked() {
+                picked = Some(kind);
+            }
+        }
+        picked
+    });
+    let kind = picked?.inner?;
+    Some(keyed_fresh(cx, kind.word, kind.holds))
+}
+
+/// A new row of the kind `word`, which holds what `holds` describes. Which thing it is about, only
+/// its maker knows: the row waits for it.
+fn keyed_fresh(cx: &FormCx, word: &str, holds: &Value) -> Value {
+    let mut body = schema::template(cx.root, holds, cx.nearby());
+    if cx.is_page
+        && let Some(fields) = body.as_object_mut()
+    {
+        for (name, field) in schema::properties(schema::non_null(cx.root, holds)) {
+            if schema::table_of(schema::non_null(cx.root, field)).is_some() {
+                fields.shift_remove(name);
+            }
+        }
+    }
+    Value::Object(Map::from_iter([(word.to_owned(), body)]))
 }
 
 /// A new entry of the list at `path`, valid as it lands and told from the others.

@@ -1,18 +1,18 @@
+pub mod learning;
 pub mod query;
 pub mod steps;
 pub mod tree;
 
-pub use tree::{
-    AccessRequirement, CanvasPoint, CanvasRect, LearnedFirst, NODE_EXTENT, NodeKey, SkillNode,
-    SkillTree, TreeCell,
+pub use learning::{
+    Comparison, LearnRequirement, LearnRequirementKind, LearnedFirst, Learner, RememberedFirst,
 };
+pub use tree::{CanvasPoint, CanvasRect, NODE_EXTENT, NodeKey, SkillNode, SkillTree, TreeCell};
 
 use crate::core::script::EventDef;
 use crate::core::script::Reach;
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerKind;
 use crate::core::script::Vocabulary;
-use crate::core::script::condition;
 use crate::systems::area::AREA_RUNNER;
 use crate::systems::area::script::area_owner;
 use bevy_app::App;
@@ -38,7 +38,7 @@ use crate::systems::messages::{self, messages};
 use crate::systems::notification;
 use crate::systems::notification::pop::PopShader;
 use crate::systems::player::Xp;
-use crate::systems::skill::{self, Learned};
+use crate::systems::skill::Learned;
 use crate::systems::stat::{BoostBy, LevelStats, Stat, StatBoost};
 
 pub fn register(app: &mut App) {
@@ -306,20 +306,9 @@ pub fn check_all(loading: &mut Loading) {
     for (id, def) in loading.rows::<ClassDef>(&content) {
         let mut check = RowCheck::default();
         for (place, node) in def.tree.0.iter().enumerate() {
-            for (index, first) in node.after.iter().enumerate() {
-                skill::check_rank(
-                    &mut check,
-                    format!("/tree/{place}/after/{index}/rank"),
-                    &content,
-                    first.skill,
-                    first.rank,
-                );
-            }
-            if let Some(requires) = &node.requires
-                && let Err(fault) = condition::check_stated(&content, requires)
-            {
-                let at = format!("/tree/{place}/requires");
-                check.error(at, fault.rule, "the condition", fault.expected);
+            for (index, asked) in node.requires.iter().enumerate() {
+                let at = format!("/tree/{place}/requires/{index}");
+                asked.check(&content, def.xp.len() as u32, &at, &mut check);
             }
         }
         let body = def.look.laid(&content).map(|look| look.body);

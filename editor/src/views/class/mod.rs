@@ -1,9 +1,11 @@
 //! A class's page: its levels, its skill tree and the skills that teaches, drawn as parts of the
 //! page beside the fields of its type.
 
+mod asked;
 mod levels;
-pub(crate) mod tree;
+mod tree;
 
+pub(crate) use asked::{settle, unasked};
 pub(crate) use tree::has_place;
 
 use engine::core::content::ContentFile;

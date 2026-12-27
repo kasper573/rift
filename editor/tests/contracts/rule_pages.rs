@@ -260,15 +260,26 @@ fn a_skill_of_a_tree_is_dragged_to_a_cell_or_onto_the_one_after_it_and_goes_with
 
     let (from, onto) = (node(&page, "Guard"), node(&page, "Brace"));
     page.drag(&mut editor, from, onto, Modifiers::NONE);
-    let after = page.file(&mut editor)["tree"][1]["after"].clone();
-    assert_eq!(after[0]["skill"], path("skill", "guard"), "{after}");
+    let requires = page.file(&mut editor)["tree"][1]["requires"].clone();
+    let guarded = json!([{ "skill": { "skill": path("skill", "guard") } }]);
+    assert_eq!(requires, guarded);
+
+    let middle = node(&page, "Guard").lerp(node(&page, "Brace"), 0.5);
+    page.click(&mut editor, middle);
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+    let tree = page.file(&mut editor)["tree"].clone();
+    assert_eq!(tree[1]["skill"], path("skill", "brace"), "{tree}");
+    assert!(tree[1].get("requires").is_none(), "{tree}");
+    editor.undo();
+    let tree = page.file(&mut editor)["tree"].clone();
+    assert_eq!(tree[1]["requires"], guarded, "an arrow is its requirement");
 
     let guard = node(&page, "Guard");
     page.click(&mut editor, guard);
     page.press(&mut editor, Key::Delete, Modifiers::NONE);
     let tree = page.file(&mut editor)["tree"].clone();
     assert_eq!(tree.as_array().map(Vec::len), Some(1), "{tree}");
-    assert!(tree[0].get("after").is_none(), "{tree}");
+    assert!(tree[0].get("requires").is_none(), "{tree}");
     editor.undo();
     let tree = page.file(&mut editor)["tree"].clone();
     assert_eq!(
@@ -286,10 +297,12 @@ fn a_skill_of_a_tree_is_dragged_to_a_cell_or_onto_the_one_after_it_and_goes_with
 
     let brace = node(&page, "Brace");
     page.click(&mut editor, brace);
-    page.add_to(&mut editor, "/tree/1/after");
+    page.add_to(&mut editor, "/tree/1/requires");
+    page.click(&mut editor, page.drawn.choice("Skill"));
     page.pick(&mut editor, "Lunge");
     let tree = page.file(&mut editor)["tree"].clone();
-    assert_eq!(tree[1]["after"][1]["skill"], path("skill", "lunge"));
+    let lunged = json!({ "skill": { "skill": path("skill", "lunge") } });
+    assert_eq!(tree[1]["requires"][1], lunged, "{tree}");
 
     let (from, onto) = (node(&page, "Brace"), node(&page, "Lunge"));
     page.drag(&mut editor, from, onto, Modifiers::NONE);
@@ -298,6 +311,68 @@ fn a_skill_of_a_tree_is_dragged_to_a_cell_or_onto_the_one_after_it_and_goes_with
         tree,
         "none comes after what needs it"
     );
+}
+
+/// What a skill requires is a list of rows, each of a kind picked from a menu and followed by what
+/// that kind asks: a memory that is a number asks how it compares, one that is a yes or no nothing
+/// more. A level is asked once.
+#[test]
+fn what_a_skill_requires_is_a_list_of_kinds_each_with_its_own_fields() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let memory = |name: &str, holds: &str| json!({ "name": name, "holds": holds });
+    let game = taught()
+        .row("memories", "met", memory("Met", "yes/no"))
+        .row("memories", "favour", memory("Favour", "integer"))
+        .row("memories", "title", memory("Title", "text"))
+        .edit("class", "hero", |hero| {
+            hero["xp"] = json!([0, 30]);
+            hero["skill_points"] = json!([1, 1]);
+        });
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "class", "hero");
+    let tree = page.tree.as_ref().expect("a tree");
+    let brace = tree.nodes[1].rect.expect("in sight").center();
+    page.click(&mut editor, brace);
+    let list = "/tree/1/requires";
+    let requires =
+        |page: &Page, editor: &mut Editor| page.file(editor)["tree"][1]["requires"].clone();
+    let add = |page: &mut Page, editor: &mut Editor, kind: &str| {
+        page.add_to(editor, list);
+        page.click(editor, page.drawn.choice(kind));
+    };
+
+    add(&mut page, &mut editor, "Level");
+    page.type_in(&mut editor, &format!("{list}/0/level/reached"), "2");
+    let level = json!({ "level": { "reached": 2 } });
+    assert_eq!(requires(&page, &mut editor), json!([level]));
+    add(&mut page, &mut editor, "Level");
+    assert_eq!(
+        requires(&page, &mut editor),
+        json!([level]),
+        "it is there already"
+    );
+    let lists = page.thing.lists.iter();
+    let rows = lists.filter(|shown| shown.pointer == list);
+    let mut rows = rows.flat_map(|shown| &shown.rows);
+    assert!(rows.all(|row| row.marks.copy.is_none()), "nor is it copied");
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+
+    let compares = |page: &Page| {
+        let field = format!("{list}/1/memory/number");
+        page.thing.fields.iter().any(|shown| shown.pointer == field)
+    };
+    add(&mut page, &mut editor, "Memory");
+    page.pick(&mut editor, "Met");
+    let met = json!({ "memory": { "memory": "met" } });
+    assert_eq!(requires(&page, &mut editor), json!([level, met]));
+    assert!(!compares(&page), "a yes is all there is to ask");
+
+    let picked = page.field(&format!("{list}/1/memory/memory")).rect;
+    page.click(&mut editor, picked.center());
+    page.pick(&mut editor, "Favour");
+    page.type_in(&mut editor, &format!("{list}/1/memory/number"), "5");
+    let favour = json!({ "memory": { "memory": "favour", "number": 5.0 } });
+    assert_eq!(requires(&page, &mut editor), json!([level, favour]));
 }
 
 #[test]

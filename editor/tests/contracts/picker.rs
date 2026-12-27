@@ -123,7 +123,7 @@ fn typing_in_an_open_list_leaves_the_row_it_picks_for_in_sight() {
         });
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(game, &scratch);
-    let window = egui::vec2(1500.0, 800.0);
+    let window = egui::vec2(1500.0, 480.0);
     let mut page = TallPage::in_window(&mut editor, EditorPage::Game, window);
     page.click_on(&mut editor, "Day and night");
     page.click_on(&mut editor, "Time");

@@ -129,7 +129,7 @@ pub fn valley() -> Game {
             hero["tree"] = json!([
                 { "key": "guard", "skill": path("skill", "guard"), "at": [0.0, -0.428571] },
                 { "key": "brace", "skill": path("skill", "brace"), "at": [0.0, 0.285714],
-                  "after": [{ "skill": path("skill", "guard"), "rank": 1 }] },
+                  "requires": [{ "skill": { "skill": path("skill", "guard") } }] },
             ]);
         })
         .edit_scene(support::AREA, |scene| {

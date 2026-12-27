@@ -102,7 +102,7 @@ messages! {
         call_lost_lead[area: Line, leader: Text],
         /// What the members are told as `{leader}` walks away from the entrance, ending the call to
         /// `{area}`.
-        call_left_door[leader: Text],
+        call_left_entrance[leader: Text],
         /// What everyone inside is told as `{name}` leaves the instance of `{area}`.
         member_left[area: Line, name: Text],
         /// What a player is told coming back after the instance of `{area}` they were away from ended,

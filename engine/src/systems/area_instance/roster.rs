@@ -526,7 +526,7 @@ fn end(settling: &mut Settling, content: &Content, leader: &AccountId, why: Call
         CallEnd::CalledOff => messages.called_off(area, leader_name),
         CallEnd::RanOut => messages.call_ran_out(area),
         CallEnd::LostLead => messages.call_lost_lead(area, leader_name),
-        CallEnd::LeftEntrance => messages.call_left_door(leader_name),
+        CallEnd::LeftEntrance => messages.call_left_entrance(leader_name),
     };
     for member in &call.members {
         settling.society.changed(&member.account);

@@ -5,9 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Learned, Rank};
 use crate::core::content::Content;
-use crate::core::script::{Formula, condition};
 use crate::core::text::LineText;
-use crate::systems::class::{self, AccessRequirement, ClassDef, NodeKey, SkillPoints};
+use crate::systems::class::{self, ClassDef, LearnRequirement, Learner, NodeKey, SkillPoints};
 use crate::systems::history::HistoryTopic;
 use crate::systems::mention::Mention;
 use crate::systems::messages;
@@ -43,7 +42,7 @@ pub enum PlanRefusal<'c> {
     },
     Unmet {
         pick: usize,
-        requirement: AccessRequirement<'c>,
+        requirement: &'c LearnRequirement,
     },
 }
 
@@ -82,7 +81,7 @@ pub fn learn(
         &held,
         picks,
         class::level(world, player),
-        |c| condition::holds(world, player, &condition::lowered(&content, c)),
+        Some((world, player)),
     )
     .map_err(|refusal| refusal.line(&content, def, picks))?;
     let available = class::points_to_spend(world, player);
@@ -94,14 +93,15 @@ pub fn learn(
     Ok(picks.to_vec())
 }
 
-/// The one rule for what a plan may hold, for the world and for a snapshot alike.
+/// The one rule for what a plan may hold, for a character `there` in the world and for one kept out
+/// of it alike.
 pub fn plan<'c>(
     content: &Content,
     class: &'c ClassDef,
     held: &Learned,
     picks: &[(NodeKey, Rank)],
     level: u32,
-    condition: impl Fn(&Formula) -> bool,
+    there: Option<(&World, Entity)>,
 ) -> Result<Planned, PlanRefusal<'c>> {
     let mut ranks = held.0.clone();
     let mut cost = SkillPoints(0);
@@ -121,12 +121,17 @@ pub fn plan<'c>(
         cost += skill.cost_to(*rank) - skill.cost_to(before);
         ranks.insert(key.clone(), *rank);
     }
+    let learner = Learner {
+        ranks: &ranks,
+        level,
+        there,
+    };
     for (pick, (key, _)) in picks.iter().enumerate() {
         let Some(node) = class.tree.node(key.as_str()) else {
             continue;
         };
-        let unmet = |asked: &AccessRequirement| !asked.met_by(&ranks, level, &condition);
-        if let Some(requirement) = class.tree.requirements(node).find(unmet) {
+        let mut asked = node.requires.iter();
+        if let Some(requirement) = asked.find(|asked| !asked.met_by(&class.tree, &learner)) {
             return Err(PlanRefusal::Unmet { pick, requirement });
         }
     }

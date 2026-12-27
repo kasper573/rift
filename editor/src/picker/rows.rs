@@ -6,6 +6,7 @@ use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::build::{BuildingDef, BuildingStorey, SpacedWindows, WallDef};
 use engine::systems::class::ClassDef;
+use engine::systems::memory::{MemoryDef, Remembered};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::quest::QuestDef;
 use engine::systems::skill::SkillDef;
@@ -322,6 +323,10 @@ fn fits(cx: &FormCx, table: &str, path: &str, key: &str) -> bool {
         SkillDef::TABLE if page == Some(ClassDef::TABLE) => {
             let class = cx.row_key.as_deref();
             class.is_none_or(|class| crate::views::class::has_place(cx.project, class, path, key))
+        }
+        MemoryDef::TABLE if page == Some(ClassDef::TABLE) => {
+            let memory = cx.project.read::<MemoryDef>(key);
+            memory.map_or(true, |memory| memory.holds != Remembered::Text)
         }
         NpcDef::TABLE if page == Some(QuestDef::TABLE) && path.ends_with("/npc") => {
             can_be_fought(cx, key).unwrap_or(true)

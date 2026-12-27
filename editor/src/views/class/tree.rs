@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 
 use engine::core::content::{ContentFile, FolderReader};
 use engine::systems::class::{
-    CanvasPoint, CanvasRect, ClassDef, LearnedFirst, NodeKey, SkillNode, SkillTree, TreeCell,
+    CanvasPoint, CanvasRect, ClassDef, LearnRequirement, LearnedFirst, NodeKey, SkillNode,
+    SkillTree, TreeCell,
 };
 use engine::systems::skill::{Rank, SkillDef, SkillId};
 use engine::{field, field_name, field_names};
@@ -46,6 +47,64 @@ enum TreeAct {
     /// The second can be learned once the first is.
     After(usize, usize),
     Remove(usize),
+    PickArrow(TreeArrow),
+    RemoveArrow(TreeArrow),
+}
+
+/// An arrow of the tree, by the requirement that draws it.
+#[derive(Clone, Copy, PartialEq)]
+struct TreeArrow {
+    /// The node it leads to.
+    then: usize,
+    /// Where the requirement stands among those of the node.
+    row: usize,
+}
+
+/// A tree as far as it reads.
+struct ReadTree {
+    tree: SkillTree,
+    /// Where each requirement read of each node stands among those the file has for it.
+    rows: Vec<Vec<usize>>,
+}
+
+impl ReadTree {
+    /// `held`, without the requirements that still wait for what they are about, or name what is
+    /// gone.
+    fn of(reader: &FolderReader, held: &Value) -> Result<ReadTree, String> {
+        let mut held = held.clone();
+        let mut rows = Vec::new();
+        for node in held.as_array_mut().into_iter().flatten() {
+            let Some(asked) = requirements(node) else {
+                rows.push(Vec::new());
+                continue;
+            };
+            let read = asked
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| reader.from_json::<LearnRequirement>(row).is_ok());
+            let read: Vec<usize> = read.map(|(row, _)| row).collect();
+            let mut row = 0;
+            asked.retain(|_| {
+                row += 1;
+                read.contains(&(row - 1))
+            });
+            rows.push(read);
+        }
+        let tree = reader.from_json::<SkillTree>(&held)?;
+        Ok(ReadTree { tree, rows })
+    }
+
+    /// The skills to learn first of the node `then`, each with the arrow it draws.
+    fn first(&self, then: usize) -> impl Iterator<Item = (TreeArrow, LearnedFirst)> + '_ {
+        let rows = self.rows[then].iter().zip(&self.tree.0[then].requires);
+        rows.filter_map(move |(row, asked)| Some((TreeArrow { then, row: *row }, *asked.first()?)))
+    }
+}
+
+/// The requirements of `node` as its file has them.
+fn requirements(node: &mut Value) -> Option<&mut Vec<Value>> {
+    node.get_mut(field_name!(SkillNode, requires))?
+        .as_array_mut()
 }
 
 /// Draws the tree of `class`, the panel of the skill picked in it, and what adds one.
@@ -54,33 +113,32 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
     let name = &place[1..];
     forms::headed(ui, cx, "Skill tree");
     let reader = cx.project.reader();
-    let held = class.get(name).cloned().unwrap_or(Value::Array(vec![]));
-    let mut tree = match reader.from_json::<SkillTree>(&answered(&held)) {
-        Ok(tree) => tree,
+    let mut held = class.get(name).cloned().unwrap_or(Value::Array(vec![]));
+    let read = match ReadTree::of(&reader, &held) {
+        Ok(read) => read,
         Err(why) => {
             control::refusal(ui, &why);
             return FormChange::default();
         }
     };
+    let tree = &read.tree;
     let backdrop = reader
         .row_from_json::<ClassDef>(&Value::Object(class.clone()))
         .ok()
         .and_then(|class| Some((class.backdrop?.as_str().to_owned(), class.backdrop_frame)));
     let id = ui.id().with("skill tree");
-    if let Some(sought) = sought(cx, tree.0.len()) {
-        pick(ui, id, Some(sought));
+    let sought = sought(cx, tree.0.len());
+    if sought.is_some() && sought != picked(ui, id) {
+        pick(ui, id, sought);
     }
     let picked = picked(ui, id).filter(|picked| *picked < tree.0.len());
     ui.label(face::small_faint(
         "Drag a skill to a cell, or onto the one that comes after it. Alt stands it between two.",
     ));
-    let act = canvas(ui, cx, &tree, backdrop, (id, picked));
+    let act = canvas(ui, cx, &read, backdrop, (id, picked));
     let mut changed = FormChange::default();
-    let mut write = |tree: &SkillTree, at: &str| {
-        let Ok(told) = reader.to_json(tree) else {
-            return;
-        };
-        class.insert(name.to_owned(), told);
+    let mut write = |held: &Value, at: &str| {
+        class.insert(name.to_owned(), held.clone());
         changed = FormChange::at(at);
     };
     let pressed = matches!(act, Some(TreeAct::Pick(Some(_))));
@@ -93,15 +151,29 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
                 .any(|(_, other)| other.at.point().overlaps(cell.point()));
             if blocked {
                 cx.state.status = vec!["another skill stands there".to_owned()];
-            } else if tree.0[node].at != cell {
-                tree.0[node].at = cell;
-                write(&tree, &format!("{place}/{node}/at"));
+            } else if tree.0[node].at != cell
+                && let Ok(cell) = reader.to_json(&cell)
+            {
+                held[node][field_name!(SkillNode, at)] = cell;
+                write(&held, &format!("{place}/{node}/at"));
             }
             pick(ui, id, Some(node));
         }
         Some(TreeAct::After(first, then)) => {
-            match comes_after(&mut tree, first, then) {
-                Ok(()) => write(&tree, &format!("{place}/{then}/after")),
+            match comes_after(tree, first, then) {
+                Ok(asked) => {
+                    if let Ok(asked) = reader.to_json(&asked) {
+                        let requires = field_name!(SkillNode, requires);
+                        if requirements(&mut held[then]).is_none() {
+                            held[then][requires] = Value::Array(Vec::new());
+                        }
+                        if let Some(rows) = requirements(&mut held[then]) {
+                            cx.come_to(&format!("{place}/{then}/{requires}/{}", rows.len()));
+                            rows.push(asked);
+                        }
+                        write(&held, &format!("{place}/{then}/{requires}"));
+                    }
+                }
                 Err(why) => {
                     let name = |node: usize| skill_name(cx, &reader, tree.0[node].skill);
                     let said = format!("{} {why} {}", name(then), name(first));
@@ -111,9 +183,22 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
             pick(ui, id, Some(then));
         }
         Some(TreeAct::Remove(node)) => {
-            remove_node(&mut tree, node);
-            write(&tree, place);
+            remove_node(&read, &mut held, node);
+            write(&held, place);
             pick(ui, id, None);
+        }
+        Some(TreeAct::PickArrow(arrow)) => {
+            let TreeArrow { then, row } = arrow;
+            let requires = field_name!(SkillNode, requires);
+            cx.come_to(&format!("{place}/{then}/{requires}/{row}"));
+            pick(ui, id, Some(then));
+            ui.data_mut(|data| data.insert_temp(id.with("arrow"), arrow));
+        }
+        Some(TreeAct::RemoveArrow(arrow)) => {
+            forget(&mut held[arrow.then], &[arrow.row]);
+            write(&held, place);
+            cx.state.landing.leave();
+            pick(ui, id, Some(arrow.then));
         }
         None => {}
     }
@@ -125,10 +210,13 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
             cx.state.status = vec!["the tree teaches it already".to_owned()];
             pick(ui, id, Some(there));
         } else {
-            add_node(&mut tree, skill, &path);
-            write(&tree, place);
-            cx.state.adding_at(place, place);
-            pick(ui, id, Some(tree.0.len() - 1));
+            let node = reader.to_json(&new_node(tree, skill, &path));
+            if let (Ok(node), Some(nodes)) = (node, held.as_array_mut()) {
+                nodes.push(node);
+                write(&held, place);
+                cx.state.adding_at(place, place);
+                pick(ui, id, Some(tree.0.len()));
+            }
         }
     }
     let reveal = id.with("reveal");
@@ -156,6 +244,7 @@ fn picked(ui: &Ui, id: Id) -> Option<usize> {
 }
 
 fn pick(ui: &Ui, id: Id, node: Option<usize>) {
+    ui.data_mut(|data| data.remove::<TreeArrow>(id.with("arrow")));
     let id = id.with("picked");
     ui.data_mut(|data| match node {
         Some(node) => {
@@ -178,8 +267,8 @@ fn skill_name(cx: &FormCx, reader: &FolderReader, skill: SkillId) -> String {
     name_of_thing(cx.project, path)
 }
 
-/// Adds a node of `skill`, whose file is at `path`, in the first free cell.
-pub(crate) fn add_node(tree: &mut SkillTree, skill: SkillId, path: &str) {
+/// A node of `skill`, whose file is at `path`, for the first free cell of `tree`.
+fn new_node(tree: &SkillTree, skill: SkillId, path: &str) -> SkillNode {
     let taken = tree.0.iter().map(|node| node.key.0.clone()).collect();
     let cells =
         (0..).map(|index: u32| TreeCell([(index % ACROSS) as f32, (index / ACROSS) as f32]));
@@ -187,7 +276,7 @@ pub(crate) fn add_node(tree: &mut SkillTree, skill: SkillId, path: &str) {
         let mut nodes = tree.0.iter();
         !nodes.any(|node| node.at.point().overlaps(cell.point()))
     });
-    let node = SkillNode {
+    SkillNode {
         key: NodeKey::from(rows::free_name(
             &skill
                 .made_as()
@@ -196,11 +285,8 @@ pub(crate) fn add_node(tree: &mut SkillTree, skill: SkillId, path: &str) {
         )),
         skill,
         at: free.next().unwrap_or_default(),
-        after: Vec::new(),
-        level: None,
-        requires: None,
-    };
-    tree.0.push(node);
+        requires: Vec::new(),
+    }
 }
 
 /// Whether the skill at `skill` can stand at `path` of the class at `class`: a tree teaches a skill
@@ -217,7 +303,8 @@ fn out_of_place(project: &Project, class: &str, path: &str, skill: &str) -> Opti
     let class = project.laid_json(class)?;
     let held = class.pointer(place)?;
     let reader = project.reader();
-    let tree = reader.from_json::<SkillTree>(&answered(held)).ok()?;
+    let read = ReadTree::of(&reader, held).ok()?;
+    let tree = &read.tree;
     let mut nodes = tree.0.iter();
     let there = nodes.position(|other| reader.path_of(other.skill) == Some(skill));
     if at.next()? == field_name!(SkillNode, skill) {
@@ -228,49 +315,55 @@ fn out_of_place(project: &Project, class: &str, path: &str, skill: &str) -> Opti
         return Some(true);
     };
     let own = tree.0.get(node)?.skill;
-    let rows = held.get(node)?.get(field_name!(SkillNode, after));
-    let mut rows = rows.and_then(Value::as_array)?.iter().enumerate();
-    let names = |first: &Value| {
-        let named = first.get(field_name!(LearnedFirst, skill));
-        named.and_then(Value::as_str) == Some(skill)
-    };
-    let comes_before = rows.any(|(other, first)| other != row && names(first));
+    let mut others = read.first(node).filter(|(arrow, _)| arrow.row != row);
+    let comes_before = others.any(|(_, first)| first.skill == there);
     Some(there == own || tree.depends_on(there, own) || comes_before)
 }
 
-/// `tree` without the rows that still wait for which skill comes first.
-fn answered(tree: &Value) -> Value {
-    let mut tree = tree.clone();
-    for node in tree.as_array_mut().into_iter().flatten() {
-        let after = node.get_mut(field_name!(SkillNode, after));
-        if let Some(after) = after.and_then(Value::as_array_mut) {
-            after.retain(|first| first.get(field_name!(LearnedFirst, skill)).is_some());
-        }
-    }
-    tree
-}
-
-/// Has the node `then` come after `first`, or says why it can't.
-fn comes_after(tree: &mut SkillTree, first: usize, then: usize) -> Result<(), &'static str> {
+/// What has the node `then` come after `first`, or why it can't.
+fn comes_after(
+    tree: &SkillTree,
+    first: usize,
+    then: usize,
+) -> Result<LearnRequirement, &'static str> {
     let (skill, on) = (tree.0[then].skill, tree.0[first].skill);
-    if tree.0[then].after.iter().any(|first| first.skill == on) {
+    if tree.0[then].first().any(|first| first.skill == on) {
         return Err("comes already after");
     }
     if tree.depends_on(on, skill) {
         return Err("can't come after what needs it:");
     }
-    tree.0[then].after.push(LearnedFirst {
+    Ok(LearnRequirement::Skill(LearnedFirst {
         skill: on,
         rank: Rank::FIRST,
-    });
-    Ok(())
+    }))
 }
 
-/// Takes `node` out of `tree`, and the need of every other node for it.
-pub(crate) fn remove_node(tree: &mut SkillTree, node: usize) {
-    let gone = tree.0.remove(node);
-    for other in &mut tree.0 {
-        other.after.retain(|first| first.skill != gone.skill);
+/// Takes `node` out of `held`, the tree read, and the need of every other node for it.
+fn remove_node(read: &ReadTree, held: &mut Value, node: usize) {
+    let gone = read.tree.0[node].skill;
+    for then in 0..read.tree.0.len() {
+        let needs = read.first(then).filter(|(_, first)| first.skill == gone);
+        let needs: Vec<usize> = needs.map(|(arrow, _)| arrow.row).collect();
+        forget(&mut held[then], &needs);
+    }
+    if let Some(nodes) = held.as_array_mut() {
+        nodes.remove(node);
+    }
+}
+
+/// Takes the requirements at `rows` off `node`.
+fn forget(node: &mut Value, rows: &[usize]) {
+    let Some(asked) = requirements(node) else {
+        return;
+    };
+    for row in rows.iter().rev() {
+        asked.remove(*row);
+    }
+    if asked.is_empty()
+        && let Some(node) = node.as_object_mut()
+    {
+        node.shift_remove(field_name!(SkillNode, requires));
     }
 }
 
@@ -314,11 +407,12 @@ fn node_panel(
 fn canvas(
     ui: &mut Ui,
     cx: &mut FormCx,
-    tree: &SkillTree,
+    read: &ReadTree,
     backdrop: Option<(String, CanvasRect)>,
     (id, picked): (Id, Option<usize>),
 ) -> Option<TreeAct> {
     let mut act = None;
+    let tree = &read.tree;
     let frame = backdrop.as_ref().map(|(_, frame)| frame.rect());
     let nodes = tree.bounds();
     let all = match (nodes, frame) {
@@ -358,9 +452,6 @@ fn canvas(
                 draw_backdrop(ui, cx, &painter, image, frame.translate(origin.to_vec2()));
             }
             cells(&painter, rect, &on_screen);
-            if ground.clicked() {
-                act = Some(TreeAct::Pick(None));
-            }
             let drag: Option<NodeDrag> = ui.data(|data| data.get_temp(id.with("drag")));
             let pointer = ui.input(|input| input.pointer.latest_pos());
             let between = ui.input(|input| EditorKey::Unsnapped.held(input));
@@ -372,7 +463,27 @@ fn canvas(
                 Some((lifted, at)) if lifted == node => at,
                 _ => tree.0[node].at.point(),
             };
-            arrows(&painter, cx, tree, &|node| on_screen(place(node)));
+            let drawn = arrows(&painter, cx, read, &|node| on_screen(place(node)));
+            let near = ground.hover_pos().and_then(|at| nearest_arrow(&drawn, at));
+            let at_hand = ui.data(|data| data.get_temp::<TreeArrow>(id.with("arrow")));
+            let at_hand = at_hand.filter(|_| ground.has_focus());
+            for arrow in drawn.iter().filter(|arrow| Some(arrow.arrow) == at_hand) {
+                arrow.paint(&painter, theme::ACCENT);
+            }
+            if near.is_some() {
+                ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if ground.clicked() {
+                act = Some(near.map_or(TreeAct::Pick(None), TreeAct::PickArrow));
+                if near.is_some() {
+                    ground.request_focus();
+                }
+            }
+            if let Some(arrow) = at_hand
+                && ui.input_mut(|input| EditorKey::Delete.consume(input))
+            {
+                act = Some(TreeAct::RemoveArrow(arrow));
+            }
             let onto = carried.and_then(|(lifted, at)| {
                 let mut nodes = tree.0.iter().enumerate();
                 let under = nodes.find(|(node, other)| {
@@ -414,6 +525,11 @@ fn canvas(
                     face::TextRole::Small.font_id(),
                     ink::INK,
                 );
+                if let Some(level) = node.level() {
+                    let at = center + Vec2::new(NODE_RADIUS * 0.6, -NODE_RADIUS);
+                    let said = format!("Lv {level}");
+                    glyph::badge(&painter, at, egui::Align2::LEFT_CENTER, &said, ink::INK2);
+                }
                 if response.clicked() {
                     act = Some(TreeAct::Pick(Some(index)));
                     response.request_focus();
@@ -521,27 +637,83 @@ fn cells(painter: &egui::Painter, rect: Rect, on_screen: &dyn Fn(CanvasPoint) ->
     }
 }
 
-/// An arrow from each skill to those that come after it.
-fn arrows(painter: &egui::Painter, cx: &FormCx, tree: &SkillTree, center: &dyn Fn(usize) -> Pos2) {
+/// An arrow of the tree as it is drawn.
+struct DrawnArrow {
+    arrow: TreeArrow,
+    /// The line it runs, clear of the nodes it joins.
+    line: Vec<Pos2>,
+    rank: Rank,
+}
+
+impl DrawnArrow {
+    fn paint(&self, painter: &egui::Painter, color: Color32) {
+        let [.., before, tip] = self.line[..] else {
+            return;
+        };
+        painter.line(self.line.clone(), Stroke::new(2.0, color));
+        glyph::arrow_head(painter, tip, tip - before, 7.0, color);
+        if self.rank != Rank::FIRST {
+            painter.text(
+                self.line[self.line.len() / 2],
+                egui::Align2::CENTER_CENTER,
+                format!("rank {}", self.rank.0),
+                face::TextRole::Small.font_id(),
+                ink::INK2,
+            );
+        }
+    }
+
+    fn distance(&self, at: Pos2) -> f32 {
+        let parts = self.line.windows(2);
+        let far = parts.map(|part| away(at, part[0], part[1]));
+        far.fold(f32::INFINITY, f32::min)
+    }
+}
+
+/// How far `at` is from the line between `from` and `to`.
+fn away(at: Pos2, from: Pos2, to: Pos2) -> f32 {
+    let span = to - from;
+    let along = (at - from).dot(span) / span.length_sq().max(f32::EPSILON);
+    at.distance(from + span * along.clamp(0.0, 1.0))
+}
+
+/// How near an arrow is pressed.
+const NEAR: f32 = 7.0;
+
+/// The one of `arrows` that a press at `at` is on.
+fn nearest_arrow(arrows: &[DrawnArrow], at: Pos2) -> Option<TreeArrow> {
+    let far = arrows.iter().map(|arrow| (arrow.arrow, arrow.distance(at)));
+    let near = far.filter(|(_, far)| *far <= NEAR);
+    near.min_by(|one, other| one.1.total_cmp(&other.1))
+        .map(|(arrow, _)| arrow)
+}
+
+/// Draws an arrow from each skill to those that come after it, and hands back those between two
+/// skills of the tree.
+fn arrows(
+    painter: &egui::Painter,
+    cx: &FormCx,
+    read: &ReadTree,
+    center: &dyn Fn(usize) -> Pos2,
+) -> Vec<DrawnArrow> {
     let reader = cx.project.reader();
+    let tree = &read.tree;
     let cycles: BTreeSet<SkillId> = tree.cycles();
+    let mut drawn = Vec::new();
     for (then, node) in tree.0.iter().enumerate() {
-        for (nth, first) in node.after.iter().enumerate() {
+        for (nth, (arrow, first)) in read.first(then).enumerate() {
             let from = tree.0.iter().position(|other| other.skill == first.skill);
             if let Some(from) = from {
+                let others = (0..tree.0.len()).filter(|other| ![from, then].contains(other));
+                let line = line_past(center(from), center(then), others.map(center));
+                let arrow = DrawnArrow {
+                    arrow,
+                    line,
+                    rank: first.rank,
+                };
                 let round = cycles.contains(&node.skill) && cycles.contains(&first.skill);
-                let color = if round { theme::DANGER } else { ink::INK3 };
-                arrow(painter, center(from), center(then), color, false);
-                if first.rank != Rank::FIRST {
-                    let middle = center(from).lerp(center(then), 0.5);
-                    painter.text(
-                        middle,
-                        egui::Align2::CENTER_CENTER,
-                        format!("rank {}", first.rank.0),
-                        face::TextRole::Small.font_id(),
-                        ink::INK2,
-                    );
-                }
+                arrow.paint(painter, if round { theme::DANGER } else { ink::INK3 });
+                drawn.push(arrow);
                 continue;
             }
             let ghost = center(then) + GHOST_OFFSET + Vec2::new(0.0, nth as f32 * 30.0);
@@ -554,10 +726,35 @@ fn arrows(painter: &egui::Painter, cx: &FormCx, tree: &SkillTree, center: &dyn F
                 face::TextRole::Small.font_id(),
                 theme::DANGER,
             );
-            arrow(painter, ghost, center(then), theme::DANGER, true);
+            if let [start, .., tip] = line_past(ghost, center(then), std::iter::empty())[..] {
+                glyph::arrow(painter, start, tip, Stroke::new(2.0, theme::DANGER), true);
+            }
         }
     }
+    drawn
 }
+
+/// The line of an arrow between the middles of two nodes, which begins and ends clear of them, and
+/// bends round any of the `others` that stands on the straight way.
+fn line_past(from: Pos2, to: Pos2, mut others: impl Iterator<Item = Pos2>) -> Vec<Pos2> {
+    let span = to - from;
+    let blocked = others.any(|other| away(other, from, to) < NODE_RADIUS);
+    let aside = if blocked { BEND } else { 0.0 };
+    let over = from.lerp(to, 0.5) + span.normalized().rot90() * aside;
+    let point = |step: u32| {
+        let along = step as f32 / STEPS as f32;
+        from.lerp(over, along).lerp(over.lerp(to, along), along)
+    };
+    let clear =
+        |at: &Pos2| at.distance(from) >= NODE_RADIUS + 4.0 && at.distance(to) >= NODE_RADIUS + 6.0;
+    (0..=STEPS).map(point).filter(clear).collect()
+}
+
+/// How far aside the bend of an arrow is pulled: the arrow itself passes half as far from what
+/// stands in its way.
+const BEND: f32 = NODE_RADIUS * 3.6;
+/// How many parts the line of an arrow is drawn in.
+const STEPS: u32 = 48;
 
 #[derive(Clone, Copy)]
 struct NodeLook {
@@ -599,20 +796,4 @@ fn draw_node(
             painter.text(center, centred, "?", font, theme::MUTED);
         }
     }
-}
-
-/// An arrow between the middles of two nodes, which begins and ends clear of them.
-fn arrow(painter: &egui::Painter, from: Pos2, to: Pos2, color: Color32, dashed: bool) {
-    let span = to - from;
-    if span.length() <= NODE_RADIUS * 2.0 {
-        return;
-    }
-    let way = span.normalized();
-    glyph::arrow(
-        painter,
-        from + way * (NODE_RADIUS + 4.0),
-        to - way * (NODE_RADIUS + 6.0),
-        Stroke::new(2.0, color),
-        dashed,
-    );
 }

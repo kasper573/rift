@@ -434,14 +434,14 @@ fn learned(
     let mut needed = vec![(skill, Rank::first())];
     while let Some((skill, rank)) = needed.pop() {
         let node = class.tree.node_of(skill)?;
-        level = level.max(node.level.unwrap_or(1));
+        level = level.max(node.level().unwrap_or(1));
         let known = learned.skills.entry(skill).or_insert(Rank::NONE);
         let more = *known < rank;
         *known = (*known).max(rank);
         // What was looked at once at this rank asks for no more a second time, so a tree that
         // asks round in a ring comes to an end.
         if more {
-            needed.extend(node.after.iter().map(|first| (first.skill, first.rank)));
+            needed.extend(node.first().map(|first| (first.skill, first.rank)));
         }
     }
     let ranks = learned.skills.iter();

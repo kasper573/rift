@@ -268,7 +268,7 @@ pub(super) fn show(
 }
 
 /// The `cells` of `entry` as `show` draws them, on a line with no titles over it: where there are
-/// several, each after its label but a count, which its thing tells.
+/// several, each after its label but a count, which its thing tells, and what tells itself.
 pub(super) fn labelled(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -280,6 +280,7 @@ pub(super) fn labelled(
     for cell in cells {
         if let Cell::Field(field) = cell
             && cells.len() > 1
+            && !SchemaMark::Unnamed.is_on(field.1)
         {
             label(ui, cx, *field);
         }

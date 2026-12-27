@@ -142,6 +142,7 @@ pub fn protocol(app: &mut App) {
     item::register(app);
     class::register(app);
     skill::register(app);
+    memory::told::register(app);
     movement::register(app);
     interact::register(app);
     npc::register(app);
@@ -671,6 +672,7 @@ pub fn server_app(
                     (command::run, command::retire, command::complete::answer).chain(),
                     chat::speak,
                     belongings::notify_changes,
+                    memory::told::tell,
                     history::backfill,
                 )
                     .chain(),
@@ -1041,6 +1043,7 @@ pub fn tables() -> ContentRegistry {
         .hook(LoadStep::Across, interact::check_used)
         .hook(LoadStep::Across, item::check_all)
         .hook(LoadStep::Across, quest::build_parties)
+        .hook(LoadStep::Across, memory::told::find_on_cards)
         .hook(LoadStep::Across, class::check_all)
         .hook(LoadStep::Across, npc::check_all)
         .hook(LoadStep::Across, skill::check_all)

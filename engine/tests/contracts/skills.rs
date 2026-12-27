@@ -1,7 +1,8 @@
 use bevy_ecs::prelude::*;
 use engine::core::math::{Offset, Pos};
+use engine::core::script::Value as Held;
 use engine::core::time::{UnixMillis, WallClock};
-use engine::core::units::{MeterPos, Meters};
+use engine::core::units::{MeterPos, Meters, Seconds};
 use engine::systems::actor::playing::Playing;
 use engine::systems::actor::stance::HandIndex;
 use engine::systems::area::AreaDef;
@@ -10,17 +11,20 @@ use engine::systems::class::{self, NodeKey, SkillPoints};
 use engine::systems::combat::{self, AttackRequest, Attitude};
 use engine::systems::equipment::{self, Equipment, EquipmentPlace, UnequipRequest};
 use engine::systems::item::{self, DropItemRequest, ItemDef, UseItemRequest};
+use engine::systems::memory::told::ToldMemories;
+use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
+use engine::systems::quest::{FinishedQuest, QuestDef, QuestLog, QuestResult};
 use engine::systems::skill::{
     self, AssignBasicAttackRequest, AssignHotbarRequest, BasicAttack, BasicAttackPick, Hotbar,
     HotbarEntry, HotbarSlot, LearnSkillsRequest, Learned, Rank, ResetAnswerRequest, ResetPrompt,
     SkillAim, SkillDef, SkillId, UseSkillRequest,
 };
 use engine::systems::stat::{self, StatKind, Stats, Vital};
-use engine::systems::{actor, reach};
+use engine::systems::{actor, insert_content, reach};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, chain, path, script, told};
+use testkit::{Game, Map, Sim, chain, path, script, sent, told};
 
 #[test]
 fn learning_takes_the_whole_plan_or_nothing() {
@@ -52,6 +56,123 @@ fn learning_takes_the_whole_plan_or_nothing() {
     request(&mut sim, learn(&[("cleave", 2)]));
     assert_eq!(learned(&sim, player, "cleave"), Rank(2));
     assert_eq!(class::points_to_spend(&sim.world, player), SkillPoints(0));
+}
+
+/// Each requirement of a skill keeps it from being learned until it holds, and is what the player
+/// is told they lack.
+#[test]
+fn a_skill_is_learned_once_all_it_requires_holds() {
+    let (mut sim, player) = yard_with(|game| {
+        let counted = json!({ "name": "favour", "holds": "integer" });
+        game.mark("quest_offered")
+            .memory("initiated", "never")
+            .row("memories", "favour", counted)
+            .quest(
+                "errand",
+                json!({
+                    "name": "Errand",
+                    "blurb": "Run it.",
+                    "goals": [{ "bring": { "item": "potion.item.json" } }],
+                    "hand_over": "Thanks.",
+                }),
+            )
+            .edit("class", "hero", |hero| {
+                hero["xp"] = json!([0, 30, 60]);
+                hero["skill_points"] = json!([1, 1, 1]);
+                hero["stats"] = json!({ "max_mana": [0.0, 0.0, 1.0] });
+                hero["tree"][0]["requires"] = json!([
+                    { "level": { "reached": 2 } },
+                    { "stat": { "stat": "max_mana", "number": 5 } },
+                    { "quest_done": { "quest": "errand.quest.json" } },
+                    { "memory": { "memory": "initiated" } },
+                    { "memory": { "memory": "favour", "is": "exactly", "number": 3 } },
+                    { "carries": { "item": "potion.item.json", "count": 2 } },
+                ]);
+            })
+    });
+    let refused = |sim: &mut Sim, needs: &str| {
+        request(sim, learn(&[("cleave", 1)]));
+        assert_eq!(learned(sim, player, "cleave"), Rank(0), "without {needs}");
+        let said = sim.errors(1);
+        assert!(
+            said.iter().any(|text| text.contains(needs)),
+            "{needs}: {said:?}"
+        );
+    };
+
+    refused(&mut sim, "Level 2");
+    class::grant_xp(&mut sim.world, player, 30);
+    refused(&mut sim, "5 ");
+    class::grant_xp(&mut sim.world, player, 30);
+    refused(&mut sim, "Errand");
+    let finished = FinishedQuest {
+        quest: sim.id::<QuestDef>("errand"),
+        result: QuestResult::Completed,
+        day: sim.world.resource::<WallClock>().day(),
+        resets_at: None,
+        offered_again: false,
+    };
+    let mut log = sim.world.get_mut::<QuestLog>(player).expect("a log");
+    log.finished.push(finished);
+    refused(&mut sim, "initiated");
+    let initiated = sim.id::<MemoryDef>("initiated");
+    memory::set(&mut sim.world, player, initiated, Held::Bool(true));
+    refused(&mut sim, "favour is 3");
+    let favour = sim.id::<MemoryDef>("favour");
+    memory::set(&mut sim.world, player, favour, Held::Int(4));
+    refused(&mut sim, "favour is 3");
+    memory::set(&mut sim.world, player, favour, Held::Int(3));
+    refused(&mut sim, "2 ");
+    sim.give(player, "potion", 2);
+    request(&mut sim, learn(&[("cleave", 1)]));
+    assert_eq!(learned(&sim, player, "cleave"), Rank(1));
+}
+
+/// A card on a player's own client marks a requirement met exactly when the server holds it to be,
+/// and the client learns nothing else the game remembers of the character.
+#[test]
+fn a_players_client_knows_which_memories_its_cards_ask_for_it_holds() {
+    let (mut sim, player) = yard_with(|game| {
+        game.memory("initiated", "never")
+            .memory("blessed", "daily")
+            .memory("rested", "never")
+            .memory("watched", "never")
+            .edit("class", "hero", |hero| {
+                hero["tree"][0]["requires"] = json!([
+                    { "memory": { "memory": "initiated" } },
+                    { "memory": { "memory": "blessed" } },
+                ]);
+            })
+            .edit("skill", "guard", |guard| {
+                guard["requires"] =
+                    json!({ "type": "remembered_within", "memory": "rested", "seconds": 60 });
+            })
+    });
+    sim.add(memory::told::tell);
+    let [initiated, blessed, rested, watched] =
+        ["initiated", "blessed", "rested", "watched"].map(|name| sim.id::<MemoryDef>(name));
+    let told = |sim: &mut Sim| {
+        sim.tick();
+        let shown = sent(sim.world.get::<ToldMemories>(player).expect("told"));
+        let mut client = World::new();
+        insert_content(&mut client, sim.content());
+        client.insert_resource(*sim.world.resource::<WallClock>());
+        let me = client.spawn(shown).id();
+        let holds = |memory| memory::get(&client, me, memory).truthy();
+        let lately = memory::set_within(&client, me, rested, Seconds(60.0));
+        assert!(!holds(watched), "nothing the player is shown asks about it");
+        (holds(initiated), holds(blessed), lately)
+    };
+
+    assert_eq!(told(&mut sim), (false, false, false));
+    for memory in [initiated, blessed, rested, watched] {
+        memory::set(&mut sim.world, player, memory, Held::Bool(true));
+    }
+    assert_eq!(told(&mut sim), (true, true, true));
+    sim.world.resource_mut::<WallClock>().now = UnixMillis(24 * 3_600_000);
+    assert_eq!(told(&mut sim), (true, false, false), "the next day");
+    memory::forget(&mut sim.world, player, initiated);
+    assert_eq!(told(&mut sim), (false, false, false));
 }
 
 #[test]
@@ -565,7 +686,11 @@ fn two_uses_of_the_last_potion_in_one_tick_drink_it_once() {
 }
 
 fn yard() -> (Sim, Entity) {
-    let content = Game::new()
+    yard_with(|game| game)
+}
+
+fn yard_with(more: impl FnOnce(Game) -> Game) -> (Sim, Entity) {
+    let game = Game::new()
         .area("yard", &Map::open(15, 9), json!([]))
         .hero("yard", 4.0, 4.0)
         .sword()
@@ -583,7 +708,10 @@ fn yard() -> (Sim, Entity) {
                     "key": "second_wind",
                     "skill": "second_wind.skill.json",
                     "at": [0.25, 0.142857],
-                    "after": [{ "skill": "cleave.skill.json" }, { "skill": "guard.skill.json" }],
+                    "requires": [
+                        { "skill": { "skill": "cleave.skill.json" } },
+                        { "skill": { "skill": "guard.skill.json" } },
+                    ],
                 },
                 { "key": "throw_knife", "skill": "throw_knife.skill.json", "at": [1.0, -0.428571] },
                 { "key": "sweep", "skill": "sweep.skill.json", "at": [1.5, -0.428571] },
@@ -730,9 +858,8 @@ fn yard() -> (Sim, Entity) {
         .shader("level_pop")
         .vfx("defeated")
         .sfx("ui_refuse")
-        .sfx("level_up")
-        .load();
-    let mut sim = Sim::new(content);
+        .sfx("level_up");
+    let mut sim = Sim::new(more(game).load());
     sim.serve("yard")
         .accept::<AttackRequest>()
         .accept::<UseSkillRequest>()

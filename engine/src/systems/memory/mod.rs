@@ -1,5 +1,6 @@
 pub mod query;
 pub mod steps;
+pub mod told;
 
 use crate::core::script::Reach;
 use crate::core::script::ReachDef;
@@ -19,6 +20,7 @@ use crate::core::script::{EffectCall, Expr};
 use crate::core::time::{GameDay, UnixMillis, WallClock};
 use crate::core::units::Seconds;
 use crate::systems::aim::{self as effects, Reaching};
+use told::ToldMemories;
 
 pub type MemoryId = ContentId<MemoryDef>;
 
@@ -144,13 +146,7 @@ impl Recollection {
 
 impl Memory {
     pub fn get(&self, content: &Content, key: MemoryId, clock: WallClock) -> Value {
-        let def = key.get(content);
-        match self.0.get(&key) {
-            Some(recollection) if recollection.holds(def.forgets, clock) => {
-                recollection.value.clone()
-            }
-            _ => def.holds.value_type().zero(),
-        }
+        recalled(content, key, self.0.get(&key), clock)
     }
 
     pub fn is_set(&self, content: &Content, key: MemoryId, clock: WallClock) -> bool {
@@ -176,10 +172,7 @@ impl Memory {
         lasts: Seconds,
         clock: WallClock,
     ) -> bool {
-        let def = key.get(content);
-        self.0.get(&key).is_some_and(|recollection| {
-            recollection.holds(def.forgets, clock) && clock.now.since(recollection.at) < lasts
-        })
+        recalled_within(content, key, self.0.get(&key), lasts, clock)
     }
 
     pub fn forget(&mut self, key: MemoryId) {
@@ -206,17 +199,22 @@ impl Memory {
 pub fn get(world: &World, player: Entity, key: MemoryId) -> Value {
     let clock = *world.resource::<WallClock>();
     let content = world.resource::<Content>();
-    world.get::<Memory>(player).map_or_else(
-        || key.get(content).holds.value_type().zero(),
-        |memory| memory.get(content, key, clock),
-    )
+    recalled(content, key, recollection(world, player, key), clock)
 }
 
 pub fn set_within(world: &World, player: Entity, key: MemoryId, lasts: Seconds) -> bool {
     let clock = *world.resource::<WallClock>();
-    world
-        .get::<Memory>(player)
-        .is_some_and(|memory| memory.set_within(world.resource::<Content>(), key, lasts, clock))
+    let content = world.resource::<Content>();
+    recalled_within(content, key, recollection(world, player, key), lasts, clock)
+}
+
+/// What `player` is remembered by as `key`: all of it on the server, and on their own client what
+/// it is told.
+fn recollection(world: &World, player: Entity, key: MemoryId) -> Option<&Recollection> {
+    match world.get::<Memory>(player) {
+        Some(memory) => memory.0.get(&key),
+        None => world.get::<ToldMemories>(player)?.0.get(&key),
+    }
 }
 
 pub fn set(world: &mut World, player: Entity, key: MemoryId, value: Value) {
@@ -231,6 +229,34 @@ pub fn forget(world: &mut World, player: Entity, key: MemoryId) {
     if let Some(mut memory) = world.get_mut::<Memory>(player) {
         memory.forget(key);
     }
+}
+
+fn recalled(
+    content: &Content,
+    key: MemoryId,
+    recollection: Option<&Recollection>,
+    clock: WallClock,
+) -> Value {
+    let def = key.get(content);
+    recollection
+        .filter(|recollection| recollection.holds(def.forgets, clock))
+        .map_or_else(
+            || def.holds.value_type().zero(),
+            |recollection| recollection.value.clone(),
+        )
+}
+
+fn recalled_within(
+    content: &Content,
+    key: MemoryId,
+    recollection: Option<&Recollection>,
+    lasts: Seconds,
+    clock: WallClock,
+) -> bool {
+    recollection.is_some_and(|recollection| {
+        recollection.holds(key.get(content).forgets, clock)
+            && clock.now.since(recollection.at) < lasts
+    })
 }
 
 /// Sets a memory, timed now.

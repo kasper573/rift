@@ -211,7 +211,7 @@ fn refit_skills(content: &Content, character: &mut CharacterSnapshot) -> Vec<Gam
         .collect();
     let level = class.level_at(character.xp);
     let granted = class.granted_points(character.xp);
-    let allowed = plan(content, class, &Learned::default(), &picks, level, |_| true)
+    let allowed = plan(content, class, &Learned::default(), &picks, level, None)
         .is_ok_and(|planned| planned.cost <= granted);
     if allowed {
         return Vec::new();

@@ -678,7 +678,7 @@
     "called_off": "{leader} called off {area}.",
     "call_ran_out": "The call to {area} ran out of time.",
     "call_lost_lead": "{leader} no longer leads the party. The call to {area} ended.",
-    "call_left_door": "{leader} walked away from the entrance. The call ended.",
+    "call_left_entrance": "{leader} walked away from the entrance. The call ended.",
     "member_left": "{name} left {area}.",
     "ended_away": "{area} ended while you were away. You're back in {place}.",
     "rewards_title": "Your rewards from {area}",

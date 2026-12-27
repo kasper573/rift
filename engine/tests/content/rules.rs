@@ -291,8 +291,13 @@ fn a_class_is_refused_where_its_levels_or_its_tree_lead_nowhere() {
     let node = |skill: &str, at: [f64; 2]| json!({ "skill": path("skill", skill), "at": at });
     let after = |skill: &str, at: [f64; 2], first: &str| {
         let mut node = node(skill, at);
-        node["after"] = json!([{ "skill": path("skill", first) }]);
+        node["requires"] = json!([{ "skill": { "skill": path("skill", first) } }]);
         node
+    };
+    let requires = |requirements: Value| {
+        let mut node = node("strike", [0.0, 0.0]);
+        node["requires"] = requirements;
+        json!({ "tree": [node] })
     };
     for (case, fields, rule) in [
         (
@@ -345,8 +350,43 @@ fn a_class_is_refused_where_its_levels_or_its_tree_lead_nowhere() {
             json!({ "tree": [after("strike", [0.0, 0.0], "parry"), after("parry", [2.0, 0.0], "strike")] }),
             "cycle",
         ),
+        (
+            "a level asked twice",
+            requires(json!([{ "level": { "reached": 1 } }, { "level": { "reached": 1 } }])),
+            "level twice",
+        ),
+        (
+            "a level no character reaches",
+            requires(json!([{ "level": { "reached": 9 } }])),
+            "out of range",
+        ),
+        (
+            "none of an item",
+            requires(json!([{ "carries": { "item": path("item", "sword"), "count": 0 } }])),
+            "out of range",
+        ),
+        (
+            "a yes or no compared with a number",
+            requires(json!([{ "memory": { "memory": "met", "number": 3 } }])),
+            "nothing to compare",
+        ),
+        (
+            "a number compared with none",
+            requires(json!([{ "memory": { "memory": "favour" } }])),
+            "needed",
+        ),
+        (
+            "a text",
+            requires(json!([{ "memory": { "memory": "title" } }])),
+            "wrong type",
+        ),
     ] {
-        let game = armed().edit("class", "hero", |hero| {
+        let holding = |name: &str, holds: &str| json!({ "name": name, "holds": holds });
+        let game = armed()
+            .memory("met", "never")
+            .row("memories", "favour", holding("Favour", "integer"))
+            .row("memories", "title", holding("Title", "text"));
+        let game = game.edit("class", "hero", |hero| {
             if fields["skill_points"] == json!(1) {
                 hero["skill_points"] = json!([1, 1, 1]);
             }
@@ -426,13 +466,6 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
             match place {
         "an item" => armed().edit("item", "sword", |sword| sword["requires"] = condition),
         "a skill" => armed().edit("skill", "strike", |strike| strike["requires"] = condition),
-        "a node of a tree" => armed().edit("class", "hero", |hero| {
-            hero["tree"] = json!([{
-                "skill": path("skill", "strike"),
-                "at": [0.0, 0.0],
-                "requires": condition,
-            }]);
-        }),
         "a ware" => armed()
             .mark("trade")
             .resource("ore", 5)
@@ -513,7 +546,6 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
     let of_one = [
         ("an item", "/requires"),
         ("a skill", "/requires"),
-        ("a node of a tree", "/tree/0/requires"),
         ("a ware", "/sells/0/requires"),
         ("what a shop buys", "/buys/0/requires"),
         ("who sees a quest", "/when"),

@@ -7,7 +7,7 @@ use bevy_time::{Real, Time};
 use super::{ClientId, PlayedBy, Welcome};
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::clouds::CloudDrift;
-use crate::core::time::{self, DayClock, ServerClock, WeatherClock};
+use crate::core::time::{self, DayClock, ServerClock, WallClock, WeatherClock};
 use crate::core::timeline;
 use crate::systems::chat::log::ChatLogPlugin;
 use crate::systems::friend::search::FoundCharactersPlugin;
@@ -37,10 +37,11 @@ impl Plugin for ClientSessionPlugin {
             .init_resource::<DayClock>()
             .init_resource::<WeatherClock>()
             .init_resource::<MyCharacter>();
-        app.add_systems(Update, record_welcome);
+        app.add_systems(Update, (record_welcome, set_clock));
         app.add_systems(
             PreUpdate,
             (
+                keep_time.before(WorldViewSystems),
                 track_character
                     .in_set(WorldViewSystems)
                     .after(ClientSystems::Receive),
@@ -79,6 +80,22 @@ pub fn is_locked(world: &World) -> bool {
 
 pub fn is_alive(world: &World) -> bool {
     my_character(world).is_some_and(|entity| !stat::is_dead(world, entity.id()))
+}
+
+fn set_clock(mut commands: Commands, mut welcomes: MessageReader<Welcome>) {
+    if let Some(welcome) = welcomes.read().last() {
+        commands.insert_resource(WallClock {
+            now: welcome.day.now,
+            reset: welcome.resets,
+        });
+    }
+}
+
+/// Keeps the clock the rules of the game read as the server has it.
+fn keep_time(server: Res<ServerClock>, time: Res<Time<Real>>, clock: Option<ResMut<WallClock>>) {
+    if let (Some(mut clock), Some(now)) = (clock, server.now(time::real_uptime(&time))) {
+        clock.now = now;
+    }
 }
 
 fn record_welcome(

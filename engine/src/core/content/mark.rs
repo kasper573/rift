@@ -89,6 +89,8 @@ pub enum SchemaMark {
     /// A field where `null` is a value of its own, that there is none, rather than what leaves it to
     /// something else to say.
     NoneSaid,
+    /// A kind of row a list holds one of at most, where a row says by its one key which kind it is.
+    Once,
     /// Parameters filled by whoever plays what declares them.
     ParamFill,
     /// What a thing says of its own over the same of what it is made of, `null` taking it off.
@@ -144,6 +146,9 @@ pub enum SchemaMark {
     Tint,
     /// The unit of a number, as it holds it.
     Unit,
+    /// A field whose value says by itself what it is, so nothing names it where it stands in a line
+    /// with others.
+    Unnamed,
     /// A list whose order means nothing.
     Unordered,
     /// Where something of a node of a script leads, which its page tells beside it.
@@ -194,6 +199,7 @@ impl SchemaMark {
                 | SchemaMark::Explained
                 | SchemaMark::Lacked
                 | SchemaMark::Least
+                | SchemaMark::Once
                 | SchemaMark::Part
                 | SchemaMark::Prose
                 | SchemaMark::Ready
@@ -203,6 +209,7 @@ impl SchemaMark {
                 | SchemaMark::Steps
                 | SchemaMark::Tabled
                 | SchemaMark::Ticked
+                | SchemaMark::Unnamed
                 | SchemaMark::Unordered
         )
     }

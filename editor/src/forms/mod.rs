@@ -142,7 +142,7 @@ impl<'a> FormCx<'a> {
     /// Brings what was just put at `path` in sight, and marks it.
     pub(crate) fn come_to(&mut self, path: &str) {
         if let Some(key) = &self.row_key {
-            self.state.landing.at(PagePlace {
+            self.state.landing.in_sight(PagePlace {
                 file: fields_file(key),
                 pointer: path.to_owned(),
             });

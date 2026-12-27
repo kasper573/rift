@@ -20,7 +20,7 @@ use crate::core::content::Content;
 use crate::core::gui;
 use crate::core::text::StyledLine;
 use crate::systems::chat::ChatEmbed;
-use crate::systems::class::{self, ClassDef, NodeKey, SkillPoints};
+use crate::systems::class::{self, ClassDef, Learner, NodeKey, SkillNode, SkillPoints};
 use crate::systems::hud::Carried;
 use crate::systems::hud::menu::{MenuTab, MenuTabName};
 use crate::systems::input::map::{self, InputAction};
@@ -519,14 +519,22 @@ fn node_state(
         Some(rank) => NodeState::Picked(*rank),
         None if held >= max => NodeState::Maxed,
         None if held > Rank::NONE => NodeState::Learned,
-        None if def.tree.requirements(node).all(|requirement| {
-            requirement.met(world, sheet.me, def, &sheet.planned_ranks(plan))
-        }) =>
-        {
-            NodeState::Available
-        }
+        None if learns(world, sheet, def, node, &sheet.planned_ranks(plan)) => NodeState::Available,
         None => NodeState::Locked,
     })
+}
+
+/// Whether the player can learn `node` once they hold `ranks`.
+fn learns(
+    world: &World,
+    sheet: &Sheet,
+    def: &ClassDef,
+    node: &SkillNode,
+    ranks: &BTreeMap<NodeKey, Rank>,
+) -> bool {
+    let learner = Learner::of(world, sheet.me, def, ranks);
+    let mut asked = node.requires.iter();
+    asked.all(|asked| asked.met_by(&def.tree, &learner))
 }
 
 fn next_rank(world: &World, sheet: &Sheet, key: &NodeKey, state: NodeState) -> Option<Rank> {
@@ -577,11 +585,9 @@ fn lower(world: &mut World, sheet: &Sheet, key: &NodeKey) {
             .0
             .keys()
             .find(|picked| {
-                def.tree.node(picked.as_str()).is_some_and(|node| {
-                    !def.tree
-                        .requirements(node)
-                        .all(|requirement| requirement.met(world, sheet.me, def, &planned))
-                })
+                def.tree
+                    .node(picked.as_str())
+                    .is_some_and(|node| !learns(world, sheet, def, node, &planned))
             })
             .cloned();
         match orphan {

@@ -18,7 +18,7 @@ use crate::core::gui::{self, Band, ImageSource};
 use crate::core::stage::card::HungCardLamp;
 use crate::core::text::{self, StyledLine, TextLook};
 use crate::systems::chat::ChatEmbed;
-use crate::systems::class::{self, ClassId, NodeKey};
+use crate::systems::class::{self, ClassId, Learner, NodeKey};
 use crate::systems::messages::{self, Direction, Messages};
 
 use crate::core::script::{OwnerRow, condition};
@@ -573,12 +573,12 @@ fn access_lines(
         .and_then(|me| world.get::<Learned>(me))
         .cloned()
         .unwrap_or_default();
-    class
-        .tree
-        .requirements(node)
-        .map(|requirement| {
-            let met = me.map(|me| requirement.met(world, me, class, &held.0));
-            (requirement.line(content), met)
+    let learner = me.map(|me| Learner::of(world, me, class, &held.0));
+    node.requires
+        .iter()
+        .map(|asked| {
+            let met = learner.map(|learner| asked.met_by(&class.tree, &learner));
+            (asked.line(content), met)
         })
         .collect()
 }
