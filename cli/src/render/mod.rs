@@ -48,6 +48,7 @@ use engine::core::render::{CameraFocus, CameraRig, Look, ShownStoreys};
 use engine::core::time::{ServerClock, UnixMillis, real_uptime};
 use engine::core::units::{DayHours, Degrees, HourOfDay, Meters, Radians, Seconds, StoreyPos};
 use engine::core::vfx::render::VfxRenderPlugin;
+use engine::core::work::wait_for;
 use engine::systems::GameSettings;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::skeleton::ClipName;
@@ -799,7 +800,7 @@ fn set_up(
     let area_id = content
         .by_path::<AreaDef>(&shot.area)
         .unwrap_or_else(|| panic!("no area {}", shot.area));
-    let picture = area::picture(content, Pictured::Area(area_id), Kept::All)
+    let picture = wait_for(|off| area::picture(content, Pictured::Area(area_id), Kept::All, off))
         .unwrap_or_else(|| panic!("{} does not picture", shot.area));
     if !scenery::shaders_ready(world, content, &picture.area) {
         return None;

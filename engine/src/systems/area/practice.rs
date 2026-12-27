@@ -15,6 +15,7 @@ use crate::core::ground::{
 };
 use crate::core::math::Rgba;
 use crate::core::units::{Meters, StoreyPos};
+use crate::core::work::OffFrame;
 use crate::systems::area::Place;
 use crate::systems::area::numbered::Numbered;
 use crate::systems::area_map::pictures::MapDetail;
@@ -58,7 +59,7 @@ const DARK: Rgba = Rgba(0x6080_46ff);
 
 /// `content` with a practice ground laid beside what it holds, every id of it standing for what
 /// it stood for: as it is where the game has no terrain to say what a step sounds like.
-pub fn with_practice_ground(content: &Content) -> Content {
+pub fn with_practice_ground(content: &Content, _: &OffFrame) -> Content {
     let Some(underfoot) = content.table::<TerrainDef>().rows().next() else {
         return content.clone();
     };
@@ -111,9 +112,11 @@ pub fn with_practice_ground(content: &Content) -> Content {
     };
     let (content, id) = content.with_row("/practice/ground.area", def);
     let areas = content.built::<Areas>().with_one_after(id);
-    content
+    let content = content
         .with_built(areas)
-        .with_built(PracticeGround { area: id, tiles })
+        .with_built(PracticeGround { area: id, tiles });
+    super::loaded(&content, id);
+    content
 }
 
 impl PracticeGround {

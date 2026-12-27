@@ -27,7 +27,7 @@ use engine::core::text::StyledTextPlugin;
 use engine::core::time::UnixMillis;
 use engine::core::units::{Meters, Seconds};
 use engine::core::vfx::render::{TextMaterial, VfxMaterialsPlugin};
-use engine::core::work::Work;
+use engine::core::work::{Work, wait_for};
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::mirror::MirrorPlugin;
 use engine::systems::actor::portrait::PortraitPlugin;
@@ -87,7 +87,7 @@ fn begins(held: impl Iterator<Item = bool>) -> usize {
 /// told over its bearer's head as in play.
 #[test]
 fn a_status_is_put_on_and_taken_off_over_and_over() {
-    let content = with_practice_ground(&game().load());
+    let content = wait_for(|off| with_practice_ground(&game().load(), off));
     let effect: StatusEffectId = (content
         .by_path::<StatusEffectDef>(&path("status_effect", "blessed")))
     .expect("the status");
@@ -162,7 +162,8 @@ fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
         for (field, value) in fields.as_object().expect("fields") {
             skill[field] = value.clone();
         }
-        let content = with_practice_ground(&game().row("skill", "trick", skill).load());
+        let content =
+            wait_for(|off| with_practice_ground(&game().row("skill", "trick", skill).load(), off));
         let skill = content
             .by_path::<SkillDef>(&path("skill", "trick"))
             .expect("the skill");
@@ -175,7 +176,8 @@ fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
     }
 
     let known = json!({ "name": "Trick", "icon": "icons/skill.png", "points": [1] });
-    let content = with_practice_ground(&game().row("skill", "trick", known).load());
+    let content =
+        wait_for(|off| with_practice_ground(&game().row("skill", "trick", known).load(), off));
     let skill = content
         .by_path::<SkillDef>(&path("skill", "trick"))
         .expect("the skill");

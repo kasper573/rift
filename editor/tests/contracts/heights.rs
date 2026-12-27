@@ -14,6 +14,7 @@ use engine::core::content::ContentFile;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, TileKey};
 use engine::core::math::{Pos, Size};
 use engine::core::units::{GROUND_ORIGIN, Meters};
+use engine::core::work::wait_for;
 use engine::systems::area::AreaDef;
 use image::{DynamicImage, ImageBuffer, ImageFormat, Luma, LumaA, Rgb};
 use serde_json::json;
@@ -201,7 +202,8 @@ fn a_picture_laid_on_a_shaped_area_moves_its_water_when_asked() {
         move_water: true,
         ..HeightSettings::default()
     };
-    let reviewed = review(&editor, &area(), &picture, &settings).expect("an area");
+    let reviewed =
+        wait_for(|off| review(&editor, &area(), &picture, &settings, off)).expect("an area");
     assert!(!reviewed.extent.fills && reviewed.over_water);
     import(&mut editor, &area(), &picture, &settings).expect("the picture imports");
     assert_eq!(
@@ -247,7 +249,8 @@ fn the_ground_a_way_shapes_counts_among_the_slopes_of_new_ground() {
     };
     let too_steep = |scene, scratch: &tempfile::TempDir| {
         let editor = support::open(game(scene), scratch);
-        let reviewed = review(&editor, &area(), &bank, &settings).expect("an area");
+        let reviewed =
+            wait_for(|off| review(&editor, &area(), &bank, &settings, off)).expect("an area");
         (reviewed.steepest, reviewed.too_steep)
     };
     let haven = json!([{
@@ -472,7 +475,7 @@ fn terrain(editor: &Editor) -> AreaDef {
 }
 
 fn said(editor: &Editor, picture: &HeightPicture, settings: &HeightSettings) -> Vec<String> {
-    review(editor, &area(), picture, settings)
+    wait_for(|off| review(editor, &area(), picture, settings, off))
         .expect("an area")
         .notes
         .iter()

@@ -7,6 +7,7 @@ use engine::core::render::world::lids::{CardShape, GroundLids, UprightCard};
 use engine::core::time::{DayClock, TimeCourse};
 use engine::core::units::StoreyPos;
 use engine::core::units::{HourOfDay, MeterSize, Meters, Storey};
+use engine::core::work::wait_for;
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::practice::with_practice_ground;
 use engine::systems::area::sky::SkyOver;
@@ -1119,10 +1120,11 @@ fn a_ray_at_a_building_in_its_picture_tells_which_part_it_meets() {
             }]);
         })
         .load();
-    let content = with_practice_ground(&content);
+    let content = wait_for(|off| with_practice_ground(&content, off));
     let house = content.by_path::<BuildingDef>(&path("building", "house"));
     let pictured = Pictured::Built(BuiltKind::Building(house.expect("a kind of house")));
-    let picture = area::picture(&content, pictured, area::Kept::All).expect("a picture");
+    let picture =
+        wait_for(|off| area::picture(&content, pictured, area::Kept::All, off)).expect("a picture");
     let met = |origin: DVec3, direction: DVec3| {
         part_pointed_at(&content, &picture, WorldRay { origin, direction })
     };

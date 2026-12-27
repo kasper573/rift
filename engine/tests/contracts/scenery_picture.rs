@@ -51,6 +51,7 @@ use engine::core::units::StoreyPos;
 use engine::core::units::{Degrees, GROUND_ORIGIN, Meters, Seconds, Storey};
 use engine::core::vfx::Stage;
 use engine::core::vfx::render::VfxRenderPlugin;
+use engine::core::work::wait_for;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, Restood, SceneryPlugin, ShowsProp, Sight};
 use engine::systems::area::sky::SkyNow;
@@ -1471,9 +1472,10 @@ impl Staged {
         let id = content
             .by_path::<AreaDef>(&path("area", "field"))
             .expect("the field loads");
-        let area = area::picture(&content, area::Pictured::Area(id), area::Kept::All)
-            .expect("the field is pictured")
-            .area;
+        let area =
+            wait_for(|off| area::picture(&content, area::Pictured::Area(id), area::Kept::All, off))
+                .expect("the field is pictured")
+                .area;
         let stood = &mut self.stood;
         let mut restood = Restood::Standing;
         assert!(
@@ -1763,9 +1765,11 @@ impl Land {
             .by_path::<AreaDef>(&path("area", "field"))
             .expect("the field loads");
         Land {
-            area: area::picture(content, area::Pictured::Area(id), area::Kept::All)
-                .expect("the field is pictured")
-                .area,
+            area: wait_for(|off| {
+                area::picture(content, area::Pictured::Area(id), area::Kept::All, off)
+            })
+            .expect("the field is pictured")
+            .area,
         }
     }
 
@@ -2169,9 +2173,10 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     let id = content
         .by_path::<AreaDef>(&path("area", "field"))
         .expect("the field loads");
-    let area = area::picture(&content, area::Pictured::Area(id), area::Kept::All)
-        .expect("the field is pictured")
-        .area;
+    let area =
+        wait_for(|off| area::picture(&content, area::Pictured::Area(id), area::Kept::All, off))
+            .expect("the field is pictured")
+            .area;
     let mut app = App::new();
     engine::core::assets::serve_folder(&mut app, folder.path());
     app.add_plugins(

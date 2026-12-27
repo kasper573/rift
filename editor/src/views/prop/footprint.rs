@@ -39,7 +39,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::CANVAS);
-    let Some(picture) = super::picture(editor, key) else {
+    let picture = super::picture(editor, key)
+        .and_then(|stands| stage::shown_or_told(editor, ui, &painter, rect, stands));
+    let Some(picture) = picture else {
         return;
     };
     let view_key = format!("prop-top:{key}");

@@ -86,7 +86,7 @@ impl PicturedScene {
         content: &Content,
         bundle: &str,
         hidden: BTreeSet<String>,
-        _: &OffFrame,
+        off: &OffFrame,
     ) -> Option<PicturedScene> {
         let pictured = match table_of(bundle)? {
             AreaDef::TABLE => Pictured::Area(content.by_path::<AreaDef>(bundle)?),
@@ -99,7 +99,7 @@ impl PicturedScene {
         } else {
             Kept::Only(&keep)
         };
-        let picture = area::picture(content, pictured, kept)?;
+        let picture = area::picture(content, pictured, kept, off)?;
         Some(PicturedScene {
             pictured,
             copy_bounds: Arc::new(copy_bounds(&picture.placed)),

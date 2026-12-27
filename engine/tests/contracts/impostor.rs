@@ -28,7 +28,7 @@ use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::units::{Bytes, Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
-use engine::core::work::Work;
+use engine::core::work::{Work, wait_for};
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, PropKindAsked, PropKinds, SceneryPlugin, Sight};
@@ -382,9 +382,10 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
     let id = content
         .by_path::<AreaDef>(&path("area", "field"))
         .expect("the field loads");
-    let area = area::picture(&content, area::Pictured::Area(id), area::Kept::All)
-        .expect("the field is pictured")
-        .area;
+    let area =
+        wait_for(|off| area::picture(&content, area::Pictured::Area(id), area::Kept::All, off))
+            .expect("the field is pictured")
+            .area;
     let mut app = App::new();
     engine::core::assets::serve_folder(&mut app, folder);
     app.add_plugins(

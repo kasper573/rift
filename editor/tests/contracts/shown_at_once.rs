@@ -10,7 +10,7 @@ use editor::deletion;
 use editor::project::{ContentEdit, json_bytes};
 use editor::row_form;
 use editor::rows;
-use editor::tabs::page_in_front;
+use editor::tabs::{EditorPage, page_in_front};
 use editor::views::area::brush::{Brush, PlayedOn, SculptMode, Stroke, StrokeKind, commit};
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind, ReadyCard};
@@ -23,25 +23,30 @@ use engine::core::content::{
     default_file, fields_file, write_into,
 };
 use engine::core::math::{Pos, Rect, Rgb, Size};
+use engine::core::time::UnixMillis;
 use engine::core::units::{Degrees, MeterSize, Meters};
+use engine::core::vfx::VfxDef;
 use engine::core::work::Work;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::appearance::BodySize;
 use engine::systems::area::prop::{PropDef, PropLight, PropPlacement, Scatter};
 use engine::systems::area::scene::scene_file;
-use engine::systems::area::{AreaDef, AreaModule, AreaPlace, LaidModule};
+use engine::systems::area::{AreaDef, AreaModule, AreaPlace, LaidModule, TerrainDef, WeatherDef};
 use engine::systems::build::building::{BuildingDressing, DressedBy};
-use engine::systems::build::{BuildingDef, WallDef};
+use engine::systems::build::{BuildingDef, FloorDef, WallDef};
 use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::item::ItemDef;
+use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::quest::QuestDef;
 use engine::systems::registry;
 use engine::systems::skill::SkillDef;
+use engine::systems::status::StatusEffectDef;
 use engine::systems::way::WayDef;
 use serde_json::{Value, json};
 use testkit::{
-    BARREL, GRAVEL, STEP, TURF, chain, held_otherwise, one_of_each, path, told, village, yard,
+    BARREL, GRAVEL, STEP, TURF, box_footprint, chain, held_otherwise, one_of_each, path, told,
+    village, yard,
 };
 use ui::egui::{self, epaint::Vertex};
 
@@ -205,9 +210,11 @@ fn an_edit_of_a_thing_is_beside_its_page_before_the_game_has_loaded_with_it() {
                       shows: &dyn Fn(&Editor) -> bool| {
         let key = path(table, name);
         let mut beside = |editor: &mut Editor| {
-            frames.run(Vec::new(), |ui| match table {
-                PropDef::TABLE => prop::show(editor, ui, &key),
-                _ => row_form::preview::show(editor, ui, table, &key),
+            support::settle(editor, |editor| {
+                frames.run(Vec::new(), |ui| match table {
+                    PropDef::TABLE => prop::show(editor, ui, &key),
+                    _ => row_form::preview::show(editor, ui, table, &key),
+                })
             })
         };
         beside(&mut editor);
@@ -368,6 +375,97 @@ fn an_edit_of_a_thing_is_beside_its_page_before_the_game_has_loaded_with_it() {
             after,
             "{what}: the load changes nothing on it"
         );
+    }
+}
+
+/// A page draws its stage on every frame from the first that shows it, whatever changes under it:
+/// while an edit is taken in, as the page is opened again after one, and as it comes to show another
+/// thing. What stood stays until the next stands. The bare stage is there on a page's first frame.
+#[test]
+fn a_page_keeps_showing_its_stage_while_the_next_is_made() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game =
+        (one_of_each().prop("crate", box_footprint(1.0, 1.0))).edit("item", "tooth", |tooth| {
+            tooth["look"] = json!(path("prop", BARREL))
+        });
+    let mut editor = support::open(game, &scratch);
+    let mut window = Window::new(1600.0);
+    window.frame(&mut editor, Vec::new());
+    editor.views.preview.skill_face = PreviewFace::Model;
+    editor.views.now = Some(UnixMillis(1_000_000));
+    let made_for_it = [
+        PropDef::TABLE,
+        TerrainDef::TABLE,
+        LiquidDef::TABLE,
+        WeatherDef::TABLE,
+        WallDef::TABLE,
+        FloorDef::TABLE,
+        WayDef::TABLE,
+        BuildingDef::TABLE,
+    ];
+    let bare = [
+        BodyDef::TABLE,
+        NpcDef::TABLE,
+        VfxDef::TABLE,
+        StatusEffectDef::TABLE,
+        SkillDef::TABLE,
+    ];
+    let files = editor.project.as_ref().expect("a project").files.clone();
+    let first = |table: &str| files.paths_of(table).swap_remove(0);
+    let (tooth, sword) = (path("item", "tooth"), path("item", "sword"));
+    for item in [&tooth, &sword] {
+        editor::views::item::ensure_view(&mut editor, item);
+        editor.views.item.view_mut(item).page = PreviewFace::Model;
+    }
+    let pages = (made_for_it.iter().map(|table| (first(table), false)))
+        .chain(bare.iter().map(|table| (first(table), true)))
+        .chain([(tooth.clone(), false), (sword, true)]);
+    let open = |editor: &mut Editor, key: &str| {
+        editor.open_page(EditorPage::of_file(&files, key).expect("a page"));
+    };
+    let elsewhere = path("quest", "hunt");
+    for (nth, (key, is_bare)) in pages.enumerate() {
+        let mut frames = |editor: &mut Editor| -> Vec<bool> {
+            let mut drawn = Vec::new();
+            support::settle(editor, |editor| {
+                let before = editor.views.area.viewports.asked().len();
+                editor.poll_project();
+                window.pass(editor, Vec::new());
+                let mut asked = editor.views.area.viewports.asked()[before..].iter();
+                drawn.push(asked.any(|asked| asked.key.contains(&key)));
+            });
+            drawn
+        };
+        let edit = |editor: &mut Editor, time: usize| {
+            let name = format!("Boar {nth} {time}");
+            let boar = path("npc", "boar");
+            assert!(changed(editor, &boar, |boar: &mut NpcDef| {
+                boar.name = name.as_str().into();
+            }));
+        };
+        open(&mut editor, &key);
+        let drawn = frames(&mut editor);
+        assert_eq!(drawn.last(), Some(&true), "{key} has a stage");
+        assert!(!is_bare || drawn[0], "{key} stands on the bare stage");
+
+        edit(&mut editor, 0);
+        let drawn = frames(&mut editor);
+        assert!(drawn.iter().all(|drawn| *drawn), "{key} edited: {drawn:?}");
+
+        open(&mut editor, &elsewhere);
+        edit(&mut editor, 1);
+        frames(&mut editor);
+        open(&mut editor, &key);
+        let drawn = frames(&mut editor);
+        assert!(drawn.iter().all(|drawn| *drawn), "{key} again: {drawn:?}");
+
+        if key == tooth {
+            rewrite(&mut editor, &key, |text| {
+                text.replace(&path("prop", BARREL), &path("prop", "crate"))
+            });
+            let drawn = frames(&mut editor);
+            assert!(drawn.iter().all(|drawn| *drawn), "{key} changed: {drawn:?}");
+        }
     }
 }
 

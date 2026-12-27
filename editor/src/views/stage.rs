@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use engine::core::content::Content;
 use engine::core::geometry::Capsule;
+use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos};
 use engine::core::render::WorldPlace;
 use engine::core::units::{Degrees, HourOfDay, Meters, Radians};
+use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask};
 use engine::systems::area::practice::PRACTICE_SIZE;
 use engine::systems::area::{self, Kept, Picture, Pictured, Weather};
 use ui::egui::{self, Color32, Pos2, Rect, Stroke, Ui, UiBuilder};
@@ -31,6 +33,7 @@ use super::area::viewport::{
     AlwaysShows, Ghost, PlayedEffect, Request, StageClip, StageLayers, StandingActor, StandingProp,
 };
 use crate::app::Editor;
+use crate::project::{Project, awaited};
 use crate::stage::live::LiveShown;
 
 /// How fast a stage turns on its own.
@@ -40,40 +43,77 @@ const YAW: Degrees = Degrees(30.0);
 /// above and below it.
 const ROUND_A_BODY: f64 = 1.3;
 
-/// A picture of the stage, made again when the project's content moves or the stage shows
-/// something else.
+static STANDING: WorkKind = WorkKind::new("Setting up a preview", WorkStep::Standing);
+
+/// A picture of the stage, made again off the frame when the project's content moves or the stage
+/// shows something else.
 #[derive(Default)]
 pub(crate) struct StagePicture {
-    made: Option<Made>,
+    made: Option<(PictureOf, Option<Arc<Picture>>)>,
+    making: Option<(PictureOf, WorkTask<Option<Picture>>)>,
 }
 
-struct Made {
-    generation: u64,
+/// What a picture of the stage is of: what it shows, of the content at a generation.
+#[derive(Clone, Copy, PartialEq)]
+struct PictureOf {
     pictured: Pictured,
-    picture: Arc<Picture>,
+    generation: u64,
+}
+
+/// What a stage has to show.
+pub(crate) enum StageStands {
+    Shown(Arc<Picture>),
+    OnItsWay,
+    /// The game has nothing to make it of.
+    Nowhere,
+}
+
+impl StageStands {
+    pub fn shown(self) -> Option<Arc<Picture>> {
+        match self {
+            StageStands::Shown(picture) => Some(picture),
+            StageStands::OnItsWay | StageStands::Nowhere => None,
+        }
+    }
 }
 
 impl StagePicture {
-    /// The picture of `pictured` as `content` stands at `generation`.
-    pub fn of(
-        &mut self,
-        content: &Content,
-        generation: u64,
-        pictured: Pictured,
-    ) -> Option<Arc<Picture>> {
-        if let Some(made) = &self.made
-            && made.generation == generation
-            && made.pictured == pictured
-        {
-            return Some(made.picture.clone());
-        }
-        let picture = Arc::new(area::picture(content, pictured, Kept::All)?);
-        self.made = Some(Made {
-            generation,
+    /// The picture of `pictured` as the content in hand of `project` has it, or what stood on the
+    /// stage before while that is made.
+    pub fn of(&mut self, project: &Project, pictured: Pictured) -> StageStands {
+        let Some(content) = project.staged() else {
+            return StageStands::OnItsWay;
+        };
+        let of = PictureOf {
             pictured,
-            picture: picture.clone(),
-        });
-        Some(picture)
+            generation: project.content_generation,
+        };
+        self.take_made();
+        if self.made.as_ref().is_none_or(|(made, _)| *made != of) {
+            if pictured == Pictured::Stage {
+                self.made = Some((of, area::bare_stage(&content).map(Arc::new)));
+            } else if self.making.is_none() {
+                let picture =
+                    move |off: &OffFrame| area::picture(&content, pictured, Kept::All, off);
+                let making = project.work.work_out_on(awaited(), &STANDING, picture);
+                self.making = Some((of, making));
+            }
+        }
+        match &self.made {
+            Some((_, Some(picture))) => StageStands::Shown(picture.clone()),
+            Some((made, None)) if *made == of => StageStands::Nowhere,
+            _ => StageStands::OnItsWay,
+        }
+    }
+
+    fn take_made(&mut self) {
+        let Some((of, task)) = self.making.take() else {
+            return;
+        };
+        match Handoff::AsDone.take(task) {
+            Ok(picture) => self.made = Some((of, picture.map(Arc::new))),
+            Err(task) => self.making = Some((of, task)),
+        }
     }
 }
 
@@ -184,13 +224,8 @@ impl StageState {
     }
 
     /// The picture of what the stage shows, `pictured`, drawn anew when the content changes.
-    pub fn picture(
-        &mut self,
-        content: &Content,
-        generation: u64,
-        pictured: Pictured,
-    ) -> Option<Arc<Picture>> {
-        self.picture.of(content, generation, pictured)
+    pub(crate) fn picture(&mut self, project: &Project, pictured: Pictured) -> StageStands {
+        self.picture.of(project, pictured)
     }
 }
 
@@ -218,18 +253,8 @@ pub fn turntable(
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::CANVAS);
-    let picture = editor.project.as_ref().and_then(|project| {
-        let content = project.staged()?;
-        state.picture(&content, project.content_generation, pictured)
-    });
-    let Some(picture) = picture else {
-        let waits = match editor.loaded() {
-            Some(_) => "The game has no terrain to stand on",
-            None => "Loading the game…",
-        };
-        placeholder(&painter, rect, waits);
-        return None;
-    };
+    let stands = state.picture(editor.project.as_ref()?, pictured);
+    let picture = shown_or_told(editor, ui, &painter, rect, stands)?;
     let whole = show_picture(editor, ui, &painter, rect, view_key);
     let dt = ui.input(|i| i.stable_dt).min(0.1);
     let busy = camera::navigate(
@@ -413,6 +438,27 @@ pub(crate) fn show_picture(
             false
         }
     }
+}
+
+/// The picture a stage `stands` with, or what it waits on told in its room `rect`.
+pub(crate) fn shown_or_told(
+    editor: &Editor,
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    stands: StageStands,
+) -> Option<Arc<Picture>> {
+    let waits = match stands {
+        StageStands::Shown(picture) => return Some(picture),
+        StageStands::Nowhere => "The game has no terrain to stand on",
+        StageStands::OnItsWay if editor.loaded().is_none() => "Loading the game…",
+        StageStands::OnItsWay => {
+            ui.ctx().request_repaint();
+            "Setting up a preview…"
+        }
+    };
+    placeholder(painter, rect, waits);
+    None
 }
 
 /// What stands in the room `rect` of a picture that isn't there yet: `words` for what it waits on.

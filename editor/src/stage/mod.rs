@@ -27,10 +27,11 @@ use ui::theme;
 
 use self::live::LiveWorld;
 use crate::app::Editor;
+use crate::project::Project;
 use crate::thumbs::ProjectImages;
 use crate::views::area::camera::{AreaCanvas, OrbitCamera};
 use crate::views::area::viewport::{Ghost, PlayedEffect, PlayedOn, StandingActor};
-use crate::views::stage::{self as view_stage, StagePicture, StageShot};
+use crate::views::stage::{self as view_stage, StagePicture, StageShot, StageStands};
 
 /// The widest a stage is drawn, in points, and how tall it is to that.
 const SIZE: [f32; 2] = [384.0, 288.0];
@@ -224,12 +225,9 @@ fn draw(
     camera: OrbitCamera,
     stand: impl FnOnce(&mut Ui, &AreaCanvas, Arc<Picture>) -> StageShot,
 ) -> Option<DrawnStage> {
-    let (content, generation) = loaded(editor)?;
+    let stands = editor.views.stage.picture(editor.project.as_ref()?);
     let (rect, painter) = room(ui);
-    let Some(picture) = editor.views.stage.picture(&content, generation) else {
-        view_stage::placeholder(&painter, rect, "The game has no terrain to stand on");
-        return None;
-    };
+    let picture = view_stage::shown_or_told(editor, ui, &painter, rect, stands)?;
     let view_key = format!("stage/{key}");
     let canvas = AreaCanvas::new(rect, camera, picture.area.clone());
     let whole = view_stage::show_picture(editor, ui, &painter, rect, &view_key);
@@ -325,8 +323,8 @@ pub(crate) fn shot(content: &Content, picture: Arc<Picture>, posed: PosedScene) 
 
 impl Stages {
     /// The ground every scene is played on, as the game draws it.
-    pub(crate) fn picture(&mut self, content: &Content, generation: u64) -> Option<Arc<Picture>> {
-        self.picture.of(content, generation, Pictured::Stage)
+    pub(crate) fn picture(&mut self, project: &Project) -> StageStands {
+        self.picture.of(project, Pictured::Stage)
     }
 }
 

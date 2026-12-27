@@ -226,7 +226,7 @@ impl Bringing {
         let (game, staged, known) = match self.from {
             BroughtFrom::Before(before) => {
                 let held = before.followed(off);
-                let staged = with_practice_ground(&held.content);
+                let staged = with_practice_ground(&held.content, off);
                 (Some(held), staged, PicturedScenes::default())
             }
             BroughtFrom::InHand(staged, known) => (None, staged, known),

@@ -110,6 +110,9 @@ fn an_outline_drawn_and_what_is_dragged_land_in_the_prop_and_undo() {
     assert!(prop::shape(&mut editor, &key, drawn.clone()));
     support::settled(&mut editor);
     let mut frames = Frames::new(egui::vec2(1600.0, 1000.0));
+    support::settle(&mut editor, |editor| {
+        frames.run(Vec::new(), |ui| prop::show(editor, ui, &key))
+    });
     let mut stands = |editor: &mut Editor, moves: &str, events: Vec<egui::Event>| {
         let told = RefCell::new(None);
         frames.run(events, |ui| {

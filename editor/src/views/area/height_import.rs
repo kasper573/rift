@@ -9,7 +9,7 @@ use bevy::tasks::futures::check_ready;
 use engine::core::content::Content;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{MeterSize, Meters};
-use engine::core::work::{WorkKind, WorkStep, WorkTask};
+use engine::core::work::{WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::actor::ActorModel;
 use engine::systems::area::{self, Area, AreaDef, Picture, Pictured};
 use engine::systems::player;
@@ -237,26 +237,29 @@ pub(super) fn advance(editor: &mut Editor, ctx: &egui::Context, view_key: &str) 
         base.reader.clone(),
         base.flags.clone(),
     );
-    import.working = Some(work.spawn(&LAYING, async move {
-        let LaidFor {
-            picture, settings, ..
-        } = &laid_for;
-        let laid = (content.table::<AreaDef>().get(id))
-            .and_then(|area| heights::laid(area, picture, settings))
-            .and_then(|area| {
-                let keep = |path: &[&str]| flags.keep(path);
-                area::picture_of(&content, &area, area::Kept::Only(&keep))
-            });
-        let stood = laid.as_ref().map(|laid| laid.area.as_ref());
-        let review = HeightReview::of(&read, (&content, &reader), picture, settings, stood);
-        Preview {
-            review,
-            ground: heights::ground_of(&read, picture, settings),
-            picture: laid.map(Arc::new),
-            parts: None,
-            laid_for,
-        }
-    }));
+    import.working = Some(work.spawn(
+        &LAYING,
+        off_frame(move |off| {
+            let LaidFor {
+                picture, settings, ..
+            } = &laid_for;
+            let laid = (content.table::<AreaDef>().get(id))
+                .and_then(|area| heights::laid(area, picture, settings))
+                .and_then(|area| {
+                    let keep = |path: &[&str]| flags.keep(path);
+                    area::picture_of(&content, &area, area::Kept::Only(&keep), off)
+                });
+            let stood = laid.as_ref().map(|laid| laid.area.as_ref());
+            let review = HeightReview::of(&read, (&content, &reader), picture, settings, stood);
+            Preview {
+                review,
+                ground: heights::ground_of(&read, picture, settings),
+                picture: laid.map(Arc::new),
+                parts: None,
+                laid_for,
+            }
+        }),
+    ));
     ctx.request_repaint();
 }
 

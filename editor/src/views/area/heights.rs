@@ -11,6 +11,7 @@ use engine::core::ground::{
 };
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{CellPos, Degrees, GROUND_ORIGIN, GridSize, GroundCell, Meters};
+use engine::core::work::OffFrame;
 use engine::systems::area::{self, Area, AreaDef, AreaModule};
 use image::{DynamicImage, ImageFormat};
 use rayon::prelude::*;
@@ -410,6 +411,7 @@ pub fn review(
     bundle: &str,
     picture: &HeightPicture,
     settings: &HeightSettings,
+    off: &OffFrame,
 ) -> Result<HeightReview, String> {
     let area = read_area(editor, bundle)?;
     let (Some(content), Some(reader)) = (editor.loaded(), editor.reader()) else {
@@ -417,7 +419,7 @@ pub fn review(
     };
     let stood = (content.by_path::<AreaDef>(bundle))
         .and_then(|id| laid(id.get(&content), picture, settings))
-        .and_then(|laid| area::picture_of(&content, &laid, area::Kept::All));
+        .and_then(|laid| area::picture_of(&content, &laid, area::Kept::All, off));
     let stood = stood.as_ref().map(|picture| picture.area.as_ref());
     let of = (&content, reader.as_ref());
     Ok(HeightReview::of(&area, of, picture, settings, stood))

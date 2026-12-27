@@ -10,7 +10,7 @@ pub mod worn;
 use std::sync::Arc;
 
 use engine::core::content::ContentFile;
-use engine::systems::area::{Picture, Pictured};
+use engine::systems::area::Pictured;
 use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::card::CardLook;
 use engine::systems::item::{self, CARD_SIZE, ICON_SIZE, ItemDef, Wear, widget};
@@ -19,7 +19,7 @@ use ui::egui::{self, Sense, Ui, Vec2};
 use ui::{field, theme};
 
 use super::area::camera;
-use super::stage::{self, StagePicture};
+use super::stage::{self, StagePicture, StageStands};
 use crate::app::Editor;
 use crate::row_form;
 use crate::thumbs::ProjectImages;
@@ -176,7 +176,7 @@ fn drop_strip(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: 
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::CANVAS);
-    let Some(picture) = picture(editor, key, row) else {
+    let Some(stands) = picture(editor, key, row) else {
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -184,6 +184,9 @@ fn drop_strip(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: 
             egui::FontId::proportional(13.0),
             theme::MUTED,
         );
+        return;
+    };
+    let Some(picture) = stage::shown_or_told(editor, ui, &painter, rect, stands) else {
         return;
     };
     let view_key = format!("item:{key}");
@@ -283,17 +286,14 @@ fn category_of(editor: &Editor, row: &ItemDef) -> Option<Arc<EquipmentCategoryDe
     editor.project.as_ref()?.read_id(row.category.equipment()?)
 }
 
-fn picture(editor: &mut Editor, key: &str, row: &ItemDef) -> Option<Arc<Picture>> {
-    let project = editor.project.as_ref()?;
-    let content = project.content.clone()?;
-    let generation = project.content_generation;
+fn picture(editor: &mut Editor, key: &str, row: &ItemDef) -> Option<StageStands> {
+    let content = editor.loaded()?;
     let look = look_path(editor, row)?;
     let prop = content.by_path::<engine::systems::area::prop::PropDef>(&look)?;
     ensure_view(editor, key);
-    editor
-        .views
-        .item
-        .view_mut(key)
-        .picture
-        .of(&content, generation, Pictured::Prop(prop))
+    let view = editor.views.item.view_mut(key);
+    Some(
+        view.picture
+            .of(editor.project.as_ref()?, Pictured::Prop(prop)),
+    )
 }

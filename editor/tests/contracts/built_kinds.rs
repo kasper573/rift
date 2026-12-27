@@ -780,7 +780,7 @@ fn a_click_on_a_part_of_a_building_in_its_picture_opens_its_row() {
             row_form::preview::show(editor, ui, "building", &house);
         });
     };
-    show(&mut editor, Vec::new());
+    support::settle(&mut editor, |editor| show(editor, Vec::new()));
     for events in support::click(ui::egui::pos2(400.0, 240.0)) {
         show(&mut editor, events);
     }
@@ -920,8 +920,10 @@ fn a_new_thing_shows_while_the_game_is_read_and_one_that_lacks_something_says_wh
     let mut editor = support::open(game, &scratch);
     let beside = |editor: &mut Editor, table: &str, key: &str| {
         let mut frames = support::Frames::new(ui::egui::vec2(800.0, 600.0));
-        frames.run(Vec::new(), |ui| {
-            row_form::preview::show(editor, ui, table, key)
+        support::settle(editor, |editor| {
+            frames.run(Vec::new(), |ui| {
+                row_form::preview::show(editor, ui, table, key)
+            })
         })
     };
     let stands = |drawn: &support::Drawn| drawn.any(|text| text == "Loading the ground…");

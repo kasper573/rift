@@ -15,8 +15,8 @@ use engine::core::content::gltf::{self, Triangle};
 use engine::core::content::media::{self, GltfInfos};
 use engine::core::math::Pos;
 use engine::core::units::{Meters, Radians};
+use engine::systems::area::Pictured;
 use engine::systems::area::prop::{EffectPoint, Footprint, PropDef};
-use engine::systems::area::{Picture, Pictured};
 use engine::systems::player;
 use ui::egui::{self, Ui};
 use ui::{chip, field, words};
@@ -381,19 +381,11 @@ pub(crate) fn model_bounds(
 }
 
 /// The picture of the prop at `key` on its stage, made again when the project's content moves.
-pub(super) fn picture(editor: &mut Editor, key: &str) -> Option<Arc<Picture>> {
-    let project = editor.project.as_ref()?;
-    let content = project.staged()?;
-    let generation = project.content_generation;
-    let pictured = pictured(&content, key)?;
+pub(super) fn picture(editor: &mut Editor, key: &str) -> Option<stage::StageStands> {
+    let pictured = pictured(editor.loaded().as_ref()?, key)?;
     ensure_view(editor, key);
-    editor
-        .views
-        .prop
-        .views
-        .view_mut(key)
-        .stage
-        .picture(&content, generation, pictured)
+    let stage = &mut editor.views.prop.views.view_mut(key).stage;
+    Some(stage.picture(editor.project.as_ref()?, pictured))
 }
 
 /// The prop at `key` as its stage pictures it.

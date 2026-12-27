@@ -121,6 +121,7 @@ use crate::core::units::{
     CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GroundCell, MeterSize, Meters, Storey,
     StoreyPos,
 };
+use crate::core::work::OffFrame;
 use crate::systems::GameSettings;
 use crate::systems::area::scenery::expand::SceneryChunk;
 use crate::systems::area::sky::SkyTable;
@@ -1877,10 +1878,24 @@ pub enum Kept<'a> {
     Only(&'a dyn Fn(&[&str]) -> bool),
 }
 
+/// The picture of the bare stage, which stands in every content that has one.
+pub fn bare_stage(content: &Content) -> Option<Picture> {
+    let ground = PracticeGround::of(content)?.area;
+    Some(Picture {
+        area: loaded(content, ground)?.clone(),
+        placed: placed(content, ground).to_vec(),
+    })
+}
+
 /// The picture of `pictured`, drawing the module nodes `kept`. A saved group is pictured with
 /// its foot at the middle of flat ground of its own. An area with every node kept is the one
 /// that loaded.
-pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Picture> {
+pub fn picture(
+    content: &Content,
+    pictured: Pictured,
+    kept: Kept,
+    off: &OffFrame,
+) -> Option<Picture> {
     if let (Pictured::Area(id), Kept::All) = (pictured, kept)
         && let Some(area) = loaded(content, id)
     {
@@ -1901,10 +1916,10 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
     let practice = PracticeGround::of(content);
     let (ground, flattening) = match pictured {
         Pictured::Area(id) => {
-            return picture_of(content, content.table::<AreaDef>().get(id)?, kept);
+            return picture_of(content, content.table::<AreaDef>().get(id)?, kept, off);
         }
         Pictured::Stage => {
-            return picture(content, Pictured::Area(practice?.area), kept);
+            return picture(content, Pictured::Area(practice?.area), kept, off);
         }
         Pictured::Group(id) => {
             let ground = Ground {
@@ -2040,7 +2055,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
 
 /// The picture of `def` as an area of `content`, though it need not be one that loaded, drawing
 /// the module nodes `kept`.
-pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept) -> Option<Picture> {
+pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept, _: &OffFrame) -> Option<Picture> {
     let keep: &dyn Fn(&[&str]) -> bool = match kept {
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,

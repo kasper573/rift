@@ -239,7 +239,8 @@ impl Drawing {
         content: &Content,
         effect: VfxId,
     ) -> Option<view_stage::StageShot> {
-        let picture = editor.views.stage.picture(content, self.generation)?;
+        let stands = editor.views.stage.picture(editor.project.as_ref()?);
+        let picture = stands.shown()?;
         let model = content.by_path::<BodyDef>(&starting_body(content));
         let (mut posed, on, _) = self.on.pose(content, model, Default::default());
         posed.vfx = self.empty.as_ref().map(|_| PosedVfx {
