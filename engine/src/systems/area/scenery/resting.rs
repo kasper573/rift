@@ -88,6 +88,12 @@ impl Resting {
         self.snapping.map_or_else(Vec::new, widened)
     }
 
+    /// The ground that what stands by itself at `at` reads to stand on it.
+    pub(super) fn under(&self, at: Pos<Meters>) -> Rect<Meters> {
+        let reach = self.snapping.map_or(0.0, |reach| reach.0);
+        Rect::new(at, Size::zero()).inflate(reach, reach)
+    }
+
     /// Holds at hand the ground of `heights` under the liquid of `liquid` that what stands at
     /// `places` reads to stand on it.
     pub(super) fn hold_under(
@@ -95,8 +101,7 @@ impl Resting {
         places: impl Iterator<Item = Pos<Meters>>,
         (heights, liquid): (&Heightfield, &LiquidSurface),
     ) -> AgedHold {
-        let reach = self.snapping.map_or(0.0, |reach| reach.0);
-        let under = places.map(|at| Rect::new(at, Size::new(0.0, 0.0)).inflate(reach, reach));
+        let under = places.map(|at| self.under(at));
         under.fold(AgedHold::default(), |held, rect| {
             held.and(heights.hold(rect)).and(liquid.hold(rect))
         })

@@ -25,11 +25,18 @@ pub(super) trait StandsAlone: PartialEq {
 }
 
 /// What stands for the things of a kind, by their places among the area's.
-pub(super) struct StoodAlone<T>(HashMap<usize, (T, Entity)>);
+pub(super) struct StoodAlone<T> {
+    standing: HashMap<usize, (T, Entity)>,
+    /// Those standing as they did before what they stand on changed, until it is read.
+    outdated: HashSet<usize>,
+}
 
 impl<T> Default for StoodAlone<T> {
     fn default() -> StoodAlone<T> {
-        StoodAlone(HashMap::default())
+        StoodAlone {
+            standing: HashMap::default(),
+            outdated: HashSet::default(),
+        }
     }
 }
 
@@ -43,26 +50,40 @@ pub(super) struct Near<T> {
 
 impl<T: StandsAlone> StoodAlone<T> {
     pub(super) fn holds(&self, index: usize) -> bool {
-        self.0.contains_key(&index)
+        self.standing.contains_key(&index)
     }
 
     /// What `tell` tells of each, by its place among the area's.
     pub(super) fn each<Told>(&self, tell: impl Fn(&T) -> Told) -> Vec<(usize, Told)> {
         let told = self
-            .0
+            .standing
             .iter()
             .map(|(index, (stands, _))| (*index, tell(stands)));
         told.collect()
     }
 
     pub(super) fn places(&self) -> Vec<usize> {
-        self.0.keys().copied().collect()
+        self.standing.keys().copied().collect()
+    }
+
+    /// Has each that `otherwise` tells of, by its place, stood again once what it stands on is
+    /// read.
+    pub(super) fn outdate(&mut self, otherwise: impl Fn(usize) -> bool) {
+        let standing = self.standing.keys().copied();
+        self.outdated
+            .extend(standing.filter(|index| otherwise(*index)));
+    }
+
+    /// Those to stand again, by their places.
+    pub(super) fn outdated(&self) -> Vec<usize> {
+        self.outdated.iter().copied().collect()
     }
 
     pub(super) fn keep(&mut self, world: &mut World, kept: &HashSet<usize>) {
-        for (_, (_, entity)) in self.0.extract_if(|index, _| !kept.contains(index)) {
+        for (_, (_, entity)) in (self.standing).extract_if(|index, _| !kept.contains(index)) {
             world.despawn(entity);
         }
+        self.outdated.retain(|index| kept.contains(index));
     }
 
     /// Has the thing at `index` stand as `stands` tells, in place of how it stood, `stand` standing
@@ -73,7 +94,8 @@ impl<T: StandsAlone> StoodAlone<T> {
         (index, stands): (usize, T),
         stand: impl FnMut(&mut World, &T) -> Entity,
     ) {
-        let stood = self.0.remove(&index);
+        let stood = self.standing.remove(&index);
+        self.outdated.remove(&index);
         self.settle(world, (index, stands, stood), stand);
     }
 
@@ -85,7 +107,8 @@ impl<T: StandsAlone> StoodAlone<T> {
         near: Vec<Near<T>>,
         mut stand: impl FnMut(&mut World, &T) -> Entity,
     ) {
-        let mut before = std::mem::take(&mut self.0);
+        let mut before = std::mem::take(&mut self.standing);
+        self.outdated.clear();
         for Near {
             index,
             stands,
@@ -130,7 +153,7 @@ impl<T: StandsAlone> StoodAlone<T> {
                 stand(world, &stands)
             }
         };
-        self.0.insert(index, (stands, entity));
+        self.standing.insert(index, (stands, entity));
     }
 }
 

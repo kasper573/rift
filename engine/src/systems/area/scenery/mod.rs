@@ -1345,10 +1345,15 @@ impl Streaming {
     }
 
     /// How the prop at `index` of those that act does, as `content`, the one the world holds,
-    /// tells it.
+    /// tells it, on as much of its ground as is at hand.
     fn acts(&self, content: &Content, index: usize) -> Acts {
-        let ground = (&self.heights, &self.liquid);
+        let ground = (&self.heights.at_hand(), &self.liquid.at_hand());
         Acts::of(content, (&self.content, &self.area), ground, index)
+    }
+
+    /// How the light at `index` stands, on as much of its ground as is at hand.
+    fn light(&self, index: usize) -> LightStands {
+        LightStands::of(&self.area, &self.heights.at_hand(), index)
     }
 
     /// Whether streaming has nothing to do until the sight moves.
@@ -1446,9 +1451,9 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
         .map(ground_shortfall)
         .unwrap_or_default();
     shortfalls.grass = grass::grow(world, streaming, &plan.seen);
+    shortfalls.props += stream_lights(world, streaming, &plan, root);
+    shortfalls.props += stream_acting(world, streaming, &plan, root);
     streaming.shortfalls = shortfalls;
-    stream_lights(world, streaming, &plan, root);
-    stream_acting(world, streaming, &plan, root);
     streaming.whole = !shortfalls.total().any() && !streaming.instances.outdated();
     if streaming.whole {
         streaming.stood_at = frames_drawn(world);
@@ -1541,35 +1546,95 @@ fn distance_to(bounds: Rect<Meters>, at: Pos<Meters>) -> f64 {
     (dx * dx + dy * dy).sqrt()
 }
 
-/// Stands the lights `plan` stands, and takes down those it no longer keeps.
-fn stream_lights(world: &mut World, streaming: &mut Streaming, plan: &Plan, root: Entity) {
+/// Stands the lights `plan` stands, takes down those it no longer keeps, and has those whose
+/// ground changed stand as it lies now: what of that waits for the ground to be read.
+fn stream_lights(
+    world: &mut World,
+    streaming: &mut Streaming,
+    plan: &Plan,
+    root: Entity,
+) -> Shortfall {
     let mut rng = Rng::fork_of(world);
     let mut light = |world: &mut World, light: &LightStands| light.stand(world, root, &mut rng);
-    let lights = &mut streaming.stood.lights;
-    lights.keep(world, &plan.lights.kept);
-    for &index in &plan.lights.near {
-        let aside = streaming.aside.holds(&streaming.area.light_origins[index]);
-        if !aside && !lights.holds(index) {
-            let stands = LightStands::of(&streaming.area, &streaming.heights, index);
-            lights.stand(world, (index, stands), &mut light);
+    streaming.stood.lights.keep(world, &plan.lights.kept);
+    let mut waiting = Shortfall::default();
+    for index in streaming.stood.lights.outdated() {
+        if footing_at_hand(streaming, streaming.area.lights[index].at) {
+            let stands = streaming.light(index);
+            streaming
+                .stood
+                .lights
+                .stand(world, (index, stands), &mut light);
+        } else {
+            waiting.stale += 1;
         }
     }
+    for &index in &plan.lights.near {
+        let aside = streaming.aside.holds(&streaming.area.light_origins[index]);
+        if aside || streaming.stood.lights.holds(index) {
+            continue;
+        }
+        if footing_at_hand(streaming, streaming.area.lights[index].at) {
+            let stands = streaming.light(index);
+            streaming
+                .stood
+                .lights
+                .stand(world, (index, stands), &mut light);
+        } else {
+            waiting.missing += 1;
+        }
+    }
+    waiting
 }
 
 /// Stands something for each prop `plan` stands that acts of its own accord, for its vfx to
-/// play on and its ripples to spread from, and takes down those it no longer keeps.
-fn stream_acting(world: &mut World, streaming: &mut Streaming, plan: &Plan, root: Entity) {
-    streaming.stood.acting.keep(world, &plan.acting.kept);
-    let mut content = None;
+/// play on and its ripples to spread from, as [`stream_lights`] stands the lights.
+fn stream_acting(
+    world: &mut World,
+    streaming: &mut Streaming,
+    plan: &Plan,
+    root: Entity,
+) -> Shortfall {
+    let content = world.resource::<Content>().clone();
     let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
-    for &index in &plan.acting.near {
-        let aside = streaming.aside.holds(&streaming.area.acting_origins[index]);
-        if !aside && !streaming.stood.acting.holds(index) {
-            let content = content.get_or_insert_with(|| world.resource::<Content>().clone());
-            let stands = streaming.acts(content, index);
+    streaming.stood.acting.keep(world, &plan.acting.kept);
+    let mut waiting = Shortfall::default();
+    for index in streaming.stood.acting.outdated() {
+        if footing_at_hand(streaming, streaming.area.acting[index].at) {
+            let stands = streaming.acts(&content, index);
             streaming.stood.acting.stand(world, (index, stands), stand);
+        } else {
+            waiting.stale += 1;
         }
     }
+    for &index in &plan.acting.near {
+        let aside = streaming.aside.holds(&streaming.area.acting_origins[index]);
+        if aside || streaming.stood.acting.holds(index) {
+            continue;
+        }
+        if footing_at_hand(streaming, streaming.area.acting[index].at) {
+            let stands = streaming.acts(&content, index);
+            streaming.stood.acting.stand(world, (index, stands), stand);
+        } else {
+            waiting.missing += 1;
+        }
+    }
+    waiting
+}
+
+/// Whether the ground that what stands by itself at `at` reads is in memory, so standing it works
+/// nothing out on the frame: where it isn't, it is read off it.
+fn footing_at_hand(streaming: &mut Streaming, at: Pos<Meters>) -> bool {
+    let under = streaming.resting.under(at);
+    if streaming.heights.is_warm(under) && streaming.liquid.is_warm(under) {
+        return true;
+    }
+    // Read once and let go of since, or read before the ground changed.
+    for chunk in ChunkSpan::holding(under).chunks() {
+        streaming.worked_out.remove(&chunk);
+    }
+    ground_loaded(streaming, under);
+    false
 }
 
 /// Has every prop that acts do so as the content now loaded tells it.
@@ -1582,36 +1647,47 @@ fn renew_acting(world: &mut World) {
                 let stands = streaming.acts(&content, index);
                 streaming.stood.acting.stand(world, (index, stands), stand);
             }
+            outdate_unread(streaming);
         }
     });
 }
 
-/// Has the lights and the props that act on the ground in `changed` stand as it lies now.
-fn raise_alone(
-    world: &mut World,
-    (root, streaming): (Entity, &mut Streaming),
-    changed: &[Rect<Meters>],
-) {
+/// Has the lights and the props that act stand again once the ground under them is read, where
+/// they were stood by as much of it as was at hand.
+fn outdate_unread(streaming: &mut Streaming) {
+    let area = streaming.area.clone();
+    let (lights, acting) = (
+        streaming.stood.lights.places(),
+        streaming.stood.acting.places(),
+    );
+    let mut unread = |at: Pos<Meters>| !footing_at_hand(streaming, at);
+    let lights: HashSet<usize> = (lights.into_iter())
+        .filter(|index| unread(area.lights[*index].at))
+        .collect();
+    let acting: HashSet<usize> = (acting.into_iter())
+        .filter(|index| unread(area.acting[*index].at))
+        .collect();
+    if lights.is_empty() && acting.is_empty() {
+        return;
+    }
+    streaming
+        .stood
+        .lights
+        .outdate(|index| lights.contains(&index));
+    streaming
+        .stood
+        .acting
+        .outdate(|index| acting.contains(&index));
+    streaming.unsettle();
+}
+
+/// Has the lights and the props that act on the ground in `changed` stand as it lies now, once it
+/// is read.
+fn raise_alone(streaming: &mut Streaming, changed: &[Rect<Meters>]) {
     let moved = |at: Pos<Meters>| changed.iter().any(|stretch| stretch.contains(at));
-    let mut rng = Rng::fork_of(world);
-    let mut light = |world: &mut World, light: &LightStands| light.stand(world, root, &mut rng);
-    for index in streaming.stood.lights.places() {
-        if moved(streaming.area.lights[index].at) {
-            let stands = LightStands::of(&streaming.area, &streaming.heights, index);
-            streaming
-                .stood
-                .lights
-                .stand(world, (index, stands), &mut light);
-        }
-    }
-    let content = world.resource::<Content>().clone();
-    let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
-    for index in streaming.stood.acting.places() {
-        if moved(streaming.area.acting[index].at) {
-            let stands = streaming.acts(&content, index);
-            streaming.stood.acting.stand(world, (index, stands), stand);
-        }
-    }
+    let Streaming { stood, area, .. } = streaming;
+    stood.lights.outdate(|index| moved(area.lights[index].at));
+    stood.acting.outdate(|index| moved(area.acting[index].at));
 }
 
 /// Where all of `area` that stands by itself does: its lights and the props that act.
@@ -1637,7 +1713,7 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
         if streaming.aside.holds(&area.light_origins[index]) {
             return None;
         }
-        let stands = LightStands::of(&area, &streaming.heights, index);
+        let stands = streaming.light(index);
         Some(Near {
             index,
             stands,
@@ -1664,6 +1740,7 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let acting = acting.collect();
     let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
     streaming.stood.acting.take_in(world, acting, stand);
+    outdate_unread(streaming);
 }
 
 /// Takes `scenery` out of the view at once, and out of the world a few parts a frame, so a
@@ -2625,7 +2702,7 @@ pub fn lay_ground(world: &mut World, scenery: Scenery, ground: ShapedGround) {
                 own: streaming.grids(),
                 apart: Vec::new(),
             });
-            let changed = lay_streamed_ground(world, (scenery.root, streaming), ground);
+            let changed = lay_streamed_ground(world, streaming, ground);
             streaming.laid_over =
                 (!laid_over.own.are_of(ground)).then(|| laid_over.reaching(&changed));
         }
@@ -2709,7 +2786,7 @@ fn lay_liquids(
 /// Lays `ground` as the ground `streaming` stands on: where the two read otherwise.
 fn lay_streamed_ground(
     world: &mut World,
-    (root, streaming): (Entity, &mut Streaming),
+    streaming: &mut Streaming,
     ground: ShapedGround,
 ) -> Vec<Rect<Meters>> {
     let was = ShapedGround {
@@ -2724,7 +2801,7 @@ fn lay_streamed_ground(
     lay_changed_ground(world, streaming, ground, &changed);
     if !changed.is_empty() {
         let raised = streaming.resting.on_ground(&streaming.area, &changed);
-        raise_alone(world, (root, streaming), &raised);
+        raise_alone(streaming, &raised);
     }
     changed
 }
