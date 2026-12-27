@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use strum::VariantArray;
-use ui::card::{self, Card, CardResponse, CardTilt};
+use ui::card::{self, Card, CardResponse, CardTilt, Plate};
 use ui::controls::{self, Pill};
 use ui::egui;
 use ui::egui::{Rect, Response, Ui};
@@ -14,7 +14,7 @@ use super::{Rank, SkillDef, SkillId, SkillMessages, SkillStat};
 use crate::core::card::{self as finish, CardStyleDef, CardWearer};
 use crate::core::content::Content;
 use crate::core::geometry::Shape;
-use crate::core::gui::{self, Band};
+use crate::core::gui::{self, Band, ImageSource};
 use crate::core::stage::card::HungCardLamp;
 use crate::core::text::{self, StyledLine, TextLook};
 use crate::systems::chat::ChatEmbed;
@@ -204,39 +204,26 @@ pub fn kind(content: &Content, skill: SkillId) -> CardKind {
 
 pub fn show(ui: &mut Ui, world: &mut World, card: &SkillCard, look: CardLook) -> CardResponse {
     let content = world.resource::<Content>().clone();
-    let def = card.skill.get(&content);
     let all = messages::of(&content);
-    let words = &all.skill;
-    let tally = rank_tally(words, def, card.rank);
-    let learned = card.rank > Rank::NONE;
-    let icon = gui::image(world, &def.icon).map(|image| image.texture);
-    let types: Vec<&str> = def
-        .types
-        .iter()
-        .map(|kind| kind.get(&content).name.as_str())
-        .collect();
-    let band = match (card.skill.is_passive(&content), types.is_empty()) {
-        (false, true) => words.active_band().to_owned(),
-        (true, true) => words.passive_band().to_owned(),
-        (false, false) => words.active_band_typed(types.join(" · ")),
-        (true, false) => words.passive_band_typed(types.join(" · ")),
-    };
-    let mut shown = Card::new(kind(&content, card.skill), &band, &def.name);
-    shown.insignia = def
-        .types
-        .first()
-        .and_then(|kind| gui::image(world, &kind.get(&content).icon))
-        .map(|image| image.texture);
+    let band = band_of(&content, card.skill);
+    let tally = rank_tally(&all.skill, card.skill.get(&content), card.rank);
     let style = style_of(&content, card.skill);
-    shown.dress = style.dress(world);
+    let mut shown = face_of(&content, world, card.skill, look, &band, &style);
     shown.tally = Some(&tally);
-    shown.picture = icon;
-    shown.close = look.closable.then_some(all.interface.close());
     shown.actions = vec![chat::card_action(&all.terminal)];
-    shown.depth = look.depth;
+    let me = session::me(world);
+    let terms = Terms {
+        deals: deals(world, &content, card.skill),
+        unlocks: card
+            .node
+            .as_ref()
+            .map(|access| access_lines(world, &content, access))
+            .unwrap_or_default(),
+        needs: use_lines(me.map(|me| (&*world, me)), &content, card.skill, card.rank),
+    };
     let response = shown.show(ui, |ui, plate| {
         if plate.name_cut {
-            card::full_name(ui, &def.name);
+            card::full_name(ui, &card.skill.get(&content).name);
         }
         text::show(
             ui,
@@ -245,52 +232,18 @@ pub fn show(ui: &mut Ui, world: &mut World, card: &SkillCard, look: CardLook) ->
             TextLook::role(TextRole::CardBody, ink::INK2),
             None,
         );
-        for said in deals(world, &content, card.skill) {
-            card::fact(ui, &said);
-        }
-        status::widget::applied(ui, world, OwnerRow::of_row(card.skill));
-        card::heading(ui, plate, words.heading_ranks());
-        for (rank, cost) in def.each_rank().zip(&def.points) {
-            let lit = rank <= card.rank;
-            let color = if lit { ink::INK } else { ink::INK3 };
-            ui.add(
-                egui::Label::new(
-                    TextRole::CardBody
-                        .rich(rank_line(all, def, rank, cost.0))
-                        .color(color),
-                )
-                .wrap(),
-            );
-        }
-        if !def.masters.is_empty() {
-            card::heading(ui, plate, words.heading_masters());
-            for recipe in def.masters.iter().filter_map(|key| key.get(&content)) {
-                let makes = ItemStack::summed(&recipe.makes);
-                item_card::detail_line(ui, world, None, &makes);
-            }
-        }
-        if let Some(access) = &card.node {
-            let lines = access_lines(world, &content, access);
-            if !lines.is_empty() {
-                let heading = if learned {
-                    words.heading_unlocked_by()
-                } else {
-                    words.heading_costs()
-                };
-                card::heading(ui, plate, heading);
-                for (line, met) in lines {
-                    item_card::detail_line(ui, world, Some(met), &line);
-                }
-            }
-        }
-        card::heading(ui, plate, words.heading_to_use());
-        let needs = use_lines(world, &content, def, card.rank);
-        if needs.is_empty() {
-            card::fact(ui, words.nothing_needed());
-        }
-        for (line, met) in needs {
-            item_card::detail_line(ui, world, Some(met), &line);
-        }
+        body(
+            ui,
+            world,
+            &content,
+            card,
+            &terms,
+            plate,
+            Drawn {
+                line: item_card::detail_line,
+                applied: status::widget::applied,
+            },
+        );
     });
     chat::offered(
         world,
@@ -298,6 +251,170 @@ pub fn show(ui: &mut Ui, world: &mut World, card: &SkillCard, look: CardLook) ->
         ChatEmbed::Skill(card.skill),
     );
     response
+}
+
+/// A skill's card at its first rank, for nobody in particular: what it asks is told without
+/// whether it is met.
+pub fn show_to_nobody<I: ImageSource + ?Sized>(
+    ui: &mut Ui,
+    images: &mut I,
+    content: &Content,
+    skill: SkillId,
+    look: CardLook,
+) -> CardResponse {
+    let card = SkillCard {
+        skill,
+        rank: Rank::FIRST,
+        node: None,
+        granted_by: None,
+    };
+    let def = skill.get(content);
+    let band = band_of(content, skill);
+    let tally = rank_tally(&messages::of(content).skill, def, card.rank);
+    let style = style_of(content, skill);
+    let mut shown = face_of(content, images, skill, look, &band, &style);
+    shown.tally = Some(&tally);
+    let terms = Terms {
+        deals: combat::effects::dealt_lines(content, OwnerRow::of_row(skill), None),
+        unlocks: Vec::new(),
+        needs: use_lines(None, content, skill, card.rank),
+    };
+    shown.show(ui, |ui, plate| {
+        if plate.name_cut {
+            card::full_name(ui, &def.name);
+        }
+        card::overview(ui, &use_line(content, skill, card.rank));
+        body(
+            ui,
+            images,
+            content,
+            &card,
+            &terms,
+            plate,
+            Drawn {
+                line: |ui: &mut Ui, _: &mut I, met: Option<bool>, line: &LineText| {
+                    let words = line.plain_words(content);
+                    match met {
+                        Some(met) => card::requirement(ui, met, &words),
+                        None => card::fact(ui, &words),
+                    }
+                },
+                applied: |ui: &mut Ui, images: &mut I, row: OwnerRow| {
+                    status::widget::applied_pills(ui, images, content, row);
+                },
+            },
+        );
+    })
+}
+
+/// What a skill's card says that depends on who reads it.
+struct Terms {
+    deals: Vec<String>,
+    unlocks: Vec<(LineText, Option<bool>)>,
+    needs: Vec<(LineText, Option<bool>)>,
+}
+
+/// How what a card names is drawn: a line of its facts, with whether its reader meets it, and
+/// the statuses a row puts on someone.
+struct Drawn<L, A> {
+    line: L,
+    applied: A,
+}
+
+/// All a skill's card says under its overview.
+fn body<I: ImageSource + ?Sized>(
+    ui: &mut Ui,
+    images: &mut I,
+    content: &Content,
+    card: &SkillCard,
+    terms: &Terms,
+    plate: Plate,
+    drawn: Drawn<
+        impl Fn(&mut Ui, &mut I, Option<bool>, &LineText),
+        impl FnOnce(&mut Ui, &mut I, OwnerRow),
+    >,
+) {
+    let def = card.skill.get(content);
+    let all = messages::of(content);
+    let words = &all.skill;
+    for said in &terms.deals {
+        card::fact(ui, said);
+    }
+    (drawn.applied)(ui, images, OwnerRow::of_row(card.skill));
+    card::heading(ui, plate, words.heading_ranks());
+    for (rank, cost) in def.each_rank().zip(&def.points) {
+        let lit = rank <= card.rank;
+        let color = if lit { ink::INK } else { ink::INK3 };
+        let said = TextRole::CardBody.rich(rank_line(all, def, rank, cost.0));
+        ui.add(egui::Label::new(said.color(color)).wrap());
+    }
+    if !def.masters.is_empty() {
+        card::heading(ui, plate, words.heading_masters());
+        for recipe in def.masters.iter().filter_map(|key| key.get(content)) {
+            let makes = ItemStack::summed(&recipe.makes);
+            (drawn.line)(ui, images, None, &makes);
+        }
+    }
+    if !terms.unlocks.is_empty() {
+        let heading = if card.rank > Rank::NONE {
+            words.heading_unlocked_by()
+        } else {
+            words.heading_costs()
+        };
+        card::heading(ui, plate, heading);
+        for (line, met) in &terms.unlocks {
+            (drawn.line)(ui, images, *met, line);
+        }
+    }
+    card::heading(ui, plate, words.heading_to_use());
+    if terms.needs.is_empty() {
+        card::fact(ui, words.nothing_needed());
+    }
+    for (line, met) in &terms.needs {
+        (drawn.line)(ui, images, *met, line);
+    }
+}
+
+/// What the band of a skill's card says: its kind, and its types.
+fn band_of(content: &Content, skill: SkillId) -> String {
+    let words = &messages::of(content).skill;
+    let types: Vec<&str> = skill
+        .get(content)
+        .types
+        .iter()
+        .map(|kind| kind.get(content).name.as_str())
+        .collect();
+    match (skill.is_passive(content), types.is_empty()) {
+        (false, true) => words.active_band().to_owned(),
+        (true, true) => words.passive_band().to_owned(),
+        (false, false) => words.active_band_typed(types.join(" · ")),
+        (true, false) => words.passive_band_typed(types.join(" · ")),
+    }
+}
+
+/// The face of a skill's card, drawn in its `style`.
+fn face_of<'a>(
+    content: &'a Content,
+    images: &mut (impl ImageSource + ?Sized),
+    skill: SkillId,
+    look: CardLook,
+    band: &'a str,
+    style: &'a CardStyleDef,
+) -> Card<'a> {
+    let def = skill.get(content);
+    let mut card = Card::new(kind(content, skill), band, &def.name);
+    card.insignia = def
+        .types
+        .first()
+        .and_then(|kind| images.image(&kind.get(content).icon))
+        .map(|image| image.texture);
+    card.dress = style.dress(images);
+    card.picture = images.image(&def.icon).map(|image| image.texture);
+    card.close = look
+        .closable
+        .then_some(messages::of(content).interface.close());
+    card.depth = look.depth;
+    card
 }
 
 /// What a skill's blows are made of, as the player's own character would deal them.
@@ -335,7 +452,7 @@ fn overview(world: &World, content: &Content, def: &SkillDef, card: &SkillCard) 
         let wanting = card.node.as_ref().and_then(|access| {
             access_lines(world, content, access)
                 .into_iter()
-                .find(|(_, met)| !met)
+                .find(|(_, met)| *met != Some(true))
         });
         return match wanting {
             Some((line, _)) => words.not_learned_needs(line),
@@ -442,7 +559,11 @@ fn rank_line(all: &Messages, def: &SkillDef, rank: Rank, cost: u32) -> String {
     }
 }
 
-fn access_lines(world: &World, content: &Content, access: &NodeAccess) -> Vec<(LineText, bool)> {
+fn access_lines(
+    world: &World,
+    content: &Content,
+    access: &NodeAccess,
+) -> Vec<(LineText, Option<bool>)> {
     let class = access.class.get(content);
     let Some(node) = class.tree.node(access.node.as_str()) else {
         return Vec::new();
@@ -456,45 +577,46 @@ fn access_lines(world: &World, content: &Content, access: &NodeAccess) -> Vec<(L
         .tree
         .requirements(node)
         .map(|requirement| {
-            let met = me.is_some_and(|me| requirement.met(world, me, class, &held.0));
+            let met = me.map(|me| requirement.met(world, me, class, &held.0));
             (requirement.line(content), met)
         })
         .collect()
 }
 
+/// What using a skill asks and spends, and whether its `user` in the game has it.
 fn use_lines(
-    world: &World,
+    user: Option<(&World, Entity)>,
     content: &Content,
-    def: &SkillDef,
+    skill: SkillId,
     rank: Rank,
-) -> Vec<(LineText, bool)> {
-    let me = session::me(world);
+) -> Vec<(LineText, Option<bool>)> {
+    let def = skill.get(content);
     let all = messages::of(content);
     let words = &all.skill;
     let requires = def.requires.as_ref();
     let requires = requires.map(|requires| condition::lowered(content, requires));
-    let mut lines: Vec<(LineText, bool)> = requires
+    let mut lines: Vec<(LineText, Option<bool>)> = requires
         .iter()
         .flat_map(condition::parts)
         .map(|part| {
-            let met = me.is_some_and(|me| condition::holds(world, me, part));
-            let what = requirement::describe(content, all, part);
-            (what, met)
+            let met = user.map(|(world, me)| condition::holds(world, me, part));
+            (requirement::describe(content, all, part), met)
         })
         .collect();
     if !def.wielding.is_empty() {
-        let met = me.is_some_and(|me| category::equips_any(world, me, &def.wielding));
+        let met = user.map(|(world, me)| category::equips_any(world, me, &def.wielding));
         lines.push((category::wanted(content, &def.wielding), met));
     }
     let mana = def.mana_at(rank.max(Rank::FIRST));
     if mana > 0.0 {
-        let held = me.map_or(0.0, |me| stat::current(world, me, Vital::Mana));
-        lines.push((LineText::plain(words.spends_mana(mana)), held >= mana));
+        let met = user.map(|(world, me)| stat::current(world, me, Vital::Mana) >= mana);
+        lines.push((LineText::plain(words.spends_mana(mana)), met));
     }
-    let bag = me.and_then(|me| world.get::<Inventory>(me));
+    let bag = user.and_then(|(world, me)| world.get::<Inventory>(me));
     for stack in &def.uses_up {
         let held = bag.map_or(0, |bag| bag.count(stack.item));
-        lines.push((words.spends_item(held, stack.named()), held >= stack.count));
+        let met = user.map(|_| held >= stack.count);
+        lines.push((words.spends_item(held, stack.named()), met));
     }
     lines
 }

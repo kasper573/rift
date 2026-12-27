@@ -32,7 +32,8 @@ use crate::user::TableFilter;
 use crate::views::area::{self as area_view, reuse};
 use crate::views::body::motion::PlayedMotion;
 use crate::views::body::{self as body_view, Tried};
-use crate::views::item::{self, ItemPage};
+use crate::views::item;
+use crate::views::preview_face::PreviewFace;
 use crate::views::spreadsheet;
 use crate::{import, rows};
 
@@ -120,7 +121,7 @@ pub enum SceneStep {
     /// Opens the item at `key` on `page`.
     Item {
         key: String,
-        page: ItemPage,
+        page: PreviewFace,
     },
     Sheet(SheetStep),
     Tree {

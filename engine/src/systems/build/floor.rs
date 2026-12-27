@@ -175,11 +175,19 @@ impl Floor {
         let wall = def.edge.map(|wall| wall.get(content));
         let height = self.height.0;
         // The wall under a slab hangs within its edge; one holding ground stands outside it,
-        // over the bank the ground's samples leave between the floor and what lies beside it.
+        // over the bank the ground's samples leave between the floor and what lies beside it. Its
+        // coping is as high as the floor, so it ends where the floor begins: over the floor the
+        // two would lie in one plane, each drawn through the other.
         let thick = wall.map_or(0.0, |wall| wall.thick.0);
+        let proud = wall
+            .and_then(|wall| wall.cap.as_ref())
+            .map_or(0.0, |cap| cap.proud.0);
         let (across, beside) = match slab {
             Some(_) => ((0.0, thick), TileKey::spacing(0).0),
-            None => ((-thick, 0.0), thick + TileKey::spacing(0).0),
+            None => (
+                (-proud - thick, -proud),
+                proud + thick + TileKey::spacing(0).0,
+            ),
         };
         let line = LaidLine::of(ring);
         // Side by side: a long edge runs over many tiles of the ground, and a tile nothing read

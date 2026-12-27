@@ -1039,6 +1039,11 @@ impl Editor {
             .and_then(|project| project.content.clone())
     }
 
+    /// The game as last loaded, with the ground stages stand on.
+    pub fn staged(&self) -> Option<Content> {
+        self.project.as_ref().and_then(Project::staged)
+    }
+
     /// Shows a form owned by `key` of `table` against the schema `root`, then carries out the
     /// actions its fields raised; nothing is shown without a project.
     pub(crate) fn with_form<R>(

@@ -12,6 +12,7 @@ pub mod look_change;
 pub mod look_change_window;
 pub mod look_def;
 pub mod look_shot;
+pub mod mirror;
 pub mod model;
 pub mod model_editor;
 pub mod options;

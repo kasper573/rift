@@ -104,10 +104,11 @@ fn stand(
         .stage
         .take()
         .unwrap_or_else(|| {
-            StageState::framing_body(Capsule {
+            let framed = Capsule {
                 radius: Meters(across / 2.0),
                 height: Meters(tall),
-            })
+            };
+            StageState::framing_body(framed, Meters(0.0))
         });
     let turntable = stage::turntable(
         editor,

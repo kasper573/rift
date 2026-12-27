@@ -10,7 +10,7 @@ use ui::{float, ink, paint};
 
 use super::{StatusCategory, StatusEffectDef, StatusEffectId, StatusInstance, Statuses, traits};
 use crate::core::content::Content;
-use crate::core::gui;
+use crate::core::gui::{self, ImageSource};
 use crate::core::script::OwnerRow;
 use crate::core::text::{self, LineText, TextLook};
 use crate::core::time::{self, UnixMillis};
@@ -220,40 +220,68 @@ impl StatusStrip {
 /// the pointer, after the word for what they are.
 pub fn applied(ui: &mut Ui, world: &mut World, row: OwnerRow) {
     let content = world.resource::<Content>().clone();
-    let applied = super::effects::applied_by(&content, row);
+    for (pill, effect) in applied_pills(ui, world, &content, row) {
+        let unheld = StatusInstance {
+            effect,
+            power: 1.0,
+            since: UnixMillis(0),
+            until: None,
+            by: None,
+        };
+        told(&pill, world, &unheld, None);
+    }
+}
+
+/// The pills of [`applied`], each with its status, for a reader who may be told of it.
+pub fn applied_pills(
+    ui: &mut Ui,
+    images: &mut (impl ImageSource + ?Sized),
+    content: &Content,
+    row: OwnerRow,
+) -> Vec<(Response, StatusEffectId)> {
+    let applied = super::effects::applied_by(content, row);
     if applied.is_empty() {
-        return;
+        return Vec::new();
     }
     controls::worded_row(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        let heading = messages::of(&content).combat.applies_heading();
+        let heading = messages::of(content).combat.applies_heading();
         ui.label(TextRole::CardBody.rich(heading).color(ink::INK2));
-        for status in applied {
-            let def = status.get(&content);
-            let icon = gui::image(world, &def.icon).map(|image| image.texture);
-            let pill = controls::kind_pill(ui, icon, &def.name, Pill::Ink);
-            let unheld = StatusInstance {
-                effect: status,
-                power: 1.0,
-                since: UnixMillis(0),
-                until: None,
-                by: None,
-            };
-            told(&pill, world, &unheld, None);
-        }
-    });
+        applied
+            .into_iter()
+            .map(|status| {
+                let def = status.get(content);
+                let icon = images.image(&def.icon).map(|image| image.texture);
+                let pill = controls::kind_pill(ui, icon, &def.name, Pill::Ink);
+                (pill, status)
+            })
+            .collect()
+    })
+    .inner
 }
 
 /// A status as its icon in `rect`, ringed by its category. One the viewer put on someone else
 /// is `mine`, and outlined.
 pub fn icon(ui: &mut Ui, world: &mut World, rect: Rect, def: &StatusEffectDef, mine: bool) {
+    let image = gui::image(world, &def.icon);
+    let category = def.category(world.resource::<Content>());
+    draw_icon(ui, image.map(|image| image.texture), rect, category, mine);
+}
+
+/// The status icon whose picture is `image`, as [`icon`] draws it.
+pub fn draw_icon(
+    ui: &mut Ui,
+    image: Option<egui::TextureId>,
+    rect: Rect,
+    category: StatusCategory,
+    mine: bool,
+) {
     let ring_width = RING * rect.width() / ICON;
     let framed = rect.expand(ring_width);
     ui.painter().rect_filled(framed, 3.0, ink::FRAME);
-    if let Some(image) = gui::image(world, &def.icon) {
-        egui::Image::new(SizedTexture::new(image.texture, rect.size())).paint_at(ui, rect);
+    if let Some(image) = image {
+        egui::Image::new(SizedTexture::new(image, rect.size())).paint_at(ui, rect);
     }
-    let category = def.category(world.resource::<Content>());
     ring(ui, framed, category, ring_width);
     if mine {
         let outline = Stroke::new(ring_width.max(1.0), Color32::WHITE);

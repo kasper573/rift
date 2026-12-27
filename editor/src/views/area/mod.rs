@@ -1003,6 +1003,10 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
     if !residents.is_empty() {
         cast = cast.iter().cloned().chain(residents).collect();
     }
+    let waiting = area_select::stand_in_slots(editor, &frame.bundle, &frame.content, frame.area());
+    if !waiting.is_empty() {
+        cast = cast.iter().cloned().chain(waiting).collect();
+    }
     let held = in_hand::of(editor, view_key, frame);
     let in_hand = AskedInHand::of(frame, held);
     let since = frame.since.stands(&frame.content, &frame.picture);
@@ -1041,6 +1045,8 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
     editor.views.area.viewports.request(Request {
         key: view_key.to_owned(),
         size,
+        pixels_per_point: ui.ctx().pixels_per_point(),
+        live: None,
         camera,
         transform: frame.canvas.transform(),
         picture: frame.picture.clone(),
@@ -1557,7 +1563,7 @@ fn standing(
             clip: Some(clip),
             place: WorldPlace {
                 rotation: facing_rotation(facing.radians()),
-                ..WorldPlace::at(at, ground)
+                ..WorldPlace::at(at, ground + model.hovers())
             },
             held: None,
             crossed: Vec::new(),
@@ -1807,7 +1813,7 @@ impl AreaSnapshot {
     /// The snapshot of an open view on the ground its area loaded with.
     fn as_loaded(editor: &mut Editor, view_key: &str) -> Option<Self> {
         let project = editor.project.as_ref()?;
-        let content = project.content.clone()?;
+        let content = project.staged()?;
         let generation = project.generation;
         let revision = project.files.revision();
         let view = editor.views.area.views.get(view_key)?;
@@ -1895,7 +1901,7 @@ impl AreaSnapshot {
     /// The snapshot of `bundle` as its files stand now, read here and now: for what decides by the
     /// scene before it writes, which a view may show a change late.
     pub fn read_now(editor: &mut Editor, bundle: &str) -> Option<Self> {
-        let content = editor.project.as_ref()?.content.clone()?;
+        let content = editor.staged()?;
         let doc = Arc::new(SceneDoc::of(nodes::bundle_of(editor, bundle)?));
         let names = editor.shown_names();
         let parts = SnapshotParts::read(editor, &content, bundle, names, doc, None)?;

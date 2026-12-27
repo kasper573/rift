@@ -15,43 +15,23 @@ use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::card::CardLook;
 use engine::systems::item::{self, CARD_SIZE, ICON_SIZE, ItemDef, Wear, widget};
 use engine::systems::messages;
-use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Sense, Ui, Vec2};
-use ui::{field, sheet, theme};
+use ui::{field, theme};
 
 use super::area::camera;
 use super::stage::{self, StagePicture};
 use crate::app::Editor;
 use crate::row_form;
-use crate::shell;
 use crate::thumbs::ProjectImages;
 use crate::views::not_shown;
+use crate::views::preview_face::PreviewFace;
 
 pub struct ItemView {
-    pub page: ItemPage,
+    pub page: PreviewFace,
     pub camera: camera::OrbitCamera,
     picture: StagePicture,
     pub wield: wield::WieldView,
     pub worn: worn::WornView,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ItemPage {
-    #[default]
-    Card,
-    Model,
-}
-
-const PAGES: [ItemPage; 2] = [ItemPage::Card, ItemPage::Model];
-
-impl ItemPage {
-    fn label(self) -> &'static str {
-        match self {
-            ItemPage::Card => "Card",
-            ItemPage::Model => "Model",
-        }
-    }
 }
 
 /// A picture the item names, with the size the game draws it at and the size it has.
@@ -79,15 +59,12 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .inner_margin(crate::widgets::VIEW_PADDING)
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            shell::region(ui, EditorRegion::Preview, ui.max_rect());
             let mut page = editor.views.item.view_mut(key).page;
-            sheet::section_with(ui, "Preview", |ui| {
-                field::kind_of(ui, "Preview", &PAGES, ItemPage::label, &mut page)
-            });
+            page.heading(ui);
             editor.views.item.view_mut(key).page = page;
             ui.add_space(4.0);
             match page {
-                ItemPage::Card => {
+                PreviewFace::Card => {
                     egui::ScrollArea::vertical()
                         .id_salt(("item", key))
                         .auto_shrink([false, false])
@@ -96,7 +73,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                             unfit(editor, ui, key);
                         });
                 }
-                ItemPage::Model => model(editor, ui, key, &row),
+                PreviewFace::Model => model(editor, ui, key, &row),
             }
         });
 }
@@ -233,6 +210,7 @@ fn drop_strip(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: 
         effect: None,
         prop: None,
         lit: stage::StageLight::default(),
+        live: None,
     };
     stage::request(editor, ui, &view_key, rect, shot);
 }
@@ -282,7 +260,7 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
     editor.views.item.insert(
         key,
         ItemView {
-            page: ItemPage::default(),
+            page: PreviewFace::Card,
             camera: stage::framing(f64::from(radius.max(0.4))),
             picture: StagePicture::default(),
             wield: wield::WieldView::default(),

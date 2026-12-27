@@ -105,7 +105,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
     let plays = playing.as_ref().map(|clip| &clip.name);
     let dragging = touch(
         editor,
-        ui,
+        &turntable.over(ui),
         key,
         row,
         &staged,

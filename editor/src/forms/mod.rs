@@ -50,7 +50,7 @@ pub(crate) use self::standing::{
     thing_called, worded, worded_in,
 };
 pub(crate) use self::starts::StartsFrom;
-pub(crate) use self::terms::{EntryTerms, LentValue, OfferedField, PageTerms};
+pub(crate) use self::terms::{EntryTerms, Floated, LentValue, OfferedField, PageTerms};
 pub use self::values::metres;
 pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
@@ -1768,12 +1768,36 @@ fn group(
     let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
     let schema = schema::non_null(cx.root, field.schema);
     cx.within += 1;
-    let changed = object_without(ui, cx, schema, &mut held, path, &[]);
+    let changed = beside_floated(ui, cx, path, |ui, cx| {
+        object_without(ui, cx, schema, &mut held, path, &[])
+    });
     cx.within -= 1;
     if changed.is_some() {
         put(object, field.name, held);
     }
     changed
+}
+
+/// Draws the fields of the part at `path` with `add`, clear of what floats at their right where
+/// the page has such a thing for them.
+fn beside_floated<R>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    path: &str,
+    add: impl FnOnce(&mut Ui, &mut FormCx) -> R,
+) -> R {
+    let terms = cx.terms.clone();
+    let Some(floated) = terms.floated.get(path) else {
+        return add(ui, cx);
+    };
+    let room = ui.available_rect_before_wrap();
+    let at = egui::pos2(room.max.x - floated.size.x, room.min.y);
+    ui.push_id(("floated", path), |ui| {
+        (floated.draw)(ui, cx, egui::Rect::from_min_size(at, floated.size));
+        ui.set_max_width(room.width() - floated.size.x - FLOATED_GAP);
+        add(ui, cx)
+    })
+    .inner
 }
 
 /// A part there may be none of, behind a switch that has it or not.
@@ -1807,10 +1831,10 @@ fn switched(
         let schema = schema::non_null(cx.root, field.schema);
         cx.within += 1;
         ui.indent(ui.id().with(path).with("body"), |ui| {
-            changed = match holding {
+            changed = beside_floated(ui, cx, path, |ui, cx| match holding {
                 Holding::Part => object_without(ui, cx, schema, &mut held, path, &[]),
                 _ => value(ui, cx, field.schema, &mut held, path),
-            };
+            });
         });
         cx.within -= 1;
         if changed.is_some() {
@@ -2021,7 +2045,9 @@ fn card_with(
         }
         cx.within += 1;
         cx.on_card = true;
-        changed = cx.following(inherited, |cx| body(ui, cx, object, &mut held));
+        changed = cx.following(inherited, |cx| {
+            beside_floated(ui, cx, path, |ui, cx| body(ui, cx, object, &mut held))
+        });
         cx.on_card = on_card;
         cx.within -= 1;
     };
@@ -2066,6 +2092,8 @@ fn card_with(
 
 /// The least width of a page that has room for words beside and under its boxes.
 const PAGE_ROOM: f32 = 440.0;
+/// Between the fields of a part and what floats at their right.
+const FLOATED_GAP: f32 = 12.0;
 pub(crate) const HEADING: egui::Vec2 = egui::vec2(200.0, controls::CONTROL_HEIGHT);
 
 fn put(object: &mut Map<String, Value>, name: &str, value: Value) {

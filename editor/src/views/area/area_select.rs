@@ -1,12 +1,18 @@
 //! Character select, on the area the game shows it over: where its camera looks from, and the
 //! numbered slots an account's characters wait in, whose order a saved character holds.
 
+use std::collections::BTreeMap;
+
+use engine::core::content::Content;
 use engine::core::math::Pos;
-use engine::core::units::{Degrees, Meters, Radians};
+use engine::core::render::{WorldPlace, facing_rotation};
+use engine::core::units::{Degrees, Meters, Radians, Storey};
+use engine::systems::actor::{Action, ActorModel, Appearance, BodyDef, BodyId, Motion, appearance};
 use engine::systems::area::character_select::{CharacterPlace, Overlook};
-use engine::systems::area::{AreaDef, AreaId};
+use engine::systems::area::{Area, AreaDef, AreaId};
+use engine::systems::class::ClassDef;
 use ui::egui::{self, Ui};
-use ui::field::{FieldRoom, FieldState};
+use ui::field::{self, Choice, FieldRoom, FieldState};
 use ui::fold::FoldCard;
 use ui::glyph::Mark;
 use ui::input::NumberField;
@@ -15,7 +21,8 @@ use ui::{chip, controls, face, form, menu};
 use super::area_parts::{self, Part};
 use super::camera::OrbitCamera;
 use super::pins::{self, PinHit};
-use super::{area_fields, view_key};
+use super::viewport::{AlwaysShows, StageClip, StandingActor};
+use super::{AreaSnapshot, area_fields, view_key};
 use crate::app::Editor;
 use crate::forms::{self, FormChange, FormCx};
 
@@ -180,6 +187,10 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let count = overlook.slots.len();
     let sentence = format!("{count} slot{}", ui::words::plural(count));
     let mut edited = overlook.clone();
+    let waits_as = (editor.views.area.view(&view_key(bundle)).panel)
+        .waits_as
+        .clone();
+    let bodies = bodies(editor);
     let mut asked = None;
     let mut taken = false;
     let mut turned = false;
@@ -253,10 +264,15 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
                     } else {
                         slot_row(ui, (index, slot), stays)
                     };
-                    asked = pressed.or(asked);
+                    if pressed.is_some() {
+                        asked = pressed;
+                    }
                 }
                 if controls::marked(ui, Mark::Plus, "Another slot").clicked() {
                     asked = Some(Asked::Another);
+                }
+                if let Some(pressed) = preview_row(ui, waits_as.as_deref(), &bodies) {
+                    asked = Some(pressed);
                 }
             },
         )
@@ -276,11 +292,117 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         Some(Asked::Open(slot)) => open_slot(editor, bundle, Some(slot)),
         Some(Asked::Another) => add_slot(editor, bundle),
         Some(Asked::RemoveLast) => remove_last_slot(editor, bundle),
+        Some(Asked::WaitAs(body)) => {
+            let view = editor.views.area.view_mut(&view_key(bundle));
+            view.panel.waits_as = body;
+        }
         None => {}
     }
     if taken {
         area_parts::take_part(editor, bundle, Part::CharacterSelect);
     }
+}
+
+/// The bodies a slot can be shown with, each by its file and its name.
+fn bodies(editor: &mut Editor) -> Vec<(String, String)> {
+    let Some(content) = editor.loaded() else {
+        return Vec::new();
+    };
+    let files = content.table::<BodyDef>().paths().iter();
+    let mut bodies: Vec<(String, String)> = files
+        .map(|file| (file.clone(), editor.name_of(file)))
+        .collect();
+    bodies.sort_by(|(_, a), (_, b)| a.cmp(b));
+    bodies
+}
+
+/// The body shown waiting in every slot, to pick or take away.
+fn preview_row(ui: &mut Ui, shown: Option<&str>, bodies: &[(String, String)]) -> Option<Asked> {
+    let choices: Vec<Choice> = (bodies.iter())
+        .map(|(_, name)| Choice {
+            title: name,
+            about: None,
+        })
+        .collect();
+    let picked = shown.and_then(|shown| bodies.iter().position(|(file, _)| file == shown));
+    let said = picked.map_or("Preview character", |at| bodies[at].1.as_str());
+    ui.horizontal(|ui| {
+        let said = egui::RichText::new(said);
+        let (_, pressed) =
+            field::dropdown(ui, "Preview character", said, PREVIEW, &choices, picked);
+        let gone = picked.is_some() && controls::remove(ui, "the preview character").clicked();
+        match pressed {
+            Some(at) => Some(Asked::WaitAs(Some(bodies[at].0.clone()))),
+            None => gone.then_some(Asked::WaitAs(None)),
+        }
+    })
+    .inner
+}
+
+const PREVIEW: f32 = 190.0;
+
+/// The body picked to be shown waiting, in each slot of the area at `bundle`: where the slot is,
+/// facing as it says, in its pose.
+pub(super) fn stand_in_slots(
+    editor: &Editor,
+    bundle: &str,
+    content: &Content,
+    area: &Area,
+) -> Vec<StandingActor> {
+    let Some(body) = waiting_body(editor, bundle, content) else {
+        return Vec::new();
+    };
+    let def = area_fields::read(editor, bundle);
+    let Some(overlook) = def.and_then(|def| def.overlook.clone()) else {
+        return Vec::new();
+    };
+    let model = ActorModel::get(content, body);
+    let look = worn_as(content, body);
+    let figure = model.dressed(&appearance::look(content, &look, &BTreeMap::new()));
+    let idle = Motion::Action(Action::Idle);
+    (overlook.slots.iter())
+        .map(|slot| {
+            let clip = StageClip::played(model.rig(), model.standing_clip(None, &idle, slot.pose));
+            let ground = area.height_at(slot.at, Storey::GROUND);
+            StandingActor {
+                body: figure.clone(),
+                clip: Some(clip),
+                place: WorldPlace {
+                    rotation: facing_rotation(slot.facing.radians()),
+                    ..WorldPlace::at(slot.at, ground + model.hovers())
+                },
+                held: None,
+                crossed: Vec::new(),
+                props: Vec::new(),
+                layers: None,
+                shows: AlwaysShows::of(model),
+            }
+        })
+        .collect()
+}
+
+/// How high over the ground whoever is shown waiting in the slots of `frame` reaches, none where
+/// nobody is.
+pub(super) fn waiting_height(editor: &Editor, frame: &AreaSnapshot) -> Meters {
+    waiting_body(editor, &frame.bundle, &frame.content).map_or(Meters(0.0), |body| {
+        let model = ActorModel::get(&frame.content, body);
+        model.hovers() + model.hitbox().height
+    })
+}
+
+/// The body picked to be shown waiting in the slots of the area at `bundle`.
+fn waiting_body(editor: &Editor, bundle: &str, content: &Content) -> Option<BodyId> {
+    let view = editor.views.area.view(&view_key(bundle));
+    content.by_path::<BodyDef>(view.panel.waits_as.as_ref()?)
+}
+
+/// How a character of `body` looks: as the first class that has it starts, else the bare body.
+fn worn_as(content: &Content, body: BodyId) -> Appearance {
+    let looks = content.table::<ClassDef>().rows();
+    let mut looks = looks.map(|class| class.look.resolve(content));
+    looks
+        .find(|look| look.body == body)
+        .unwrap_or_else(|| Appearance::of(body))
 }
 
 /// The row of a slot: its number, which way its character faces and how it holds itself.
@@ -369,13 +491,14 @@ fn removes_last(ui: &mut Ui) -> bool {
 }
 
 /// What a press on the card asks for.
-#[derive(Clone, Copy)]
 enum Asked {
     SetView,
     LookThrough,
     Open(usize),
     Another,
     RemoveLast,
+    /// The body of this file shown in every slot, or none.
+    WaitAs(Option<String>),
 }
 
 const ONLY_THE_LAST: &str =

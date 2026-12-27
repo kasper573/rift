@@ -14,7 +14,7 @@ use super::based::Laid;
 use super::check::RowCheck;
 use super::files::{FileShape, GameFiles};
 use super::id::{ContentId, ContentScope, ScopeTable, ScopeTables};
-use super::identity::FileNames;
+use super::identity::{FileNames, Header};
 use super::load::{ParseError, parse_value};
 
 /// A type of content file: what its files hold, named `<name>.<TABLE>.json`, or kept as bundles
@@ -343,7 +343,7 @@ impl Content {
     }
 
     /// This content with `value` built into it too, all else shared with it.
-    pub(super) fn with_built<T: Any + Send + Sync>(&self, value: T) -> Content {
+    pub(crate) fn with_built<T: Any + Send + Sync>(&self, value: T) -> Content {
         let mut built = self.0.built.clone();
         built.insert(TypeId::of::<T>(), Arc::new(value));
         Content(Arc::new(Loaded {
@@ -352,6 +352,15 @@ impl Content {
             scope: self.0.scope.clone(),
             saved: self.0.saved.clone(),
         }))
+    }
+
+    /// This content holding `row` too, as that of a file at `path`, where it has none: every id
+    /// stands for what it stood for.
+    pub fn with_row<Row: ContentFile>(&self, path: &str, row: Row) -> (Content, ContentId<Row>) {
+        let scope = ContentScope::of(self).followed_by(&[(path.to_owned(), Header::default())]);
+        let made = self.with_rows(&scope, vec![(path.to_owned(), Box::new(row))]);
+        let id = made.by_path(path).expect("a row just laid at its path");
+        (made, id)
     }
 
     /// This content holding `made` too, whose names `scope` has after those of the files here.

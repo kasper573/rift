@@ -20,7 +20,7 @@ use std::sync::Arc;
 use engine::core::content::gltf::{ClipKeys, NodeTree};
 use engine::core::content::{Content, ContentFile, ModelRef};
 use engine::core::geometry::Capsule;
-use engine::core::units::Seconds;
+use engine::core::units::{Meters, Seconds};
 use engine::systems::actor::body::{BodyDef, BodyHitbox};
 use engine::systems::actor::rigging;
 use engine::systems::actor::skeleton::{ClipName, PieceGroupKey, PieceKey, TintName};
@@ -178,7 +178,7 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
         return;
     }
     let body = editor.read_so_far::<BodyDef>(key);
-    let stage = body.map(|body| StageState::framing_body(body.hitbox.into()));
+    let stage = body.map(|body| StageState::framing_body(body.hitbox.into(), Meters(0.0)));
     editor.views.body.views.insert(
         key,
         BodyView {

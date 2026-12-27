@@ -27,7 +27,7 @@ use crate::core::content::{Content, ContentProblem, FileHashes, FileSize, Loadin
 use crate::core::geometry::Capsule;
 use crate::core::render::world::body::{Figure, Skin};
 use crate::core::render::world::paint::{Paint, PaintLayer};
-use crate::core::units::{MetersPerSec, Millis, PlaybackRate, Seconds};
+use crate::core::units::{Meters, MetersPerSec, Millis, PlaybackRate, Seconds};
 use crate::core::vfx::{SiteKind, check_play, check_played};
 
 // A character is downloaded by every client that sees it, and drawn many times a frame.
@@ -891,6 +891,11 @@ impl ActorModel {
     /// Whether the body walks over ground that is blocked for others.
     pub fn airborne(&self) -> bool {
         self.def.flies
+    }
+
+    /// How high over the ground it keeps while it lives.
+    pub fn hovers(&self) -> Meters {
+        self.def.hovers.map_or(Meters(0.0), |hover| hover.height)
     }
 
     pub fn scale(&self) -> f32 {

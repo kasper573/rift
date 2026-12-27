@@ -202,6 +202,7 @@ fn ask_for_stage(
         effect: None,
         prop: None,
         lit: stage::StageLight::default(),
+        live: None,
     };
     stage::request(editor, ui, view_key, rect, shot);
 }

@@ -1,25 +1,22 @@
-//! The preview beside a weather's page: an area under the chosen spell at an hour of the day,
+//! The preview beside a weather's page: flat ground under the chosen spell at an hour of the day,
 //! and one possible run of the spells from there, drawn as the game draws them.
 
 use std::sync::Arc;
 
-use engine::core::content::{Content, ContentFile};
 use engine::core::math::Rng;
 use engine::core::time::{TimeCourse, UnixMillis};
-use engine::core::units::{HourOfDay, MeterSize, Meters, Radians, Seconds};
-use engine::systems::GameSettings;
-use engine::systems::area::weather::{ClimateRegion, SpellCourse, WeatherDef};
-use engine::systems::area::{self, AreaDef, AreaId, Pictured};
+use engine::core::units::{Degrees, HourOfDay, Meters, Radians, Seconds};
+use engine::systems::area::Pictured;
+use engine::systems::area::weather::{ClimateRegion, SpellCourse, Weather, WeatherDef, WeatherId};
 use ui::egui::{self, Id, Ui, Vec2};
 use ui::timeline::{RunHolds, RunRow, RunSpan, TimelineRun};
 use ui::{controls, face, tab_stop};
 
-use super::areas;
 use super::weather::chosen_spell;
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::shown::{self, ShownPreview, ShownRun};
-use crate::views::area::camera::{OrbitCamera, PITCH};
+use crate::views::area::camera::OrbitCamera;
 use crate::views::not_shown;
 use crate::views::stage::{self as view_stage, StageLight, StageState};
 
@@ -27,9 +24,9 @@ use crate::views::stage::{self as view_stage, StageLight, StageState};
 const SPELLS_SHOWN: usize = 4;
 /// How many times faster than the game a run plays, so a quarter of an hour passes in seconds.
 const SPEED: f32 = 60.0;
-/// How far off an area that no view has looked at yet is first seen from at most: a small one is
-/// seen from as far off as it is wide.
-const FIRST_SEEN_FROM: Meters = Meters(70.0);
+/// How far off the ground under a weather is first seen from, low enough to see the sky over it.
+const SEEN_FROM: Meters = Meters(24.0);
+const SEEN_PITCH: Degrees = Degrees(12.0);
 
 /// What the preview of the weather at a path keeps between frames.
 #[derive(Clone)]
@@ -139,7 +136,7 @@ impl SpellRun {
 
     /// The weather `at` seconds into the run: each spell turning into the next as the game turns
     /// them.
-    fn weather_at(&self, at: f32) -> area::Weather {
+    fn weather_at(&self, at: f32) -> Weather {
         let now = ORIGIN.after(Seconds(at));
         let region = ClimateRegion::whole();
         let course = TimeCourse::Since(ORIGIN);
@@ -162,11 +159,11 @@ fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
         not_shown(editor, ui, key);
         return;
     };
-    let Some(weather) = content.by_path::<WeatherDef>(loaded) else {
+    let Some(id) = content.by_path::<WeatherDef>(loaded) else {
         not_shown(editor, ui, key);
         return;
     };
-    let weather = weather.get(&content);
+    let weather = id.get(&content);
     let chosen = chosen_spell(ui.ctx(), key).min(weather.spells.len().saturating_sub(1));
     let mut view = RunView::of(ui.ctx(), key);
     let stale = view.run.as_ref().is_none_or(|run| {
@@ -189,16 +186,7 @@ fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
         ui.ctx().request_repaint();
     }
     let spell = &weather.spells[chosen];
-    let area = shown_area(editor, &content, key);
-    let said = match area {
-        Some(area) => format!(
-            "{} under {}",
-            editor.name_of(area.path(&content)),
-            spell.name
-        ),
-        None => "No area to show it over yet".to_owned(),
-    };
-    ui.label(face::small_faint(&said));
+    ui.label(face::small_faint(&spell.name));
     let lit = StageLight {
         hour: Some(HourOfDay(view.hour)),
         weather: Some(match (&view.run, view.began) {
@@ -207,7 +195,7 @@ fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
         }),
         rained: None,
     };
-    let stage = area.and_then(|area| stand(editor, ui, &content, area, lit));
+    let stage = stand(editor, ui, key, id, lit);
     let mut button = egui::Rect::NOTHING;
     ui.horizontal(|ui| {
         let word = match view.began {
@@ -237,7 +225,7 @@ fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
                 handles: Vec::new(),
                 pieces: Vec::new(),
                 run: Some(ShownRun {
-                    said,
+                    said: spell.name.clone(),
                     running: view.began.is_some(),
                     button,
                     way: None,
@@ -326,62 +314,30 @@ fn timeline(ui: &mut Ui, key: &str, weather: &WeatherDef, run: &SpellRun, view: 
     );
 }
 
-/// The area the weather at `key` is shown over: the one its page was opened from, else the first
-/// that uses it, else the one the game starts in.
-fn shown_area(editor: &Editor, content: &Content, key: &str) -> Option<AreaId> {
-    let project = editor.project.as_ref()?;
-    let using = areas::using(project, key);
-    let from = areas::opened_from(editor).filter(|from| using.contains(from));
-    let shown = from.or_else(|| using.first().cloned());
-    match shown {
-        Some(area) => content.by_path::<AreaDef>(&area),
-        None => Some(content.built::<GameSettings>().start.area),
-    }
-}
-
-/// Stands the area `area` in the light `lit`, looked at as its own view last looked at it. Where
-/// the picture stands.
+/// Stands `weather` over the ground its page shows it on, in the light `lit`. Where the picture
+/// stands.
 fn stand(
     editor: &mut Editor,
     ui: &mut Ui,
-    content: &Content,
-    area: AreaId,
+    key: &str,
+    weather: WeatherId,
     lit: StageLight,
 ) -> Option<egui::Rect> {
-    let path = area.path(content).to_owned();
-    let view_key = format!("preview:{}/{path}", WeatherDef::TABLE);
-    let mut state = editor.views.preview.stages.remove(&view_key);
-    if state.is_none() {
-        let seen = editor.views.area.views.get(&path).map(|view| view.camera);
-        let start = content.built::<GameSettings>().start;
-        let camera = seen.unwrap_or_else(|| {
-            let size = area::loaded(content, area).map(|area| area.size);
-            let across = size.map_or(FIRST_SEEN_FROM.0, |size| size.width.max(size.height));
-            OrbitCamera {
-                target: match size {
-                    _ if start.area == area => start.at,
-                    Some(size) => size.bounds().center(),
-                    None => engine::core::math::Pos::new(0.0, 0.0),
-                },
-                yaw: Radians(0.0),
-                pitch: PITCH.radians(),
-                distance: Meters(across.min(FIRST_SEEN_FROM.0)),
-                ..OrbitCamera::default()
-            }
-        });
-        state = Some(StageState::looking(camera));
-    }
-    let mut state = state?;
+    let view_key = format!("preview:{key}");
+    let stages = &mut editor.views.preview.stages;
+    let mut state = stages.remove(&view_key).unwrap_or_else(|| {
+        StageState::looking(OrbitCamera {
+            target: view_stage::center(),
+            yaw: Radians(0.0),
+            pitch: SEEN_PITCH.radians(),
+            distance: SEEN_FROM,
+            ..OrbitCamera::default()
+        })
+    });
     let width = ui.available_width();
     let size = Vec2::new(width, (width * 0.62).min(420.0));
-    let turntable = view_stage::turntable(
-        editor,
-        ui,
-        &view_key,
-        size,
-        &mut state,
-        Pictured::Area(area),
-    );
+    let pictured = Pictured::Weather(weather);
+    let turntable = view_stage::turntable(editor, ui, &view_key, size, &mut state, pictured);
     editor.views.preview.stages.insert(view_key, state);
     let turntable = turntable?;
     let rect = turntable.rect;

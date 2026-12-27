@@ -37,6 +37,46 @@ use crate::systems::mount::{MOUNT_RUNNER, Ridden};
 
 pub type BodyId = ContentId<BodyDef>;
 
+/// How something keeps in the air over the land or the liquid below it.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[schemars(transform = laid_as_value)]
+#[serde(deny_unknown_fields)]
+pub struct Hover {
+    /// How high its feet are.
+    #[schemars(transform = SchemaMark::Start.with(1.0))]
+    pub height: Meters,
+    /// How slowly that height follows what lies below, and it sinks as it dies.
+    #[schemars(transform = SchemaMark::Start.with(0.5))]
+    pub eases: Seconds,
+}
+
+impl Hover {
+    /// How high it is a frame of `delta` on from where it was at `from`, over `below`.
+    pub fn risen(self, from: Meters, below: Meters, delta: Seconds) -> Meters {
+        let at = self.toward(from, below + self.height, delta);
+        Meters(at.0.max(below.0))
+    }
+
+    /// How high it is a frame on from `from` as it comes down to `below`.
+    pub fn sunk(self, from: Meters, below: Meters, delta: Seconds) -> Meters {
+        self.toward(from, below, delta)
+    }
+
+    fn toward(self, from: Meters, to: Meters, delta: Seconds) -> Meters {
+        let closed = if self.eases.0 > 0.0 {
+            1.0 - (-3.0 * delta.0 / self.eases.0).exp()
+        } else {
+            1.0
+        };
+        Meters(from.0 + (to.0 - from.0) * f64::from(closed))
+    }
+
+    pub(crate) fn check(self, at: &str, cx: &mut RowCheck) {
+        cx.at_least(format!("{at}/height"), self.height.0, 0.0, "m");
+        cx.at_least(format!("{at}/eases"), self.eases.0, 0.0, "s");
+    }
+}
+
 /// How a creature, a person or a thing that is ridden looks, moves, is hit, holds things and is
 /// dressed.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -62,6 +102,10 @@ pub struct BodyDef {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub flies: bool,
+    /// How it keeps off what lies under it; on its feet without.
+    #[schemars(transform = SchemaMark::Blank.with("on its feet"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hovers: Option<Hover>,
     /// Whether bodies that begin a motion together move together, rather than each at a point of
     /// its own.
     #[schemars(transform = SchemaMark::Explained.with(true))]
@@ -1062,6 +1106,9 @@ impl ContentFile for BodyDef {
         check_dress(self, cx);
         if let Some(ridden) = &self.ridden {
             ridden.check("/ridden", cx);
+        }
+        if let Some(hover) = &self.hovers {
+            hover.check("/hovers", cx);
         }
     }
 

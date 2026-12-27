@@ -246,56 +246,37 @@ impl Plugin for PopPlugin {
 }
 
 pub fn show(world: &mut World, sent: NotificationSent) {
-    let NotificationKind::Pop {
-        shader,
-        params,
-        subject,
-        ..
-    } = sent.notification.kind
-    else {
-        return;
-    };
     let Some(actor) = sent.actor.filter(|actor| world.get_entity(*actor).is_ok()) else {
         return;
     };
-    let content = world.resource::<Content>().clone();
-    let shader = shader.unwrap_or_else(|| PopShader::Pop.id(&content));
-    let dress = PopDress::of(world, &content, actor, &subject);
-    let said = sent.notification.text.plain_words(&content);
-    let texture = text_texture(world, &said, &dress);
-    let mut params = params;
-    params.0.extend(dress.tint.map(tinted));
-    let born = time::uptime(world);
-    let mut piece = || {
+    let struck_foe = session::me(world)
+        .is_some_and(|me| combat::relation(world, me, actor) == combat::Relation::Enemy);
+    let raised = origin(world, actor)
+        .zip(plate::top(world, actor))
+        .map(|(origin, plate)| origin.y - plate);
+    let mut pops = std::mem::take(&mut *world.resource_mut::<Pops>());
+    let mut piece = |world: &mut World| {
         let piece = screen_piece(world);
         world
             .entity_mut(piece)
             .insert(DespawnOnExit(ClientScreen::Area));
         piece
     };
-    let words = piece();
-    let icon = dress.icon.map(|image| (piece(), image));
-    let body = texture.body(icon.is_some());
-    // A pop out of an actor wearing a plate starts over the plate, clear of the name.
-    let over_plate = origin(world, actor)
-        .zip(plate::top(world, actor))
-        .map_or(0.0, |(origin, plate)| origin.y - plate + GAP + body.max.y);
-    let over_plate = over_plate.max(0.0);
-    let mut pops = world.resource_mut::<Pops>();
-    let (start, launch) = pops.throw(actor, born, body, over_plate);
-    pops.live.push(LivePop {
-        words,
-        icon,
+    let from = PopFrom {
         actor,
-        subject,
-        texture,
-        shader,
-        params,
-        born,
-        body,
-        start,
-        launch,
-    });
+        struck_foe,
+        plate_over: raised,
+    };
+    pops.burst(world, &from, &sent.notification, &mut piece);
+    *world.resource_mut::<Pops>() = pops;
+}
+
+/// What a pop bursts out of: an actor, whether it is a foe the viewer struck, and how far over
+/// where pops leave its body the plate it wears reaches, in pixels.
+pub struct PopFrom {
+    pub actor: Entity,
+    pub struck_foe: bool,
+    pub plate_over: Option<f32>,
 }
 
 /// A pop in the air: the actor it bursts out of, its words and what it tells of.
@@ -358,7 +339,7 @@ impl Default for PopDress {
 }
 
 impl PopDress {
-    fn of(world: &World, content: &Content, actor: Entity, subject: &PopSubject) -> PopDress {
+    fn of(content: &Content, struck_foe: bool, subject: &PopSubject) -> PopDress {
         let words = &messages::of(content).combat;
         match subject {
             PopSubject::Words => PopDress::default(),
@@ -382,9 +363,6 @@ impl PopDress {
                         ..PopDress::default()
                     };
                 }
-                let struck_foe = session::me(world).is_some_and(|me| {
-                    combat::relation(world, me, actor) == combat::Relation::Enemy
-                });
                 let style = damage_style(content.built::<GameSettings>(), struck_foe, amount);
                 PopDress {
                     scale: style.map_or(1.0, |style| style.size / SIZE),
@@ -407,8 +385,9 @@ fn tinted(color: Rgb) -> (String, ParamValue) {
     )
 }
 
+/// The pops in the air over one picture.
 #[derive(Resource)]
-struct Pops {
+pub struct Pops {
     live: Vec<LivePop>,
     rng: Rng,
 }
@@ -423,6 +402,151 @@ impl Default for Pops {
 }
 
 impl Pops {
+    /// Bursts what `notification` says out of `from`, where it is a pop, drawn on the pieces
+    /// `piece` makes.
+    pub fn burst(
+        &mut self,
+        world: &mut World,
+        from: &PopFrom,
+        notification: &Notification,
+        piece: &mut dyn FnMut(&mut World) -> Entity,
+    ) {
+        let NotificationKind::Pop {
+            shader,
+            params,
+            subject,
+            ..
+        } = notification.kind.clone()
+        else {
+            return;
+        };
+        let content = world.resource::<Content>().clone();
+        let shader = shader.unwrap_or_else(|| PopShader::Pop.id(&content));
+        let dress = PopDress::of(&content, from.struck_foe, &subject);
+        let said = notification.text.plain_words(&content);
+        let texture = text_texture(world, &said, &dress);
+        let mut params = params;
+        params.0.extend(dress.tint.map(tinted));
+        let born = time::uptime(world);
+        let words = piece(world);
+        let icon = dress.icon.map(|image| (piece(world), image));
+        let body = texture.body(icon.is_some());
+        // A pop out of an actor wearing a plate starts over the plate, clear of the name.
+        let over_plate = from
+            .plate_over
+            .map_or(0.0, |plate| (plate + GAP + body.max.y).max(0.0));
+        let (start, launch) = self.throw(from.actor, born, body, over_plate);
+        self.live.push(LivePop {
+            words,
+            icon,
+            actor: from.actor,
+            subject,
+            texture,
+            shader,
+            params,
+            born,
+            body,
+            start,
+            launch,
+        });
+    }
+
+    /// Takes down every pop in the air.
+    pub fn clear(&mut self, world: &mut World) {
+        for pop in std::mem::take(&mut self.live) {
+            let icon = pop.icon.map(|(piece, _)| piece);
+            for piece in [Some(pop.words), icon].into_iter().flatten() {
+                world.despawn(piece);
+            }
+        }
+    }
+
+    /// Draws the pops where they have flown to over a picture of `window` pixels, in which
+    /// `origin` says where they leave an actor's body, and lets go of those whose time is up.
+    pub fn draw(
+        &mut self,
+        world: &mut World,
+        window: Option<Vec2>,
+        origin: &mut dyn FnMut(&mut World, Entity) -> Option<Vec2>,
+    ) {
+        let now = time::uptime(world);
+        let content = world.resource::<Content>().clone();
+        let lasts = content.built::<GameSettings>().notices.pops_last;
+        let live = std::mem::take(&mut self.live);
+        let mut kept = Vec::with_capacity(live.len());
+        for pop in live {
+            let age = Seconds(now.0 - pop.born.0);
+            let pieces = [Some(pop.words), pop.icon.as_ref().map(|(piece, _)| *piece)];
+            if age.0 >= lasts.0 || world.get_entity(pop.actor).is_err() {
+                for piece in pieces.into_iter().flatten() {
+                    world.despawn(piece);
+                }
+                continue;
+            }
+            let drawn = window
+                .zip(origin(world, pop.actor))
+                .zip(compiled_shader(world, pop.shader));
+            let Some(((window, origin), compiled)) = drawn else {
+                for piece in pieces.into_iter().flatten() {
+                    hide(world, piece);
+                }
+                kept.push(pop);
+                continue;
+            };
+            let t = age.0;
+            let flight = pop.flown(t);
+            let punch = 1.0 + PUNCH * (1.0 - (t / PUNCH_SECS).clamp(0.0, 1.0)).powi(2);
+            let at = origin + pop.start + flight;
+            let words = pop.texture.size * punch;
+            let side = (pop.texture.size.y - 2.0 * PAD as f32) * punch;
+            let lead = pop.icon.as_ref().map_or(0.0, |_| side + ICON_GAP * punch);
+            let left = at.x - (lead + words.x) / 2.0;
+            let packed = ParamsUniform::pack(pop.shader.get(&content), |name| {
+                pop.params.get(name).map(ShaderValue::from)
+            });
+            let run = Run {
+                progress: t / lasts.0,
+                time: age,
+            };
+            let present = |world: &mut World, piece: Entity, min: Vec2, size: Vec2, texture| {
+                let corner = min.round();
+                let center = Vec2::new(
+                    corner.x + size.x / 2.0 - window.x / 2.0,
+                    window.y / 2.0 - (corner.y + size.y / 2.0),
+                );
+                let frame = SiteFrame::text(center, size, texture);
+                present_shader(world, piece, &frame, compiled.clone(), packed, run);
+            };
+            let texture = SiteTexture {
+                image: pop.texture.image.clone(),
+                rect: Rect::from_corners(Vec2::ZERO, Vec2::ONE),
+                pixel: Vec2::ONE / pop.texture.size,
+                picture: false,
+            };
+            let min = Vec2::new(left + lead, at.y - words.y / 2.0);
+            present(world, pop.words, min, words, texture);
+            if let Some((piece, image)) = &pop.icon {
+                let picture = gui::kept_image(world, &image.path())
+                    .and_then(|kept| Some((gui::texture_image(world, kept.texture)?, kept.size)));
+                match picture {
+                    Some((image, size)) => {
+                        let texture = SiteTexture {
+                            image,
+                            rect: Rect::from_corners(Vec2::ZERO, Vec2::ONE),
+                            pixel: Vec2::ONE / Vec2::new(size.x, size.y).max(Vec2::ONE),
+                            picture: true,
+                        };
+                        let min = Vec2::new(left, at.y - side / 2.0);
+                        present(world, *piece, min, Vec2::splat(side), texture);
+                    }
+                    None => hide(world, *piece),
+                }
+            }
+            kept.push(pop);
+        }
+        self.live = kept;
+    }
+
     /// Where a pop that covers `body` around itself starts, off its actor's body, and how it is
     /// thrown, so that it stays clear of the pops already out of `actor`. It flies as any pop
     /// does, on its own; only where it starts and how fast it leaves give way to the others. It
@@ -539,90 +663,22 @@ impl TextTexture {
 struct PopTexts(HashMap<String, TextTexture>);
 
 fn burst(world: &mut World) {
-    let now = time::uptime(world);
-    let live = std::mem::take(&mut world.resource_mut::<Pops>().live);
     let window = camera::window_size(world);
-    let lasts = world.resource::<GameSettings>().notices.pops_last;
-    let content = world.resource::<Content>().clone();
-    let mut kept = Vec::with_capacity(live.len());
-    for pop in live {
-        let age = Seconds(now.0 - pop.born.0);
-        let pieces = [Some(pop.words), pop.icon.as_ref().map(|(piece, _)| *piece)];
-        if age.0 >= lasts.0 || world.get_entity(pop.actor).is_err() {
-            for piece in pieces.into_iter().flatten() {
-                world.despawn(piece);
-            }
-            continue;
-        }
-        let drawn = window
-            .zip(origin(world, pop.actor))
-            .zip(compiled_shader(world, pop.shader));
-        let Some(((window, origin), compiled)) = drawn else {
-            for piece in pieces.into_iter().flatten() {
-                hide(world, piece);
-            }
-            kept.push(pop);
-            continue;
-        };
-        let t = age.0;
-        let flight = pop.flown(t);
-        let punch = 1.0 + PUNCH * (1.0 - (t / PUNCH_SECS).clamp(0.0, 1.0)).powi(2);
-        let at = origin + pop.start + flight;
-        let words = pop.texture.size * punch;
-        let side = (pop.texture.size.y - 2.0 * PAD as f32) * punch;
-        let lead = pop.icon.as_ref().map_or(0.0, |_| side + ICON_GAP * punch);
-        let left = at.x - (lead + words.x) / 2.0;
-        let packed = ParamsUniform::pack(pop.shader.get(&content), |name| {
-            pop.params.get(name).map(ShaderValue::from)
-        });
-        let run = Run {
-            progress: t / lasts.0,
-            time: age,
-        };
-        let present = |world: &mut World, piece: Entity, min: Vec2, size: Vec2, texture| {
-            let corner = min.round();
-            let center = Vec2::new(
-                corner.x + size.x / 2.0 - window.x / 2.0,
-                window.y / 2.0 - (corner.y + size.y / 2.0),
-            );
-            let frame = SiteFrame::text(center, size, texture);
-            present_shader(world, piece, &frame, compiled.clone(), packed, run);
-        };
-        let texture = SiteTexture {
-            image: pop.texture.image.clone(),
-            rect: Rect::from_corners(Vec2::ZERO, Vec2::ONE),
-            pixel: Vec2::ONE / pop.texture.size,
-            picture: false,
-        };
-        let min = Vec2::new(left + lead, at.y - words.y / 2.0);
-        present(world, pop.words, min, words, texture);
-        if let Some((piece, image)) = &pop.icon {
-            let picture = gui::kept_image(world, &image.path())
-                .and_then(|kept| Some((gui::texture_image(world, kept.texture)?, kept.size)));
-            match picture {
-                Some((image, size)) => {
-                    let texture = SiteTexture {
-                        image,
-                        rect: Rect::from_corners(Vec2::ZERO, Vec2::ONE),
-                        pixel: Vec2::ONE / Vec2::new(size.x, size.y).max(Vec2::ONE),
-                        picture: true,
-                    };
-                    let min = Vec2::new(left, at.y - side / 2.0);
-                    present(world, *piece, min, Vec2::splat(side), texture);
-                }
-                None => hide(world, *piece),
-            }
-        }
-        kept.push(pop);
-    }
-    world.resource_mut::<Pops>().live = kept;
+    let mut pops = std::mem::take(&mut *world.resource_mut::<Pops>());
+    pops.draw(world, window, &mut origin);
+    *world.resource_mut::<Pops>() = pops;
 }
 
-/// Where a pop bursts from, in window pixels: low on the actor's body, toward its feet.
+/// Where a pop bursts from, in window pixels.
 fn origin(world: &mut World, actor: Entity) -> Option<Vec2> {
     let at = world.get::<RenderPosition>(actor)?.0;
     let height = world.get::<Hitbox>(actor)?.0.height;
-    window_point(world, at, Meters(height.0 * f64::from(BODY_SHARE)))
+    window_point(world, at, leaves_at(height))
+}
+
+/// How high on a body as tall as `height` its pops leave it: low, toward its feet.
+pub fn leaves_at(height: Meters) -> Meters {
+    Meters(height.0 * f64::from(BODY_SHARE))
 }
 
 fn text_texture(world: &mut World, text: &str, dress: &PopDress) -> TextTexture {
@@ -634,7 +690,7 @@ fn text_texture(world: &mut World, text: &str, dress: &PopDress) -> TextTexture 
     .flatten()
     .collect();
     let key = format!("{stretches:?} {}", dress.scale);
-    if let Some(known) = world.resource::<PopTexts>().0.get(&key) {
+    if let Some(known) = world.get_resource_or_init::<PopTexts>().0.get(&key) {
         return known.clone();
     }
     let drawn = raster_line(SIZE * dress.scale, &stretches, PAD);

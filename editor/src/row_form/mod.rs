@@ -1,6 +1,7 @@
 //! The page of a thing: what stands at its head, its fields and what it could have besides, drawn
 //! from its kind over what is laid for it.
 
+mod bars;
 pub(crate) mod built;
 mod grounds;
 pub(crate) mod head;
@@ -75,7 +76,7 @@ pub(crate) fn show_row_tab(editor: &mut Editor, ui: &mut Ui, table: &str, key: &
     page_beside(editor, ui, table, key);
     panel::scrolled(ui, |ui| {
         ui.set_min_height(ui.available_height());
-        crate::shell::preview_heading(ui);
+        preview::heading(editor, ui, table);
         preview::show(editor, ui, table, key);
         crate::does::run::player(editor, ui, table, key, PlayerPlace::UnderPreview);
     });
@@ -483,7 +484,7 @@ fn terms_of(
             class::terms_of(value, own)
         }
         BuildingDef::TABLE => built::terms_of(project, key),
-        _ => world::terms_of(table, laid)
+        _ => world::terms_of(project, table, value, laid)
             .unwrap_or_else(|| crate::does::terms_of(project, (table, key), value, laid)),
     }
 }

@@ -8,6 +8,7 @@ use engine::core::time::{DayClock, TimeCourse};
 use engine::core::units::StoreyPos;
 use engine::core::units::{HourOfDay, MeterSize, Meters, Storey};
 use engine::systems::area::material::MaterialDef;
+use engine::systems::area::practice::with_practice_ground;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::{self, Area, AreaDef, BuiltKind, LaidModule, Pictured, ReachEnd};
 use engine::systems::build::{
@@ -567,7 +568,8 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
 
 /// Nothing the ground grows stands up through what is built on it: neither in a house, its walls
 /// among it, nor in a wall laid by itself or the one that holds up the edge of a floor laid as
-/// ground, while what grows beside them stands.
+/// ground, while what grows beside them stands, on the floor right up to its edge too: the coping
+/// of the wall that holds it ends where the floor begins.
 #[test]
 fn nothing_grows_up_through_what_is_built() {
     let low = 0.3;
@@ -585,11 +587,11 @@ fn nothing_grows_up_through_what_is_built() {
             ],
         },
     ]))
-    .row(
-        "floor",
-        "terrace",
-        json!({ "edge": path("wall", "counter") }),
-    )
+    .row("floor", "terrace", json!({ "edge": path("wall", "coped") }))
+    .row("wall", "coped", {
+        let stone = path("material", "stone");
+        json!({ "made_of": stone, "thick": THICK, "cap": { "material": stone, "proud": 0.1 } })
+    })
     .load();
     let area = standing(&content);
     let bounds = area.size.bounds();
@@ -623,7 +625,12 @@ fn nothing_grows_up_through_what_is_built() {
         (
             "the floor's edge",
             (18.0 - THICK / 2.0, 21.0),
-            (18.0 - 1.5 * THICK, 21.0),
+            (18.0 - 0.3 - THICK, 21.0),
+        ),
+        (
+            "the coping by the floor",
+            (18.0 - 0.02, 21.0),
+            (18.0 + 0.05, 21.0),
         ),
     ] {
         assert!(stands_in(inside.0, inside.1), "nothing grows in {what}");
@@ -1112,6 +1119,7 @@ fn a_ray_at_a_building_in_its_picture_tells_which_part_it_meets() {
             }]);
         })
         .load();
+    let content = with_practice_ground(&content);
     let house = content.by_path::<BuildingDef>(&path("building", "house"));
     let pictured = Pictured::Built(BuiltKind::Building(house.expect("a kind of house")));
     let picture = area::picture(&content, pictured, area::Kept::All).expect("a picture");

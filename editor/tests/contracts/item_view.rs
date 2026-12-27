@@ -86,7 +86,7 @@ fn a_thing_nothing_says_the_grip_of_is_offered_that_of_one_like_it() {
     assert!(grip(&mut editor).is_identity());
     let mut frames = Frames::new(egui::vec2(1800.0, 1400.0));
     item::ensure_view(&mut editor, &key);
-    editor.views.item.view_mut(&key).page = item::ItemPage::Model;
+    editor.views.item.view_mut(&key).page = editor::views::preview_face::PreviewFace::Model;
     let mut draw = |editor: &mut Editor, events: Vec<egui::Event>| {
         frames.run(events, |ui| item::show(editor, ui, &key))
     };

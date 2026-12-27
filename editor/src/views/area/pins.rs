@@ -20,7 +20,7 @@ use ui::egui::{Color32, Pos2, Stroke as EStroke, Vec2};
 use ui::glyph::{Icon, phosphor};
 use ui::theme;
 
-use super::{AreaFrame, AreaSnapshot, nodes, warps};
+use super::{AreaFrame, AreaSnapshot, area_select, nodes, warps};
 use crate::app::{Editor, PlacePick};
 use crate::forms::metres;
 use crate::names::{Naming, owner_called};
@@ -228,7 +228,8 @@ pub(crate) fn draw_pins(
         }
     }
     let slots = slots(frame);
-    let chips = slot_rects(frame, &slots);
+    let over = area_select::waiting_height(editor, frame);
+    let chips = slot_rects(frame, &slots, over);
     for ((slot, place), chip) in slots.iter().enumerate().zip(chips) {
         let at = canvas.to_screen(place.at);
         let lit = picked == Some(PinHit::Slot(slot));
@@ -236,8 +237,9 @@ pub(crate) fn draw_pins(
         let tip = canvas.to_screen(place.at + way * 0.8);
         painter.line_segment([at, tip], EStroke::new(1.5, SLOT_INK));
         painter.circle_filled(at, 2.5, SLOT_INK);
-        if chip != slot_rect(at) {
-            painter.line_segment([at, chip.center_bottom()], EStroke::new(1.0, SLOT_INK));
+        let head = frame.canvas.lifted(place.at, over);
+        if chip != slot_rect(head) {
+            painter.line_segment([head, chip.center_bottom()], EStroke::new(1.0, SLOT_INK));
         }
         slot_chip(painter, chip, slot + 1, lit);
     }
@@ -272,11 +274,11 @@ fn pin(painter: &egui::Painter, at: Pos2, color: Color32, lit: bool) {
     }
 }
 
-/// The chip of each of `slots`, one that would lie on another standing over it instead.
-fn slot_rects(frame: &AreaFrame, slots: &[CharacterPlace]) -> Vec<egui::Rect> {
+/// The chip of each of `slots`, `over` the ground there, one that would lie on another standing over it instead.
+fn slot_rects(frame: &AreaFrame, slots: &[CharacterPlace], over: Meters) -> Vec<egui::Rect> {
     let mut chips: Vec<egui::Rect> = Vec::new();
     for place in slots {
-        let mut chip = slot_rect(frame.canvas.to_screen(place.at));
+        let mut chip = slot_rect(frame.canvas.lifted(place.at, over));
         while let Some(under) = chips.iter().find(|under| under.intersects(chip)) {
             let up = under.top() - CHIPS_APART - chip.bottom();
             chip = chip.translate(Vec2::new(0.0, up));
@@ -288,7 +290,7 @@ fn slot_rects(frame: &AreaFrame, slots: &[CharacterPlace]) -> Vec<egui::Rect> {
 
 const CHIPS_APART: f32 = 2.0;
 
-/// The chip of a slot over the ground at `at`.
+/// The chip of a slot over `at`.
 fn slot_rect(at: Pos2) -> egui::Rect {
     egui::Rect::from_center_size(at + Vec2::new(0.0, -16.0), Vec2::new(36.0, 20.0))
 }
@@ -356,7 +358,8 @@ pub(crate) fn pins_shown(editor: &Editor, frame: &AreaFrame) -> Vec<(egui::Rect,
             (hit_at(arrival.at), pin)
         });
     let slots = slots(frame);
-    let chips = slot_rects(frame, &slots).into_iter().enumerate();
+    let over = area_select::waiting_height(editor, frame);
+    let chips = slot_rects(frame, &slots, over).into_iter().enumerate();
     let slots = chips.map(|(slot, chip)| (chip, PinHit::Slot(slot)));
     arrivals.chain(slots).collect()
 }

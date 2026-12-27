@@ -21,7 +21,7 @@ use super::rigging::BodyRig;
 use super::skeleton::{Cue, Hand, KeptTo, LocalOffset, LocalTurn};
 use super::skeleton::{EquipmentSlot, GestureName, MoveName};
 use super::stance::{self, HandIndex, StanceId};
-use super::{Action, Actor, ActorModel, Appearance, BodyId, Hurt, Motion, Playing, Pose};
+use super::{Action, Actor, ActorModel, Aloft, Appearance, BodyId, Hurt, Motion, Playing, Pose};
 use crate::core::audio::playback::{PlaySfx, SfxId, SfxPlace};
 use crate::core::content::Content;
 use crate::core::interpolate::{Interpolate, InterpolatePlugin};
@@ -33,7 +33,10 @@ use crate::core::render::world::layers::Layered;
 use crate::core::render::world::plumb::Plumb;
 use crate::core::render::world::rig_clip;
 use crate::core::render::world::shine::HeldPiece;
-use crate::core::render::{Animator, Loops, NextTurn, Previous, RenderOrigin, facing_rotation};
+use crate::core::render::{
+    Animator, Loops, NextTurn, Previous, RenderOrigin, facing_rotation, stood_height,
+    surface_height,
+};
 use crate::core::text::Typewriter;
 use crate::core::time::{self, UnixMillis};
 use crate::core::units::StoreyPos;
@@ -44,8 +47,9 @@ use crate::systems::area::scenery::ShowsProp;
 use crate::systems::area::{self, Area, PropId};
 use crate::systems::equipment::{self, Equipment};
 use crate::systems::item::{Grip, ItemId, PropAxis, PropHold, Wear};
-use crate::systems::mount;
+use crate::systems::mount::{self, Riding};
 use crate::systems::movement::RenderPosition;
+use crate::systems::movement::displace::Displacement;
 use crate::systems::screen;
 use crate::systems::visibility;
 
@@ -58,7 +62,7 @@ impl Plugin for ActorRenderPlugin {
             .add_observer(adopt_character)
             .add_systems(
                 Update,
-                (dress, pose, hang)
+                (hover, dress, pose, hang)
                     .chain()
                     .in_set(WorldViewSystems)
                     .run_if(screen::shows_scene),
@@ -579,6 +583,46 @@ pub fn adopt_character(
             .entity(ready.entity)
             .remove::<(Layered, Layering)>(),
     };
+}
+
+/// A body kept off the ground by itself, rather than by what it rides or a move.
+#[derive(Component)]
+pub(crate) struct Hovering;
+
+/// Shows every body that hovers as high as it keeps, and sunk to the ground once it is dead. One a
+/// mount or a leap carries is as high as that has it.
+pub fn hover(world: &mut World) {
+    let content = world.resource::<Content>().clone();
+    let delta = Seconds(world.resource::<Time>().delta_secs());
+    type OnItsOwn = (Without<Riding>, Without<Displacement>);
+    let shown: Vec<(Entity, BodyId, RenderPosition, bool, Option<Aloft>)> = world
+        .query_filtered::<(
+            Entity,
+            &Appearance,
+            &RenderPosition,
+            &RenderActor,
+            Option<&Aloft>,
+        ), OnItsOwn>()
+        .iter(world)
+        .map(|(entity, looks, at, shown, aloft)| {
+            let dead = shown.action == Action::Dead;
+            (entity, looks.body, *at, dead, aloft.copied())
+        })
+        .collect();
+    for (entity, body, at, dead, aloft) in shown {
+        let Some(hover) = body.get(&content).hovers else {
+            continue;
+        };
+        let stood = stood_height(world, at.0, at.1);
+        let below = Meters(stood.0.max(surface_height(world, at.0).0));
+        let from = aloft.map_or(below + hover.height, |aloft| aloft.0);
+        let feet = if dead {
+            hover.sunk(from, below, delta)
+        } else {
+            hover.risen(from, below, delta)
+        };
+        world.entity_mut(entity).insert((Aloft(feet), Hovering));
+    }
 }
 
 /// What a body was last posed from, and whether it stood still once posed: nothing about it eased

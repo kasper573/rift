@@ -34,6 +34,7 @@ mod page;
 mod perf_scene;
 mod picker;
 mod play;
+mod previews;
 mod problems;
 mod project_edits;
 mod project_history;

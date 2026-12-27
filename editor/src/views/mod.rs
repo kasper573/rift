@@ -12,6 +12,7 @@ pub mod look_paste;
 pub mod navigation;
 pub mod npc;
 pub(crate) mod own_row;
+pub mod preview_face;
 pub mod prop;
 pub mod recipe_book;
 pub(crate) mod returned;
@@ -38,6 +39,7 @@ use engine::core::assets::{self, SyncedAssetReader};
 use engine::core::content::sync::SyncedAssets;
 use engine::core::content::{Content, ContentFile, LoadError, table_of};
 use engine::core::math::Pos;
+use engine::core::time::{UnixMillis, server_now};
 use engine::core::units::Meters;
 use engine::core::work;
 use engine::systems::GameSettings;
@@ -91,6 +93,8 @@ pub struct EditorViews {
     pub controls: controls::ControlsView,
     pub preview: RowPreviewState,
     pub stage: Stages,
+    /// The moment the views show, by the clock their effects play by.
+    pub now: Option<UnixMillis>,
     pub toggles: stage::StageToggles,
     pub areas: crate::thumbs::areas::AreaThumbnails,
 }
@@ -174,6 +178,7 @@ fn only_lacks(errors: &[LoadError]) -> bool {
 }
 
 pub fn sync(editor: &mut Editor, world: &mut World) {
+    editor.views.now = server_now(world);
     share_content(editor, world);
     share_assets(editor, world);
     take_settings(editor, world);
@@ -206,7 +211,7 @@ fn pace(editor: &Editor, world: &mut World) {
 }
 
 fn share_content(editor: &mut Editor, world: &mut World) {
-    let Some(content) = editor.loaded() else {
+    let Some(content) = editor.staged() else {
         return;
     };
     let shared = world.get_resource::<Content>();

@@ -19,9 +19,10 @@ use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::BodiesOnJoints;
 use crate::core::render::world::afloat::{Aboard, Afloat};
 use crate::core::render::world::body::Body;
-use crate::core::render::{CameraRigSystems, GroundHeights, facing_rotation};
-use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
+use crate::core::render::{CameraRigSystems, facing_rotation, ground_height, surface_height};
+use crate::core::units::{MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::actor::body::Point;
+use crate::systems::actor::render::Hovering;
 use crate::systems::actor::render::{self as bodies, RenderActor, Seated};
 use crate::systems::actor::skeleton::MoveName;
 use crate::systems::actor::{Action, Actor, ActorModel, Aloft, Appearance, BodyId, Pose};
@@ -37,10 +38,7 @@ impl Plugin for MountRenderPlugin {
         app.add_systems(
             Update,
             (
-                carry
-                    .after(RenderValueSystems)
-                    .before(CameraRigSystems)
-                    .run_if(resource_exists::<GroundHeights>),
+                carry.after(RenderValueSystems).before(CameraRigSystems),
                 stable.before(bodies::dress).in_set(WorldViewSystems),
             )
                 .run_if(in_state(ClientScreen::Area)),
@@ -106,7 +104,7 @@ pub fn gear_places(world: &mut World, rider: Entity) -> Option<GearPlaces> {
 /// Shows every rider as high as their mount travels: one that flies its height over the land or
 /// liquid below, risen and sunk to over the time it eases, one that floats on the liquid. A rider a
 /// dash or a leap is taking is shown as high as the move has them.
-fn carry(world: &mut World) {
+pub fn carry(world: &mut World) {
     let content = world.resource::<Content>().clone();
     let delta = Seconds(world.resource::<Time>().delta_secs());
     let riders: Vec<(Entity, Riding)> = world
@@ -121,20 +119,13 @@ fn carry(world: &mut World) {
         let Some(at) = world.get::<RenderPosition>(*rider).map(|at| at.0) else {
             continue;
         };
-        let ground = world.resource::<GroundHeights>();
-        let (land, surface) = (ground.height_at(at), ground.surface_at(at));
+        let (land, surface) = (ground_height(world, at), surface_height(world, at));
         let aloft = match ridden(&content, riding.mount).travels {
             Travels::Riding => None,
             Travels::Floating { .. } => Some(Aloft(surface)),
-            Travels::Flying { height, eases } => {
+            Travels::Flying(hover) => {
                 let from = world.get::<Aloft>(*rider).map_or(land, |aloft| aloft.0);
-                let closed = if eases.0 > 0.0 {
-                    1.0 - (-3.0 * delta.0 / eases.0).exp()
-                } else {
-                    1.0
-                };
-                let risen = from.0 + (surface.0 + height.0 - from.0) * f64::from(closed);
-                Some(Aloft(Meters(risen.max(surface.0))))
+                Some(Aloft(hover.risen(from, surface, delta)))
             }
         };
         let floats = matches!(
@@ -159,6 +150,7 @@ fn carry(world: &mut World) {
             Without<Riding>,
             Without<Steed>,
             Without<Displacement>,
+            Without<Hovering>,
         )>()
         .iter(world)
         .collect();
@@ -167,9 +159,16 @@ fn carry(world: &mut World) {
     }
 }
 
+/// Mounts every rider, and keeps the stable ready for those to come.
+fn stable(world: &mut World) {
+    ride(world);
+    let content = world.resource::<Content>().clone();
+    restock(world, &content);
+}
+
 /// Stands a body of the mount's model under every rider, shown where its rider shows and moving
 /// as its rider moves, and has every rider make their seat's move.
-fn stable(world: &mut World) {
+pub fn ride(world: &mut World) {
     let content = world.resource::<Content>().clone();
     let riders: Vec<(Entity, Riding)> = world
         .query::<(Entity, &Riding)>()
@@ -202,13 +201,25 @@ fn stable(world: &mut World) {
             });
         lead(world, steed, *rider, riding.mount);
     }
-    restock(world, &content);
     let stood: Vec<Entity> = world
         .query_filtered::<Entity, (With<Seated>, Without<Riding>)>()
         .iter(world)
         .collect();
     for stood in stood {
         world.entity_mut(stood).remove::<Seated>();
+    }
+}
+
+/// Has every mount belong to whatever its rider belongs to, for a world that shows riders in
+/// more than one picture.
+pub fn stand_beside_riders(world: &mut World) {
+    for (steed, rider) in steeds(world) {
+        let under = world.get::<ChildOf>(rider).map(ChildOf::parent);
+        if let Some(under) = under
+            && world.get::<ChildOf>(steed).map(ChildOf::parent) != Some(under)
+        {
+            world.entity_mut(steed).insert(ChildOf(under));
+        }
     }
 }
 
@@ -263,7 +274,7 @@ fn lead(world: &mut World, steed: Entity, rider: Entity, mount: BodyId) {
 
 /// Hangs every rider on the joint of their seat, as their mount stands posed this frame. A rider
 /// whose mount has no rig yet sits where the mount stands.
-fn seat(world: &mut World) {
+pub fn seat(world: &mut World) {
     let content = world.resource::<Content>().clone();
     let steeds: HashMap<Entity, Entity> = steeds(world)
         .into_iter()

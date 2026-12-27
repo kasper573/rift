@@ -13,7 +13,7 @@ use super::preview::PlayedOnKind;
 use crate::app::Editor;
 use crate::row_form::preview::starting_body;
 use crate::shown;
-use crate::stage::{self, PosedVfx, Scene};
+use crate::stage::{self, PosedVfx};
 use crate::views::not_shown;
 
 const WIDTH: f32 = 320.0;
@@ -108,8 +108,5 @@ fn play(editor: &mut Editor, ui: &mut Ui, playing: &Playing) {
         params: VfxParams::default(),
         at: Seconds((now - playing.since) as f32),
     });
-    let scene = Scene::Posed(posed);
-    stage::show_seen_from(editor, ui, "played beside", scene, |content| {
-        on.camera(content)
-    });
+    stage::show_seen_from(editor, ui, "played beside", posed, on.camera());
 }

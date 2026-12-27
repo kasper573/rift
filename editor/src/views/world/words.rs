@@ -4,7 +4,6 @@
 
 use engine::core::content::{ContentFile, SchemaMark};
 use engine::core::ground::Clumps;
-use engine::core::math::Rgb;
 use engine::core::render::world::terrain::{Mottle, WetLook};
 use engine::core::units::{Meters, MetersPerSec, Seconds};
 use engine::field;
@@ -182,11 +181,6 @@ fn liquid(words: &mut ShapeWords) {
         field!(LiquidDef, glow),
         &[(field!(LiquidGlow, color), "Colour")],
     );
-    let glow = LiquidGlow {
-        color: Rgb::WHITE,
-        strength: 0.25,
-    };
-    words.starts("", field!(LiquidDef, glow), glow);
     let flow = LiquidFlow {
         pace: MetersPerSec(Meters(1.0)),
         carries: 0.0,

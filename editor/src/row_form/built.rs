@@ -7,7 +7,7 @@ use engine::core::units::{Degrees, Meters};
 use engine::field;
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{BUILT_STAGE, BuiltKind, Pictured};
+use engine::systems::area::{BUILT_STAGE, BuiltKind, Pictured, SAMPLE_FACE};
 use engine::systems::build::{self, BuildingDef, BuildingPart, FloorDef, Roof, RoofShape, WallDef};
 use engine::systems::way::WayDef;
 use ui::egui::{Ui, Vec2};
@@ -50,6 +50,11 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let camera = match pictured {
         Pictured::Prop(_) => looking_down_on(stage::center(), 5.0),
         Pictured::Built(BuiltKind::Building(_)) => facing(middle),
+        Pictured::Built(BuiltKind::Way(way)) if way.get(&content).is_steps() => OrbitCamera {
+            pitch: STEPS_PITCH.radians(),
+            lift: Meters(SAMPLE_FACE.0 / 2.0),
+            ..looking_down_on(middle, STEPS_SEEN)
+        },
         Pictured::Built(BuiltKind::Way(_)) => looking_down_on(middle, 14.0),
         _ => looking_down_on(middle, 11.0),
     };
@@ -138,6 +143,9 @@ const HOUSE_PITCH: Degrees = Degrees(16.0);
 /// How high the middle of a house of two storeys and its roof lies.
 const HOUSE_MIDDLE: Meters = Meters(4.5);
 const HOUSE_SEEN: f64 = 18.0;
+
+const STEPS_PITCH: Degrees = Degrees(22.0);
+const STEPS_SEEN: f64 = 6.0;
 
 /// The sample of the thing at `path`, once the game loaded it.
 fn pictured(content: &Content, path: &str) -> Option<Pictured> {

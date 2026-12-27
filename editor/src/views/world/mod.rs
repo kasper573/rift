@@ -24,11 +24,16 @@ use crate::project::Project;
 use crate::schema;
 
 /// What the page of a thing of `table` knows of its fields, where it is a terrain, a liquid or a
-/// weather: `laid` tells which of its files states each of its values.
-pub(crate) fn terms_of(table: &str, laid: Option<&LaidFields>) -> Option<PageTerms> {
+/// weather: `value` is what it has, and `laid` tells which of its files states each of its values.
+pub(crate) fn terms_of(
+    project: &Project,
+    table: &str,
+    value: &Value,
+    laid: Option<&LaidFields>,
+) -> Option<PageTerms> {
     match table {
         TerrainDef::TABLE => Some(terrain::terms()),
-        LiquidDef::TABLE => Some(liquid::terms(laid)),
+        LiquidDef::TABLE => Some(liquid::terms(project, value, laid)),
         WeatherDef::TABLE => Some(weather::terms()),
         _ => None,
     }

@@ -192,7 +192,8 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
     let size = Vec2::new(ui.available_width(), ui.available_height() - 24.0);
     let view_key = format!("wield:{key}");
     let kept = editor.views.item.view_mut(key).wield.stage.take();
-    let mut state = kept.unwrap_or_else(|| StageState::framing_body(model.hitbox()));
+    let mut state =
+        kept.unwrap_or_else(|| StageState::framing_body(model.hitbox(), model.hovers()));
     let turntable = stage::turntable(editor, ui, &view_key, size, &mut state, Pictured::Stage);
     editor.views.item.view_mut(key).wield.stage = Some(state);
     let mut gripped = None;
@@ -204,7 +205,8 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         let joint = editor.views.area.viewports.holding(&view_key);
         if let (Some(hand), Some(joint)) = (hand, joint) {
             let through = joint * render::gripping_frame(model, hand);
-            let (dragged, handles) = grip::handles(ui, turntable.rect, through, &grip);
+            let (dragged, handles) =
+                grip::handles(&mut turntable.over(ui), turntable.rect, through, &grip);
             gripped = dragged;
             if handles.iter().any(|handle| handle.picked) {
                 editor.views.item.view_mut(key).wield.scrub.playing = false;

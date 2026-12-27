@@ -10,12 +10,13 @@ use ui::{dialog, dusk, ink};
 use super::{Rank, SkillAim, SkillId, Targeting, UseSkillRequest, using};
 use crate::core::content::Content;
 use crate::core::geometry::{PlacedShape, Shape};
+use crate::core::math::Pos;
 use crate::core::render::Pointed;
 use crate::core::text::LineText;
 use crate::core::text::{self, StyledLine, TextLook};
-use crate::core::time::{self};
+use crate::core::time::{self, UnixMillis};
 use crate::core::units::{MeterPos, Meters, Radians, Storey, StoreyPos};
-use crate::core::vfx::{ParamValue, VfxInstance, VfxParams, VfxPart, VfxSite};
+use crate::core::vfx::{ParamValue, VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
 use crate::core::{gui, render};
 use crate::systems::actor::{self, Actor, BodyId, Hitbox};
 use crate::systems::input::claims::{Claimant, ClickClaim, Cursor};
@@ -36,14 +37,48 @@ use crate::systems::{area, movement, notification};
 pub const HOSTILE: &str = "hostile";
 pub const MELEE: &str = "melee";
 
-/// What a press armed, waiting for the click that aims it, and the vfx shown for it: the ground
-/// an area skill would land on, the ring of its reach, and the mark on each actor it would land on.
+/// What a press armed, waiting for the click that aims it, and the vfx shown for it.
 #[derive(Resource, Default)]
 pub struct Aiming {
     armed: Option<Aimed>,
-    area: Option<Entity>,
-    reach: Option<Entity>,
-    targets: Vec<(Entity, Entity)>,
+    shown: Vec<(AimMark, Entity)>,
+}
+
+/// A vfx shown while a skill is aimed, and what it is on: the ground an area skill would land on,
+/// the ring of its reach, or an actor it would land on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AimMark {
+    pub vfx: VfxId,
+    pub site: VfxSite,
+    pub params: VfxParams,
+}
+
+impl AimMark {
+    /// Whether `now` is this one moved on: the area and the ring are each one that follows the
+    /// aim, where every actor has a mark of its own.
+    fn becomes(&self, now: &AimMark) -> bool {
+        self.vfx == now.vfx
+            && match (&self.site, &now.site) {
+                (VfxSite::Actor(was), VfxSite::Actor(now)) => was == now,
+                (VfxSite::Area(_), VfxSite::Area(_)) => true,
+                _ => false,
+            }
+    }
+
+    /// The mark playing since `started`, on the ground, until it is taken away.
+    pub fn playing_from(&self, started: UnixMillis) -> VfxInstance {
+        VfxInstance {
+            vfx: self.vfx,
+            site: self.site.clone(),
+            part: VfxPart::Whole,
+            params: self.params.clone(),
+            dealer: None,
+            heading: None,
+            started,
+            until: None,
+            storey: Storey::GROUND,
+        }
+    }
 }
 
 /// What waits on a click to aim it: a skill, or the ground to step off a mount for.
@@ -58,6 +93,13 @@ impl Aimed {
     pub fn skill(self) -> Option<SkillId> {
         match self {
             Aimed::Skill { skill, .. } => Some(skill),
+            Aimed::Landing => None,
+        }
+    }
+
+    fn used(self) -> Option<(SkillId, Rank)> {
+        match self {
+            Aimed::Skill { skill, rank } => Some((skill, rank)),
             Aimed::Landing => None,
         }
     }
@@ -169,13 +211,8 @@ pub fn aiming(world: &World) -> Option<Aimed> {
 
 pub fn forget(world: &mut World) {
     disarm(world);
-    let shown = std::mem::take(&mut *world.resource_mut::<Aiming>());
-    for entity in shown
-        .area
-        .into_iter()
-        .chain(shown.reach)
-        .chain(shown.targets.into_iter().map(|(_, mark)| mark))
-    {
+    let shown = std::mem::take(&mut *world.resource_mut::<Aiming>()).shown;
+    for (_, entity) in shown {
         if let Ok(entity) = world.get_entity_mut(entity) {
             entity.despawn();
         }
@@ -197,108 +234,110 @@ pub fn settle(world: &mut World) {
     }
 }
 
-/// Shows what is armed while it is aimed: the ground an area skill would cover under the pointer,
-/// the ring of how far it reaches round the character, and a mark on each actor the area would
-/// land on, each through the game's own vfx; and takes them away as the aim ends.
+/// Shows what is armed while it is aimed, each mark through the game's own vfx, and takes the
+/// marks away as the aim ends.
 pub fn surface(world: &mut World) {
-    let content = world.resource::<Content>().clone();
-    let armed = aiming(world);
-    let area = armed.and_then(|aimed| aimed_area(world, aimed));
-    let me = session::me(world);
-    let reach = armed
-        .zip(me)
-        .and_then(|(aimed, me)| Some((reach_of(world, me, aimed)?, movement::position(world, me)?)))
-        .filter(|(radius, _)| radius.0 > 0.0)
-        .map(|(radius, from)| {
-            PlacedShape::centred(Shape::Circle { radius }, from, Radians::default())
-        });
-    let shown = world.resource::<Aiming>().area;
-    let area_flags = area.as_ref().map(|aimed| {
-        VfxParams(vec![
-            (HOSTILE.to_owned(), ParamValue::Bool(aimed.hostile)),
-            (MELEE.to_owned(), ParamValue::Bool(aimed.melee)),
-        ])
+    let armed = aiming(world).zip(session::me(world));
+    let wanted = armed.map_or_else(Vec::new, |(aimed, me)| {
+        let point = render::cursor_ground(world);
+        let reach = reach_of(world, me, aimed);
+        marks(world, me, aimed.used(), reach, point)
     });
-    let site = area.as_ref().map(|aimed| VfxSite::Area(aimed.footprint));
-    let area_shown = show(
-        world,
-        shown,
-        InterfaceEffect::SkillArea.id(&content),
-        site.zip(area_flags),
-    );
-    world.resource_mut::<Aiming>().area = area_shown;
-    let shown = world.resource::<Aiming>().reach;
-    let reach_shown = show(
-        world,
-        shown,
-        InterfaceEffect::SkillReach.id(&content),
-        reach.map(|reach| (VfxSite::Area(reach), VfxParams::default())),
-    );
-    world.resource_mut::<Aiming>().reach = reach_shown;
-    let caught: Vec<Entity> = match (&area, me) {
-        (Some(aimed), Some(me)) => world
-            .query_filtered::<Entity, With<Actor>>()
-            .iter(world)
-            .filter(|actor| *actor != me)
-            .filter(|actor| {
-                movement::position(world, *actor).is_some_and(|at| aimed.footprint.contains(at))
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    let was = std::mem::take(&mut world.resource_mut::<Aiming>().targets);
-    let mut marks = Vec::new();
-    for (actor, mark) in &was {
-        if !caught.contains(actor)
-            && let Ok(mark) = world.get_entity_mut(*mark)
-        {
-            mark.despawn();
+    let mut was = std::mem::take(&mut world.resource_mut::<Aiming>().shown);
+    let mut shown = Vec::with_capacity(wanted.len());
+    for mark in wanted {
+        let kept = was.iter().position(|(was, _)| was.becomes(&mark));
+        let kept = kept.map(|at| was.swap_remove(at).1);
+        if let Some(entity) = show(world, kept, &mark) {
+            shown.push((mark, entity));
         }
     }
-    for actor in caught {
-        let kept = was
-            .iter()
-            .find(|(marked, _)| *marked == actor)
-            .map(|(_, mark)| *mark);
-        let hostile = area.as_ref().is_some_and(|aimed| aimed.hostile);
-        let flags = VfxParams(vec![(HOSTILE.to_owned(), ParamValue::Bool(hostile))]);
-        let target = InterfaceEffect::SkillTarget.id(&content);
-        if let Some(mark) = show(world, kept, target, Some((VfxSite::Actor(actor), flags))) {
-            marks.push((actor, mark));
+    for (_, gone) in was {
+        if let Ok(gone) = world.get_entity_mut(gone) {
+            gone.despawn();
         }
     }
-    world.resource_mut::<Aiming>().targets = marks;
+    world.resource_mut::<Aiming>().shown = shown;
 }
 
-/// Keeps `vfx` playing on `site` with `params`, as `shown` already does, or takes it away when
-/// there is no site: what the client shows of its own accord, which no server sends.
-fn show(
+/// The marks shown while `user` aims the skill `used` at its rank, or steps off a mount with
+/// none, as far as `reach`, at `point`: the ground an area skill would cover there, the ring of
+/// the reach round them, and a mark on each actor the area would land on.
+pub fn marks(
     world: &mut World,
-    shown: Option<Entity>,
-    vfx: crate::core::vfx::VfxId,
-    site: Option<(VfxSite, VfxParams)>,
-) -> Option<Entity> {
-    let shown = shown.filter(|entity| world.get_entity(*entity).is_ok());
-    let Some((site, params)) = site else {
-        if let Some(entity) = shown {
-            world.despawn(entity);
-        }
-        return None;
+    user: Entity,
+    used: Option<(SkillId, Rank)>,
+    reach: Option<Meters>,
+    point: Option<Pos<Meters>>,
+) -> Vec<AimMark> {
+    let content = world.resource::<Content>().clone();
+    let Some(from) = movement::position(world, user) else {
+        return Vec::new();
     };
+    let mark = |effect: InterfaceEffect, site, params: &[(&str, bool)]| AimMark {
+        vfx: effect.id(&content),
+        site,
+        params: VfxParams(
+            params
+                .iter()
+                .map(|&(name, flag)| (name.to_owned(), ParamValue::Bool(flag)))
+                .collect(),
+        ),
+    };
+    let mut marks = Vec::new();
+    if let Some(radius) = reach.filter(|reach| reach.0 > 0.0) {
+        let ring = PlacedShape::centred(Shape::Circle { radius }, from, Radians::default());
+        marks.push(mark(InterfaceEffect::SkillReach, VfxSite::Area(ring), &[]));
+    }
+    let area = used.zip(point).and_then(|((skill, rank), point)| {
+        let targeting = skill.targeting(&content);
+        let shape = skill.shape_at(&content, rank)?;
+        Some((targeting, targeting.place(shape, from, point)))
+    });
+    let Some((targeting, footprint)) = area else {
+        return marks;
+    };
+    let hostile = targeting.hostile();
+    let melee = matches!(targeting, Targeting::MeleeArea { .. });
+    marks.push(mark(
+        InterfaceEffect::SkillArea,
+        VfxSite::Area(footprint),
+        &[(HOSTILE, hostile), (MELEE, melee)],
+    ));
+    let actors: Vec<Entity> = world
+        .query_filtered::<Entity, With<Actor>>()
+        .iter(world)
+        .collect();
+    marks.extend(
+        actors
+            .into_iter()
+            .filter(|actor| *actor != user)
+            .filter(|actor| {
+                movement::position(world, *actor).is_some_and(|at| footprint.contains(at))
+            })
+            .map(|actor| {
+                mark(
+                    InterfaceEffect::SkillTarget,
+                    VfxSite::Actor(actor),
+                    &[(HOSTILE, hostile)],
+                )
+            }),
+    );
+    marks
+}
+
+/// Keeps `mark` playing, as `shown` already does: what the client shows of its own accord, which
+/// no server sends.
+fn show(world: &mut World, shown: Option<Entity>, mark: &AimMark) -> Option<Entity> {
+    let shown = shown.filter(|entity| world.get_entity(*entity).is_ok());
     let started = shown
         .and_then(|entity| world.get::<VfxInstance>(entity))
         .map(|instance| instance.started)
         .or_else(|| time::shown_now(world))?;
+    let storey = session::me(world).map_or(Storey::GROUND, |me| movement::storey(world, me));
     let instance = VfxInstance {
-        vfx,
-        site,
-        part: VfxPart::Whole,
-        params,
-        dealer: None,
-        heading: None,
-        started,
-        until: None,
-        storey: session::me(world).map_or(Storey::GROUND, |me| movement::storey(world, me)),
+        storey,
+        ..mark.playing_from(started)
     };
     match shown {
         Some(entity) => {
@@ -656,31 +695,6 @@ fn aim_at(world: &mut World, pointed: &Pointed, targeting: Targeting) -> Option<
         Targeting::Spot => Some(SkillAim::Point(pointed.spot?)),
         Targeting::User => None,
     }
-}
-
-/// Where an armed area skill would land, whether it harms what it takes, and whether it is swung
-/// from where the character stands.
-struct AimedArea {
-    footprint: PlacedShape,
-    hostile: bool,
-    melee: bool,
-}
-
-fn aimed_area(world: &mut World, aimed: Aimed) -> Option<AimedArea> {
-    let me = session::me(world)?;
-    let content = world.resource::<Content>().clone();
-    let Aimed::Skill { skill, rank } = aimed else {
-        return None;
-    };
-    let targeting = skill.targeting(&content);
-    let shape = skill.shape_at(&content, rank)?;
-    let from = movement::position(world, me)?;
-    let point = render::cursor_ground(world)?;
-    Some(AimedArea {
-        footprint: targeting.place(shape, from, point),
-        hostile: targeting.hostile(),
-        melee: matches!(targeting, Targeting::MeleeArea { .. }),
-    })
 }
 
 /// How high what is stood on at `at` lies as the window shows it: the ground or the liquid over

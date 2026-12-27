@@ -915,7 +915,7 @@ fn a_new_thing_shows_from_its_defaults_while_the_game_is_read_and_a_wait_says_wh
             row_form::preview::show(editor, ui, table, key)
         })
     };
-    let stands = |drawn: &support::Drawn| drawn.any(|text| text == "standing the scenery…");
+    let stands = |drawn: &support::Drawn| drawn.any(|text| text == "Loading the ground…");
 
     let plank = fields_file(&path("prop", "plank"));
     let mut lasting = file_of(&mut editor, &path("prop", "plank"));

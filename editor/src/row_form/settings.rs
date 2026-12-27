@@ -293,6 +293,7 @@ fn terms_of(settings: &Value) -> PageTerms {
             .collect(),
         kept_on,
         begins: beginnings(settings),
+        floated: super::bars::floated(settings),
         ..PageTerms::default()
     }
 }

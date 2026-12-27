@@ -32,8 +32,8 @@ use crate::core::script::{OwnerRow, RunnerKind, Scripts};
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
 use crate::core::units::StoreyPos;
-use crate::core::units::{MeterPos, Meters, Seconds, Storey};
-use crate::systems::actor::body::{BodyDef, BodyId, Point};
+use crate::core::units::{MeterPos, Meters, Storey};
+use crate::systems::actor::body::{BodyDef, BodyId, Hover, Point};
 use crate::systems::actor::model::{ActorModel, Declared};
 use crate::systems::actor::rigging;
 use crate::systems::actor::skeleton::{Hand, PlayName};
@@ -136,12 +136,7 @@ pub enum Travels {
     /// Over the ground a walker walks.
     Riding,
     /// Through the air, over everything.
-    Flying {
-        /// How high riders are drawn over the land or liquid below.
-        height: Meters,
-        /// How slowly that height follows what lies below.
-        eases: Seconds,
-    },
+    Flying(Hover),
     /// On liquid.
     Floating {
         /// The least depth it floats in.
@@ -195,11 +190,7 @@ impl Ridden {
         cx.at_least(format!("{at}/reach"), self.reach.0, 0.0, "m");
         match self.travels {
             Travels::Riding => {}
-            Travels::Flying { height, eases } => {
-                let at = format!("{at}/travels/flying");
-                cx.at_least(format!("{at}/height"), height.0, 0.0, "m");
-                cx.at_least(format!("{at}/eases"), eases.0, 0.0, "s");
-            }
+            Travels::Flying(hover) => hover.check(&format!("{at}/travels/flying"), cx),
             Travels::Floating { draught } => {
                 cx.at_least(
                     format!("{at}/travels/floating/draught"),
@@ -260,7 +251,7 @@ pub fn travels(content: &Content, world: &World, entity: Entity) -> Option<Trave
 pub fn lifted(content: &Content, world: &World, entity: Entity) -> bool {
     matches!(
         travels(content, world, entity),
-        Some(Travels::Flying { .. } | Travels::Floating { .. })
+        Some(Travels::Flying(_) | Travels::Floating { .. })
     )
 }
 
@@ -280,7 +271,7 @@ pub fn draughts(content: &Content) -> Vec<Meters> {
     let mut draughts: Vec<Meters> = mounts(content)
         .filter_map(|(_, mount)| match mount.travels {
             Travels::Floating { draught } => Some(draught),
-            Travels::Riding | Travels::Flying { .. } => None,
+            Travels::Riding | Travels::Flying(_) => None,
         })
         .collect();
     draughts.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -308,9 +299,9 @@ fn walk_on(
     let area = area::load(content, area);
     match travels {
         Travels::Riding => Some(area.walk_on(storey, false)),
-        Travels::Flying { .. } if storey.is_ground() => Some(area.walk_for(false, true)),
+        Travels::Flying(_) if storey.is_ground() => Some(area.walk_for(false, true)),
         Travels::Floating { draught } if storey.is_ground() => area.afloat(draught),
-        Travels::Flying { .. } | Travels::Floating { .. } => None,
+        Travels::Flying(_) | Travels::Floating { .. } => None,
     }
 }
 
@@ -372,7 +363,7 @@ pub fn uncallable(world: &World, user: Entity, mount: BodyId, aim: SkillAim) -> 
     let def = ridden(content, mount);
     let tag = world.get::<AreaTag>(user)?;
     match def.travels {
-        Travels::Riding | Travels::Flying { .. } => None,
+        Travels::Riding | Travels::Flying(_) => None,
         Travels::Floating { draught } => {
             let floats = match aim {
                 SkillAim::Point(spot) => area::load(content, tag.area)

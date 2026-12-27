@@ -118,7 +118,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     let Some(mut drawing) = stills.drawing.take() else {
         return;
     };
-    let camera = drawing.on.camera(&content);
+    let camera = drawing.on.camera();
     if !editor.views.area.viewports.asked_beside(&camera) {
         drawing.give_up(world);
         return;
@@ -159,7 +159,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         .shot(editor, &content, id)
         .map(|shot| view_stage::StageShot { camera, ..shot });
     if let Some(shot) = shot {
-        view_stage::ask(editor, VIEW, [SIZE, SIZE], shot);
+        view_stage::ask(editor, VIEW, ([SIZE, SIZE], 1.0), shot);
         editor.form.renders.effects.drawing = Some(drawing);
     } else {
         drawing.give_up(world);

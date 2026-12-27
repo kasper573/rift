@@ -32,7 +32,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use engine::core::content::ErrorPlace::WholeFile;
@@ -50,6 +50,7 @@ use engine::core::par;
 use engine::core::timeline;
 use engine::core::vfx::CompiledVfxShaders;
 use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::systems::area::practice::with_practice_ground;
 use engine::systems::area::{self, AreaDef, AreaId};
 use engine::systems::probe::EditorSaved;
 use engine::systems::{self, GameSettings};
@@ -523,6 +524,8 @@ pub struct Project {
     pub work: Work,
     pub files: ProjectFiles,
     pub content: Option<Content>,
+    /// The content last asked for a stage, and that content with the ground of stages laid in it.
+    staged: Mutex<Option<(Content, Content)>>,
     pub report: Option<Arc<LoadReport>>,
     /// What is wrong with the game as the last load that held it to every rule found it,
     /// which it loads with.
@@ -713,6 +716,7 @@ impl Project {
             stale: false,
             files,
             content: None,
+            staged: Mutex::default(),
             report: None,
             flaws: Arc::default(),
             warnings: Arc::default(),
@@ -1755,6 +1759,21 @@ impl Project {
         let made: Vec<String> = made.into_iter().map(str::to_owned).collect();
         if !made.is_empty() {
             self.content = Some(self.reader().holding(content, &made));
+        }
+    }
+
+    /// The content in hand with the practice ground every stage stands on: every id of the one
+    /// stands for the same in the other.
+    pub fn staged(&self) -> Option<Content> {
+        let content = self.content.as_ref()?;
+        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*staged {
+            Some((of, with)) if of.is(content) => Some(with.clone()),
+            _ => {
+                let with = with_practice_ground(content);
+                *staged = Some((content.clone(), with.clone()));
+                Some(with)
+            }
         }
     }
 

@@ -9,8 +9,8 @@ use super::look::StepsLook;
 use super::{Climbed, StepsOf};
 use crate::core::content::{Content, serial};
 use crate::core::ground::{ClimbEnd, ClimbLine};
-use crate::core::math::Pos;
-use crate::core::units::{Meters, Storey};
+use crate::core::math::{Offset, Pos};
+use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::area::prop::PropPlacement;
 use crate::systems::movement::Bodies;
 use crate::systems::movement::field::CELL;
@@ -73,6 +73,12 @@ pub(super) fn lengths(rise: f64, every: Meters) -> impl Iterator<Item = (f64, f6
         let up = every.0 * index as f64;
         (up, (up / rise.max(f64::EPSILON)).min(1.0))
     })
+}
+
+/// Which way a length of a ladder that leads up along `way` is turned: across the way, its
+/// front to whoever comes up it.
+pub(super) fn yaw_up(way: Offset<Meters>) -> Degrees {
+    yaw_along(Offset::new(-way.y, way.x))
 }
 
 impl Climb {
@@ -144,7 +150,7 @@ impl Climb {
                 work.pieces.extend(builder.finish(content));
             }
             Some(StepsLook::Lengths { piece, every }) => {
-                let yaw = yaw_along(self.top - self.foot);
+                let yaw = yaw_up(self.top - self.foot);
                 for (up, share) in lengths(high - low, every) {
                     let at = self.foot.lerp(self.top, share);
                     work.props.push(LaidProp::standing(PropPlacement {

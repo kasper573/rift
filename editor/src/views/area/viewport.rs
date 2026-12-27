@@ -8,11 +8,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ClearColorConfig, RenderTarget};
+use bevy::camera::{CameraOutputMode, ClearColorConfig, RenderTarget};
+use bevy::ecs::entity::{EntityMapper, MapEntities};
 use bevy::image::ImageSampler;
 use bevy::math::DVec3;
 use bevy::prelude::*;
-use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::render::render_resource::{BlendState, TextureFormat, TextureUsages};
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
@@ -29,19 +30,20 @@ use engine::core::render::world::mannequin::mannequin;
 use engine::core::render::world::plumb::Plumb;
 use engine::core::render::world::rig_clip::{self, PendingClips};
 use engine::core::render::world::sky::Daylight;
+use engine::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn};
 use engine::core::render::{CameraFocus, GroundHeights, Look, RenderOrigin, WorldPlace, camera};
 use engine::core::time::{ServerClock, UnixMillis, server_now};
 use engine::core::units::{Degrees, HourOfDay, Meters, Seconds, Storey, StoreyPos};
-use engine::core::vfx::render::{DrawnOver, SiteExtent, VfxPreview};
+use engine::core::vfx::render::{DrawnOver, SiteExtent, VfxPreview, screen_piece};
 use engine::core::vfx::standing::StandingVfx;
 use engine::core::vfx::{PathStop, VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
-use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use engine::core::work::{Work, WorkKind, WorkStep, WorkTask, WorkUnderWay};
 use engine::systems::actor::layering::{self, HandHold, Layering};
 use engine::systems::actor::render;
 use engine::systems::actor::rigging::BodyRig;
 use engine::systems::actor::skeleton::Cue;
 use engine::systems::actor::stance::{HandIndex, StanceId};
-use engine::systems::actor::{Action, ActorModel, BodyId, Pose};
+use engine::systems::actor::{Action, ActorModel, BodyId, Hitbox, Pose, foot_height, mirror};
 use engine::systems::area::prop::{PropDef, PropEffect, PropId};
 use engine::systems::area::rain::RainField;
 use engine::systems::area::render::view_reach;
@@ -55,6 +57,8 @@ use engine::systems::item::PropHold;
 use engine::systems::liquid::ripples::RippledGround;
 use engine::systems::liquid::shown::ShownLiquids;
 use engine::systems::liquid::{LiquidDef, LiquidId};
+use engine::systems::movement::RenderPosition;
+use engine::systems::notification::pop::{PopFrom, Pops, leaves_at};
 use ui::egui;
 
 use super::camera::{OrbitCamera, view_from};
@@ -62,12 +66,22 @@ use super::in_hand::{AskedInHand, StandingInHand};
 use super::overlays::OutlineSet;
 use super::render_sync::{StagePick, StandingScene};
 use crate::app::Editor;
+use crate::stage::live::{LivePop, LiveShown};
 use crate::tabs::EditorPage;
 use crate::views::area::camera::LENS;
 use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::world::gpu::clearing::{Clearing, ClearingAim};
 
 const FIRST_LAYER: usize = 400;
+/// How many layers past its own the overlay of a view is drawn on, and after which cameras.
+const OVERLAY_LAYERS: usize = 400;
+const OVERLAY_ORDER: isize = -39;
+/// How tall a plate stands over a head, in points.
+const PLATE: f32 = 20.0;
+const AWAITING_GROUND: &str = "Loading the ground";
+const AWAITING_BODIES: &str = "Loading the model";
+/// How many frames after one is drawn the work it set going is told of.
+const TOLD_AFTER: u64 = 1;
 /// The moment the clock effects are played by starts from: far enough on for any of them to have
 /// started before it.
 const LONG_AGO: UnixMillis = UnixMillis(1_000_000_000);
@@ -79,6 +93,7 @@ static READING_CHANGES: WorkKind = WorkKind::new("Reading the changed ground", W
 pub struct Request {
     pub key: String,
     pub size: [u32; 2],
+    pub pixels_per_point: f32,
     pub camera: OrbitCamera,
     /// Where the camera stands, tilted clear of the ground as the view worked it out.
     pub transform: Transform,
@@ -101,6 +116,8 @@ pub struct Request {
     pub cast: Arc<[StandingActor]>,
     /// The effect played on the cast or the ground, of a view that shows one.
     pub effect: Option<PlayedEffect>,
+    /// What a live world shows there.
+    pub live: Option<LiveShown>,
     /// The models standing beside the scenery: the resources of a spawner's preview.
     pub stood: Arc<[Ghost]>,
     /// The sets of outlines drawn, each laid apart from the other.
@@ -325,6 +342,13 @@ struct RenderedView {
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
     effect: Option<PlayingEffect>,
+    live: LiveDrawn,
+    /// Whether all it is of has been seen since it was first asked for, and what it waited on last
+    /// until then.
+    whole: bool,
+    awaited: &'static str,
+    /// How many frames had been drawn when all it is of first stood in it.
+    stood_at: Option<u64>,
     picked: Option<StagePick>,
     /// The ground its scenery was last drawn over.
     drawn_over: Option<Rect<Meters>>,
@@ -382,6 +406,16 @@ impl Viewports {
     /// where it is in the picture last drawn, in clip space.
     pub fn holding(&self, key: &str) -> Option<Mat4> {
         self.shown.get(key)?.holding
+    }
+
+    /// The picture last drawn for the view `key` once it has shown all it is of, or what it waits
+    /// on until then.
+    pub fn whole(&self, key: &str) -> Result<DrawnViewport, &'static str> {
+        let view = self.shown.get(key);
+        match view.zip(self.shown(key)) {
+            Some((view, shown)) if view.whole => Ok(shown),
+            _ => Err(view.map_or(AWAITING_GROUND, |view| view.awaited)),
+        }
     }
 
     /// The picture last drawn for the view `key`.
@@ -503,8 +537,10 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         .set_if_neq(Clearing(lifting));
     hang_props(world);
     run_layers(world);
+    mirror::draw(world);
     for viewport in editor.views.area.viewports.shown.values_mut() {
         viewport.holding = viewport.holds_through(world);
+        viewport.look_over(world);
     }
 }
 
@@ -532,6 +568,44 @@ fn ripple(world: &mut World, rippled: &mut Option<Arc<Area>>, request: &Request)
         ground,
         subject: request.camera.origin().world_point(at, high),
     });
+}
+
+/// What stands and plays in a view for what a live world shows, each by the entity it is there,
+/// and what bursts over it.
+#[derive(Default)]
+struct LiveDrawn {
+    actors: HashMap<Entity, Entity>,
+    effects: HashMap<Entity, Entity>,
+    pops: Pops,
+    /// The camera that draws the pops over the picture.
+    overlay: Option<Entity>,
+}
+
+impl LiveDrawn {
+    fn clear(&mut self, world: &mut World) {
+        self.pops.clear(world);
+        self.let_go_overlay(world);
+        for (_, entity) in self.actors.drain().chain(self.effects.drain()) {
+            world.despawn(entity);
+        }
+    }
+
+    fn let_go_overlay(&mut self, world: &mut World) {
+        if let Some(overlay) = self.overlay.take() {
+            world.despawn(overlay);
+        }
+    }
+}
+
+/// Names the actors of a live world as a view has them, and anything else as nothing there.
+struct Mirrored<'a>(&'a HashMap<Entity, Entity>);
+
+impl EntityMapper for Mirrored<'_> {
+    fn get_mapped(&mut self, source: Entity) -> Entity {
+        self.0.get(&source).copied().unwrap_or(Entity::PLACEHOLDER)
+    }
+
+    fn set_mapped(&mut self, _: Entity, _: Entity) {}
 }
 
 impl RenderedView {
@@ -580,6 +654,10 @@ impl RenderedView {
             stood: None,
             cast: None,
             effect: None,
+            live: LiveDrawn::default(),
+            whole: false,
+            awaited: AWAITING_GROUND,
+            stood_at: None,
             picked: None,
             drawn_over: None,
             holding: None,
@@ -622,6 +700,7 @@ impl RenderedView {
                     camera::lens(lens, request.size[0], request.size[1]),
                 ));
             }
+            self.live.let_go_overlay(world);
         } else if relensed && let Ok(mut camera) = world.get_entity_mut(self.camera) {
             camera.insert(camera::lens(lens, self.size[0], self.size[1]));
         }
@@ -724,6 +803,13 @@ impl RenderedView {
             request.camera.lens(),
         );
         self.effect(world, &area, request.effect);
+        match request.live {
+            Some(live) => {
+                self.mirror(world, &area, &live);
+                self.pop(world, &live, request.pixels_per_point);
+            }
+            None => self.live.clear(world),
+        }
         for (set, outlines) in request.outlines.iter().enumerate() {
             self.scene.outline(world, set, outlines);
         }
@@ -888,6 +974,7 @@ impl RenderedView {
         }
         if !drawn {
             self.stop(world);
+            self.live.clear(world);
             for rig in self.cast.take().into_iter().flat_map(|(_, rigs)| rigs) {
                 world.despawn(rig);
             }
@@ -1032,6 +1119,143 @@ impl RenderedView {
         }
     }
 
+    /// Has the actors and the effects `live` shows stand and play here as they do in its world.
+    fn mirror(&mut self, world: &mut World, area: &Arc<Area>, live: &LiveShown) {
+        let mut stood = std::mem::take(&mut self.live.actors);
+        for actor in &live.actors {
+            let onto = stood.remove(&actor.entity).unwrap_or_else(|| {
+                let body = (Transform::default(), Visibility::default());
+                world.spawn((body, ChildOf(self.root))).id()
+            });
+            actor.now.lay(&actor.was, live.into, world, onto);
+            self.live.actors.insert(actor.entity, onto);
+        }
+        for gone in stood.into_values() {
+            world.despawn(gone);
+        }
+        let mut playing = std::mem::take(&mut self.live.effects);
+        for (told, instance) in &live.effects {
+            let mut instance = instance.clone();
+            instance.map_entities(&mut Mirrored(&self.live.actors));
+            let entity = match playing.remove(told) {
+                Some(entity) => {
+                    if world.get::<VfxInstance>(entity) != Some(&instance) {
+                        world.entity_mut(entity).insert(instance);
+                    }
+                    entity
+                }
+                None => {
+                    let layers = RenderLayers::from_layers(&[self.layer]);
+                    let drawn = (VfxPreview::default(), ground_of(area), layers);
+                    world.spawn((instance, drawn)).id()
+                }
+            };
+            self.live.effects.insert(*told, entity);
+        }
+        for gone in playing.into_values() {
+            world.despawn(gone);
+        }
+    }
+
+    /// Bursts what was just told over the actors of `live`, and draws what is in the air over the
+    /// picture, whose pixels lie `pixels_per_point` to a point.
+    fn pop(&mut self, world: &mut World, live: &LiveShown, pixels_per_point: f32) {
+        let layer = OVERLAY_LAYERS + self.layer;
+        if self.live.overlay.is_none() {
+            let projection = OrthographicProjection {
+                scale: 1.0 / pixels_per_point,
+                ..OrthographicProjection::default_2d()
+            };
+            let overlay = (
+                Camera2d,
+                Camera {
+                    order: OVERLAY_ORDER,
+                    clear_color: ClearColorConfig::Custom(Color::NONE),
+                    output_mode: CameraOutputMode::Write {
+                        blend_state: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        clear_color: ClearColorConfig::None,
+                    },
+                    ..default()
+                },
+                RenderTarget::Image(self.image.clone().into()),
+                Projection::Orthographic(projection),
+                RenderLayers::from_layers(&[layer]),
+                Msaa::Off,
+            );
+            self.live.overlay = Some(world.spawn(overlay).id());
+        }
+        let size = Vec2::new(self.size[0] as f32, self.size[1] as f32) / pixels_per_point;
+        let heights = self.scene.area().map(|area| area.heights.clone());
+        let Some(heights) = heights else {
+            return;
+        };
+        let camera = self.rendered;
+        let view = view_from(camera.transform(&heights), size, camera.lens());
+        let seen = |world: &World, actor: Entity, up: fn(Meters) -> Meters| {
+            let at = world.get::<RenderPosition>(actor)?.0;
+            let height = up(world.get::<Hitbox>(actor)?.0.height);
+            let foot = foot_height(world, actor, at);
+            view.project(camera.origin().world_point(at, foot + height))
+        };
+        let mut piece = |world: &mut World| {
+            let piece = screen_piece(world);
+            world
+                .entity_mut(piece)
+                .insert(RenderLayers::from_layers(&[layer]));
+            piece
+        };
+        for LivePop { told, struck_foe } in &live.pops {
+            let on = told.actor.and_then(|actor| self.live.actors.get(&actor));
+            let Some(&actor) = on else {
+                continue;
+            };
+            let plated = live.actors.iter().any(|shown| {
+                shown.plate.is_some() && self.live.actors.get(&shown.entity) == Some(&actor)
+            });
+            let leaves = seen(world, actor, leaves_at);
+            let head = seen(world, actor, |height| height).filter(|_| plated);
+            let from = PopFrom {
+                actor,
+                struck_foe: *struck_foe,
+                plate_over: (leaves.zip(head)).map(|(leaves, head)| leaves.y - head.y + PLATE),
+            };
+            let pops = &mut self.live.pops;
+            pops.burst(world, &from, &told.notification, &mut piece);
+        }
+        let origin = &mut |world: &mut World, actor| seen(world, actor, leaves_at);
+        self.live.pops.draw(world, Some(size), origin);
+    }
+
+    /// Notes whether all the view is of shows by now, or what it still waits on.
+    fn look_over(&mut self, world: &World) {
+        if self.whole {
+            return;
+        }
+        let cast = self.cast.iter().flat_map(|(_, rigs)| rigs);
+        let mut bodies = cast.chain(self.live.actors.values());
+        let undrawn = |rig: &Entity| !world.get::<Body>(*rig).is_some_and(Body::drawn);
+        let undone = if !self.scene.shows(world) {
+            Some(AWAITING_GROUND)
+        } else {
+            bodies.any(undrawn).then_some(AWAITING_BODIES)
+        };
+        if let Some(undone) = undone {
+            self.awaited = undone;
+            self.stood_at = None;
+            return;
+        }
+        let drawn = frames_drawn(world).unwrap_or_default();
+        let stood_at = *self.stood_at.get_or_insert(drawn);
+        if drawn < stood_at + DRAWN_FRAMES_AFTER + TOLD_AFTER {
+            return;
+        }
+        let work = world.resource::<WorkUnderWay>().foremost();
+        match work.filter(|working| working.awaited) {
+            Some(work) => self.awaited = work.kind.name,
+            None => self.whole = true,
+        }
+    }
+
     fn stop(&mut self, world: &mut World) {
         for entity in self
             .effect
@@ -1149,6 +1373,7 @@ impl RenderedView {
 
     fn despawn(mut self, world: &mut World) {
         self.stop(world);
+        self.live.clear(world);
         self.scene.despawn(world);
         world.despawn(self.root);
         world.despawn(self.camera);

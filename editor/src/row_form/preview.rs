@@ -7,6 +7,7 @@ use engine::systems::build::{BuildingDef, FloorDef, WallDef};
 use engine::systems::way::WayDef;
 use std::collections::{BTreeMap, HashMap};
 
+use engine::core::card::CardMaterial;
 use engine::core::script::Scripts;
 use engine::systems::actor::plate::{self, PlateLabel};
 use engine::systems::actor::skeleton::EquipmentSlot;
@@ -23,7 +24,7 @@ use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::card::{QuestCardLook, QuestMoment};
 use engine::systems::quest::{self, Parties, QuestDef};
-use engine::systems::skill::SkillDef;
+use engine::systems::skill::{self, SkillDef};
 use engine::systems::status::StatusEffectDef;
 use strum::VariantArray;
 use ui::controls;
@@ -38,11 +39,13 @@ use super::styles;
 use crate::app::Editor;
 use crate::forms::FormState;
 use crate::play;
+use crate::shell;
 use crate::stage::{self, Scenario, Scene};
 use crate::thumbs::ProjectImages;
 use crate::views::area::viewport::StageClip;
 use crate::views::character;
 use crate::views::not_shown;
+use crate::views::preview_face::PreviewFace;
 use crate::views::stage::{self as view_stage, StageState};
 use crate::views::world;
 
@@ -52,8 +55,8 @@ pub struct RowPreviewState {
     pub started: f64,
     /// The body a status is shown on; whoever is played as until one is picked.
     pub status_body: Option<String>,
-    /// Whether the status shown was taken off.
-    pub status_off: bool,
+    /// What the preview of a skill shows of it.
+    pub skill_face: PreviewFace,
     /// The turntable of each actor row shown, by the row.
     pub stages: HashMap<String, StageState>,
     /// The light a liquid's and a terrain's previews are drawn under.
@@ -73,7 +76,7 @@ impl Default for RowPreviewState {
             playing: true,
             started: 0.0,
             status_body: None,
-            status_off: false,
+            skill_face: PreviewFace::Model,
             stages: HashMap::new(),
             light: PreviewLight::default(),
             ground: GroundPreview::default(),
@@ -108,6 +111,15 @@ pub(crate) fn is_shown(table: &str) -> bool {
             | TerrainDef::TABLE
             | WeatherDef::TABLE
     )
+}
+
+/// Heads the preview of a thing of `table`.
+pub(super) fn heading(editor: &mut Editor, ui: &mut Ui, table: &str) {
+    if table == SkillDef::TABLE {
+        editor.views.preview.skill_face.heading(ui);
+    } else {
+        shell::preview_heading(ui);
+    }
 }
 
 /// The row as the game shows it, beside its form: the actor, item or quest card it stands for, a
@@ -167,8 +179,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     }
 }
 
-/// A status effect on one actor of the designer's choosing, applied and removed at a press, in a
-/// game world that plays the effect out for real.
+/// A status effect on one actor of the designer's choosing, put on, held and taken off over and
+/// over in a game world that plays it out for real.
 fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         not_shown(editor, ui, key);
@@ -199,30 +211,18 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
                     }
                 }
             });
-        let label = if state.status_off {
-            "Put it on"
-        } else {
-            "Take it off"
-        };
-        if controls::button(ui, label).clicked() {
-            state.status_off = !state.status_off;
-        }
     });
     let Some(body) = content.by_path::<BodyDef>(&chosen) else {
         ui.label(theme::warn("Pick a body to show the status on"));
         return;
     };
-    let scene = Scene::Live(Scenario::Status {
-        body,
-        effect,
-        applied: !state.status_off,
-    });
+    let scene = Scene::Live(Scenario::Status { body, effect });
     stage::show(editor, ui, &format!("status_effect/{key}"), scene);
     reads::status(ui, &content, effect);
 }
 
-/// A skill used on a loop by a character set up to use it, at whatever it targets, in a game
-/// world that plays each use out for real.
+/// A skill as its card, or used on a loop by a character set up to use it, at whatever it targets,
+/// in a game world that plays each use out for real.
 fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         not_shown(editor, ui, key);
@@ -232,11 +232,21 @@ fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
         not_shown(editor, ui, key);
         return;
     };
-    let scene = Scene::Live(Scenario::Skill { skill });
-    if let Some(shown) = stage::show(editor, ui, &format!("skill/{key}"), scene)
-        && let Some(report) = shown.report
-    {
-        ui.label(theme::muted(report).size(12.0));
+    match editor.views.preview.skill_face {
+        PreviewFace::Card => {
+            let material = skill::card::style_of(&content, skill).material;
+            card_on_stage(editor, ui, &material, |ui, images| {
+                let look = CardLook {
+                    closable: false,
+                    ..CardLook::PINNED
+                };
+                skill::card::show_to_nobody(ui, images, &content, skill, look);
+            });
+        }
+        PreviewFace::Model => {
+            let scene = Scene::Live(Scenario::Skill { skill });
+            stage::show(editor, ui, &format!("skill/{key}"), scene);
+        }
     }
     reads::skill(ui, &content, skill);
 }
@@ -249,26 +259,16 @@ fn draw_preview(
     (key, loaded): (&str, &str),
     pose: &Pose,
 ) {
-    let ctx = ui.ctx().clone();
     let Some(content) = editor.loaded() else {
         return;
     };
     if table == QuestDef::TABLE {
-        let Editor { project, form, .. } = &mut *editor;
-        let FormState {
-            thumbnails, staged, ..
-        } = form;
-        let mut images = ProjectImages {
-            ctx: &ctx,
-            files: &project.as_ref().expect("a project").files,
-            thumbnails,
-        };
         let Some(quest) = content.by_path::<QuestDef>(loaded) else {
             return;
         };
         let material = quest::card::style_of(&content, quest).material;
-        styles::on_stage(staged, ui, &material, |ui| {
-            quest_card(ui, &mut images, &content, loaded);
+        card_on_stage(editor, ui, &material, |ui, images| {
+            quest_card(ui, images, &content, loaded);
         });
         return;
     }
@@ -298,7 +298,7 @@ fn draw_preview(
         .preview
         .stages
         .remove(&view_key)
-        .unwrap_or_else(|| StageState::framing_body(model.hitbox()));
+        .unwrap_or_else(|| StageState::framing_body(model.hitbox(), model.hovers()));
     let width = ui.available_width();
     let turntable = view_stage::turntable(
         editor,
@@ -314,7 +314,7 @@ fn draw_preview(
     };
     if let Some(plate) = &dressed.plate {
         plate::draw_label(
-            ui,
+            &mut turntable.over(ui),
             turntable.rect.center_top() + Vec2::new(0.0, 28.0),
             plate,
         );
@@ -327,6 +327,26 @@ fn draw_preview(
         vec![standing],
         view_stage::StageLight::default(),
     );
+}
+
+/// Draws a card finished in `material` on the stage the game shows cards on.
+fn card_on_stage(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    material: &CardMaterial,
+    card: impl FnOnce(&mut Ui, &mut ProjectImages),
+) {
+    let ctx = ui.ctx().clone();
+    let Editor { project, form, .. } = &mut *editor;
+    let FormState {
+        thumbnails, staged, ..
+    } = form;
+    let mut images = ProjectImages {
+        ctx: &ctx,
+        files: &project.as_ref().expect("a project").files,
+        thumbnails,
+    };
+    styles::on_stage(staged, ui, material, |ui| card(ui, &mut images));
 }
 
 /// How the row's actor stands on the stage: its appearance, what it wears in each slot and shows

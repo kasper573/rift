@@ -24,7 +24,7 @@ use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::names::title_of_file;
 use crate::row_form::preview::starting_body;
-use crate::stage::{self, PosedActor, PosedScene, PosedVfx, Scene};
+use crate::stage::{self, PosedActor, PosedScene, PosedVfx};
 use crate::views::area::camera::OrbitCamera;
 use crate::views::area::viewport::PlayedOn;
 use crate::views::not_shown;
@@ -131,7 +131,7 @@ impl PlayedOnKind {
         model: Option<BodyId>,
         ground: Ground,
     ) -> (PosedScene, PlayedOn, Option<PlacedShape>) {
-        let center = stage::center(content);
+        let center = view_stage::center();
         let model = model.or_else(|| content.table::<BodyDef>().ids().next());
         let mut posed = PosedScene::default();
         let mut footprint = None;
@@ -175,7 +175,7 @@ impl PlayedOnKind {
     /// Where an effect that plays on such a thing is seen from up close. A camera looks at a point
     /// of the ground, so one with a body's `MIDDLE` in the middle of its picture looks at the ground
     /// its line of sight meets behind it.
-    pub(crate) fn camera(self, content: &Content) -> OrbitCamera {
+    pub(crate) fn camera(self) -> OrbitCamera {
         let (reach, along, over) = match self {
             PlayedOnKind::Path => (REACH_OF_A_PATH, Meters(APART.0 / 2.0), MIDDLE),
             PlayedOnKind::Ground => (REACH_OF_GROUND, Meters(0.0), Meters(0.0)),
@@ -187,7 +187,7 @@ impl PlayedOnKind {
         let (sin, cos) = framing.yaw.0.sin_cos();
         let past = Offset::new(along.0 - behind * f64::from(sin), -behind * f64::from(cos));
         OrbitCamera {
-            target: stage::center(content) + past,
+            target: view_stage::center() + past,
             pitch,
             ..framing
         }
@@ -340,7 +340,7 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         params,
         at,
     });
-    let drawn = stage::show(editor, ui, &format!("vfx/{key}"), Scene::Posed(posed));
+    let drawn = stage::show_seen_from(editor, ui, &format!("vfx/{key}"), posed, on.camera());
     let views = &mut editor.views.vfx;
     let view = views.pages.entry(key.to_owned()).or_default();
     ui.horizontal(|ui| {

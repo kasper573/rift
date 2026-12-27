@@ -747,7 +747,7 @@ impl<'a, 'w> Wayfinder<'a, 'w> {
         Some(match mount::travels(content, world, entity) {
             // No mount goes up a climb that is climbed.
             Some(Travels::Riding) => afoot(false, false),
-            Some(Travels::Flying { .. }) => Wayfinder::Borne(area.walk_for(false, true)),
+            Some(Travels::Flying(_)) => Wayfinder::Borne(area.walk_for(false, true)),
             Some(Travels::Floating { draught }) => Wayfinder::Borne(area.afloat(draught)?),
             None if airborne(world, entity) => {
                 Wayfinder::Borne(area.walk_for(area::wild(world, entity), true))
@@ -801,7 +801,7 @@ fn climbs(content: &Content, world: &World, entity: Entity) -> bool {
 /// that flies.
 pub fn aloft(content: &Content, world: &World, entity: Entity) -> bool {
     match mount::travels(content, world, entity) {
-        Some(travels) => matches!(travels, Travels::Flying { .. }),
+        Some(travels) => matches!(travels, Travels::Flying(_)),
         None => airborne(world, entity),
     }
 }

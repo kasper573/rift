@@ -17,6 +17,7 @@ pub mod module;
 pub mod numbered;
 pub mod object;
 pub mod place;
+pub mod practice;
 pub mod prop;
 pub mod query;
 pub mod rain;
@@ -143,6 +144,7 @@ use crate::systems::way::{Way, WayId};
 use automatic::{AutomaticPiece, LaidAutomatic};
 use group::{FlattenAt, FlattenError, FlattenedOnto, SceneOf};
 use lighting::MAX_LIGHTS;
+use practice::{PRACTICE_SIZE, PracticeGround};
 use prop::{MAX_PROPS, PropLight};
 use scene::{SCENE, SCENE_FILE, scene_file};
 
@@ -382,6 +384,16 @@ pub struct ReliefLimits {
 }
 
 impl ReliefLimits {
+    /// Ground between them, made smooth where no tile says.
+    fn relief(&self) -> Relief {
+        Relief {
+            lowest: self.lowest,
+            highest: self.highest,
+            detail: 0,
+            roughness: 0,
+        }
+    }
+
     fn check(&self, pointer: &str, cx: &mut RowCheck) {
         let holds_zero = self.lowest.0 <= 0.0 && self.highest.0 >= 0.0;
         if !holds_zero || self.highest.0 <= self.lowest.0 {
@@ -535,10 +547,9 @@ impl AreaDef {
     /// How its ground's heights stand, made ones among them.
     pub fn relief(&self) -> Relief {
         Relief {
-            lowest: self.relief.lowest,
-            highest: self.relief.highest,
             detail: self.made.detail,
             roughness: self.made.roughness,
+            ..self.relief.relief()
         }
     }
 
@@ -662,14 +673,14 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut G
     }
 }
 
-pub struct PlacedModules(pub Vec<Vec<Flattened>>);
+pub struct PlacedModules(pub Vec<Arc<[Flattened]>>);
 
 pub fn placed(content: &Content, area: AreaId) -> &[Flattened] {
     content
         .built::<PlacedModules>()
         .0
         .get(area.index())
-        .map_or(&[], Vec::as_slice)
+        .map_or(&[], |placed| placed)
 }
 
 pub fn modules(content: &Content, area: AreaId) -> impl Iterator<Item = &LaidModule> {
@@ -1535,6 +1546,7 @@ pub enum Pictured {
     Prop(prop::PropId),
     Stage,
     Liquid(LiquidId),
+    Weather(WeatherId),
     Terrain(TerrainId, PicturedAir),
     Built(BuiltKind),
 }
@@ -1600,8 +1612,8 @@ pub fn laying(content: &Content, liquid: LiquidId) -> impl Iterator<Item = AreaI
     })
 }
 
-/// The beds `liquid` is pictured over: every terrain of the areas that lay it, the home terrain
-/// when none does.
+/// The beds `liquid` is pictured over: every terrain of the areas that lay it, the tiles
+/// of the practice ground when none does.
 pub fn pictured_beds(content: &Content, liquid: LiquidId) -> Vec<TerrainId> {
     let mut beds = Vec::new();
     for area in laying(content, liquid) {
@@ -1615,17 +1627,11 @@ pub fn pictured_beds(content: &Content, liquid: LiquidId) -> Vec<TerrainId> {
         }
     }
     if beds.is_empty() {
-        beds.extend(home_terrain(content));
+        beds.extend(PracticeGround::of(content).map(|ground| ground.tiles[0]));
     }
     beds.truncate(MAX_TERRAINS);
     beds
 }
-
-/// The flat ground a prop or a rig is pictured on, of the game's home terrain.
-pub const PROP_STAGE: GroundSize = GroundSize {
-    width: 8,
-    height: 8,
-};
 
 /// The flat ground a terrain is pictured on with what grows on it: wide enough for its clumps and
 /// glades to show.
@@ -1643,6 +1649,52 @@ pub const BUILT_STAGE: GroundSize = GroundSize {
 
 /// How high the ground of a sample rises.
 const SAMPLE_RISE: Meters = Meters(1.5);
+/// How high the face is that a sample of steps goes up.
+pub const SAMPLE_FACE: Meters = Meters(3.0);
+/// How far south the face stands, in metres.
+const SAMPLE_FACE_AT: f64 = 12.0;
+
+/// How the ground of a sample rises from its south to its north.
+#[derive(Clone, Copy)]
+enum SampleRise {
+    Level,
+    Slope,
+    /// Steeply, for steps standing by themselves to go up over `run` of ground before it.
+    Face {
+        run: Meters,
+    },
+}
+
+impl SampleRise {
+    fn under(content: &Content, kind: BuiltKind) -> SampleRise {
+        match kind {
+            BuiltKind::Wall(_) | BuiltKind::Building(_) => SampleRise::Level,
+            BuiltKind::Floor(_) => SampleRise::Slope,
+            BuiltKind::Way(way) => {
+                let def = way.get(content);
+                let steps = def.steps.as_ref().filter(|_| def.is_steps());
+                steps.map_or(SampleRise::Slope, |steps| SampleRise::Face {
+                    run: if steps.climbed.is_some() {
+                        Meters(0.4)
+                    } else {
+                        Meters(SAMPLE_FACE.0 * 1.5)
+                    },
+                })
+            }
+        }
+    }
+
+    fn at(self, south: f64) -> Meters {
+        match self {
+            SampleRise::Level => Meters(0.0),
+            SampleRise::Slope => Meters(SAMPLE_RISE.0 * ((16.0 - south) / 8.0).clamp(0.0, 1.0)),
+            SampleRise::Face { .. } => {
+                let samples = f64::from(SAMPLES_PER_METER);
+                Meters(SAMPLE_FACE.0 * ((SAMPLE_FACE_AT - south) * samples).clamp(0.0, 1.0))
+            }
+        }
+    }
+}
 
 /// The flat ground a saved group is worked on and pictured on, far wider than a group reaches.
 pub const GROUP_STAGE: GroundSize = GroundSize {
@@ -1689,33 +1741,40 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,
     };
+    let practice = PracticeGround::of(content);
     let (ground, flattening) = match pictured {
         Pictured::Area(id) => {
             return picture_of(content, content.table::<AreaDef>().get(id)?, kept);
         }
+        Pictured::Stage => {
+            return picture(content, Pictured::Area(practice?.area), kept);
+        }
         Pictured::Group(id) => {
-            let size = GROUP_STAGE;
             let ground = Ground {
-                size,
-                steepest_walk: UPRIGHT,
-                terrains: vec![home_terrain(content)?],
-                liquids: Vec::new(),
-                made_terrains: MadeTerrains::default(),
-                heights: Heightfield::flat(size, Relief::default()),
-                paint: PaintMap::plain(size),
-                liquid: LiquidSurface::dry(size, Relief::default()),
-                liquid_map: LiquidMap::plain(size),
-                floored: None,
-                rain: RainMap::everywhere(size),
-                warmth: WarmthMap::climates(size),
-                light: AreaLight::day(),
-                weather: WeatherDef::always(Weather::breezy()),
-                air: None,
-                left_out: Vec::new(),
+                paint: practice::tiled(GROUP_STAGE),
+                ..Ground::flat(GROUP_STAGE, practice?.tiles.to_vec())
             };
             let flattening = group::flatten_group(content, id, GROUP_FOOT, keep, &mut errors);
             let laid = flattening.modules.iter().map(|placed| &placed.module);
             (ground.with_laid(content, laid), flattening)
+        }
+        Pictured::Weather(id) => {
+            let mut ground = Ground {
+                paint: practice::tiled(PRACTICE_SIZE),
+                ..Ground::flat(PRACTICE_SIZE, practice?.tiles.to_vec())
+            };
+            if let Some(under) = content
+                .table::<AreaDef>()
+                .rows()
+                .find(|area| area.weather == id)
+            {
+                ground.light = under.light.clone();
+            }
+            ground.weather = id.get(content).clone();
+            (
+                ground,
+                group::flatten_kept(content, &[], stage(PRACTICE_SIZE), keep, &mut errors),
+            )
         }
         Pictured::Liquid(liquid) => {
             let def = content.table::<LiquidDef>().get(liquid)?;
@@ -1735,12 +1794,8 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             let clarity = def.clarity;
             let band = PICTURED_BED.0 as u32 * SAMPLES_PER_METER;
             let last = beds.len().saturating_sub(1) as u32;
-            let ground = Ground {
-                size,
-                steepest_walk: UPRIGHT,
-                terrains: beds,
+            let mut ground = Ground {
                 liquids: vec![liquid],
-                made_terrains: MadeTerrains::default(),
                 heights: Heightfield::from_fn(size, relief, |column, _| {
                     let out = f64::from(column) / f64::from(SAMPLES_PER_METER) - PICTURED_SHORE.0;
                     if out < 0.0 {
@@ -1751,55 +1806,30 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 }),
                 paint: PaintMap::from_fn(size, |_, row| (row / band).min(last) as u8),
                 liquid: LiquidSurface::from_fn(size, relief, |_, _| Meters(0.0)),
-                liquid_map: LiquidMap::plain(size),
-                floored: None,
-                rain: RainMap::everywhere(size),
-                warmth: WarmthMap::climates(size),
-                light: lit_as.map_or_else(AreaLight::day, |area| area.light.clone()),
-                weather: lit_as.map_or_else(
-                    || WeatherDef::always(Weather::breezy()),
-                    |area| area.weather.get(content).clone(),
-                ),
-                air: lit_as.and_then(|area| area.air),
-                left_out: Vec::new(),
+                ..Ground::flat(size, beds)
             };
+            if let Some(area) = lit_as {
+                ground.lit_as(content, area);
+                ground.air = area.air;
+            }
             (
                 ground,
                 group::flatten_kept(content, &[], stage(size), keep, &mut errors),
             )
         }
         Pictured::Terrain(terrain, air) => {
-            let lit_as = painting(content, terrain)
-                .chain([content.built::<GameSettings>().start.area])
-                .find_map(|area| content.table::<AreaDef>().get(area));
-            let weather = lit_as.map_or_else(
-                || WeatherDef::always(Weather::breezy()),
-                |area| area.weather.get(content).clone(),
-            );
-            let air = match air {
+            let mut ground = Ground::flat(TERRAIN_STAGE, vec![terrain]);
+            if let Some(area) =
+                painting(content, terrain).find_map(|area| content.table::<AreaDef>().get(area))
+            {
+                ground.lit_as(content, area);
+            }
+            ground.air = match air {
                 PicturedAir::Mild => None,
-                PicturedAir::Freezing => weather.snow.as_ref().map(|snow| Air {
+                PicturedAir::Freezing => ground.weather.snow.as_ref().map(|snow| Air {
                     warmth: Celsius(snow.below.0 - 1.0),
                     lapse: Celsius(0.0),
                 }),
-            };
-            let ground = Ground {
-                size: TERRAIN_STAGE,
-                steepest_walk: UPRIGHT,
-                terrains: vec![terrain],
-                liquids: Vec::new(),
-                made_terrains: MadeTerrains::default(),
-                heights: Heightfield::flat(TERRAIN_STAGE, Relief::default()),
-                paint: PaintMap::plain(TERRAIN_STAGE),
-                liquid: LiquidSurface::dry(TERRAIN_STAGE, Relief::default()),
-                liquid_map: LiquidMap::plain(TERRAIN_STAGE),
-                floored: None,
-                rain: RainMap::everywhere(TERRAIN_STAGE),
-                warmth: WarmthMap::climates(TERRAIN_STAGE),
-                light: lit_as.map_or_else(AreaLight::day, |area| area.light.clone()),
-                weather,
-                air,
-                left_out: Vec::new(),
             };
             (
                 ground,
@@ -1807,7 +1837,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             )
         }
         Pictured::Built(kind) => {
-            let slopes = matches!(kind, BuiltKind::Floor(_) | BuiltKind::Way(_));
+            let rises = SampleRise::under(content, kind);
             let relief = Relief {
                 lowest: Meters(-4.0),
                 highest: Meters(8.0),
@@ -1815,62 +1845,29 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 roughness: 0,
             };
             let ground = Ground {
-                size: BUILT_STAGE,
-                steepest_walk: UPRIGHT,
-                terrains: vec![home_terrain(content)?],
-                liquids: Vec::new(),
-                made_terrains: MadeTerrains::default(),
                 heights: Heightfield::from_fn(BUILT_STAGE, relief, |_, row| {
                     let south = f64::from(row) / f64::from(SAMPLES_PER_METER);
-                    let up = ((16.0 - south) / 8.0).clamp(0.0, 1.0);
-                    Meters(if slopes { SAMPLE_RISE.0 * up } else { 0.0 })
+                    rises.at(south)
                 }),
-                paint: PaintMap::plain(BUILT_STAGE),
+                paint: practice::tiled(BUILT_STAGE),
                 liquid: LiquidSurface::dry(BUILT_STAGE, relief),
-                liquid_map: LiquidMap::plain(BUILT_STAGE),
-                floored: None,
-                rain: RainMap::everywhere(BUILT_STAGE),
-                warmth: WarmthMap::climates(BUILT_STAGE),
-                light: AreaLight::day(),
-                weather: WeatherDef::always(Weather::breezy()),
-                air: None,
-                left_out: Vec::new(),
+                ..Ground::flat(BUILT_STAGE, practice?.tiles.to_vec())
             };
-            let sample = [scene::SceneNode::module(sample_of(kind))];
+            let sample = [scene::SceneNode::module(sample_of(content, kind))];
             let onto = stage(BUILT_STAGE);
             let flattening = group::flatten_kept(content, &sample, onto, keep, &mut errors);
             let laid = flattening.modules.iter().map(|placed| &placed.module);
             (ground.with_laid(content, laid), flattening)
         }
-        Pictured::Prop(_) | Pictured::Stage => {
+        Pictured::Prop(id) => {
             let ground = Ground {
-                size: PROP_STAGE,
-                steepest_walk: UPRIGHT,
-                terrains: vec![home_terrain(content)?],
-                liquids: Vec::new(),
-                made_terrains: MadeTerrains::default(),
-                heights: Heightfield::flat(PROP_STAGE, Relief::default()),
-                paint: PaintMap::plain(PROP_STAGE),
-                liquid: LiquidSurface::dry(PROP_STAGE, Relief::default()),
-                liquid_map: LiquidMap::plain(PROP_STAGE),
-                floored: None,
-                rain: RainMap::everywhere(PROP_STAGE),
-                warmth: WarmthMap::climates(PROP_STAGE),
-                light: AreaLight::day(),
-                weather: WeatherDef::always(Weather::breezy()),
-                air: None,
-                left_out: Vec::new(),
+                paint: practice::tiled(PRACTICE_SIZE),
+                ..Ground::flat(PRACTICE_SIZE, practice?.tiles.to_vec())
             };
-            let standing = match pictured {
-                Pictured::Prop(id) => Some(Thing::of(id, PROP_STAGE.bounds().center())),
-                _ => None,
-            };
-            let placed = standing.as_ref().and_then(Thing::placed);
-            let nodes: Vec<scene::SceneNode> = (standing.map(AreaModule::Thing))
-                .map(scene::SceneNode::module)
-                .into_iter()
-                .collect();
-            let onto = stage(PROP_STAGE);
+            let standing = Thing::of(id, PRACTICE_SIZE.bounds().center());
+            let placed = standing.placed();
+            let nodes = [scene::SceneNode::module(AreaModule::Thing(standing))];
+            let onto = stage(PRACTICE_SIZE);
             let mut flattening = group::flatten_kept(content, &nodes, onto, keep, &mut errors);
             // What a prop is used for shows in play alone: its picture is of how it stands.
             for flattened in &mut flattening.modules {
@@ -1926,7 +1923,7 @@ fn stood_on(
 
 /// A piece of what `kind` builds, in the middle of its stage: a wall round a corner, a floor out
 /// over a slope, a way that bends up it, or a house of two storeys with its door in front.
-fn sample_of(kind: BuiltKind) -> AreaModule {
+fn sample_of(content: &Content, kind: BuiltKind) -> AreaModule {
     let points = |points: &[(f64, f64)]| -> Vec<Pos<Meters>> {
         points.iter().map(|&(x, y)| Pos::new(x, y)).collect()
     };
@@ -1948,7 +1945,12 @@ fn sample_of(kind: BuiltKind) -> AreaModule {
         BuiltKind::Way(way) => AreaModule::Way(Way {
             name: None,
             way,
-            points: points(&[(8.0, 17.0), (13.0, 15.0), (12.0, 6.0)]),
+            points: match SampleRise::under(content, kind) {
+                SampleRise::Face { run } => {
+                    points(&[(12.0, SAMPLE_FACE_AT + run.0), (12.0, SAMPLE_FACE_AT)])
+                }
+                _ => points(&[(8.0, 17.0), (13.0, 15.0), (12.0, 6.0)]),
+            },
             width: None,
             storeys: [Storey::GROUND; 2],
             left_out: Vec::new(),
@@ -1986,18 +1988,6 @@ fn sample_of(kind: BuiltKind) -> AreaModule {
     }
 }
 
-/// The terrain the game begins on: what the initial spawn stands on, so a stage or a saved group's
-/// canvas looks like the game's own ground; any terrain when the spawn's area did not load.
-pub fn home_terrain(content: &Content) -> Option<TerrainId> {
-    let spawn = content.built::<GameSettings>().start;
-    let home = loaded(content, spawn.area).and_then(|area| {
-        area.terrains
-            .get(usize::from(area.laid().at(spawn.at)))
-            .copied()
-    });
-    home.or_else(|| content.ids::<TerrainDef>().next())
-}
-
 pub fn of(world: &World, entity: Entity) -> Option<&Area> {
     of_in(world.resource::<Content>(), world, entity)
 }
@@ -2009,7 +1999,8 @@ pub fn of_in<'c>(content: &'c Content, world: &World, entity: Entity) -> Option<
 
 fn flatten_all(loading: &mut Loading) {
     let content = loading.content();
-    let mut placed: Vec<Vec<Flattened>> = content.ids::<AreaDef>().map(|_| Vec::new()).collect();
+    let mut placed: Vec<Arc<[Flattened]>> =
+        content.ids::<AreaDef>().map(|_| Arc::default()).collect();
     // What is wrong in a group's file is told there once, however many copies there are of it.
     let mut told: BTreeSet<(String, String)> = BTreeSet::new();
     let mut tell = |loading: &mut Loading, (file, pointer): (String, String), problem| {
@@ -2074,7 +2065,7 @@ fn flatten_all(loading: &mut Loading) {
                 error.problem,
             );
         }
-        placed[id.index()] = flattening.modules;
+        placed[id.index()] = flattening.modules.into();
     }
     loading.built(PlacedModules(placed));
 }
@@ -2162,7 +2153,7 @@ fn build_all(loading: &mut Loading) {
     let mut areas: Vec<Option<Arc<Area>>> = content.ids::<AreaDef>().map(|_| None).collect();
     // An area that can't be built still places what its scene lays, which the rules about what
     // an area holds judge it by.
-    let mut stood: Vec<Vec<Flattened>> = content.built::<PlacedModules>().0.clone();
+    let mut stood: Vec<Arc<[Flattened]>> = content.built::<PlacedModules>().0.clone();
     let mut rechecked: Vec<Rechecked> = areas.iter().map(|_| Rechecked::Whole).collect();
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
     let bodies = Bodies::of(&content);
@@ -2238,7 +2229,7 @@ fn build_all(loading: &mut Loading) {
             loading.json_error(&scene, &error.pointer, error.problem);
         }
         areas[id.index()] = Some(Arc::new(area));
-        stood[id.index()] = modules;
+        stood[id.index()] = modules.into();
     }
     for (id, _) in loading.rows::<GroupDef>(&content) {
         let alone = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut Vec::new());
@@ -2551,6 +2542,34 @@ pub(super) struct Ground {
 }
 
 impl Ground {
+    /// Level ground of `size` painted all over with the first of `terrains`, in broad daylight.
+    fn flat(size: GroundSize, terrains: Vec<TerrainId>) -> Ground {
+        Ground {
+            size,
+            steepest_walk: UPRIGHT,
+            terrains,
+            liquids: Vec::new(),
+            made_terrains: MadeTerrains::default(),
+            floored: None,
+            heights: Heightfield::flat(size, Relief::default()),
+            paint: PaintMap::plain(size),
+            liquid: LiquidSurface::dry(size, Relief::default()),
+            liquid_map: LiquidMap::plain(size),
+            rain: RainMap::everywhere(size),
+            warmth: WarmthMap::climates(size),
+            light: AreaLight::day(),
+            weather: WeatherDef::always(Weather::breezy()),
+            air: None,
+            left_out: Vec::new(),
+        }
+    }
+
+    /// Lies in the light of `area` and under its whole weather.
+    fn lit_as(&mut self, content: &Content, area: &AreaDef) {
+        self.light = area.light.clone();
+        self.weather = area.weather.get(content).clone();
+    }
+
     /// The ground with what `modules` lay on it worked in: levelled and graded by the floors, the
     /// ways and the buildings, and painted with their terrains.
     fn with_laid<'a>(

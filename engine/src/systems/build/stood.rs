@@ -13,7 +13,6 @@ use super::building::{
 };
 use super::climb::{self, Climb, LaidClimb};
 use super::laid::LaidShape;
-use super::laid::yaw_along;
 use super::look::StepsLook;
 use super::outline::{self, Shell};
 use super::{
@@ -1100,7 +1099,7 @@ impl PlannedFlight {
             up.map(|(up, share)| PlannedLength {
                 piece,
                 at: self.foot + self.way * (self.run * share),
-                yaw: yaw_along(Offset::new(self.way.x, self.way.y)),
+                yaw: climb::yaw_up(Offset::new(self.way.x, self.way.y)),
                 up,
             })
             .collect(),

@@ -52,8 +52,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
         .drag
         .as_ref()
         .map_or_else(|| row.footprint.clone(), |drag| drag.footprint.clone());
+    let over = turntable.over(ui);
     draw_footprint(
-        &ui.painter_at(turntable.rect),
+        over.painter(),
         &turntable.canvas,
         &footprint,
         stage::center(),
@@ -72,9 +73,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
         if shown::probed(ui.ctx()) {
             preview.pieces = pieces_in_sight(editor, key, &turntable);
         }
-        pick_piece(editor, ui, key, &turntable);
+        pick_piece(editor, &over, key, &turntable);
     } else {
-        preview.handles = place_effects(editor, ui, key, row, &turntable);
+        preview.handles = place_effects(editor, &over, key, row, &turntable);
     }
     shown::preview(ui.ctx(), preview);
     let content = editor

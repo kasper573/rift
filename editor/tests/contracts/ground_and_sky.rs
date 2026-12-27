@@ -8,6 +8,7 @@ use editor::lists;
 use editor::shown::ShownWay;
 use editor::tabs::EditorPage;
 use engine::core::content::{ContentFile, fields_file};
+use engine::core::math::Rgb;
 use engine::core::units::{Celsius, Seconds};
 use engine::systems::area::terrain::TerrainDef;
 use engine::systems::area::weather::{SpellLength, WeatherDef};
@@ -346,6 +347,14 @@ fn a_part_added_by_name_shows_on_its_page_and_starts_as_something_the_game_takes
     assert!(
         matches!(rain, RainOn::Hisses { .. }),
         "the choice is taken as it started: {rain:?}"
+    );
+
+    add_part(&mut page, &mut editor, "Glows");
+    let glow = read::<LiquidDef>(&mut editor, POND).glow.expect("a glow");
+    let Rgb([red, green, blue]) = glow.color;
+    assert!(
+        red < green && green < blue,
+        "a blue pond glows blue, not white: {glow:?}"
     );
 }
 

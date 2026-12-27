@@ -3,9 +3,10 @@
 
 use std::collections::HashSet;
 
+use engine::core::math::Rgb;
 use engine::core::units::{Meters, Seconds};
 use engine::core::vfx::{VfxDef, VfxId};
-use engine::systems::liquid::{HISSES_ON, LiquidDef, RainOn, Underfoot};
+use engine::systems::liquid::{HISSES_ON, LiquidDef, LiquidGlow, RainOn, Underfoot};
 use engine::{field, field_name, field_names};
 use serde_json::{Map, Value};
 use ui::egui::Ui;
@@ -18,7 +19,7 @@ use crate::project::Project;
 use crate::schema;
 use crate::views::own_row::OwnRow;
 
-pub(super) fn terms(laid: Option<&LaidFields>) -> PageTerms {
+pub(super) fn terms(project: &Project, liquid: &Value, laid: Option<&LaidFields>) -> PageTerms {
     let underfoot = field!(LiquidDef, underfoot);
     let walked_on = laid.is_some_and(|laid| laid.is_own(underfoot) || laid.is_of_base(underfoot));
     PageTerms {
@@ -28,6 +29,7 @@ pub(super) fn terms(laid: Option<&LaidFields>) -> PageTerms {
         hidden: HashSet::from([field_name!(LiquidDef, underfoot)]),
         drawn: vec![(field_name!(LiquidDef, wading), wading)],
         settles: Some(hisses_from_the_start),
+        begins: glow_from_the_start(project, liquid).into_iter().collect(),
         ..PageTerms::default()
     }
 }
@@ -41,6 +43,29 @@ const ADDED_OR_WADED: &[&str] = field_names!(
     LiquidDef, viscosity, flow, glow, gives, sounds, rain, snow, floats, freezes, footstep, wading,
     ripples
 );
+
+/// How bright a liquid first told to glow shines, against a white surface in full daylight.
+const GLOWS_AT: f32 = 0.25;
+
+/// The glow a liquid is first given, by its pointer: of the hue of its depths at its brightest,
+/// as a white one would hide the liquid under it.
+fn glow_from_the_start(project: &Project, liquid: &Value) -> Option<(String, Value)> {
+    let reader = project.reader();
+    let depths = reader.from_json::<Rgb>(liquid.pointer(field!(LiquidDef, color))?);
+    let depths = depths.ok()?.color().to_linear();
+    let strongest = depths.red.max(depths.green).max(depths.blue);
+    let color = if strongest > 0.0 {
+        Rgb::nearest((depths / strongest).into())
+    } else {
+        Rgb::WHITE
+    };
+    let glow = LiquidGlow {
+        color,
+        strength: GLOWS_AT,
+    };
+    let at = field!(LiquidDef, glow).to_owned();
+    Some((at, reader.to_json(&glow).ok()?))
+}
 
 /// How often a drop hisses off each patch of a liquid first told to hiss, and how wide those
 /// patches are: its designer sets them from there.

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
-use ui::egui::Ui;
+use ui::egui::{Rect, Ui, Vec2};
 
 use crate::project::Project;
 
@@ -20,6 +20,15 @@ pub(crate) struct EntryTerms {
     pub fresh: fn(&FormCx, &str) -> Value,
     /// Draws the entry under that key, at that place.
     pub draws: fn(&mut Ui, &mut FormCx, &str, &mut Value, &str) -> FormChange,
+}
+
+/// Draws what is floated beside a part of the page in the room it has there.
+pub(crate) type DrawsFloated = dyn Fn(&mut Ui, &FormCx, Rect) + Send + Sync;
+
+/// What shows a part of the page as the game will, floated at the right under the part's title.
+pub(crate) struct Floated {
+    pub size: Vec2,
+    pub draw: Box<DrawsFloated>,
 }
 
 /// How the page of a kind shows the fields of a thing as it stands.
@@ -49,6 +58,8 @@ pub(crate) struct PageTerms {
     /// What stands at the head of a field's card, over what it holds, which may change the whole
     /// thing.
     pub heads: Vec<(&'static str, DrawsField)>,
+    /// What floats beside the fields of a part, by the part's pointer.
+    pub floated: HashMap<String, Floated>,
     pub entries: Vec<(&'static str, EntryTerms)>,
     /// What a field is called for the thing as it stands, where its type calls it something else.
     pub called: HashMap<&'static str, &'static str>,

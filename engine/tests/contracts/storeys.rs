@@ -1165,6 +1165,17 @@ fn a_house_takes_a_ladder_for_its_stairs_and_what_is_set_upstairs_stands_on_the_
     for (rise, lift) in set.iter().zip([0.0, 0.25]) {
         assert!((rise - floor - lift).abs() < 1e-6, "{rise} over {floor}");
     }
+    let up_the_tower =
+        |prop: &&PropPlacement| (TOWER.x - 0.1..=TOWER.x).contains(&prop.at.x) && prop.at.y == 10.0;
+    let lengths: Vec<f32> = (town.placed_props())
+        .filter(up_the_tower)
+        .map(|prop| prop.yaw.0)
+        .collect();
+    assert!(!lengths.is_empty());
+    assert!(
+        lengths.iter().all(|yaw| (yaw - 90.0).abs() < 1e-3),
+        "a ladder up to the east stands across the way, its front to the west: {lengths:?}"
+    );
     assert!(
         walks(&mut sim, player, StoreyPos::new(UPSTAIRS, UP)),
         "the ladder is climbed: at {:?}",

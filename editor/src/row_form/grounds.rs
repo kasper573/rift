@@ -257,7 +257,7 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &
     );
     let mut stood = None;
     if let Some(turntable) = turntable {
-        let painter = ui.painter_at(turntable.rect);
+        let painter = turntable.over(ui).painter().clone();
         let font = egui::FontId::proportional(11.5);
         for (band, bed) in beds.iter().enumerate() {
             let at = Pos::new(PICTURED_SHORE.0 / 2.0, (band as f64 + 0.5) * PICTURED_BED.0);

@@ -35,6 +35,8 @@ pub struct PanelState {
     pub(super) cut: Option<GroundSize>,
     pub(super) light_open: bool,
     pub(super) select_folded: bool,
+    /// The body shown waiting in every slot of character select, by its file.
+    pub(super) waits_as: Option<String>,
     pub(super) kept: area_told::KeptTold,
 }
 

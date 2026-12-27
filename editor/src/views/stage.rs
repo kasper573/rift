@@ -1,5 +1,5 @@
-//! A stage for one thing: the game's renderer drawing a flat patch of the home terrain with a
-//! prop or a rig on it, into a view's viewport, from an orbit camera that turns on its own until
+//! A stage for one thing: the game's renderer drawing the practice ground with a prop or a rig on
+//! it, into a view's viewport, from an orbit camera that turns on its own until
 //! the pointer takes it.
 
 use std::sync::Arc;
@@ -9,9 +9,10 @@ use engine::core::geometry::Capsule;
 use engine::core::math::{Offset, Pos};
 use engine::core::render::WorldPlace;
 use engine::core::units::{Degrees, HourOfDay, Meters, Radians};
+use engine::systems::area::practice::PRACTICE_SIZE;
 use engine::systems::area::scenery::Sources;
-use engine::systems::area::{self, Kept, PROP_STAGE, Picture, Pictured, Weather};
-use ui::egui::{self, Color32, Pos2, Rect, Stroke, Ui};
+use engine::systems::area::{self, Kept, Picture, Pictured, Weather};
+use ui::egui::{self, Color32, Pos2, Rect, Stroke, Ui, UiBuilder};
 use ui::{chip, ends, theme};
 
 use std::collections::BTreeMap;
@@ -31,6 +32,7 @@ use super::area::viewport::{
     AlwaysShows, Ghost, PlayedEffect, Request, StageClip, StageLayers, StandingActor, StandingProp,
 };
 use crate::app::Editor;
+use crate::stage::live::LiveShown;
 
 /// How fast a stage turns on its own.
 const TURN: Degrees = Degrees(24.0);
@@ -181,11 +183,11 @@ impl StageState {
         }
     }
 
-    /// A stage framing a body of `hitbox` whole, from its feet to its head.
-    pub fn framing_body(hitbox: Capsule) -> StageState {
+    /// A stage framing a body of `hitbox` whole, from its feet, `off` the ground, to its head.
+    pub fn framing_body(hitbox: Capsule, off: Meters) -> StageState {
         let half = hitbox.height.0 / 2.0;
         StageState::looking(OrbitCamera {
-            lift: Meters(half),
+            lift: Meters(half + off.0),
             ..framing(half.hypot(hitbox.radius.0) * ROUND_A_BODY)
         })
     }
@@ -209,6 +211,7 @@ pub struct Turntable {
     pub canvas: AreaCanvas,
     pub picture: Arc<Picture>,
     view_key: String,
+    whole: bool,
 }
 
 /// Draws `pictured` on the stage `view_key` keeps in `state` over `size`, or says why there is
@@ -225,20 +228,18 @@ pub fn turntable(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::CANVAS);
     let picture = editor.project.as_ref().and_then(|project| {
-        let content = project.content.clone()?;
+        let content = project.staged()?;
         state.picture(&content, project.generation, pictured)
     });
     let Some(picture) = picture else {
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "no terrain to stand on",
-            egui::FontId::proportional(13.0),
-            theme::MUTED,
-        );
+        let waits = match editor.loaded() {
+            Some(_) => "The game has no terrain to stand on",
+            None => "Loading the game…",
+        };
+        placeholder(&painter, rect, waits);
         return None;
     };
-    show_picture(editor, ui, &painter, rect, view_key);
+    let whole = show_picture(editor, ui, &painter, rect, view_key);
     let dt = ui.input(|i| i.stable_dt).min(0.1);
     let busy = camera::navigate(
         ui,
@@ -267,10 +268,22 @@ pub fn turntable(
         canvas,
         view_key: view_key.to_owned(),
         picture,
+        whole,
     })
 }
 
 impl Turntable {
+    /// Where a view draws what lies over the picture, out of sight and reach until the picture is
+    /// there.
+    pub fn over(&self, ui: &mut Ui) -> Ui {
+        let mut over = ui.new_child(UiBuilder::new().max_rect(self.rect));
+        over.set_clip_rect(ui.clip_rect().intersect(self.rect));
+        if !self.whole {
+            over.set_invisible();
+        }
+        over
+    }
+
     /// Asks for the picture with `cast` standing on it, lit as `lit` says.
     pub fn stand(self, editor: &mut Editor, ui: &Ui, cast: Vec<StandingActor>, lit: StageLight) {
         request(
@@ -285,6 +298,7 @@ impl Turntable {
                 effect: None,
                 prop: None,
                 lit,
+                live: None,
             },
         );
     }
@@ -300,6 +314,8 @@ pub struct StageShot {
     pub effect: Option<PlayedEffect>,
     pub prop: Option<Ghost>,
     pub lit: StageLight,
+    /// What a live world shows on the stage.
+    pub live: Option<LiveShown>,
 }
 
 /// The light a stage is drawn in: at an hour of the game's day, under a weather, each as its
@@ -325,7 +341,7 @@ pub fn standing(
     StandingActor {
         body,
         clip,
-        place: WorldPlace::at(center(), Meters(0.0)),
+        place: WorldPlace::at(center(), model.hovers()),
         held,
         crossed,
         props,
@@ -367,7 +383,7 @@ pub fn holding(body: BodyId, stance: Option<StanceId>) -> StageLayers {
 
 /// The middle of the stage, where what it shows stands.
 pub fn center() -> Pos<Meters> {
-    PROP_STAGE.bounds().center()
+    PRACTICE_SIZE.bounds().center()
 }
 
 /// A camera at the editor's pitch, looking at the middle of the stage from far enough to see a
@@ -387,29 +403,38 @@ pub fn spin(camera: &mut OrbitCamera, dt: f32) {
     camera.yaw = Radians(camera.yaw.0 + TURN.radians().0 * dt);
 }
 
-/// Draws the picture last rendered for `view_key` over `rect`, or says it is on its way.
+/// Draws the picture last rendered for `view_key` over `rect`, once it has shown all it is of,
+/// and says what it waits on until then. Whether the picture was drawn.
 pub(crate) fn show_picture(
     editor: &Editor,
     ui: &Ui,
     painter: &egui::Painter,
     rect: Rect,
     view_key: &str,
-) {
-    match editor.views.area.viewports.shown(view_key) {
-        Some(shown) => {
+) -> bool {
+    match editor.views.area.viewports.whole(view_key) {
+        Ok(shown) => {
             painter.image(shown.texture, rect, crate::thumbs::FULL_UV, Color32::WHITE);
+            true
         }
-        None => {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "standing the scenery…",
-                egui::FontId::proportional(13.0),
-                theme::MUTED,
-            );
+        Err(awaited) => {
+            placeholder(painter, rect, &format!("{awaited}…"));
             ui.ctx().request_repaint();
+            false
         }
     }
+}
+
+/// What stands in the room `rect` of a picture that isn't there yet: `words` for what it waits on.
+pub(crate) fn placeholder(painter: &egui::Painter, rect: Rect, words: &str) {
+    painter.rect_filled(rect, 4.0, Color32::BLACK);
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        words,
+        egui::FontId::proportional(14.0),
+        Color32::WHITE,
+    );
 }
 
 /// Asks the viewport `view_key` to draw `shot` at `rect`'s size next frame.
@@ -417,11 +442,17 @@ pub fn request(editor: &mut Editor, ui: &Ui, view_key: &str, rect: Rect, shot: S
     let pixels_per_point = ui.ctx().pixels_per_point();
     let size =
         [rect.width(), rect.height()].map(|side| (side * pixels_per_point).round().max(1.0) as u32);
-    ask(editor, view_key, size, shot);
+    ask(editor, view_key, (size, pixels_per_point), shot);
 }
 
-/// Asks the viewport `view_key` to draw `shot`, `size` pixels large, next frame.
-pub(crate) fn ask(editor: &mut Editor, view_key: &str, size: [u32; 2], shot: StageShot) {
+/// Asks the viewport `view_key` to draw `shot` next frame, `size` pixels large with so many to a
+/// point.
+pub(crate) fn ask(
+    editor: &mut Editor,
+    view_key: &str,
+    (size, pixels_per_point): ([u32; 2], f32),
+    shot: StageShot,
+) {
     let StageShot {
         camera,
         picture,
@@ -429,17 +460,20 @@ pub(crate) fn ask(editor: &mut Editor, view_key: &str, size: [u32; 2], shot: Sta
         effect,
         prop,
         lit,
+        live,
     } = shot;
     let Some(project) = editor.project.as_ref() else {
         return;
     };
-    let Some(content) = project.content.clone() else {
+    let Some(content) = project.staged() else {
         return;
     };
     let weather = lit.weather.unwrap_or(picture.area.weather.first());
     editor.views.area.viewports.request(Request {
         key: view_key.to_owned(),
         size,
+        pixels_per_point,
+        live,
         camera,
         transform: camera.transform(&picture.area.heights),
         weather,
