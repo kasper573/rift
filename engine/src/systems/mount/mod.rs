@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use strum::{EnumDiscriminants, IntoStaticStr, VariantArray};
 
 use crate::core::content::{
-    Content, ContentProblem, Loading, RowCheck, SchemaMark, fields_file, laid_as_group,
-    laid_as_value,
+    Content, ContentProblem, GameText, Loading, NameForms, RowCheck, SchemaMark, fields_file,
+    laid_as_group, laid_as_value,
 };
 use crate::core::math::Pos;
 use crate::core::script::{OwnerRow, RunnerKind, Scripts};
@@ -88,8 +88,14 @@ lasts "While ridden";
 pub struct Ridden {
     /// What the rider reads.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// Where the rider's feet are, and which way they face.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub seat: Point,
@@ -767,7 +773,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             MOUNT_RUNNER,
             RunnerSpec::at(ridden_site, |content, body| {
                 let ridden = body.id::<BodyDef>().get(content).ridden.as_ref()?;
-                Some(ridden.name.clone())
+                Some(ridden.name.to_string())
             })
             .starting_with_world()
             .standing(Stands::AsSubject)

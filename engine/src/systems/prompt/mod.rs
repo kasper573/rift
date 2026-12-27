@@ -11,7 +11,7 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, SchemaMark};
+use crate::core::content::{Content, GameText, SchemaMark};
 use crate::core::script::DialogueCamera;
 use crate::core::script::{
     Answer, Arrow, CLOSED, Compiler, DONE, EffectDef, EffectStep, REFUSED, ScriptFault, Value,
@@ -62,8 +62,7 @@ pub struct ItemPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub title: String,
+    pub title: GameText,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<ScriptText>,
     #[schemars(transform = SchemaMark::Count.with(true))]
@@ -102,7 +101,7 @@ impl EffectDef for ItemPrompt {
             };
             let spoken: Vec<_> = values.iter().map(|value| value(world, cx)).collect();
             let asked = Asked {
-                title: title.clone(),
+                title: title.to_string(),
                 text: text.as_ref().map(|text| text.said(&spoken)),
                 slots,
                 camera,

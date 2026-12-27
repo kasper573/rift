@@ -86,11 +86,11 @@ fn stat_rows(world: &World, content: &Content, held: &Traits) -> Vec<StatRow> {
     let entity = me.id();
     let stats = stat::effective_all(world, entity);
     let class = class::of(world, entity)
-        .map(|class| class.get(content).name.clone())
+        .map(|class| class.get(content).name.to_string())
         .unwrap_or_default();
     let name = me
         .get::<Name>()
-        .map(|name| name.name.clone())
+        .map(|name| name.name.to_string())
         .unwrap_or_default();
     let messages = messages::of(content);
     let words = &messages.stat;
@@ -110,7 +110,7 @@ fn stat_rows(world: &World, content: &Content, held: &Traits) -> Vec<StatRow> {
             let named = types
                 .map(|of| of.get(content))
                 .filter(|of| of.armor == lowers)
-                .map(|of| of.name.clone());
+                .map(|of| of.name.to_string());
             messages.interface.listed_words(named.collect())
         };
         match stat.kind {
@@ -239,7 +239,7 @@ fn resistances(ui: &mut Ui, world: &World, content: &Content, messages: &Message
         );
         return;
     }
-    rows.sort_by_key(|row| row.damage.map(|of| of.get(content).name.clone()));
+    rows.sort_by_key(|row| row.damage.map(|of| of.get(content).name.to_string()));
     for row in rows {
         let share = settings.clamped(row.sum);
         let (name, icon) = match row.damage {

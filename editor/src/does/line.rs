@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use engine::core::content::ThingRef;
+use engine::core::content::text::REF;
 use engine::core::text::{TextFx, TextInk, TextMotion, TextVoice};
 use engine::core::units::Millis;
 use engine::systems::dialogue::text::ScriptText;
@@ -31,6 +33,11 @@ pub enum LinePart {
         name: String,
         fx: Vec<TextFx>,
     },
+    /// A thing of the game, by its own name.
+    Thing {
+        thing: ThingRef,
+        fx: Vec<TextFx>,
+    },
 }
 
 /// A line as it is said: words in their styles, key caps and values, in order.
@@ -50,6 +57,7 @@ impl Line {
             .map(|run| match run {
                 TextRun::Words { text, fx } => LinePart::Words { text, fx },
                 TextRun::Key(action) => LinePart::Key(action),
+                TextRun::Thing { thing, fx } => LinePart::Thing { thing, fx },
                 TextRun::Filled { source, fx } => LinePart::Named {
                     name: source.trim_matches(['{', '}']).to_owned(),
                     fx,
@@ -79,13 +87,19 @@ impl Line {
                     name: name.clone(),
                     fx: cell.fx.clone(),
                 }),
+                CellIs::Thing(thing) => parts.push(LinePart::Thing {
+                    thing: thing.clone(),
+                    fx: cell.fx.clone(),
+                }),
                 CellIs::Key(action) => parts.push(LinePart::Key(*action)),
                 CellIs::Pause(seconds) => {
                     let pause = TextFx::PauseAfter(Millis(seconds * 1000.0));
                     match parts.last_mut() {
-                        Some(LinePart::Words { fx, .. } | LinePart::Named { fx, .. })
-                            if !fx.iter().any(|worn| same_sort(worn, &pause)) =>
-                        {
+                        Some(
+                            LinePart::Words { fx, .. }
+                            | LinePart::Named { fx, .. }
+                            | LinePart::Thing { fx, .. },
+                        ) if !fx.iter().any(|worn| same_sort(worn, &pause)) => {
                             fx.push(pause);
                         }
                         _ => parts.push(LinePart::Words {
@@ -120,6 +134,7 @@ impl Line {
                     (format!("<{KEY}>{action}</{KEY}>"), &[])
                 }
                 LinePart::Named { name, fx } => (format!("{{{name}}}"), fx),
+                LinePart::Thing { thing, fx } => (thing.written(), fx),
             };
             let mut pause = None;
             let mut tags = Vec::new();
@@ -214,6 +229,7 @@ struct Cell {
 enum CellIs {
     Letter(char),
     Named(String),
+    Thing(ThingRef),
     Key(InputAction),
     /// A pause of so many seconds.
     Pause(f32),
@@ -225,7 +241,10 @@ impl Cell {
     }
 
     fn wears(&self) -> bool {
-        matches!(self.is, CellIs::Letter(_) | CellIs::Named(_))
+        matches!(
+            self.is,
+            CellIs::Letter(_) | CellIs::Named(_) | CellIs::Thing(_)
+        )
     }
 }
 
@@ -247,6 +266,7 @@ fn cells(text: &str) -> Vec<Cell> {
                 return;
             }
             Typed::Named => CellIs::Named(stretch[1..stretch.len() - 1].to_owned()),
+            Typed::Thing(thing) => CellIs::Thing(thing),
             Typed::Key(action) => CellIs::Key(action),
             Typed::Pause(seconds) => CellIs::Pause(seconds),
         };
@@ -267,6 +287,8 @@ enum Typed {
     Tag,
     /// A value, by its name between braces.
     Named,
+    /// A thing of the game, by a reference to it.
+    Thing(ThingRef),
     Key(InputAction),
     /// A pause of so many seconds.
     Pause(f32),
@@ -309,6 +331,10 @@ fn walk<'t>(
             {
                 let seconds: f32 = seconds.trim().parse().unwrap_or_default();
                 see(whole(after), Typed::Pause(seconds), within);
+                rest = after;
+            }
+            Some((REF, named, after)) if let Ok(thing) = ThingRef::read(named) => {
+                see(whole(after), Typed::Thing(thing), within);
                 rest = after;
             }
             Some((KEY, action, after))
@@ -360,9 +386,9 @@ fn lettered(text: &str, wrap: f32, typed_in: bool) -> egui::text::LayoutJob {
             },
             Typed::Tag if !typed_in => hidden.clone(),
             Typed::Tag => mark.clone(),
-            // What stands between the tags is all of it that shows: the key, or how long the
-            // pause is.
-            Typed::Key(_) | Typed::Pause(_) => {
+            // What stands between the tags is all of it that shows: the thing, the key, or how long
+            // the pause is.
+            Typed::Thing(_) | Typed::Key(_) | Typed::Pause(_) => {
                 let opens = stretch.find('>').map_or(0, |end| end + 1);
                 let closes = stretch.rfind('<').unwrap_or(stretch.len());
                 let shown = egui::TextFormat {

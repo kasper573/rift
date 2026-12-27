@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use engine::core::content::files::part_file;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{
-    ContentFile, FolderReader, ImageRef, ModelRef, fields_file, parent_of,
+    ContentFile, FolderReader, GameText, ImageRef, ModelRef, fields_file, parent_of,
 };
 use engine::core::units::Millis;
 use engine::field;
@@ -565,7 +565,7 @@ impl ImportSheet {
                 .filter(|(joint, _)| names.contains(*joint))
             {
                 body.hands.push(BodyHand {
-                    name: name.to_owned(),
+                    name: name.into(),
                     at: Point::on(joint),
                     mirrored: joint == HAND_LEFT,
                     strap: None,
@@ -748,7 +748,7 @@ impl ImportSheet {
             }
             let pieces = body.wardrobe.entry(group.clone());
             let pieces = pieces.or_insert_with(|| WardrobeGroup {
-                label: String::new(),
+                label: GameText::default(),
                 covers: vec![BodyRegion::new(group.as_str())],
                 hides: Vec::new(),
                 pieces: Default::default(),

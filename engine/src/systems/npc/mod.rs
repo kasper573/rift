@@ -32,8 +32,8 @@ use ui::words;
 
 use crate::core::babble::Voice;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SchemaMark,
-    serial, written_id,
+    Content, ContentFile, ContentId, ContentProblem, GameText, Loading, NameForms, NamedContent,
+    RowCheck, SchemaMark, serial, written_id,
 };
 use crate::core::math::Rect;
 use crate::core::script::condition::CompiledCondition;
@@ -303,8 +303,14 @@ lasts "While alive";
 pub struct NpcDef {
     /// What players read over it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// Its body and what it wears.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub look: LookDef,
@@ -570,7 +576,7 @@ pub fn spawn(
         Attitude::Friendly,
         body::Body::default(),
         actor::Name {
-            name: row.name.to_owned(),
+            name: row.name.to_string(),
         },
     ));
     if row.voice.is_some() {

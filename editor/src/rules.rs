@@ -26,9 +26,11 @@ use serde_json::{Map, Value};
 use crate::app::Editor;
 use crate::forms;
 use crate::landing::PagePlace;
+use crate::mentions;
+use crate::moves;
 use crate::names::in_words;
 use crate::project::{ContentEdit, Project};
-use crate::rows::free_name;
+use crate::rows::{free_name, numbered_as};
 use crate::schema::{self, SchemaShapes};
 use crate::usages::ContentUsage;
 
@@ -67,7 +69,8 @@ pub(crate) fn one(table: &str) -> String {
 pub(crate) fn name_of(project: &Project, table: &str, word: &str) -> String {
     let named = place(project, table, word).and_then(|place| {
         let rules = project.files.json(RULES_FILE)?;
-        registry().shown_name(table, rules.pointer(&place.pointer)?)
+        let reader = project.reader();
+        registry().shown_name(reader.scope(), table, rules.pointer(&place.pointer)?)
     });
     named
         .filter(|name| !name.trim().is_empty())
@@ -111,7 +114,8 @@ pub(crate) fn name_among(project: &Project, table: &str, word: &str) -> String {
     format!("{name} · {}", told.unwrap_or_else(|| word.to_owned()))
 }
 
-/// Writes into `edit` a new row of `table` called `name`, which holds nothing more. Gives its word.
+/// Writes into `edit` a new row of `table` called `name`, as a box shows it, which holds nothing
+/// more. Gives its word.
 pub(crate) fn new_row(
     edit: &mut ContentEdit,
     project: &Project,
@@ -119,10 +123,11 @@ pub(crate) fn new_row(
     name: &str,
 ) -> Option<String> {
     let taken = project.reader().scope().paths_named(table).to_vec();
-    let word = word_for(name.trim(), &taken);
+    let written = mentions::written(project, name.trim(), "");
+    let word = word_for(&project.reader().scope().read_text(&written), &taken);
     let mut own = Map::new();
     if let Some(field) = registry().name_field(table) {
-        own.insert(field.to_owned(), Value::String(name.trim().to_owned()));
+        own.insert(field.to_owned(), Value::String(written));
     }
     let row = Worded {
         word: word.clone(),
@@ -238,8 +243,9 @@ pub(crate) fn title(table: &str) -> String {
 /// Adds a row called `name` at the end of `table`. Gives its path.
 pub(crate) fn add(editor: &mut Editor, table: &str, name: &str) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    unused(project, table, name, None)?;
-    let mut edit = ContentEdit::new(format!("New {} {name}", one(table)));
+    let called = mentions::read(project, name);
+    unused(project, table, &called, None)?;
+    let mut edit = ContentEdit::new(format!("New {} {called}", one(table)));
     let word = new_row(&mut edit, project, table, name).ok_or("the rules don't read")?;
     editor.try_apply(edit)?;
     Ok(path_of(table, &word))
@@ -259,17 +265,20 @@ fn unused(project: &Project, table: &str, name: &str, but: Option<&str>) -> Resu
     Ok(())
 }
 
-/// Calls the row at `path` `name`. Where players read its name its word stays, by which files and
+/// Calls the row at `path` `name`, as a box shows it. Where players read its name its word stays, by which files and
 /// saves know it; where its word is all it has, everything that names it follows.
 pub(crate) fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<(), String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let (table, word) = row_of(path).ok_or("it is no row of the rules")?;
+    let held = mentions::written_name(project, path).unwrap_or_default();
+    let written = mentions::written(project, name, &held);
+    let name = &*project.reader().scope().read_text(&written);
     unused(project, table, name, Some(word))?;
     let old = name_of(project, table, word);
     let mut edit = ContentEdit::new(format!("Rename {old} to {name}"));
     if let Some(field) = registry().name_field(table) {
         with_row(&mut edit, project, table, word, |row| {
-            row.insert(field.to_owned(), Value::String(name.to_owned()));
+            row.insert(field.to_owned(), Value::String(written));
         })?;
         return editor.try_apply(edit);
     }
@@ -301,6 +310,8 @@ pub(crate) fn repoint(
     path: &str,
     to: &str,
 ) -> Result<(), String> {
+    let (table, _) = row_of(path).ok_or("it is no row of the rules")?;
+    let now = path_of(table, to);
     let mut by_file: BTreeMap<&str, Vec<&ContentUsage>> = BTreeMap::new();
     for usage in project.places_naming(path) {
         by_file.entry(&usage.file).or_default().push(usage);
@@ -313,7 +324,11 @@ pub(crate) fn repoint(
                 if usage.named_in(json).as_deref() != Some(path) {
                     return None;
                 }
-                name_there(json, usage, to)?;
+                if usage.in_text.is_some() {
+                    usage.rewrite_in_text(json, |thing| thing.renamed(path, &now))?;
+                } else {
+                    name_there(json, usage, to)?;
+                }
             }
             Some(())
         });
@@ -391,6 +406,9 @@ pub(crate) fn duplicate(editor: &mut Editor, paths: &[String]) -> Result<Vec<Str
                 .filter_map(|path: &String| Some(row_of(path)?.1.to_owned())),
         );
         let copy = word_for(&name, &words);
+        let read = name_of(project, table, word);
+        let own = mentions::written_name(project, path).unwrap_or_default();
+        let name = numbered_as(&own, moves::unnumbered(&read, '_'), &name, '_');
         let copied = edit.update_json(&project.files, RULES_FILE, |rules| {
             let list = rules.get_mut(table)?.as_array_mut()?;
             let at = list.iter().position(|row| goes_by(row, word))?;

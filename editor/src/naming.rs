@@ -15,6 +15,7 @@ use crate::forms::LaidFields;
 use crate::keymap::EditorKey;
 use crate::lists;
 use crate::make;
+use crate::mentions;
 use crate::moves::fixed_place;
 use crate::project::{ContentEdit, Project};
 use crate::row_form;
@@ -88,7 +89,7 @@ pub fn begin(editor: &mut Editor, path: &str) {
             None => return,
         }
     }
-    let name = editor.name_of(path);
+    let name = mentions::typed_name(editor, path);
     editor.naming = Some(Naming::of(
         Named::There {
             path: path.to_owned(),
@@ -174,17 +175,23 @@ const NAME_WIDTH: f32 = 300.0;
 
 /// The box of the name being typed, in the header of its page.
 pub(crate) fn name_box(editor: &mut Editor, ui: &mut Ui) {
-    let Some(naming) = &mut editor.naming else {
+    let Editor {
+        naming: Some(naming),
+        project: Some(project),
+        ..
+    } = editor
+    else {
         return;
     };
     let id = Id::new(("name typed", ui.id()));
     let new = matches!(naming.named, Named::New { .. });
     let before = naming.name.clone();
-    let name = InputField::new(&mut naming.name)
-        .id(id)
-        .hint("Its name")
-        .width(NAME_WIDTH.min(ui.available_width()))
-        .show(ui);
+    let width = NAME_WIDTH.min(ui.available_width());
+    let name = mentions::offering(ui, project, id, &mut naming.name, |ui, name, holds| {
+        let field = InputField::new(name).id(id).hint("Its name").width(width);
+        let field = if holds { field.holds_focus() } else { field };
+        field.show(ui)
+    });
     name.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "The thing's name")
     });

@@ -36,11 +36,11 @@ use strum::{IntoStaticStr, VariantArray};
 
 use crate::core::audio::playback::SfxId;
 use crate::core::card::{CardFinish, CardWearer};
-use crate::core::content::ImageRef;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SchemaMark,
     called, serial,
 };
+use crate::core::content::{GameText, ImageRef, NameForms};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{ColorGradient, Pos};
 use crate::core::per_rank::PerRank;
@@ -423,8 +423,14 @@ lasts "While known";
 pub struct SkillDef {
     /// The skill's name, as players see it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// The picture that stands for the skill.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,

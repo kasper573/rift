@@ -25,7 +25,7 @@ pub use editor::{
     EditorTable, EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow,
     EditorTalkLine, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
     EditorTimelineRow, EditorTimelineSpan, EditorTopBar, EditorTree, EditorTreeRow, EditorTrees,
-    EditorTryThis, EditorWrittenText, EditorWrongStretch,
+    EditorTryThis, EditorWrongStretch,
 };
 
 pub use frames::{

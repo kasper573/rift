@@ -114,7 +114,7 @@ pub fn show<I: ImageSource + ?Sized>(
     let words = words(content);
     let band = match moment {
         Some(moment) => words.band(&def.category, moment.band(words)),
-        None => def.category.clone(),
+        None => def.category.to_string(),
     };
     let icon = images.image(def.icon(content)).map(|image| image.texture);
     let mut shown = Card::new(CardKind::Quest, &band, &def.name);

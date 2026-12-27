@@ -425,7 +425,10 @@ impl<'c> Book<'c> {
             if !scripts.is_blank() {
                 owners.objects.push(ObjectOwner {
                     name: object.name.clone(),
-                    title: object.used.as_ref().and_then(|used| used.title.clone()),
+                    title: object
+                        .used
+                        .as_ref()
+                        .and_then(|used| used.title.as_ref().map(ToString::to_string)),
                     at: match &object.shape {
                         ObjectShape::Point(at) => ObjectPlace::Point((*at).into()),
                         ObjectShape::Rect(rect) => ObjectPlace::Over((*rect).into()),
@@ -841,27 +844,31 @@ impl Reading<'_, '_> {
     fn spans(&self, text: &ScriptText) -> io::Result<Vec<Span>> {
         let mut said: Vec<Span> = Vec::new();
         for run in text.runs() {
-            let next = match run {
-                TextRun::Words { text, fx } => {
-                    let fx = looks(&fx)?;
-                    if let Some(Span::Text {
-                        text: before,
-                        fx: worn,
-                    }) = said.last_mut()
-                        && *worn == fx
-                    {
-                        before.push_str(&text);
-                        continue;
-                    }
-                    Span::Text { text, fx }
+            let (words, fx) = match run {
+                TextRun::Words { text, fx } => (text, fx),
+                TextRun::Thing { thing, fx } => (text.called(&thing).to_owned(), fx),
+                TextRun::Key(action) => {
+                    said.push(Span::Input(json_of(&action)?));
+                    continue;
                 }
-                TextRun::Key(action) => Span::Input(json_of(&action)?),
-                TextRun::Filled { source, fx } => Span::Value {
-                    value: self.said(&text.named()[source.trim_matches(['{', '}'])])?,
-                    fx: looks(&fx)?,
-                },
+                TextRun::Filled { source, fx } => {
+                    said.push(Span::Value {
+                        value: self.said(&text.named()[source.trim_matches(['{', '}'])])?,
+                        fx: looks(&fx)?,
+                    });
+                    continue;
+                }
             };
-            said.push(next);
+            let fx = looks(&fx)?;
+            match said.last_mut() {
+                Some(Span::Text {
+                    text: before,
+                    fx: worn,
+                }) if *worn == fx => {
+                    before.push_str(&words);
+                }
+                _ => said.push(Span::Text { text: words, fx }),
+            }
         }
         Ok(said)
     }

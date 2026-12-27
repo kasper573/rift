@@ -157,7 +157,7 @@ impl Whereabouts {
                     .collect(),
                 _ => Vec::new(),
             };
-            names.push(def.name.clone());
+            names.push(def.name.to_string());
             trail.extend(names);
             next = def.inside.as_ref().map(|inside| {
                 let step = match &inside.place {

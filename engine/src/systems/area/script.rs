@@ -370,7 +370,7 @@ fn object_name(content: &Content, row: OwnerRow) -> Option<String> {
 
 fn area_name(content: &Content, row: OwnerRow) -> Option<String> {
     let area: AreaId = row.id();
-    Some(area.get(content).name.clone())
+    Some(area.get(content).name.to_string())
 }
 
 fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {

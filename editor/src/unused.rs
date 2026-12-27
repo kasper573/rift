@@ -31,7 +31,8 @@ impl UnusedContent {
         let mut roots: Vec<&str> = Vec::new();
         let mut used_assets: BTreeSet<&str> = BTreeSet::new();
         for (row, uses) in usages.content() {
-            for usage in uses {
+            // A text that names a thing leads nobody to it.
+            for usage in uses.iter().filter(|usage| usage.in_text.is_none()) {
                 match content_holding(&usage.file) {
                     Some(reader) => {
                         names.entry(reader).or_default().insert(row);

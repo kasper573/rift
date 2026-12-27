@@ -724,7 +724,7 @@ fn the_game_answers_where_each_of_its_mounts_goes() {
             let callers = mount
                 .called_by
                 .iter()
-                .map(|skill| skill.get(&content).name.clone());
+                .map(|skill| skill.get(&content).name.to_string());
             (mount.name.clone(), mount.kind, callers.collect())
         })
         .collect();

@@ -615,7 +615,9 @@ fn a_line_with_a_typed_brace_a_tag_and_a_contraction_is_said_in_the_spans_it_mea
         .iter()
         .map(|run| match run {
             TextRun::Words { text, fx } => (text.as_str(), fx.as_slice()),
-            TextRun::Key(_) | TextRun::Filled { .. } => panic!("words alone"),
+            TextRun::Key(_) | TextRun::Thing { .. } | TextRun::Filled { .. } => {
+                panic!("words alone")
+            }
         })
         .collect();
     let danger = [TextFx::Ink(TextInk::Danger)];

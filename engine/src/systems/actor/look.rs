@@ -102,12 +102,12 @@ pub fn offered(body: &BodyDef) -> Vec<LookOption> {
                 ChosenByPlayers::Pieces(group) => {
                     let group = body.wardrobe.get(group)?;
                     LookOptionOf::Pieces {
-                        label: group.label.clone(),
+                        label: group.label.to_string(),
                         regions: group.covers.clone(),
                     }
                 }
                 ChosenByPlayers::Paint(paint) => LookOptionOf::Paint {
-                    label: body.paints.get(paint)?.label.clone(),
+                    label: body.paints.get(paint)?.label.to_string(),
                     paint: paint.clone(),
                 },
             };

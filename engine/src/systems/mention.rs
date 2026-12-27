@@ -129,7 +129,7 @@ impl Mention {
             Mention::Item(item) => {
                 let def = item.get(content);
                 ShownMention {
-                    name: def.name.clone(),
+                    name: def.name.to_string(),
                     icon: def.icon.clone(),
                     color: def.rarity.get(content).colours.from,
                     hint: None,
@@ -138,7 +138,7 @@ impl Mention {
             Mention::Quest(quest) => {
                 let def = quest.get(content);
                 ShownMention {
-                    name: def.name.clone(),
+                    name: def.name.to_string(),
                     icon: def.icon(content).clone(),
                     color: quest::card::style_of(content, quest).ground.from,
                     hint: None,
@@ -147,7 +147,7 @@ impl Mention {
             Mention::Skill(skill) => {
                 let def = skill.get(content);
                 ShownMention {
-                    name: def.name.clone(),
+                    name: def.name.to_string(),
                     icon: def.icon.clone(),
                     color: skill::card::style_of(content, skill).ground.from,
                     hint: None,

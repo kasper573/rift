@@ -747,7 +747,7 @@ fn resources(world: &mut World, area: Option<AreaId>) -> Vec<ProbeResource> {
             Some(ProbeResource {
                 id: entity,
                 resource: def,
-                name: harvest.name.clone(),
+                name: harvest.name.to_string(),
                 at,
                 capsule,
                 left,
@@ -881,7 +881,7 @@ fn conversation(world: &World, me: Entity) -> Option<ProbeConversation> {
             .iter()
             .map(|line| ProbeSaid {
                 by: match line.by {
-                    Speaker::Npc(npc) => Some(npc.get(content).name.to_owned()),
+                    Speaker::Npc(npc) => Some(npc.get(content).name.to_string()),
                     Speaker::Object => name(talk.with),
                     Speaker::Character => name(Some(me)),
                     Speaker::Narrator => None,

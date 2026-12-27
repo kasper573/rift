@@ -17,9 +17,10 @@ use formatjs_icu_messageformat_parser::{ArgumentKind, Parser, message_arguments}
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::core::content::text::written_in_scope;
 use crate::core::content::{
-    Content, ContentFile, ContentFolder, ContentProblem, ErrorPlace, FolderReader, LoadStep,
-    Loading, RowCheck, SchemaMark,
+    Content, ContentFile, ContentFolder, ContentProblem, ErrorPlace, FolderReader, GameText,
+    LoadStep, Loading, RowCheck, SchemaMark, ThingRef,
 };
 use crate::core::text::{LineText, SpanText};
 use crate::systems::input::map::InputAction;
@@ -105,17 +106,27 @@ pub struct Phrase {
     format: Arc<IcuMessageFormat>,
     /// What the message says when it takes no argument.
     plain: Option<Arc<str>>,
+    /// Every thing the message names by reference, with what players read in its place.
+    named: Arc<[NamedInText]>,
     locale: Locale,
 }
+
+/// A thing a message names, with what players read in its place.
+type NamedInText = (ThingRef, String);
 
 impl Phrase {
     /// The message `source` is, which may have no words yet.
     pub(crate) fn unfinished(source: String) -> Result<Phrase, String> {
-        let Parsed { format, plain } = parsed(&source)?;
+        let Parsed {
+            format,
+            plain,
+            named,
+        } = parsed(&source)?;
         Ok(Phrase {
             source: source.into(),
             format,
             plain,
+            named,
             locale: Locale::default(),
         })
     }
@@ -247,6 +258,14 @@ impl Phrase {
             .collect()
     }
 
+    /// What players read where the message names `thing`.
+    pub fn called(&self, thing: &ThingRef) -> Option<&str> {
+        let mut named = self.named.iter();
+        named
+            .find(|(known, _)| known == thing)
+            .map(|(_, read)| read.as_str())
+    }
+
     /// The message as it is written.
     pub fn source(&self) -> &str {
         &self.source
@@ -277,13 +296,13 @@ impl TryFrom<String> for Phrase {
 
 impl From<Phrase> for String {
     fn from(phrase: Phrase) -> String {
-        phrase.source.to_string()
+        written_in_scope(&phrase.source)
     }
 }
 
 impl PartialEq for Phrase {
     fn eq(&self, other: &Phrase) -> bool {
-        self.source == other.source && self.locale == other.locale
+        self.source == other.source && self.named == other.named && self.locale == other.locale
     }
 }
 
@@ -301,6 +320,7 @@ impl JsonSchema for Phrase {
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let mut schema = schemars::json_schema!({ "type": "string", "minLength": 1 });
         SchemaMark::Words.set(&mut schema, true);
+        SchemaMark::Refers.set(&mut schema, true);
         schema
     }
 }
@@ -535,6 +555,18 @@ impl From<Direction> for Text {
     }
 }
 
+impl From<&GameText> for Text {
+    fn from(text: &GameText) -> Text {
+        Text(text.to_string())
+    }
+}
+
+impl From<GameText> for Text {
+    fn from(text: GameText) -> Text {
+        Text(text.into())
+    }
+}
+
 impl From<&str> for Text {
     fn from(text: &str) -> Text {
         Text(text.to_owned())
@@ -550,6 +582,12 @@ impl From<String> for Text {
 impl From<&String> for Text {
     fn from(text: &String) -> Text {
         Text(text.clone())
+    }
+}
+
+impl From<&GameText> for Line {
+    fn from(text: &GameText) -> Line {
+        Line(LineText::plain(text.as_str()))
     }
 }
 
@@ -926,33 +964,50 @@ fn kind_name(kind: ArgumentKind) -> &'static str {
 struct Parsed {
     format: Arc<IcuMessageFormat>,
     plain: Option<Arc<str>>,
+    named: Arc<[NamedInText]>,
 }
 
 /// Each text that parses is parsed once per process: a folder loads again on every edit, and
 /// parsing a message also builds the format crate's whole table of named formats for it, which
-/// costs more than the parse.
+/// costs more than the parse. A text that names things is another one once they are called
+/// otherwise.
 fn parsed(source: &str) -> Result<Parsed, String> {
-    static PARSED: LazyLock<Mutex<HashMap<Arc<str>, Parsed>>> = LazyLock::new(Mutex::default);
+    type Known = HashMap<(Arc<str>, Arc<[NamedInText]>), Parsed>;
+    static PARSED: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+    let (ast, named): (_, Arc<[NamedInText]>) = if tags::may_name(source) {
+        let mut ast = read(source)?;
+        let named = tags::called(&mut ast)?;
+        (Some(ast), named.into())
+    } else {
+        (None, Arc::new([]))
+    };
+    let key = (source.into(), named.clone());
     let known = PARSED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(source)
+        .get(&key)
         .cloned();
     if let Some(known) = known {
         return Ok(known);
     }
-    let parsed = parse(source)?;
+    let parsed = made_of(ast.map_or_else(|| read(source), Ok)?, named)?;
     PARSED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert(source.into(), parsed.clone());
+        .insert(key, parsed.clone());
     Ok(parsed)
 }
 
-fn parse(source: &str) -> Result<Parsed, String> {
-    let mut ast = Parser::new(source, Options::default_parser_options())
+fn read(source: &str) -> Result<Vec<MessageFormatElement>, String> {
+    Parser::new(source, Options::default_parser_options())
         .parse()
-        .map_err(|error| unread(&error))?;
+        .map_err(|error| unread(&error))
+}
+
+fn made_of(
+    mut ast: Vec<MessageFormatElement>,
+    named: Arc<[NamedInText]>,
+) -> Result<Parsed, String> {
     tags::renamed(&mut ast)?;
     let format = IcuMessageFormat::from_ast(ast);
     if tags::any(format.get_ast()) {
@@ -966,6 +1021,7 @@ fn parse(source: &str) -> Result<Parsed, String> {
     Ok(Parsed {
         format: Arc::new(format),
         plain,
+        named,
     })
 }
 

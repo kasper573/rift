@@ -149,7 +149,7 @@ pub(crate) fn enter(
         close(world, character);
     }
     let asked = Asked {
-        title: area.get(&content).name.clone(),
+        title: area.get(&content).name.to_string(),
         text: None,
         slots: rules.price.len() as u32,
         camera,

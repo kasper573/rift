@@ -195,16 +195,16 @@ fn named(world: &World, content: &Content, thing: Entity, made: StoreyPos) -> St
         return format!("{:?} of {}", actor::called(world, thing), played.client.0);
     }
     let name = if let Some(item) = world.get::<DroppedItem>(thing) {
-        Some(item.item.get(content).name.clone())
+        Some(item.item.get(content).name.to_string())
     } else if let Some(resource) = world.get::<resource::Resource>(thing) {
-        resource::harvest(content, resource.def).map(|harvest| harvest.name.clone())
+        resource::harvest(content, resource.def).map(|harvest| harvest.name.to_string())
     } else if let Some(object) = world.get::<SpawnedObject>(thing) {
         object
             .prop
             .get(content)
             .used
             .as_ref()
-            .and_then(|used| used.title.clone())
+            .and_then(|used| used.title.as_ref().map(ToString::to_string))
     } else {
         actor::called(world, thing)
     };

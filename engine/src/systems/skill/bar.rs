@@ -369,8 +369,8 @@ pub fn report(world: &World) -> Vec<SlotReport> {
 pub fn entry_name(content: &Content, entry: HotbarEntry) -> String {
     match entry {
         HotbarEntry::Empty => messages::of(content).skill.nothing().to_owned(),
-        HotbarEntry::Skill(skill) => skill.get(content).name.clone(),
-        HotbarEntry::Item(item) => item.get(content).name.clone(),
+        HotbarEntry::Skill(skill) => skill.get(content).name.to_string(),
+        HotbarEntry::Item(item) => item.get(content).name.to_string(),
     }
 }
 
@@ -481,7 +481,7 @@ impl SlotView {
                     dimmed: rank == Rank::NONE || shut(world, me, entry).is_some(),
                     fill: skill_fill(world, me, skill, rank),
                     barred: SlotBan::of(world, me, entry),
-                    name: def.name.clone(),
+                    name: def.name.to_string(),
                     ridden: mount::left_by(world, me, skill),
                 }
             }
@@ -502,7 +502,7 @@ impl SlotView {
                         SlotFill::Ready
                     },
                     barred: SlotBan::of(world, me, entry),
-                    name: def.name.clone(),
+                    name: def.name.to_string(),
                     ridden: super::item_skill(content, item)
                         .is_some_and(|skill| mount::left_by(world, me, skill)),
                 }

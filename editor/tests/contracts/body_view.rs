@@ -154,7 +154,7 @@ fn each_edit_of_the_bodys_view_lands_in_its_file() {
     );
 
     let third = BodyHand {
-        name: "tail".to_owned(),
+        name: "tail".into(),
         at: Point::on("body"),
         mirrored: true,
         strap: None,

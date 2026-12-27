@@ -170,7 +170,7 @@ fn main() {
             TOKEN_LIFETIME,
         ),
         game: service::GameInfo {
-            name: settings.name.clone(),
+            name: settings.name.to_string(),
         },
         day: served_day.clone(),
     };

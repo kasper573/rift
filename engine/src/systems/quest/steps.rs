@@ -7,7 +7,7 @@ use serde_with::skip_serializing_none;
 use super::effects::{AcceptQuest, CANCELLED, CompleteTask, Decide, FailQuest, OfferQuest, TurnIn};
 use super::query::{OnQuest, QuestCooling, QuestDone, QuestResetsIn, TaskDone};
 use super::{Accepted, Completed, Failed, QUEST_RUNNER, QuestDef, QuestId};
-use crate::core::content::SchemaMark;
+use crate::core::content::{GameText, SchemaMark};
 use crate::core::script::formula::asking_words;
 use crate::core::script::steps::{plain_steps, triggers};
 use crate::core::script::{
@@ -246,13 +246,13 @@ impl StepDef for FinishTaskStep {
 plain_steps! {
     DecideStep {
         quest: QuestId,
-        path: String,
+        path: GameText,
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAnywhere,
     } => |step, cx| Decide {
         who: cx.whom(&step.who),
         quest: step.quest,
-        path: step.path.clone(),
+        path: step.path.to_string(),
         next: Arrow::default(),
     };
     FailQuestStep {

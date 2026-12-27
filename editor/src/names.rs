@@ -29,6 +29,7 @@ impl ShownNames {
             && let Some(content) = &project.content
         {
             let registry = registry();
+            let reader = project.reader();
             let kinds = registry.file_types();
             let whole = kinds
                 .iter()
@@ -37,7 +38,8 @@ impl ShownNames {
             // A thing that lacks a value may be missing from what loaded, though it has a name.
             let lacking = project.gaps.iter().filter_map(|gap| {
                 let (table, path) = content_of(&gap.file)?;
-                let name = registry.shown_name(table, &*project.laid_json(path)?)?;
+                let name =
+                    registry.shown_name(reader.scope(), table, &*project.laid_json(path)?)?;
                 Some((path.to_owned(), name))
             });
             let mut by_path = whole

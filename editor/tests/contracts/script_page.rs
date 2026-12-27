@@ -31,12 +31,12 @@ fn a_script_is_read_from_top_to_bottom_from_each_trigger_and_nothing_of_it_is_ch
         "talk": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "asks" } },
         "asks": asks,
         "pays": leads(pays, json!({ "next": "thanks", "if_unable": "sulks" })),
-        "thanks": { "dialogue": { "text": "Cheers!" } },
+        "thanks": { "dialogue": { "text": "Cheers, <ref>mute.npc.json</ref>!" } },
     })) });
     let game = support::game()
         .resource("coin", 20)
         .npc("bram", 8.0, talks)
-        .npc("mute", 8.0, json!({}));
+        .npc("mute", 8.0, json!({ "name": "Mo" }));
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "npc", "bram");
     let before = page.file(&mut editor);
@@ -80,7 +80,12 @@ fn a_script_is_read_from_top_to_bottom_from_each_trigger_and_nothing_of_it_is_ch
                 reads("player from 3"),
                 vec![way("next", Some(6)), way("if unable", Some(2))]
             ),
-            (6, "“Cheers!”".to_owned(), Vec::new(), vec![way("", None)]),
+            (
+                6,
+                "“Cheers, Mo!”".to_owned(),
+                Vec::new(),
+                vec![way("", None)]
+            ),
         ]
     );
     let named = node(&page.thing, "wait").name.as_deref();

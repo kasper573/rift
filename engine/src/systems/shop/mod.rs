@@ -18,10 +18,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
-use crate::core::content::SchemaMark;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, serial,
 };
+use crate::core::content::{GameText, NameForms, SchemaMark};
 use crate::core::script::DialogueCamera;
 use crate::core::script::YesNoFormula;
 use crate::core::script::behaviour::behaving;
@@ -64,8 +64,14 @@ behaving! {
 pub struct ShopDef {
     /// The shop's name, at the top of its window.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// Its wares, in the order they are shown. Saves know each by its place here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Ready.with(true))]

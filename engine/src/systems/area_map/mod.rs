@@ -270,9 +270,10 @@ pub fn marks(world: &mut World, viewer: Entity) -> Vec<MapMark> {
                 return None;
             }
             let (kind, name) = match side {
-                (Some(npc), Some(Attitude::Friendly), _) => {
-                    (MapMarkKind::Townsperson, npc.def.get(&content).name.clone())
-                }
+                (Some(npc), Some(Attitude::Friendly), _) => (
+                    MapMarkKind::Townsperson,
+                    npc.def.get(&content).name.to_string(),
+                ),
                 (None, _, Some(by)) => (
                     if party.contains(&by.client) {
                         MapMarkKind::PartyMember
@@ -342,7 +343,7 @@ pub fn marks(world: &mut World, viewer: Entity) -> Vec<MapMark> {
             rarity.on_minimap.then(|| MapMark {
                 kind: MapMarkKind::Loot,
                 who: None,
-                name: def.name.clone(),
+                name: def.name.to_string(),
                 mention: Some(Mention::Item(dropped.item)),
                 at: at.pos,
                 attention: Vec::new(),

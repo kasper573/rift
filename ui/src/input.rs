@@ -481,7 +481,13 @@ pub fn ringed<R>(
 /// A box of text that runs on, two rows tall until it is dragged taller by its corner: what doesn't
 /// fit scrolls. Enter confirms it as it does any box, and with Shift breaks the line. `id` keeps how
 /// tall it was left.
-pub fn text_area(ui: &mut Ui, id: Id, text: &mut String, hint: &str) -> Response {
+pub fn text_area(
+    ui: &mut Ui,
+    id: Id,
+    text: &mut String,
+    hint: &str,
+    holds_focus: bool,
+) -> Response {
     let line = ui.text_style_height(&egui::TextStyle::Body);
     let least = line * AREA_ROWS as f32 + 2.0 * AREA_MARGIN;
     let tall = id.with("tall");
@@ -499,6 +505,7 @@ pub fn text_area(ui: &mut Ui, id: Id, text: &mut String, hint: &str) -> Response
                 let edit = unframed(TextEdit::multiline(text).desired_rows(rows.max(AREA_ROWS)));
                 let breaks = KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter);
                 let edit = edit.return_key(breaks).hint_text(theme::muted(hint));
+                let edit = edit.id(id).lock_focus(holds_focus);
                 let typed = ui.add(edit);
                 let confirmed =
                     |input: &InputState| input.key_pressed(Key::Enter) && !input.modifiers.shift;

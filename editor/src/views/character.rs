@@ -574,8 +574,8 @@ fn objectives_of(cx: &FormCx, sheet: &Sheet, quest: QuestId) -> Vec<ObjectiveLin
                 }
             }
             Objective::Task { label, .. } | Objective::Decide { label, .. } => ObjectiveLine {
-                label: label.clone(),
-                subject: label.clone(),
+                label: label.to_string(),
+                subject: label.to_string(),
                 held: None,
                 max: 1,
             },

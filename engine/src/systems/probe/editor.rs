@@ -326,10 +326,6 @@ pub struct EditorTable {
     /// What makes one more row.
     #[schemars(with = "Option<RectSchema>")]
     pub new: Option<Rect<WindowPx>>,
-    /// Each text a row's old name is still written in after a rename.
-    pub also_written: Vec<EditorWrittenText>,
-    #[schemars(with = "Option<RectSchema>")]
-    pub change_ticked: Option<Rect<WindowPx>>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -415,15 +411,6 @@ pub enum EditorPasteAnswer {
     /// What stands for it, as it is called.
     Another(String),
     LeftOut,
-}
-
-/// A text a renamed row's old name is still written in.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorWrittenText {
-    pub text: String,
-    pub ticked: bool,
-    #[schemars(with = "RectSchema")]
-    pub tick: Rect<WindowPx>,
 }
 
 /// A list of values on a page, by the heading it stands under.

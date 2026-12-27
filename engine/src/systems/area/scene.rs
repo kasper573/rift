@@ -15,7 +15,8 @@ use super::AreaModule;
 use super::group::GroupCopy;
 use crate::core::content::load::{JsonPart, ParseError, parse_value, shape_problem};
 use crate::core::content::{
-    ContentProblem, FileWriter, FolderReader, PartSpec, Parts, SchemaMark, StatedOnce,
+    ContentFolder, ContentProblem, ContentScope, FileWriter, FolderReader, PartSpec, Parts,
+    SchemaMark, StatedOnce, with_content,
 };
 
 pub const SCENE_FILE: &str = "scene.json";
@@ -185,6 +186,25 @@ pub(super) fn shape(settings: &SchemaSettings) -> Value {
         .into_generator()
         .into_root_schema_for::<Vec<SceneNode>>()
         .to_value()
+}
+
+/// The places in the scene of the bundle at `bundle` that players read the names of.
+pub(super) fn named_places(folder: &dyn ContentFolder, bundle: &str) -> Vec<String> {
+    let bytes = folder.read(&scene_file(bundle)).unwrap_or_default();
+    let Ok(held) = serde_json::from_slice::<Vec<Value>>(&bytes) else {
+        return Vec::new();
+    };
+    let (read, _) = with_content(ContentScope::new(), || nodes_of(&held, ""));
+    let mut places = Vec::new();
+    walk(&read.nodes, &mut |_, node, _| {
+        if let SceneNode::Module(module) = node
+            && let AreaModule::Place(place) = module.as_ref()
+            && place.shows_name.is_some()
+        {
+            places.extend(place.name.clone());
+        }
+    });
+    places
 }
 
 /// The path of a bundle's scene file.

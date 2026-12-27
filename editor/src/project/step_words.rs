@@ -41,6 +41,7 @@ fn told(project: &Project, step: &EditStep) -> Option<String> {
             format!("{} moved to {}", group(from), group(parent_of(to)))
         });
     }
+    let after = project.reader();
     let mut made = Vec::new();
     let mut gone = Vec::new();
     let mut changed = Vec::new();
@@ -88,13 +89,12 @@ fn told(project: &Project, step: &EditStep) -> Option<String> {
             (None, true) => made.push(path),
             (Some(bytes), false) => {
                 let fields = fields_in(&change.file, bytes).unwrap_or_default();
-                gone.push((path, name_of(path, &fields)));
+                gone.push((path, name_of(&after, path, &fields)));
             }
             _ => changed.push(path),
         }
     }
-    let after = project.reader();
-    let now = |path: &str| name_of(path, &after.laid_json(path).unwrap_or_default());
+    let now = |path: &str| name_of(&after, path, &after.laid_json(path).unwrap_or_default());
     match (&made[..], &gone[..]) {
         ([], []) => fields_told(project, step, &after, &changed),
         ([one], []) => Some(format!("{} added", now(one))),
@@ -154,7 +154,7 @@ fn fields_told(
             return None;
         }
         if let ([_], [one]) = (changed, &changes[..]) {
-            let (old, new) = (name_of(path, &was), name_of(path, &now));
+            let (old, new) = (name_of(&before, path, &was), name_of(after, path, &now));
             if old != new && one.new == Some(shown(after, &Value::from(new.as_str()))?) {
                 return Some(format!("{old} renamed to {new}"));
             }
@@ -162,7 +162,7 @@ fn fields_told(
         if changed.len() > 1 && changes.len() > 1 {
             return Some(format!("{} changed", things(changed)));
         }
-        name = name_of(path, &now);
+        name = name_of(after, path, &now);
         told.extend(changes);
     }
     if let [_] = changed {
@@ -437,10 +437,14 @@ fn shown(after: &FolderReader, value: &Value) -> Option<String> {
 /// What the thing at `path` is called, where `path` is one of a thing.
 fn thing_named(after: &FolderReader, path: &str) -> Option<String> {
     table_of(path)?;
-    Some(name_of(path, &after.laid_json(path).unwrap_or_default()))
+    Some(name_of(
+        after,
+        path,
+        &after.laid_json(path).unwrap_or_default(),
+    ))
 }
 
-fn name_of(path: &str, fields: &Value) -> String {
+fn name_of(among: &FolderReader, path: &str, fields: &Value) -> String {
     if path == SETTINGS_FILE {
         return "The game".to_owned();
     }
@@ -448,7 +452,7 @@ fn name_of(path: &str, fields: &Value) -> String {
         return "The rules".to_owned();
     }
     table_of(path)
-        .and_then(|table| systems::registry().shown_name(table, fields))
+        .and_then(|table| systems::registry().shown_name(among.scope(), table, fields))
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| title_of_file(path))
 }

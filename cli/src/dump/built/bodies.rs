@@ -492,7 +492,7 @@ impl Body {
                 .iter()
                 .map(|(paint, of)| Tint {
                     name: paint.0.clone(),
-                    label: of.label.clone(),
+                    label: of.label.to_string(),
                     color: of.colour.0,
                     metal: of.metal,
                 })
@@ -914,7 +914,7 @@ impl LookOffer {
                     .iter()
                     .filter_map(|choice| match choice {
                         LookChoice::Swatch(swatch) => Some(Swatch {
-                            label: swatch.label.clone(),
+                            label: swatch.label.to_string(),
                             color: swatch.colour.0,
                         }),
                         _ => None,

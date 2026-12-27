@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use engine::core::content::id::LeafKind;
 use engine::core::content::locate::unescape;
 use engine::core::content::media;
-use engine::core::content::{AssetKind, FolderReader, Reference};
+use engine::core::content::{
+    AssetKind, FolderReader, Reference, ThingRef, references_in, with_references,
+};
 use engine::systems::registry;
 use rayon::prelude::*;
 use serde_json::Value;
@@ -21,12 +23,21 @@ pub struct ContentUsage {
     pub known: bool,
     /// The table of the rules the row it names is of, for one that names a row.
     pub row_of: Option<&'static str>,
+    /// For one a text holds among its words, how it is written there.
+    pub in_text: Option<ThingRef>,
 }
 
 impl ContentUsage {
     /// The path its file names here as `file` holds it now, which differs from the path it was
     /// found naming once the file changed since.
     pub(crate) fn named_in(&self, file: &Value) -> Option<String> {
+        if let Some(thing) = &self.in_text {
+            let text = file.pointer(&self.pointer)?.as_str()?;
+            let mut held = references_in(text).into_iter();
+            return held
+                .any(|(_, held)| held == *thing)
+                .then(|| thing.path.clone());
+        }
         let named = self.written_in(file)?;
         Some(match self.row_of {
             Some(table) => rules::path_of(table, &named),
@@ -44,6 +55,22 @@ impl ContentUsage {
             .as_object()?
             .contains_key(&key)
             .then_some(key)
+    }
+
+    /// Has the text at the usage's place hold what `to` makes of each reference to what the usage
+    /// names.
+    pub(crate) fn rewrite_in_text(
+        &self,
+        file: &mut Value,
+        to: impl Fn(&ThingRef) -> Option<String>,
+    ) -> Option<()> {
+        let path = &self.in_text.as_ref()?.path;
+        let text = file.pointer_mut(&self.pointer)?;
+        let now = with_references(text.as_str()?, |thing| {
+            (thing.path == *path).then(|| to(thing)).flatten()
+        });
+        *text = Value::String(now);
+        Some(())
     }
 }
 
@@ -154,9 +181,10 @@ impl ContentUsages {
                     key: reference.key,
                     known: reference.known,
                     row_of,
+                    in_text: reference.in_text.clone(),
                 };
                 let named = match reference.kind {
-                    LeafKind::Row(_) => &mut usages.content,
+                    LeafKind::Row(_) | LeafKind::Unknown => &mut usages.content,
                     LeafKind::Asset | LeafKind::Folder => &mut usages.media,
                 };
                 // A word may be a row of several tables, so a row goes by its place among them.
@@ -219,6 +247,7 @@ fn pictures_of(model: &str, bytes: &[u8], files: &ProjectFiles) -> Vec<Reference
             value: picture,
             pointer: format!("/images/{index}/uri"),
             key: false,
+            in_text: None,
             line: 0,
             column: 0,
         })

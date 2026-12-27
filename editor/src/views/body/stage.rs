@@ -401,7 +401,7 @@ fn trying(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) {
                     }
                     for (id, item) in content.table::<ItemDef>().iter() {
                         let worn = item.wear(&content).is_some();
-                        if worn && menu::entry(ui, &item.name).clicked() {
+                        if worn && menu::entry(ui, item.name.as_str()).clicked() {
                             tried = Some(Tried::Item(id.path(&content).to_owned()));
                             ui.close();
                         }

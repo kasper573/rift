@@ -8,8 +8,8 @@ use strum::{IntoStaticStr, VariantArray};
 use ui::{card, sheet};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, FileShape, ImageRef, NamedContent, RowCheck, SchemaMark,
-    laid_as_group, laid_as_value, serial,
+    Content, ContentFile, ContentId, FileShape, GameText, ImageRef, NamedContent, RowCheck,
+    SchemaMark, laid_as_group, laid_as_value, serial,
 };
 use crate::core::math::{ColorGradient, Rgb};
 use crate::core::units::{Degrees, Seconds};
@@ -42,11 +42,10 @@ pub struct CardFinish {
     pub icon: Option<ImageRef>,
     /// The word a banner, a strip or a seal writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Words.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("the name of whatever wears it"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(title = "Word")]
-    pub label: Option<String>,
+    pub label: Option<GameText>,
     /// The two colours behind the picture. The card of an item always has those of its kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("those of its kind of card"))]
@@ -261,7 +260,7 @@ impl CardStyleDef {
                 .filter(|_| !worn.keeps_ground)
                 .unwrap_or(worn.ground),
             gradient: finish.colours.unwrap_or(worn.colours),
-            label: finish.label.or_else(|| worn.label.map(str::to_owned)),
+            label: (finish.label.map(String::from)).or_else(|| worn.label.map(str::to_owned)),
             border: finish.border.unwrap_or_default(),
             corners: finish.corners.unwrap_or_default(),
             name_band: finish.name_band.unwrap_or_default(),
@@ -298,6 +297,8 @@ impl ContentFile for CardStyleRow {
 }
 
 impl NamedContent for CardStyleRow {
+    const READ: bool = false;
+
     fn shown_name(&self) -> &str {
         &self.name
     }

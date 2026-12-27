@@ -379,7 +379,7 @@ fn the_bag_search_shows_the_stacks_every_word_names_of_the_type_picked() {
         let mut names: Vec<String> = content
             .ids::<ItemDef>()
             .filter(|item| filter.shows(&content, *item))
-            .map(|item| item.get(&content).name.clone())
+            .map(|item| item.get(&content).name.to_string())
             .collect();
         names.sort();
         names

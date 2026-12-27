@@ -9,7 +9,7 @@ use super::{
     CraftSource, ItemCrafted, MasterRecipe, OpenCrafting, RECIPE_BOOK_RUNNER, RecipeBookDef,
     RecipeBookId, RecipeId, RecipeKey,
 };
-use crate::core::content::SchemaMark;
+use crate::core::content::{GameText, SchemaMark};
 use crate::core::script::formula::asking_words;
 use crate::core::script::steps::{plain_steps, triggers};
 use crate::core::script::{
@@ -80,7 +80,7 @@ plain_steps! {
             next: Arrow::default(),
         };
     OpenCraftingStep {
-        title: String,
+        title: GameText,
         text: Option<ScriptText>,
         books: Vec<OpenedBook>,
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]

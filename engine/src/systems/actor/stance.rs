@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, FileShape, Loading, NamedContent, RowCheck,
-    SchemaMark, called,
+    Content, ContentFile, ContentId, ContentProblem, FileShape, GameText, Loading, NameForms,
+    NamedContent, RowCheck, SchemaMark, called,
 };
 use crate::systems::item::{ItemId, Wear};
 
@@ -22,8 +22,14 @@ pub type StanceId = ContentId<StanceRow>;
 #[serde(deny_unknown_fields)]
 pub struct StanceRow {
     /// What a player reads.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// The hands it takes, and which of them the thing hangs from.
     #[schemars(extend("default" = HeldIn::default()))]
     #[serde(default, skip_serializing_if = "HeldIn::is_main_hand")]

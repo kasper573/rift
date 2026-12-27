@@ -21,9 +21,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ui::egui;
 
-use crate::core::content::ImageRef;
 use crate::core::content::SchemaMark;
 use crate::core::content::{Content, ContentFile, ContentId, Loading, NamedContent, RowCheck};
+use crate::core::content::{GameText, ImageRef, NameForms};
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, ValueType};
 use crate::core::script::{EffectCall, EventKind, Expr, Instances};
 use crate::core::vfx::VfxSite;
@@ -53,18 +53,23 @@ pub type ClassId = ContentId<ClassDef>;
 pub struct ClassDef {
     /// The class's name, as players see it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// The picture that stands for the class.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
     /// A few words about the class, shown to players choosing it.
     #[schemars(transform = SchemaMark::Blank.with("no description"))]
     #[schemars(extend("default" = ""))]
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    #[schemars(transform = SchemaMark::Words.with(true))]
+    #[serde(default, skip_serializing_if = "GameText::is_empty")]
     #[schemars(transform = SchemaMark::Prose.with(true))]
-    pub flavour: String,
+    pub flavour: GameText,
     /// The look a new character of the class starts in.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub look: LookDef,

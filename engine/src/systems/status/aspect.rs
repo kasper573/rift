@@ -65,17 +65,17 @@ impl AspectSource {
         match self {
             AspectSource::Status(id) => {
                 let def = id.get(content);
-                ((&def.name).into(), Some(&def.icon))
+                (def.name.as_str().into(), Some(&def.icon))
             }
             AspectSource::Item(id) => {
                 let def = id.get(content);
-                ((&def.name).into(), Some(&def.icon))
+                (def.name.as_str().into(), Some(&def.icon))
             }
             AspectSource::Skill(id) => {
                 let def = id.get(content);
-                ((&def.name).into(), Some(&def.icon))
+                (def.name.as_str().into(), Some(&def.icon))
             }
-            AspectSource::Mount(id) => ((&mount::ridden(content, id).name).into(), None),
+            AspectSource::Mount(id) => (mount::ridden(content, id).name.as_str().into(), None),
             AspectSource::Climb => (
                 crate::systems::messages::of(content)
                     .movement
@@ -83,7 +83,7 @@ impl AspectSource {
                     .into(),
                 None,
             ),
-            AspectSource::Npc(id) => ((&id.get(content).name).into(), None),
+            AspectSource::Npc(id) => (id.get(content).name.as_str().into(), None),
         }
     }
 

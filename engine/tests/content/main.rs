@@ -12,6 +12,7 @@ mod load_errors;
 mod look;
 mod media;
 mod messages;
+mod named_things;
 mod names;
 mod needed;
 mod offered;

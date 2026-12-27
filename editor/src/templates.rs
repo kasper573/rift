@@ -120,7 +120,7 @@ fn write_name(folder: &Path, name: &str) -> Result<(), String> {
                 Some(error) => format!("{SETTINGS_FILE} does not read: {}", error.problem),
                 None => format!("{SETTINGS_FILE} does not read"),
             })?;
-    settings.name = name.to_owned();
+    settings.name = name.into();
     let written = reader
         .write_settings(&settings)
         .map_err(|error| error.to_string())?;

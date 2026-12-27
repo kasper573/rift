@@ -6,7 +6,7 @@ use serde_with::skip_serializing_none;
 
 use super::query::JustOffered;
 use super::{ItemPrompt, TakeOffer};
-use crate::core::content::SchemaMark;
+use crate::core::content::{GameText, SchemaMark};
 use crate::core::script::steps::failing_steps;
 use crate::core::script::{
     Arrow, CLOSED, ComesTo, Dot, Entry, Expr, Formula, HandedOn, Hands, Lowering, REFUSED, Says,
@@ -42,7 +42,7 @@ const HANDED_OVER: &str = "handed_over";
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskForItemsStep {
-    pub title: String,
+    pub title: GameText,
     pub text: Option<ScriptText>,
     #[schemars(transform = SchemaMark::Lacked.with("a number of slots"))]
     pub slots: u32,

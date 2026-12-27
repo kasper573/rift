@@ -657,7 +657,10 @@ impl Object {
     fn of(content: &Content, object: &ObjectDef) -> io::Result<Object> {
         Ok(Object {
             name: object.name.clone(),
-            title: object.used.as_ref().and_then(|used| used.title.clone()),
+            title: object
+                .used
+                .as_ref()
+                .and_then(|used| used.title.as_ref().map(ToString::to_string)),
             nameplate: object.used.as_ref().is_some_and(|used| used.plate),
             stands: match &object.shape {
                 ObjectShape::Point(at) => Ground::Point((*at).into()),

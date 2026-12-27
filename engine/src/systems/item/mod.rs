@@ -14,7 +14,7 @@ pub mod transfer;
 pub mod tray;
 pub mod widget;
 
-use crate::core::content::ContentProblem;
+use crate::core::content::{ContentProblem, GameText, NameForms};
 use crate::core::script::Behaviour;
 use crate::core::script::EventDef;
 use crate::core::script::RunnerSpec;
@@ -930,8 +930,14 @@ lasts "While equipped";
 pub struct ItemDef {
     /// The item's name, as players see it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// The picture shown in a slot.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
@@ -954,11 +960,10 @@ pub struct ItemDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sounds: Option<ItemSoundsId>,
     /// A line of story at the foot of its card.
-    #[schemars(transform = SchemaMark::Words.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("no story"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Prose.with(true))]
-    pub flavour: Option<String>,
+    pub flavour: Option<GameText>,
     /// How many lie in one slot.
     #[schemars(transform = SchemaMark::Blank.with("1"))]
     #[schemars(transform = SchemaMark::Count.with(true))]

@@ -284,7 +284,7 @@ impl AreaPlace {
             );
             laid.push(LaidModule::Object(ObjectDef {
                 name: self.name.clone(),
-                used: sign.map(ThingUse::titled),
+                used: sign.map(|sign| ThingUse::titled(sign.as_str().into())),
                 ..ObjectDef::over(
                     shape,
                     if whole {

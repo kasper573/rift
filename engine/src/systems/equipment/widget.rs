@@ -286,7 +286,7 @@ fn landing(content: &Content, hand: HandIndex) -> Option<String> {
         .table::<StanceRow>()
         .rows()
         .filter(|stance| stance.held_in.first() == Some(hand))
-        .map(|stance| stance.name.clone())
+        .map(|stance| stance.name.to_string())
         .collect();
     (!names.is_empty()).then(|| messages::of(content).interface.listed_words(names))
 }

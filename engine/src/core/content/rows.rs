@@ -76,9 +76,9 @@ impl ListedNames {
 
 /// Only what a row goes by, all else it holds read past.
 #[derive(Default, Deserialize)]
-struct NamedRow {
+pub(super) struct NamedRow {
     #[serde(default)]
-    word: String,
+    pub word: String,
     #[serde(default)]
     id: Option<String>,
 }
@@ -230,7 +230,7 @@ fn read_row(
         errors.push(error_at(index, &format!("{pointer}/{WORD}"), problem));
     }
     let own = Value::Object(worded.own);
-    let name = registry.called(loader.name(), &worded.word, &own);
+    let name = registry.called(scope, loader.name(), &worded.word, &own);
     let parsed = parse_listed(loader, &name, &own, scope);
     errors.extend(parsed.errors.into_iter().map(|error| {
         let at = format!("{pointer}{}", error.at.pointer());

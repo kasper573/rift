@@ -1,6 +1,7 @@
 pub mod asset;
 pub mod based;
 pub mod bundle;
+mod called;
 pub mod check;
 pub mod files;
 pub mod gltf;
@@ -27,11 +28,13 @@ mod stated_once;
 pub mod store;
 pub mod sync;
 pub mod table;
+pub mod text;
 pub mod version;
 
 pub use asset::{AssetKind, AudioRef, ClipFolder, FileSize, ImageRef, ModelRef};
 pub use based::{DefaultFor, How, Laid, Layer, Lays, Sources, laid_as_group, laid_as_value};
 pub use bundle::{Bundle, PartSpec, Parts, StoredPart};
+pub use called::PlacesOf;
 pub use check::{RowCheck, RowError};
 pub use files::{
     CONFIG_FILE, DATA_PART, FileShape, FileType, GameFile, GameFiles, Listing, NOTE_EXTENSION,
@@ -64,4 +67,5 @@ pub use stated_once::StatedOnce;
 pub use table::{
     AnyTable, Content, ContentBuilder, ContentFile, ContentNames, NamedContent, ReadRow, Table,
 };
+pub use text::{FormWord, GameText, NameForms, ThingRef, references_in, with_references};
 pub use version::ContentVersion;

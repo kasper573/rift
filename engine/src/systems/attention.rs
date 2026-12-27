@@ -8,7 +8,9 @@ use strum::VariantArray;
 
 use crate::core::chunk::{CHUNK_SIDE, ChunkIndex};
 use crate::core::content::media::ImageSizes;
-use crate::core::content::{Content, ImageRef, Loading, RowCheck, SchemaMark, laid_as_value};
+use crate::core::content::{
+    Content, GameText, ImageRef, Loading, RowCheck, SchemaMark, laid_as_value,
+};
 use crate::core::par;
 use crate::core::tick::{Cached, Planner};
 use crate::core::units::{MeterPos, Meters};
@@ -43,9 +45,8 @@ pub struct MarkPicture {
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub picture: ImageRef,
     /// What the mark tells, as a player hovering it reads: "Innkeeper".
-    #[schemars(transform = SchemaMark::Words.with(true))]
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub name: String,
+    pub name: GameText,
 }
 
 /// The marks the engine itself puts over a head, the most pressing first.
@@ -127,7 +128,7 @@ impl Marks {
 
     /// The mark of `picture` and its name.
     pub fn of(&self, mark: &MarkPicture) -> Option<AttentionId> {
-        self.place(|shown| shown.picture == mark.picture && shown.name == mark.name)
+        self.place(|shown| shown.picture == mark.picture && *shown.name == *mark.name)
     }
 
     /// The words the game's files may name a mark by.
@@ -194,7 +195,7 @@ pub fn list(loading: &mut Loading) {
         .map(|(word, mark)| ShownMark {
             word: Some(word.clone()),
             picture: mark.picture.clone(),
-            name: mark.name.clone(),
+            name: mark.name.to_string(),
         })
         .collect();
     let shops = content.table::<ShopDef>().rows().map(|shop| &shop.mark);
@@ -206,12 +207,12 @@ pub fn list(loading: &mut Loading) {
         let known = marks.iter().flatten().chain(&others);
         if !known
             .into_iter()
-            .any(|shown| shown.picture == mark.picture && shown.name == mark.name)
+            .any(|shown| shown.picture == mark.picture && *shown.name == *mark.name)
         {
             others.push(ShownMark {
                 word: None,
                 picture: mark.picture.clone(),
-                name: mark.name.clone(),
+                name: mark.name.to_string(),
             });
         }
     }

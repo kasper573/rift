@@ -617,6 +617,16 @@ character can remember. A row goes by its `word`, unique in its table, and that 
 other file names it by. The rarities stand from the most common to the rarest. A row players keep
 something of states as its `id` what they know it by, once its word is another.
 
+A text that mentions a thing of the game holds a reference to it, and players read the thing's own name
+there: `Take it to <ref>town/smith.npc.json</ref>.` A row goes by its place in the rules
+(`<ref>rules.json/damage_types/fire</ref>`), and a place whose name an area shows by the area and that
+name (`<ref>wilds.area/Stillquay</ref>`). Where the name itself doesn't fit the sentence, the thing states
+the form that does beside its name, under a word of the game's own (`"forms": { "many": "wolves" }`), and
+the text asks for it: `Hunt three <ref>wilds/wolf.npc.json, many</ref>.` A name may refer to another
+thing in the same way. A reference to nothing, or to a form or a place the thing doesn't have, keeps the
+game from starting, and the load says which text holds it. In the editor a `{` typed in a text offers
+everything there is to name.
+
 What a thing does stands in its own file as its `script`: nodes, each under a key of its own, that lead
 to each other. A trigger says when the script begins (`when_used`, `when_talked_to`, `when_hit`, `every`
 so many seconds, and so on), and a script has as many as it needs. A step is one thing done (`damage`,

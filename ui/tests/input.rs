@@ -571,7 +571,7 @@ fn a_text_area_is_dragged_taller_by_its_corner_and_never_shorter_than_it_began()
         let mut output = ctx.run_ui(input, |ui| {
             let id = egui::Id::new("area");
             area = ui
-                .scope(|ui| ui::input::text_area(ui, id, &mut text, ""))
+                .scope(|ui| ui::input::text_area(ui, id, &mut text, "", false))
                 .response
                 .rect;
         });

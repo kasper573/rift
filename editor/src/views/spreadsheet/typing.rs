@@ -15,6 +15,7 @@ use super::rows::SpreadsheetRow;
 use crate::app::Editor;
 use crate::body_names::{self, NameKind};
 use crate::forms;
+use crate::mentions;
 use crate::names::in_words;
 use crate::project::{ContentEdit, Project};
 use crate::relative::{is_relative, number_typed, time_typed};
@@ -64,6 +65,11 @@ pub(super) fn read_cell(
                 .map(Some),
             _ => Ok(None),
         },
+        CellHolds::Text if column.names_things(root) => {
+            let held = column.get(row);
+            let held = held.as_deref().and_then(Value::as_str).unwrap_or_default();
+            Ok(Some(Value::String(mentions::written(project, text, held))))
+        }
         CellHolds::Text => Ok(Some(Value::String(text.to_owned()))),
         CellHolds::YesOrNo => match text.to_lowercase().as_str() {
             "yes" | "y" | "true" => Ok(Some(Value::Bool(true))),

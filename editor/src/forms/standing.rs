@@ -476,7 +476,7 @@ pub(crate) fn worded_in(
         Value::Bool(false) => "no".to_owned(),
         Value::String(text) => {
             let named = named_in(project, root, schema, text);
-            named.unwrap_or_else(|| words::clip(text, WORDED))
+            named.unwrap_or_else(|| words::clip(&project.reader().scope().read_text(text), WORDED))
         }
         Value::Array(_) if let Some(shape) = schema::stacks_of(root, schema) => {
             super::said_stacks(project, &shape, value)
@@ -565,7 +565,7 @@ pub(crate) fn names_like(project: &Project, table: &str, text: &str) -> Vec<(Str
 pub fn name_of_thing(project: &Project, path: &str) -> String {
     let named = engine::core::content::table_of(path).and_then(|table| {
         let laid = project.laid_json(path)?;
-        engine::systems::registry().shown_name(table, &laid)
+        engine::systems::registry().shown_name(project.reader().scope(), table, &laid)
     });
     named
         .filter(|name| !name.trim().is_empty())

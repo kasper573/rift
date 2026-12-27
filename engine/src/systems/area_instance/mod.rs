@@ -22,7 +22,9 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, ContentProblem, Loading, RowCheck, SchemaMark, serial};
+use crate::core::content::{
+    Content, ContentProblem, GameText, Loading, RowCheck, SchemaMark, serial,
+};
 use crate::core::math::{Pos, Rng};
 use crate::core::script::{Answer, NEXT, REFUSED};
 use crate::core::script::{FlowKey, Instances};
@@ -358,8 +360,7 @@ pub enum AreaInstanceGoal {
         /// What a step completes it by.
         task: GoalTask,
         /// What those inside read of it.
-        #[schemars(transform = SchemaMark::Words.with(true))]
-        label: String,
+        label: GameText,
     },
 }
 
@@ -378,7 +379,7 @@ impl AreaInstanceGoal {
             AreaInstanceGoal::Defeat { npc, .. } => {
                 crate::systems::npc::defeat_label(content, *npc)
             }
-            AreaInstanceGoal::Task { label, .. } => label.clone(),
+            AreaInstanceGoal::Task { label, .. } => label.to_string(),
         }
     }
 }
@@ -1443,9 +1444,10 @@ pub fn shown_call(world: &World) -> Option<ShownInstanceCall> {
                     RosterRowShown::Benched => (CallRowState::Benched, None),
                     RosterRowShown::Deciding { .. } => (CallRowState::Deciding, None),
                     RosterRowShown::NotGoing => (CallRowState::NotGoing, None),
-                    RosterRowShown::TooFar { area } => {
-                        (CallRowState::TooFar, Some(area.get(content).name.clone()))
-                    }
+                    RosterRowShown::TooFar { area } => (
+                        CallRowState::TooFar,
+                        Some(area.get(content).name.to_string()),
+                    ),
                     RosterRowShown::Away => (CallRowState::Away, None),
                     RosterRowShown::Fallen => (CallRowState::Fallen, None),
                 };

@@ -282,6 +282,8 @@ impl JsonSchema for QuestMoment {
 }
 
 impl NamedContent for TestCharacterDef {
+    const READ: bool = false;
+
     fn shown_name(&self) -> &str {
         &self.name
     }

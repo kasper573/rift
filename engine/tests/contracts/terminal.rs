@@ -446,11 +446,12 @@ fn a_command_for_a_role_the_game_lacks_is_refused() {
     assert_eq!(told, [("warp.command.json", "unknown role")], "{refused}");
 }
 
-/// What a player types for a command's text is said as it was typed: a tag in it styles nothing,
-/// a name in braces is filled with nothing, and a separator starts no input.
+/// What a player types for a command's text is said as it was typed: a tag in it styles nothing
+/// and tells nobody what a thing of the game is called, a name in braces is filled with nothing,
+/// and a separator starts no input.
 #[test]
 fn a_commands_text_is_said_as_it_was_typed() {
-    let typed = "<danger>boo</danger> {words} {gold}, it's {0} and more";
+    let typed = "<danger>boo</danger> <ref>camp.area</ref> {words} {gold}, it's {0} and more";
     let content = game()
         .row(
             "command",

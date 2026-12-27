@@ -585,7 +585,7 @@ fn game(content: &Content) -> ProbeGame {
             .ids::<ItemDef>()
             .map(|item| ProbeItem {
                 item,
-                name: item.get(content).name.clone(),
+                name: item.get(content).name.to_string(),
                 icon: item.get(content).icon.path(),
                 stance: stance::of_item(content, item),
             })
@@ -596,7 +596,7 @@ fn game(content: &Content) -> ProbeGame {
                 let def = skill.get(content);
                 ProbeSkill {
                     skill,
-                    name: def.name.clone(),
+                    name: def.name.to_string(),
                     target: skill.targeting(content),
                     range: def.range_at(Rank::FIRST),
                     area: skill.shape_at(content, Rank::FIRST),
@@ -607,7 +607,7 @@ fn game(content: &Content) -> ProbeGame {
         mounts: mount::mounts(content)
             .map(|(mount, ridden)| ProbeMount {
                 mount,
-                name: ridden.name.clone(),
+                name: ridden.name.to_string(),
                 kind: MountKind::from(ridden.travels),
                 reach: ridden.reach,
                 called_by: mount::callers(content, mount),
@@ -628,7 +628,7 @@ fn npc_of(content: &Content, npc: NpcId) -> ProbeNpc {
     let body = def.appearance(content).body;
     ProbeNpc {
         npc,
-        name: def.name.clone(),
+        name: def.name.to_string(),
         held: def.held.clone(),
         body,
         based_on: content.table::<BodyDef>().based_on(body),

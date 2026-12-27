@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
 
 use crate::core::content::id::nearest;
-use crate::core::content::{Content, ContentProblem, Loading, RowCheck, SchemaMark, serial};
+use crate::core::content::{
+    Content, ContentProblem, GameText, Loading, RowCheck, SchemaMark, serial,
+};
 use crate::core::render::Pointed;
 use crate::core::script::steps::triggers;
 use crate::core::script::{
@@ -72,9 +74,8 @@ impl From<UseVerb> for Verb {
 pub struct ThingUse {
     /// What players read over it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Words.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("no title over it"))]
-    pub title: Option<String>,
+    pub title: Option<GameText>,
     /// The word of the hint that says how to use it.
     #[schemars(extend("default" = UseVerb::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
@@ -100,7 +101,7 @@ pub struct ThingUse {
 
 impl ThingUse {
     /// One that is only read, `title` over it.
-    pub fn titled(title: String) -> ThingUse {
+    pub fn titled(title: GameText) -> ThingUse {
         ThingUse {
             title: Some(title),
             ..ThingUse::default()

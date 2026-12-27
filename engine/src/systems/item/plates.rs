@@ -562,7 +562,7 @@ fn draw_plates(world: &mut World) {
             let look = PlateLook {
                 items: line.items.clone(),
                 why: line.why,
-                name: def.name.clone(),
+                name: def.name.to_string(),
                 count: line.count,
                 icon: gui::image(world, &def.icon).map(|icon| icon.texture),
                 color: rarity.colours.colors()[0],

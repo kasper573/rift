@@ -24,6 +24,7 @@ use super::load::{
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight};
 use super::rows::{ListedNames, arranged_rules, read_rules};
 use super::table::{Content, ContentFile};
+use super::text::with_references;
 
 /// A game folder read one content file at a time, each exactly as the loader reads it, against
 /// every path the folder holds: how a tool that edits a file reads it, and writes it back as the
@@ -121,7 +122,7 @@ impl FolderReader {
             })
             .collect();
         let named = ListedNames::read(registry, folder.as_ref());
-        let scope = listing_scope(registry, &listing, headers, &named);
+        let scope = listing_scope(registry, &folder, &listing, headers, &named);
         FolderReader {
             registry,
             folder,
@@ -138,14 +139,13 @@ impl FolderReader {
     /// at `changed`, without listing it again: listing a whole folder costs far more than an edit
     /// to a file's fields does.
     pub fn rereading(&self, folder: Arc<dyn ContentFolder>, changed: &[String]) -> FolderReader {
-        let listed = match self.restated(folder.as_ref(), changed) {
-            Some(scope) => Arc::new(Listed {
-                listing: self.listed.listing.clone(),
-                errors: self.listed.errors.clone(),
-                scope,
-            }),
-            None => self.listed.clone(),
-        };
+        let restated = self.restated(folder.as_ref(), changed);
+        let listed = Arc::new(Listed {
+            listing: self.listed.listing.clone(),
+            errors: self.listed.errors.clone(),
+            scope: (restated.as_ref().unwrap_or(&self.listed.scope))
+                .calling_as_in(folder.clone(), changed),
+        });
         FolderReader {
             registry: self.registry,
             folder,
@@ -211,7 +211,9 @@ impl FolderReader {
         );
         let scope = self
             .restated(folder.as_ref(), changed)
-            .unwrap_or_else(|| self.listed.scope.clone());
+            .as_ref()
+            .unwrap_or(&self.listed.scope)
+            .calling_as_in(folder.clone(), changed);
         Some(FolderReader {
             registry: self.registry,
             folder,
@@ -600,7 +602,8 @@ impl FolderReader {
 
     /// What `read` makes of JSON with its references resolved among the folder's paths, refused
     /// when one names no file the folder holds.
-    fn within<T>(&self, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    /// Runs `f` with the references it reads resolved among the folder's paths.
+    pub fn within<T>(&self, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let (read, scope) = with_content(self.listed.scope.clone(), read);
         let read = read?;
         match scope.leaves().iter().find_map(|leaf| leaf.reported()) {
@@ -654,7 +657,9 @@ impl FolderReader {
         let (laying, layers) = self.layers_at(path)?;
         let name = match laying.name() {
             SETTINGS => "The game".to_owned(),
-            table => self.registry.called(table, path, &layers.value),
+            table => self
+                .registry
+                .called(&self.listed.scope, table, path, &layers.value),
         };
         let (mut lacks, _) = layers.lacks(laying);
         lacks.extend(layers.lacks_in_lines(laying));
@@ -1062,7 +1067,13 @@ fn holds_any_of(folder: &dyn ContentFolder, path: &str) -> bool {
 fn renamed_at(value: &mut Value, reference: &Reference, to: &str) {
     if !reference.key {
         if let Some(named) = value.pointer_mut(&reference.pointer) {
-            *named = Value::String(to.to_owned());
+            let now = match (&reference.in_text, &*named) {
+                (Some(_), Value::String(text)) => {
+                    with_references(text, |thing| thing.renamed(&reference.value, to))
+                }
+                _ => to.to_owned(),
+            };
+            *named = Value::String(now);
         }
         return;
     }

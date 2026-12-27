@@ -4,7 +4,7 @@
 use ui::egui::{self, Rect, Sense, Ui, UiBuilder, Vec2};
 use ui::glyph::{self, Mark};
 use ui::input::{self, InputField};
-use ui::{controls, face, field, link, list_row, panel, theme, words};
+use ui::{controls, face, field, link, list_row, words};
 
 use super::rows::{SheetShown, SpreadsheetRow};
 use super::{CellEdit, Drawn, OpenedCell, page_of};
@@ -13,11 +13,10 @@ use crate::deletion;
 use crate::icons::{self, IconTone, PictureTexture};
 use crate::keymap::EditorKey;
 use crate::lists;
+use crate::mentions;
 use crate::naming;
-use crate::project::ContentEdit;
 use crate::row_form::usages;
 use crate::rules;
-use crate::search::{self, WrittenText};
 use crate::shown;
 use crate::tabs::EditorPage;
 
@@ -34,13 +33,6 @@ pub(crate) struct RowNaming {
 pub(super) enum NamePress {
     Delete(usize),
     Picture(usize),
-}
-
-/// The texts of the game a row's old name is still written in.
-pub(super) struct AlsoWritten {
-    old: String,
-    new: String,
-    texts: Vec<(WrittenText, bool)>,
 }
 
 const PICTURE: f32 = 22.0;
@@ -152,12 +144,16 @@ fn name_box(editor: &mut Editor, ui: &mut Ui, table: &str) {
     let Some(mut naming) = state.naming.take() else {
         return;
     };
+    let Some(project) = editor.project.as_ref() else {
+        return;
+    };
     let id = egui::Id::new(("row name typed", table));
-    let field = InputField::new(&mut naming.text)
-        .id(id)
-        .hint("Its name")
-        .width(ui.available_width().min(NAME))
-        .show(ui);
+    let width = ui.available_width().min(NAME);
+    let field = mentions::offering(ui, project, id, &mut naming.text, |ui, name, holds| {
+        let field = InputField::new(name).id(id).hint("Its name").width(width);
+        let field = if holds { field.holds_focus() } else { field };
+        field.show(ui)
+    });
     if !std::mem::replace(&mut naming.reached, true) {
         field.request_focus();
         input::select_all(ui.ctx(), id, &naming.text);
@@ -217,38 +213,14 @@ fn settle(editor: &mut Editor, table: &str, naming: &RowNaming) -> Result<(), St
         crate::rows::rename(editor, key, name)?;
         return Ok(());
     }
-    let old = editor.project.as_ref().map(|project| {
-        let word = rules::row_of(key).map_or("", |(_, word)| word);
-        rules::name_of(project, table, word)
-    });
-    let Some(old) = old.filter(|old| old != name) else {
+    if mentions::typed_name(editor, key) == name {
         return Ok(());
-    };
-    let (table, key, name) = (table.to_owned(), key.to_owned(), name.to_owned());
+    }
+    let old = editor.name_of(key);
+    let (key, name) = (key.to_owned(), name.to_owned());
     editor.act_when_settled(format!("Renaming {old}"), move |editor| {
-        rename_row(editor, (&table, &key), (old, name))
+        rules::rename(editor, &key, &name)
     })
-}
-
-fn rename_row(
-    editor: &mut Editor,
-    (table, key): (&str, &str),
-    (old, new): (String, String),
-) -> Result<(), String> {
-    rules::rename(editor, key, &new)?;
-    let texts = editor
-        .project
-        .as_ref()
-        .map(|project| search::texts_holding(project, &old))
-        .unwrap_or_default();
-    let written = AlsoWritten {
-        new,
-        old,
-        texts: texts.into_iter().map(|text| (text, false)).collect(),
-    };
-    let state = editor.views.spreadsheet.view_or_default(table);
-    state.written = Some(written).filter(|written| !written.texts.is_empty());
-    Ok(())
 }
 
 /// Puts the name of the row at `key` up for typing.
@@ -257,16 +229,10 @@ pub(super) fn begin(editor: &mut Editor, table: &str, key: &str) {
         naming::begin(editor, key);
         return;
     }
-    let Some((_, word)) = rules::row_of(key) else {
-        return;
-    };
-    let name = editor
-        .project
-        .as_ref()
-        .map(|project| rules::name_of(project, table, word));
+    let name = mentions::typed_name(editor, key);
     editor.views.spreadsheet.view_or_default(table).naming = Some(RowNaming {
         key: Some(key.to_owned()),
-        text: name.unwrap_or_default(),
+        text: name,
         refused: None,
         reached: false,
     });
@@ -437,110 +403,4 @@ pub(super) fn used_by(editor: &mut Editor, ui: &mut Ui, row: &SpreadsheetRow) ->
     } else {
         CellEdit::Open
     }
-}
-
-/// The card of the texts that still have the old name of the row renamed last.
-pub(super) fn also_written(editor: &mut Editor, ui: &mut Ui, table: &str) {
-    let state = editor.views.spreadsheet.view_or_default(table);
-    let Some(mut written) = state.written.take() else {
-        return;
-    };
-    let (mut change, mut close) = (false, false);
-    let mut told = Vec::new();
-    panel::tile(false).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                glyph::show(ui, Mark::Search, 16.0, ui::ink::INK2);
-                let texts = words::counted(written.texts.len(), "text");
-                let said = format!("{} is also written in {texts}", written.old);
-                ui.label(theme::strong(said));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = controls::remove(ui, "Leave the texts as they are").clicked();
-                });
-            });
-            let old = written.old.to_lowercase();
-            egui::ScrollArea::vertical()
-                .max_height(TEXTS)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    let mut divided = false;
-                    for (text, on) in &mut written.texts {
-                        if !text.whole && !std::mem::replace(&mut divided, true) {
-                            ui::form::divider(ui, "as part of a word");
-                        }
-                        let line = ui.horizontal(|ui| {
-                            let tick = controls::tick(ui, &text.text, on);
-                            ui.add(egui::Label::new(marked_in(&text.text, &old)).truncate());
-                            ui.label(face::small_faint(&text.of));
-                            tick.rect
-                        });
-                        told.push((text.text.clone(), *on, line.inner));
-                    }
-                });
-            ui.horizontal(|ui| {
-                let ticked = written.texts.iter().filter(|(_, on)| *on).count();
-                let button = ui
-                    .add_enabled_ui(ticked > 0, |ui| controls::button(ui, "Change the ticked"))
-                    .inner;
-                change = button.clicked();
-                let all = written.texts.len();
-                ui.label(face::small_faint(format!("{ticked} of {all} ticked")));
-                shown::table(ui.ctx(), |shown| shown.change_ticked = Some(button.rect));
-            });
-        });
-    });
-    shown::table(ui.ctx(), |shown| shown.also_written = told);
-    ui.add_space(10.0);
-    if change {
-        let ticked = written.texts.iter().filter(|(_, on)| *on);
-        let ticked: Vec<&WrittenText> = ticked.map(|(text, _)| text).collect();
-        if let Err(reason) = rewrite(editor, &ticked, &written.old, &written.new) {
-            editor.warn(reason);
-        } else {
-            written.texts.retain(|(_, on)| !on);
-        }
-    }
-    if !close && !written.texts.is_empty() {
-        editor.views.spreadsheet.view_or_default(table).written = Some(written);
-    }
-}
-
-const TEXTS: f32 = 220.0;
-
-/// `text` with every place it has `old` in it set strong.
-fn marked_in(text: &str, old: &str) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    let plain = face::TextRole::Body.format(ui::ink::INK2);
-    let strong = face::TextRole::Button.format(ui::ink::INK);
-    let mut from = 0;
-    for (at, found) in search::places_of(text, old) {
-        job.append(&text[from..at], 0.0, plain.clone());
-        job.append(&text[at..at + found], 0.0, strong.clone());
-        from = at + found;
-    }
-    job.append(&text[from..], 0.0, plain);
-    job
-}
-
-fn rewrite(
-    editor: &mut Editor,
-    texts: &[&WrittenText],
-    old: &str,
-    new: &str,
-) -> Result<(), String> {
-    let Some(project) = editor.project.as_ref() else {
-        return Ok(());
-    };
-    let count = words::counted(texts.len(), "text");
-    let mut edit = ContentEdit::new(format!("Write {new} for {old} in {count}"));
-    for text in texts {
-        edit.update_json(&project.files, &text.file, |json| {
-            let held = json.pointer_mut(&text.pointer)?;
-            let changed = search::written_anew(held.as_str()?, old, new);
-            *held = serde_json::Value::String(changed);
-            Some(())
-        });
-    }
-    editor.try_apply(edit)
 }

@@ -1,8 +1,8 @@
 use std::any::TypeId;
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -10,18 +10,22 @@ use std::sync::Arc;
 
 use bevy_platform::collections::HashMap;
 use bevy_platform::hash::NoOpHash;
+use rayon::prelude::*;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::SchemaMark;
 use super::asset::AssetKind;
+use super::called::{NamedKind, ThingNames};
 use super::files::{FileShape, RULES_FILE, bundle_of, fields_file, name_of, parent_of, table_of};
 use super::identity::{FileNames, Header};
+use super::load::ContentFolder;
 use super::report::ContentProblem;
 use super::rows::{ListedNames, row_pointer};
 use super::saved::MissingFile;
 use super::table::{Content, ContentFile};
+use super::text::{ThingRef, references_in, with_references};
 
 /// In content the path of a content file from the game folder, in saves the file's identity, and in
 /// memory and on the wire its index among its type's identities sorted bytewise, so an id is valid
@@ -242,11 +246,25 @@ pub struct Leaf {
     pub kind: LeafKind,
     pub value: String,
     pub problem: Option<LeafProblem>,
+    /// For one a text holds among its words, how it stands there.
+    pub in_text: Option<LeafInText>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeafInText {
+    pub thing: ThingRef,
+    /// What players read in its place.
+    pub read: String,
 }
 
 impl Leaf {
     /// What is wrong with the leaf, as a content problem, when anything is.
     pub fn reported(&self) -> Option<ContentProblem> {
+        if let Some(in_text) = &self.in_text
+            && let Some(problem) = in_text.reported(self.problem.as_ref()?)
+        {
+            return Some(problem);
+        }
         let (rule, expected, nearest) = match (&self.kind, self.problem.as_ref()?) {
             (LeafKind::Row(table), LeafProblem::Unknown { among }) => {
                 return Some(ContentProblem::unknown_row(
@@ -273,7 +291,15 @@ impl Leaf {
                 "a folder with clips in it, by its path from the game folder".to_owned(),
                 among.as_ref().and_then(|among| among.nearest(&self.value)),
             ),
-            (LeafKind::Row(_) | LeafKind::Folder, LeafProblem::InBundle { .. }) => return None,
+            (LeafKind::Row(_) | LeafKind::Folder, LeafProblem::InBundle { .. })
+            | (LeafKind::Unknown, _)
+            | (
+                _,
+                LeafProblem::NoName
+                | LeafProblem::NoPlace
+                | LeafProblem::NoForm { .. }
+                | LeafProblem::InItself,
+            ) => return None,
             (_, LeafProblem::Unsafe) => (
                 "unsafe path",
                 "a path from the game folder: forward slashes, never absolute or through .."
@@ -291,9 +317,60 @@ impl Leaf {
     }
 }
 
+impl LeafInText {
+    /// What is wrong with the reference where only one in a text can be wrong.
+    fn reported(&self, problem: &LeafProblem) -> Option<ContentProblem> {
+        let refused =
+            |found: String, expected: &str| Some(ContentProblem::new(IN_TEXT, found, expected));
+        let path = &self.thing.path;
+        match problem {
+            LeafProblem::NoName => refused(
+                format!("{path:?}"),
+                "the path of a thing with a name players read, such as an item, a quest or an area",
+            ),
+            LeafProblem::NoPlace => refused(
+                format!("{:?}", self.thing.place.as_deref().unwrap_or_default()),
+                "a place in it with a name players read",
+            ),
+            LeafProblem::NoForm { forms } if forms.is_empty() => refused(
+                format!("{:?}", self.thing.form.as_deref().unwrap_or_default()),
+                "no form: the thing states only its name",
+            ),
+            LeafProblem::NoForm { forms } => refused(
+                format!("{:?}", self.thing.form.as_deref().unwrap_or_default()),
+                &format!("a form the thing states of its name: {}", forms.join(", ")),
+            ),
+            LeafProblem::InItself => refused(
+                format!("{path:?}"),
+                "another thing: this one's name is made of the very text that names it",
+            ),
+            LeafProblem::Unknown { among: None } => refused(
+                format!("{path:?}"),
+                "the path of a content file, such as town/smith.npc.json, or of a row of the rules, \
+                 such as rules.json/damage_types/fire",
+            ),
+            LeafProblem::Unknown { among: Some(among) } => {
+                let (table, word) = self.thing.of_rules()?;
+                let nearest = among.nearest(word);
+                let nearest = nearest.map(|word| ThingRef::to_row(table, &word).path);
+                let expected =
+                    format!("a row there is among the {table} of the rules, by its word");
+                refused(format!("{path:?}"), &expected)
+                    .map(|problem| problem.near(nearest.map(|near| format!("{near:?}"))))
+            }
+            LeafProblem::InBundle { .. } | LeafProblem::Unsafe => None,
+        }
+    }
+}
+
+/// The rule a reference in a text breaks.
+const IN_TEXT: &str = "reference in a text";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeafKind {
     Row(&'static str),
+    /// What a text names that is of no type of the game's.
+    Unknown,
     Asset,
     /// A folder of media files.
     Folder,
@@ -309,6 +386,16 @@ pub enum LeafProblem {
         bundle: String,
     },
     Unsafe,
+    /// Players read no name of what a text names.
+    NoName,
+    /// The thing a text names has no such place that players read the name of.
+    NoPlace,
+    /// The thing a text names states no such form of its name, but `forms`.
+    NoForm {
+        forms: Vec<String>,
+    },
+    /// A name that holds a reference which leads back to it.
+    InItself,
 }
 
 /// The paths a path was looked for among and not found, so the nearest of them can be suggested
@@ -363,6 +450,9 @@ pub struct ContentScope {
     media: Option<Arc<Vec<String>>>,
     bundles: Arc<[&'static str]>,
     renames: Option<Arc<BTreeMap<String, String>>>,
+    /// What the things are called, where the scope knows: without, a text naming one reads as the
+    /// name of its file.
+    names: Option<Arc<ThingNames>>,
     sets_aside: bool,
     leaves: Vec<Leaf>,
 }
@@ -374,7 +464,10 @@ impl ContentScope {
 
     /// The scope content is read and written in, naming each file by its path.
     pub fn of(content: &Content) -> ContentScope {
-        ContentScope::naming(content.scope_tables(), NamedBy::Path)
+        ContentScope {
+            names: content.try_built::<NamesRead>().map(|read| read.0.clone()),
+            ..ContentScope::naming(content.scope_tables(), NamedBy::Path)
+        }
     }
 
     /// The scope saves are read and written in, naming each file by its identity: only files of
@@ -390,6 +483,7 @@ impl ContentScope {
             media: None,
             bundles: Arc::new([]),
             renames: None,
+            names: None,
             sets_aside: false,
             leaves: Vec::new(),
         }
@@ -535,6 +629,253 @@ impl ContentScope {
         scope
     }
 
+    /// This scope with its things called what `names` has them called.
+    pub(super) fn calling(mut self, names: ThingNames) -> ContentScope {
+        self.names = Some(Arc::new(names));
+        self
+    }
+
+    /// This scope with its things called what the files of `folder` state, which are the ones they
+    /// were called by but for those at `changed`.
+    pub(super) fn calling_as_in(
+        &self,
+        folder: Arc<dyn ContentFolder>,
+        changed: &[String],
+    ) -> ContentScope {
+        let mut scope = self.clone();
+        let names = self.names.as_ref();
+        scope.names = names.map(|names| Arc::new(names.of_folder(folder, changed)));
+        scope
+    }
+
+    /// What the content read in this scope keeps of what its things are called.
+    pub(super) fn names_read(&self) -> Option<NamesRead> {
+        self.names.clone().map(NamesRead)
+    }
+
+    /// `text`, as a file has it, as players read it: each thing it names by the thing's own name.
+    pub fn read_text(&self, text: &str) -> String {
+        with_references(text, |thing| Some(self.called(thing).0))
+    }
+
+    /// What players read where a text holds `thing`, and what is wrong with naming it.
+    pub(super) fn called(&self, thing: &ThingRef) -> (String, Option<LeafProblem>) {
+        self.called_within(thing, &mut Vec::new())
+    }
+
+    fn called_within(
+        &self,
+        thing: &ThingRef,
+        within: &mut Vec<ThingRef>,
+    ) -> (String, Option<LeafProblem>) {
+        let by_file = || match &thing.place {
+            Some(place) => place.clone(),
+            None => name_of(&thing.path).to_owned(),
+        };
+        let known = thing.known_as().and_then(|(table, known_as)| {
+            let table = self.tables.values().find(|known| known.name == table)?;
+            Some((table, known_as))
+        });
+        let Some((table, known_as)) = known else {
+            return (by_file(), Some(LeafProblem::Unknown { among: None }));
+        };
+        if table.files.id_at(known_as).is_none() {
+            let among = Some(Among(table.files.paths().clone()));
+            return (by_file(), Some(LeafProblem::Unknown { among }));
+        }
+        let Some(names) = &self.names else {
+            return (by_file(), None);
+        };
+        let Some(kind) = names.kind(table.name) else {
+            return (by_file(), Some(LeafProblem::NoName));
+        };
+        if let Some(place) = &thing.place {
+            let held = names.places_in(kind, self.stands_at(known_as));
+            let problem = (!held.contains(place)).then_some(LeafProblem::NoPlace);
+            return (by_file(), problem);
+        }
+        let (name, problem) = match &thing.form {
+            Some(form) => {
+                let forms = self.forms_of(names, kind, table, known_as);
+                match forms.get(form) {
+                    Some(form) => (Some(form.clone()), None),
+                    None => {
+                        let forms = forms.into_keys().collect();
+                        let name = self.stated_name(names, kind, table, known_as);
+                        (name, Some(LeafProblem::NoForm { forms }))
+                    }
+                }
+            }
+            None => (self.stated_name(names, kind, table, known_as), None),
+        };
+        let Some(name) = name else {
+            // One of a type whose every thing has a name lacks it, which is told of that thing.
+            let nameless = !kind.holder.is_empty();
+            return (
+                by_file(),
+                problem.or(nameless.then_some(LeafProblem::NoName)),
+            );
+        };
+        if within.contains(thing) {
+            return (by_file(), Some(LeafProblem::InItself));
+        }
+        within.push(thing.clone());
+        let looped = Cell::new(false);
+        let deeper = RefCell::new(within);
+        let read = with_references(&name, |inner| {
+            let (read, problem) = self.called_within(inner, &mut deeper.borrow_mut());
+            looped.set(looped.get() || problem == Some(LeafProblem::InItself));
+            Some(read)
+        });
+        deeper.into_inner().pop();
+        let problem = problem.or(looped.get().then_some(LeafProblem::InItself));
+        (read, problem)
+    }
+
+    /// Everything a text can name, each of its forms and places by itself, with what players read.
+    pub fn nameable(&self) -> Vec<(ThingRef, String)> {
+        let Some(names) = &self.names else {
+            return Vec::new();
+        };
+        let kinds = self.tables.values();
+        let kinds = kinds.filter_map(|table| Some((table, names.kind(table.name)?)));
+        let known = kinds.flat_map(|(table, kind)| {
+            let paths = table.files.paths().iter();
+            paths.map(move |path| (table, kind, path.as_str()))
+        });
+        let known: Vec<(&ScopeTable, NamedKind, &str)> = known.collect();
+        let named = known.par_iter().flat_map_iter(|&(table, kind, known_as)| {
+            let whole = match table.shape {
+                FileShape::Row => ThingRef::to_row(table.name, known_as),
+                _ => ThingRef::to(known_as),
+            };
+            let of = |form: Option<String>, place: Option<String>| ThingRef {
+                form,
+                place,
+                ..whole.clone()
+            };
+            let mut all = Vec::new();
+            if self.stated_name(names, kind, table, known_as).is_some() {
+                all.push(whole.clone());
+            }
+            let forms = self.forms_of(names, kind, table, known_as).into_keys();
+            all.extend(forms.map(|form| of(Some(form), None)));
+            let places = names.places_in(kind, known_as);
+            all.extend(places.iter().map(|place| of(None, Some(place.clone()))));
+            all.into_iter().map(|thing| {
+                let read = self.called(&thing).0;
+                (thing, read)
+            })
+        });
+        named.collect()
+    }
+
+    /// Every file read for the names `text`, a file as it is written, holds references to, those
+    /// the names themselves hold among them.
+    pub fn names_read_from(&self, text: &str) -> BTreeSet<String> {
+        let mut from = BTreeSet::new();
+        let mut met = BTreeSet::new();
+        let things = references_in(text).into_iter().map(|(_, thing)| thing);
+        let mut things: Vec<ThingRef> = things.collect();
+        while let Some(thing) = things.pop() {
+            let Some((table, known_as)) = thing.known_as() else {
+                continue;
+            };
+            let Some(table) = self.tables.values().find(|known| known.name == table) else {
+                continue;
+            };
+            let paths: Vec<&str> = match table.shape {
+                FileShape::Row => vec![RULES_FILE],
+                _ => with_bases(&table.files, known_as).collect(),
+            };
+            from.extend(paths.into_iter().map(fields_file));
+            let kind = self.names.as_ref().and_then(|names| {
+                let kind = names.kind(table.name)?;
+                Some((names, kind))
+            });
+            if let Some((names, kind)) = kind {
+                let stated = self.stated_name(names, kind, table, known_as);
+                let forms = self.forms_of(names, kind, table, known_as);
+                for words in stated.iter().chain(forms.values()) {
+                    let named = references_in(words).into_iter().map(|(_, thing)| thing);
+                    things.extend(named.filter(|thing| met.insert(thing.clone())));
+                }
+            }
+        }
+        from
+    }
+
+    /// The name the thing `known_as` in `table` states, or the one it is based on does.
+    fn stated_name(
+        &self,
+        names: &ThingNames,
+        kind: NamedKind,
+        table: &ScopeTable,
+        known_as: &str,
+    ) -> Option<String> {
+        if table.shape == FileShape::Row {
+            return names.of_row(kind, table.name, known_as).name;
+        }
+        let mut from = with_bases(&table.files, known_as);
+        from.find_map(|path| names.of_file(kind, self.stands_at(path)).name.clone())
+    }
+
+    /// The forms the thing `known_as` in `table` states of its name, over those of the one it is
+    /// based on while it goes by that one's name.
+    fn forms_of(
+        &self,
+        names: &ThingNames,
+        kind: NamedKind,
+        table: &ScopeTable,
+        known_as: &str,
+    ) -> BTreeMap<String, String> {
+        if table.shape == FileShape::Row {
+            return names.of_row(kind, table.name, known_as).forms;
+        }
+        let mut forms = BTreeMap::new();
+        for path in with_bases(&table.files, known_as) {
+            let called = names.of_file(kind, self.stands_at(path));
+            for (word, form) in &called.forms {
+                forms.entry(word.clone()).or_insert_with(|| form.clone());
+            }
+        }
+        forms
+    }
+
+    /// Where the file at `path` is now: one that moves is named where it was while what names it is
+    /// written anew, and may be read where it went.
+    fn stands_at<'p>(&'p self, path: &'p str) -> &'p str {
+        let moved = self.renames.as_ref().and_then(|renames| renames.get(path));
+        let read = |path: &str| (self.names.as_ref()).is_some_and(|names| names.holds(path));
+        moved
+            .filter(|to| !read(path) && read(to))
+            .map_or(path, String::as_str)
+    }
+
+    /// Meets the reference `thing` a text holds: what players read in its place.
+    fn thing(&mut self, thing: &ThingRef) -> String {
+        let (read, problem) = self.called(thing);
+        let known = thing.known_as();
+        let table = known.and_then(|(table, _)| {
+            let mut tables = self.tables.values();
+            tables
+                .find(|known| known.name == table)
+                .map(|known| known.name)
+        });
+        self.leaves.push(Leaf {
+            kind: table.map_or(LeafKind::Unknown, LeafKind::Row),
+            value: known
+                .map_or(&*thing.path, |(_, known_as)| known_as)
+                .to_owned(),
+            problem,
+            in_text: Some(LeafInText {
+                thing: thing.clone(),
+                read: read.clone(),
+            }),
+        });
+        read
+    }
+
     /// Checks every media path read from here on against `files`.
     pub fn media(&mut self, mut files: Vec<String>) {
         files.sort_unstable();
@@ -578,6 +919,7 @@ impl ContentScope {
             kind: LeafKind::Folder,
             value: path.to_owned(),
             problem,
+            in_text: None,
         });
         for file in &held {
             self.asset(file);
@@ -606,6 +948,7 @@ impl ContentScope {
             kind: LeafKind::Asset,
             value: path.to_owned(),
             problem,
+            in_text: None,
         });
     }
 
@@ -627,6 +970,7 @@ impl ContentScope {
                 kind: LeafKind::Row(name),
                 value: text.to_owned(),
                 problem,
+                in_text: None,
             });
         } else if AssetKind::of(text).is_some() {
             self.asset(text);
@@ -699,6 +1043,7 @@ impl ContentScope {
             kind: LeafKind::Row(Row::TABLE),
             value: name,
             problem,
+            in_text: None,
         });
         id
     }
@@ -708,6 +1053,18 @@ impl Default for ContentScope {
     fn default() -> ContentScope {
         ContentScope::new()
     }
+}
+
+/// Built into content the loader made: what its things are called.
+pub(super) struct NamesRead(Arc<ThingNames>);
+
+/// `path` and the path of each file it is based on in turn.
+fn with_bases<'n>(files: &'n FileNames, path: &'n str) -> impl Iterator<Item = &'n str> {
+    let mut met = Vec::new();
+    std::iter::successors(Some(path), move |path| {
+        met.push(*path);
+        files.base_of(path).filter(|base| !met.contains(base))
+    })
 }
 
 thread_local! {
@@ -724,6 +1081,18 @@ pub fn written_id<Row: ContentFile>(id: ContentId<Row>) -> String {
             .and_then(|scope| scope.name::<Row>(id.0));
         named.unwrap_or_else(|| id.0.to_string())
     })
+}
+
+/// Meets the reference `thing` of a text in the scope being read in: what players read in its place,
+/// the name of its file outside of one.
+pub(crate) fn name_in_scope(thing: &ThingRef) -> String {
+    // What the thing is called may be read from files in a scope of their own.
+    let Some(mut scope) = SCOPE.with(|slot| slot.take()) else {
+        return ContentScope::new().called(thing).0;
+    };
+    let read = scope.thing(thing);
+    SCOPE.with(|slot| slot.replace(Some(scope)));
+    read
 }
 
 /// `path` as the scope being written in names it: where it goes when the scope renames it.
@@ -817,7 +1186,7 @@ pub(super) fn forget_missing_since(met: usize) -> Vec<MissingFile> {
                     table,
                     path: leaf.value.clone(),
                 }),
-                LeafKind::Asset | LeafKind::Folder => None,
+                LeafKind::Unknown | LeafKind::Asset | LeafKind::Folder => None,
             })
             .collect();
         if !missing.is_empty() {

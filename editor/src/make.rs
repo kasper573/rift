@@ -18,10 +18,11 @@ use engine::{field, field_name};
 use serde_json::{Map, Value};
 
 use crate::does::wiring;
+use crate::mentions;
 use crate::project::{ContentEdit, FileBytes, Project, json_bytes};
 use crate::schema;
 
-/// Writes a new content file of `table` at `path` into `edit`, called `name`: its name alone, all
+/// Writes a new content file of `table` at `path` into `edit`, called `name`, as a box shows it: its name alone, all
 /// else left to what the type's default file states and to its maker. A scene starts empty, a
 /// shader from the source the renderer asks for, a building with windows and stairs, a skill
 /// answering its use, which an active one does, and a command answering being sent, which every
@@ -41,7 +42,7 @@ pub fn content_file(
     }
     let named = project
         .reader()
-        .new_thing(table, path, name)
+        .new_thing(table, path, &mentions::written(project, name, ""))
         .ok_or_else(|| format!("no {table} files in this game's registry"))?;
     let file = fields_file(path);
     // A sound without a clip is its file of fields alone, whatever little that states.

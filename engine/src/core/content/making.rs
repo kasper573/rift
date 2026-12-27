@@ -679,7 +679,7 @@ impl StandingIn {
                 })
                 .collect();
             let named = ListedNames::read(registry, root.as_ref());
-            let scope = listing_scope(registry, &listing, headers, &named);
+            let scope = listing_scope(registry, &root, &listing, headers, &named);
             (listing, scope)
         });
         if loader.shape() == FileShape::Row {

@@ -85,7 +85,7 @@ use crate::core::babble::{BabblePlugin, Speech};
 use crate::core::card::{CardHandling, CardStyleRow};
 use crate::core::content::sync::SyncedContent;
 use crate::core::content::{
-    Content, ContentFolder, ContentProblem, ContentRegistry, ContentVersion, LoadPurpose,
+    Content, ContentFolder, ContentProblem, ContentRegistry, ContentVersion, GameText, LoadPurpose,
     LoadReport, Loading, RowCheck, SETTINGS_FILE, SchemaMark, SettingsFile, SpareDefault,
 };
 use crate::core::gui::GuiPlugin;
@@ -255,8 +255,7 @@ pub struct WorldArea(pub AreaId);
 #[serde(deny_unknown_fields)]
 pub struct GameSettings {
     /// What the game is called.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
     /// The version of the engine's files the game is written in.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub content_version: ContentVersion,

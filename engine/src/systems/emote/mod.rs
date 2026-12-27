@@ -6,8 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, FileShape, ImageRef, Loading, NamedContent, RowCheck,
-    SchemaMark,
+    Content, ContentFile, ContentId, FileShape, GameText, ImageRef, Loading, NameForms,
+    NamedContent, RowCheck, SchemaMark,
 };
 use crate::core::text::LineText;
 use crate::systems::actor::body;
@@ -35,8 +35,14 @@ pub fn register(app: &mut App) {
 #[serde(deny_unknown_fields)]
 pub struct EmoteRow {
     /// What a player reads.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// The picture that stands for it on the wheel.
     #[schemars(title = "Picture")]
     pub icon: ImageRef,

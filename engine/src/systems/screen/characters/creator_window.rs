@@ -265,7 +265,7 @@ fn class_step(
             ink::INK,
         );
         let flavour = painter.layout(
-            def.flavour.clone(),
+            def.flavour.to_string(),
             Face::Book.id(14.5),
             ink::INK2,
             card.width() - 110.0,

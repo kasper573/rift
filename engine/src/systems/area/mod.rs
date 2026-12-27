@@ -97,8 +97,8 @@ use crate::core::aged::AgedHold;
 use crate::core::audio::playback::SfxId;
 use crate::core::carve::Opening;
 use crate::core::chunk::{CHUNK_SIDE, Chunk};
-use crate::core::content::AssetKind;
 use crate::core::content::ErrorPlace;
+use crate::core::content::{AssetKind, GameText, NameForms};
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, FileHash, FileHashes,
     FileShape, FileWriter, LoadStep, Loading, NamedContent, PartSpec, Parts, RowCheck, RowError,
@@ -160,11 +160,13 @@ pub fn register(app: &mut App) {
 pub fn content(registry: &mut ContentRegistry) {
     registry
         .bundle::<PropDef>()
+        .called_at::<PropDef>(crate::field!(PropDef, harvest))
         .file::<material::MaterialDef>()
         .file::<TerrainDef>()
         .file::<GroupDef>()
         .bundle::<AreaDef>()
         .named::<AreaDef>()
+        .places::<AreaDef>(scene::named_places)
         .file::<WeatherDef>()
         .json_part(scene::json_part(AreaDef::TABLE))
         .hook(LoadStep::Files, prop::check_taken_in)
@@ -248,8 +250,14 @@ pub const WARMTH: PartSpec = PartSpec::Keyed {
 pub struct AreaDef {
     /// What the area is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// How wide and how deep the ground is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub size: GroundSize,

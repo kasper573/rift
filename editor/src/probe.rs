@@ -33,7 +33,7 @@ use engine::systems::probe::{
     EditorTable, EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow,
     EditorTalkLine, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
     EditorTimelineRow, EditorTimelineSpan, EditorTree, EditorTreeRow, EditorTrees, EditorTryThis,
-    EditorWrittenText, EditorWrongStretch, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
+    EditorWrongStretch, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
     ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
@@ -1102,13 +1102,5 @@ fn editor_table(ctx: &egui::Context, table: ShownTable) -> EditorTable {
         work_out: table.work_out.map(at),
         formula: table.formula.map(at),
         new: table.new.map(at),
-        also_written: (table.also_written.into_iter())
-            .map(|(text, ticked, tick)| EditorWrittenText {
-                text,
-                ticked,
-                tick: at(tick),
-            })
-            .collect(),
-        change_ticked: table.change_ticked.map(at),
     }
 }

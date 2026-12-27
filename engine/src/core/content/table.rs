@@ -89,6 +89,8 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
 pub trait NamedContent: ContentFile {
     /// The field that holds the name.
     const NAME: &'static str = "name";
+    /// Whether players read the name, so that a text may name one.
+    const READ: bool = true;
 
     fn shown_name(&self) -> &str;
 }

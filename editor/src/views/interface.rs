@@ -1,7 +1,7 @@
 //! The interface page: what the game fills each of the engine's own pictures, sounds, effects and
 //! colours with, beside the effect of the slot last pressed.
 
-use engine::core::content::{AssetKind, ContentFile, ImageRef, locate, parent_of};
+use engine::core::content::{AssetKind, ContentFile, GameText, ImageRef, locate, parent_of};
 use engine::core::math::ColorGradient;
 use engine::core::vfx::{ParamKind, VfxDef};
 use engine::field;
@@ -21,6 +21,7 @@ use super::own_row::OwnRow;
 use super::vfx;
 use crate::app::Editor;
 use crate::forms::{self, FieldOf, FormChange, FormCx};
+use crate::mentions;
 use crate::names::title_of_file;
 use crate::picker;
 use crate::project::FileBytes;
@@ -344,10 +345,12 @@ fn own(
     let mut done = false;
     let mut given_up = false;
     ui.horizontal(|ui| {
-        let field = InputField::new(&mut new.name)
-            .hint("What the mark tells")
-            .width(200.0);
-        let field = field.show(ui);
+        let id = egui::Id::new(("new mark", at));
+        let field = mentions::offering(ui, cx.project, id, &mut new.name, |ui, name, holds| {
+            let field = InputField::new(name).id(id).hint("What the mark tells");
+            let field = if holds { field.holds_focus() } else { field };
+            field.width(200.0).show(ui)
+        });
         if !std::mem::replace(&mut new.shown, true) {
             field.request_focus();
         }
@@ -374,9 +377,12 @@ fn own(
             Some(crop) => bring(cx, beside, &crop.name, &crop.cut(MARK_PICTURE_SIZE)),
             None => picked.kept(cx, beside),
         };
+        let named = mentions::written(cx.project, new.name.trim(), "");
         let mark = MarkPicture {
             picture: ImageRef::new(picture),
-            name: new.name.trim().to_owned(),
+            name: (cx.project.reader())
+                .within(|| GameText::try_from(named))
+                .unwrap_or_default(),
         };
         if let Ok(mark) = cx.project.reader().to_json(&mark) {
             marks.insert(word.clone(), mark);

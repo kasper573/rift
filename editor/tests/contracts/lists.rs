@@ -151,7 +151,7 @@ fn a_list_names_things_as_players_read_them_in_a_group_a_folder_once_they_lie_in
     let shown = lists::listed(&mut editor, "");
     let read = |editor: &Editor, path: &str| {
         let npc = editor.read::<NpcDef>(path).expect("a project");
-        npc.expect("an npc").name.clone()
+        npc.expect("an npc").name.to_string()
     };
     let (orc, goblin) = (path("npc", "orc"), path("npc", "goblin"));
     let expected = [read(&editor, &goblin), read(&editor, &orc)];

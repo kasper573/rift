@@ -1087,7 +1087,7 @@ fn first_class(editor: &Editor) -> String {
     content
         .and_then(|content| {
             let class = content.ids::<ClassDef>().next()?;
-            Some(class.get(&content).name.clone())
+            Some(class.get(&content).name.to_string())
         })
         .unwrap_or_else(|| "character".to_owned())
 }

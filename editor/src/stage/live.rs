@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bevy::prelude::*;
-use engine::core::content::Content;
+use engine::core::content::{Content, GameText, NameForms};
 use engine::core::math::{Offset, Pos};
 use engine::core::script::Expr;
 use engine::core::script::condition;
@@ -747,15 +747,16 @@ fn spawn_sturdy(
 ) -> Entity {
     let def = NpcDef {
         look: LookDef::of(body),
-        ..sturdy(body.name(content).to_owned())
+        ..sturdy(body.name(content).into())
     };
     npc::spawn_actor(world, &def, at, area)
 }
 
 /// A creature called `name` that no use brings down and does nothing of its own accord.
-fn sturdy(name: String) -> NpcDef {
+fn sturdy(name: GameText) -> NpcDef {
     NpcDef {
         name,
+        forms: NameForms::default(),
         look: LookDef::default(),
         size: None,
         stats: Stats(BTreeMap::from([

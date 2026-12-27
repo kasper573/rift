@@ -18,6 +18,7 @@ use ui::{controls, face, field, input, sheet, theme, words};
 use crate::app::Editor;
 use crate::forms::{self, FieldOf, FormCx};
 use crate::keymap::EditorKey;
+use crate::mentions;
 use crate::project::ContentEdit;
 use crate::row_form;
 use crate::schema::{self, SchemaShapes};
@@ -289,7 +290,7 @@ impl TextView {
                     return None;
                 }
                 let source = value.pointer(&known.pointer)?.as_str()?;
-                let read = match known.declared.read(source) {
+                let read = match cx.project.reader().within(|| known.declared.read(source)) {
                     Ok(phrase) => {
                         let line = self.samples.line(&known.declared, &phrase);
                         said_plainly(&line, cx.content.as_ref())
@@ -369,7 +370,13 @@ impl OpenMessage {
         samples: &Samples,
     ) -> (bool, Option<String>) {
         let held = value.pointer(&known.pointer).and_then(Value::as_str);
-        let held = held.unwrap_or_default();
+        let written = held.unwrap_or_default();
+        let project = cx.project;
+        let held = &*mentions::shown(project, written);
+        let takes = known.declared.takes.iter();
+        // An argument is no thing of the game, whatever one is called.
+        let as_said: String = takes.map(|(name, _)| format!("{{{name}}}")).collect();
+        let as_said = as_said + written;
         let standing = self.typed.take().filter(|typed| typed.held == held);
         let mut words = standing.map_or_else(|| held.to_owned(), |typed| typed.words);
         let mut closed = false;
@@ -388,16 +395,21 @@ impl OpenMessage {
             if known.declared.drawn == Drawn::Line {
                 self.style_bar(ui, id, &mut words);
             }
-            let edit = egui::TextEdit::multiline(&mut words)
-                .id(id)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY);
-            let edit = input::ringed(ui, |ui| edit.show(ui), |shown| &shown.response.response);
-            if let Some(range) = edit.state.cursor.char_range() {
-                let [from, to] = range.sorted_cursors().map(|cursor| cursor.index.0);
-                self.selected = (from, to);
-            }
-            let read = known.declared.read(&words);
+            let edit = mentions::offering(ui, project, id, &mut words, |ui, words, holds| {
+                let edit = egui::TextEdit::multiline(words)
+                    .id(id)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .lock_focus(holds);
+                let edit = input::ringed(ui, |ui| edit.show(ui), |shown| &shown.response.response);
+                if let Some(range) = edit.state.cursor.char_range() {
+                    let [from, to] = range.sorted_cursors().map(|cursor| cursor.index.0);
+                    self.selected = (from, to);
+                }
+                edit.response.response
+            });
+            let typed = mentions::written(project, &words, &as_said);
+            let read = project.reader().within(|| known.declared.read(&typed));
             if let Err(why) = &read {
                 field::refusal(ui, why);
             }
@@ -423,21 +435,22 @@ impl OpenMessage {
                 let line = samples.line(&known.declared, phrase).styled(content);
                 ui.label(read_as(&line));
             }
-            let sends = edit.response.has_focus()
+            let sends = edit.has_focus()
                 && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter));
-            if (edit.response.lost_focus() || sends) && read.is_ok() && words != held {
+            if (edit.lost_focus() || sends) && read.is_ok() && words != held {
                 let given_up = ui.input(|input| EditorKey::Cancel.pressed(input));
                 if given_up {
                     words = held.to_owned();
                 } else {
-                    said = Some(words.clone());
+                    said = Some(typed.clone());
                 }
             }
             if own(cx, &known.pointer) {
                 let beneath = cx.laid.as_ref().and_then(|laid| {
                     let (said, whose) = laid.beneath(&known.pointer)?;
                     let whose = words::capitalised(whose);
-                    Some(format!("{whose} says: {}", said.as_str()?))
+                    let said = mentions::shown(project, said.as_str()?);
+                    Some(format!("{whose} says: {said}"))
                 });
                 ui.horizontal(|ui| {
                     let back = controls::marked(ui, Mark::Undo, field::BACK_TO_INHERITED);

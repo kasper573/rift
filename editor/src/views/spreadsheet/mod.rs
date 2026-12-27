@@ -40,6 +40,7 @@ use crate::forms::{self, FormCx, FormState};
 use crate::icons;
 use crate::keymap::EditorKey;
 use crate::lists;
+use crate::mentions;
 use crate::naming;
 use crate::project::{Project, RowSelection};
 use crate::relative::is_relative;
@@ -89,7 +90,6 @@ pub struct SpreadsheetState {
     bring_column: Option<String>,
     form: FormState,
     waiting: Option<paste::WaitingPaste>,
-    written: Option<names::AlsoWritten>,
     built: rows::SheetBuilt,
 }
 
@@ -162,9 +162,7 @@ fn sheet(editor: &mut Editor, ui: &mut Ui, table: &str) {
     };
     let mut view = sheet.view.clone();
     head(editor, ui, table, &sheet, &mut view);
-    if rules::lists(table) {
-        names::also_written(editor, ui, table);
-    } else {
+    if !rules::lists(table) {
         filters::show(editor, ui, table, &sheet, &mut view);
     }
     formula_box(editor, ui, table, &sheet, &mut view);
@@ -909,7 +907,7 @@ fn open_marked(editor: &mut Editor, table: &str, typed: Option<String>) {
     };
     let root = project.shapes.shape_of(table);
     let holds = column.holds(root);
-    let text = column.text(project, root, row);
+    let text = column.typed(project, root, row);
     let state = editor.views.spreadsheet.view_or_default(table);
     match (holds, typed) {
         (CellHolds::YesOrNo, None) => {
@@ -1074,6 +1072,11 @@ fn typed_over(
         ColumnSource::Amount(counted) => Some((project.as_ref()?, row, column, counted)),
         _ => None,
     });
+    let worded = cell.and_then(|(_, column)| {
+        let project = project.as_ref()?;
+        let root = project.shapes.shape_of(table);
+        column.names_things(root).then_some(project)
+    });
     let least = if amount.is_some() {
         TYPED_EXPRESSION
     } else {
@@ -1094,10 +1097,17 @@ fn typed_over(
             ui.set_width(room.width());
             egui::Frame::new().fill(ui::ink::LIGHT).show(ui, |ui| {
                 let Some((project, row, column, counted)) = amount else {
-                    return InputField::new(&mut typing.text)
-                        .id(id)
-                        .width(room.width())
-                        .show(ui);
+                    let show = |ui: &mut egui::Ui, text: &mut String, holds: bool| {
+                        let field = InputField::new(text).id(id).width(room.width());
+                        let field = if holds { field.holds_focus() } else { field };
+                        field.show(ui)
+                    };
+                    return match worded {
+                        Some(project) => {
+                            mentions::offering(ui, project, id, &mut typing.text, show)
+                        }
+                        None => show(ui, &mut typing.text, false),
+                    };
                 };
                 let shape = (project.shapes.shape_of(table), &column.schema);
                 let typed = (id, &mut typing.text, typing.refused.is_some());

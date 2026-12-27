@@ -12,6 +12,7 @@ use crate::app::Editor;
 use crate::forms::put_at;
 use crate::lists;
 use crate::make;
+use crate::mentions;
 use crate::moves::{self, PathMove, file_name, fixed_place, free_path, free_path_among};
 use crate::names::{self, title_of_file};
 use crate::project::files::{FolderIndex, folder_entry, holds_fields};
@@ -149,9 +150,10 @@ fn said_by_its_file(table: Option<&str>, name: &str) -> Result<(), String> {
 pub fn new_file(editor: &mut Editor, table: &str, name: &str) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let name = name.trim();
-    said_by_its_file(Some(table), name)?;
-    let path = place_for(project, table, name);
-    let mut edit = ContentEdit::new(format!("New {name}"));
+    let called = mentions::read(project, name);
+    said_by_its_file(Some(table), &called)?;
+    let path = place_for(project, table, &called);
+    let mut edit = ContentEdit::new(format!("New {called}"));
     make::content_file(&mut edit, project, table, &path, name)?;
     editor.try_apply(edit)?;
     editor.form.begins(&path);
@@ -173,7 +175,7 @@ pub(crate) fn new_thing_into(
     places: &[(String, String)],
 ) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let mut edit = ContentEdit::new(format!("New {name}"));
+    let mut edit = ContentEdit::new(format!("New {}", mentions::read(project, name)));
     let made = make_thing(&mut edit, project, table, name)?;
     link(&mut edit, project, places, &made)?;
     editor.try_apply(edit)?;
@@ -193,7 +195,7 @@ pub(crate) fn make_thing(
         return rules::new_row(edit, project, table, name)
             .ok_or_else(|| "The rules don't read".to_owned());
     }
-    let path = place_for(project, table, name);
+    let path = place_for(project, table, &mentions::read(project, name));
     make::content_file(edit, project, table, &path, name)?;
     Ok(path)
 }
@@ -215,8 +217,9 @@ pub(crate) fn new_base(
 ) -> Result<(), String> {
     let called = editor.name_of(key);
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let path = place_for(project, table, name);
-    let mut edit = ContentEdit::new(format!("Base {called} on the new {name}"));
+    let read = mentions::read(project, name);
+    let path = place_for(project, table, &read);
+    let mut edit = ContentEdit::new(format!("Base {called} on the new {read}"));
     make::content_file(&mut edit, project, table, &path, name)?;
     let based = project.reader_after(&edit).based_on(key, &path);
     let based = based.ok_or_else(|| format!("{called} can't be based on a new one"))?;
@@ -393,14 +396,27 @@ fn copy_thing(
     let copy = new_path(&files, parent_of(path), table, &stem);
     write_copy(edit, project, path, &copy)?;
     if let Some(name) = &name {
-        write_name(edit, project, table, &copy, name);
+        let own = mentions::written_name(project, path).unwrap_or_default();
+        let read = shown_name(project, table, path).unwrap_or_default();
+        let name = numbered_as(&own, moves::unnumbered(&read, ' '), name, ' ');
+        write_name(edit, project, table, &copy, &name);
     }
     Ok(copy)
 }
 
+/// `written`, a name as its file has it whose words before its number read `base`, with the number
+/// `copy` has after them: what it names it goes on naming.
+pub(crate) fn numbered_as(written: &str, base: &str, copy: &str, before: char) -> String {
+    match copy.strip_prefix(base) {
+        Some(number) => format!("{}{number}", moves::unnumbered(written, before)),
+        None => copy.to_owned(),
+    }
+}
+
 /// The name players read of the thing at `path`, a file of `table`, as the files stand now.
 pub(crate) fn shown_name(project: &Project, table: &str, path: &str) -> Option<String> {
-    let name = registry().shown_name(table, &*project.laid_json(path)?)?;
+    let name =
+        registry().shown_name(project.reader().scope(), table, &*project.laid_json(path)?)?;
     Some(name).filter(|name| !name.trim().is_empty())
 }
 
@@ -515,14 +531,17 @@ fn import_name(source: &std::path::Path) -> String {
 /// Renames what is at `path` to `name`, and has everything that names it, or what is inside it,
 /// follow, as one step. A thing is called `name`, and its file named after that; any other file or
 /// folder has `name` itself for its name. What the last step made is made so named instead, in that
-/// step. Gives where it lands.
+/// step. A thing's `name` is as a box shows it. Gives where it lands.
 pub fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<String, String> {
     let old = editor.name_of(path);
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let name = name.trim();
-    if name == old {
+    let held = mentions::written_name(project, path).unwrap_or_else(|| old.clone());
+    let written = mentions::written(project, name, &held);
+    if written == held {
         return Ok(path.to_owned());
     }
+    let name = &*project.reader().scope().read_text(&written);
     let index = project.files.index();
     let table = table_of(path).filter(|_| index.is_content(path));
     let to = match table {
@@ -541,7 +560,7 @@ pub fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<String, Str
     };
     let (table, step) = (table.map(str::to_owned), PathMove::new(path, to.clone()));
     editor.act_when_settled(format!("Renaming {old}"), move |editor| {
-        rename_settled(editor, step, table.as_deref(), (&old, &name))
+        rename_settled(editor, step, table.as_deref(), (&old, &name), &written)
     })?;
     Ok(to)
 }
@@ -591,6 +610,7 @@ fn rename_settled(
     step: PathMove,
     table: Option<&str>,
     (old, name): (&str, &str),
+    written: &str,
 ) -> Result<(), String> {
     let project = moves::settled(editor)?;
     let made = table.and_then(|_| making_step(project, &step.from));
@@ -610,7 +630,7 @@ fn rename_settled(
         if made.is_some() && moved {
             unidentified(&mut edit, project, &step);
         }
-        write_name(&mut edit, project, table, &step.to, name);
+        write_name(&mut edit, project, table, &step.to, written);
     }
     let edit = match &made {
         Some((made, _)) => edit.amending(made),

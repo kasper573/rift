@@ -11,7 +11,8 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::core::content::{RowCheck, SchemaMark};
+use crate::core::content::text::written_in_scope;
+use crate::core::content::{RowCheck, SchemaMark, ThingRef};
 use crate::core::script::{Expr, Lowering, Value, WordsDef};
 use crate::core::text::LineText;
 use crate::systems::messages::tags::{self, TextRun};
@@ -67,6 +68,11 @@ impl ScriptText {
         tags::runs(self.text.source()).expect("a text is read only when its runs are")
     }
 
+    /// What players read where the words name `thing`.
+    pub fn called(&self, thing: &ThingRef) -> &str {
+        self.text.called(thing).unwrap_or_default()
+    }
+
     /// The words as they are written, tags and all.
     pub fn source(&self) -> &str {
         self.text.source()
@@ -111,6 +117,7 @@ impl ScriptText {
             .map(|run| match run {
                 TextRun::Words { text, .. } => text.clone(),
                 TextRun::Key(action) => <&'static str>::from(*action).to_owned(),
+                TextRun::Thing { thing, .. } => self.called(thing).to_owned(),
                 TextRun::Filled { source, .. } => source.clone(),
             })
             .collect()
@@ -132,7 +139,7 @@ impl ScriptText {
             .iter()
             .map(|run| match run {
                 TextRun::Words { text, .. } => text.split_whitespace().count(),
-                TextRun::Key(_) | TextRun::Filled { .. } => 1,
+                TextRun::Key(_) | TextRun::Thing { .. } | TextRun::Filled { .. } => 1,
             })
             .sum()
     }
@@ -175,7 +182,7 @@ impl Serialize for ScriptText {
             return self.text.serialize(serializer);
         }
         FilledText {
-            text: self.source().to_owned(),
+            text: written_in_scope(self.source()),
             values: self.values.clone(),
         }
         .serialize(serializer)
@@ -227,5 +234,6 @@ impl JsonSchema for ScriptText {
 fn words_schema(_: &mut SchemaGenerator) -> Schema {
     let mut schema = schemars::json_schema!({ "type": "string" });
     SchemaMark::Words.set(&mut schema, true);
+    SchemaMark::Refers.set(&mut schema, true);
     schema
 }

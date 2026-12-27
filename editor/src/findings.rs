@@ -942,8 +942,10 @@ fn table_wanted(error: &LoadError, missing: &str) -> Option<&'static str> {
 fn row_name(project: &Project, table: &str, word: &str) -> String {
     let rules = project.files.json(RULES_FILE);
     let named = rules.zip(rules::place(project, table, word));
-    let name = named
-        .and_then(|(rules, place)| registry().shown_name(table, rules.pointer(&place.pointer)?));
+    let reader = project.reader();
+    let name = named.and_then(|(rules, place)| {
+        registry().shown_name(reader.scope(), table, rules.pointer(&place.pointer)?)
+    });
     name.filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| word.to_owned())
 }

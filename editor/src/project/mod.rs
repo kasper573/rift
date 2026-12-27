@@ -67,6 +67,7 @@ use crate::doc::ops::{NodeMove, apply_all};
 use crate::inbox::ChannelInbox;
 use crate::landing::PagePlace;
 use crate::meant::{KindReach, KindReaches};
+use crate::mentions::KeptMentions;
 use crate::moves::PathMove;
 use crate::names::title_of_file;
 use crate::schema::SchemaShapes;
@@ -561,6 +562,8 @@ pub struct Project {
     /// with the revision of the files it left.
     moved_since_load: Vec<(u64, PathMove)>,
     typed: typed::TypedFiles,
+    /// What texts can name, as the files call it.
+    pub(crate) mentions: KeptMentions,
     /// The files the content was loaded from.
     loaded_from: Option<ProjectFiles>,
     loading: Option<ChannelInbox<Result<Loaded, LoadReport>>>,
@@ -738,6 +741,7 @@ impl Project {
             moved_outside: Vec::new(),
             moved_since_load: Vec::new(),
             typed: typed::TypedFiles::default(),
+            mentions: KeptMentions::default(),
             unverified: None,
             checked: None,
             refused: None,

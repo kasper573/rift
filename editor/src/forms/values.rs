@@ -1,7 +1,7 @@
 //! The control of one value, by what its type says it is.
 
 use engine::core::audio::playback::SfxDef;
-use engine::core::content::{AssetKind, ContentFile, SchemaMark};
+use engine::core::content::{AssetKind, ContentFile, GameText, SchemaMark};
 use engine::core::vfx::VfxDef;
 use engine::field;
 use engine::systems::actor::skeleton::MoveName;
@@ -24,6 +24,7 @@ use super::{
 };
 use crate::body_names::{self, MoveCoverage, NameKind};
 use crate::keymap::EditorKey;
+use crate::mentions;
 use crate::project::Project;
 use crate::relative::{is_relative, long_time, number_typed, time_typed};
 use crate::schema::{self, SchemaKind};
@@ -177,7 +178,7 @@ fn of_shape(
             let keys = (schema::key_names(schema), schema::keyed_table(schema));
             lists::entries(ui, cx, values, keys, value, path)
         }
-        SchemaKind::Text => text(ui, cx, value, path, SchemaMark::Prose.is_on(field)),
+        SchemaKind::Text => text(ui, cx, value, path, TextBox::of(field)),
         SchemaKind::Integer => number(ui, cx, schema, value, path, true),
         SchemaKind::Number => number(ui, cx, schema, value, path, false),
         SchemaKind::Boolean => boolean(ui, cx, field, value, path),
@@ -423,17 +424,49 @@ pub(super) fn name_at(path: &str) -> String {
     schema::title(several::without_shape(last)).to_lowercase()
 }
 
-/// A box of text: one of several lines where it `runs_on`.
-fn text(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str, runs_on: bool) -> FormChange {
-    let held = value.as_str().unwrap_or_default().to_owned();
+/// What a box of text takes.
+#[derive(Clone, Copy, Default)]
+struct TextBox {
+    /// Whether it is of several lines.
+    runs_on: bool,
+    /// Whether its words may name the game's things.
+    names_things: bool,
+}
+
+impl TextBox {
+    fn of(field: &Value) -> TextBox {
+        TextBox {
+            runs_on: SchemaMark::Prose.is_on(field),
+            names_things: SchemaMark::Refers.is_on(field),
+        }
+    }
+}
+
+fn text(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str, takes: TextBox) -> FormChange {
+    let written = value.as_str().unwrap_or_default().to_owned();
+    let project = cx.project;
+    let held = if takes.names_things {
+        mentions::shown(project, &written)
+    } else {
+        written.clone()
+    };
     let hint = cx.said_while_empty().unwrap_or_default();
     let id = ui.id().with(path).with("text");
     let autofocus = std::mem::take(&mut cx.autofocus);
     let typed = boxed(ui, cx, id, &held, path, |ui, draft| {
-        let response = if runs_on {
-            text_area(ui, id.with("area"), draft, &hint)
+        let box_id = id.with("box");
+        let show = |ui: &mut Ui, draft: &mut String, holds: bool| {
+            if takes.runs_on {
+                return text_area(ui, box_id, draft, &hint, holds);
+            }
+            let field = InputField::new(draft).id(box_id).hint(&hint);
+            let field = if holds { field.holds_focus() } else { field };
+            field.show(ui)
+        };
+        let response = if takes.names_things {
+            mentions::offering(ui, project, box_id, draft, show)
         } else {
-            InputField::new(draft).hint(&hint).show(ui)
+            show(ui, draft, false)
         };
         if autofocus {
             response.request_focus();
@@ -444,16 +477,26 @@ fn text(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str, runs_on: bo
         return FormChange::default();
     };
     cx.state.accept(path);
-    *value = Value::String(typed);
+    *value = Value::String(if takes.names_things {
+        mentions::written(project, &typed, &written)
+    } else {
+        typed
+    });
     FormChange::at(path)
 }
 
-/// A text edited as `text` edits one.
-pub(crate) fn text_of(ui: &mut Ui, cx: &mut FormCx, text: &mut String, path: &str) -> FormChange {
-    let mut json = Value::String(std::mem::take(text));
-    let changed = self::text(ui, cx, &mut json, path, false);
+/// Words players read edited as `text` edits them.
+pub(crate) fn text_of(ui: &mut Ui, cx: &mut FormCx, text: &mut GameText, path: &str) -> FormChange {
+    let mut json = Value::from(text.written());
+    let takes = TextBox {
+        names_things: true,
+        ..TextBox::default()
+    };
+    let changed = self::text(ui, cx, &mut json, path, takes);
     error_line(ui, cx, path);
-    if let Value::String(typed) = json {
+    if changed.is_some()
+        && let Ok(typed) = cx.project.reader().from_json(&json)
+    {
         *text = typed;
     }
     changed
@@ -997,7 +1040,7 @@ fn named(
         .as_ref()
         .and_then(|content| body_names::choices(content, kind, row, path))
     else {
-        return text(ui, cx, value, path, false);
+        return text(ui, cx, value, path, TextBox::default());
     };
     let current = value.as_str().unwrap_or_default().to_owned();
     let chosen = choices.iter().find(|choice| choice.name == current);
@@ -1148,7 +1191,7 @@ pub(super) fn settings_words(
                 (word.to_owned(), schema::title(word))
             });
             let own = settings.interface.own_marks.iter();
-            let own = own.map(|(word, mark)| (word.clone(), mark.name.clone()));
+            let own = own.map(|(word, mark)| (word.clone(), mark.name.to_string()));
             Some(own.chain(slots).collect())
         }
         _ => None,

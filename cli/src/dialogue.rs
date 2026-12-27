@@ -285,7 +285,7 @@ fn specimens(content: &Content) -> Vec<Specimen> {
         .table::<NpcDef>()
         .rows()
         .next()
-        .map(|npc| npc.name.clone());
+        .map(|npc| npc.name.to_string());
     let mut items = content.ids::<ItemDef>();
     let item = items.next().expect("a game with an item");
     let other = items.next().unwrap_or(item);

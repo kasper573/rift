@@ -235,7 +235,7 @@ fn every_text_is_found_by_a_word_in_it_and_after_an_edit_by_the_new_word_alone()
     );
 
     editor.change::<NpcDef>(ContentEdit::new("Rename"), &baker, |npc| {
-        npc.name = "Young Ann".to_owned();
+        npc.name = "Young Ann".into();
         Ok(())
     });
     let stale = of_sort(&mut editor, AnswerSort::Things, "old tom");

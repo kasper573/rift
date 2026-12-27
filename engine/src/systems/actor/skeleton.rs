@@ -11,7 +11,7 @@ use super::Action;
 use super::stance::StanceId;
 use crate::core::audio::playback::SfxId;
 use crate::core::content::gltf::Misfit;
-use crate::core::content::{ContentProblem, SchemaMark};
+use crate::core::content::{ContentProblem, GameText, SchemaMark};
 use crate::core::math::{Rgb, Rng, smoothstep};
 use crate::core::render::ClipTurn;
 use crate::core::render::world::layers::Gait;
@@ -200,8 +200,7 @@ impl From<&GestureName> for PlayName {
 #[serde(deny_unknown_fields)]
 pub struct Swatch {
     /// What players call the colour.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub label: String,
+    pub label: GameText,
     /// The colour itself.
     pub colour: Rgb,
 }

@@ -168,7 +168,7 @@ pub fn tooltip(
         let applies = (!applies.is_empty()).then(|| {
             let named = applies
                 .iter()
-                .map(|status| status.get(&content).name.clone());
+                .map(|status| status.get(&content).name.to_string());
             let listed = messages::of(&content)
                 .interface
                 .listed_words(named.collect());

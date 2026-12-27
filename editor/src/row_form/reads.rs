@@ -61,7 +61,7 @@ pub(super) fn skill(ui: &mut Ui, content: &Content, skill: SkillId) {
     }
     let applied: Vec<String> = effects::applied_by(content, row)
         .into_iter()
-        .map(|status| status.get(content).name.clone())
+        .map(|status| status.get(content).name.to_string())
         .collect();
     if !applied.is_empty() {
         let listed = messages.interface.listed_words(applied.clone());

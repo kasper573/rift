@@ -684,10 +684,13 @@ struct Closes {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 struct AtTheEntrance {
     #[schemars(title = "Nothing put in", transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Refers.with(true))]
     empty: String,
     #[schemars(title = "Not the price", transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Refers.with(true))]
     wrong: String,
     #[schemars(title = "The price is in", transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Refers.with(true))]
     right: String,
 }
 

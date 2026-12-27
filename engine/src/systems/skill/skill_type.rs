@@ -2,7 +2,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    ContentFile, ContentId, FileShape, ImageRef, NamedContent, RowCheck, SchemaMark,
+    ContentFile, ContentId, FileShape, GameText, ImageRef, NameForms, NamedContent, RowCheck,
+    SchemaMark,
 };
 
 pub type SkillTypeId = ContentId<SkillTypeDef>;
@@ -13,17 +14,22 @@ pub type SkillTypeId = ContentId<SkillTypeDef>;
 #[serde(deny_unknown_fields)]
 pub struct SkillTypeDef {
     /// The kind's name, as players see it.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// The picture that stands for it.
     pub icon: ImageRef,
     /// What players read about it.
     #[schemars(transform = SchemaMark::Blank.with("no description"))]
     #[schemars(extend("default" = ""))]
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    #[schemars(transform = SchemaMark::Words.with(true))]
+    #[serde(default, skip_serializing_if = "GameText::is_empty")]
     #[schemars(transform = SchemaMark::Prose.with(true))]
-    pub description: String,
+    pub description: GameText,
 }
 
 /// Which skills are meant: all of them, those of any of some types, or all but those of some.

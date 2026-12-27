@@ -1,8 +1,8 @@
 //! *Paints*: the colours a body is painted in, the last of them on top, and the fields of the one
 //! that is open.
 
-use engine::core::content::ContentFile;
 use engine::core::content::locate::escape;
+use engine::core::content::{ContentFile, GameText};
 use engine::core::math::Rgb;
 use engine::systems::actor::body::{BodyDef, BodyPaint, ChosenByPlayers};
 use engine::systems::actor::skeleton::TintName;
@@ -35,7 +35,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
         let called = if of.label.is_empty() {
             in_words(paint.as_str())
         } else {
-            of.label.clone()
+            of.label.to_string()
         };
         let row = ListRow {
             list,
@@ -158,7 +158,7 @@ pub fn add_paint(editor: &mut Editor, key: &str, name: &str) -> bool {
     let paint = TintName::new(name);
     let added = editor.change(edit, key, |body: &mut BodyDef| {
         let fresh = BodyPaint {
-            label: String::new(),
+            label: GameText::default(),
             colour: PLAIN,
             metal: false,
             mask: None,

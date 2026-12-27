@@ -137,12 +137,12 @@ fn a_definition_says_all_its_file_leaves_out_in_one_form() {
 
     assert_eq!(
         dumped[&row("damage_types", "venom")],
-        "{\n  \"armor\": false,\n  \"icon\": \"icons/hero.png\",\n  \"name\": \"Venom\"\n}\n"
+        "{\n  \"armor\": false,\n  \"forms\": {},\n  \"icon\": \"icons/hero.png\",\n  \"name\": \"Venom\"\n}\n"
     );
     let moved = dump_of(&game().rename("damage_types", "venom", "poison"));
     assert_eq!(
         moved[&row("damage_types", "poison")],
-        "{\n  \"armor\": false,\n  \"icon\": \"icons/hero.png\",\n  \"id\": \"venom\",\n  \"name\": \"Venom\"\n}\n",
+        "{\n  \"armor\": false,\n  \"forms\": {},\n  \"icon\": \"icons/hero.png\",\n  \"id\": \"venom\",\n  \"name\": \"Venom\"\n}\n",
         "and what a moved one is known by"
     );
     let leap: Value = serde_json::from_str(&dumped[&definition("routine", "leap")]).expect("json");

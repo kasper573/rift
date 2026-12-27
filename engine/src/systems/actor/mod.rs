@@ -83,6 +83,7 @@ pub fn register(app: &mut App) {
 pub fn content(registry: &mut ContentRegistry) {
     registry
         .bundle::<BodyDef>()
+        .called_at::<BodyDef>(crate::field!(BodyDef, ridden))
         .row::<StanceRow>()
         .named::<StanceRow>()
         .row::<LookRow>()
@@ -278,7 +279,7 @@ pub struct Name {
 /// of what it is, a character by its own.
 pub fn called(world: &World, actor: Entity) -> Option<String> {
     if let Some(npc) = world.get::<Npc>(actor) {
-        return Some(npc.def.get(world.resource::<Content>()).name.clone());
+        return Some(npc.def.get(world.resource::<Content>()).name.to_string());
     }
     world.get::<Name>(actor).map(|name| name.name.clone())
 }

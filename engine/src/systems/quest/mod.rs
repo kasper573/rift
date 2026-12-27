@@ -33,11 +33,11 @@ use strum::{EnumDiscriminants, EnumString};
 
 use crate::core::audio::playback::SfxId;
 use crate::core::card::{CardFinish, CardWearer};
-use crate::core::content::ImageRef;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SchemaMark,
     serial,
 };
+use crate::core::content::{GameText, ImageRef, NameForms};
 use crate::core::math::{ColorGradient, Rng};
 use crate::core::script::ChoiceReveal;
 use crate::core::script::condition::{self, CompiledCondition};
@@ -287,17 +287,21 @@ behaving! {
 pub struct QuestDef {
     /// What players call it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// The heading in the log.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub category: String,
+    pub category: GameText,
     /// Why it matters.
     #[schemars(title = "Text")]
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
     #[schemars(transform = SchemaMark::Prose.with(true))]
-    pub blurb: String,
+    pub blurb: GameText,
     /// On its card, of any size and in any colours.
     ///
     /// The log prints it in ink beside what it says of the quest, and reads best of one taller
@@ -732,14 +736,12 @@ pub enum Objective {
         /// The name steps use to mark it done.
         task: String,
         /// What the player is asked to do.
-        #[schemars(transform = SchemaMark::Words.with(true))]
-        label: String,
+        label: GameText,
     },
     /// Make a choice.
     Decide {
         /// What the player is asked to decide.
-        #[schemars(transform = SchemaMark::Words.with(true))]
-        label: String,
+        label: GameText,
         /// The ways to settle it.
         paths: Vec<DecisionPath>,
     },
@@ -777,8 +779,7 @@ impl Objective {
 #[serde(deny_unknown_fields)]
 pub struct DecisionPath {
     /// The word a step names it by, and what the log says was chosen.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub path: String,
+    pub path: GameText,
     /// What choosing it leads to, as told to the player.
     #[schemars(transform = SchemaMark::Blank.with("nothing is told"))]
     pub means: Option<ScriptText>,
@@ -924,7 +925,7 @@ fn party_name(content: &Content, owner: OwnerRow) -> Option<QuestParty> {
                 return None;
             }
             QuestParty {
-                name: npc.get(content).name.to_owned(),
+                name: npc.get(content).name.to_string(),
                 item: None,
                 at: area::residence(content, npc),
             }
@@ -952,7 +953,7 @@ fn party_name(content: &Content, owner: OwnerRow) -> Option<QuestParty> {
         ITEM_RUNNER => {
             let item: ItemId = owner.id();
             QuestParty {
-                name: item.get(content).name.to_owned(),
+                name: item.get(content).name.to_string(),
                 item: Some(item),
                 at: None,
             }

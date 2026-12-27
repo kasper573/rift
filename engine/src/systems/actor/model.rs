@@ -402,7 +402,7 @@ fn made(content: &Content, own: HashMap<StanceId, Cells>) -> HashMap<StanceId, C
 
 fn built_hand(def: &BodyDef, hand: &body::BodyHand) -> Hand {
     Hand {
-        name: hand.name.clone(),
+        name: hand.name.to_string(),
         joint: hand.at.joint.clone(),
         offset: hand.at.offset,
         turn: hand.at.turn,

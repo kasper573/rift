@@ -8,7 +8,7 @@ use super::{
     Area, AreaDef, AreaId, AreaLight, Areas, Kept, MadeGround, PlacedModules, ReliefLimits,
     TerrainDef, TerrainId, UPRIGHT, Weather, WeatherDef, picture_of,
 };
-use crate::core::content::Content;
+use crate::core::content::{Content, GameText, NameForms};
 use crate::core::ground::{
     GroundSize, Heightfield, LiquidMap, LiquidSurface, PaintMap, RainMap, SAMPLES_PER_METER,
     WarmthMap,
@@ -69,7 +69,8 @@ pub fn with_practice_ground(content: &Content) -> Content {
         highest: Meters(8.0),
     };
     let def = AreaDef {
-        name: String::new(),
+        name: GameText::default(),
+        forms: NameForms::default(),
         size,
         weather,
         light: AreaLight::day(),

@@ -8,10 +8,10 @@ use serde::de::DeserializeOwned;
 use super::check::RowCheck;
 use super::files::{CONFIG_FILE, DATA_PART, FileShape, fields_file, part_file, valid_name};
 use super::gltf::GltfInfo;
-use super::id::{ContentScope, with_content};
+use super::id::{ContentScope, LeafInText, with_content};
 use super::load::{
-    ContentFolder, FileHash, FileKey, FileVersion, FileWriter, named_files, named_media,
-    names_missing_files, parse_json, reference_errors, shape_error,
+    ContentFolder, FileHash, FileKey, FileVersion, FileWriter, named_files, named_in_texts,
+    named_media, names_missing_files, parse_json, reference_errors, shape_error,
 };
 use super::locate::JsonIndex;
 use super::report::{ContentProblem, ErrorPlace, LoadError};
@@ -152,6 +152,7 @@ pub struct Parts<'a> {
     indexes: Vec<(String, Arc<JsonIndex>)>,
     media: Vec<String>,
     names: Vec<FileKey>,
+    read: Vec<LeafInText>,
     hashes: Vec<(String, FileHash)>,
     whole: bool,
 }
@@ -175,6 +176,7 @@ impl<'a> Parts<'a> {
             indexes: Vec::new(),
             media: Vec::new(),
             names: Vec::new(),
+            read: Vec::new(),
             hashes: Vec::new(),
             whole: true,
         }
@@ -410,6 +412,7 @@ impl<'a> Parts<'a> {
                 ));
                 self.media.extend(named_media(scope.leaves()));
                 self.names.extend(named_files(scope.leaves()));
+                self.read.extend(named_in_texts(scope.leaves()));
                 self.whole &= !names_missing_files(scope.leaves());
                 Some(value)
             }
@@ -463,6 +466,7 @@ impl<'a> Parts<'a> {
             indexes: self.indexes,
             media: self.media,
             names: self.names,
+            read: self.read,
             hashes: self.hashes,
             whole: self.whole,
         }
@@ -477,6 +481,7 @@ pub(super) struct PartsRead {
     pub indexes: Vec<(String, Arc<JsonIndex>)>,
     pub media: Vec<String>,
     pub names: Vec<FileKey>,
+    pub read: Vec<LeafInText>,
     pub hashes: Vec<(String, FileHash)>,
     pub whole: bool,
 }

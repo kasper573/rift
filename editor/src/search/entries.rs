@@ -127,6 +127,7 @@ impl FileEntries {
             return entries;
         };
         let references = registry().references(reader, file, &text);
+        entries.from.extend(names_from(reader, files, &text));
         if scene {
             let mut reading = Reading::new(reader, &shapes.scene_module, &references);
             reading.scene(&json);
@@ -141,7 +142,7 @@ impl FileEntries {
             reading.fields("", fields);
         }
         entries.name = table
-            .and_then(|table| registry().shown_name(table, &json))
+            .and_then(|table| registry().shown_name(reader.scope(), table, &json))
             .filter(|name| !name.trim().is_empty());
         entries.take(reading);
         entries
@@ -158,6 +159,8 @@ impl FileEntries {
         };
         let stamp = files.stamp_of(RULES_FILE);
         let references = registry().references(reader, RULES_FILE, &text);
+        let mut from = vec![(RULES_FILE.to_owned(), stamp)];
+        from.extend(names_from(reader, files, &text));
         let mut read = Vec::new();
         for ty in registry().file_types() {
             let named = reader.scope().files_named(ty.table);
@@ -182,9 +185,9 @@ impl FileEntries {
                     file: RULES_FILE.to_owned(),
                     at,
                     thing: rules::path_of(ty.table, word),
-                    from: vec![(RULES_FILE.to_owned(), stamp)],
+                    from: from.clone(),
                     name: registry()
-                        .shown_name(ty.table, row)
+                        .shown_name(reader.scope(), ty.table, row)
                         .filter(|name| !name.trim().is_empty()),
                     texts: Vec::new(),
                     rows: Vec::new(),
@@ -218,6 +221,21 @@ impl FileEntries {
             .iter()
             .all(|(file, stamp)| files.stamp_of(file) == *stamp)
     }
+}
+
+/// Every file read for the names of the things `text`, a file as it is written, names, and its
+/// version.
+fn names_from(
+    reader: &FolderReader,
+    files: &ProjectFiles,
+    text: &str,
+) -> Vec<(String, Option<FileStamp>)> {
+    let from = reader.scope().names_read_from(text);
+    let stamped = from.into_iter().map(|file| {
+        let stamp = files.stamp_of(&file);
+        (file, stamp)
+    });
+    stamped.collect()
 }
 
 /// `rows` with those that say the same told once.
@@ -554,9 +572,10 @@ impl<'a> Reading<'a> {
             return;
         }
         if at.read {
+            let text = &self.reader.scope().read_text(text);
             let under = row.held.under.clone();
             // A text written with tags is found by its words alone, as its player reads it.
-            let words = ScriptText::try_from(text);
+            let words = ScriptText::try_from(text.as_str());
             let words = words.map_or_else(|_| text.to_owned(), |said| said.words());
             self.words(&at, words, under);
             return;
@@ -586,11 +605,12 @@ impl<'a> Reading<'a> {
         named
             .into_iter()
             .flatten()
+            .filter(|reference| reference.in_text.is_none())
             .map(|reference| match reference.kind {
                 LeafKind::Row(table) if rules::lists(table) => {
                     Held::Thing(rules::path_of(table, &reference.value))
                 }
-                LeafKind::Row(_) => Held::Thing(reference.value.clone()),
+                LeafKind::Row(_) | LeafKind::Unknown => Held::Thing(reference.value.clone()),
                 LeafKind::Asset | LeafKind::Folder => Held::Media(reference.value.clone()),
             })
             .collect()

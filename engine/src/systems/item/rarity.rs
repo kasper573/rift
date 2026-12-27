@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use crate::core::audio::playback::SfxId;
 use crate::core::card::{CardFinish, CardWearer};
 use crate::core::content::media::ImageSizes;
-use crate::core::content::serial;
 use crate::core::content::{
     ContentFile, ContentId, FileShape, ImageRef, Loading, NamedContent, RowCheck, SchemaMark,
     called,
 };
+use crate::core::content::{GameText, NameForms, serial};
 use crate::core::math::ColorGradient;
 use crate::core::units::Seconds;
 use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
@@ -24,8 +24,14 @@ pub const RARITY_ICON_SIZE: (u32, u32) = (16, 16);
 #[serde(deny_unknown_fields)]
 pub struct ItemRarityDef {
     /// The rarity's name, as players see it.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// The colours that mark its items wherever they show.
     pub colours: ColorGradient,
     /// The picture that marks its items beside their name, and on the minimap.

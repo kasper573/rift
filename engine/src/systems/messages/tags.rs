@@ -1,15 +1,17 @@
 //! The tags words may stand between where they are said as a line: `<shout>`, `<item>` and the other
-//! styles, `<pause>0.6</pause>` for a wait and `<key>interact</key>` for the cap of an input.
+//! styles, `<pause>0.6</pause>` for a wait, `<key>interact</key>` for the cap of an input and
+//! `<ref>town/smith.npc.json</ref>` for the name of a thing of the game.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use formatjs_icu_messageformat::{Options, Part, TagFunction, Value};
-use formatjs_icu_messageformat_parser::types::MessageFormatElement;
+use formatjs_icu_messageformat_parser::types::{LiteralElement, MessageFormatElement};
 use formatjs_icu_messageformat_parser::{Parser, print_ast};
 use strum::VariantArray;
 
-use crate::core::content::nearest;
+use crate::core::content::text::{REF, name_in_scope};
+use crate::core::content::{ThingRef, nearest};
 use crate::core::text::{LineText, SpanText, TextFx, TextInk, TextMotion, TextVoice};
 use crate::core::units::Millis;
 use crate::systems::input::map::InputAction;
@@ -41,6 +43,8 @@ pub enum TextRun {
     Words { text: String, fx: Vec<TextFx> },
     /// The cap of an input.
     Key(InputAction),
+    /// The name of a thing of the game.
+    Thing { thing: ThingRef, fx: Vec<TextFx> },
     /// What is filled in as the text is said, as it is written: `{name}`.
     Filled { source: String, fx: Vec<TextFx> },
 }
@@ -56,14 +60,18 @@ impl TextRun {
     /// The styles the run is said in, none for the cap of an input.
     pub fn fx(&self) -> &[TextFx] {
         match self {
-            TextRun::Words { fx, .. } | TextRun::Filled { fx, .. } => fx,
+            TextRun::Words { fx, .. } | TextRun::Thing { fx, .. } | TextRun::Filled { fx, .. } => {
+                fx
+            }
             TextRun::Key(_) => &[],
         }
     }
 
     fn fx_mut(&mut self) -> Option<&mut Vec<TextFx>> {
         match self {
-            TextRun::Words { fx, .. } | TextRun::Filled { fx, .. } => Some(fx),
+            TextRun::Words { fx, .. } | TextRun::Thing { fx, .. } | TextRun::Filled { fx, .. } => {
+                Some(fx)
+            }
             TextRun::Key(_) => None,
         }
     }
@@ -104,6 +112,7 @@ pub fn written(runs: &[TextRun]) -> String {
             TextRun::Key(action) => {
                 source.push_str(&format!("<{KEY}>{}</{KEY}>", <&'static str>::from(*action)));
             }
+            TextRun::Thing { thing, .. } => source.push_str(&thing.written()),
             TextRun::Filled { source: filled, .. } => source.push_str(filled),
         }
         if let Some(TextFx::PauseAfter(millis)) = run.fx().iter().find(|fx| is_pause(fx)) {
@@ -123,6 +132,40 @@ pub(super) fn any(ast: &[MessageFormatElement]) -> bool {
 /// Whether `ast` holds a pause, as [`renamed`] leaves it.
 pub(super) fn pauses(ast: &[MessageFormatElement]) -> bool {
     holds(ast, &|tag| tag == format!("{PREFIX}{PAUSE}"))
+}
+
+/// Whether `source` may name a thing of the game.
+pub(super) fn may_name(source: &str) -> bool {
+    source.contains(REF)
+}
+
+/// Puts what players read in the place of every thing `ast` names, met in the scope being read in,
+/// and gives each with what that is.
+pub(super) fn called(ast: &mut [MessageFormatElement]) -> Result<Vec<(ThingRef, String)>, String> {
+    let mut named = Vec::new();
+    for element in ast {
+        match element {
+            MessageFormatElement::Tag(tag) if tag.value == REF => {
+                let thing = named_by(&tag.children)?;
+                let read = name_in_scope(&thing);
+                *element = MessageFormatElement::Literal(LiteralElement::new(read.clone()));
+                named.push((thing, read));
+            }
+            MessageFormatElement::Tag(tag) => named.extend(called(&mut tag.children)?),
+            MessageFormatElement::Select(select) => {
+                for option in select.options.values_mut() {
+                    named.extend(called(&mut option.value)?);
+                }
+            }
+            MessageFormatElement::Plural(plural) => {
+                for option in plural.options.values_mut() {
+                    named.extend(called(&mut option.value)?);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(named)
 }
 
 /// `ast` with each tag under the name its function goes by, or what is wrong with one.
@@ -219,6 +262,10 @@ fn gather(ast: &[MessageFormatElement], within: &mut Vec<TextFx>, runs: &mut Vec
                     Some(action) => TextRun::Key(action),
                     None => continue,
                 },
+                REF => match named_by(&tag.children) {
+                    Ok(thing) => TextRun::Thing { thing, fx },
+                    Err(_) => continue,
+                },
                 name => {
                     within.extend(style(name));
                     gather(&tag.children, within, runs);
@@ -300,6 +347,9 @@ fn rename(ast: &mut [MessageFormatElement], within: &mut Vec<TextFx>) -> Result<
                             format!("no action named {named}{}", like_action(named))
                         })?;
                     }
+                    REF => {
+                        named_by(&tag.children)?;
+                    }
                     name => {
                         let fx = style(name).ok_or_else(|| unknown(name))?;
                         if let Some(rival) = within.iter().find(|held| rank(held) == rank(&fx)) {
@@ -347,7 +397,7 @@ fn unknown(name: &str) -> String {
     let known: Vec<String> = styles()
         .into_iter()
         .map(|(name, _)| name.to_owned())
-        .chain([PAUSE.to_owned(), KEY.to_owned()])
+        .chain([PAUSE, KEY, REF].map(str::to_owned))
         .collect();
     format!("no style named {name}: one of {}", known.join(", "))
 }
@@ -412,6 +462,11 @@ fn marked(parts: &[Part<LineText>], mark: fn(&str) -> Option<SpanText>) -> Vec<P
 
 fn held(children: &[MessageFormatElement], mark: fn(&str) -> Option<SpanText>) -> Option<SpanText> {
     literal(children).and_then(mark)
+}
+
+/// The thing a reference that holds `children` names.
+fn named_by(children: &[MessageFormatElement]) -> Result<ThingRef, String> {
+    ThingRef::read(literal(children).unwrap_or_default())
 }
 
 fn literal(children: &[MessageFormatElement]) -> Option<&str> {

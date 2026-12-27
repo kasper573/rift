@@ -633,6 +633,7 @@ impl<'a> Laying<'a> {
         };
         match (held(root, shape), value) {
             (_, Value::String(text)) if schema::is_words(shape) => {
+                let text = project.reader().scope().read_text(text);
                 let words = ScriptText::try_from(text.as_str())
                     .map_or_else(|_| text.clone(), |read| read.words());
                 (words, Look::Plain)

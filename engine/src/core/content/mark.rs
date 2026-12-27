@@ -113,6 +113,8 @@ pub enum SchemaMark {
     Ready,
     /// A rectangle on the ground.
     Rect,
+    /// Words that may name a thing of the game by reference, as [`super::ThingRef`] writes one.
+    Refers,
     /// A part of the surface of a body.
     Region,
     /// The name of one of the roles an account may hold, as the game's settings list them.
@@ -195,6 +197,7 @@ impl SchemaMark {
                 | SchemaMark::Part
                 | SchemaMark::Prose
                 | SchemaMark::Ready
+                | SchemaMark::Refers
                 | SchemaMark::Share
                 | SchemaMark::Start
                 | SchemaMark::Steps

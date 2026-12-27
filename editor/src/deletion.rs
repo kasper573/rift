@@ -456,6 +456,15 @@ fn without(
             "its file changed since it was read; delete again once the game has loaded",
         ));
     }
+    let reader = project.reader();
+    let (in_texts, usages): (Vec<&ContentUsage>, Vec<&ContentUsage>) =
+        (usages.iter().copied()).partition(|usage| usage.in_text.is_some());
+    // The words stay as players read them, so a text that named what goes still reads whole.
+    for usage in in_texts {
+        usage.rewrite_in_text(&mut value, |thing| {
+            Some(reader.scope().read_text(&thing.written()))
+        });
+    }
     let shape = Shape::of(project, file);
     let mut lines = Vec::new();
     let mut cuts: BTreeSet<String> = BTreeSet::new();

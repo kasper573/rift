@@ -6,7 +6,7 @@ use ui::menu;
 use ui::theme;
 use ui::words;
 
-use engine::core::content::{ContentFile, ErrorPlace, table_of};
+use engine::core::content::{ContentFile, ErrorPlace, ThingRef, table_of};
 use engine::systems::area::group::{GroupCopy, GroupDef};
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::{MAX_GROUP_DEPTH, SceneNode};
@@ -29,7 +29,7 @@ use crate::clipboard::{Clipboard, SceneClip};
 use crate::icons::{self, KindIcon};
 use crate::keymap::EditorKey;
 use crate::picker::Dragged;
-use crate::project::{Project, RowSelection, scene_file};
+use crate::project::{ContentEdit, Project, RowSelection, scene_file};
 use crate::scene_graph;
 use crate::tree::{self, DropAt, Eye, ToggleState, TreeDrop, TreeRow, TreeSource};
 use crate::widgets;
@@ -1455,7 +1455,7 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
     let bundle = snapshot.bundle.clone();
     let pointer = id.to_owned();
     let mut refused = None;
-    nodes::change_scene(editor, &bundle, |scene| {
+    let edit = nodes::scene_edit(editor, &bundle, |scene| {
         let (folder, index) = nodes::place_of(&pointer)?;
         let siblings = nodes::children_in(scene, folder)?;
         let taken = siblings.iter().enumerate().any(|(at, sibling)| {
@@ -1476,6 +1476,45 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
     });
     if let Some(refused) = refused {
         editor.warn(refused);
+    }
+    let Some(mut edit) = edit else {
+        return;
+    };
+    let place = match node.as_module() {
+        Some(AreaModule::Place(place)) => place.name.as_deref(),
+        _ => None,
+    };
+    if let (Some(place), Some(project)) = (place, editor.project.as_ref()) {
+        rename_in_texts(&mut edit, project, &bundle, (place, typed));
+    }
+    editor.apply(edit);
+}
+
+/// Has every text that names the place `from` of the area at `bundle` name it `to`: a place goes by
+/// its name alone.
+fn rename_in_texts(
+    edit: &mut ContentEdit,
+    project: &Project,
+    bundle: &str,
+    (from, to): (&str, &str),
+) {
+    for usage in project.usages.of_content(bundle) {
+        let named = usage
+            .in_text
+            .as_ref()
+            .and_then(|thing| thing.place.as_deref());
+        if named != Some(from) {
+            continue;
+        }
+        edit.update_json(&project.files, &usage.file, |json| {
+            usage.rewrite_in_text(json, |thing| {
+                let renamed = ThingRef {
+                    place: Some(to.to_owned()),
+                    ..thing.clone()
+                };
+                (thing.place.as_deref() == Some(from)).then(|| renamed.written())
+            })
+        });
     }
 }
 

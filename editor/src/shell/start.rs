@@ -178,7 +178,7 @@ pub fn game_name(folder: &Path) -> String {
             let (settings, _) = with_content(ContentScope::new(), || {
                 serde_json::from_str::<GameSettings>(&text)
             });
-            settings.ok().map(|settings| settings.name)
+            settings.ok().map(|settings| settings.name.to_string())
         })
         .unwrap_or_else(|| {
             folder

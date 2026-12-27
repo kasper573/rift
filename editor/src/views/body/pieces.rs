@@ -1,8 +1,8 @@
 //! *Pieces*: a group of the wardrobe at a time, its pieces pictured on the body, and the fields of
 //! the group or of the piece that is open.
 
-use engine::core::content::Content;
 use engine::core::content::locate::escape;
+use engine::core::content::{Content, GameText};
 use engine::systems::actor::body::{BodyDef, ChosenByPlayers, WardrobeGroup, WardrobePiece};
 use engine::systems::actor::look::LookFraming;
 use engine::systems::actor::skeleton::{BodyRegion, PieceGroupKey, PieceKey};
@@ -65,7 +65,7 @@ pub fn add_group(editor: &mut Editor, key: &str, name: &str) -> bool {
     let group = PieceGroupKey::new(name);
     let added = editor.change(edit, key, |body: &mut BodyDef| {
         let fresh = WardrobeGroup {
-            label: String::new(),
+            label: GameText::default(),
             covers: vec![BodyRegion::new(name)],
             hides: Vec::new(),
             pieces: Default::default(),
@@ -234,7 +234,7 @@ fn group_title(body: &BodyDef, group: &PieceGroupKey) -> String {
     if label.is_empty() {
         in_words(group.as_str())
     } else {
-        label.clone()
+        label.to_string()
     }
 }
 

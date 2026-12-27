@@ -480,7 +480,7 @@ fn a_change_typed_over_marked_cells_is_worked_out_for_each_and_taken_back_as_one
 }
 
 #[test]
-fn a_row_of_the_rules_is_renamed_with_all_that_names_it_and_the_texts_picked() {
+fn a_row_of_the_rules_is_renamed_with_all_that_names_it() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = ["fire", "smoke"]
         .into_iter()
@@ -502,39 +502,34 @@ fn a_row_of_the_rules_is_renamed_with_all_that_names_it_and_the_texts_picked() {
             }),
         )
         .resource("ash", 20)
-        .edit("item", "ash", |ash| ash["flavour"] = json!("Left by fire"))
-        .resource("poker", 20)
-        .edit("item", "poker", |poker| {
-            poker["flavour"] = json!("For a fire")
+        .edit("item", "ash", |ash| {
+            ash["flavour"] = json!("Left by <ref>rules.json/skill_types/fire</ref>")
         });
     let mut editor = support::open(game, &scratch);
     let mut sheet = Sheet::of(&mut editor, "skill_types");
     let types = |editor: &mut Editor| file_of(editor, &path("skill", "strike"))["types"].clone();
-    let flavour =
-        |editor: &mut Editor, item: &str| file_of(editor, &path("item", item))["flavour"].clone();
 
     let fire = sheet.named("fire").1.center();
     sheet.click(&mut editor, fire);
     sheet.type_over(&mut editor, "flame", Key::Enter);
     assert_eq!(types(&mut editor), json!(["fire", "smoke"]));
-    assert_eq!(flavour(&mut editor, "ash"), "Left by fire");
 
-    let mut written = sheet.shown.also_written.iter();
-    let (.., tick) = written
-        .find(|(text, ..)| text == "Left by fire")
-        .expect("the text is listed");
-    let tick = tick.center();
-    sheet.click(&mut editor, tick);
-    let change = sheet.shown.change_ticked.expect("what changes them");
-    sheet.click(&mut editor, change.center());
-    assert_eq!(flavour(&mut editor, "ash"), "Left by flame");
-    assert_eq!(flavour(&mut editor, "poker"), "For a fire");
+    let mut items = Sheet::of(&mut editor, "item");
+    let ash = path("item", "ash");
+    assert_eq!(items.cell(&ash, "Flavour").0, "Left by flame");
+    items.mark(&mut editor, &ash, "Flavour");
+    items.type_over(&mut editor, "Made of {smoke}", Key::Enter);
+    assert_eq!(
+        file_of(&mut editor, &ash)["flavour"],
+        "Made of <ref>rules.json/skill_types/smoke</ref>",
+        "what is typed between braces is the thing of that name"
+    );
 
     let mut sheet = Sheet::of(&mut editor, "sounds");
     let quiet = sheet.named("Quiet").1.center();
     sheet.click(&mut editor, quiet);
     sheet.type_over(&mut editor, "hushed", Key::Enter);
-    let sounds = file_of(&mut editor, &path("item", "ash"))["sounds"].clone();
+    let sounds = file_of(&mut editor, &ash)["sounds"].clone();
     assert_eq!(sounds, "hushed", "its word is all it goes by");
     support::settled(&mut editor);
 }

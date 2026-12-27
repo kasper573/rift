@@ -1073,9 +1073,6 @@ pub struct ShownTable {
     pub formula: Option<Rect>,
     /// What makes a new row.
     pub new: Option<Rect>,
-    /// Each text the name a row had is still written in, whether it is ticked, and its tick.
-    pub also_written: Vec<(String, bool, Rect)>,
-    pub change_ticked: Option<Rect>,
 }
 
 /// A filter being made or changed.

@@ -18,8 +18,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, NEEDED, RowCheck, SchemaMark, id,
-    serial,
+    Content, ContentFile, ContentId, ContentProblem, GameText, Loading, NEEDED, RowCheck,
+    SchemaMark, id, serial,
 };
 use crate::core::math::Rng;
 use crate::core::script::behaviour::behaving;
@@ -599,8 +599,7 @@ pub struct OpenCrafting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub title: String,
+    pub title: GameText,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<ScriptText>,
     pub from: Vec<CraftSource>,
@@ -660,7 +659,7 @@ impl EffectDef for OpenCrafting {
             };
             let spoken: Vec<_> = values.iter().map(|value| value(world, cx)).collect();
             let asked = Asked {
-                title: title.clone(),
+                title: title.to_string(),
                 text: text.as_ref().map(|text| text.said(&spoken)),
                 slots,
                 camera,

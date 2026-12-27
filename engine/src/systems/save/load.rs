@@ -218,7 +218,7 @@ fn refit_skills(content: &Content, character: &mut CharacterSnapshot) -> Vec<Gam
     }
     character.skills.clear();
     vec![GameChange::SkillsReset {
-        class: class.name.clone(),
+        class: class.name.to_string(),
         points: granted.0,
     }]
 }

@@ -166,7 +166,7 @@ fn draw_counter(world: &mut World) {
         min: COUNTER_LEAST,
         at: None,
     };
-    let title = |shown: &ShopView| shown.shop.get(&content).name.clone();
+    let title = |shown: &ShopView| shown.shop.get(&content).name.to_string();
     windows::window(
         world,
         &gui,
@@ -453,7 +453,7 @@ fn wares_list(
 fn ware_row(ui: &mut Ui, world: &mut World, ware: &Ware, selected: bool) -> egui::Response {
     let content = world.resource::<Content>().clone();
     let stack = ItemStack::new(ware.item, ware.count);
-    let name = ware.item.get(&content).name.clone();
+    let name = ware.item.get(&content).name.to_string();
     let plain = match ware.count {
         1 => name.clone(),
         _ => stack.describe(&content),

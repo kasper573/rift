@@ -11,8 +11,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
-use crate::core::content::SchemaMark;
-use crate::core::content::{Content, ContentFile, ContentId, FileShape, NamedContent, called};
+use crate::core::content::{
+    Content, ContentFile, ContentId, FileShape, GameText, NamedContent, called,
+};
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, Value, ValueType};
 use crate::core::script::{EffectCall, Expr};
 use crate::core::time::{GameDay, UnixMillis, WallClock};
@@ -26,8 +27,7 @@ pub type MemoryId = ContentId<MemoryDef>;
 #[serde(deny_unknown_fields)]
 pub struct MemoryDef {
     /// What the memory is called.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
     /// What kind of value is remembered.
     #[schemars(extend("default" = Remembered::YesNo))]
     #[serde(default, skip_serializing_if = "Remembered::is_yes_no")]
@@ -97,6 +97,8 @@ impl ContentFile for MemoryDef {
 }
 
 impl NamedContent for MemoryDef {
+    const READ: bool = false;
+
     fn shown_name(&self) -> &str {
         &self.name
     }

@@ -18,7 +18,9 @@ use bevy_replication::Replicated;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, ContentProblem, Loading, RowCheck, SchemaMark, serial};
+use crate::core::content::{
+    Content, ContentProblem, GameText, Loading, NameForms, RowCheck, SchemaMark, serial,
+};
 use crate::core::math::{Pos, Rng};
 use crate::core::script::Value;
 use crate::core::script::{EventKind, Instances, Owner, RunnerKind};
@@ -90,8 +92,14 @@ pub fn register(app: &mut App) {
 pub struct Harvest {
     /// What players read over it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// The labour it is worked by, with a tool that does it in the tool slot unless none does.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub work: WorkId,
@@ -313,7 +321,7 @@ pub fn spawn(world: &mut World, def: PropId, at: Pos<Meters>, area: AreaId) -> O
         },
         Hitbox(def.get(&content).body(&content)),
         actor::Name {
-            name: row.name.clone(),
+            name: row.name.to_string(),
         },
     );
     Some(world.spawn(standing).id())
@@ -854,7 +862,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .runner(
             RESOURCE_RUNNER,
             RunnerSpec::at(does_site, |content, row| {
-                Some(harvest(content, row.id::<PropDef>())?.name.clone())
+                Some(harvest(content, row.id::<PropDef>())?.name.to_string())
             })
             .starting_with_world(),
         )

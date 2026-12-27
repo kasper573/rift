@@ -142,7 +142,7 @@ pub fn shown(world: &World) -> Vec<ShownBubble> {
         .speakers
         .iter()
         .map(|speaking| ShownBubble {
-            speaker: speaking.speaker.get(content).name.to_owned(),
+            speaker: speaking.speaker.get(content).name.to_string(),
             npc: speaking.speaker,
             body: speaking.body,
             rect: speaking.drawn.map(|drawn| gui::window_rect(drawn.rect)),
@@ -630,7 +630,7 @@ fn paint_tail(ui: &egui::Ui, body: egui::Rect, tail: Tail, offset: f32) {
 }
 
 fn speech(world: &World, content: &Content, speaking: &Speaking, folded: bool) -> BubbleDraw {
-    let name = speaking.speaker.get(content).name.to_owned();
+    let name = speaking.speaker.get(content).name.to_string();
     let words = &messages::of(content).notification;
     let header = match speaking.replaced {
         0 => name,

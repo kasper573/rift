@@ -25,6 +25,7 @@ use super::{CellKind, cells};
 use crate::does::counted::{self, CountedRow};
 use crate::does::{AmountUnit, is_script};
 use crate::forms;
+use crate::mentions;
 use crate::project::Project;
 use crate::rules;
 use crate::schema::{self, SchemaKind};
@@ -176,6 +177,23 @@ impl SpreadsheetColumn {
                 .get(row)
                 .map_or_else(String::new, |value| self.said(project, root, &value)),
         }
+    }
+
+    /// What the cell of `row` says as its box opens with it.
+    pub(super) fn typed(&self, project: &Project, root: &Value, row: &SpreadsheetRow) -> String {
+        let written = self
+            .get(row)
+            .filter(|_| self.holds(root) == CellHolds::Text);
+        match written.as_deref().and_then(Value::as_str) {
+            Some(written) => mentions::shown(project, written),
+            None => self.text(project, root, row),
+        }
+    }
+
+    /// Whether what its cells hold are words that may name the game's things.
+    pub(super) fn names_things(&self, root: &Value) -> bool {
+        let held = schema::non_null(root, &self.schema);
+        self.holds(root) == CellHolds::Text && SchemaMark::Refers.is_on(held)
     }
 
     /// What holds where a cell of a table of the rules holds nothing.

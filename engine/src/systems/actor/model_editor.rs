@@ -658,7 +658,7 @@ impl ModelEditor {
                     true,
                     false,
                 );
-                named = named.or_else(|| Some(words.custom().to_owned()));
+                named = named.or_else(|| Some(words.custom().into()));
             }
         }
         let rows = places.div_ceil(across).max(1);
@@ -733,7 +733,7 @@ pub fn choice_label(
         LookChoice::Plain => words.plain().to_owned(),
         LookChoice::Body(_) => words.body_choice(index + 1),
         LookChoice::Piece(_) => words.choice(option.label(words), index),
-        LookChoice::Swatch(swatch) => swatch.label.clone(),
+        LookChoice::Swatch(swatch) => swatch.label.to_string(),
     }
 }
 

@@ -131,7 +131,9 @@ impl SpanDef for InlineItem {
             }
             Part::Amount(amount) => TextPiece::text(messages::of(content).item.amount(amount)),
             Part::Icon => TextPiece::Image(def.icon.path().into()),
-            Part::Name => StyledSpan::plain(def.name.clone()).legible(color).into(),
+            Part::Name => StyledSpan::plain(def.name.to_string())
+                .legible(color)
+                .into(),
         });
         let link = ItemLink {
             item: self.item,
@@ -152,7 +154,7 @@ impl SpanDef for InlineItem {
         let name = &self.item.get(content).name;
         match self.amount {
             Some(amount) => messages::of(content).item.counted(amount, name),
-            None => name.clone(),
+            None => name.to_string(),
         }
     }
 }

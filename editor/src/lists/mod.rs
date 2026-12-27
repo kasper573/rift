@@ -20,6 +20,7 @@ use ui::glyph::{Mark, phosphor};
 
 use crate::app::Editor;
 use crate::icons::{self, KindIcon};
+use crate::mentions;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves::fixed_place;
 use crate::naming;
@@ -525,7 +526,7 @@ pub(crate) fn show_moved(editor: &mut Editor, paths: &[String]) {
 
 /// Reveals `path` with its name in an edit box, ready to type over.
 pub fn begin_rename(editor: &mut Editor, path: &str) {
-    let named = editor.name_of(path);
+    let named = mentions::typed_name(editor, path);
     reveal(editor, path);
     let list = open_list(editor);
     editor.lists.state(list).tree.begin_rename(path, &named);

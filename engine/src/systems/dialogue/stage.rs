@@ -790,7 +790,7 @@ fn point_at(world: &mut World, pointed: Option<usize>, moved: bool) {
 fn speaker_name(world: &World, who: Speaker) -> Option<String> {
     let content = world.resource::<Content>();
     match who {
-        Speaker::Npc(npc) => Some(npc.get(content).name.to_owned()),
+        Speaker::Npc(npc) => Some(npc.get(content).name.to_string()),
         Speaker::Object => world
             .resource::<Stage>()
             .shown

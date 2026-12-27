@@ -206,6 +206,8 @@ impl ContentFile for LookRow {
 }
 
 impl NamedContent for LookRow {
+    const READ: bool = false;
+
     fn shown_name(&self) -> &str {
         &self.name
     }

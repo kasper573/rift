@@ -92,7 +92,7 @@ pub(crate) fn game_name(editor: &Editor) -> Option<String> {
         .and_then(|content| content.try_built::<engine::systems::GameSettings>());
     Some(settings.map_or_else(
         || start::game_name(&project.root),
-        |settings| settings.name.clone(),
+        |settings| settings.name.to_string(),
     ))
 }
 

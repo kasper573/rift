@@ -305,8 +305,8 @@ fn kept_read<T: Any + Send + Sync>(read: Result<T, Unreadable>) -> Read {
     }
 }
 
-/// The version of every file the content at `path` is read from, those it is laid over among them:
-/// the rules, for the word of a row they list.
+/// The version of every file the content at `path` is read from, those it is laid over and those
+/// that call what its texts name among them: the rules, for the word of a row they list.
 fn stamps_of(reader: &FolderReader, files: &ProjectFiles, path: &str) -> Vec<ReadFile> {
     let table = match path {
         SETTINGS_FILE => Some(SETTINGS),
@@ -315,12 +315,21 @@ fn stamps_of(reader: &FolderReader, files: &ProjectFiles, path: &str) -> Vec<Rea
     let base = table
         .and_then(|table| reader.scope().files_named(table))
         .and_then(|names| names.base_of(path));
-    files
-        .files_of(path)
-        .into_iter()
-        .chain(base.map(fields_file))
-        .chain(table.map(default_file))
-        .chain(table.is_none().then(|| RULES_FILE.to_owned()))
+    let mut from = files.files_of(path);
+    from.extend(base.map(fields_file));
+    from.extend(table.map(default_file));
+    from.extend(table.is_none().then(|| RULES_FILE.to_owned()));
+    let texts = from
+        .iter()
+        .filter(|file| systems::registry().names_content(file));
+    let names = texts.filter_map(|file| {
+        let bytes = files.get(file)?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        Some(reader.scope().names_read_from(text))
+    });
+    let names: Vec<String> = names.flatten().collect();
+    from.extend(names);
+    from.into_iter()
         .map(|file| {
             let stamp = files.stamp_of(&file);
             (file, stamp)

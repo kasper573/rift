@@ -5,8 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, FileShape, Loading, NamedContent, RowCheck,
-    SchemaMark, called,
+    Content, ContentFile, ContentId, ContentProblem, FileShape, GameText, Loading, NameForms,
+    NamedContent, RowCheck, SchemaMark, called,
 };
 use crate::core::text::LineText;
 use crate::systems::actor::BodyDef;
@@ -28,8 +28,14 @@ pub type EquipmentCategoryId = ContentId<EquipmentCategoryDef>;
 #[serde(deny_unknown_fields)]
 pub struct EquipmentCategoryDef {
     /// The category's name, as players see it.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
+    /// How a text says the name where the name itself doesn't fit its sentence, as where it tells of
+    /// several: each form by a word of its own.
+    #[serde(default, skip_serializing_if = "NameForms::is_empty")]
+    #[schemars(title = "Forms of the name")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Explained.with(true))]
+    pub forms: NameForms,
     /// How its items are held. Without it they are worn in the slot.
     #[schemars(transform = SchemaMark::Blank.with("worn, not held"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]

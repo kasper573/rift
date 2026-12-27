@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::asset::AssetKind;
 use super::based::{Laid, Layer, Lays};
 use super::bundle::{Bundle, PartSpec, Parts};
+use super::called::{NamedKind, PlacesOf, ThingNames};
 use super::check::RowCheck;
 use super::files::{
     FileShape, FileType, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, bundle_of, default_file,
@@ -24,8 +25,8 @@ use super::files::{
     without_extension,
 };
 use super::id::{
-    ContentId, ContentScope, Leaf, LeafKind, ScopeTable, enter_content, in_scope, nearest,
-    with_content,
+    ContentId, ContentScope, Leaf, LeafInText, LeafKind, ScopeTable, enter_content, in_scope,
+    nearest, with_content,
 };
 use super::identity::{BASED_ON, FileNames, Filed, Header, Heads, ID, apart, read_header};
 use super::layers::{LayerFile, Layers, Placed, Under};
@@ -40,6 +41,7 @@ use super::report::{
 use super::rows::{ListedNames, Worded, read_references, read_rules, rules_json, rules_shape};
 use super::stated_once::TWICE;
 use super::table::{Content, ContentBuilder, ContentFile, NamedContent, ReadRow, Table};
+use super::text::{ThingRef, references_in};
 use super::version::ContentVersion;
 use crate::core::timeline;
 
@@ -85,6 +87,8 @@ pub struct ContentRegistry {
     settings: Option<Box<dyn SettingsLoader>>,
     writers: Vec<FolderWriter>,
     named: Vec<(&'static str, &'static str, ShownNamesOf)>,
+    /// How a text names the things of each type players read the name of.
+    read: Arc<HashMap<&'static str, NamedKind>>,
     json_parts: Vec<JsonPart>,
     // Working out every shape takes a while, and a registry is read far more often than it
     // changes.
@@ -248,6 +252,34 @@ impl ContentRegistry {
                 .map(|(id, row)| (id.path(content).to_owned(), row.shown_name().to_owned()))
                 .collect()
         }));
+        if Row::READ {
+            let kind = NamedKind {
+                holder: "",
+                field: Row::NAME,
+                places: None,
+            };
+            Arc::make_mut(&mut self.read).insert(Row::TABLE, kind);
+        }
+        self
+    }
+
+    /// Has a text name the places in the things of `Row` too, which `held` lists.
+    pub fn places<Row: NamedContent>(&mut self, held: PlacesOf) -> &mut ContentRegistry {
+        let kinds = Arc::make_mut(&mut self.read);
+        let kind = kinds.get_mut(Row::TABLE);
+        kind.expect("a type whose name players read").places = Some(held);
+        self
+    }
+
+    /// Has a text name the things of `Row`, for a type that keeps the name players read of one, and
+    /// the forms of it, not among its own fields but at `holder`.
+    pub fn called_at<Row: ContentFile>(&mut self, holder: &'static str) -> &mut ContentRegistry {
+        let kind = NamedKind {
+            holder,
+            field: "name",
+            places: None,
+        };
+        Arc::make_mut(&mut self.read).insert(Row::TABLE, kind);
         self
     }
 
@@ -267,16 +299,28 @@ impl ContentRegistry {
         Some(name)
     }
 
-    /// The name `row`, a file of `table` as JSON, shows, when its type carries one and it has it.
-    pub fn shown_name(&self, table: &str, row: &serde_json::Value) -> Option<String> {
+    /// The name `row`, a file of `table` as JSON, shows among the things `scope` knows, when its
+    /// type carries one and it has it.
+    pub fn shown_name(
+        &self,
+        scope: &ContentScope,
+        table: &str,
+        row: &serde_json::Value,
+    ) -> Option<String> {
         let name = row.get(self.name_field(table)?)?;
-        name.as_str().map(str::to_owned)
+        name.as_str().map(|name| scope.read_text(name))
     }
 
     /// What the content file at `path` of `table` is called, from its fields as JSON: the name it
     /// shows, or that of its file.
-    pub(super) fn called(&self, table: &str, path: &str, row: &serde_json::Value) -> String {
-        self.shown_name(table, row)
+    pub(super) fn called(
+        &self,
+        scope: &ContentScope,
+        table: &str,
+        path: &str,
+        row: &serde_json::Value,
+    ) -> String {
+        self.shown_name(scope, table, row)
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| name_of(path).to_owned())
     }
@@ -594,6 +638,7 @@ impl ContentRegistry {
                         .is_some_and(|files| files.id_at(base).is_some()),
                     pointer: string.pointer.clone(),
                     key: string.key,
+                    in_text: None,
                     line: string.line,
                     column: string.column,
                 }
@@ -686,6 +731,8 @@ pub struct Reference {
     pub known: bool,
     pub pointer: String,
     pub key: bool,
+    /// For one a text holds among its words, how it is written there.
+    pub in_text: Option<ThingRef>,
     pub line: usize,
     pub column: usize,
 }
@@ -698,6 +745,7 @@ impl Reference {
             known: leaf.problem.is_none(),
             pointer: found.pointer.clone(),
             key: found.key,
+            in_text: leaf.in_text.as_ref().map(|in_text| in_text.thing.clone()),
             line: found.line,
             column: found.column,
         }
@@ -1736,7 +1784,7 @@ impl Loading {
             (path, header)
         });
         let named = ListedNames::read(registry, folder.as_ref());
-        let scope = listing_scope(registry, &self.listing, headers, &named);
+        let scope = listing_scope(registry, &self.folder, &self.listing, headers, &named);
         self.parse_in(registry, only, &scope);
     }
 
@@ -1748,6 +1796,9 @@ impl Loading {
         scope: &ContentScope,
     ) {
         self.builder.built(self.listing.files());
+        if let Some(names) = scope.names_read() {
+            self.builder.built(names);
+        }
 
         let jobs: Vec<(usize, String)> = registry
             .row_loaders()
@@ -1787,7 +1838,10 @@ impl Loading {
         );
         let read: Vec<(usize, String, FileRead)> = self.each(jobs, |(index, path, thorough)| {
             let loader = registry.row_loaders()[index].as_ref();
-            let read = match kept.as_ref().and_then(|kept| kept.row(loader, &path)) {
+            let read = match kept
+                .as_ref()
+                .and_then(|kept| kept.row(loader, &path, scope))
+            {
                 Some((row, named)) => FileRead::Kept(row, named.clone()),
                 None => {
                     let reads = Reads {
@@ -1842,6 +1896,7 @@ impl Loading {
                     let read_named = RowNamed {
                         media: parsed.media,
                         files: parsed.names,
+                        read: parsed.read,
                         placed: parsed.placed,
                     };
                     self.names.insert(file.clone(), read_named.files.clone());
@@ -2377,6 +2432,8 @@ pub(super) struct ParsedFile {
     pub(super) media: Vec<String>,
     /// Every content file the file names, as far as it names files there are.
     pub(super) names: Vec<FileKey>,
+    /// Every thing its texts name, with what players read in its place.
+    read: Vec<LeafInText>,
     /// Whether the file loaded whole, as `Loading::broken` says.
     pub(super) whole: bool,
     /// Whether it lacks a value, its own, its base's or its default file's to state.
@@ -2412,6 +2469,8 @@ struct HashedFile {
 struct RowNamed {
     media: Vec<String>,
     files: Vec<FileKey>,
+    /// Every thing the row's texts name, with what players read in its place.
+    read: Vec<LeafInText>,
     placed: Option<Placed>,
 }
 
@@ -2433,7 +2492,7 @@ struct RowsRead {
 
 /// The rows a load takes in from the content an earlier thorough load made, every rule held:
 /// those of every file the folder vouches for, read among the same files by the same ids, so
-/// every reference in them still names what it named.
+/// every reference in them still names what it named, and each text reads as it read.
 struct KeptRows {
     earlier: Content,
     /// Every row with a file the folder doesn't vouch for.
@@ -2460,6 +2519,7 @@ impl KeptRows {
         &self,
         loader: &dyn TableLoader,
         path: &str,
+        scope: &ContentScope,
     ) -> Option<(Arc<dyn Any + Send + Sync>, &RowNamed)> {
         if self.unvouched.contains(path) {
             return None;
@@ -2469,6 +2529,11 @@ impl KeptRows {
             .built::<RowsRead>()
             .named
             .get(&(loader.name(), path.to_owned()))?;
+        let reads_alike = (named.read.iter())
+            .all(|in_text| scope.called(&in_text.thing) == (in_text.read.clone(), None));
+        if !reads_alike {
+            return None;
+        }
         Some((self.earlier.read_row(loader.row_type(), path)?, named))
     }
 }
@@ -2501,6 +2566,7 @@ type ReadsWhole<'a> = Box<dyn Fn(&serde_json::Value) -> ParseResult + 'a>;
 /// `named` gives them.
 pub(super) fn listing_scope(
     registry: &ContentRegistry,
+    folder: &Arc<dyn ContentFolder>,
     listing: &Listing,
     headers: Vec<(String, Header)>,
     named: &ListedNames,
@@ -2524,7 +2590,7 @@ pub(super) fn listing_scope(
     }
     scope.media(listing.media.clone());
     scope.bundles(registry.bundle_tables());
-    scope
+    scope.calling(ThingNames::new(folder.clone(), registry.read.clone()))
 }
 
 /// Every content file `listing` holds that may state a header.
@@ -2560,7 +2626,9 @@ impl Reads<'_> {
                 return parsed;
             }
         };
-        let name = self.registry.called(loader.name(), path, &layers.value);
+        let name = self
+            .registry
+            .called(self.scope, loader.name(), path, &layers.value);
         let mut parsed = parse_laid(&layers, loader, &name, self.scope);
         if let Some(row) = parsed.row.as_mut() {
             let parts = self.listing.parts.get(path).map_or(&[][..], Vec::as_slice);
@@ -2581,6 +2649,7 @@ impl Reads<'_> {
             parsed.hashes.extend(read.hashes);
             parsed.media.extend(read.media);
             parsed.names.extend(read.names);
+            parsed.read.extend(read.read);
             parsed.whole &= read.whole;
         }
         parsed
@@ -2598,6 +2667,7 @@ impl ParsedFile {
             errors: file.errors.clone(),
             media: Vec::new(),
             names: Vec::new(),
+            read: Vec::new(),
             whole: false,
             gapped: false,
             placed: None,
@@ -2684,6 +2754,7 @@ fn parse_laid(
             parsed.row = Some(row);
             parsed.media = named_media(read_scope.leaves());
             parsed.names = named_files(read_scope.leaves());
+            parsed.read = named_in_texts(read_scope.leaves());
             parsed.whole = !names_missing_files(read_scope.leaves());
             let probe =
                 |pointers: &[&str]| reads_references(scope, &layers.value, pointers, &parse);
@@ -3059,13 +3130,28 @@ fn index_place(index: Option<&JsonIndex>, pointer: &str) -> ErrorPlace {
 pub(super) fn names_missing_files(leaves: &[Leaf]) -> bool {
     leaves
         .iter()
-        .any(|leaf| matches!(leaf.kind, LeafKind::Row(_)) && leaf.problem.is_some())
+        .any(|leaf| is_id(leaf) && leaf.problem.is_some())
 }
 
-/// Every content file `leaves` name that is there.
+/// Whether `leaf` is an id of what reads it, which a thing named in a text is not: the text is whole
+/// words, whatever becomes of the thing.
+fn is_id(leaf: &Leaf) -> bool {
+    matches!(leaf.kind, LeafKind::Row(_)) && leaf.in_text.is_none()
+}
+
+/// Every thing the texts read with `leaves` name, with what players read in its place.
+pub(super) fn named_in_texts(leaves: &[Leaf]) -> Vec<LeafInText> {
+    leaves
+        .iter()
+        .filter_map(|leaf| leaf.in_text.clone())
+        .collect()
+}
+
+/// Every content file `leaves` name that is there, but for those only a text names.
 pub(super) fn named_files(leaves: &[Leaf]) -> Vec<FileKey> {
     leaves
         .iter()
+        .filter(|leaf| is_id(leaf))
         .filter_map(|leaf| match leaf.kind {
             LeafKind::Row(table) if leaf.problem.is_none() => Some((table, leaf.value.clone())),
             _ => None,
@@ -3104,6 +3190,22 @@ pub fn reference_errors(
 /// Strings a file or several hold, each beside what tells its file.
 type Written<'i, In> = Vec<(In, &'i IndexedValue)>;
 
+/// How a leaf is written: as the whole of a string, or among the words of a text.
+#[derive(PartialEq, Eq, Hash)]
+enum WrittenAs<'w> {
+    Whole(&'w str),
+    InText(ThingRef),
+}
+
+impl<'w> WrittenAs<'w> {
+    fn of(leaf: &'w Leaf) -> WrittenAs<'w> {
+        match &leaf.in_text {
+            Some(in_text) => WrittenAs::InText(in_text.thing.clone()),
+            None => WrittenAs::Whole(&leaf.value),
+        }
+    }
+}
+
 /// Where each leaf is written: an occurrence of its value. The parse may meet the leaves in another
 /// order than the file has them (flattened fields are read in declaration order), so leaves are
 /// matched to occurrences per value. When a value is written in more places than it is read as a
@@ -3119,20 +3221,29 @@ fn placed<'a, 'i, In: Copy>(
     if !leaves.iter().any(&needed) {
         return leaves.iter().map(|leaf| (leaf, None)).collect();
     }
-    let mut occurrences: HashMap<&'i str, Written<'i, In>> = HashMap::new();
+    let in_texts = leaves.iter().any(|leaf| leaf.in_text.is_some());
+    let mut occurrences: HashMap<WrittenAs<'_>, Written<'i, In>> = HashMap::new();
     for (within, value) in written {
-        if let Some(string) = value.string.as_deref() {
-            occurrences.entry(string).or_default().push((within, value));
+        let Some(string) = value.string.as_deref() else {
+            continue;
+        };
+        if in_texts {
+            for (_, thing) in references_in(string) {
+                let named = occurrences.entry(WrittenAs::InText(thing)).or_default();
+                named.push((within, value));
+            }
         }
+        let whole = occurrences.entry(WrittenAs::Whole(string)).or_default();
+        whole.push((within, value));
     }
-    let mut by_value: HashMap<&'a str, Vec<usize>> = HashMap::new();
+    let mut by_value: HashMap<WrittenAs<'_>, Vec<usize>> = HashMap::new();
     for (at, leaf) in leaves.iter().enumerate() {
-        by_value.entry(leaf.value.as_str()).or_default().push(at);
+        by_value.entry(WrittenAs::of(leaf)).or_default().push(at);
     }
     let groups: Vec<(Vec<usize>, Written<'i, In>)> = by_value
         .into_iter()
         .filter(|(_, read)| read.iter().any(|&at| needed(&leaves[at])))
-        .map(|(value, read)| (read, occurrences.remove(value).unwrap_or_default()))
+        .map(|(value, read)| (read, occurrences.remove(&value).unwrap_or_default()))
         .collect();
     let ambiguous: Vec<&str> = groups
         .iter()
@@ -3177,7 +3288,14 @@ pub(super) fn reads_references(
     for (index, pointer) in pointers.iter().enumerate() {
         if let Some(slot) = probed.pointer_mut(pointer) {
             let marker = format!("\u{1}probe{index}");
-            *slot = serde_json::Value::String(marker.clone());
+            let names = slot
+                .as_str()
+                .is_some_and(|text| !references_in(text).is_empty());
+            *slot = serde_json::Value::String(if names {
+                ThingRef::to(&*marker).written()
+            } else {
+                marker.clone()
+            });
             markers.insert(marker, pointer);
         }
     }

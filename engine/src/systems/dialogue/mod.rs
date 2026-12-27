@@ -543,7 +543,7 @@ pub fn refresh(world: &mut World, sessions: &mut QueryState<Entity, With<Convers
 pub fn speaker_name(world: &World, player: Entity, who: Speaker) -> Option<String> {
     let content = world.resource::<Content>();
     match who {
-        Speaker::Npc(npc) => Some(npc.get(content).name.to_owned()),
+        Speaker::Npc(npc) => Some(npc.get(content).name.to_string()),
         Speaker::Object => counterpart_of(world, player)
             .and_then(|with| world.get::<Name>(with))
             .map(|name| name.name.clone()),

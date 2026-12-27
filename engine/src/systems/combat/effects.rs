@@ -343,7 +343,7 @@ pub fn dealt_lines(content: &Content, row: OwnerRow, weapon: Option<DamageTypeId
     let deals = if types.is_empty() {
         messages.combat.deals_untyped().to_owned()
     } else {
-        let named = types.iter().map(|of| of.get(content).name.clone());
+        let named = types.iter().map(|of| of.get(content).name.to_string());
         let listed = messages.interface.listed_words(named.collect());
         messages.combat.deals(listed)
     };

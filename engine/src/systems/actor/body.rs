@@ -20,7 +20,7 @@ use super::skeleton::{
 };
 use super::stance::StanceId;
 use crate::core::audio::playback::SfxId;
-use crate::core::content::AssetKind;
+use crate::core::content::{AssetKind, GameText};
 use crate::core::content::{
     Bundle, ContentFile, ContentId, ContentProblem, DATA_PART, ErrorPlace, FileShape, FileSize,
     FileWriter, ImageRef, ModelRef, PartSpec, Parts, RowCheck, SchemaMark, laid_as_group,
@@ -588,8 +588,7 @@ impl Point {
 #[serde(deny_unknown_fields)]
 pub struct BodyHand {
     /// What the hand is called.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
+    pub name: GameText,
     /// Where the handle of what it holds sits.
     #[schemars(title = "Where it holds")]
     pub at: Point,
@@ -907,9 +906,8 @@ pub struct BodyPaint {
     /// What players call it.
     #[schemars(transform = SchemaMark::Blank.with("players never read it"))]
     #[schemars(extend("default" = ""))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub label: String,
+    #[serde(default, skip_serializing_if = "GameText::is_empty")]
+    pub label: GameText,
     /// The colour where nothing else says one.
     pub colour: Rgb,
     /// Whether it shines as metal.
@@ -934,9 +932,8 @@ pub struct WardrobeGroup {
     /// What players call it.
     #[schemars(transform = SchemaMark::Blank.with("players never read it"))]
     #[schemars(extend("default" = ""))]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub label: String,
+    #[serde(default, skip_serializing_if = "GameText::is_empty")]
+    pub label: GameText,
     /// The parts of the body one of them goes on, in place of whatever was there.
     #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub covers: Vec<BodyRegion>,

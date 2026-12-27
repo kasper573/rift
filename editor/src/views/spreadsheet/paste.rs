@@ -115,7 +115,7 @@ pub(super) fn copied(
 ) -> TableClip {
     let root = project.shapes.shape_of(table);
     let said = |row: &SpreadsheetRow, column: &SpreadsheetColumn| {
-        column.text(project, root, row).replace(['\t', '\n'], " ")
+        column.typed(project, root, row).replace(['\t', '\n'], " ")
     };
     let values = rows
         .iter()
@@ -425,7 +425,7 @@ fn look_for(
     if let Some(look) = named {
         return look_onto(project, column, look, None).map(Some);
     }
-    if written == column.text(project, root, row) {
+    if written == column.typed(project, root, row) {
         return Ok(None);
     }
     let ColumnSource::WornBy { body, .. } = &column.source else {

@@ -73,6 +73,7 @@ pub fn game_name(folder: &Path) -> String {
         .settings::<GameSettings>()
         .expect("the settings read")
         .name
+        .into()
 }
 
 /// The game the editor holds as the loader's writer writes it, which is what the check of a whole
@@ -388,7 +389,7 @@ pub fn thing(name: &str) -> SceneNode {
         name: Some(name.to_owned()),
         used: Some(Over::whole(
             &ContentScope::new(),
-            &ThingUse::titled(name.to_owned()),
+            &ThingUse::titled(name.into()),
         )),
         ..Thing::at(Pos::new(1.5, 1.5))
     }))
