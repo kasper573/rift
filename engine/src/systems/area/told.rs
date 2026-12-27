@@ -162,6 +162,9 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         .collect();
     let modules: BTreeMap<_, _> = modules_by_chunk.iter().collect();
     let steps = (underfoot, wading, deck_steps);
+    // The area holds them by their ids, which each load hands out as it reads.
+    let mut props: Vec<_> = prop_kinds.iter().map(|kind| format!("{kind:?}")).collect();
+    props.sort();
     vec![
         ("size", format!("{size:?}")),
         ("ground", format!("{ground:?}")),
@@ -183,7 +186,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         ("stood", format!("{stood:?}")),
         ("clearing", strew_clearing.told()),
         ("rested on", snap_surfaces.told()),
-        ("props", format!("{prop_kinds:?}")),
+        ("props", format!("{props:?}")),
         ("prop sources", written(&**prop_sources)),
         (
             "brought by",

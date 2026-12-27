@@ -2,12 +2,14 @@
 //! a view draws from the frame an edit is made on is what the load that judges it comes to.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io;
 use std::sync::Arc;
 
 use engine::core::content::files::{SETTINGS, table_of};
 use engine::core::content::{
-    Content, FileShape, FolderReader, Followed, LoadPurpose, MadeBefore, MemoryFolder, RULES_FILE,
-    SETTINGS_FILE, default_file, fields_file,
+    BundlePartLists, Content, ContentFolder, FileHash, FileHashes, FileShape, FileVersion,
+    FolderEntry, FolderReader, Followed, LoadError, LoadPurpose, LoadWarnings, MadeBefore,
+    MemoryFolder, RULES_FILE, SETTINGS_FILE, default_file, fields_file,
 };
 use engine::core::math::Rng;
 use engine::core::script::Scripts;
@@ -25,7 +27,8 @@ use testkit::{drawn_seed, held_otherwise, one_of_each, path, png};
 /// and the places in a list its files hold, and of whole things, taken out, copied or called
 /// something else. An edit the load refuses isn't made, though the content follows it until then,
 /// and some are taken back. An edit is checked first and what that read is taken as it is, as an
-/// editor does; one taken back is read again.
+/// editor does; one taken back is read again. Whether a load takes an edit, all it tells of the game
+/// with it and all it reads of its files is what one that knows nothing of the game before comes to.
 #[test]
 fn content_that_follows_its_files_holds_what_a_load_of_them_does() {
     let files = one_of_each().folder();
@@ -138,7 +141,7 @@ fn what_breaks_a_rule_of_its_own_stands_as_it_did() {
     ];
     for (case, broken, thing) in cases {
         let broken = broken.folder();
-        let load = loaded(&broken, Some(&before));
+        let load = loaded(&broken, Some(&InHand::opened(&before)));
         assert!(load.is_err(), "{case}: a load takes it");
         let Followed { content, left } = followed(&before, (&files, &broken), false);
         assert!(left.contains(thing), "{case}: {left:?}");
@@ -190,7 +193,7 @@ fn walk(
     mut rng: Rng,
 ) -> Vec<String> {
     let mut wrong = Vec::new();
-    let mut content = opened.clone();
+    let mut in_hand = InHand::opened(opened);
     let of_it = edits
         .iter()
         .filter(|edit| edit.table().as_deref() == Some(table));
@@ -204,11 +207,11 @@ fn walk(
             of_it.swap_remove(rng.rand_range(0..of_it.len() as u32) as usize)
         };
         let ways = edit.ways(&files).into_iter();
-        let made = ways.map(|way| (loaded(&way, Some(&content)), way));
-        let mut made: Vec<_> = made.into_iter().collect();
+        let made = ways.map(|way| (judged(&way, &in_hand, edit, &mut wrong), way));
+        let mut made: Vec<_> = made.collect();
         let Some(taken_at) = made.iter().position(|(load, _)| load.is_ok()) else {
             if let Some((_, refused)) = made.last() {
-                let followed = followed(&content, (&files, refused), false);
+                let followed = followed(&in_hand.held, (&files, refused), false);
                 followed.content.told(registry());
             }
             continue;
@@ -217,10 +220,10 @@ fn walk(
             continue;
         };
         taken += usize::from(!any);
-        content = follow((&content, &files), (load, &now), (edit, false), &mut wrong);
+        in_hand = follow((in_hand, &files), (load, &now), (edit, false), &mut wrong);
         if rng.rand_range(0..4) == 0 {
-            let load = loaded(&files, Some(&content)).expect("it loaded before");
-            content = follow((&content, &now), (load, &files), (edit, true), &mut wrong);
+            let load = judged(&files, &in_hand, edit, &mut wrong).expect("it loaded before");
+            in_hand = follow((in_hand, &now), (load, &files), (edit, true), &mut wrong);
         } else {
             files = now;
         }
@@ -229,21 +232,21 @@ fn walk(
     wrong
 }
 
-/// `content`, made of the files `was`, brought to `files` as an editor does, `load` being what a
-/// load makes of those: notes in `wrong` what it holds otherwise, and goes on from the load then.
+/// The game `in_hand`, made of the files `was`, brought to `files` as an editor does, `load` being what
+/// a load makes of those: notes in `wrong` what it holds otherwise, and goes on from the load then.
 fn follow(
-    (content, was): (&Content, &MemoryFolder),
+    (in_hand, was): (InHand, &MemoryFolder),
     (load, files): (Content, &MemoryFolder),
     (edit, taken_back): (&Edit, bool),
     wrong: &mut Vec<String>,
-) -> Content {
+) -> InHand {
     let edit = format!("{edit:?}{}", if taken_back { " taken back" } else { "" });
-    // What stands in for a thing that lacks a value can rest on rules a load alone holds the game
-    // to: whoever follows the files takes it from the load.
-    if load.stands_in() {
-        return load;
+    let followed = followed(&in_hand.held, (was, files), taken_back);
+    // What stands in for a thing that lacks a value, and whether it still lacks it, can rest on what a
+    // load alone holds the game to: whoever follows the files takes it from the load.
+    if load.stands_in() || followed.content.stands_in() {
+        return in_hand.with(&load, &load);
     }
-    let followed = followed(content, (was, files), taken_back);
     let left = followed
         .left
         .iter()
@@ -252,9 +255,13 @@ fn follow(
     let differs: Vec<String> = left
         .chain(differs.iter().map(|what| format!("{edit}: {what}")))
         .collect();
-    let alike = differs.is_empty();
+    let held = if differs.is_empty() {
+        &followed.content
+    } else {
+        &load
+    };
     wrong.extend(differs);
-    if alike { followed.content } else { load }
+    in_hand.with(&load, held)
 }
 
 /// `content`, made of the files `was`, brought to `files` with what checking those that differ read
@@ -278,12 +285,126 @@ fn followed(
     reader.following(content, &changed, read, |_| None)
 }
 
-/// The game `files` hold as a load has it for whoever worked on it as it stood in `held`.
-fn loaded(files: &MemoryFolder, held: Option<&Content>) -> Result<Content, String> {
-    let folder = Arc::new(files.clone());
+/// A game whoever works on it has in hand.
+struct InHand {
+    /// As it loaded when it last lacked nothing.
+    whole: Content,
+    /// As it loaded last.
+    loaded: Content,
+    /// As it has followed its files since.
+    held: Content,
+}
+
+impl InHand {
+    fn opened(content: &Content) -> InHand {
+        InHand {
+            whole: content.clone(),
+            loaded: content.clone(),
+            held: content.clone(),
+        }
+    }
+
+    fn with(self, loaded: &Content, held: &Content) -> InHand {
+        let lacks_nothing = loaded.gaps().is_empty() && loaded.flaws().is_empty();
+        InHand {
+            whole: if lacks_nothing {
+                loaded.clone()
+            } else {
+                self.whole
+            },
+            loaded: loaded.clone(),
+            held: held.clone(),
+        }
+    }
+}
+
+/// The files of a game, those vouched for that are as they were when it was last whole.
+struct VouchedFolder {
+    files: MemoryFolder,
+    whole: Content,
+}
+
+impl ContentFolder for VouchedFolder {
+    fn name(&self) -> String {
+        self.files.name()
+    }
+
+    fn entries(&self, dir: &str) -> Vec<FolderEntry> {
+        self.files.entries(dir)
+    }
+
+    fn read(&self, file: &str) -> io::Result<Vec<u8>> {
+        self.files.read(file)
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        self.files.version(file)
+    }
+
+    fn checked(&self, file: &str) -> Option<FileHash> {
+        let was = self.whole.built::<FileHashes>().0.get(file)?;
+        let now = FileHash::of(self.files.files.get(file)?);
+        (now == *was).then_some(now)
+    }
+
+    fn checked_parts(&self, bundle: &str, parts: &FileHash) -> bool {
+        self.whole.built::<BundlePartLists>().0.get(bundle) == Some(parts)
+    }
+}
+
+/// The game `files` hold as a load has it for whoever has it `in_hand` as it was before `edit`: notes in
+/// `wrong` what one that knows nothing of it answers, tells or reads otherwise.
+fn judged(
+    files: &MemoryFolder,
+    in_hand: &InHand,
+    edit: &Edit,
+    wrong: &mut Vec<String>,
+) -> Result<Content, String> {
+    let load = loaded(files, Some(in_hand));
+    let anew = loaded(files, None);
+    let [told_here, told_anew] = [&load, &anew].map(told);
+    if told_here != told_anew {
+        wrong.push(format!(
+            "{edit:?}: {told_here:#?}, and opened anew {told_anew:#?}"
+        ));
+    }
+    if let (Ok(load), Ok(anew)) = (&load, &anew) {
+        let differs = held_otherwise(anew, load.as_files_hold());
+        wrong.extend(
+            differs
+                .iter()
+                .map(|what| format!("{edit:?} judged: {what}")),
+        );
+    }
+    load
+}
+
+/// All that `load` tells of a game: why it refuses it, or what the game lacks, has wrong and is
+/// warned of.
+fn told(load: &Result<Content, String>) -> Result<[Vec<String>; 3], String> {
+    let content = load.as_ref().map_err(String::clone)?;
+    let warned = content.as_files_hold().built::<LoadWarnings>().0.as_slice();
+    Ok([content.gaps(), content.flaws(), warned].map(|errors| {
+        let mut told: Vec<String> = errors.iter().map(LoadError::to_string).collect();
+        told.sort();
+        told
+    }))
+}
+
+/// The game `files` hold as a load has it for whoever has it `in_hand` as it was, or knows nothing of it.
+fn loaded(files: &MemoryFolder, in_hand: Option<&InHand>) -> Result<Content, String> {
+    let files = files.clone();
+    let folder: Arc<dyn ContentFolder> = match in_hand {
+        Some(InHand { whole, .. }) => Arc::new(VouchedFolder {
+            files,
+            whole: whole.clone(),
+        }),
+        None => Arc::new(files),
+    };
     let before = MadeBefore {
-        held: held.cloned(),
-        ..MadeBefore::default()
+        loaded: in_hand.map(|in_hand| in_hand.loaded.clone()),
+        held: in_hand.map(|in_hand| in_hand.held.clone()),
+        ids: None,
     };
     load_making(
         folder,
@@ -302,7 +423,7 @@ enum Edit {
     TakeOut(String, String),
     /// An entry of a list, put first.
     PutFirst(String, String),
-    /// A thing or a file of media, with its files.
+    /// A thing or a file of media, with its files, or one file of a thing.
     Delete(String),
     Copy(String),
     Rename(String),
@@ -326,7 +447,14 @@ fn edits_of(folder: &MemoryFolder) -> Vec<Edit> {
         if file.ends_with(".png") && table_of(file).is_none() {
             edits.push(Edit::Repaint(file.clone()));
         }
-        things.extend(thing_of(file));
+        let thing = thing_of(file);
+        if thing
+            .as_ref()
+            .is_none_or(|thing| thing != file && fields_file(thing) != *file)
+        {
+            edits.push(Edit::Delete(file.clone()));
+        }
+        things.extend(thing);
     }
     for thing in things {
         edits.push(Edit::Delete(thing.clone()));
@@ -391,7 +519,7 @@ impl Edit {
                 table_of(&thing_of(file).unwrap_or(file.clone())).map(str::to_owned)
             }
             Edit::Delete(thing) | Edit::Copy(thing) | Edit::Rename(thing) => {
-                table_of(thing).map(str::to_owned)
+                table_of(&thing_of(thing).unwrap_or(thing.clone())).map(str::to_owned)
             }
             Edit::Repaint(_) => None,
         }
