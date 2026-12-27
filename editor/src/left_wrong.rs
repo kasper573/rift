@@ -48,9 +48,10 @@ impl UnseenActs {
         acts
     }
 
-    /// Takes the last of the acts as `deletion`.
-    pub fn deleted(&mut self, deletion: Deletion) {
+    /// Takes the last of the acts as `deletion`, made while the game was told to lack `lacked`.
+    pub fn deleted(&mut self, deletion: Deletion, lacked: Arc<[LoadError]>) {
         self.deletion = Some(deletion);
+        self.lacked.get_or_insert(lacked);
     }
 
     /// Those of `gaps` the acts brought to files whose pages they weren't made on.

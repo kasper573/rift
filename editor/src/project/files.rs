@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::ops::Bound;
@@ -342,6 +342,21 @@ impl ProjectFiles {
     pub(crate) fn writes_alike(&self, path: &str) -> bool {
         let written = self.own_scenes.get(path);
         written.is_some() && written.copied() == self.stamp_of(path)
+    }
+
+    /// Has the file at `path` be the one `other` holds there, or none where it holds none.
+    pub(crate) fn hold_as(&mut self, path: &str, other: &ProjectFiles) {
+        self.put(path.to_owned(), other.entries.get(path).cloned());
+        if let Some(written) = other.own_scenes.get(path) {
+            self.own_scenes.insert(path.to_owned(), *written);
+        }
+    }
+
+    /// Every file and kept folder that holds something else than in `other`.
+    pub(crate) fn apart_from(&self, other: &ProjectFiles) -> BTreeSet<String> {
+        let mut changed: BTreeSet<String> = self.changed_since(other).into_iter().collect();
+        changed.retain(|path| self.hash_of(path) != other.hash_of(path));
+        changed
     }
 
     /// Whether the bytes of the file at `path` are there to be read, rather than still to be made of

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -26,6 +26,8 @@ pub struct EditStep {
     pub scenes: Vec<SceneStep>,
     /// Where it took what moved.
     pub moves: Vec<PathMove>,
+    /// Whether it left things without what they named.
+    pub leaves_out: bool,
     /// The page in front as it was made, by its paths before it.
     pub page: Option<EditorPage>,
     pub selection: RowSelection,
@@ -111,6 +113,12 @@ impl EditStep {
     pub(crate) fn moves_back(&self) -> Vec<PathMove> {
         let back = |step: &PathMove| PathMove::new(&step.to, &step.from);
         self.moves.iter().rev().map(back).collect()
+    }
+
+    /// Every file the step wrote.
+    pub(crate) fn files(&self) -> impl Iterator<Item = String> {
+        let scenes = self.scenes.iter().map(|scene| scene_file(&scene.bundle));
+        (self.after.iter().map(|after| after.file.clone())).chain(scenes)
     }
 
     /// Whether the step wrote any of `files`.
@@ -245,11 +253,7 @@ impl EditHistory {
     }
 
     pub(crate) fn push(&mut self, step: EditStep) {
-        self.steps.truncate(self.applied);
-        self.steps.push(Arc::new(step));
-        self.applied = self.steps.len();
-        self.revision = next_number();
-        self.trim();
+        self.stand(Arc::new(step));
     }
 
     /// The step undo takes back next.
@@ -290,15 +294,47 @@ impl EditHistory {
         &self.steps[..self.applied]
     }
 
+    /// The steps that stand here and not in `other`, or not as they are here, the first made first.
+    pub(crate) fn since(&self, other: &EditHistory) -> Vec<&Arc<EditStep>> {
+        let there: HashSet<StepVersion> =
+            (other.standing().iter()).map(|step| step.version).collect();
+        let steps = self.standing().iter();
+        steps
+            .filter(|step| !there.contains(&step.version))
+            .collect()
+    }
+
+    /// The steps undone that can be made again, the first made first.
+    pub(crate) fn undone_steps(&self) -> Vec<Arc<EditStep>> {
+        self.steps[self.applied..].to_vec()
+    }
+
     /// Where going from the steps that stand here to those that stand in `other` takes what they
     /// moved, in the order they are gone over.
     pub(crate) fn moves_to(&self, other: &EditHistory) -> Vec<Vec<PathMove>> {
-        let steps = self.standing().iter().zip(other.standing());
-        let shared = steps.take_while(|(here, there)| Arc::ptr_eq(here, there));
-        let shared = shared.count();
-        let back = (self.standing()[shared..].iter().rev()).map(|step| step.moves_back());
-        let on = (other.standing()[shared..].iter()).map(|step| step.moves.clone());
-        back.chain(on).collect()
+        let back = self
+            .since(other)
+            .into_iter()
+            .rev()
+            .map(|step| step.moves_back());
+        let on = other.since(self).into_iter();
+        back.chain(on.map(|step| step.moves.clone())).collect()
+    }
+
+    /// Has `step`, which the files hold already, stand after those that do.
+    pub(crate) fn stand(&mut self, step: Arc<EditStep>) {
+        self.steps.truncate(self.applied);
+        self.steps.push(step);
+        self.applied = self.steps.len();
+        self.revision = next_number();
+        self.trim();
+    }
+
+    /// Has the steps `undone`, each taken back, be those redo makes next.
+    pub(crate) fn offer(&mut self, undone: Vec<Arc<EditStep>>) {
+        self.steps.truncate(self.applied);
+        self.steps.extend(undone);
+        self.revision = next_number();
     }
 
     pub(crate) fn revision(&self) -> u64 {

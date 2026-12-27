@@ -226,9 +226,14 @@ fn walk_regions(editor: &Editor, ctx: &Context) {
 }
 
 /// Closes the open game and goes on to `then` once everything done to it is on disk. What can't
-/// be written keeps it open, the line saying so.
+/// be written keeps it open, the line saying so, and so does an edit the game turns out not to load
+/// with, which the line tells of.
 pub(crate) fn request_close(editor: &mut Editor, then: CloseThen) {
+    let taken_back = editor.taken_back;
     editor.when_written("Closing the game", move |editor| {
+        if editor.taken_back != taken_back && editor.project.is_some() {
+            return;
+        }
         let refusal = editor.project.as_ref().and_then(Project::unwritten);
         let Some(refusal) = refusal else {
             finish_close(editor, then);

@@ -241,6 +241,26 @@ impl ContentUsages {
         Some(usages)
     }
 
+    /// These usages with what `other` read of each of `files` in place of what these did.
+    pub(crate) fn with_those_of(
+        &self,
+        files: &BTreeSet<String>,
+        other: &ContentUsages,
+    ) -> ContentUsages {
+        let mut usages = self.clone();
+        for file in files {
+            let read = other.by_file.get(file).zip(other.read_from.get(file));
+            let read = read.map(|(references, stamp)| ReadFile {
+                file: file.clone(),
+                stamp: *stamp,
+                held: other.held.get(file).cloned(),
+                references: references.clone(),
+            });
+            usages.put(file, read);
+        }
+        usages
+    }
+
     /// Whether `read` names what its file did when these were read.
     fn names_alike(&self, read: &ReadFile) -> bool {
         let before = self.by_file.get(&read.file);

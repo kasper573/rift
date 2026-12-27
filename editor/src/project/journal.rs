@@ -275,6 +275,7 @@ impl LineRead {
             after,
             scenes,
             moves: line.moves,
+            leaves_out: false,
             page: line.page,
             selection,
             camera: None,

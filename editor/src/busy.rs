@@ -223,6 +223,7 @@ impl Editor {
             if let Some(step) = self.busy.steps.front_mut() {
                 step.wait.get().block(&mut self.project);
             }
+            self.tell_of_load();
             self.poll_busy();
         }
     }

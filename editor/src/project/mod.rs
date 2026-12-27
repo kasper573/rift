@@ -28,7 +28,7 @@ pub(crate) use scene_files::{file_pointer, scene_file, scene_kept_in};
 pub use typed::IdPaths;
 
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
@@ -69,6 +69,7 @@ use crate::meant::{KindReach, KindReaches};
 use crate::mentions::KeptMentions;
 use crate::moves::PathMove;
 use crate::names::title_of_file;
+use crate::rules;
 use crate::schema::SchemaShapes;
 use crate::tabs::EditorPage;
 use crate::unused::UnusedContent;
@@ -89,6 +90,8 @@ pub struct ContentEdit {
     pub amends: Option<String>,
     /// Where it takes what moves.
     pub moves: Vec<PathMove>,
+    /// Whether it leaves things without what they named, so that it is judged by itself.
+    pub leaves_out: bool,
     /// The files it holds as they are to be: those the game's own writer made, and one put back
     /// as it last was. Every other file the game writes as JSON is laid out as that writer does
     /// when the edit is prepared, so that whatever an act puts into a file, the file reads as the
@@ -105,6 +108,7 @@ impl ContentEdit {
             merge: false,
             amends: None,
             moves: Vec::new(),
+            leaves_out: false,
             as_is: BTreeSet::new(),
         }
     }
@@ -465,6 +469,31 @@ pub struct AppliedStep {
     pub moves: Vec<Vec<PathMove>>,
 }
 
+impl RefusedEdit {
+    /// The step refused, where it was judged by itself.
+    pub(crate) fn judged_alone(&self) -> Option<&Arc<EditStep>> {
+        let first = self
+            .edits
+            .front()
+            .filter(|first| first.judged == Judged::Alone)?;
+        let (_, after) = self.after(0);
+        after.since(&first.history).into_iter().next()
+    }
+
+    /// The files and the history as the edits at `at` among those taken back left them.
+    fn after(&self, at: usize) -> (&ProjectFiles, &EditHistory) {
+        let next = self.edits.get(at + 1);
+        next.map_or((&self.files, &self.history), |next| {
+            (&next.files, &next.history)
+        })
+    }
+
+    /// Where taking them back took what they moved, in the order they were gone over.
+    pub(crate) fn moves(&self, project: &Project) -> Vec<Vec<PathMove>> {
+        self.history.moves_to(&project.history)
+    }
+}
+
 impl AppliedStep {
     fn of(step: &EditStep) -> AppliedStep {
         let scenes = step.scenes.iter().map(|scene| scene.bundle.clone());
@@ -485,7 +514,7 @@ impl AppliedStep {
         }
     }
 
-    fn undone(step: &EditStep) -> AppliedStep {
+    pub(crate) fn undone(step: &EditStep) -> AppliedStep {
         AppliedStep {
             moves: vec![step.moves_back()],
             ..AppliedStep::of(step)
@@ -582,10 +611,13 @@ pub struct Project {
     /// doesn't read whole, or can't be built, as they stand.
     behind: BTreeSet<String>,
     loading: Option<ChannelInbox<Result<Loaded, LoadReport>>>,
-    stale: bool,
-    unverified: Option<Unverified>,
+    /// The revision of the files the load under way is of.
+    judging: u64,
+    /// The edits no load has vouched for yet, those each load judges together after those the one
+    /// before it does.
+    unverified: VecDeque<Unverified>,
     checked: Option<Checked>,
-    refused: Option<RefusedEdit>,
+    refused: VecDeque<RefusedEdit>,
     /// The revision of the files whose load to be worked on is being held to every rule, while
     /// it is.
     verifying: Option<u64>,
@@ -615,6 +647,8 @@ pub struct Project {
 // Files that don't load for anything else, such as a change on disk, are kept as they are, with
 // the load's report beside the last content that did load. The files are written to disk only once
 // a load has vouched for the edits in them, so an edit taken back was never on disk.
+// An edit that leaves things without what they named is judged by itself, on the files as it left
+// them, whatever was done since: what a load finds wrong there is then its doing alone.
 
 /// A write that failed, and when it is tried again: soon, or as soon as the files change.
 struct NotWritten {
@@ -623,14 +657,68 @@ struct NotWritten {
     files: u64,
 }
 
-/// The edits made since the folder last loaded, vouched for together by the next load so the
-/// editor never waits on one: the first edit's label, how many came after it, and the files and
-/// history from before them.
+/// Edits one load judges together, so the editor never waits on one: the first edit's label, and
+/// how the folder stood before them.
 struct Unverified {
     label: String,
-    later: usize,
     files: ProjectFiles,
     history: EditHistory,
+    /// What was wrong with the folder, where it didn't load.
+    report: Option<Arc<LoadReport>>,
+    judged: Judged,
+}
+
+/// What a load that finds something wrong says of the edits it judges.
+#[derive(Clone, Copy, PartialEq)]
+enum Judged {
+    /// Nothing: they are what stood already, still to be loaded.
+    Found,
+    /// That they are refused, where the folder loaded before them. In one that didn't, they stand
+    /// whatever they leave wrong.
+    Together,
+    /// That the one edit they are is refused, where it is wrong otherwise than before it.
+    Alone,
+}
+
+impl Unverified {
+    /// What of `report`, on the folder as the edits left it, refuses them.
+    fn refused_by(&self, report: &LoadReport) -> Vec<LoadError> {
+        let stands = match self.judged {
+            Judged::Found => true,
+            Judged::Together => self.report.is_some(),
+            Judged::Alone => false,
+        };
+        if stands {
+            return Vec::new();
+        }
+        let known = self.report.iter().flat_map(|report| &report.errors);
+        let known: HashSet<ErrorKey> = known.map(error_key).collect();
+        let introduced = report.errors.iter();
+        (introduced
+            .filter(|error| !known.contains(&error_key(error)))
+            .cloned())
+        .collect()
+    }
+}
+
+impl Judged {
+    /// How an edit that `leaves_out` what things named, or doesn't, is judged.
+    fn of(leaves_out: bool) -> Judged {
+        if leaves_out {
+            Judged::Alone
+        } else {
+            Judged::Together
+        }
+    }
+}
+
+/// `label` with the edits after it told of, `steps` in all.
+fn with_later(label: &str, steps: usize) -> String {
+    match steps.saturating_sub(1) {
+        0 => label.to_owned(),
+        1 => format!("{label} and the edit after it"),
+        later => format!("{label} and the {later} edits after it"),
+    }
 }
 
 /// The problems the files an edit touched have as it left them, which the next edit to the same
@@ -641,12 +729,24 @@ struct Checked {
     errors: Vec<LoadError>,
 }
 
-/// An edit taken back because the folder didn't load after it.
+/// An edit taken back because the folder didn't load after it, with those made after it.
 pub struct RefusedEdit {
     pub label: String,
     pub refusal: EditRefusal,
-    /// Where taking it back took what it moved, in the order its steps were gone over.
-    pub moves: Vec<Vec<PathMove>>,
+    /// All that was taken back, as it was to be judged: the edits refused, then those made after.
+    edits: VecDeque<Unverified>,
+    /// The files and the history as they were with it, and what named what among them.
+    files: ProjectFiles,
+    history: EditHistory,
+    usages: Arc<ContentUsages>,
+}
+
+/// What of the steps made after a refused edit doesn't fit the game without it.
+pub(crate) struct UnfitSteps {
+    /// Those that went back, the first made first.
+    pub(crate) went_back: Vec<Arc<EditStep>>,
+    /// Those undone by then, which can't be made again.
+    pub(crate) lost: Vec<Arc<EditStep>>,
 }
 
 struct Loaded {
@@ -735,7 +835,7 @@ impl Project {
             followed: None,
             behind: BTreeSet::new(),
             loading: None,
-            stale: false,
+            judging: 0,
             files,
             content: None,
             staged: Mutex::default(),
@@ -762,9 +862,9 @@ impl Project {
             moved_outside: Vec::new(),
             typed: typed::TypedFiles::default(),
             mentions: KeptMentions::default(),
-            unverified: None,
+            unverified: VecDeque::new(),
             checked: None,
-            refused: None,
+            refused: VecDeque::new(),
             verifying: None,
             writing: None,
             not_written: None,
@@ -938,8 +1038,6 @@ impl Project {
     /// without the things it is wrong with, so they can be mended here.
     fn open_load(&mut self) {
         self.loading = None;
-        self.stale = false;
-        self.unverified = None;
         let opening = (LoadPurpose::Play, Beside::NoView);
         let read = |how: Read| {
             let before = (MadeBefore::default(), &*self.clips);
@@ -968,12 +1066,11 @@ impl Project {
     }
 
     /// Loads the files as they stand afresh, held to every rule, in place of any load under way:
-    /// for taking in what changed on disk. What it finds comes in as from any load.
+    /// for taking in what changed on disk. What it finds comes in as from any load, and the edits
+    /// still to be judged are judged by it.
     pub fn reload(&mut self) {
         self.verifying = None;
         self.loading = None;
-        self.stale = false;
-        self.unverified = None;
         self.begin_load();
     }
 
@@ -1059,9 +1156,11 @@ impl Project {
         {
             self.files.vouch(vouched.clone());
         }
-        let verified = self.verifying.take() == Some(self.files.revision()) && !self.stale;
+        let current = self.judging == self.files.revision();
+        let judged = self.judging == self.judged().revision();
+        let verified = self.verifying.take() == Some(self.files.revision()) && current;
         if let Ok(loaded) = &outcome {
-            self.gaps = self.gaps_since(loaded);
+            self.gaps = self.gaps_since(loaded, current);
         }
         match outcome {
             Ok(loaded) if verified => {
@@ -1075,42 +1174,99 @@ impl Project {
                 drop_in_background(loaded);
             }
             Ok(loaded) => {
-                if !self.stale {
-                    self.unverified = None;
+                if judged {
+                    self.vouched_for(None);
                 }
                 self.report = None;
                 self.take_found(&loaded);
                 self.install(loaded);
             }
-            Err(_) if self.stale => {}
-            Err(report) => match self.unverified.take() {
-                Some(before) => {
-                    self.files = before.files;
-                    let made = std::mem::replace(&mut self.history, before.history);
-                    self.hold_loaded();
-                    self.refused = Some(RefusedEdit {
-                        label: match before.later {
-                            0 => before.label,
-                            1 => format!("{} and the edit after it", before.label),
-                            later => format!("{} and the {later} edits after it", before.label),
-                        },
-                        refusal: EditRefusal::of_errors(&report.errors),
-                        moves: made.moves_to(&self.history),
-                    });
-                    self.begin_load();
-                }
-                None => self.report = Some(Arc::new(report)),
-            },
+            Err(_) if !judged => {}
+            Err(report) => self.judge(Arc::new(report), current),
         }
-        if std::mem::take(&mut self.stale) {
+        if !current || !self.unverified.is_empty() {
             self.begin_load();
         }
     }
 
-    /// What things lack as `loaded` found it, but for the files edited since it began: what those
-    /// lack is told by what the edits did to them.
-    fn gaps_since(&self, loaded: &Loaded) -> Arc<[LoadError]> {
-        if !self.stale {
+    /// The files the next load is of: as the edits it judges left them.
+    fn judged(&self) -> &ProjectFiles {
+        let next = self.unverified.get(1);
+        next.map_or(&self.files, |next| &next.files)
+    }
+
+    /// Has the edits a load judged stand, what is wrong with the folder after them told by `report`.
+    fn vouched_for(&mut self, report: Option<Arc<LoadReport>>) {
+        self.unverified.pop_front();
+        if let Some(next) = self.unverified.front_mut() {
+            next.report = report;
+        }
+    }
+
+    /// Judges the edits a load found `report` after: takes them back with all made since, where it
+    /// refuses them. `current` tells whether none were.
+    fn judge(&mut self, report: Arc<LoadReport>, current: bool) {
+        let first = self.unverified.front();
+        let refused = first.map_or_else(Vec::new, |first| first.refused_by(&report));
+        if refused.is_empty() {
+            if current {
+                self.report = Some(report.clone());
+            }
+            self.vouched_for(Some(report));
+            return;
+        }
+        let edits = std::mem::take(&mut self.unverified);
+        let Some(first) = edits.front() else {
+            return;
+        };
+        let steps = self.history.since(&first.history);
+        let (files, history) = (first.files.clone(), first.history.clone());
+        let known = first.report.clone();
+        let taken_back = RefusedEdit {
+            label: with_later(
+                steps.first().map_or(&first.label, |step| &step.label),
+                steps.len(),
+            ),
+            refusal: EditRefusal::of_errors(&refused),
+            edits,
+            files: std::mem::replace(&mut self.files, files),
+            history: std::mem::replace(&mut self.history, history),
+            usages: self.usages.clone(),
+        };
+        self.refused.push_back(taken_back);
+        self.report = known;
+        self.hold_loaded();
+        self.begin_load();
+    }
+
+    /// Has the next change of the files be judged as `judged` says, by the load that judges the
+    /// changes before it where it goes with them. Gives whether one of its own is to.
+    fn judge_next(&mut self, label: &str, judged: Judged) -> bool {
+        let last = self.unverified.back();
+        let joins = judged == Judged::Together
+            && last.map_or_else(|| !self.loads(), |last| last.judged == Judged::Together);
+        if joins {
+            return false;
+        }
+        let before = |judged| Unverified {
+            label: label.to_owned(),
+            files: self.files.clone(),
+            history: self.history.clone(),
+            report: self.report.clone(),
+            judged,
+        };
+        let found = judged == Judged::Alone && last.is_none() && self.loading();
+        let found = found.then(|| before(Judged::Found));
+        let next = before(judged);
+        self.unverified.extend(found);
+        self.unverified.push_back(next);
+        true
+    }
+
+    /// What things lack as `loaded` found it, but for the files edited since it began, where it
+    /// isn't of the `current` ones: what those lack is told by what the edits did to them.
+    fn gaps_since(&self, loaded: &Loaded, current: bool) -> Arc<[LoadError]> {
+        if current {
             return loaded.gaps.clone();
         }
         let edited: HashSet<String> =
@@ -1136,15 +1292,15 @@ impl Project {
         }
     }
 
-    /// The edit the last load took back, once: what the folder didn't load for after it.
+    /// The edit a load took back, once: what the folder didn't load for after it.
     pub fn take_refused(&mut self) -> Option<RefusedEdit> {
-        self.refused.take()
+        self.refused.pop_front()
     }
 
     /// Waits for the load to vouch for the edits made since the last, so what is written or taken
     /// from disk is files that load.
     fn settle_unverified(&mut self) {
-        if self.unverified.is_some() {
+        if !self.unverified.is_empty() {
             self.settle();
         }
     }
@@ -1212,6 +1368,7 @@ impl Project {
             merge,
             amends,
             moves,
+            leaves_out,
             as_is,
         } = edit;
         let mut changes = changes;
@@ -1286,6 +1443,7 @@ impl Project {
             merge,
             amends,
             moves,
+            leaves_out,
             from: self.files.revision(),
             next_reader: self.reader_of(&next),
             next,
@@ -1389,20 +1547,22 @@ impl Project {
                 merge: checked.merge,
                 amends: checked.amends,
                 moves: checked.moves,
+                leaves_out: checked.leaves_out,
             };
             return match self.prepare(edit)? {
                 Some(prepared) => self.commit(prepared.check(), viewpoint),
                 None => Ok(()),
             };
         }
-        if !checked.introduced.is_empty() {
-            return Err(Box::new(EditRefusal::of_errors(&checked.introduced)));
+        if let Some(refusal) = checked.refusal() {
+            return Err(refusal);
         }
         let CheckedEdit {
             label,
             merge,
             amends,
             moves,
+            leaves_out,
             next,
             mut changes,
             scenes,
@@ -1424,7 +1584,6 @@ impl Project {
                 change.bytes = next.get(&change.file);
             }
         }
-        let continues = merge || amends.is_some();
         self.checked = checked;
         let before: Vec<FileChange> = changes
             .iter()
@@ -1433,20 +1592,7 @@ impl Project {
                 bytes: self.files.get(&change.file),
             })
             .collect();
-        let loads = self.loads();
-        match &mut self.unverified {
-            Some(unverified) if !continues => unverified.later += 1,
-            Some(_) => {}
-            None if loads => {
-                self.unverified = Some(Unverified {
-                    label: label.clone(),
-                    later: 0,
-                    files: self.files.clone(),
-                    history: self.history.clone(),
-                });
-            }
-            None => {}
-        }
+        self.judge_next(&label, Judged::of(leaves_out));
         let scene_steps: Vec<SceneStep> = scenes
             .iter()
             .filter(|scene| !scene.changes.is_empty())
@@ -1494,6 +1640,7 @@ impl Project {
                 after: changes.into_iter().map(FileAfter::of).collect(),
                 scenes: scene_steps,
                 moves,
+                leaves_out,
                 page: viewpoint.page,
                 selection: viewpoint.selection,
                 camera: viewpoint.camera,
@@ -1528,7 +1675,122 @@ impl Project {
             return None;
         }
         self.history.undone(step);
+        while let [_, .., last] = self.unverified.make_contiguous()
+            && self.history.since(&last.history).is_empty()
+        {
+            self.unverified.pop_back();
+        }
         Some(applied)
+    }
+
+    /// Has what was done since the edits refused stand as it was made, after what was done since
+    /// they were taken back: each step whose files hold what they held as it was made and name
+    /// nothing that went, and that took nothing away that is named again. Steps that share a file
+    /// stand or go back together.
+    pub(crate) fn stand_since(&mut self, refused: &RefusedEdit) -> UnfitSteps {
+        let (left, before) = refused.after(0);
+        let mut apart = self.files.apart_from(left);
+        let mut stand: Vec<_> = refused.history.since(before).into_iter().cloned().collect();
+        let mut went_back = Vec::new();
+        let (files, usages) = loop {
+            while let Some(at) = stand.iter().position(|step| step.touches(&apart)) {
+                let gone = stand.remove(at);
+                apart.extend(gone.files());
+                went_back.push(gone);
+            }
+            let kept: BTreeSet<String> = stand.iter().flat_map(|step| step.files()).collect();
+            let mut files = self.files.clone();
+            for file in &kept {
+                files.hold_as(file, &refused.files);
+            }
+            let usages = self.usages.with_those_of(&kept, &refused.usages);
+            let unmet = self.unmet(refused, &kept, (&files, &usages));
+            if unmet.is_empty() {
+                break (files, usages);
+            }
+            apart.extend(unmet);
+        };
+        for (at, edits) in refused.edits.iter().enumerate().skip(1) {
+            let (files, history) = refused.after(at);
+            let mut made = history.since(&edits.history);
+            made.retain(|step| stand.iter().any(|stands| stands.version == step.version));
+            let Some(first) = made.first() else {
+                continue;
+            };
+            self.judge_next(&first.label, edits.judged);
+            for file in made.iter().flat_map(|step| step.files()) {
+                self.files.hold_as(&file, files);
+            }
+            for step in made {
+                self.history.stand(step.clone());
+            }
+        }
+        self.usages = Arc::new(usages);
+        let apart = files.apart_from(&refused.files);
+        let mut undone = refused.history.undone_steps();
+        let fits = undone.iter().take_while(|step| !step.touches(&apart));
+        let lost = undone.split_off(fits.count());
+        self.history.offer(undone);
+        self.hold_loaded();
+        self.begin_load();
+        went_back.sort_by_key(|step| step.version);
+        UnfitSteps { went_back, lost }
+    }
+
+    /// The files among those `kept` as `refused` has them that can't be with the rest as they stand
+    /// here, which `files` hold together and `usages` tell the names of: those that name what isn't
+    /// there, and those that held what others name still.
+    fn unmet(
+        &self,
+        refused: &RefusedEdit,
+        kept: &BTreeSet<String>,
+        (files, usages): (&ProjectFiles, &ContentUsages),
+    ) -> BTreeSet<String> {
+        let lost = self.gone(&refused.files, files);
+        let taken = self.gone(&self.files, files);
+        let mut unmet = BTreeSet::new();
+        for (path, places) in usages.content().chain(usages.media()) {
+            let (lost, taken) = (lost(path), taken(path));
+            for place in places {
+                if !kept.contains(&place.file) {
+                    if taken {
+                        let list = rules::list_of(self, path).map(|list| vec![list]);
+                        unmet.extend(list.unwrap_or_else(|| self.files.files_of(path)));
+                    }
+                } else if lost {
+                    unmet.insert(place.file.clone());
+                }
+            }
+        }
+        unmet
+    }
+
+    /// Tells whether what is at a path, a thing, a file or a folder, is there among `before` and not
+    /// among `files`.
+    fn gone<'f>(
+        &self,
+        before: &'f ProjectFiles,
+        files: &'f ProjectFiles,
+    ) -> impl Fn(&str) -> bool + use<'f> {
+        let rows = |files: &ProjectFiles| -> HashSet<String> {
+            let reader = self.reader_of(files);
+            let tables = systems::registry().table_names().into_iter();
+            let rows = tables
+                .filter(|table| rules::lists(table))
+                .flat_map(|table| {
+                    let words = reader.scope().paths_named(table).iter();
+                    words.map(move |word| rules::path_of(table, word))
+                });
+            rows.collect()
+        };
+        let changed = files.changed_since(before);
+        let relisted = changed.iter().any(|file| rules::keeps_rows(file));
+        let rows_gone = relisted.then(|| &rows(before) - &rows(files));
+        let there = |files: &ProjectFiles, path: &str| !files.files_of(path).is_empty();
+        move |path| match rules::row_of(path) {
+            Some(_) => (rows_gone.as_ref()).is_some_and(|gone| gone.contains(path)),
+            None => there(before, path) && !there(files, path),
+        }
     }
 
     pub(crate) fn redo(&mut self) -> Option<AppliedStep> {
@@ -1546,10 +1808,14 @@ impl Project {
             })
             .collect();
         applied.changed = self.places_apart(&changes);
+        let by_itself = self.judge_next(&step.label, Judged::of(step.leaves_out));
         if self
             .revisit(&changes, &mut step.scenes, StepSide::After)
             .is_none()
         {
+            if by_itself {
+                self.unverified.pop_back();
+            }
             self.history.forget_undone();
             return None;
         }
@@ -1740,17 +2006,6 @@ impl Project {
         naming.collect()
     }
 
-    /// What refuses an edit, on any thread, when loading the whole folder after it finds
-    /// problems the folder doesn't have now: the rules across files that `apply` leaves to the
-    /// next load, checked up front for an edit that reaches many files at once.
-    pub fn checker(&self) -> EditChecker {
-        EditChecker {
-            clean: self.whole(),
-            files: self.files.clone(),
-            known: OnceLock::new(),
-        }
-    }
-
     /// Takes `next` for the files, with what that does to their `problems` until a load tells anew.
     fn adopt(&mut self, next: ProjectFiles, problems: ProblemsChanged) {
         let ProblemsChanged {
@@ -1879,11 +2134,11 @@ impl Project {
 
     fn begin_load(&mut self) {
         if self.loading.is_some() {
-            self.stale = true;
             return;
         }
-        let (files, last, unused, clips) = (
-            self.files.clone(),
+        let files = self.judged().clone();
+        self.judging = files.revision();
+        let (last, unused, clips) = (
             self.loaded_usages.clone(),
             self.unused.clone(),
             self.clips.clone(),
@@ -1891,7 +2146,7 @@ impl Project {
         let before = MadeBefore {
             loaded: self.loaded.clone(),
             held: self.content.clone(),
-            ids: Some(self.reader().scope().paths_only()),
+            ids: Some(self.reader_of(&files).scope().paths_only()),
         };
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
@@ -2007,7 +2262,7 @@ impl Project {
             EditorSaved::ReadOnly
         } else if self.not_written.is_some() {
             EditorSaved::NotSaved
-        } else if self.unverified.is_some() || self.writing.is_some() || self.to_write() {
+        } else if !self.unverified.is_empty() || self.writing.is_some() || self.to_write() {
             EditorSaved::Saving
         } else {
             EditorSaved::Saved
@@ -2031,7 +2286,8 @@ impl Project {
     /// Whether the disk holds everything done to the game, or can't for now.
     pub(crate) fn written_out(&self) -> bool {
         let writing = self.saved() == EditorSaved::Saving;
-        !self.loading() && !self.writing() && (!writing || self.unwritten().is_some())
+        let judged = !self.loading() && self.refused.is_empty();
+        judged && !self.writing() && (!writing || self.unwritten().is_some())
     }
 
     /// Whether the disk lacks anything of the files, or of the history.
@@ -2090,7 +2346,7 @@ impl Project {
     fn take_written(&mut self, done: WritingDone) {
         for wrote in &done.written {
             self.files.written(wrote);
-            if let Some(before) = &mut self.unverified {
+            for before in &mut self.unverified {
                 before.files.written(wrote);
             }
         }
@@ -2268,6 +2524,7 @@ impl Project {
             after,
             scenes: Vec::new(),
             moves: Vec::new(),
+            leaves_out: false,
             page: None,
             selection: RowSelection::default(),
             camera: None,
@@ -2507,6 +2764,7 @@ pub struct PreparedEdit {
     merge: bool,
     amends: Option<String>,
     moves: Vec<PathMove>,
+    leaves_out: bool,
     /// The revision of the files it was worked out against.
     from: u64,
     next: ProjectFiles,
@@ -2536,6 +2794,7 @@ pub struct CheckedEdit {
     merge: bool,
     amends: Option<String>,
     moves: Vec<PathMove>,
+    leaves_out: bool,
     from: u64,
     next: ProjectFiles,
     changes: Vec<FileChange>,
@@ -2575,6 +2834,12 @@ impl ProblemsChanged {
 }
 
 impl CheckedEdit {
+    /// What refuses it, where its check found it to break something.
+    pub(crate) fn refusal(&self) -> Option<Box<EditRefusal>> {
+        let breaks = !self.introduced.is_empty();
+        breaks.then(|| Box::new(EditRefusal::of_errors(&self.introduced)))
+    }
+
     /// The files it writes.
     pub(crate) fn writes(&self) -> impl Iterator<Item = String> + '_ {
         let whole = self.changes.iter().map(|change| change.file.clone());
@@ -2595,6 +2860,7 @@ impl PreparedEdit {
             label: self.label,
             merge: self.merge,
             amends: self.amends,
+            leaves_out: self.leaves_out,
             moves: self.moves,
             from: self.from,
             checked: None,
@@ -2627,6 +2893,7 @@ impl PreparedEdit {
             label: self.label,
             merge: self.merge,
             amends: self.amends,
+            leaves_out: self.leaves_out,
             moves: self.moves,
             from: self.from,
             checked: Some(Checked {
@@ -2681,44 +2948,6 @@ fn problems_of(reader: &FolderReader, files: &[String]) -> HashSet<ErrorKey> {
     reader.check(files).errors.iter().map(error_key).collect()
 }
 
-/// The files as they stand, to load whole as an edit would leave them.
-pub struct EditChecker {
-    files: ProjectFiles,
-    /// Whether the files load whole as they stand, so an edit may keep no problem of theirs.
-    clean: bool,
-    /// The problems the files have as they stand, once worked out.
-    known: OnceLock<HashSet<ErrorKey>>,
-}
-
-impl EditChecker {
-    /// Why `edit` can't be, where it can't: the folder loaded after it has problems it doesn't
-    /// have now.
-    pub fn check(&self, edit: &ContentEdit) -> Result<(), Box<EditRefusal>> {
-        let Err(report) = load(&files_after(&self.files, edit)) else {
-            return Ok(());
-        };
-        let known = self.known.get_or_init(|| {
-            if self.clean {
-                return HashSet::new();
-            }
-            load(&self.files)
-                .err()
-                .map(|report| report.errors.iter().map(error_key).collect())
-                .unwrap_or_default()
-        });
-        let introduced: Vec<LoadError> = report
-            .errors
-            .into_iter()
-            .filter(|error| !known.contains(&error_key(error)))
-            .collect();
-        if introduced.is_empty() {
-            Ok(())
-        } else {
-            Err(Box::new(EditRefusal::of_errors(&introduced)))
-        }
-    }
-}
-
 /// The path of the content, or of the settings, whose fields `file` keeps: none for the parts of a
 /// bundle beside them.
 fn laid_path(file: &str) -> Option<&str> {
@@ -2726,15 +2955,6 @@ fn laid_path(file: &str) -> Option<&str> {
         SETTINGS_FILE => Some(file),
         file => content_holding(file).filter(|path| fields_file(path) == file),
     }
-}
-
-/// `files` as `edit` leaves them.
-fn files_after(files: &ProjectFiles, edit: &ContentEdit) -> ProjectFiles {
-    let mut after = files.with(&edit.changes);
-    for scene in edit.scenes.iter().filter(|scene| !scene.changes.is_empty()) {
-        scene_files::put_scene(&mut after, scene, None);
-    }
-    after
 }
 
 /// The files as they stand, to be loaded as a play-test would.

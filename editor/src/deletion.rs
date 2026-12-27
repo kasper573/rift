@@ -3,11 +3,12 @@
 //! empty for its designer to fill. What was based on it stands alone first.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 use engine::core::content::locate::unescape;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    AssetKind, BASED_ON, RULES_FILE, SETTINGS_FILE, SchemaMark, fields_file, table_of,
+    AssetKind, BASED_ON, LoadError, RULES_FILE, SETTINGS_FILE, SchemaMark, fields_file, table_of,
 };
 use engine::field;
 use engine::systems::area::AreaModule;
@@ -26,7 +27,10 @@ use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves::{self, fixed_place};
 use crate::names::title_of_file;
 use crate::project::files::{FolderIndex, content_holding, folder_entry};
-use crate::project::{ContentEdit, EditRefusal, FileBytes, Project, scene_kept_in};
+use crate::project::{
+    AppliedStep, ContentEdit, EditRefusal, EditStep, EditViewpoint, FileBytes, Project,
+    RefusedEdit, UnfitSteps, scene_kept_in,
+};
 use crate::rows::{is_beside, is_scene};
 use crate::rules;
 use crate::scene_graph;
@@ -61,8 +65,11 @@ pub fn delete(editor: &mut Editor, paths: Vec<String>) {
         return;
     }
     if !paths.is_empty() {
-        editor.when_settled("Deleting", move |editor| {
-            attempt(editor, paths, None, HeldLines::default());
+        editor.when_idle("Deleting", move |editor| {
+            let from = editor.viewpoint();
+            if let Err(refused) = attempt(editor, &paths, None, None, from) {
+                refuse(editor, paths, refused);
+            }
         });
     }
 }
@@ -74,8 +81,11 @@ pub fn use_another(editor: &mut Editor, deletion: &Deletion, to: &str) {
         editor.undo_for_another();
     }
     let (paths, to) = (deletion.paths.clone(), to.to_owned());
-    editor.when_settled("Pointing at another", move |editor| {
-        attempt(editor, paths, Some(to), HeldLines::default());
+    editor.when_idle("Pointing at another", move |editor| {
+        let from = editor.viewpoint();
+        if let Err(refused) = attempt(editor, &paths, Some(&to), None, from) {
+            refuse(editor, paths, refused);
+        }
     });
 }
 
@@ -175,63 +185,148 @@ impl FileSort<'_> {
     }
 }
 
-/// The lines a deletion leaves empty in place of taking them out.
-#[derive(Default)]
-struct HeldLines {
-    /// Each by its file and pointer.
-    lines: HashSet<(String, String)>,
-    /// What the game can't be without of what the deletion took out before it held any.
-    because: Option<Box<EditRefusal>>,
+/// A deletion the game has yet to load with.
+pub(crate) struct UnseenDeletion {
+    /// Which step of the history it is.
+    step: u64,
+    paths: Vec<String>,
+    instead: Option<String>,
+    lines: NamingLines,
 }
 
-/// Deletes `paths` once the game is found to load after it. A line the game can't be without is
-/// left there empty instead, as one of `held`, and the deletion tried anew.
-fn attempt(editor: &mut Editor, paths: Vec<String>, instead: Option<String>, held: HeldLines) {
-    let names = editor.shown_names();
-    let planned = editor
-        .project
-        .as_ref()
-        .ok_or_else(|| Refused::told("no folder is open"))
-        .and_then(|project| {
-            let plan = plan_deletion(project, &names, &paths, instead.as_deref(), &held.lines)?;
-            Ok((plan, project.checker()))
-        });
-    let (plan, checker) = match planned {
-        Ok(planned) => planned,
-        Err(refused) => return refuse(editor, paths, refused),
-    };
-    let DeletionPlan {
-        edit,
-        deletion,
-        lines,
-    } = plan;
-    editor.run_busy(
-        format!("Checking the game without {}", deletion.title()),
-        move |_| checker.check(&edit).map(|()| edit),
-        move |editor, checked| {
-            let refusal = match checked {
-                Ok(edit) => match editor.try_apply(edit) {
-                    Ok(()) => return deleted(editor, deletion),
-                    Err(reason) => Refused::told(&reason),
-                },
-                Err(refusal) => {
-                    let because = held.because.unwrap_or(refusal);
-                    let mut held = held.lines;
-                    let before = held.len();
-                    held.extend(lines);
-                    if held.len() > before {
-                        let held = HeldLines {
-                            lines: held,
-                            because: Some(because),
-                        };
-                        return attempt(editor, paths, instead, held);
-                    }
-                    Refused::by(&because)
-                }
+/// What becomes of the lines of a list that name what goes.
+enum NamingLines {
+    /// They are taken out: whether there are any that could stay there empty.
+    TakenOut { any: bool },
+    /// They are left there empty, for what the game can't be without of what taking them out does.
+    LeftEmpty(Box<EditRefusal>),
+}
+
+/// Deletes `paths`, on the frame it is asked: the load after it judges it. Where the game can't be
+/// without the lines that named them, for the reason `needed` where that is known, they are left
+/// there empty. Going back over it leads to `from`.
+fn attempt(
+    editor: &mut Editor,
+    paths: &[String],
+    instead: Option<&str>,
+    mut needed: Option<Box<EditRefusal>>,
+    from: EditViewpoint,
+) -> Result<(), Refused> {
+    loop {
+        let names = editor.shown_names();
+        let project =
+            (editor.project.as_ref()).ok_or_else(|| Refused::told("no folder is open"))?;
+        let DeletionPlan {
+            edit,
+            deletion,
+            lines: any,
+        } = plan_deletion(project, &names, paths, instead, needed.is_some())?;
+        let lacked = project.gaps.clone();
+        match editor.make(edit, from.clone()) {
+            Ok(()) => {
+                deleted(editor, deletion, lacked);
+                let project = editor.project.as_ref();
+                let step = project.and_then(|project| project.history.undo_step());
+                let unseen = step.map(|step| UnseenDeletion {
+                    step: step.version.step,
+                    paths: paths.to_vec(),
+                    instead: instead.map(str::to_owned),
+                    lines: needed.map_or(NamingLines::TakenOut { any }, NamingLines::LeftEmpty),
+                });
+                editor.unseen_deletions.extend(unseen);
+                return Ok(());
+            }
+            Err(refusal) if needed.is_none() && any => needed = Some(refusal),
+            Err(refusal) => return Err(Refused::by(&needed.unwrap_or(refusal))),
+        }
+    }
+}
+
+/// Takes in that a load refused the deletion that is `step`, taken back as `refused` tells: has it
+/// done with the lines it took out left there empty, where that may do, or tells why what it
+/// deleted stays, back where it was asked. What was done since stands as far as it can, and what
+/// can't is told of.
+pub(crate) fn refused(editor: &mut Editor, refused: &RefusedEdit, step: &EditStep) {
+    let undone = AppliedStep::undone(step);
+    let mut unseen = editor.unseen_deletions.iter();
+    let unseen = unseen.position(|unseen| unseen.step == step.version.step);
+    let unseen = unseen.map(|at| editor.unseen_deletions.remove(at));
+    let refusal = Box::new(refused.refusal.clone());
+    let stays = match unseen {
+        Some(UnseenDeletion {
+            paths,
+            instead,
+            lines: NamingLines::TakenOut { any: true },
+            ..
+        }) => {
+            let from = undone.viewpoint.clone();
+            let again = attempt(editor, &paths, instead.as_deref(), Some(refusal), from);
+            again.err().map(|because| (paths, because))
+        }
+        Some(UnseenDeletion { paths, lines, .. }) => {
+            let because = match lines {
+                NamingLines::LeftEmpty(needed) => needed,
+                NamingLines::TakenOut { .. } => refusal,
             };
-            refuse(editor, paths, refusal);
-        },
-    );
+            Some((paths, Refused::by(&because)))
+        }
+        None => Some((Vec::new(), Refused::by(&refusal))),
+    };
+    let Some(project) = &mut editor.project else {
+        return;
+    };
+    let UnfitSteps { went_back, lost } = project.stand_since(refused);
+    for moves in refused.moves(project) {
+        moves::follow(editor, &moves);
+    }
+    if stays.is_some() {
+        editor.return_to(undone);
+    }
+    editor.follow_moved_nodes();
+    let unfit = [(went_back, "went back"), (lost, "can't be done again")];
+    let unfit = unfit.map(|(steps, became)| {
+        let what = done_in(&steps)?;
+        Some(format!("{what} {became}"))
+    });
+    let unfit: Vec<String> = unfit.into_iter().flatten().collect();
+    if !unfit.is_empty() {
+        let since = format!("since the game didn't load with “{}”", step.words);
+        let told = format!("{} {since}", words::join_and(&unfit));
+        editor.tell_standing(told, Vec::new());
+    }
+    if let Some((paths, because)) = stays {
+        refuse(editor, paths, because);
+    }
+}
+
+/// What `steps` did, each as the history tells it, and those told alike by how many they are: none
+/// where there are none.
+fn done_in(steps: &[Arc<EditStep>]) -> Option<String> {
+    let mut told: Vec<(&str, usize)> = Vec::new();
+    for step in steps {
+        match told.iter_mut().find(|(words, _)| *words == step.words) {
+            Some((_, times)) => *times += 1,
+            None => told.push((&step.words, 1)),
+        }
+    }
+    let quoted = told.into_iter().map(|(words, times)| match times {
+        1 => format!("“{words}”"),
+        _ => format!("“{words}” ({times} times)"),
+    });
+    let quoted: Vec<String> = quoted.collect();
+    (!quoted.is_empty()).then(|| words::join_and(&quoted))
+}
+
+/// Lets go of what is kept of the deletions the game has loaded with by now: not of one undone, which
+/// is judged once it is done again.
+pub(crate) fn loaded(editor: &mut Editor) {
+    let project = editor.project.as_ref();
+    let undone = project.map_or_else(Vec::new, |project| project.history.undone_steps());
+    let yet_to = |unseen: &UnseenDeletion| {
+        let mut undone = undone.iter();
+        undone.any(|step| step.version.step == unseen.step)
+    };
+    editor.unseen_deletions.retain(yet_to);
 }
 
 /// Why nothing was deleted: what can't be without it, when one thing can't, and the reason.
@@ -287,7 +382,7 @@ fn refuse(editor: &mut Editor, paths: Vec<String>, refused: Refused) {
     });
 }
 
-fn deleted(editor: &mut Editor, mut deletion: Deletion) {
+fn deleted(editor: &mut Editor, mut deletion: Deletion, lacked: Arc<[LoadError]>) {
     for (path, _) in &deletion.gone {
         editor.close_pages_of(path);
     }
@@ -299,15 +394,15 @@ fn deleted(editor: &mut Editor, mut deletion: Deletion) {
     let project = editor.project.as_ref();
     deletion.applied = project.map(|project| project.history.applied());
     if let Some(acts) = &mut editor.unseen_acts {
-        acts.deleted(deletion);
+        acts.deleted(deletion, lacked);
     }
 }
 
 struct DeletionPlan {
     edit: ContentEdit,
     deletion: Deletion,
-    /// Every line taken out of a list that could stay there empty, by its file and pointer.
-    lines: Vec<(String, String)>,
+    /// Whether it takes a line out of a list that could stay there empty.
+    lines: bool,
 }
 
 type Names = std::collections::HashMap<String, String>;
@@ -351,12 +446,13 @@ fn plan_deletion(
     names: &Names,
     paths: &[String],
     instead: Option<&str>,
-    held: &HashSet<(String, String)>,
+    left_empty: bool,
 ) -> Result<DeletionPlan, Refused> {
     let deletion = Deletion::of(project, names, paths.to_vec());
     let mut edit = ContentEdit::new(format!("Delete {}", deletion.title()));
+    edit.leaves_out = true;
     let gone: Vec<String> = deletion.every().map(str::to_owned).collect();
-    let mut lines = Vec::new();
+    let mut lines = false;
     let mut by_file: BTreeMap<&str, Vec<&ContentUsage>> = BTreeMap::new();
     let usages = named_from_outside(project, &gone);
     for usage in &usages {
@@ -378,13 +474,8 @@ fn plan_deletion(
         }
         None => {
             for (file, usages) in &by_file {
-                let taken = without(project, &deletion, file, usages, held)?;
-                lines.extend(
-                    taken
-                        .lines
-                        .into_iter()
-                        .map(|line| ((*file).to_owned(), line)),
-                );
+                let taken = without(project, &deletion, file, usages, left_empty)?;
+                lines |= taken.lines;
                 edit.write_fields(&project.files, file, &taken.value);
             }
         }
@@ -453,7 +544,8 @@ fn files_at(project: &Project, path: &str) -> Vec<String> {
 /// naming it that could stay there empty.
 struct Taken {
     value: Value,
-    lines: Vec<String>,
+    /// Whether a line went with it that could stay there empty.
+    lines: bool,
 }
 
 fn without(
@@ -461,7 +553,7 @@ fn without(
     deletion: &Deletion,
     file: &str,
     usages: &[&ContentUsage],
-    held: &HashSet<(String, String)>,
+    left_empty: bool,
 ) -> Result<Taken, Refused> {
     let needs = |reason: &str| Refused {
         by: Some(file.to_owned()),
@@ -490,15 +582,13 @@ fn without(
         });
     }
     let shape = Shape::of(project, file);
-    let mut lines = Vec::new();
+    let mut lines = false;
     let mut cuts: BTreeSet<String> = BTreeSet::new();
     for usage in usages {
         let line = shape.line_of(&value, &usage.pointer);
-        let empty = line
-            .as_ref()
-            .is_some_and(|line| held.contains(&(file.to_owned(), line.clone())));
-        let cut = shape.cut(&value, &usage.pointer, empty);
-        lines.extend(line.filter(|line| cut.line && *line != usage.pointer));
+        let holds_more = line.is_some_and(|line| line != usage.pointer);
+        let cut = shape.cut(&value, &usage.pointer, left_empty && holds_more);
+        lines |= cut.line && holds_more;
         cuts.insert(cut.pointer);
     }
     while let Some((list, formula)) = shape.emptied_formula(&value, &cuts) {

@@ -157,9 +157,20 @@ fn open_project_beside(folder: &Path, work: Work) -> Project {
 /// Deletes what is at `paths`, waiting for the game to load again: what the line tells of it.
 pub fn delete(editor: &mut Editor, paths: Vec<String>) -> Option<EditorMessage> {
     editor::deletion::delete(editor, paths);
-    files(editor);
-    editor.tell_of_load();
+    judged(editor);
     editor.messages.newest().cloned()
+}
+
+/// Waits for the game to have loaded with all that was done, and with what was done otherwise where
+/// a load refused it.
+pub fn judged(editor: &mut Editor) {
+    loop {
+        files(editor);
+        editor.tell_of_load();
+        if !editor.project.as_ref().is_some_and(Project::loading) {
+            return;
+        }
+    }
 }
 
 /// What the editor's line says last, such as why a gesture laid nothing.

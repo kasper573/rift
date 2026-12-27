@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
+use std::sync::mpsc;
 
 use editor::app::Editor;
 use editor::deletion;
 use editor::lists;
 use editor::project::watch::FolderChange;
-use editor::project::{ContentEdit, RowSelection};
+use editor::project::{ContentEdit, Project, RowSelection};
 use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
-use engine::core::content::{ContentFile, default_file, fields_file};
+use editor::views::area::nodes;
+use engine::core::content::{ContentFile, RULES_FILE, default_file, fields_file};
 use engine::systems::area::AreaDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::EditorSaved;
@@ -365,7 +367,7 @@ fn what_named_a_deleted_thing_can_name_another_instead_where_the_game_takes_it()
     let told = support::delete(&mut editor, vec![crier.clone()]).expect("what it left");
     let after = bytes_of(&mut editor);
     deletion::use_another(&mut editor, &told.deletion.expect("what went"), &orc);
-    editor.finish_busy();
+    support::judged(&mut editor);
     let refused = editor.messages.newest().expect("the line tells it");
     assert!(
         refused.text.contains("voice"),
@@ -589,9 +591,425 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
     assert_eq!(rounds, Some(1));
 }
 
-/// A game whose area holds a life of a round of each of `kinds`, whose script hears the end of
-/// those `heard`.
+/// What is deleted is gone from the frame it is deleted, while the game still loads. Where that load
+/// finds a line the game can't be without taken out, the thing doesn't come back for it: its line
+/// stands empty from the frame the load is in, and what was done meanwhile stands.
+#[test]
+fn what_is_deleted_is_gone_at_once_and_never_seen_again_though_its_line_comes_back_empty() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(den(), &scratch);
+    let stag = path("npc", "wilds/stag");
+    let before = bytes_of(&mut editor);
+
+    deletion::delete(&mut editor, vec![stag.clone()]);
+
+    assert!(!editor.busy.is_busy(), "the editor waits on nothing");
+    assert!(!holds(&editor, &stag), "it is gone at once");
+    name(&mut editor, "orc");
+    while editor.project.as_ref().is_some_and(Project::loading) {
+        editor.poll_project();
+        assert!(!holds(&editor, &stag), "it doesn't come back");
+        std::thread::yield_now();
+    }
+
+    assert_eq!(herd(&mut editor)[0]["who"], json!([{}]));
+    assert_eq!(called(&mut editor, "orc"), "Old orc", "what was done since");
+    assert_eq!(steps(&editor), ["Delete wilds/stag", "Name orc"]);
+    editor.undo();
+    editor.undo();
+    assert_eq!(bytes_of(&mut editor), before);
+}
+
+/// A deletion the game doesn't load with is done again on the game as it stands by then, its line
+/// left empty. What was done since stands as it was made, except where the deletion now leaves the
+/// files it changed otherwise: that goes back, and is told of.
+#[test]
+fn what_was_done_after_a_deletion_stands_as_it_was_made_or_goes_back_and_is_told_of() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(den(), &scratch);
+    let before = bytes_of(&mut editor);
+    let laid = herd(&mut editor);
+    deletion::delete(&mut editor, vec![path("npc", "wilds/stag")]);
+    let group = path("group", "herd");
+    let named = nodes::change_scene(&mut editor, &group, |scene| {
+        scene.rename("/0", Some("Gate".to_owned()))?;
+        Some("Name the post".to_owned())
+    });
+    assert!(named);
+    name(&mut editor, "wilds/wolf");
+    support::judged(&mut editor);
+
+    let left = herd(&mut editor);
+    assert_eq!(left[0]["name"], "den", "none takes another's name");
+    assert_eq!(left[1], laid[1]);
+    assert_eq!(steps(&editor), ["Delete wilds/stag", "Name wilds/wolf"]);
+    editor.close_message();
+    assert_eq!(
+        support::told(&editor),
+        "“Name the post” went back since the game didn't load with “wilds/stag deleted”"
+    );
+    editor.undo();
+    editor.undo();
+    assert_eq!(bytes_of(&mut editor), before);
+}
+
+/// A deletion the game can't be without what goes is refused alone: what was done since stands without
+/// it, as it was made. What no longer fits the game goes back, and is told of by what it was: what was
+/// done to a file as the deletion left it, what names a thing that went back with it, and what took
+/// away or called otherwise something that came back named.
+#[test]
+fn what_was_done_after_a_deletion_that_is_refused_stands_where_it_still_fits() {
+    let mark = |editor: &mut Editor| {
+        let furs = path("recipe_book", "furs");
+        state(
+            editor,
+            "Mark the furs",
+            (&furs, "mark"),
+            testkit::mark("anvil"),
+        );
+    };
+    let wolf = |editor: &mut Editor| name(editor, "wilds/wolf");
+    let changed = |editor: &mut Editor| {
+        mark(editor);
+        wolf(editor);
+        let hood = json!([{ "item": path("item", "hood") }]);
+        let hood = json!([{ "key": "hood", "makes": hood, "from": hood, "takes": 1.0 }]);
+        state(
+            editor,
+            "Sew a hood",
+            (&path("recipe_book", "furs"), "recipes"),
+            hood,
+        );
+    };
+    let renamed = |editor: &mut Editor| {
+        rows::rename(editor, &path("prop", "plank"), "Board").expect("renamed");
+        wolf(editor);
+    };
+    let unlisted = |editor: &mut Editor| {
+        let files = editor.project.as_ref().expect("a project").files.clone();
+        let mut edit = ContentEdit::new("Drop the fine ones");
+        edit.update_json(&files, RULES_FILE, |rules| {
+            let rarities = rules["rarities"].as_array_mut()?;
+            rarities.retain(|rarity| rarity["word"] != "fine");
+            Some(())
+        })
+        .expect("the rules are there");
+        editor.try_apply(edit).expect("only the cap was fine");
+        wolf(editor);
+    };
+    let made = |editor: &mut Editor| {
+        let files = editor.project.as_ref().expect("a project").files.clone();
+        let mut edit = ContentEdit::new("Sew for a pup");
+        let mut pup = files.json_owned(&path("npc", "orc")).expect("the orc");
+        pup["name"] = json!("Pup");
+        edit.write(path("npc", "pup"), pup.to_string().into_bytes().into());
+        edit.update_json(&files, &path("recipe_book", "furs"), |furs| {
+            furs["mark"] = testkit::mark("anvil");
+            Some(())
+        })
+        .expect("the furs are there");
+        editor.try_apply(edit).expect("the pup is whole");
+        let follows = json!(path("npc", "pup"));
+        state(
+            editor,
+            "Follow the pup",
+            (&path("npc", "chief"), "based_on"),
+            follows,
+        );
+        wolf(editor);
+    };
+    let undone = |editor: &mut Editor| {
+        wolf(editor);
+        mark(editor);
+        editor.undo();
+    };
+    let cases = [
+        (
+            &changed as &dyn Fn(&mut Editor),
+            "“Furs · Mark” and “Furs · Recipes” went back",
+        ),
+        (&renamed, "“Rename Plank to Board” went back"),
+        (&unlisted, "“Drop the fine ones” went back"),
+        (
+            &made,
+            "“Pup added” and “Chief · Based on Orc → Pup” went back",
+        ),
+        (&undone, "“Furs · Mark” can't be done again"),
+    ];
+    let mut unfit = Vec::new();
+    for (done_since, _) in cases {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut editor = support::open(furs(), &scratch);
+        let before = bytes_of(&mut editor);
+
+        deletion::delete(&mut editor, vec![path("item", "cap")]);
+        done_since(&mut editor);
+        support::judged(&mut editor);
+
+        assert_eq!(steps(&editor), ["Name wilds/wolf"]);
+        let told = support::told(&editor);
+        assert!(told.starts_with("cap stays"), "{told}");
+        editor.close_message();
+        unfit.push(support::told(&editor));
+        editor.redo();
+        assert_eq!(steps(&editor), ["Name wilds/wolf"]);
+        editor.undo();
+        assert_eq!(bytes_of(&mut editor), before, "nothing of either is left");
+    }
+    let since = "since the game didn't load with “cap deleted”";
+    assert_eq!(unfit, cases.map(|(_, unfit)| format!("{unfit} {since}")));
+}
+
+/// The game loaded again by hand judges a deletion no load has yet.
+#[test]
+fn a_deletion_is_judged_though_the_game_is_loaded_again_meanwhile() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(furs(), &scratch);
+    let before = bytes_of(&mut editor);
+    editor.open_page(EditorPage::Problems);
+
+    deletion::delete(&mut editor, vec![path("item", "cap")]);
+    Window::new(1600.0).click(&mut editor, "Load again");
+    support::judged(&mut editor);
+
+    let told = support::told(&editor);
+    assert!(told.starts_with("cap stays"), "{told}");
+    assert_eq!(bytes_of(&mut editor), before);
+}
+
+/// What was done after a deletion and undone again stays undone when the deletion is done again:
+/// only doing it again does it. So does the deletion itself, which is judged once it is.
+#[test]
+fn what_was_undone_after_a_deletion_stays_undone() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(den(), &scratch);
+
+    deletion::delete(&mut editor, vec![path("npc", "wilds/stag")]);
+    name(&mut editor, "orc");
+    editor.undo();
+    support::judged(&mut editor);
+
+    assert_eq!(herd(&mut editor)[0]["who"], json!([{}]));
+    assert_eq!(steps(&editor), ["Delete wilds/stag"]);
+    assert_eq!(called(&mut editor, "orc"), "Orc");
+    editor.redo();
+    assert_eq!(steps(&editor), ["Delete wilds/stag", "Name orc"]);
+    assert_eq!(called(&mut editor, "orc"), "Old orc");
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(den(), &scratch);
+    let laid = herd(&mut editor);
+    deletion::delete(&mut editor, vec![path("npc", "wilds/stag")]);
+    editor.undo();
+    support::judged(&mut editor);
+    assert_eq!(steps(&editor), [""; 0]);
+    assert_eq!(herd(&mut editor), laid);
+    editor.redo();
+    support::judged(&mut editor);
+    assert_eq!(steps(&editor), ["Delete wilds/stag"]);
+    assert_eq!(herd(&mut editor)[0]["who"], json!([{}]));
+}
+
+/// Of several deletions the one the game doesn't load with is done again alone: the lines of the
+/// others stay out.
+#[test]
+fn only_the_deletion_the_game_does_not_load_with_leaves_its_line_empty() {
+    let game = den().edit_scene(support::AREA, |scene| {
+        let nodes = scene.as_array_mut().expect("a scene");
+        nodes.push(pack(&["wolf", "boar"], &[]));
+    });
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    let before = bytes_of(&mut editor);
+
+    deletion::delete(&mut editor, vec![path("npc", "wilds/boar")]);
+    deletion::delete(&mut editor, vec![path("npc", "wilds/stag")]);
+    support::judged(&mut editor);
+
+    let rounds = scene(&mut editor)[1]["waves"]["rounds"].clone();
+    let wolf = json!({ "what": path("npc", "wilds/wolf") });
+    assert_eq!(rounds, json!([{ "who": [wolf] }]));
+    assert_eq!(herd(&mut editor)[0]["who"], json!([{}]));
+    assert_eq!(steps(&editor), ["Delete Boar", "Delete wilds/stag"]);
+    editor.undo();
+    editor.undo();
+    assert_eq!(bytes_of(&mut editor), before);
+}
+
+/// A step the editor waits on neither has what was deleted seen again nor loses what became of it.
+#[test]
+fn a_deletion_is_judged_while_the_editor_waits_on_something_else() {
+    let stag = path("npc", "wilds/stag");
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(den(), &scratch);
+    let (finish, finished) = mpsc::channel::<()>();
+    deletion::delete(&mut editor, vec![stag.clone()]);
+    editor.run_busy(
+        "Pondering",
+        move |_| {
+            let _ = finished.recv();
+        },
+        |editor, ()| name(editor, "orc"),
+    );
+    while editor.project.as_ref().is_some_and(Project::loading) {
+        editor.poll_project();
+        assert!(!holds(&editor, &stag), "it doesn't come back meanwhile");
+        std::thread::yield_now();
+    }
+    assert_eq!(support::told(&editor), LEFT_BY_THE_STAG);
+    finish.send(()).expect("the step waits");
+    support::judged(&mut editor);
+    assert_eq!(steps(&editor), ["Delete wilds/stag", "Name orc"]);
+    assert_eq!(herd(&mut editor)[0]["who"], json!([{}]));
+}
+
+/// Closing the game waits for what was last deleted to be judged, and stays where there is something
+/// to tell of it.
+#[test]
+fn a_game_closed_right_after_a_deletion_stays_open_to_tell_what_became_of_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(den(), &scratch);
+    let mut window = Window::new(1600.0);
+    let game = support::game_name(&scratch.path().join("game"));
+    window.click(&mut editor, &game);
+    deletion::delete(&mut editor, vec![path("npc", "wilds/stag")]);
+    window.click(&mut editor, "Close this game");
+    assert!(editor.project.is_some(), "it stays open to tell of it");
+    assert_eq!(support::told(&editor), LEFT_BY_THE_STAG);
+    window.click(&mut editor, &game);
+    window.click(&mut editor, "Close this game");
+    assert!(editor.project.is_none(), "it closes once that was told");
+}
+
+/// What is wrong with a game already lets no deletion through that breaks it further, and keeps none
+/// from being done that doesn't.
+#[test]
+fn a_deletion_in_a_game_that_already_has_a_problem_is_held_to_what_it_breaks_itself() {
+    let game = den().edit_scene(support::AREA, |scene| {
+        scene[0]["own"]["burrow"] = json!({ "facing": 90.0 });
+    });
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open_as_is(game, &scratch);
+    assert!(!editor.project.as_ref().expect("a project").loads());
+    let before = bytes_of(&mut editor);
+
+    let told = support::delete(&mut editor, vec![path("npc", "wilds/stag")]);
+
+    let told = told.expect("why it stays").text;
+    assert!(told.starts_with("wilds/stag stays"), "{told}");
+    assert_eq!(bytes_of(&mut editor), before);
+    let told = support::delete(&mut editor, vec![path("npc", "wilds/boar")]);
+    assert_eq!(told, None);
+    assert_eq!(steps(&editor), ["Delete Boar"]);
+}
+
+/// What is told once the stag of a [`den`] is gone from it.
+const LEFT_BY_THE_STAG: &str = "2 other things have problems since wilds/stag was deleted";
+
+/// A camp whose area lays a group of the den of a stag and a post, and says something of the den by
+/// its name: what only the game's load finds the den can't go for.
+fn den() -> Game {
+    let den = json!({
+        "type": "life", "name": "den", "at": { "x": 0.0, "y": 0.0 },
+        "who": [{ "what": path("npc", "wilds/stag") }],
+    });
+    let post = json!({
+        "type": "thing", "name": "post", "at": { "x": 1.0, "y": 1.0 }, "prop": path("prop", "plank"),
+    });
+    let copy = json!({
+        "type": "group", "based_on": path("group", "herd"), "at": { "x": 3.0, "y": 3.0 },
+        "own": { "den": { "facing": 90.0 } },
+    });
+    (camp().group("herd", json!([den, post])))
+        .edit_scene(support::AREA, |scene| *scene = json!([copy]))
+}
+
+/// A camp whose cap, the only fine thing in it, is all there is to sew of the furs the orc shows: what
+/// only the game's load finds they can't be without.
+fn furs() -> Game {
+    let stack = |name: &str| json!([{ "item": path("item", name) }]);
+    let recipe =
+        json!({ "key": "cap", "makes": stack("cap"), "from": stack("hood"), "takes": 1.0 });
+    let books = json!([{ "book": path("recipe_book", "furs") }]);
+    let opens = json!({ "title": "Furs", "books": books, "who": told("player") });
+    camp()
+        .rarity("fine", json!({}))
+        .edit("item", "cap", |cap| cap["rarity"] = json!("fine"))
+        .item("hood", json!({ "category": "material" }))
+        .mark("sign")
+        .mark("anvil")
+        .row("work", "sew", json!({ "move": "sew" }))
+        .plays("hero", json!({ "sew": "attack" }))
+        .row(
+            "recipe_book",
+            "furs",
+            json!({ "mark": testkit::mark("sign"), "work": "sew", "recipes": [recipe] }),
+        )
+        .edit("npc", "orc", |orc| {
+            orc["script"] = chain(
+                json!({ "when_talked_to": { "reach": 2.0 } }),
+                json!([{ "open_crafting": opens }]),
+            );
+        })
+}
+
+/// What the group of a [`den`] holds.
+fn herd(editor: &mut Editor) -> Value {
+    let fields = support::files(editor).json(&path("group", "herd"));
+    fields.expect("the group")["children"].clone()
+}
+
+/// The name of the creature at `at`.
+fn called(editor: &mut Editor, at: &str) -> Value {
+    let fields = support::files(editor).json(&path("npc", at));
+    fields.expect("the creature")["name"].clone()
+}
+
+/// The steps that stand, by what they are called.
+fn steps(editor: &Editor) -> Vec<String> {
+    let history = &editor.project.as_ref().expect("a project").history;
+    let standing = history.steps()[..history.applied()].iter();
+    standing.map(|step| step.label.clone()).collect()
+}
+
+/// Names the creature at `at` old, as a step.
+fn name(editor: &mut Editor, at: &str) {
+    let named = json!(format!("Old {at}"));
+    state(
+        editor,
+        &format!("Name {at}"),
+        (&path("npc", at), "name"),
+        named,
+    );
+}
+
+/// Has a field of the thing at a path hold `value`, as a step called `label`.
+fn state(editor: &mut Editor, label: &str, (path, field): (&str, &str), value: Value) {
+    let files = editor.project.as_ref().expect("a project").files.clone();
+    let mut edit = ContentEdit::new(label);
+    edit.update_json(&files, &fields_file(path), |fields| {
+        fields[field] = value;
+        Some(())
+    })
+    .expect("its fields are there");
+    editor.try_apply(edit).expect("it holds it");
+}
+
+/// Whether the game in hand, which every view shows, holds the creature at `path`.
+fn holds(editor: &Editor, path: &str) -> bool {
+    let content = (editor.project.as_ref()).and_then(|project| project.content.as_ref());
+    content.is_some_and(|content| content.by_path::<NpcDef>(path).is_some())
+}
+
+/// A game whose area holds a [`pack`] alone.
 fn rounds_of(kinds: &[&str], heard: &[u32]) -> (Editor, tempfile::TempDir) {
+    let game = camp().edit_scene(support::AREA, |scene| *scene = json!([pack(kinds, heard)]));
+    let scratch = tempfile::tempdir().expect("scratch");
+    (support::open(game, &scratch), scratch)
+}
+
+/// A life of a round of each of `kinds`, whose script hears the end of those `heard`.
+fn pack(kinds: &[&str], heard: &[u32]) -> Value {
     let rounds: Vec<Value> = kinds
         .iter()
         .map(|kind| json!({ "who": [{ "what": path("npc", &format!("wilds/{kind}")) }] }))
@@ -601,15 +1019,13 @@ fn rounds_of(kinds: &[&str], heard: &[u32]) -> (Editor, tempfile::TempDir) {
         nodes[format!("cleared_{round}")] =
             json!({ "when_round_cleared": { "round": round }, "to": { "next": "rest" } });
     }
-    let life = json!({
+    json!({
         "type": "life", "name": "pack", "waves": { "rounds": rounds }, "script": script(nodes),
-    });
-    let game = camp().edit_scene(support::AREA, |scene| *scene = json!([life]));
-    let scratch = tempfile::tempdir().expect("scratch");
-    (support::open(game, &scratch), scratch)
+    })
 }
 
-/// What can't go for what else the game needs of it says so in the words of the rule it breaks.
+/// What can't go for what else the game needs of it is back, with its page, once the game was found
+/// not to load without it, and says so in the words of the rule it breaks.
 #[test]
 fn a_thing_that_must_stay_says_why_in_the_words_of_what_needs_it() {
     let game = camp()
@@ -637,9 +1053,13 @@ fn a_thing_that_must_stay_says_why_in_the_words_of_what_needs_it() {
     let mut editor = support::open(game, &scratch);
     let before = bytes_of(&mut editor);
 
-    let told = support::delete(&mut editor, vec![path("floor", "loft")]).expect("why it stays");
+    let loft = path("floor", "loft");
+    editor.open_path(&loft);
+
+    let told = support::delete(&mut editor, vec![loft.clone()]).expect("why it stays");
 
     assert!(told.text.contains("no storey 2 there"), "{}", told.text);
+    assert_eq!(front(&editor), Some(loft));
     assert_eq!(bytes_of(&mut editor), before);
 }
 

@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clipboard::Clipboard;
+use crate::deletion::{self, UnseenDeletion};
 use crate::forms::{FormCx, FormState};
 use crate::left_wrong::UnseenActs;
 use crate::lists::ListPanel;
@@ -50,7 +51,7 @@ use crate::project::lent::LentModels;
 use crate::project::lock::ProjectLock;
 use crate::project::watch::{FolderChange, FolderWatcher};
 use crate::project::{
-    self, AppliedStep, CheckedEdit, ContentEdit, EditRefusal, EditViewpoint, KeptModels, Project,
+    self, AppliedStep, ContentEdit, EditRefusal, EditViewpoint, KeptModels, Project, RefusedEdit,
     RowSelection,
 };
 use crate::row_form;
@@ -408,6 +409,10 @@ pub struct Editor {
     pub shown_page: Option<EditorPage>,
     pub last_refusal: Option<EditRefusal>,
     pub(crate) unseen_acts: Option<UnseenActs>,
+    /// The deletions the game has yet to load with.
+    pub(crate) unseen_deletions: Vec<UnseenDeletion>,
+    /// How many times loads have taken edits back.
+    pub(crate) taken_back: u64,
     pub selection: RowSelection,
     pub form: FormState,
     pub output: OutputLog,
@@ -486,6 +491,8 @@ impl Editor {
             shown_page: None,
             last_refusal: None,
             unseen_acts: None,
+            unseen_deletions: Vec::new(),
+            taken_back: 0,
             selection: RowSelection::default(),
             form: FormState::default(),
             output: OutputLog::default(),
@@ -678,6 +685,7 @@ impl Editor {
         self.tabs = PageTabs::default();
         self.messages = Messages::default();
         self.unseen_acts = None;
+        self.unseen_deletions.clear();
     }
 
     /// Applies `edit`, telling on the line why it was refused where it was.
@@ -701,46 +709,50 @@ impl Editor {
             });
             return Ok(());
         }
-        let viewpoint = EditViewpoint {
+        if self.project.is_none() {
+            return Err("no folder is open".to_owned());
+        }
+        self.make(edit, self.viewpoint())
+            .map_err(|refusal| self.refused(&refusal))
+    }
+
+    /// Where an edit made now is made from.
+    pub(crate) fn viewpoint(&self) -> EditViewpoint {
+        EditViewpoint {
             page: self.tabs.in_front().cloned(),
             selection: self.selection.clone(),
             camera: self.views.camera_state(),
+        }
+    }
+
+    /// Makes `edit` in the open folder here and now, or gives what refuses it. Going back over it
+    /// leads to `viewpoint`.
+    pub(crate) fn make(
+        &mut self,
+        edit: ContentEdit,
+        viewpoint: EditViewpoint,
+    ) -> Result<(), Box<EditRefusal>> {
+        let Some(project) = &mut self.project else {
+            return Ok(());
         };
-        let prepared = match &mut self.project {
-            Some(project) => project.prepare(edit),
-            None => return Err("no folder is open".to_owned()),
-        };
-        let prepared = match prepared {
-            Ok(Some(prepared)) => prepared,
-            Ok(None) => return Ok(()),
-            Err(refusal) => {
-                return Err(self.refused(&refusal));
-            }
+        let Some(prepared) = project.prepare(edit)? else {
+            return Ok(());
         };
         let checked = if prepared.checks_on_the_frame() {
             prepared.check()
         } else {
             prepared.unchecked()
         };
-        self.commit(checked, viewpoint)
-    }
-
-    /// Takes in the edit `checked` checked, or gives why it was refused.
-    fn commit(&mut self, checked: CheckedEdit, viewpoint: EditViewpoint) -> Result<(), String> {
-        let Some(project) = &mut self.project else {
-            return Err("no folder is open".to_owned());
-        };
-        let acts = UnseenActs::with(self.unseen_acts.take(), project, &checked);
-        match project.commit(checked, viewpoint) {
-            Ok(()) => {
-                self.unseen_acts = Some(acts);
-                self.drop_told_acts();
-                self.follow_moved_nodes();
-                self.form.went_through();
-                Ok(())
-            }
-            Err(refusal) => Err(self.refused(&refusal)),
+        if let Some(refusal) = checked.refusal() {
+            return Err(refusal);
         }
+        let acts = UnseenActs::with(self.unseen_acts.take(), project, &checked);
+        project.commit(checked, viewpoint)?;
+        self.unseen_acts = Some(acts);
+        self.drop_told_acts();
+        self.follow_moved_nodes();
+        self.form.went_through();
+        Ok(())
     }
 
     /// Keeps `refusal` at the place it names. Gives why.
@@ -779,7 +791,7 @@ impl Editor {
 
     /// Has what is kept of a scene's nodes for its user follow them where the last edits moved
     /// them.
-    fn follow_moved_nodes(&mut self) {
+    pub(crate) fn follow_moved_nodes(&mut self) {
         let moved = (self.project.as_mut()).map_or_else(Vec::new, Project::take_nodes_moved);
         if moved.is_empty() {
             return;
@@ -1063,16 +1075,14 @@ impl Editor {
         Some(shown)
     }
 
-    /// Takes in a load that finished, and says why it took back an edit, unless a step the editor
-    /// waits on is to say that.
-    fn poll_project(&mut self) {
+    /// Takes in a load that finished, and says why it took back an edit, before any step the editor
+    /// waits on goes on from there.
+    pub fn poll_project(&mut self) {
         let Some(project) = &mut self.project else {
             return;
         };
         project.poll();
-        if !self.busy.is_busy() {
-            self.tell_of_load();
-        }
+        self.tell_of_load();
     }
 
     /// Tells what the last load found of the acts it loaded with: why one was taken back, and what
@@ -1082,13 +1092,25 @@ impl Editor {
         self.tell_left_wrong();
     }
 
-    /// Says why the last load took back an edit, when it did.
+    /// Says why loads took back edits, where they did.
     fn take_refused(&mut self) {
-        let Some(refused) = self.project.as_mut().and_then(Project::take_refused) else {
-            return;
-        };
-        for moves in &refused.moves {
-            crate::moves::follow(self, moves);
+        while let Some(refused) = self.project.as_mut().and_then(Project::take_refused) {
+            self.taken_back += 1;
+            if let Some(step) = refused.judged_alone() {
+                deletion::refused(self, &refused, step);
+            } else {
+                self.tell_refused(&refused);
+            }
+        }
+        if (self.project.as_ref()).is_none_or(|project| !project.loading()) {
+            deletion::loaded(self);
+        }
+    }
+
+    fn tell_refused(&mut self, refused: &RefusedEdit) {
+        let project = self.project.as_ref();
+        for moves in project.map_or_else(Vec::new, |project| refused.moves(project)) {
+            crate::moves::follow(self, &moves);
         }
         let reason = self.refused(&refused.refusal);
         let revision = (self.project.as_ref()).map_or(0, |project| project.files.revision());
