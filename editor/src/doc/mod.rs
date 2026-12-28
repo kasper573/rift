@@ -8,6 +8,7 @@ mod edit;
 pub mod history;
 mod ids;
 mod index;
+mod matched;
 pub mod ops;
 
 use std::collections::{HashMap, HashSet};
@@ -24,6 +25,7 @@ use rayon::prelude::*;
 pub use edit::{NodesChanged, SceneChanges, SceneEdit, node_at, path_of, pointer_of};
 pub use ids::NodeId;
 pub use index::NodeGrid;
+pub use matched::NodesMatched;
 
 pub struct SceneDoc {
     bundle: SceneBundle,

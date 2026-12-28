@@ -147,6 +147,16 @@ impl NodeMove {
         }
     }
 
+    /// The move that takes this one back.
+    pub(super) fn taken_back(&self) -> NodeMove {
+        match self.clone() {
+            NodeMove::Inserted(at) => NodeMove::Removed(at),
+            NodeMove::Removed(at) => NodeMove::Inserted(at),
+            NodeMove::Lifted(at, held) => NodeMove::Landed(at, held),
+            NodeMove::Landed(at, held) => NodeMove::Lifted(at, held),
+        }
+    }
+
     /// How `ops` move nodes about, made in order.
     pub fn of(ops: &[SceneOp]) -> Vec<NodeMove> {
         ops.iter().filter_map(SceneOp::moved).collect()

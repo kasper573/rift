@@ -376,6 +376,12 @@ const WAITERS: &[Waiter] = &[
     waiter("editor", "schema.rs", "stood_now", None),
     waiter("editor", "overview.rs", "finish", None),
     waiter("editor", FOLLOWING, "finish_following", Some(0)),
+    waiter(
+        "editor",
+        "project/scene_versions.rs",
+        "finish_matching",
+        Some(1),
+    ),
     waiter("editor", PROJECT, "settle", Some(0)),
     waiter("editor", PROJECT, "finish_loads", Some(0)),
     waiter("editor", PROJECT, "settle_unverified", Some(0)),

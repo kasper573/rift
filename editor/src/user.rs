@@ -11,8 +11,6 @@ use engine::core::time::UnixMillis;
 use serde::{Deserialize, Serialize};
 
 use crate::app::Editor;
-use crate::doc::ops::{NodeMove, follow_through};
-use crate::doc::{path_of, pointer_of};
 use crate::views::area::camera::OrbitCamera;
 use crate::views::area::catalogue::Hotbar;
 
@@ -263,16 +261,6 @@ pub struct TreeView {
     pub open: BTreeSet<String>,
 }
 
-impl TreeView {
-    /// Keeps open the folders that moved, where they went.
-    pub fn moved(&mut self, moved: &dyn Fn(&str) -> Option<String>) {
-        self.open = std::mem::take(&mut self.open)
-            .into_iter()
-            .map(|path| moved(&path).unwrap_or(path))
-            .collect();
-    }
-}
-
 /// The nodes of a scene its user hid, by their pointers in it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -283,14 +271,6 @@ pub struct SceneRows {
 impl SceneRows {
     pub fn is_empty(&self) -> bool {
         self.hidden.is_empty()
-    }
-
-    /// Keeps to the nodes as `moves` moved them, letting go of those taken away.
-    pub fn follow(&mut self, moves: &[NodeMove]) {
-        self.hidden = std::mem::take(&mut self.hidden)
-            .into_iter()
-            .filter_map(|pointer| Some(pointer_of(&follow_through(moves, &path_of(&pointer)?)?)))
-            .collect();
     }
 }
 

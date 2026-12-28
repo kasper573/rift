@@ -260,12 +260,27 @@ impl<Row: RowKey> TreeState<Row> {
         self.renaming.as_ref().map(|renaming| renaming.id.as_str())
     }
 
-    /// Forgets which folders the tree holds open and what it has selected, for rows whose ids
-    /// now name other things.
-    pub fn forget(&mut self) {
-        self.rows = rows::TreeState::default();
-        self.narrowed_closed.clear();
-        self.listed = None;
+    /// Has every row it keeps by its id go where `follow` has it, for rows whose ids now name other
+    /// things, letting go of those that are gone.
+    pub fn follow(&mut self, follow: &dyn Fn(&str) -> Option<String>) {
+        self.rows.follow(follow);
+        self.narrowed_closed = (self.narrowed_closed.iter())
+            .filter_map(|row| follow(row))
+            .collect();
+        self.asked_open = (self.asked_open.drain(..))
+            .filter_map(|(row, open)| Some((follow(&row)?, open)))
+            .collect();
+        self.renaming = (self.renaming.take()).and_then(|renaming| {
+            Some(Renaming {
+                id: follow(&renaming.id)?,
+                ..renaming
+            })
+        });
+        if let Some(reveal) = &mut self.reveal {
+            reveal.ids = reveal.ids.iter().filter_map(|row| follow(row)).collect();
+        }
+        self.reveal.take_if(|reveal| reveal.ids.is_empty());
+        self.flash = (self.flash.take()).and_then(|(row, at)| Some((follow(&row)?, at)));
     }
 
     /// Opens or closes every folder among `ids`.

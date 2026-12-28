@@ -70,6 +70,43 @@ pub enum SceneAction {
 }
 
 impl SceneAction {
+    /// Has the rows it is about go where `follow` has them. Gives whether any is left.
+    pub(super) fn follow(&mut self, follow: &dyn Fn(&str) -> Option<String>) -> bool {
+        match self {
+            SceneAction::Rename(row)
+            | SceneAction::Open(row)
+            | SceneAction::OpenSavedGroup(row)
+            | SceneAction::Unpack(row)
+            | SceneAction::ReturnWarp(row) => match follow(row) {
+                Some(now) => {
+                    *row = now;
+                    true
+                }
+                None => false,
+            },
+            SceneAction::GoTo(rows)
+            | SceneAction::MoveTo(rows)
+            | SceneAction::Group(rows)
+            | SceneAction::Ungroup(rows)
+            | SceneAction::Hide(rows)
+            | SceneAction::Copy(rows)
+            | SceneAction::Cut(rows)
+            | SceneAction::Duplicate(rows)
+            | SceneAction::SaveForReuse(rows)
+            | SceneAction::Delete(rows) => {
+                let of_all = rows.is_empty();
+                *rows = rows.iter().filter_map(|row| follow(row)).collect();
+                of_all || !rows.is_empty()
+            }
+            SceneAction::Paste
+            | SceneAction::OpenAll
+            | SceneAction::CloseAll
+            | SceneAction::ShowEverything
+            | SceneAction::PickUp(_)
+            | SceneAction::FrameGround(_) => true,
+        }
+    }
+
     /// Whether it writes to the game folder, as opposed to only changing what the view shows.
     pub fn writes(&self) -> bool {
         !matches!(
@@ -1176,12 +1213,16 @@ pub fn toggle_hidden(editor: &mut Editor, bundle: &str, ids: &[String]) {
             game.scene_rows.remove(bundle);
         }
     });
+    editor.follow_scenes();
 }
 
 /// Shows every row of `bundle`'s scene again.
 pub(crate) fn show_everything(editor: &mut Editor, bundle: &str) {
     let mut shown = false;
     editor.remember(|game| shown = game.scene_rows.remove(bundle).is_some());
+    if let Some(project) = &mut editor.project {
+        project.scene_places.shows_everything(bundle);
+    }
     if !shown {
         let area = editor.name_of(bundle);
         editor.warn(format!("Nothing in {area} to show"));
@@ -1197,11 +1238,9 @@ pub fn group(
 ) -> Option<(String, String)> {
     let bundle = snapshot.bundle.clone();
     let mut made = None;
-    let mut remap = Remap::new();
     let mut step = String::new();
     nodes::change_scene(editor, &bundle, |scene| {
-        let (folder, moved) = nodes::restructure(scene, |tree| tree.group(ids, NEW_GROUP));
-        remap = moved;
+        let (folder, _) = nodes::restructure(scene, |tree| tree.group(ids, NEW_GROUP));
         let folder = folder?;
         let label = nodes::node(scene, &folder)?.name()?.to_owned();
         made = Some(folder);
@@ -1209,7 +1248,6 @@ pub fn group(
         Some(step.clone())
     });
     let folder = made?;
-    follow(editor, snapshot, &remap);
     nodes::select(editor, &bundle, vec![folder.clone()]);
     Some((folder, step))
 }
@@ -1314,36 +1352,18 @@ pub fn move_rows(
         .iter()
         .all(|id| nodes::place_of(id).is_some_and(|(parent, _)| parent == folder));
     let way = if stays { "within" } else { "into" };
-    let mut remap = Remap::new();
     let mut landed = Vec::new();
     let applied = nodes::change_scene(editor, &snapshot.bundle, |scene| {
         let what = shapes::nodes_label(scene, ids, reader.as_ref(), names.as_ref())?;
-        let (moved, map) = nodes::restructure(scene, |tree| tree.move_nodes(ids, folder, &landing));
+        let (moved, _) = nodes::restructure(scene, |tree| tree.move_nodes(ids, folder, &landing));
         landed = moved?;
-        remap = map;
         Some(format!("{what} moved {way} {into_label}"))
     });
     if !applied {
         return Err("Nothing moved".to_owned());
     }
-    follow(editor, snapshot, &remap);
     editor.selection = selection_of(snapshot, &landed);
     Ok(())
-}
-
-/// Keeps the open folders open where a restructure moved their nodes.
-fn follow(editor: &mut Editor, snapshot: &AreaSnapshot, remap: &Remap) {
-    let trees = editor.remembered_mut().map(|game| &mut game.scene_trees);
-    if let Some(view) = trees.and_then(|trees| trees.get_mut(&snapshot.bundle)) {
-        view.moved(&|id: &str| {
-            let (pointer, suffix) = id.split_at(id.find('#').unwrap_or(id.len()));
-            nodes::remapped(remap, pointer).map(|now| format!("{now}{suffix}"))
-        });
-    }
-    let view_key = super::view_key(&snapshot.bundle);
-    if let Some(view) = editor.views.area.views.get_mut(&view_key) {
-        view.scene.tree.forget();
-    }
 }
 
 /// How the scene graph of `bundle` is shown.
@@ -1523,7 +1543,6 @@ pub(crate) fn reorder_rows(
         ))
     });
     if applied {
-        follow(editor, snapshot, &remap);
         let parts = pointers
             .iter()
             .filter_map(|pointer| nodes::remapped(&remap, pointer))

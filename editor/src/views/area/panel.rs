@@ -38,6 +38,20 @@ pub struct ScenePanel {
     typed_at: f64,
 }
 
+impl ScenePanel {
+    /// Has the rows it keeps go where `follow` has them, letting go of those that are gone.
+    pub(crate) fn follow(&mut self, follow: &dyn Fn(&str) -> Option<String>) {
+        self.tree.follow(follow);
+        self.shown = self.shown.iter().filter_map(|row| follow(row)).collect();
+        self.grouped = (self.grouped.take()).and_then(|(row, step)| Some((follow(&row)?, step)));
+        if let Some(action) = &mut self.queued
+            && !action.follow(follow)
+        {
+            self.queued = None;
+        }
+    }
+}
+
 /// What the scene graph does while the list panel shows something else: what another part of
 /// the view asked of it.
 pub fn unshown(editor: &mut Editor, view_key: &str) {

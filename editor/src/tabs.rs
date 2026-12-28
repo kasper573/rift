@@ -22,7 +22,7 @@ use crate::app::Editor;
 use crate::icons::{self, KindIcon};
 use crate::lists::{self, EditorList};
 use crate::names::title_of_file;
-use crate::project::{ProjectFiles, RowSelection};
+use crate::project::{ProjectFiles, RowSelection, SceneVersion};
 use crate::rules;
 use crate::user::RememberedGame;
 
@@ -381,12 +381,15 @@ pub struct PageTab {
 struct PageStop {
     page: EditorPage,
     selection: RowSelection,
+    /// The version of their scene the parts selected are of, once the page was left.
+    selected_in: Option<SceneVersion>,
 }
 
 impl PageStop {
     fn at(page: EditorPage) -> PageStop {
         PageStop {
             selection: page.selection(),
+            selected_in: None,
             page,
         }
     }
@@ -649,8 +652,10 @@ impl Editor {
 
     /// Keeps what is selected on the page in front, for when its tab is in front again.
     fn leave_page(&mut self) {
+        let selected_in = self.selected_in();
         if let Some(tab) = self.tabs.tabs.get_mut(self.tabs.front) {
             tab.shown.selection = self.selection.clone();
+            tab.shown.selected_in = selected_in;
         }
     }
 
@@ -658,9 +663,10 @@ impl Editor {
     pub(crate) fn arrive(&mut self) {
         self.form.landing.leave();
         let front = self.tabs.tabs.get(self.tabs.front);
-        self.selection = front
-            .map(|tab| tab.shown.selection.clone())
+        let (selection, selected_in) = front
+            .map(|tab| (tab.shown.selection.clone(), tab.shown.selected_in))
             .unwrap_or_default();
+        self.select_as_of(selection, selected_in);
         lists::follow_page(self);
     }
 }

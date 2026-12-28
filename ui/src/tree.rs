@@ -180,6 +180,25 @@ impl TreeState {
         self.selected = ids;
     }
 
+    /// Has every row it keeps by its id go where `follow` has it, letting go of those that are gone.
+    pub fn follow(&mut self, follow: &dyn Fn(&str) -> Option<String>) {
+        let keep = |id: Option<String>| id.and_then(|id| follow(&id));
+        self.selected = self.selected.iter().filter_map(|id| follow(id)).collect();
+        self.anchor = keep(self.anchor.take());
+        self.cursor = keep(self.cursor.take());
+        self.scroll_to = (self.scroll_to.take()).and_then(|(id, to)| Some((follow(&id)?, to)));
+        self.key_menu = (self.key_menu.take()).and_then(|menu| {
+            Some(KeyMenu {
+                row: follow(&menu.row)?,
+                ..menu
+            })
+        });
+        if let Some(drag) = &mut self.drag {
+            drag.rows = drag.rows.iter().filter_map(|id| follow(id)).collect();
+        }
+        self.drag.take_if(|drag| drag.rows.is_empty());
+    }
+
     /// Scrolls the row of `id` to the middle of the tree at the next frame it is listed in.
     pub fn scroll_to(&mut self, id: &str) {
         self.scroll_to = Some((id.to_owned(), Some(Align::Center)));

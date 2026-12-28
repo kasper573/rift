@@ -55,13 +55,13 @@ pub(crate) use self::terms::{EntryTerms, Floated, LentValue, OfferedField, PageT
 pub use self::values::metres;
 pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
-use crate::doc::ops::{NodeMove, NodePath, follow_through};
+use crate::doc::ops::NodePath;
 use crate::doc::{path_of, pointer_of};
 use crate::does::field::ValueInHand;
 use crate::does::{BoostAmount, PageScript, ScriptView};
 use crate::landing::{self, ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
-use crate::project::{FileBytes, Project, ProjectFiles, file_pointer};
+use crate::project::{FileBytes, NodesSince, Project, ProjectFiles, file_pointer};
 use crate::rules::ListHome;
 use crate::schema::{self, SchemaKind, SchemaShapes};
 use crate::shown::{self, ShownField};
@@ -818,9 +818,9 @@ impl FormState {
         self.taken_back = taken_back;
     }
 
-    /// Has what was refused of the nodes of the scene of `bundle` go with them as `moves` moved
-    /// them.
-    pub(crate) fn follow_nodes(&mut self, bundle: &str, moves: &[NodeMove]) {
+    /// Has what was refused of the nodes of the scene of `bundle`, whose page is in front, go with
+    /// them where `since` says they went.
+    pub(crate) fn follow_nodes(&mut self, bundle: &str, since: &NodesSince) {
         let within = file_pointer(bundle, "");
         self.move_refused(|place| {
             let Some(at) = place.strip_prefix(&within) else {
@@ -829,7 +829,7 @@ impl FormState {
             let Some((node, field)) = node_and_field(at) else {
                 return Some(place);
             };
-            let node = pointer_of(&follow_through(moves, &node)?);
+            let node = pointer_of(&since.follow(&node)?);
             Some(format!("{within}{node}{field}"))
         });
         self.followed.forget(bundle);
@@ -1033,7 +1033,7 @@ fn within(root: &str, place: String, now: impl FnOnce(&str) -> Option<String>) -
 }
 
 /// The node of a scene that `at` leads into, and the place in it: none for a place in no node.
-fn node_and_field(at: &str) -> Option<(NodePath, &str)> {
+pub(crate) fn node_and_field(at: &str) -> Option<(NodePath, &str)> {
     let ends = at.match_indices('/').map(|(end, _)| end).skip(1);
     let nodes = ends.chain([at.len()]);
     nodes

@@ -3,6 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
+use engine::core::content::{ContentFile, table_of};
+use engine::systems::area::AreaDef;
+use engine::systems::area::group::GroupDef;
+
 use super::AreaCameraState;
 use super::files::{FileBytes, FileChange, FileStamp, hash};
 use super::scene_files::scene_file;
@@ -244,6 +248,14 @@ impl RowSelection {
     /// The piece picked of the only part selected.
     pub(crate) fn piece(&self) -> Option<usize> {
         self.piece.filter(|_| self.parts.len() == 1)
+    }
+
+    /// The area or the saved group whose parts are selected.
+    pub(crate) fn scene(&self) -> Option<&str> {
+        let [bundle] = self.keys.as_slice() else {
+            return None;
+        };
+        matches!(table_of(bundle), Some(AreaDef::TABLE | GroupDef::TABLE)).then_some(bundle)
     }
 
     pub fn game() -> RowSelection {

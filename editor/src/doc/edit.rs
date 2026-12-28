@@ -102,10 +102,33 @@ impl SceneChanges {
 }
 
 /// Which nodes of a scene an edit left otherwise, for what is kept of the scene to follow it.
+#[derive(Default)]
 pub struct NodesChanged {
     pub moves: Vec<NodeMove>,
     /// Where those it made, changed or named otherwise stand after it.
     pub changed: Vec<NodePath>,
+}
+
+impl NodesChanged {
+    /// What taking the edit back leaves otherwise.
+    pub(crate) fn taken_back(&self) -> NodesChanged {
+        let moves: Vec<NodeMove> = self.moves.iter().rev().map(NodeMove::taken_back).collect();
+        let stood = (self.changed.iter()).filter_map(|at| follow_through(&moves, at));
+        let put_back = moves
+            .iter()
+            .enumerate()
+            .filter_map(|(nth, change)| match change {
+                NodeMove::Inserted(at) => follow_through(&moves[nth + 1..], at),
+                _ => None,
+            });
+        let changed = stood.chain(put_back).collect();
+        NodesChanged { moves, changed }
+    }
+
+    /// Where the node standing at `path` before the edit stands after it, none once it took it away.
+    pub fn follow(&self, path: &[usize]) -> Option<NodePath> {
+        follow_through(&self.moves, path)
+    }
 }
 
 /// The nodes as the edit has left them so far: changed only through the edit, so every change is

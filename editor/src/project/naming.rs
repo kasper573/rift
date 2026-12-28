@@ -10,7 +10,8 @@ use engine::core::content::{Content, FolderReader, WholeRow, fields_file};
 use engine::systems;
 
 use super::files::{FileStamp, FilesStep};
-use super::scene_files::{self, SceneChange, keeps_area_scene, scene_file};
+use super::scene_files::{self, SceneChange, keeps_area_scene, scene_file, scene_kept_in};
+use super::scene_versions::{NodesLed, NodesSince, SceneSide, SceneVersion};
 use super::{LeftFiles, Project, ProjectFiles};
 use crate::doc::NodesChanged;
 use crate::pools::drop_in_background;
@@ -116,6 +117,11 @@ impl Project {
         self.typed.keep_scenes(&self.files, &scenes);
         for change in scenes {
             let file = scene_file(&change.bundle);
+            let version = |files: &ProjectFiles| files.scene_version(&change.bundle);
+            if let Some((was, now)) = version(were).zip(version(&self.files)) {
+                let nodes = Arc::new(change.changes.nodes());
+                self.scene_versions.led(was, now, NodesLed::Edited(nodes));
+            }
             if written_whole.contains(&file) {
                 continue;
             }
@@ -163,6 +169,61 @@ impl Project {
             let others: Vec<String> = others.cloned().collect();
             let held = (reader.held()).with_edited((standing, reader), whole, &others);
             left.reader = Arc::new(reader.holding(held));
+        }
+    }
+
+    /// What was done to the nodes of `bundle`'s scene since it was of the version `was`.
+    pub fn nodes_since(&self, bundle: &str, was: SceneVersion) -> NodesSince {
+        let now = self.files.scene_version(bundle);
+        now.map_or(NodesSince::Unknown, |now| self.nodes_between(was, now))
+    }
+
+    /// What was done to the nodes of a scene from its version `was` to its version `now`.
+    pub fn nodes_between(&self, was: SceneVersion, now: SceneVersion) -> NodesSince {
+        self.scene_versions.between(was, now)
+    }
+
+    /// Whether it is still to be told of `bundle`'s scene which of its nodes are which of those it
+    /// held.
+    pub(crate) fn matches_nodes(&self, bundle: &str) -> bool {
+        self.scene_versions.is_matching(bundle)
+    }
+
+    /// The scenes `files` change that `told` says nothing of, each by its bundle, with the version it
+    /// is of and what reads it so.
+    pub(super) fn written_otherwise<'f>(
+        &self,
+        files: impl IntoIterator<Item = &'f str>,
+        told: &[SceneChange],
+    ) -> Vec<(String, SceneSide)> {
+        let is_told = |bundle: &str| {
+            let mut told = told.iter();
+            told.any(|change| change.bundle == bundle && !change.changes.is_empty())
+        };
+        let scenes = files.into_iter().filter_map(scene_kept_in);
+        let sides = scenes
+            .filter(|bundle| !is_told(bundle))
+            .filter_map(|bundle| {
+                let side = SceneSide {
+                    version: self.files.scene_version(bundle)?,
+                    reader: Arc::new(self.holding_reader()),
+                };
+                Some((bundle.to_owned(), side))
+            });
+        sides.collect()
+    }
+
+    /// Finds which nodes of each of `scenes`, as they were, are which now, where nothing tells.
+    pub(super) fn match_scenes(&mut self, scenes: Vec<(String, SceneSide)>) {
+        for (bundle, was) in scenes {
+            let Some(version) = self.files.scene_version(&bundle) else {
+                continue;
+            };
+            if let NodesSince::Unknown = self.nodes_between(was.version, version) {
+                let reader = Arc::new(self.holding_reader());
+                let now = SceneSide { version, reader };
+                (self.scene_versions).match_nodes(&self.work, &bundle, was, now);
+            }
         }
     }
 

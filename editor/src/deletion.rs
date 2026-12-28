@@ -283,7 +283,7 @@ pub(crate) fn refused(editor: &mut Editor, refused: &RefusedEdit, step: &EditSte
     if stays.is_some() {
         editor.return_to(undone);
     }
-    editor.follow_moved_nodes();
+    editor.follow_scenes();
     let unfit = [(went_back, "went back"), (lost, "can't be done again")];
     let unfit = unfit.map(|(steps, became)| {
         let what = done_in(&steps)?;

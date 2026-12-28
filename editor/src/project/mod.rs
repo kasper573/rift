@@ -12,6 +12,7 @@ mod naming;
 mod pictured;
 pub mod save;
 pub(crate) mod scene_files;
+mod scene_versions;
 mod stated;
 mod step_words;
 mod typed;
@@ -31,6 +32,8 @@ use lent::LentModels;
 pub use pictured::{PicturedScene, SceneShown, ScenesShown};
 pub use scene_files::SceneChange;
 pub(crate) use scene_files::{file_pointer, keeps_area_scene, scene_file, scene_kept_in};
+use scene_versions::SceneVersions;
+pub use scene_versions::{NodesLed, NodesSince, SceneVersion};
 pub(crate) use stated::StatedFile;
 pub use typed::IdPaths;
 
@@ -55,6 +58,7 @@ use engine::core::content::{
     Weight, WholeRow, WrittenFiles, fields_file, identified, parent_of, table_of,
 };
 use engine::core::content::{gltf, media};
+use engine::core::jobs::Handoff;
 use engine::core::par;
 use engine::core::timeline;
 use engine::core::vfx::CompiledVfxShaders;
@@ -75,7 +79,6 @@ use self::watch::FolderChange;
 use crate::busy::Progress;
 use crate::doc::SceneChanges;
 use crate::doc::history::{SceneOps, SceneStep};
-use crate::doc::ops::NodeMove;
 use crate::inbox::ChannelInbox;
 use crate::landing::PagePlace;
 use crate::meant::KindReach;
@@ -84,6 +87,7 @@ use crate::names::title_of_file;
 use crate::overview::{GameOverview, KeptOverview};
 use crate::pools::{PooledWork, drop_in_background};
 use crate::rules;
+use crate::scene_places::ScenePlaces;
 use crate::schema::SchemaShapes;
 use crate::tabs::EditorPage;
 use crate::unused::UnusedContent;
@@ -488,9 +492,19 @@ pub struct AppliedStep {
     pub changed: Vec<PagePlace>,
     /// Where each of them took what moved, in the order they were gone over.
     pub moves: Vec<Vec<PathMove>>,
+    /// The version of the scene the parts selected at the viewpoint stood in, where it isn't the one
+    /// the files hold.
+    pub(crate) selected_in: Option<SceneVersion>,
 }
 
 impl RefusedEdit {
+    /// What was selected as the first of the edits was made.
+    pub(crate) fn selected(&self) -> Option<&RowSelection> {
+        let first = self.edits.front()?;
+        let (_, after) = self.after(0);
+        Some(&after.since(&first.history).first()?.selection)
+    }
+
     /// The step refused, where it was judged by itself.
     pub(crate) fn judged_alone(&self) -> Option<&Arc<EditStep>> {
         let first = self
@@ -532,6 +546,7 @@ impl AppliedStep {
             touched: scenes.chain(written).collect(),
             changed: Vec::new(),
             moves: Vec::new(),
+            selected_in: None,
         }
     }
 
@@ -570,7 +585,9 @@ impl AppliedStep {
 
 pub struct Project {
     pub root: PathBuf,
-    nodes_moved: Vec<(String, Vec<NodeMove>)>,
+    /// The places in scenes the editor keeps, by the versions they are of.
+    pub(crate) scene_places: ScenePlaces,
+    scene_versions: SceneVersions,
     /// Where the work on the game off the frame is counted.
     pub work: Work,
     pub files: ProjectFiles,
@@ -864,7 +881,8 @@ impl Project {
         .map_err(|error| error.to_string())?;
         progress.doing("Loading the game", None);
         let mut project = Project {
-            nodes_moved: Vec::new(),
+            scene_places: ScenePlaces::default(),
+            scene_versions: SceneVersions::default(),
             work,
             root: root.to_path_buf(),
             loaded: None,
@@ -1158,6 +1176,7 @@ impl Project {
     /// has those written that the loads vouch for and disk doesn't hold yet.
     pub fn poll(&mut self) -> bool {
         let loaded = self.poll_load();
+        (self.scene_versions).poll_matching(&self.work, Handoff::AsDone);
         self.poll_writing();
         loaded
     }
@@ -1185,6 +1204,7 @@ impl Project {
     /// Waits out every pending load, so what is asked of the content is what loaded.
     pub fn settle(&mut self) {
         self.finish_loads();
+        self.scene_versions.finish_matching(&self.work);
         self.finish_following();
         self.overview.finish(self);
     }
@@ -1691,11 +1711,8 @@ impl Project {
                 }
             })
             .collect();
-        for scene in &scenes {
-            self.moved(&scene.bundle, scene.changes.moves.clone());
-        }
         let were = self.files.clone();
-        self.adopt((next, next_reader), problems);
+        self.adopt((next, next_reader), problems, &scenes);
         for change in &mut changes {
             change.same_as = self.files.same_as(&change.file);
         }
@@ -1910,6 +1927,10 @@ impl Project {
     pub(crate) fn redo(&mut self) -> Option<AppliedStep> {
         let mut step = self.history.redo_step()?.clone();
         let mut applied = AppliedStep::redone(&step);
+        applied.selected_in = step
+            .selection
+            .scene()
+            .and_then(|bundle| self.files.scene_version(bundle));
         let changes = step.written();
         applied.changed = self.places_apart(&changes);
         let by_itself = self.judge_next(&step.label, Judged::of(step.leaves_out));
@@ -2060,27 +2081,10 @@ impl Project {
         } else {
             ProblemsChanged::default()
         };
-        for scene in &kept {
-            self.moved(&scene.bundle, scene.changes.moves.clone());
-        }
         let were = self.files.clone();
-        self.adopt((next, reader), problems);
+        self.adopt((next, reader), problems, &kept);
         self.note_scenes(kept, &were, &HashSet::new());
         Some(())
-    }
-
-    /// Notes how an edit moved the nodes of `bundle`'s scene about, for whatever knows them by
-    /// where they are.
-    fn moved(&mut self, bundle: &str, moves: Vec<NodeMove>) {
-        if !moves.is_empty() {
-            self.nodes_moved.push((bundle.to_owned(), moves));
-        }
-    }
-
-    /// How the edits since this was last asked moved the nodes of scenes about, each by its bundle,
-    /// in the order they were made.
-    pub(crate) fn take_nodes_moved(&mut self) -> Vec<(String, Vec<NodeMove>)> {
-        std::mem::take(&mut self.nodes_moved)
     }
 
     /// Takes `next` for the files, which `reader` reads, with what that does to their `problems`
@@ -2089,6 +2093,7 @@ impl Project {
         &mut self,
         (next, reader): (ProjectFiles, Arc<FolderReader>),
         problems: ProblemsChanged,
+        scenes: &[SceneChange],
     ) {
         let ProblemsChanged {
             mut mended,
@@ -2101,8 +2106,10 @@ impl Project {
             .filter(|gap| edited.contains(&gap.file) && gap.problem.weight == Weight::Gap)
             .filter(|gap| states(&next, gap) && !states(&self.files, gap));
         mended.extend(given.map(error_key));
+        let rewritten = self.written_otherwise(edited.iter().map(String::as_str), scenes);
         self.files = next;
         self.typed.read_by(&self.files, reader);
+        self.match_scenes(rewritten);
         let stands = |error: &&LoadError| !mended.contains(&error_key(error));
         let gaps = self.gaps.iter().filter(&stands).cloned();
         self.gaps = gaps.chain(lacking).collect();
@@ -2491,6 +2498,8 @@ impl Project {
         debug_assert!(self.unverified.is_empty(), "every edit is judged by now");
         self.reading_disk = false;
         let mut taken = BTreeSet::new();
+        let changed = (read.changes.iter()).filter(|change| !change.alike);
+        let scenes = self.written_otherwise(changed.map(|change| change.path.as_str()), &[]);
         for change in read.changes {
             match change.now {
                 Some(OnDisk::File(now)) if change.alike => {
@@ -2502,6 +2511,7 @@ impl Project {
                 }
             }
         }
+        self.match_scenes(scenes);
         if !taken.is_empty() {
             let (saved, rest) = self.saved_over(&taken);
             self.history.forget(&rest);

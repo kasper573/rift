@@ -875,8 +875,6 @@ pub(super) fn change_amount(
     });
     if applied && !moved.is_empty() {
         let now = |pointer: &String| nodes::remapped(&moved, pointer);
-        let parts = editor.selection.parts.iter().filter_map(now).collect();
-        editor.selection.parts = parts;
         let view = editor
             .views
             .area

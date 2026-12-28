@@ -811,6 +811,7 @@ impl Editor {
         edit: ContentEdit,
         viewpoint: EditViewpoint,
     ) -> Result<(), Box<EditRefusal>> {
+        self.follow_scenes();
         let Some(project) = &mut self.project else {
             return Ok(());
         };
@@ -829,7 +830,7 @@ impl Editor {
         project.commit(checked, viewpoint)?;
         self.unseen_acts = Some(acts);
         self.drop_told_acts();
-        self.follow_moved_nodes();
+        self.follow_scenes();
         self.form.went_through();
         Ok(())
     }
@@ -878,34 +879,15 @@ impl Editor {
         });
     }
 
-    /// Has what is kept of a scene's nodes for its user follow them where the last edits moved
-    /// them.
-    pub(crate) fn follow_moved_nodes(&mut self) {
-        let moved = (self.project.as_mut()).map_or_else(Vec::new, Project::take_nodes_moved);
-        if moved.is_empty() {
-            return;
-        }
-        for (bundle, moves) in &moved {
-            self.form.follow_nodes(bundle, moves);
-        }
-        self.remember(|game| {
-            for (bundle, moves) in moved {
-                if let Some(rows) = game.scene_rows.get_mut(&bundle) {
-                    rows.follow(&moves);
-                }
-            }
-        });
-    }
-
     /// Goes to where `applied` was made, the pages about what it moved going along.
     pub fn return_to(&mut self, applied: AppliedStep) {
-        self.follow_moved_nodes();
+        self.follow_scenes();
         for moves in &applied.moves {
             crate::moves::follow(self, moves);
         }
         self.close_gone_pages();
         self.show_where_made(&applied);
-        self.selection = applied.viewpoint.selection;
+        self.select_as_of(applied.viewpoint.selection, applied.selected_in);
         self.views.restore_camera(applied.viewpoint.camera);
         self.show_in_front(applied.changed);
     }
@@ -1203,6 +1185,7 @@ impl Editor {
         if let Some(project) = &mut self.project {
             project.poll();
             self.tell_of_load();
+            self.follow_scenes();
         }
         if let Some(project) = &mut self.project {
             project.poll_bringing();
@@ -1242,6 +1225,13 @@ impl Editor {
     }
 
     fn tell_refused(&mut self, refused: &RefusedEdit) {
+        self.follow_scenes();
+        if let Some(selected) = refused.selected()
+            && self.selection.parts.is_empty()
+            && self.selection.keys == selected.keys
+        {
+            self.select_as_of(selected.clone(), None);
+        }
         let project = self.project.as_ref();
         for moves in project.map_or_else(Vec::new, |project| refused.moves(project)) {
             crate::moves::follow(self, &moves);
@@ -1305,6 +1295,7 @@ impl Editor {
 
     /// Takes in what changed on disk, then once the folder loads again tells what that broke.
     fn take_outside(&mut self, read: project::DiskRead) {
+        self.follow_scenes();
         let Some(project) = &mut self.project else {
             return;
         };
@@ -1365,7 +1356,6 @@ impl Editor {
                 vec![MessageAction::ShowProblems],
             );
         }
-        crate::views::area::drop_gone(self);
         crate::import::returning::came_back(self, taken);
     }
 

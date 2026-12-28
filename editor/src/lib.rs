@@ -41,6 +41,7 @@ pub mod row_form;
 pub mod rows;
 mod rules;
 pub mod scene_graph;
+mod scene_places;
 pub mod scenes;
 pub mod schema;
 pub mod search;

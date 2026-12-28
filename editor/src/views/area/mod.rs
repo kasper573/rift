@@ -75,7 +75,7 @@ use ui::theme;
 use bevy::math::{DVec3, Vec3Swizzles};
 use bevy::prelude::UVec2;
 use bevy::tasks::futures::check_ready;
-use engine::core::content::{Content, ContentFile, FolderReader, table_of};
+use engine::core::content::{Content, ContentFile, FolderReader};
 use engine::core::ground::{GroundHeight, GroundReader, HousedIn};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::camera::View;
@@ -91,8 +91,8 @@ use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{
-    self, AreaBuilding, AreaDef, AreaId, AreaModule, AreaModuleKind, InHand, LaidModule, Picture,
-    Pictured, SnapSurfaces, Weather,
+    self, AreaBuilding, AreaId, AreaModule, AreaModuleKind, InHand, LaidModule, Picture, Pictured,
+    SnapSurfaces, Weather,
 };
 use engine::systems::npc::{NpcDef, NpcId, absence};
 use engine::systems::population::{Population, SpawnShare, Spawns};
@@ -2519,21 +2519,6 @@ pub(crate) fn open_area_at(editor: &mut Editor, area: &str, at: Pos<Meters>) {
     let view = editor.views.area.ensure_view(area);
     view.camera.target = at;
     view.fitted = true;
-}
-
-/// Drops the selected nodes a change on disk took away.
-pub fn drop_gone(editor: &mut Editor) {
-    let Some(bundle) = editor.selection.keys.first().cloned() else {
-        return;
-    };
-    if !matches!(table_of(&bundle), Some(AreaDef::TABLE | GroupDef::TABLE)) {
-        return;
-    }
-    let read = nodes::bundle_of(editor, &bundle);
-    editor.selection.parts.retain(|part| {
-        read.as_ref()
-            .is_some_and(|read| nodes::node(read.nodes(), part).is_some())
-    });
 }
 
 pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction) {
