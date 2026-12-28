@@ -8,6 +8,7 @@ use syn::visit::{self, Visit};
 use walkdir::{DirEntry, WalkDir};
 
 mod builds;
+mod folders;
 mod parts;
 
 fn main() {
@@ -50,11 +51,15 @@ fn main() {
     });
     parts::check(&content_code.collect::<Vec<_>>(), &mut violations);
     check_standalone(&metadata, &mut violations);
-    builds::check(metadata.workspace_root.as_std_path(), &mut violations);
+    let root = metadata.workspace_root.as_std_path();
+    builds::check(root, &mut violations);
+    let crates = metadata.packages.iter();
+    let crates = crates.filter_map(|package| package.manifest_path.as_std_path().parent());
+    folders::check(root, &crates.collect::<Vec<_>>(), &mut violations);
 
     if violations.is_empty() {
         println!(
-            "lint: layering, standalone crates, content keys, JSON keys, mapped messages, frames that wait for nothing, parts and build profiles OK"
+            "lint: layering, standalone crates, content keys, JSON keys, mapped messages, frames that wait for nothing, parts, folders and build profiles OK"
         );
         return;
     }
