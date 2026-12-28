@@ -122,9 +122,9 @@ pub struct Stocked {
 }
 
 impl Stocked {
-    /// What `module` keeps stocked in an area whose ground spans `area`: none for a module that
-    /// keeps nothing by a count.
-    pub fn of(module: &LaidModule, area: Rect<Meters>) -> Option<Stocked> {
+    /// What `module` keeps stocked in an area whose ground spans what `area` tells: none for a
+    /// module that keeps nothing by a count.
+    pub fn of(module: &LaidModule, area: impl FnOnce() -> Rect<Meters>) -> Option<Stocked> {
         match module {
             LaidModule::Spawner(spawner) => Some(Stocked {
                 spawner: spawner.clone(),

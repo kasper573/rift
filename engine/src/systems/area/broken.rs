@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use super::area_def::AreaDef;
 use super::checks::module_pointer;
+use super::grounds::GroundEnds;
 use super::group::{Flattened, PlacedModule, SceneOf};
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::regions::StoodRegions;
@@ -17,7 +18,7 @@ use super::{AreaId, LaidModule, TerrainId};
 use crate::core::aged::Kept;
 use crate::core::content::{Content, ContentProblem, FileHashes, RowCheck, RowError};
 use crate::core::ground::GroundSize;
-use crate::core::math::{Offset, Pos, Rect};
+use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::parts::{
     Asking, Laying, LazyPart, PartTally, SceneField, ScenePart, SceneSetting,
 };
@@ -186,9 +187,10 @@ pub(super) struct OnItsGround;
 
 impl ModuleRule for OnItsGround {
     fn hold(module: &Flattened, asking: &Asking<AreaModules>, check: &mut RowCheck) {
-        let size = asking.setting::<Judged>().size;
-        let bounds = size.bounds();
-        let outside = |at: Pos<Meters>| (!bounds.contains(at)).then_some(at);
+        let outside = |at: Pos<Meters>| {
+            let ends = asking.field::<GroundEnds>(Rect::new(at, Size::zero())).0;
+            (!ends.contains(at)).then_some(at)
+        };
         let corner_outside = |rect: Rect<Meters>| {
             outside(rect.min())
                 .or_else(|| outside(rect.max() - Offset::new(0.001, 0.001)).map(|_| rect.max()))
@@ -212,6 +214,7 @@ impl ModuleRule for OnItsGround {
         };
         if let Some(at) = lands {
             let brought = module.brought_as(asking.content());
+            let size = asking.setting::<Judged>().size;
             check.error(
                 "",
                 "outside the terrain",

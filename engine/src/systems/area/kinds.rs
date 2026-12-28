@@ -13,8 +13,8 @@ use super::budget::{BlocksOver, OnBlock, WithinBudget};
 use super::cleared::{ClearedGround, StrewClearing};
 use super::enlivened::{Enlivens, SpannedGround};
 use super::grounds::{
-    FileHeights, FlooredHeights, GoingBodies, GoneOver, LiquidsAfoot, PlayedHeights, PlayedLiquid,
-    PlayedLiquidMap, PlayedPaint, WalkedTerrains,
+    FileHeights, FlooredHeights, GoingBodies, GroundEnds, LiquidsAfoot, PlayedHeights,
+    PlayedLiquid, PlayedLiquidMap, PlayedPaint, SteepestWalk, WalkedTerrains,
 };
 use super::grown::{GrownChunk, GrownUpon, GrowsAnything, StrewnProp};
 use super::laid_over::LaidOver;
@@ -48,7 +48,8 @@ pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
         .list::<LiquidsAfoot>()
         .field::<PlayedPaint>()
         .list::<WalkedTerrains>()
-        .setting::<GoneOver>()
+        .setting::<SteepestWalk>()
+        .field::<GroundEnds>()
         .setting::<GoingBodies>()
         .setting::<LongestWalk>()
         .part::<FootedModule>()

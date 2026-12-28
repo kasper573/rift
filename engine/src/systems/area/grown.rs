@@ -134,7 +134,7 @@ impl SceneField<AreaModules> for GrownUpon {
     }
 
     fn apart(&self, was: &GrownUpon) -> Vec<Rect<Meters>> {
-        if self.size != was.size || self.made != was.made {
+        if self.made != was.made {
             return vec![self.size.bounds(), was.size.bounds()];
         }
         [

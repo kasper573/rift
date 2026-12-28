@@ -404,6 +404,8 @@ fn ground_read_before_it_is_at_hand_is_put_right_by_the_scenery_on_it() {
     };
     let sheltered = RainMap::from_fn(size, |column, _| f64::from(column % 2));
     let game = rested(json!([])).tiles("field", area::RAIN, &sheltered);
+    // A ground is read out of the one it was written from for as long as that is held.
+    drop(sheltered);
     game.write_to(disk.path());
     let mut here = Viewed::of(&game.load(), disk.path());
     let area = here.area.clone();

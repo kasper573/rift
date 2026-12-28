@@ -90,7 +90,7 @@ pub(super) fn check_lived(
         if lives.within == LivesIn::Everywhere || check.told(&at) {
             continue;
         }
-        let ground = lives.within.ground(area.size.bounds());
+        let ground = lives.within.ground(|| area.size.bounds());
         if !again.reaches(ground.bounds, near) {
             continue;
         }
@@ -165,7 +165,7 @@ pub(super) fn check_footing(
         },
         LaidModule::Resident(resident) => Some(WalkQuestion::Walkable(resident.at)),
         LaidModule::Spawner(_) | LaidModule::Population(_) => {
-            let stocked = Stocked::of(&placed.module, area.size.bounds())?;
+            let stocked = Stocked::of(&placed.module, || area.size.bounds())?;
             let bounds = stocked.spawner.within.bounds()?;
             Some(if stocked.spawner.afloat() {
                 WalkQuestion::Wet(bounds)
@@ -258,7 +258,8 @@ pub(super) fn check_footing(
                 }
             }
             LaidModule::Spawner(_) | LaidModule::Population(_) if !stands => {
-                let Some(Stocked { spawner, .. }) = Stocked::of(&placed.module, area.size.bounds())
+                let Some(Stocked { spawner, .. }) =
+                    Stocked::of(&placed.module, || area.size.bounds())
                 else {
                     continue;
                 };

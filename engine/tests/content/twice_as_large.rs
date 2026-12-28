@@ -38,6 +38,9 @@ use crate::following::{
 /// tile only where it is of the whole tile, and the third on more of a ground as much larger.
 const TIMES: [u32; 3] = [2, 4, 8];
 
+/// The sides of an area that what stands in it stands along again and again, each in areas of its own.
+const SIDES: [&str; 2] = ["width", "height"];
+
 /// How many edits are made one upon another in each chain.
 const EDITS: usize = 6;
 
@@ -47,15 +50,15 @@ const OF_EACH: usize = 6;
 #[test]
 fn an_edit_costs_what_follows_from_it_no_more_in_an_area_many_times_as_large() {
     let game = with_ground().folder();
-    let areas = standing(&game);
-    let others = areas[2].files.keys();
+    let along = SIDES.map(|side| standing(&game, side));
+    let others = along[0][2].files.keys();
     let others = others.filter(|file| !game.files.contains_key(*file));
     let under: BTreeSet<String> = others
         .filter_map(|file| table_of(file))
         .map(default_file)
         .filter(|file| game.files.contains_key(file))
         .collect();
-    let areas = areas.map(|large| Worked::opened(beside_another(large, &game)));
+    let along = along.map(|areas| areas.map(|large| Worked::opened(beside_another(large, &game))));
     let scene = scene_file(&path("area", YARD));
     let nodes: Value = serde_json::from_slice(&game.files[&scene]).expect("json");
     // The nodes of a scene are as unlike each other as things of two types are, and so are the layers of
@@ -78,10 +81,19 @@ fn an_edit_costs_what_follows_from_it_no_more_in_an_area_many_times_as_large() {
         }
         kinds.into_values().collect()
     };
-    let pairs = [
-        ([&areas[0], &areas[1]], kinds(&|edit| !is_of_a_tile(edit))),
-        ([&areas[1], &areas[2]], kinds(&|_| true)),
-    ];
+    let pairs = [0, 1].map(|side| {
+        let areas = &along[side];
+        // The edge its other side moves is as much longer as the area is.
+        let is_told = |edit: &Edit| !resizes(edit, SIDES[1 - side]);
+        [
+            (
+                [&areas[0], &areas[1]],
+                kinds(&|edit| is_told(edit) && !is_of_a_tile(edit)),
+            ),
+            ([&areas[1], &areas[2]], kinds(&is_told)),
+        ]
+    });
+    let pairs = pairs.as_flattened();
     let chains = (pairs[1].1.len() * OF_EACH / EDITS) as u64;
     let chains = [KNOWN_SEED, drawn_seed()]
         .into_iter()
@@ -232,9 +244,8 @@ fn touches_all(edit: &Edit, game: &MemoryFolder, under: &BTreeSet<String>) -> bo
         Edit::Rename(thing) if under.iter().any(|file| names(file, thing)) => true,
         Edit::Change(file, at) | Edit::TakeOut(file, at) | Edit::PutFirst(file, at) => {
             // Every height of an area's ground is read by the relief it says, and every deck, way and
-            // climb is laid by the steepest walk it says. Ground of another size is told to be other
-            // ground all over, though all that stood of it stands as it was.
-            let of_its_ground = ["/relief", "/size", "/steepest_walk"]
+            // climb is laid by the steepest walk it says.
+            let of_its_ground = ["/relief", "/steepest_walk"]
                 .iter()
                 .any(|field| at.starts_with(field));
             under.contains(file) || of_its_ground
@@ -244,6 +255,11 @@ fn touches_all(edit: &Edit, game: &MemoryFolder, under: &BTreeSet<String>) -> bo
         }
         Edit::Repaint(_) | Edit::Stroke(_) | Edit::ListAnother(_) => false,
     }
+}
+
+/// Whether `edit` has an area's ground run otherwise far along `side`.
+fn resizes(edit: &Edit, side: &str) -> bool {
+    matches!(edit, Edit::Change(_, at) if *at == format!("/size/{side}"))
 }
 
 /// Whether `edit` has a whole tile of an area's ground come or go.
@@ -461,17 +477,21 @@ fn of_yard(content: &Content, was: &Content) -> AreaWork {
     work.unwrap_or_default()
 }
 
-/// `game` with its area each of [`TIMES`] as wide, and each node of its scene standing in every part of it,
-/// or in the first or the first two where no more can. Those beyond the first rest on things of their own,
-/// alike but called otherwise: so however many stand they are of as many kinds, and an edit of a thing
-/// touches as much. The first two are as wide as each other and run on past their last part, and those they
-/// have no room for stand clear of all of it: an edit of a tile reaches all over it and a little past it,
-/// which each of the areas holds.
-fn standing(game: &MemoryFolder) -> [MemoryFolder; 3] {
+/// `game` with its area each of [`TIMES`] as large along `side`, and each node of its scene standing in
+/// every part of it, or in the first or the first two where no more can. Those beyond the first rest on
+/// things of their own, alike but called otherwise: so however many stand they are of as many kinds, and an
+/// edit of a thing touches as much. The first two are as large as each other and run on past their last
+/// part, and those they have no room for stand clear of all of it: an edit of a tile reaches all over it and
+/// a little past it, which each of the areas holds.
+fn standing(game: &MemoryFolder, side: &str) -> [MemoryFolder; 3] {
     let content = loaded(game, None).expect("the game loads");
     let yard = path("area", YARD);
     let id = content.by_path::<AreaDef>(&yard).expect("the yard");
-    let across = id.get(&content).size.width;
+    let size = id.get(&content).size;
+    let (across, down) = match side {
+        "width" => (size.width, 0),
+        _ => (0, size.height),
+    };
     let part_of = |time: u32| time + u32::from(time >= TIMES[1]);
     let nodes = &id.get(&content).scene;
     let written = |node: &SceneNode| {
@@ -482,7 +502,8 @@ fn standing(game: &MemoryFolder) -> [MemoryFolder; 3] {
     let once_more = |node: &SceneNode, time: u32| {
         let mut node = node.clone();
         if let Some(module) = node.as_module_mut() {
-            let beside = Offset::new(f64::from(across * part_of(time)), 0.0);
+            let [right, lower] = [across, down].map(|run| f64::from(run * part_of(time)));
+            let beside = Offset::new(right, lower);
             module.land(|at| at + beside);
         }
         let mut fields = resting_on(&written(&node), &others);
@@ -494,7 +515,7 @@ fn standing(game: &MemoryFolder) -> [MemoryFolder; 3] {
     let wide = |times: u32, stands: &dyn Fn(usize, u32) -> bool| {
         let mut large = with.clone();
         edit(&mut large, &fields_file(&yard), |fields| {
-            fields["size"]["width"] = json!(across * part_of(times.max(TIMES[1])));
+            fields["size"][side] = json!((across + down) * part_of(times.max(TIMES[1])));
         });
         edit(&mut large, &scene_file(&yard), |scene| {
             let scene = scene.as_array_mut().expect("nodes");
@@ -627,7 +648,7 @@ type ActOnScene = (&'static str, usize, fn(&mut Vec<SceneNode>));
 /// the nodes it changed and no others.
 #[test]
 fn an_act_on_a_scene_looks_into_the_nodes_it_touches_alone() {
-    let areas = standing(&with_ground().folder()).map(Worked::opened);
+    let areas = standing(&with_ground().folder(), SIDES[0]).map(Worked::opened);
     let acts: [ActOnScene; 3] = [
         ("one moved, as it was and as it is", 2, |scene| {
             let is_thing = |module: &area::AreaModule| matches!(module, area::AreaModule::Thing(_));

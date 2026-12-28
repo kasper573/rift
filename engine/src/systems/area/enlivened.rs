@@ -155,7 +155,7 @@ impl ScenePart<AreaModules> for Enlivens {
             LaidModule::Object(object) => Some(Enlivens::Itself(object.shape.center())),
             LaidModule::Resident(resident) => Some(Enlivens::Itself(resident.at)),
             LaidModule::Spawner(_) | LaidModule::Population(_) => {
-                let ground = asking.setting::<SpannedGround>().0;
+                let ground = || asking.setting::<SpannedGround>().0;
                 let stocked = Stocked::of(module, ground).map(Enlivens::Stocked);
                 stocked.or_else(|| match module {
                     LaidModule::Population(lives) => Some(Enlivens::Thick(ThickPopulation {
@@ -188,7 +188,7 @@ impl ScenePart<AreaModules> for Enlivens {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct LaysThickly;
 
-/// The ground the area spans.
+/// The ground the area spans, for who takes in all of it.
 #[derive(PartialEq)]
 pub(super) struct SpannedGround(Rect<Meters>);
 

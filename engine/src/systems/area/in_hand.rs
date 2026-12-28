@@ -84,7 +84,9 @@ impl AreaReads<'_> {
                 }
                 LaidModule::Object(object) => held.things.extend(object.standing()),
                 LaidModule::Prop(placed) => held.things.push(placed.clone()),
-                module => held.stocked.extend(Stocked::of(module, area.size.bounds())),
+                module => held
+                    .stocked
+                    .extend(Stocked::of(module, || area.size.bounds())),
             }
         }
         held

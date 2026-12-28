@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use imbl::OrdMap;
 
-use super::broken::{Judged, ModuleRule, Thorough};
+use super::broken::{ModuleRule, Thorough};
 use super::group::Flattened;
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::lighting::MAX_LIGHTS;
@@ -40,14 +40,13 @@ impl BlockLights {
 impl Area {
     /// The lights on the block of ground `at` lies on, as they are counted against its budget.
     pub fn lights_on_block(&self, at: Pos<Meters>) -> BlockLights {
-        let size = self.ground_size();
-        let block = Block::at(size, at);
-        let ground = block.ground(size);
+        let block = Block::around(at);
+        let ground = block.ground(self.ground_size());
         let lights = self.parts.near::<StoodLight>(ground).into_iter();
         BlockLights {
             ground,
             lights: (lights.map(|(_, lit)| lit.light.at))
-                .filter(|&at| Block::at(size, at) == block)
+                .filter(|&at| Block::around(at) == block)
                 .collect(),
             most: Budgeted::Light.most(),
         }
@@ -82,11 +81,6 @@ struct Block(u32, u32);
 impl Block {
     const SIDE: Meters = Meters(TILE_SIDE.0 * BUDGET_BLOCK as f64);
 
-    fn at(size: GroundSize, at: Pos<Meters>) -> Block {
-        let tile = size.tile_at(at);
-        Block(tile.column / BUDGET_BLOCK, tile.row / BUDGET_BLOCK)
-    }
-
     fn whole(self) -> Rect<Meters> {
         let Block(column, row) = self;
         let corner = Pos::new(
@@ -107,10 +101,9 @@ impl Block {
         Rect::new(self.whole().center(), Size::zero())
     }
 
-    /// The block whose middle is at `spot`, on the ground or past its end.
-    fn around(spot: Rect<Meters>) -> Block {
+    /// The block `at` lies on, on the ground or past its end.
+    fn around(at: Pos<Meters>) -> Block {
         let nth = |from: f64, at: f64| ((at - from) / Block::SIDE.0).floor() as u32;
-        let at = spot.origin;
         Block(nth(GROUND_ORIGIN.x, at.x), nth(GROUND_ORIGIN.y, at.y))
     }
 }
@@ -128,7 +121,6 @@ impl ScenePart<AreaModules> for OnBlock {
         if !asking.setting::<Thorough>().0 {
             return Vec::new();
         }
-        let size = asking.setting::<Judged>().size;
         let placed = match &module.module {
             LaidModule::Prop(prop) => Some(prop.at),
             _ => None,
@@ -140,7 +132,7 @@ impl ScenePart<AreaModules> for OnBlock {
         let lights = lights.map(|at| (Budgeted::Light, at));
         let mut counts: BTreeMap<(Budgeted, Block), usize> = BTreeMap::new();
         for (what, at) in props.chain(lights) {
-            *counts.entry((what, Block::at(size, at))).or_default() += 1;
+            *counts.entry((what, Block::around(at))).or_default() += 1;
         }
         let counts = counts.into_iter();
         counts
@@ -173,7 +165,7 @@ impl SceneField<AreaModules> for BlocksOver {
         let blocks: BTreeSet<Block> = match before {
             Some(before) => {
                 let apart = counted.apart_from(&before.counted.0).into_iter();
-                apart.map(Block::around).collect()
+                apart.map(|spot| Block::around(spot.origin)).collect()
             }
             None => (laying.every::<OnBlock>().into_iter())
                 .map(|(_, on)| on.block)

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use super::LaidModule;
 use super::automatic::{AutomaticPiece, LaidAutomatic, left_out};
 use super::grounds::{
-    AskedGround, FileHeights, FlooredHeights, GoingBodies, GoneOver, LiquidsAfoot, Lying,
-    PlayedHeights, PlayedLiquid, PlayedLiquidMap, otherwise_at,
+    AskedGround, FileHeights, FlooredHeights, GoingBodies, LiquidsAfoot, Lying, PlayedHeights,
+    PlayedLiquid, PlayedLiquidMap, SteepestWalk, otherwise_at,
 };
 use super::group::Flattened;
 use super::laid_scene::AreaModules;
@@ -137,7 +137,7 @@ fn laid_on<'q>(asking: &'q Asking<AreaModules>, upon: &'q AskedGround) -> LaidOn
     LaidOn {
         content: asking.content(),
         upon,
-        max_slope: asking.setting::<GoneOver>().steepest,
+        max_slope: asking.setting::<SteepestWalk>().0,
     }
 }
 

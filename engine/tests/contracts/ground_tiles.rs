@@ -1,7 +1,7 @@
 use engine::core::ground::{
     GROUND_TILES, GroundGrid, GroundHeight, GroundSize, GroundValue, Groundwork, Groundworks,
-    Heightfield, LaidPaint, LiquidLevel, PaintMap, PaintedOver, Relief, TILE_PIXELS, TileKey,
-    painted_over,
+    Heightfield, LaidPaint, LiquidLevel, LiquidSurface, PaintMap, PaintedOver, Relief, TILE_PIXELS,
+    TileKey, painted_over,
 };
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::units::{Bytes, GROUND_ORIGIN, Meters};
@@ -116,9 +116,17 @@ fn a_ground_that_goes_on_from_an_earlier_one_reads_as_one_made_anew() {
         };
         painted_over(paint, vec![laid])
     };
-    goes_on(&GroundGrid::new(WIDE, rough), heights, floored);
-    goes_on(&GroundGrid::new(WIDE, rough), liquids, GroundGrid::clone);
-    goes_on(&PaintMap::plain(WIDE), |by| (by % 3) as u8, painted);
+    let sized = Heightfield::resized;
+    goes_on(&GroundGrid::new(WIDE, rough), heights, sized, floored);
+    let sized = LiquidSurface::resized;
+    goes_on(
+        &GroundGrid::new(WIDE, rough),
+        liquids,
+        sized,
+        GroundGrid::clone,
+    );
+    let paint = PaintMap::plain(WIDE);
+    goes_on(&paint, |by| (by % 3) as u8, PaintMap::resized, painted);
 }
 
 /// What a small edit changes of the ground as played is told where the edit lies and as far as what
@@ -166,14 +174,28 @@ const WIDE: GroundSize = GroundSize {
     height: 700,
 };
 
+/// What the ground is cut to and grown back from: as many levels, and fewer.
+const CUT: [GroundSize; 2] = [
+    GroundSize {
+        width: 700,
+        height: 530,
+    },
+    GroundSize {
+        width: 500,
+        height: 400,
+    },
+];
+
 /// How wide the widest edit that says only some of the values under it is.
 const PATCH: u32 = 60;
 
-/// Edits `bare` over and over with what `value` makes of numbers, `lay` working in what lies on
-/// it, each ground going on from the last, some of whose tiles are read before the next.
+/// Edits `bare` over and over with what `value` makes of numbers, `sized` cutting it and `lay`
+/// working in what lies on it, each ground going on from the last, some of whose tiles are read
+/// before the next.
 fn goes_on<T: GroundValue>(
     bare: &GroundGrid<T>,
     value: impl Fn(i32) -> T + Sync,
+    sized: impl Fn(&GroundGrid<T>, GroundSize) -> GroundGrid<T>,
     lay: impl Fn(&GroundGrid<T>) -> GroundGrid<T>,
 ) {
     let mut rng = Rng::from_entropy();
@@ -184,19 +206,30 @@ fn goes_on<T: GroundValue>(
             (whole || (column + row) % 4 != 0).then(|| value(by + (column / 3) as i32))
         });
     };
-    let made = |edits: &[(u8, (u32, u32), u32, i32)]| {
+    let made = |edits: &[(u8, (u32, u32), u32, i32)], size: GroundSize| {
         // Copied before it is edited, so it keeps nothing the grounds before it read.
         let mut ground = bare.clone();
         for &edit in edits {
             put(&mut ground, edit);
         }
-        ground
+        if size == WIDE {
+            ground
+        } else {
+            sized(&ground, size)
+        }
     };
-    let keys: Vec<TileKey> = (0..=WIDE.top())
-        .flat_map(|level| WIDE.keys_within(level, WIDE.bounds()))
-        .collect();
+    let ends = |(level, first, side, _): (u8, (u32, u32), u32, i32), size: GroundSize| {
+        ((first.0 + side) << level) <= size.width * 2
+            && ((first.1 + side) << level) <= size.height * 2
+    };
+    let keys_of = |size: GroundSize| -> Vec<TileKey> {
+        (0..=size.top())
+            .flat_map(|level| size.keys_within(level, size.bounds()))
+            .collect()
+    };
     let read = |ground: &GroundGrid<T>, key: TileKey| ground.tile_values(key).expect("a tile");
-    let mut files = made(&edits);
+    let mut size = WIDE;
+    let mut files = made(&edits, size);
     let mut last = lay(&files);
     for _ in 0..12 {
         let level = rng.rand_range(0..u32::from(WIDE.top()) + 1) as u8;
@@ -221,18 +254,26 @@ fn goes_on<T: GroundValue>(
                 rng.rand_range(0..100) as i32,
             ));
         }
+        let keys = keys_of(size);
         for &key in &keys {
             if rng.rand_float() < 0.6 {
                 read(&last, key);
             }
+        }
+        let was = size;
+        if rng.rand_float() < 0.3 {
+            size = [WIDE, CUT[0], CUT[1]][rng.rand_range(0..3) as usize];
         }
         for _ in 0..40 {
             let column = rng.rand_range(0..WIDE.width * 2);
             (last.whole(testkit::off())).value_at(0, column, rng.rand_range(0..WIDE.height * 2));
         }
         let edited = match edits.last() {
-            // As a stroke goes on: over the ground as it was last read.
-            Some(&edit) if !takes_back && rng.rand_float() < 0.5 => {
+            // As a stroke goes on: over the ground as it was last read, and nowhere past its end,
+            // where it writes nothing.
+            Some(&edit)
+                if !takes_back && size == was && ends(edit, size) && rng.rand_float() < 0.5 =>
+            {
                 for &key in keys.iter().filter(|_| rng.rand_float() < 0.6) {
                     read(&files, key);
                 }
@@ -240,9 +281,9 @@ fn goes_on<T: GroundValue>(
                 put(&mut stroked, edit);
                 stroked
             }
-            _ => made(&edits),
+            _ => made(&edits, size),
         };
-        let now = if rng.rand_float() < 0.5 {
+        let now = if size == was && rng.rand_float() < 0.5 {
             (last.laid_over(&files, &edited)).expect("what lies on it stays as it lies")
         } else {
             lay(&edited)
@@ -250,9 +291,11 @@ fn goes_on<T: GroundValue>(
         let alike = |key: TileKey| !now.changed(&last, key);
         let told = [now.apart_from(&last, alike), now.differing(&last)];
         for _ in 0..400 {
+            // Past both grounds there is none: a read there gives what lies at the edge.
+            let within = if rng.rand_float() < 0.5 { was } else { size };
             let (column, row) = (
-                rng.rand_range(0..WIDE.width * 2),
-                rng.rand_range(0..WIDE.height * 2),
+                rng.rand_range(0..within.width * 2),
+                rng.rand_range(0..within.height * 2),
             );
             let read =
                 |ground: &GroundGrid<T>| (ground.whole(testkit::off())).value_at(0, column, row);
@@ -263,16 +306,16 @@ fn goes_on<T: GroundValue>(
             let is_told = |told: &Vec<Rect<Meters>>| told.iter().any(|on| on.contains(at));
             assert!(
                 read(&now) == read(&last) || told.iter().all(is_told),
-                "({column}, {row}) reads otherwise and isn't told after {edits:?}"
+                "({column}, {row}) reads otherwise and isn't told after {edits:?} at {size:?}"
             );
         }
         let (now, _) = now.keeping(&last, alike);
-        let anew = lay(&made(&edits));
+        let anew = lay(&made(&edits, size));
         if rng.rand_float() < 0.7 {
-            for &key in &keys {
+            for key in keys_of(size) {
                 assert!(
                     read(&now, key) == read(&anew, key),
-                    "{} of {} after {edits:?}",
+                    "{} of {} after {edits:?} at {size:?}",
                     key.name(),
                     std::any::type_name::<T>()
                 );
@@ -285,7 +328,7 @@ fn goes_on<T: GroundValue>(
                 assert!(
                     now.whole(testkit::off()).value_at(0, column, row)
                         == anew.whole(testkit::off()).value_at(0, column, row),
-                    "({column}, {row}) after {edits:?}"
+                    "({column}, {row}) after {edits:?} at {size:?}"
                 );
             }
         }

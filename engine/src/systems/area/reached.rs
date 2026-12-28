@@ -70,7 +70,7 @@ pub fn check_islands(
                     None,
                 ),
                 LaidModule::Spawner(_) | LaidModule::Population(_) => {
-                    let stocked = Stocked::of(&placed.module, area.size.bounds());
+                    let stocked = Stocked::of(&placed.module, || area.size.bounds());
                     match stocked
                         .and_then(|stocked| Some((stocked.spawner.within.bounds()?, stocked)))
                     {

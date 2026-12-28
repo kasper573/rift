@@ -300,20 +300,35 @@ pub(super) fn otherwise_at<T: PartialEq>(now: &[T], was: &[T]) -> PaintNames {
     PaintNames::of(&otherwise.collect::<Vec<u8>>())
 }
 
-/// How far the area's ground runs, and how steep a slope of it still walks.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct GoneOver {
-    pub bounds: Rect<Meters>,
-    pub steepest: Degrees,
+/// How steep a slope of the area's ground still walks.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct SteepestWalk(pub Degrees);
+
+impl SceneSetting<AreaModules> for SteepestWalk {
+    fn of(laying: &Laying<AreaModules>) -> SteepestWalk {
+        SteepestWalk(laying.given().ground.steepest_walk)
+    }
 }
 
-impl SceneSetting<AreaModules> for GoneOver {
-    fn of(laying: &Laying<AreaModules>) -> GoneOver {
-        let ground = &laying.given().ground;
-        GoneOver {
-            bounds: ground.size.meters().bounds(),
-            steepest: ground.steepest_walk,
-        }
+/// How far the area's ground runs. Who asks of some of the ground alone may use no more of it than
+/// where the ground ends there.
+#[derive(PartialEq)]
+pub(super) struct GroundEnds(pub Rect<Meters>);
+
+impl SceneField<AreaModules> for GroundEnds {
+    fn after(_: Option<&GroundEnds>, laying: &Laying<AreaModules>) -> GroundEnds {
+        GroundEnds(laying.given().ground.size.meters().bounds())
+    }
+
+    fn apart(&self, was: &GroundEnds) -> Vec<Rect<Meters>> {
+        let (now, was) = (self.0, was.0);
+        let all = now.union(&was);
+        let past = |from: Pos<Meters>| Rect::from_points([from, all.max()]);
+        let right = now.max_x().min(was.max_x());
+        let lower = now.max_y().min(was.max_y());
+        let right = (now.max_x() != was.max_x()).then(|| past(Pos::new(right, all.min_y())));
+        let lower = (now.max_y() != was.max_y()).then(|| past(Pos::new(all.min_x(), lower)));
+        right.into_iter().chain(lower).collect()
     }
 }
 

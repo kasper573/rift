@@ -267,10 +267,11 @@ impl LivesIn {
         }
     }
 
-    /// The ground it is in an area whose ground spans `area`.
-    pub fn ground(&self, area: Rect<Meters>) -> LivedGround {
+    /// The ground it is in an area whose ground spans what `area` tells, asked where they live all
+    /// over it alone.
+    pub fn ground(&self, area: impl FnOnce() -> Rect<Meters>) -> LivedGround {
         LivedGround {
-            bounds: self.bounds().unwrap_or(area),
+            bounds: self.bounds().unwrap_or_else(area),
             shape: match self {
                 LivesIn::Spot(at) => LivedShape::Spot(*at),
                 LivesIn::Outline(outline) => LivedShape::Outline(outline.clone()),

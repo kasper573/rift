@@ -716,7 +716,7 @@ fn roamed(content: &Content, off: &OffFrame, area: AreaId, module: &LaidModule) 
     let (LaidModule::Population(lives), Some(laid)) = (module, area::loaded(content, area)) else {
         return from;
     };
-    let ground = lives.within.ground(bounds);
+    let ground = lives.within.ground(|| bounds);
     let on = laid.whole(off);
     let walk = on.walk();
     let lived_on = |at: &Pos<Meters>| {

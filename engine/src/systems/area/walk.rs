@@ -12,8 +12,8 @@ use std::sync::{Arc, PoisonError};
 use rayon::prelude::*;
 
 use super::grounds::{
-    GoingBodies, GoneOver, LiquidsAfoot, PlayedHeights, PlayedLiquid, PlayedLiquidMap, PlayedPaint,
-    WalkedTerrains,
+    GoingBodies, GroundEnds, LiquidsAfoot, PlayedHeights, PlayedLiquid, PlayedLiquidMap,
+    PlayedPaint, SteepestWalk, WalkedTerrains,
 };
 use super::grown::GrownChunk;
 use super::laid_scene::AreaModules;
@@ -431,7 +431,8 @@ struct WalkedGround<'a> {
     heights: HeightReads<'a>,
     liquid: LiquidReads<'a>,
     stood: &'a StoodOn,
-    over: &'a GoneOver,
+    bounds: Rect<Meters>,
+    steepest: Degrees,
     named: Named<'a>,
 }
 
@@ -485,7 +486,8 @@ impl<'a> WalkedGround<'a> {
             heights: on.heights,
             liquid: on.liquid,
             stood: area.stood_on(),
-            over: area.parts.setting::<GoneOver>(),
+            bounds: area.size.bounds(),
+            steepest: area.parts.setting::<SteepestWalk>().0,
             named: Named::Area(area),
         }
     }
@@ -508,14 +510,15 @@ impl<'a> WalkedGround<'a> {
             heights: heights.whole(asking.off()),
             liquid: liquid.whole(asking.off()),
             stood: asking.field::<StoodUpon>(within).on(),
-            over: asking.setting::<GoneOver>(),
+            bounds: asking.field::<GroundEnds>(within).0,
+            steepest: asking.setting::<SteepestWalk>().0,
             named: Named::Part(asking),
         }
     }
 
     /// The highest a body steps up or down between two places it stands.
     fn step(self) -> f64 {
-        TileKey::spacing(0).0 * f64::from(self.over.steepest.0).to_radians().tan()
+        TileKey::spacing(0).0 * f64::from(self.steepest.0).to_radians().tan()
     }
 }
 
@@ -538,13 +541,15 @@ impl LazyPart<AreaModules> for WalkChunk {
 fn blocking(asking: &Asking<AreaModules>, bodies: Bodies, place: WalkPlace) -> WalkBlocking {
     let WalkPlace { layer, chunk } = place;
     let near = near(bodies, chunk);
-    let bounds = asking.setting::<GoneOver>().bounds;
+    let bounds = asking.field::<GroundEnds>(near).0;
     let ground = || {
         let read = near.inflate(READ_BESIDE, READ_BESIDE);
         WalkedGround::asked(asking, read)
     };
     let mut blocking = WalkBlocking {
-        bounds: (!bounds.contains_rect(&near)).then_some(bounds),
+        bounds: (!bounds.contains_rect(&near)).then(|| {
+            (bounds.intersection(&near)).unwrap_or_else(|| Rect::new(near.min(), Size::zero()))
+        }),
         ..WalkBlocking::default()
     };
     match layer {
@@ -613,7 +618,7 @@ fn rails(ground: WalkedGround, deck: &Deck, near: Rect<Meters>) -> Vec<[Pos<Mete
                     .stood
                     .under_decks(ground.heights, ground.liquid, beside)
                     .0;
-                ground.over.bounds.contains(beside)
+                ground.bounds.contains(beside)
                     && (stood - height).abs() <= step
                     && !unwalked_at(ground, beside)
             }
@@ -670,7 +675,7 @@ fn taken_within(
     if !storey.is_ground() {
         return standing.map(BlockedOutline::new).collect();
     }
-    let bounds = asking.setting::<GoneOver>().bounds;
+    let bounds = asking.field::<GroundEnds>(reach).0;
     let grown = SceneryChunk::within(bounds, reach)
         .iter()
         .flat_map(|chunk| {
@@ -704,7 +709,7 @@ fn cells_within(bounds: Rect<Meters>, rect: Rect<Meters>) -> Option<(CellPos, Gr
 /// than the area allows, and ground under liquid too deep to wade or that nobody enters on foot.
 /// A liquid walked on as ground is carries anyone, whatever lies under it, and so does a deck.
 fn unwalked(on: WalkedGround, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
-    let Some((origin, dims)) = cells_within(on.over.bounds, rect) else {
+    let Some((origin, dims)) = cells_within(on.bounds, rect) else {
         return Vec::new();
     };
     // Ground nothing read yet is read from a file each of its liquid, paint and heights: on a
@@ -724,7 +729,7 @@ fn unwalked(on: WalkedGround, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
 
 /// Whether nobody walks the ground at `at`, as [`unwalked`] tells it.
 fn unwalked_at(on: WalkedGround, at: Pos<Meters>) -> bool {
-    let Some((origin, dims)) = cells_within(on.over.bounds, Rect::new(at, Size::zero())) else {
+    let Some((origin, dims)) = cells_within(on.bounds, Rect::new(at, Size::zero())) else {
         return false;
     };
     let cells = barred(
@@ -741,8 +746,8 @@ fn unwalked_at(on: WalkedGround, at: Pos<Meters>) -> bool {
 /// over is not told.
 pub(super) fn too_steep(on: AreaReads<'_>, rect: Rect<Meters>) -> Vec<(CellPos, Degrees)> {
     let on = WalkedGround::of(on);
-    let steepest = on.over.steepest;
-    let Some((origin, dims)) = cells_within(on.over.bounds, rect) else {
+    let steepest = on.steepest;
+    let Some((origin, dims)) = cells_within(on.bounds, rect) else {
         return Vec::new();
     };
     let slopes = on.laid.heights.steepest_in(origin, dims);
@@ -799,7 +804,7 @@ fn barred(
             |(index, (terrain, slope))| match footing_at(&liquids, index) {
                 Some((Footing::Solid, _)) => false,
                 Some((footing, depth)) if footing.bars(depth) => true,
-                _ => !walks(terrain) || slope > on.over.steepest,
+                _ => !walks(terrain) || slope > on.steepest,
             },
         )
         .collect()
@@ -862,7 +867,7 @@ const ON_AN_EDGE: f64 = 1e-6;
 /// The patches of ground within `rect` whose liquid stands shallower than `draught`, or not at
 /// all, or floats nothing.
 fn shallow(on: WalkedGround, rect: Rect<Meters>, draught: Meters) -> Vec<Rect<Meters>> {
-    let Some((origin, dims)) = cells_within(on.over.bounds, rect) else {
+    let Some((origin, dims)) = cells_within(on.bounds, rect) else {
         return Vec::new();
     };
     let lying = on.liquid_map.dominant_in(origin, dims);
