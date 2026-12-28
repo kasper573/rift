@@ -123,6 +123,9 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     PlayedBeside::show(editor, ctx);
     line(editor, ctx, under_bar);
     ring_region(ctx);
+    if editor.views.area.laying_last().is_some() {
+        ctx.request_repaint();
+    }
     ui::menu::walk(ctx);
     dialogs::show(editor, ctx);
     if let Some(text) = editor.copied.take() {
@@ -232,6 +235,11 @@ fn walk_regions(editor: &Editor, ctx: &Context) {
 /// be written keeps it open, the line saying so, and so does an edit the game turns out not to load
 /// with, which the line tells of.
 pub(crate) fn request_close(editor: &mut Editor, then: CloseThen) {
+    editor.views.area.end_strokes();
+    if editor.views.area.laying_last().is_some() {
+        editor.closes_once_laid = Some(then);
+        return;
+    }
     let taken_back = editor.taken_back;
     editor.when_written("Closing the game", move |editor| {
         if editor.taken_back != taken_back && editor.project.is_some() {
@@ -252,6 +260,15 @@ pub(crate) fn request_close(editor: &mut Editor, then: CloseThen) {
             vec![MessageAction::CloseAnyway],
         );
     });
+}
+
+/// Goes on closing the game where that waits for what is laid in its areas, once all of it is.
+pub(crate) fn close_once_laid(editor: &mut Editor) {
+    if editor.views.area.laying_last().is_none()
+        && let Some(then) = editor.closes_once_laid.take()
+    {
+        request_close(editor, then);
+    }
 }
 
 pub(crate) fn finish_close(editor: &mut Editor, then: CloseThen) {

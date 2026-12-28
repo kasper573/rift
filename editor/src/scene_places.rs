@@ -103,6 +103,24 @@ impl Editor {
         self.follow_scenes();
     }
 
+    /// What `selection`, whose parts stood where it says in the version `version` of their scene, is
+    /// in the one the files hold: no part of a scene that isn't told of yet.
+    pub(crate) fn selected_now(
+        &self,
+        mut selection: RowSelection,
+        version: Option<SceneVersion>,
+    ) -> RowSelection {
+        let scene = selection.scene().map(str::to_owned);
+        if let Some(((project, bundle), was)) = self.project.as_ref().zip(scene).zip(version) {
+            let since = project.nodes_since(&bundle, was);
+            if waits(project, &bundle, &since) {
+                selection.parts.clear();
+            }
+            selection.parts = followed(&since, &selection.parts);
+        }
+        selection
+    }
+
     /// The version of its scene the parts selected are of.
     pub(crate) fn selected_in(&self) -> Option<SceneVersion> {
         let (project, bundle) = (self.project.as_ref()?, self.selection.scene()?);
@@ -129,10 +147,7 @@ impl Editor {
                 places.selection = Some((bundle, was));
                 return;
             }
-            let parts = &mut self.selection.parts;
-            *parts = (parts.iter())
-                .filter_map(|part| follow(&since, part))
-                .collect();
+            self.selection.parts = followed(&since, &self.selection.parts);
         }
         places.selection = Some((bundle, now));
     }
@@ -282,6 +297,11 @@ impl Editor {
 /// nothing leads to from where it was, as one moved to another file, is never told of.
 fn waits(project: &Project, bundle: &str, since: &NodesSince) -> bool {
     matches!(since, NodesSince::Unknown) && project.matches_nodes(bundle)
+}
+
+/// Where `rows` of the scene list stand now, without those that are gone.
+fn followed(since: &NodesSince, rows: &[String]) -> Vec<String> {
+    (rows.iter()).filter_map(|row| follow(since, row)).collect()
 }
 
 /// The row of the scene list `row` is now: a node by its pointer, or one of the rows told by a node's.

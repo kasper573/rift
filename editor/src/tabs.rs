@@ -447,6 +447,18 @@ impl PageTabs {
         self.tabs.get(self.front).map(PageTab::page)
     }
 
+    /// The page of the scene at `bundle` that a tab shows, or showed before the one it shows, with
+    /// what was selected on it last and the version of the scene that is of.
+    pub(crate) fn showing_scene(
+        &self,
+        bundle: &str,
+    ) -> Option<(&EditorPage, &RowSelection, Option<SceneVersion>)> {
+        let shown = self.tabs.iter().map(|tab| &tab.shown);
+        let left = self.tabs.iter().filter_map(|tab| tab.before.as_ref());
+        let stop = (shown.chain(left)).find(|stop| stop.page.scene() == Some(bundle))?;
+        Some((&stop.page, &stop.selection, stop.selected_in))
+    }
+
     /// The page the tab in front showed before the one it shows, which that one was opened from.
     pub(crate) fn came_from(&self) -> Option<&EditorPage> {
         let tab = self.tabs.get(self.front)?;

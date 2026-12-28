@@ -589,7 +589,8 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
         drawing.down = frame.press_ground(ui).map(|ground| (ground, storey));
     }
     let down = drawing.down;
-    if !ui.input(|input| input.pointer.primary_down()) {
+    let is_down = ui.input(|input| input.pointer.primary_down());
+    if !is_down {
         drawing.down = None;
     }
     if response.drag_started_by(primary)
@@ -599,9 +600,9 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     {
         drawing.press = Some(at(ground));
         drawing.stroke = vec![at(ground)];
-    } else if response.dragged_by(primary)
-        && let Some(ground) = frame.drag_ground()
+    } else if is_down
         && drawing.press.is_some()
+        && let Some(ground) = frame.drag_ground()
         && drawing
             .stroke
             .last()
@@ -609,9 +610,7 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     {
         drawing.stroke.push(ground);
     }
-    if response.drag_stopped_by(primary)
-        && let Some(from) = drawing.press.take()
-    {
+    if !is_down && let Some(from) = drawing.press.take() {
         let to = frame.drag_ground().map_or(from, at);
         let stroke = std::mem::take(&mut drawing.stroke);
         laid = Some(match kind.drag(steps) {
@@ -771,7 +770,7 @@ fn lay_now(
     let within = match LaysWithin::of(editor, frame, &laying.card, laying.inside.as_ref()) {
         Ok(within) if frame.is_of_files(editor) => within,
         Err(Unplaced::Gone) => {
-            laid_nothing(editor, view_key);
+            editor.views.area.view_mut(view_key).laid_nothing();
             return Ok(());
         }
         _ => return Err(Box::new(laying)),
@@ -832,15 +831,9 @@ fn lay_now(
         }
     };
     if !is_laid {
-        laid_nothing(editor, view_key);
+        editor.views.area.view_mut(view_key).laid_nothing();
     }
     Ok(())
-}
-
-/// Takes in that a gesture laid nothing: what takes it back finds nothing of it to take.
-fn laid_nothing(editor: &mut Editor, view_key: &str) {
-    let view = editor.views.area.view_mut(view_key);
-    view.taking_back = view.taking_back.saturating_sub(1);
 }
 
 /// The size a click of the card of `kind` held in a view lays, for what has an extent.
@@ -984,7 +977,7 @@ pub fn apply(
             return false;
         }
     }
-    editor.apply(edit)
+    editor.apply_in(bundle, edit)
 }
 
 /// As [`apply`], once where the warp among `changes` comes out is looked for.

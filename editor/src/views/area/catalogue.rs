@@ -228,11 +228,11 @@ pub fn keep(editor: &mut Editor, slot: usize) {
     editor.remember(|game| game.hotbar.keep(slot));
 }
 
-/// Picks `card` up in the view at `view_key`: the drag in hand is dropped, the drawer of every
-/// card closes.
+/// Picks `card` up in the view at `view_key`: the gesture in hand is let go of, the drawer of
+/// every card closes.
 pub fn arm(editor: &mut Editor, view_key: &str, card: Armed) {
     let view = editor.views.area.view_mut(view_key);
-    view.cancel_gesture();
+    view.let_go();
     view.drawing.arm(card);
     view.catalogue.browse_all = false;
 }

@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
 use editor::app::Editor;
+use editor::project::RowSelection;
+use editor::project::watch::FolderChange;
+use editor::tabs::{EditorPage, page_in_front};
 use editor::views::area::brush::{
     Brush, HeldStroke, LARGEST_RADIUS, PaintMask, PlayedOn, SculptMode, Stroke, StrokeKind, commit,
 };
@@ -8,6 +11,7 @@ use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind};
 use editor::views::area::liquid::{Flood, OpenSides};
 use editor::views::area::{catalogue, contours, nodes, view_key};
+use engine::core::content::ContentFile;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, TileKey};
 use engine::core::math::Pos;
 use engine::core::units::{Degrees, Meters};
@@ -21,6 +25,10 @@ use ui::egui;
 use crate::support::{self, Frames, Window, area};
 
 const STONE: &str = "stone";
+
+fn wide_open() -> Game {
+    support::game().area(support::AREA, &Map::open(32, 32), json!([]))
+}
 
 fn game_with_a_stone() -> Game {
     support::game().prop(STONE, box_footprint(1.0, 1.0))
@@ -245,6 +253,305 @@ fn strokes_made_one_right_after_another_each_land_as_a_step() {
         before + 2,
         "every stroke lands, each a step of its own"
     );
+}
+
+/// A stroke is the button's that began it: whatever comes between it and the button let go, what
+/// the brush painted is written as one step, which undo takes back.
+#[test]
+fn a_stroke_lands_whatever_comes_between_it_and_the_button_let_go() {
+    type Between = fn(&mut Editor, &mut Window, egui::Pos2);
+    let cases: [(&str, Between, bool); 3] = [
+        (
+            "the other button pressed",
+            |editor, window, at| {
+                for pressed in [true, false] {
+                    window.pass(editor, button(at, egui::PointerButton::Secondary, pressed));
+                }
+            },
+            true,
+        ),
+        (
+            "another page opened",
+            |editor, window, _| {
+                editor.open_page(EditorPage::Help);
+                window.pass(editor, Vec::new());
+            },
+            false,
+        ),
+        (
+            "another card taken up",
+            |editor, _, _| {
+                let stone = Armed::File(path("prop", STONE));
+                catalogue::arm(editor, &view_key(&area()), stone);
+            },
+            false,
+        ),
+    ];
+    for (what, between, paints_on) in cases {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut editor = support::open(wide_open().prop(STONE, box_footprint(1.0, 1.0)), &scratch);
+        editor.open_path(&area());
+        let mut window = Window::new(1600.0);
+        let stage = window.told(&mut editor).stage.expect("the stage is told");
+        let from = stage.rect.center();
+        let to = from + egui::vec2(200.0, 0.0);
+        let mut ground_at = |editor: &mut Editor, at| {
+            window.frame(editor, vec![egui::Event::PointerMoved(at)]);
+            let stage = window.told(editor).stage.expect("the stage is told");
+            stage.pointer.expect("the pointer is over the ground")
+        };
+        let [began, ended] = [from, to].map(|at| ground_at(&mut editor, at));
+        let flat = [began, ended].map(|at| height(&terrain(&editor), at));
+        let steps = |editor: &Editor| editor.project.as_ref().map(|open| open.history.applied());
+        let before = steps(&editor).expect("a project");
+
+        let near = raise_from(&mut editor, &mut window, from);
+        between(&mut editor, &mut window, near);
+        window.pass(&mut editor, vec![egui::Event::PointerMoved(to)]);
+        window.pass(&mut editor, Vec::new());
+        let_go(&mut editor, &mut window, to);
+        assert_eq!(steps(&editor), Some(before + 1), "{what}: one step");
+        let painted = terrain(&editor);
+        assert!(
+            height(&painted, began) > flat[0],
+            "{what}: what was painted is written"
+        );
+        assert_eq!(
+            height(&painted, ended) > flat[1],
+            paints_on,
+            "{what}: the brush goes on only while the stroke is still its button's"
+        );
+
+        editor.undo();
+        support::settled(&mut editor);
+        assert_eq!(steps(&editor), Some(before), "{what}: one step back");
+        assert_eq!(
+            [began, ended].map(|at| height(&terrain(&editor), at)),
+            flat,
+            "{what}: the ground is as it was"
+        );
+        assert_eq!(
+            page_in_front(&editor),
+            Some(EditorPage::Area { key: area() }),
+            "{what}: undo leads to where it was painted"
+        );
+    }
+}
+
+/// Going back over a stroke laid once its page was left selects what was selected there, wherever
+/// that stands by then.
+#[test]
+fn undoing_a_stroke_laid_out_of_sight_selects_what_was_selected_on_its_page() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let stones = [5.0, 25.0].map(
+        |x| json!({ "type": "thing", "prop": path("prop", STONE), "at": { "x": x, "y": 28.0 } }),
+    );
+    let game = support::game().prop(STONE, box_footprint(1.0, 1.0)).area(
+        support::AREA,
+        &Map::open(32, 32),
+        json!(stones),
+    );
+    let mut editor = support::open(game, &scratch);
+    editor.open_path(&area());
+    let mut window = Window::new(1600.0);
+    let stage = window.told(&mut editor).stage.expect("the stage is told");
+    raise_from(&mut editor, &mut window, stage.rect.center());
+    let selected = |node: &str| RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
+    editor.selection = selected("/1");
+
+    editor.open_page(EditorPage::Help);
+    let removed = nodes::change_scene(&mut editor, &area(), |scene| {
+        nodes::restructure(scene, |tree| tree.remove(&["/0".to_owned()]));
+        Some("Take the first away".to_owned())
+    });
+    assert!(removed, "{}", support::told(&editor));
+    let_go(&mut editor, &mut window, stage.rect.center());
+    let last = |editor: &Editor| {
+        let steps = editor.project.as_ref().expect("a project").history.steps();
+        steps.last().expect("a step").label.clone()
+    };
+    assert_ne!(last(&editor), "Take the first away", "the stroke is laid");
+
+    editor.undo();
+    support::settled(&mut editor);
+    assert_eq!(
+        page_in_front(&editor),
+        Some(EditorPage::Area { key: area() })
+    );
+    assert_eq!(
+        editor.selection,
+        selected("/0"),
+        "the stone selected is the first now"
+    );
+}
+
+/// A game closed right after a stroke holds it when it is opened again.
+#[test]
+fn a_stroke_still_being_laid_as_the_game_closes_is_written_first() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(wide_open(), &scratch);
+    editor.open_path(&area());
+    let mut window = Window::new(1600.0);
+    let hill = Pos::new(16.0, 16.0);
+    let flat = height(&terrain(&editor), hill);
+    let game = support::game_name(&scratch.path().join("game"));
+    window.click(&mut editor, &game);
+    let close = window
+        .frame(&mut editor, Vec::new())
+        .leftmost("Close this game");
+    let mut raises = HeldStroke::new(StrokeKind::Sculpt(SculptMode::Raise));
+    raises.dab(&Brush::default(), hill, 0.5);
+    raises.end();
+    let view = editor.views.area.view_mut(&view_key(&area()));
+    view.held_strokes.push_back(raises);
+    for events in support::click(close) {
+        window.pass(&mut editor, events);
+    }
+    support::come(&editor.work.clone(), "the game closed", || {
+        window.pass(&mut editor, Vec::new());
+        editor.poll_project();
+        editor.poll_busy();
+        editor.project.is_none().then_some(())
+    });
+    let reopened = support::reopen(&scratch);
+    assert!(height(&terrain(&reopened), hill) > flat);
+}
+
+/// Undone while the brush is still on it, a stroke is what is taken back, whole, and not the step
+/// before it; redone, it lies again.
+#[test]
+fn undo_in_the_middle_of_a_stroke_takes_that_stroke_back() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(wide_open(), &scratch);
+    let mut window = Window::new(1600.0);
+    let far = Pos::new(3.0, 3.0);
+    raise_a_step(&mut editor, far);
+    let (stage, middle) = stage_middle(&mut editor, &mut window);
+    let before = [far, middle].map(|at| height(&terrain(&editor), at));
+    let steps = |editor: &Editor| editor.project.as_ref().map(|open| open.history.applied());
+
+    let near = raise_from(&mut editor, &mut window, stage);
+    editor.undo();
+    let to = near + egui::vec2(12.0, 0.0);
+    window.pass(&mut editor, vec![egui::Event::PointerMoved(to)]);
+    let_go(&mut editor, &mut window, to);
+    assert_eq!(steps(&editor), Some(1), "the step before it stands");
+    let now = [far, middle].map(|at| height(&terrain(&editor), at));
+    assert_eq!(now, before);
+
+    editor.redo();
+    support::settled(&mut editor);
+    assert_eq!(steps(&editor), Some(2));
+    assert!(height(&terrain(&editor), middle) > before[1]);
+}
+
+/// What another program saves of the ground while the brush is on it stays: the stroke writes what
+/// it painted over it, and nothing else.
+#[test]
+fn a_stroke_lands_on_the_ground_the_files_hold_by_the_time_it_is_written() {
+    let far = Pos::new(3.0, 3.0);
+    for is_saved in [true, false] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut editor = support::open(wide_open(), &scratch);
+        let mut window = Window::new(1600.0);
+        let flat = height(&terrain(&editor), far);
+        raise_a_step(&mut editor, far);
+        let raised = height(&terrain(&editor), far);
+        let project = editor.project.as_ref().expect("a project");
+        let step = project.history.steps().last().expect("a step");
+        let tiles = step
+            .after
+            .iter()
+            .filter(|after| after.file.ends_with(".png"));
+        let saved: Vec<_> = tiles
+            .map(|tile| (tile.file.clone(), project.files.get(&tile.file)))
+            .collect();
+        if is_saved {
+            editor.undo();
+        }
+        support::written(&mut editor);
+        let (stage, middle) = stage_middle(&mut editor, &mut window);
+        let below = height(&terrain(&editor), middle);
+
+        let near = raise_from(&mut editor, &mut window, stage);
+        window.pass(&mut editor, Vec::new());
+        for (file, bytes) in &saved {
+            let on_disk = scratch.path().join("game").join(file);
+            if is_saved {
+                std::fs::create_dir_all(on_disk.parent().expect("a folder")).expect("made");
+                std::fs::write(on_disk, bytes.as_ref().expect("its bytes")).expect("saved");
+            } else {
+                std::fs::remove_file(on_disk).expect("removed");
+            }
+        }
+        let changed = saved.iter().map(|(file, _)| file.clone()).collect();
+        let project = editor.project.as_mut().expect("a project");
+        project.outside_changes(FolderChange::Files(changed));
+        window.pass(&mut editor, Vec::new());
+        let_go(&mut editor, &mut window, near);
+
+        let theirs = if is_saved { raised } else { flat };
+        let now = terrain(&editor);
+        assert_eq!(height(&now, far), theirs, "saved: {is_saved}");
+        assert!(height(&now, middle) > below, "saved: {is_saved}");
+        support::written(&mut editor);
+        editor.undo();
+        support::settled(&mut editor);
+        let now = [far, middle].map(|at| height(&terrain(&editor), at));
+        assert_eq!(now, [theirs, below], "saved: {is_saved}: one step back");
+    }
+}
+
+/// Raises the ground at `at` by a stroke of its own.
+fn raise_a_step(editor: &mut Editor, at: Pos<Meters>) {
+    let raise = StrokeKind::Sculpt(SculptMode::Raise);
+    let on = played_on(editor);
+    let mut stroke =
+        Stroke::begin(&Work::default(), &terrain(editor), on, raise).expect("a stroke");
+    laid(&mut stroke, &Brush::default(), at, 0.5);
+    commit(editor, &area(), stroke);
+    support::settled(editor);
+}
+
+/// The middle of the stage of the area's page, and the ground there.
+fn stage_middle(editor: &mut Editor, window: &mut Window) -> (egui::Pos2, Pos<Meters>) {
+    editor.open_path(&area());
+    let stage = window.told(editor).stage.expect("the stage is told");
+    let middle = stage.rect.center();
+    window.frame(editor, vec![egui::Event::PointerMoved(middle)]);
+    let stage = window.told(editor).stage.expect("the stage is told");
+    let ground = stage.pointer.expect("the pointer is over the ground");
+    (middle, ground)
+}
+
+/// Begins to raise the ground at `from` by hand: where the pointer is then, its button down.
+fn raise_from(editor: &mut Editor, window: &mut Window, from: egui::Pos2) -> egui::Pos2 {
+    catalogue::arm(editor, &view_key(&area()), Armed::Shape);
+    let near = from + egui::vec2(12.0, 0.0);
+    window.pass(editor, vec![egui::Event::PointerMoved(from)]);
+    window.pass(editor, button(from, egui::PointerButton::Primary, true));
+    window.pass(editor, vec![egui::Event::PointerMoved(near)]);
+    near
+}
+
+/// Lets go of the button at `at`, and has all that was painted with it reach the files.
+fn let_go(editor: &mut Editor, window: &mut Window, at: egui::Pos2) {
+    window.pass(editor, button(at, egui::PointerButton::Primary, false));
+    support::come(&editor.work.clone(), "the stroke laid", || {
+        window.pass(editor, Vec::new());
+        let view = editor.views.area.view(&view_key(&area()));
+        (!view.laying()).then_some(())
+    });
+    support::settled(editor);
+}
+
+fn button(at: egui::Pos2, button: egui::PointerButton, pressed: bool) -> Vec<egui::Event> {
+    vec![egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }]
 }
 
 #[test]

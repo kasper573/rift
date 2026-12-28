@@ -68,8 +68,9 @@ fn going(editor: &mut Editor, ui: &mut Ui) {
     }
     ui.add_space(6.0);
     let hint = |does: &str, key: EditorKey| format!("{does} ({})", key.name());
-    let (undoable, redoable) = history::steps_either_way(editor);
-    if controls::tool(ui, Mark::Undo, &hint("Undo", EditorKey::Undo), undoable > 0).clicked() {
+    let (steps, redoable) = history::steps_either_way(editor);
+    let undoable = steps > 0 || editor.views.area.laying_last().is_some();
+    if controls::tool(ui, Mark::Undo, &hint("Undo", EditorKey::Undo), undoable).clicked() {
         editor.undo();
     }
     if controls::tool(ui, Mark::Redo, &hint("Redo", EditorKey::Redo), redoable > 0).clicked() {

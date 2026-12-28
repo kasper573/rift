@@ -4,7 +4,7 @@
 //! up. A brush edits the level of the ground its size fits: a small one the finest, and each one
 //! twice as wide the level above, so a continent is shaped in as few samples as a hill is.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -172,10 +172,13 @@ pub struct Stroke {
     /// Where the stroke's first dab fell, or the first point of the outline it fills.
     began: Option<Pos<Meters>>,
     pub what: StrokeKind,
-    /// The dabs not yet laid, in the order the brush made them.
-    waiting: VecDeque<Dab>,
-    /// The last dab the brush made, and the last laid on the ground shown.
-    last: Option<DabNumber>,
+    /// The ground it is laid on, as the files held it when it began, or began again.
+    under: GroundUnder,
+    /// All the dabs of it, in the order the brush made them, and how many of them are laid or
+    /// being laid.
+    dabs: Vec<Dab>,
+    begun: usize,
+    /// The last dab laid on the ground shown.
     laid: Option<DabNumber>,
     /// The run of dabs being laid on the view's task threads, over the ground as it stood, with
     /// the ground it plays as then.
@@ -188,12 +191,54 @@ pub struct Stroke {
     pub work: Work,
 }
 
+/// What of an area a stroke is laid on.
+struct GroundUnder {
+    heights: Heightfield,
+    paint: PaintMap,
+    liquid: LiquidSurface,
+    liquid_map: LiquidMap,
+    terrains: Numbered<TerrainId>,
+    liquids: Numbered<LiquidId>,
+    /// The area last found to have the same.
+    same_in: Option<Arc<AreaDef>>,
+}
+
+impl GroundUnder {
+    fn of(area: &AreaDef) -> GroundUnder {
+        GroundUnder {
+            heights: area.heights.clone(),
+            paint: area.paint.clone(),
+            liquid: area.liquid.clone(),
+            liquid_map: area.liquid_map.clone(),
+            terrains: area.terrains.clone(),
+            liquids: area.liquids.clone(),
+            same_in: None,
+        }
+    }
+
+    fn is_of(&mut self, area: &Arc<AreaDef>) -> bool {
+        if (self.same_in.as_ref()).is_some_and(|same| Arc::ptr_eq(same, area)) {
+            return true;
+        }
+        let is_same = self.terrains == area.terrains
+            && self.liquids == area.liquids
+            && self.heights.says_as(&area.heights)
+            && self.paint.says_as(&area.paint)
+            && self.liquid.says_as(&area.liquid)
+            && self.liquid_map.says_as(&area.liquid_map);
+        if is_same {
+            self.same_in = Some(area.clone());
+        }
+        is_same
+    }
+}
+
 /// A stroke of the brush before it is laid on the ground: what it lays, as the kind armed and
 /// the keys held when it began said, its dabs, in the order the brush made them, and whether it
 /// has ended.
 pub struct HeldStroke {
     pub what: StrokeKind,
-    dabs: VecDeque<Dab>,
+    dabs: Vec<Dab>,
     ended: bool,
 }
 
@@ -212,7 +257,7 @@ impl HeldStroke {
     pub fn new(what: StrokeKind) -> HeldStroke {
         HeldStroke {
             what,
-            dabs: VecDeque::new(),
+            dabs: Vec::new(),
             ended: false,
         }
     }
@@ -227,7 +272,7 @@ impl HeldStroke {
 
     /// Adds the brush at `at` for `seconds` of stroke.
     pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32) {
-        self.dabs.push_back(Dab {
+        self.dabs.push(Dab {
             number: DabNumber::next(),
             brush: *brush,
             at,
@@ -238,7 +283,7 @@ impl HeldStroke {
 
     /// Adds the whole of `outline`, laid at once as the brush lays what it covers.
     pub fn fill(&mut self, brush: &Brush, outline: Vec<Pos<Meters>>) {
-        self.dabs.push_back(Dab {
+        self.dabs.push(Dab {
             number: DabNumber::next(),
             brush: *brush,
             at: Rect::from_points(outline.iter().copied()).center(),
@@ -259,7 +304,7 @@ impl HeldStroke {
 
     /// The last dab the brush made of it.
     pub fn last_dab(&self) -> Option<DabNumber> {
-        Some(self.dabs.back()?.number)
+        Some(self.dabs.last()?.number)
     }
 
     /// The stroke on `area`, played on as `on` plays it, its dabs waiting to be laid in order;
@@ -278,8 +323,7 @@ impl HeldStroke {
             stroke.shown = last;
             stroke.shown_over = (stroke.heights.clone(), stroke.paint.clone());
         }
-        stroke.last = self.last_dab();
-        stroke.waiting = self.dabs;
+        stroke.dabs = self.dabs;
         stroke.ended = self.ended;
         Some(stroke)
     }
@@ -412,8 +456,9 @@ impl Stroke {
             liquids,
             revision: next_revision(),
             what,
-            waiting: VecDeque::new(),
-            last: None,
+            under: GroundUnder::of(area),
+            dabs: Vec::new(),
+            begun: 0,
             laid: None,
             laying: None,
             reads: GroundReads::default(),
@@ -427,15 +472,39 @@ impl Stroke {
     /// Adds the brush at `at` for `seconds` of stroke, laid once the ground under it is read,
     /// after every dab before it.
     pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32) {
-        let number = DabNumber::next();
-        self.waiting.push_back(Dab {
-            number,
+        self.dabs.push(Dab {
+            number: DabNumber::next(),
             brush: *brush,
             at,
             seconds,
             fill: None,
         });
-        self.last = Some(number);
+    }
+
+    /// Whether `area` is what it was laid on: its ground reads as it did when the stroke began, so
+    /// what the stroke made of it is all it changes.
+    pub(super) fn stands_on(&mut self, area: &Arc<AreaDef>) -> bool {
+        self.under.is_of(area)
+    }
+
+    /// Lays it anew on the ground of `area`, played on as `on` plays it, which no longer reads as
+    /// what it was laid on: every dab of it once more, in order. The view goes on showing it as it
+    /// was laid until they are. Whether `area` has room for the terrain or liquid it lays.
+    pub(super) fn begin_again(&mut self, area: &AreaDef, on: Arc<PlayedOn>) -> bool {
+        let was_shown = self.terrain().is_named_as_in(&on.content);
+        let Some(anew) = Stroke::begin(&self.work, area, on, self.what) else {
+            return false;
+        };
+        let before = std::mem::replace(self, anew);
+        self.dabs = before.dabs;
+        self.ended = before.ended;
+        if was_shown {
+            self.shown = before.shown;
+            self.shown_over = before.shown_over;
+            self.laid = before.laid;
+            self.revision = before.revision;
+        }
+        true
     }
 
     /// Lays the dabs waiting, in order, as far as the ground under them is read, on the view's
@@ -464,14 +533,15 @@ impl Stroke {
             self.revision = next_revision();
         }
         let mut ready = Vec::new();
-        while let Some(dab) = self.waiting.front().cloned() {
+        while let Some(dab) = self.dabs.get(self.begun).cloned() {
             if !self.read_under(&dab) {
                 break;
             }
-            ready.extend(self.waiting.pop_front());
+            ready.push(dab);
+            self.begun += 1;
         }
         let Some(first) = ready.first() else {
-            return self.waiting.is_empty();
+            return self.begun == self.dabs.len();
         };
         self.began.get_or_insert_with(|| {
             (first.fill.as_ref())
@@ -512,7 +582,7 @@ impl Stroke {
 
     /// The last dab the brush made of it.
     pub fn last_dab(&self) -> Option<DabNumber> {
-        self.last
+        Some(self.dabs.last()?.number)
     }
 
     /// How much memory the ground it shows keeps for as long as it is kept.
@@ -555,7 +625,7 @@ impl Stroke {
 
     /// Whether the stroke has ended and every dab of it is laid, so it is whole.
     pub fn is_whole(&self) -> bool {
-        self.ended && self.waiting.is_empty() && self.laying.is_none()
+        self.ended && self.begun == self.dabs.len() && self.laying.is_none()
     }
 
     /// Why the ground takes nothing of what the stroke lays: none where it takes it.
@@ -1271,13 +1341,13 @@ fn meters(value: GroundHeight) -> f64 {
 
 /// Writes the stroke's terrain into the area at `bundle` as one step, made here and now: what its
 /// files hold is encoded once something reads them, off the frame, and the area's view shows the
-/// stroke until the content follows.
-pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
+/// stroke until the content follows. Whether it made one.
+pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) -> bool {
     let Some(nodes::SceneBundle::Area(before)) = nodes::bundle_of(editor, bundle) else {
-        return;
+        return false;
     };
     let Some(project) = editor.project.as_ref() else {
-        return;
+        return false;
     };
     let mut area = (*before).clone();
     let reader = project.reader();
@@ -1342,13 +1412,14 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
     });
     if let Err(error) = written {
         editor.warn(format!("{here} does not write: {error}"));
-        return;
+        return false;
     }
-    if !editor.apply(edit) {
-        return;
+    let before = project.files.step();
+    if !editor.apply_in(bundle, edit) {
+        return false;
     }
     let Some(project) = editor.project.as_ref() else {
-        return;
+        return false;
     };
     let (step, held) = (project.files.step(), project.files_held(bundle));
     let view = editor.views.area.view_mut(&super::view_key(bundle));
@@ -1359,6 +1430,7 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
         step,
         is_all: true,
     });
+    step != before
 }
 
 fn title(word: &str) -> String {

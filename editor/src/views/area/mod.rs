@@ -338,6 +338,42 @@ impl AreaViewState {
             || self.held_strokes.iter().any(HeldStroke::ended)
     }
 
+    /// Whether the brush is making a stroke: the button that began it is still down.
+    pub fn paints(&self) -> bool {
+        self.stroke.as_ref().is_some_and(|stroke| !stroke.ended())
+            || self.held_strokes.iter().any(|held| !held.ended())
+    }
+
+    /// Adds the brush at `at` for `seconds` to the stroke it is making.
+    fn dab(&mut self, at: Pos<Meters>, seconds: f32) {
+        if let Some(stroke) = self.stroke.as_mut().filter(|stroke| !stroke.ended()) {
+            stroke.dab(&self.brush, at, seconds);
+        } else if let Some(held) = self.held_strokes.iter_mut().find(|held| !held.ended()) {
+            held.dab(&self.brush, at, seconds);
+        }
+    }
+
+    /// Ends the stroke the brush is making, which is written once it is laid.
+    pub(crate) fn end_stroke(&mut self) {
+        if let Some(stroke) = &mut self.stroke {
+            stroke.end();
+        }
+        self.held_strokes.iter_mut().for_each(HeldStroke::end);
+    }
+
+    /// Lets go of all that is still to be laid.
+    fn drop_laying(&mut self) {
+        self.laying.clear();
+        self.stroke = None;
+        self.held_strokes.clear();
+        self.taking_back = 0;
+    }
+
+    /// Takes in that what was to be laid made no step, so there is nothing of it to take back.
+    fn laid_nothing(&mut self) {
+        self.taking_back = self.taking_back.saturating_sub(1);
+    }
+
     fn new(bundle: &str) -> AreaViewState {
         AreaViewState {
             bundle: bundle.to_owned(),
@@ -351,10 +387,10 @@ impl AreaViewState {
             .held(self.shown_spell.map_or(0, HeldPlace::place))
     }
 
-    /// Puts the card down and drops the gesture in hand: the stage selects again.
+    /// Puts the card down and lets go of the gesture in hand: the stage selects again.
     pub(crate) fn select_mode(&mut self) {
         self.drawing.disarm();
-        self.cancel_gesture();
+        self.let_go();
     }
 
     /// Whether a card is held, so the stage draws in place of selecting.
@@ -417,16 +453,25 @@ impl AreaViewState {
         }
     }
 
-    pub(crate) fn cancel_gesture(&mut self) -> bool {
+    /// Lets go of the gesture in hand, as another is taken up in its place: what the brush has
+    /// painted stays, and what is only shown is dropped. Whether there was anything to drop.
+    pub(crate) fn let_go(&mut self) -> bool {
+        self.end_stroke();
         // What the card in hand would fill is no gesture: it shows by itself wherever the pointer
         // rests.
         self.liquid.cancel();
         std::mem::take(&mut self.picks_back_to)
             | self.drag.take().is_some()
             | self.drawing.drop_gesture()
-            | !std::mem::take(&mut self.laying).is_empty()
-            | self.stroke.take().is_some()
-            | !std::mem::take(&mut self.held_strokes).is_empty()
+    }
+
+    /// Drops the gesture in hand and the stroke the brush is making: whether there was one. What
+    /// was laid before stays, though it may still be on its way into the files.
+    pub(crate) fn cancel_gesture(&mut self) -> bool {
+        let painted = self.paints();
+        self.stroke.take_if(|stroke| !stroke.ended());
+        self.held_strokes.retain(HeldStroke::ended);
+        self.let_go() | painted
     }
 }
 
@@ -467,11 +512,25 @@ impl AreaViews {
         self.active = None;
     }
 
+    /// Ends every stroke the brush is making.
+    pub(crate) fn end_strokes(&mut self) {
+        self.views.values_mut().for_each(AreaViewState::end_stroke);
+    }
+
+    /// The view the brush is making a stroke in, or whose last stroke or gesture is still on its
+    /// way into the files: what was done last, though no step holds it yet.
+    pub(crate) fn laying_last(&mut self) -> Option<&mut AreaViewState> {
+        (self.views.values_mut()).find(|view| view.paints() || view.laying())
+    }
+
     pub(crate) fn camera_state(&self) -> Option<AreaCameraState> {
-        let bundle = self.active.as_ref()?;
+        self.camera_in(self.active.as_ref()?)
+    }
+
+    pub(crate) fn camera_in(&self, bundle: &str) -> Option<AreaCameraState> {
         let view = self.views.get(&view_key(bundle))?;
         Some(AreaCameraState {
-            bundle: bundle.clone(),
+            bundle: bundle.to_owned(),
             camera: view.camera,
         })
     }
@@ -501,6 +560,11 @@ impl AreaViews {
             view.drawing.follow(moved);
         }
     }
+}
+
+/// Goes on laying what was begun in the views this frame didn't draw.
+pub(crate) fn lay_out_of_sight(editor: &mut Editor) {
+    tools::lay_out_of_sight(editor);
 }
 
 /// The scenes the views show: those drawn since this was last told, which are in sight, and those of
@@ -619,6 +683,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     // A card is put down wherever the pointer is, on the shelf it was just picked up from too.
     let elsewhere = !keys && !interrupted && view.under_pointer.is_none();
     if elsewhere && view.draws() && ui.input(|input| EditorKey::Cancel.pressed(input)) {
+        view.cancel_gesture();
         view.select_mode();
     }
     let frame = AreaFrame {
@@ -644,6 +709,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     let overlays_began = Instant::now();
     overlay_bounds(&painter, &frame);
     shown::overlays(ui.ctx(), overlays_began.elapsed());
+    tools::lay_strokes(editor, view_key, &frame);
     let importing = height_import::holds(editor, view_key);
     if importing {
         height_import::input(editor, ui, view_key, &frame);
@@ -703,7 +769,10 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     request_viewport(editor, ui, view_key, &frame, rect);
     draw::lay_waiting(editor, view_key, &frame);
     tools::take_back_laid(editor, view_key);
-    ground_beside(editor, ui, view_key, &frame);
+    if frame.picture.area.missed_any() {
+        ui.ctx().request_repaint();
+    }
+    ground_beside(editor, view_key, &frame);
     remember_camera(editor, view_key);
 }
 
@@ -817,14 +886,12 @@ fn overlay_lights_over(painter: &egui::Painter, frame: &AreaFrame) {
 /// How dark everything outside the building the view is inside of is drawn.
 const OUTSIDE_DIM: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 110);
 
-/// Has the ground the frame found missing worked out beside the frames, one batch at a
-/// time, and the view drawn again once it is at hand.
-fn ground_beside(editor: &Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) {
+/// Has the ground the frame found missing worked out beside the frames, one batch at a time.
+fn ground_beside(editor: &Editor, view_key: &str, frame: &AreaSnapshot) {
     let area = &frame.picture.area;
     if !area.missed_any() {
         return;
     }
-    ui.ctx().request_repaint();
     let grounding = &editor.views.area.view(view_key).grounding;
     if grounding.swap(true, Ordering::AcqRel) {
         return;
@@ -2029,13 +2096,12 @@ impl AreaFrame<'_> {
             .or_else(|| self.drag_ground())
     }
 
-    /// The ground under the pointer, or under where a drag began when the pointer has left the
-    /// ground.
+    /// The ground under the pointer, also where a drag took it off the stage.
     pub(crate) fn drag_ground(&self) -> Option<Pos<Meters>> {
         self.pointer_ground.or_else(|| {
-            self.response
-                .interact_pointer_pos()
-                .and_then(|p| self.canvas.to_ground(p))
+            // Another button let go ends what is dragged, though the one dragging is still down.
+            let at = self.response.ctx.input(|i| i.pointer.interact_pos());
+            at.and_then(|at| self.canvas.to_ground(at))
         })
     }
 

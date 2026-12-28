@@ -69,7 +69,7 @@ pub(super) fn tell(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
             let view = editor.views.area.view(view_key);
             under.extend(view.ground_told.of(
                 &editor.work,
-                frame.canvas.area(),
+                (frame.made, frame.canvas.area()),
                 (&frame.content, &frame.names),
                 ground,
             ));
@@ -284,10 +284,10 @@ pub struct GroundTold {
     asking: Arc<AtomicBool>,
 }
 
-/// A point of an area's ground, as one load of the area read it.
+/// A point of the ground of the snapshot made as `made`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct GroundAsked {
-    area: usize,
+    made: u64,
     at: (u64, u64),
 }
 
@@ -295,12 +295,12 @@ impl GroundTold {
     fn of(
         &self,
         work: &Work,
-        area: &Arc<Area>,
+        (made, area): (u64, &Arc<Area>),
         (content, names): (&Content, &Arc<HashMap<String, String>>),
         ground: Pos<Meters>,
     ) -> Option<String> {
         let asked = GroundAsked {
-            area: Arc::as_ptr(area) as usize,
+            made,
             at: (ground.x.to_bits(), ground.y.to_bits()),
         };
         let answered = self

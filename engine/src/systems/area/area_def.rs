@@ -655,20 +655,26 @@ fn files_changed<T: GroundValue>(
     bundle: &str,
     spec: PartSpec,
 ) -> Vec<GroundFile> {
-    let resized = now.size() != before.size();
     let keys: BTreeSet<TileKey> = now.sources().into_iter().chain(before.sources()).collect();
-    keys.into_iter()
-        .filter(|&key| resized || now.changed(before, key))
-        .map(|key| GroundFile {
-            path: format!("{bundle}/{}", spec.named(&key.name(), "png")),
-            encode: now.says(key).then(|| {
+    let changed = keys.into_iter().filter(|&key| now.changed(before, key));
+    changed
+        .filter_map(|key| {
+            let encode: Option<Box<dyn Fn() -> Arc<[u8]> + Send + Sync>> = if !now.says(key) {
+                None
+            } else if now.stored_at(key).is_some() {
+                // The file it reads may be gone or another by the time the bytes are asked for.
+                let bytes = now.encode_tile(key)?;
+                Some(Box::new(move || bytes.clone()))
+            } else {
                 let now = now.clone();
-                let encode = move || {
-                    now.encode_tile(key)
-                        .expect("a tile changed since its file was read is held in memory")
-                };
-                Box::new(encode) as Box<dyn Fn() -> Arc<[u8]> + Send + Sync>
-            }),
+                Some(Box::new(move || {
+                    now.encode_tile(key).expect("an edit is held in memory")
+                }))
+            };
+            Some(GroundFile {
+                path: format!("{bundle}/{}", spec.named(&key.name(), "png")),
+                encode,
+            })
         })
         .collect()
 }

@@ -24,7 +24,7 @@ use super::select::{
     selected_nodes, snapped_delta,
 };
 use super::viewport::Ghost;
-use super::{AreaDrag, AreaFrame, lay, nodes, pins, shapes};
+use super::{AreaDrag, AreaFrame, AreaSnapshot, lay, nodes, pins, shapes};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
 use crate::keymap::EditorKey;
@@ -44,9 +44,21 @@ pub fn input(
     view_key: &str,
     frame: &AreaFrame,
 ) {
+    act(editor, ui, painter, view_key, frame);
+    if !ui.input(|input| input.pointer.primary_down()) {
+        editor.views.area.view_mut(view_key).end_stroke();
+    }
+}
+
+fn act(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    view_key: &str,
+    frame: &AreaFrame,
+) {
     let response = frame.response;
     let modifiers = ui.input(|i| i.modifiers);
-    lay_strokes(editor, ui, view_key, frame);
     if navigate(editor, ui, view_key, frame) {
         return;
     }
@@ -86,7 +98,7 @@ pub fn input(
             return;
         }
     }
-    if response.secondary_clicked() {
+    if response.secondary_clicked() && !editor.views.area.view(view_key).paints() {
         context_menu_at(editor, view_key, frame);
     }
     if editor.views.area.view(view_key).draws() {
@@ -236,10 +248,10 @@ pub(super) fn flood_said(name: &str, flood: &Flood) -> String {
 }
 
 /// A stroke of the card that shapes the ground or of a terrain: begun where the button goes
-/// down on the ground, applied every frame the pointer is dragged, written as one step when it
-/// comes up. A stroke begun while the bundle is read again after an edit, or while the stroke
-/// before it is laid, is held as the brush goes and laid on the bundle as it stands once it can
-/// be.
+/// down on the ground, applied every frame that button is held, whatever other is pressed
+/// meanwhile, and written as one step when it comes up. A stroke begun while the bundle is read
+/// again after an edit, or while the stroke before it is laid, is held as the brush goes and laid
+/// on the bundle as it stands once it can be.
 pub(super) fn brush_input(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -260,12 +272,23 @@ pub(super) fn brush_input(
     let Some(what) = stroke_kind(kind, take_away, view.shape, view.paint_mask) else {
         return;
     };
-    if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
+    if ui.input(|i| i.pointer.primary_down())
+        && (response.is_pointer_button_down_on() || view.paints())
+    {
         // A frame is drawn only when something changes, and a brush held still changes nothing
         // but the ground under it.
         ui.ctx().request_repaint();
     }
-    if (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
+    let painted = view.paints();
+    if painted && !ui.input(|i| i.pointer.primary_released()) {
+        if let Some(ground) = frame.drag_ground() {
+            view.dab(ground, seconds);
+        }
+        return;
+    }
+    view.end_stroke();
+    let clicked = response.clicked() && !painted;
+    if (clicked || response.drag_started_by(egui::PointerButton::Primary))
         && let Some(ground) = frame.press_ground(ui)
     {
         if let (StrokeKind::Sculpt(_), Some(holder)) = (what, ground_held(frame, ground)) {
@@ -274,31 +297,21 @@ pub(super) fn brush_input(
         }
         let mut held = HeldStroke::new(what);
         held.dab(&view.brush, ground, seconds.max(1.0 / 60.0));
+        if clicked {
+            held.end();
+        }
         view.held_strokes.push_back(held);
-    } else if response.dragged_by(egui::PointerButton::Primary)
-        && let Some(ground) = frame.drag_ground()
-    {
-        match (view.held_strokes.back_mut(), &mut view.stroke) {
-            (Some(held), _) if !held.ended() => held.dab(&view.brush, ground, seconds),
-            (None, Some(stroke)) if !stroke.ended() => {
-                stroke.dab(&view.brush, ground, seconds);
-            }
-            _ => {}
+        if let Some(armed) = view.drawing.armed().cloned() {
+            super::catalogue::used(editor, armed);
         }
-    }
-    if response.drag_stopped_by(egui::PointerButton::Primary) || response.clicked() {
-        match (view.held_strokes.back_mut(), &mut view.stroke) {
-            (Some(held), _) => held.end(),
-            (None, Some(stroke)) => stroke.end(),
-            (None, None) => {}
-        }
-        ui.ctx().request_repaint();
     }
 }
 
 /// Goes on laying the strokes begun, in order: the first held once the bundle stands as the
-/// stroke before it left it, and each written as one step once it is whole.
-fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) {
+/// stroke before it left it, and each written as one step once it is whole. One under which the
+/// files' ground changes is laid anew on what they hold now, so it writes over nothing but what it
+/// painted.
+pub(super) fn lay_strokes(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) {
     let work = editor.work.clone();
     let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
         return;
@@ -306,22 +319,17 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
     let view = editor.views.area.view_mut(view_key);
     if view.stroke.is_none()
         && !frame.behind
+        && !view.held_strokes.is_empty()
+        && let Some(on) = PlayedOn::of(frame)
         && let Some(held) = view.held_strokes.pop_front()
     {
-        let Some(on) = PlayedOn::of(frame) else {
-            return;
-        };
         let files = editor.project.as_ref().map(|project| project.files.step());
         let last = (view.written.as_ref())
             .filter(|written| written.is_all && Some(written.step) == files)
             .filter(|written| written.terrain.is_named_as_in(&frame.content))
             .map(|written| written.terrain.ground.clone());
         let Some(stroke) = held.begin(&work, &area, Arc::new(on), last) else {
-            view.held_strokes.clear();
-            editor.warn(format!(
-                "{} already names every terrain or liquid it can; lay one it has",
-                frame.called(&frame.bundle)
-            ));
+            has_no_room(editor, view_key, frame);
             return;
         };
         // Begun before the game is brought to the files, it begins on the ground of older ones.
@@ -334,29 +342,84 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
         view.stroke = Some(stroke);
     }
     let Some(stroke) = &mut view.stroke else {
-        if !view.held_strokes.is_empty() {
-            ui.ctx().request_repaint();
-        }
         return;
     };
-    if !stroke.lay() {
-        ui.ctx().request_repaint();
-    } else if stroke.is_whole()
+    let is_on_files = !frame.behind && stroke.stands_on(&area);
+    if !frame.behind
+        && !is_on_files
+        && let Some(on) = PlayedOn::of(frame)
+        && !stroke.begin_again(&area, Arc::new(on))
+    {
+        view.stroke = None;
+        has_no_room(editor, view_key, frame);
+        return;
+    }
+    if stroke.lay()
+        && is_on_files
+        && stroke.is_whole()
         // What the editor waits on may still change what the stroke is written into.
         && !editor.busy.is_busy()
         && let Some(stroke) = view.stroke.take()
     {
-        if let Some(Refused(why)) = stroke.refused().cloned() {
-            view.taking_back = view.taking_back.saturating_sub(1);
-            editor.warn(why);
-            return;
-        }
-        let armed = view.drawing.armed().cloned();
-        super::brush::commit(editor, &frame.bundle, stroke);
-        if let Some(armed) = armed {
-            super::catalogue::used(editor, armed);
+        let is_written = match stroke.refused().cloned() {
+            Some(Refused(why)) => {
+                editor.warn(why);
+                false
+            }
+            None => super::brush::commit(editor, &frame.bundle, stroke),
+        };
+        if !is_written {
+            editor.views.area.view_mut(view_key).laid_nothing();
         }
     }
+}
+
+/// Tells that the area of `frame` can name no terrain or liquid more, so a stroke that lays one is
+/// dropped.
+fn has_no_room(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) {
+    editor.views.area.view_mut(view_key).laid_nothing();
+    editor.warn(format!(
+        "{} already names every terrain or liquid it can; lay one it has",
+        frame.called(&frame.bundle)
+    ));
+}
+
+/// Goes on laying what was begun in the views this frame didn't draw. The button that painted there
+/// is no longer theirs, so what it painted is whole, and what it only held is let go of.
+pub(super) fn lay_out_of_sight(editor: &mut Editor) {
+    let mut begun = Vec::new();
+    for view in editor.views.area.views.values_mut() {
+        if !view.asked {
+            view.end_stroke();
+            view.drag = None;
+            view.drawing.drop_gesture();
+        }
+        if view.paints() || view.laying() {
+            begun.push((view.bundle.clone(), view.asked));
+        }
+    }
+    for (bundle, is_in_sight) in begun {
+        let view_key = super::view_key(&bundle);
+        if is_unreadable(editor, &bundle) {
+            editor.views.area.view_mut(&view_key).drop_laying();
+            let name = editor.name_of(&bundle);
+            editor.warn(format!(
+                "What was just laid on {name} is lost: its files don't read any more"
+            ));
+        } else if !is_in_sight && let Some(frame) = AreaSnapshot::for_view(editor, &view_key) {
+            lay_strokes(editor, &view_key, &frame);
+            draw::lay_waiting(editor, &view_key, &frame);
+            take_back_laid(editor, &view_key);
+            super::ground_beside(editor, &view_key, &frame);
+        }
+    }
+}
+
+/// Whether the area or saved group at `bundle` is gone or no longer reads.
+fn is_unreadable(editor: &Editor, bundle: &str) -> bool {
+    let project = editor.project.as_ref();
+    project.is_some_and(|project| nodes::read_yet(project, bundle))
+        && nodes::bundle_of(editor, bundle).is_none()
 }
 
 /// Takes back what was laid while the view was still laying it, once nothing it lays waits.

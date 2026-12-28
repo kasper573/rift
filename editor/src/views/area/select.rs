@@ -483,7 +483,7 @@ pub fn pick_up_copied(editor: &mut Editor, view_key: &str) {
         return;
     };
     let view = editor.views.area.view_mut(view_key);
-    view.cancel_gesture();
+    view.let_go();
     view.drawing.arm_copied(nodes.into());
 }
 

@@ -462,6 +462,8 @@ pub struct Editor {
     pub watcher: Option<FolderWatcher>,
     /// What the game is being closed for, while edits that can't be written keep it open.
     pub(crate) closing: Option<CloseThen>,
+    /// What the game is to be closed for once all that was laid in its areas is written.
+    pub(crate) closes_once_laid: Option<CloseThen>,
     /// What the line says of a write that fails, while it does.
     write_failure: Option<String>,
     pub frame_rate: bool,
@@ -555,6 +557,7 @@ impl Editor {
             lock: None,
             watcher: None,
             closing: None,
+            closes_once_laid: None,
             write_failure: None,
             frame_rate: false,
             tabs: PageTabs::default(),
@@ -760,6 +763,7 @@ impl Editor {
         }
         self.lock = None;
         self.closing = None;
+        self.closes_once_laid = None;
         self.write_failure = None;
         self.tabs = PageTabs::default();
         self.messages = Messages::default();
@@ -769,8 +773,18 @@ impl Editor {
 
     /// Applies `edit`, telling on the line why it was refused where it was.
     pub fn apply(&mut self, edit: ContentEdit) -> bool {
+        self.apply_from(edit, self.viewpoint())
+    }
+
+    /// Applies `edit`, made in the view of the scene at `bundle`, as [`Editor::apply`] does. Going
+    /// back over it leads there, whichever page is in front by now.
+    pub(crate) fn apply_in(&mut self, bundle: &str, edit: ContentEdit) -> bool {
+        self.apply_from(edit, self.viewpoint_in(bundle))
+    }
+
+    fn apply_from(&mut self, edit: ContentEdit, viewpoint: EditViewpoint) -> bool {
         let label = edit.label.clone();
-        let applied = self.try_apply(edit);
+        let applied = self.try_apply_from(edit, viewpoint);
         if let Err(reason) = &applied {
             self.warn(format!("{label}: refused · {reason}"));
         }
@@ -782,16 +796,24 @@ impl Editor {
     /// frame can afford is applied unchecked: the load after it takes it back, and says so, when
     /// the folder doesn't load with it.
     pub fn try_apply(&mut self, edit: ContentEdit) -> Result<(), String> {
+        self.try_apply_from(edit, self.viewpoint())
+    }
+
+    fn try_apply_from(
+        &mut self,
+        edit: ContentEdit,
+        viewpoint: EditViewpoint,
+    ) -> Result<(), String> {
         if self.busy.is_busy() {
             self.when_idle(edit.label.clone(), move |editor| {
-                editor.apply(edit);
+                editor.apply_from(edit, viewpoint);
             });
             return Ok(());
         }
         if self.project.is_none() {
             return Err("no folder is open".to_owned());
         }
-        self.make(edit, self.viewpoint())
+        self.make(edit, viewpoint)
             .map_err(|refusal| self.refused(&refusal))
     }
 
@@ -801,6 +823,29 @@ impl Editor {
             page: self.tabs.in_front().cloned(),
             selection: self.selection.clone(),
             camera: self.views.camera_state(),
+        }
+    }
+
+    /// Where an edit made now in the view of the scene at `bundle` is made from.
+    fn viewpoint_in(&self, bundle: &str) -> EditViewpoint {
+        if self.tabs.in_front().and_then(EditorPage::scene) == Some(bundle) {
+            return self.viewpoint();
+        }
+        let (page, selection) = match self.tabs.showing_scene(bundle) {
+            Some((page, selection, version)) => {
+                let now = self.selected_now(selection.clone(), version);
+                (Some(page.clone()), now)
+            }
+            None => {
+                let files = self.project.as_ref().map(|project| &project.files);
+                let page = files.and_then(|files| EditorPage::of_file(files, bundle));
+                (page, RowSelection::default())
+            }
+        };
+        EditViewpoint {
+            page,
+            selection,
+            camera: self.views.area.camera_in(bundle),
         }
     }
 
@@ -850,14 +895,11 @@ impl Editor {
         said
     }
 
-    /// Takes the last step back: a stroke that is still being laid where the view in front has
-    /// one, once it is.
+    /// Takes the last step back. A stroke still being made or laid is the last there is: it ends
+    /// there, and is taken back once it is written.
     pub fn undo(&mut self) {
-        let front = self.tabs.in_front().and_then(EditorPage::scene);
-        let view = front.map(crate::views::area::view_key);
-        if let Some(view) = view.and_then(|view| self.views.area.views.get_mut(&view))
-            && view.laying()
-        {
+        if let Some(view) = self.views.area.laying_last() {
+            view.end_stroke();
             view.taking_back += 1;
             return;
         }
@@ -871,7 +913,13 @@ impl Editor {
         self.form.landing.leave();
     }
 
+    /// Makes again the step taken back last. There is none after a stroke still being made or laid,
+    /// but where that is itself to be taken back, it stays.
     pub fn redo(&mut self) {
+        if let Some(view) = self.views.area.laying_last() {
+            view.taking_back = view.taking_back.saturating_sub(1);
+            return;
+        }
         self.revisit(Travel {
             may: |project| project.history.applied() < project.history.steps().len(),
             go: Project::redo,
@@ -1193,8 +1241,10 @@ impl Editor {
     }
 
     /// Has the game the views draw be brought to the files as this frame leaves them, and hold the
-    /// scenes the views show, once they are drawn.
+    /// scenes the views show, once they are drawn, what was laid in one no longer shown laid whole.
     pub fn follow_files(&mut self) {
+        views::area::lay_out_of_sight(self);
+        shell::close_once_laid(self);
         let scenes = views::area::scenes_shown(self);
         if let Some(project) = &mut self.project {
             project.show_scenes(scenes);
