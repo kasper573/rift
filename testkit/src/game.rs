@@ -936,7 +936,7 @@ impl Game {
     pub fn tiles<T: GroundValue>(self, area: &str, spec: PartSpec, grid: &GroundGrid<T>) -> Game {
         grid.sources()
             .into_iter()
-            .filter_map(|key| Some((key, grid.encode_tile(key)?)))
+            .filter_map(|key| Some((key, grid.encode_tile(key).expect("it reads")?)))
             .fold(self, |game, (key, bytes)| {
                 game.part(
                     "area",

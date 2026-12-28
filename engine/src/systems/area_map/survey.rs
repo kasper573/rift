@@ -1840,7 +1840,8 @@ fn file_of<T: Value>(
     if let Some(hash) = grid.stored_at(key).and_then(|path| hashes.get(path)) {
         return *hash;
     }
-    blake3::hash(grid.encode_tile(key).as_deref().unwrap_or_default())
+    let encoded = grid.encode_tile(key).ok().flatten();
+    blake3::hash(encoded.as_deref().unwrap_or_default())
 }
 
 fn srgb_of(color: LinearRgba) -> [u8; 3] {

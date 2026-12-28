@@ -86,6 +86,7 @@ fn tiles_of_ground_that_do_not_meet_are_told() {
         YARD,
         &area::HEIGHT.named(&first.name(), "png"),
         (Heightfield::from_fn(size, HEIGHTS, |_, _| Meters(2.0)).encode_tile(first))
+            .expect("it reads")
             .expect("a tile")
             .to_vec(),
     );

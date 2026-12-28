@@ -43,7 +43,7 @@ pub use drawn::{BODY_REACH, DrawnBody, DrawnLiquid, DrawnLiquids, Hollow, Hollow
 pub use fall::{LiquidFalls, fall_margin};
 pub use frozen::{FreezingLiquids, WalkedLiquids, frozen_over};
 pub use grid::{
-    GroundGrid, GroundHeld, GroundWindow, HeldTiles, KeptGround, SaidTiles, TileVersion,
+    GroundGrid, GroundHeld, GroundWindow, HeldTiles, KeptGround, SaidTiles, TileEncode, TileVersion,
 };
 pub use groundwork::{
     BedPoint, Channel, GROUNDWORK_REACH, Groundwork, Groundworks, LaysGroundwork,

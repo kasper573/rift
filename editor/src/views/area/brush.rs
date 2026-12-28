@@ -1387,8 +1387,15 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) -> bool {
         lowest: relief.lowest,
         highest: relief.highest,
     };
+    let changed = match area.ground_files_changed(&before, bundle) {
+        Ok(changed) => changed,
+        Err(error) => {
+            editor.warn(format!("{here} does not write: {error}"));
+            return;
+        }
+    };
     let mut edit = ContentEdit::new(label);
-    for file in area.ground_files_changed(&before, bundle) {
+    for file in changed {
         match file.encode {
             Some(encode) => edit.write_as_is(file.path, FileBytes::later(encode)),
             None => edit.remove(file.path),

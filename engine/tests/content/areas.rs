@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use bevy::math::{DVec3, Vec2, Vec3};
 use engine::core::content::{
-    Content, ContentFolder, FileHash, FileVersion, FolderEntry, FolderReader, LoadPurpose,
-    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, gltf, load, write,
+    Content, ContentFolder, ContentProblem, FileHash, FileVersion, FolderEntry, FolderReader,
+    LoadPurpose, LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, gltf, load, write,
 };
 use engine::core::ground::{
     self as ground, Air, AirWarmth, BedPoint, DrawnBody, DrawnLiquid, DrawnLiquids, GroundGrid,
@@ -41,6 +41,7 @@ const FIRST: TileKey = TileKey {
 fn tile(heights: &Heightfield) -> Vec<u8> {
     heights
         .encode_tile(FIRST)
+        .expect("they read")
         .expect("heights that aren't flat")
         .to_vec()
 }
@@ -1889,7 +1890,10 @@ fn an_areas_heights_paint_liquids_and_rain_write_back_as_they_were_read() {
 
     let hill_area = out.path().join(path("area", "hill"));
     let written = |file: &str| std::fs::read(hill_area.join(file)).expect(file);
-    let first = |encoded: Option<Arc<[u8]>>| encoded.expect("a tile that says something").to_vec();
+    let first = |encoded: Result<Option<Arc<[u8]>>, ContentProblem>| {
+        let encoded = encoded.expect("it reads");
+        encoded.expect("a tile that says something").to_vec()
+    };
     assert_eq!(written("liquid/0_0_0.png"), first(pond.encode_tile(FIRST)));
     assert_eq!(
         written("liquid_map/0_0_0.png"),
@@ -1953,8 +1957,8 @@ fn an_areas_heights_paint_liquids_and_rain_write_back_as_they_were_read() {
         row: 0,
     };
     assert_eq!(
-        edited.encode_tile(above),
-        whole.encode_tile(above),
+        edited.encode_tile(above).expect("it reads"),
+        whole.encode_tile(above).expect("it reads"),
         "an edit writes the level above it as it would read from the whole ground"
     );
     assert!(

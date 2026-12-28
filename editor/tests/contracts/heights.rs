@@ -93,6 +93,7 @@ fn a_picture_that_cannot_be_heights_is_refused_by_name() {
         column: 0,
         row: 0,
     })
+    .expect("they read")
     .expect("a tile of heights");
     let colour = ImageBuffer::from_fn(4, 4, |x, _| Rgb([x as u8, 0, 0]));
     let holed = ImageBuffer::from_fn(4, 4, |x, _| {

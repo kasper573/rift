@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use bevy::math::{Vec2, Vec3};
 use engine::core::content::gltf::placeholder_body;
 use engine::core::content::{
-    Content, ContentFolder, ErrorPlace, FileVersion, FolderEntry, LoadPurpose, LoadReport,
-    MemoryFolder, RULES_FILE, SETTINGS_FILE,
+    Content, ContentFolder, ErrorPlace, FileVersion, FolderEntry, FolderReader, LoadPurpose,
+    LoadReport, MemoryFolder, RULES_FILE, SETTINGS_FILE, load,
 };
 use engine::core::ground::{GroundSize, PaintMap, TileKey};
 use engine::core::vfx::Stage;
@@ -330,7 +330,10 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
             .into_iter()
             .filter(|key| key.level == 0)
             .fold(game, |game, key| {
-                let bytes = paint.encode_tile(key).expect("a tile of the paint");
+                let bytes = paint
+                    .encode_tile(key)
+                    .expect("it reads")
+                    .expect("a tile of the paint");
                 game.part(
                     "area",
                     "ridge",
@@ -358,6 +361,7 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
             &format!("paint/{}.png", above.name()),
             other
                 .encode_tile(above)
+                .expect("it reads")
                 .expect("a tile of the paint")
                 .to_vec(),
         )
@@ -1452,6 +1456,47 @@ fn a_file_that_goes_while_the_game_loads_is_told_of() {
         })
         .collect();
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// A tile of the ground that no longer reads once its area is loaded is told as the area is written
+/// over ground of another size: never taken for one the area keeps no more.
+#[test]
+fn a_tile_that_no_longer_reads_is_told_as_its_area_is_resized() {
+    let of_side = |side: u32| GroundSize {
+        width: side,
+        height: side,
+    };
+    let paint = {
+        let mut paint = PaintMap::plain(of_side(64));
+        paint.put_block(0, (0, 0), 8, 8, |_, _| Some(1));
+        paint
+    };
+    let game = one_of_each().area("moor", &Map::open(64, 64), json!([]));
+    let game = game.tiles("moor", area::PAINT, &paint);
+    drop(paint);
+    let tile = format!("{}/paint/0_0_0.png", path("area", "moor"));
+    let folder = Arc::new(Going {
+        files: game.folder(),
+        going: tile.clone(),
+        left: AtomicUsize::new(usize::MAX),
+        missed: AtomicBool::new(false),
+    });
+    let content = load(
+        game.registry(),
+        folder.clone(),
+        "it did not load",
+        LoadPurpose::Play,
+        testkit::off(),
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+    let reader = FolderReader::new(game.registry(), folder.clone());
+    let moor = content.by_path::<AreaDef>(&path("area", "moor"));
+    let resized = moor.expect("the moor").get(&content).resized(of_side(48));
+    folder.left.store(0, Relaxed);
+    match reader.write(&path("area", "moor"), &resized) {
+        Ok(written) => panic!("written, less {:?}", written.removed),
+        Err(error) => assert!(error.to_string().contains(&tile), "{error}"),
+    }
 }
 
 /// The files of a game, one of which is gone once it was read so often.

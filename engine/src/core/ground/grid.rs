@@ -209,6 +209,9 @@ impl<T: Value> Default for GroundGrid<T> {
     }
 }
 
+/// What makes the file of a tile of a ground.
+pub type TileEncode = Box<dyn Fn() -> Arc<[u8]> + Send + Sync>;
+
 /// Which values a tile of the ground holds, as [`GroundGrid::version`] tells it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TileVersion(u64);
@@ -1234,13 +1237,27 @@ impl<T: Value> GroundGrid<T> {
     }
 
     /// The tile at `key` as its PNG, none where no file nor edit says anything of it.
-    pub fn encode_tile(&self, key: TileKey) -> Option<Arc<[u8]>> {
-        if let Some(tile) = self.edits.get(&key) {
-            let png = tile.png();
-            self.wrote(tile, &png);
-            return Some(png);
+    pub fn encode_tile(&self, key: TileKey) -> Result<Option<Arc<[u8]>>, ContentProblem> {
+        Ok(self.tile_to_write(key)?.map(|encode| encode()))
+    }
+
+    /// What makes the tile at `key` as its PNG, none where no file nor edit says anything of it:
+    /// an edit is made into one only once that is asked for, and a file is read here, so one that
+    /// doesn't read is told before anything is written.
+    pub fn tile_to_write(&self, key: TileKey) -> Result<Option<TileEncode>, ContentProblem> {
+        if let Some(tile) = self.edits.get(&key).cloned() {
+            let ground = self.clone();
+            return Ok(Some(Box::new(move || {
+                let png = tile.png();
+                ground.wrote(&tile, &png);
+                png
+            })));
         }
-        self.stored.get(&key)?.png().ok().map(Arc::from)
+        let Some(source) = self.stored.get(&key) else {
+            return Ok(None);
+        };
+        let png: Arc<[u8]> = source.png()?.into();
+        Ok(Some(Box::new(move || png.clone())))
     }
 
     /// Takes into memory the edits the grounds of the process wrote this one's files from, and

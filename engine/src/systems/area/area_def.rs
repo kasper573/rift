@@ -25,7 +25,8 @@ use crate::core::content::{
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{
     Air, FreezingLiquids, GroundGrid, GroundSize, GroundValue, Heightfield, LiquidMap,
-    LiquidSurface, MIN_SIDE, PaintMap, RainMap, Relief, TileKey, WarmthMap, frozen_over,
+    LiquidSurface, MIN_SIDE, PaintMap, RainMap, Relief, TileEncode, TileKey, WarmthMap,
+    frozen_over,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::spatial::SpatialIndex;
@@ -293,9 +294,10 @@ impl Bundle for AreaDef {
         tiles.extend(tile_files(&self.rain, bundle, RAIN));
         tiles.extend(tile_files(&self.warmth, bundle, WARMTH));
         tiles.retain(|(file, _)| writer.wants(file));
-        let encoded: Vec<Option<Arc<[u8]>>> =
-            tiles.par_iter().map(|(_, encode)| encode()).collect();
-        for ((file, _), bytes) in tiles.iter().zip(encoded) {
+        let encoded: io::Result<Vec<Option<Arc<[u8]>>>> = (tiles.par_iter())
+            .map(|(file, encode)| encode().map_err(|problem| unwritten(file, &problem)))
+            .collect();
+        for ((file, _), bytes) in tiles.iter().zip(encoded?) {
             if let Some(bytes) = bytes {
                 writer.file(file, &bytes)?;
             }
@@ -319,18 +321,21 @@ impl RowFact for IsInstanced {
 impl AreaDef {
     /// The files of the area at `bundle` its ground keeps that differ from `before`'s: each tile
     /// of its heights, paint, liquid, liquid map, rain or warmth whose values changed.
-    pub fn ground_files_changed(&self, before: &AreaDef, bundle: &str) -> Vec<GroundFile> {
-        [
+    pub fn ground_files_changed(
+        &self,
+        before: &AreaDef,
+        bundle: &str,
+    ) -> io::Result<Vec<GroundFile>> {
+        let changed = [
             files_changed(&self.heights, &before.heights, bundle, HEIGHT),
             files_changed(&self.paint, &before.paint, bundle, PAINT),
             files_changed(&self.liquid, &before.liquid, bundle, LIQUID),
             files_changed(&self.liquid_map, &before.liquid_map, bundle, LIQUID_MAP),
             files_changed(&self.rain, &before.rain, bundle, RAIN),
             files_changed(&self.warmth, &before.warmth, bundle, WARMTH),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        ];
+        let changed: Vec<Vec<GroundFile>> = changed.into_iter().collect::<io::Result<_>>()?;
+        Ok(changed.into_iter().flatten().collect())
     }
 
     /// The area over ground of `size`, its heights, paint and liquid kept from the top-left corner.
@@ -645,7 +650,7 @@ pub struct GroundFile {
     /// Its path from the game folder.
     pub path: String,
     /// What makes the bytes it holds, none where the ground keeps no such file any more.
-    pub encode: Option<Box<dyn Fn() -> Arc<[u8]> + Send + Sync>>,
+    pub encode: Option<TileEncode>,
 }
 
 /// The files of the bundle at `bundle` that keep the tiles of `now` that `before` held otherwise.
@@ -654,45 +659,39 @@ fn files_changed<T: GroundValue>(
     before: &GroundGrid<T>,
     bundle: &str,
     spec: PartSpec,
-) -> Vec<GroundFile> {
+) -> io::Result<Vec<GroundFile>> {
     let keys: BTreeSet<TileKey> = now.sources().into_iter().chain(before.sources()).collect();
-    let changed = keys.into_iter().filter(|&key| now.changed(before, key));
-    changed
-        .filter_map(|key| {
-            let encode: Option<Box<dyn Fn() -> Arc<[u8]> + Send + Sync>> = if !now.says(key) {
-                None
-            } else if now.stored_at(key).is_some() {
-                // The file it reads may be gone or another by the time the bytes are asked for.
-                let bytes = now.encode_tile(key)?;
-                Some(Box::new(move || bytes.clone()))
-            } else {
-                let now = now.clone();
-                Some(Box::new(move || {
-                    now.encode_tile(key).expect("an edit is held in memory")
-                }))
-            };
-            Some(GroundFile {
-                path: format!("{bundle}/{}", spec.named(&key.name(), "png")),
-                encode,
-            })
+    keys.into_iter()
+        .filter(|&key| now.changed(before, key))
+        .map(|key| {
+            let path = format!("{bundle}/{}", spec.named(&key.name(), "png"));
+            match now.tile_to_write(key) {
+                Ok(encode) => Ok(GroundFile { path, encode }),
+                Err(problem) => Err(unwritten(&path, &problem)),
+            }
         })
         .collect()
 }
 
-/// What makes the file of a tile of the ground: none for a tile with nothing to write.
-type TileEncode<'a> = Box<dyn Fn() -> Option<Arc<[u8]>> + Send + Sync + 'a>;
+/// Why nothing is written of ground one of whose tiles, the one `file` holds, doesn't read.
+fn unwritten(file: &str, problem: &ContentProblem) -> io::Error {
+    io::Error::other(format!("{file}: {problem}"))
+}
+
+/// Makes the file of a tile of the ground: none for a tile nothing says.
+type MakesTile<'a> = Box<dyn Fn() -> Result<Option<Arc<[u8]>>, ContentProblem> + Send + Sync + 'a>;
 
 /// The tiles `grid` keeps, each as its file of `spec` in `bundle` and what makes it.
 fn tile_files<'a, T: GroundValue>(
     grid: &'a GroundGrid<T>,
     bundle: &str,
     spec: PartSpec,
-) -> Vec<(String, TileEncode<'a>)> {
+) -> Vec<(String, MakesTile<'a>)> {
     grid.sources()
         .into_iter()
         .map(|key| {
             let file = format!("{bundle}/{}", spec.named(&key.name(), "png"));
-            let encode: TileEncode<'a> = Box::new(move || grid.encode_tile(key));
+            let encode: MakesTile<'a> = Box::new(move || grid.encode_tile(key));
             (file, encode)
         })
         .collect()
