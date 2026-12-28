@@ -10,7 +10,7 @@ use super::group::Flattened;
 use super::grown::StrewnProp;
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::laid_things::{FootedModule, StoodUpon, StoodWork, own_foot, own_key};
-use super::prop::PropLight;
+use super::prop::{PropId, PropLight};
 use super::snap::{RestedOn, StoodGround, rests_within};
 use super::standing::{Obstacle, on_storey};
 use super::{Area, LaidModule, PointLightDef, PropPlacement, PropStance, Strewn, reads};
@@ -200,11 +200,28 @@ struct StrewnReach(Upward);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct PropScale(Upward);
 
+/// That a source stands or strews a prop, in the order of the props.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PropStoodBy {
+    prop: PropId,
+    source: PartKey<ModuleKey>,
+}
+
 impl Area {
     /// The props placed one by one in the area's scene.
     pub fn placed_props(&self) -> impl Iterator<Item = &PropPlacement> {
         let every = self.parts.every::<PropSource>().into_iter();
         every.filter_map(|(_, source)| source.placed())
+    }
+
+    /// What stands or strews `prop` in the area, but for its stands and the covers of its ground.
+    pub fn sources_of(&self, prop: PropId) -> impl Iterator<Item = PartKey<ModuleKey>> {
+        let by = |node, nth| PropStoodBy {
+            prop,
+            source: PartKey { node, nth },
+        };
+        let stood = by(ModuleKey::FIRST, u32::MIN)..=by(ModuleKey::LAST, u32::MAX);
+        self.parts.summed_in(stood).map(|stood| stood.source)
     }
 
     /// What the prop `source` stands is cut by, where it is cut.
@@ -393,15 +410,20 @@ impl ScenePart<AreaModules> for PropSource {
         self.over
     }
 
-    fn tally(&self, tally: &mut PartTally) {
+    fn tally(&self, source: PartKey<ModuleKey>, tally: &mut PartTally) {
         let scaled = |scale: f32| PropScale(Upward(f64::from(scale)));
         if let Some(placed) = self.placed() {
             tally.add(placed.prop);
+            tally.add(PropStoodBy {
+                prop: placed.prop,
+                source,
+            });
             tally.add(scaled(placed.scale));
         }
         if let Some(strewn) = self.strewn() {
             for &prop in &strewn.scatter.props {
                 tally.add(prop);
+                tally.add(PropStoodBy { prop, source });
             }
             tally.add(scaled(strewn.scatter.size.max));
         }

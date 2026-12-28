@@ -105,6 +105,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         liquids_act,
         // Told one by one.
         placed: _,
+        by_origin: _,
         // What a read at hand has yet to be given.
         grown_missed: _,
         walks_missed: _,

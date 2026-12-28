@@ -12,6 +12,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, VecDeque};
+use std::ops::Deref;
 use std::sync::Arc;
 
 use bevy::camera::primitives::Aabb;
@@ -111,7 +112,7 @@ pub(super) struct Instances {
     /// How many models had been replaced by what their files hold since, when what is dressed was
     /// dressed.
     dressed_since: u64,
-    standing: HashMap<u64, Standing>,
+    standing: StandingLots,
     stale: HashSet<u64>,
     /// The lots set working out over ground that has changed since: they stand stale.
     retouched: HashSet<u64>,
@@ -307,7 +308,7 @@ impl Instances {
             dressing: Dressing::default(),
             dressed_for: None,
             dressed_since: 0,
-            standing: HashMap::default(),
+            standing: StandingLots::default(),
             stale: HashSet::default(),
             retouched: HashSet::default(),
             props_revision: 0,
@@ -396,52 +397,40 @@ impl Instances {
     }
 
     /// How many of the instances the arena draws, in leaves and in the nodes above them alike,
-    /// stand for a source `stood` takes.
-    pub(super) fn count_standing_for(&self, stood: impl Fn(PartKey<ModuleKey>) -> bool) -> usize {
-        self.standing
-            .values()
-            .filter(|standing| standing.shown)
-            .flat_map(|standing| &standing.sources)
-            .filter(|source| source.is_some_and(&stood))
-            .count()
+    /// stand for `module`.
+    pub(super) fn count_standing_for(&self, module: ModuleKey) -> usize {
+        let standing = self.standing.of_module(module);
+        standing.filter(|stands| stands.lot.shown).count()
     }
 
-    /// Every instance the arena draws that a source `stood` takes stands in a leaf, where the source
-    /// stands whole; those of the nodes above are left out.
-    pub(super) fn standing_for(&self, stood: impl Fn(PartKey<ModuleKey>) -> bool) -> Vec<u32> {
-        self.standing
-            .iter()
-            .filter(|(_, standing)| {
-                standing.shown && matches!(standing.lot, Lot::Node(node) if node.level == 0)
+    /// Every instance the arena draws that stands for `module` in a leaf, where it stands whole; those
+    /// of the nodes above are left out.
+    pub(super) fn standing_for(&self, module: ModuleKey) -> impl Iterator<Item = u32> {
+        let standing = self.standing.of_module(module);
+        standing
+            .filter(|StandsFor { lot, .. }| {
+                lot.shown && matches!(lot.lot, Lot::Node(node) if node.level == 0)
             })
-            .filter_map(|(key, standing)| Some((self.arena.first_of(*key)?, standing)))
-            .flat_map(|(first, standing)| {
-                standing
-                    .sources
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, source)| source.is_some_and(&stood))
-                    .map(move |(at, _)| first + at as u32)
-            })
-            .collect()
+            .filter_map(|stands| Some(self.arena.first_of(stands.key)? + stands.instance))
     }
 
     /// Takes in the area's prop sources changed, by what was `made` of the area as it is now, the
     /// props they stood standing until what replaces them does: the lots of props on the stretches
     /// of its ground in `touched` stand anew, and every other lot keeps standing, each of its props
-    /// standing for its source where that `stays`. What is `otherwise` is drawn so once it can be,
-    /// in the dress it had until then.
+    /// standing for its source but where that is `apart`. What is `otherwise` is drawn so once it can
+    /// be, in the dress it had until then.
     pub(super) fn sources_changed(
         &mut self,
         ground: Rect<Meters>,
         made: Made,
         touched: &[Rect<Meters>],
         otherwise: &MadeOtherwise,
-        stays: impl Fn(PartKey<ModuleKey>) -> bool,
+        apart: &HashSet<PartKey<ModuleKey>>,
     ) {
+        let stays = |source: PartKey<ModuleKey>| !apart.contains(&source);
         let last = std::mem::replace(&mut self.made, made);
         let lots = &self.dressing.lots;
-        (self.made).take_over(last, otherwise, |drawn| lots.contains_key(&drawn), &stays);
+        (self.made).take_over(last, otherwise, |drawn| lots.contains_key(&drawn), stays);
         let (built, cuts) = (&self.made.built, &self.made.cuts);
         self.dressing.redress(|drawn| match drawn {
             Drawn::Prop(prop) | Drawn::Leaf(prop) => otherwise.props.contains(&prop),
@@ -466,12 +455,12 @@ impl Instances {
         let props = |lot: &Lot| matches!(lot, Lot::Node(_));
         self.expanding.retain(|_, (lot, _)| !props(lot));
         self.expanded.retain(|(_, lot, _)| !props(lot));
-        for (key, standing) in &mut self.standing {
+        for &source in apart {
+            self.standing.forget(source);
+        }
+        for (key, standing) in self.standing.iter() {
             if !props(&standing.lot) {
                 continue;
-            }
-            for source in &mut standing.sources {
-                *source = source.filter(|source| stays(*source));
             }
             let bounds = standing.lot.bounds(ground);
             if touched.iter().any(|stretch| stretch.intersects(&bounds)) {
@@ -618,6 +607,128 @@ const PLACE_BITS: u32 = 30;
 /// The bits of a node's key its column and its row each take, under its level's.
 const NODE_PLACE_BITS: u32 = 28;
 
+/// The lots standing in the arena, by their keys, found by the modules their instances stand for too.
+#[derive(Default)]
+struct StandingLots {
+    lots: HashMap<u64, Standing>,
+    by_module: HashMap<ModuleKey, HashSet<u64>>,
+}
+
+/// An instance that stands for a module: its place among those of the lot at `key`.
+struct StandsFor<'a> {
+    key: u64,
+    lot: &'a Standing,
+    instance: u32,
+    source: PartKey<ModuleKey>,
+}
+
+impl StandsFor<'_> {
+    /// How it stands, its leaf turned as its door is.
+    fn record(&self, doors: &Doors) -> InstanceRecord {
+        self.leaf().map_or_else(
+            || self.lot.records[self.instance as usize],
+            |leaf| leaf.swung(doors.turned(Some(self.source))),
+        )
+    }
+
+    /// Itself as the leaf of a door, where it is one.
+    fn leaf(&self) -> Option<&StoodLeaf> {
+        let mut leaves = self.lot.leaves.iter();
+        leaves.find(|leaf| leaf.instance == self.instance)
+    }
+}
+
+impl StandingLots {
+    fn insert(&mut self, key: u64, standing: Standing) -> Option<Standing> {
+        let stood = self.remove(key);
+        for module in standing.modules.each() {
+            self.by_module.entry(module).or_default().insert(key);
+        }
+        self.lots.insert(key, standing);
+        stood
+    }
+
+    fn remove(&mut self, key: u64) -> Option<Standing> {
+        let stood = self.lots.remove(&key)?;
+        for module in stood.modules.each() {
+            if let Some(lots) = self.by_module.get_mut(&module) {
+                lots.remove(&key);
+                if lots.is_empty() {
+                    self.by_module.remove(&module);
+                }
+            }
+        }
+        Some(stood)
+    }
+
+    fn get_mut(&mut self, key: u64) -> Option<&mut Standing> {
+        self.lots.get_mut(&key)
+    }
+
+    /// Every instance that stands for `module`, but for those that stand for what it no longer is.
+    fn of_module(&self, module: ModuleKey) -> impl Iterator<Item = StandsFor<'_>> {
+        let lots = self.by_module.get(&module).into_iter().flatten();
+        let lots = lots.filter_map(|key| Some((*key, self.lots.get(key)?)));
+        lots.flat_map(move |(key, lot)| {
+            let instances = lot.modules.of_module(module);
+            instances.filter_map(move |instance| {
+                Some(StandsFor {
+                    key,
+                    lot,
+                    instance,
+                    source: lot.sources[instance as usize]?,
+                })
+            })
+        })
+    }
+
+    /// Has what stands for `source` stand for nothing, which has changed since.
+    fn forget(&mut self, source: PartKey<ModuleKey>) {
+        let stands = self.of_module(source.node);
+        let stands = stands.filter(|stands| stands.source == source);
+        let stands: Vec<(u64, u32)> = stands.map(|stands| (stands.key, stands.instance)).collect();
+        for (key, instance) in stands {
+            if let Some(lot) = self.get_mut(key) {
+                lot.sources[instance as usize] = None;
+            }
+        }
+    }
+}
+
+impl Deref for StandingLots {
+    type Target = HashMap<u64, Standing>;
+
+    fn deref(&self) -> &HashMap<u64, Standing> {
+        &self.lots
+    }
+}
+
+/// The places of a lot's instances, by the module each stands for.
+#[derive(Default)]
+struct ModuleInstances(Vec<(ModuleKey, u32)>);
+
+impl ModuleInstances {
+    fn of(sources: &[Option<PartKey<ModuleKey>>]) -> ModuleInstances {
+        let stands = (0..).zip(sources);
+        let stands = stands.filter_map(|(instance, source)| Some(((*source)?.node, instance)));
+        let mut instances: Vec<(ModuleKey, u32)> = stands.collect();
+        instances.sort_unstable();
+        ModuleInstances(instances)
+    }
+
+    fn each(&self) -> impl Iterator<Item = ModuleKey> {
+        let modules = self.0.chunk_by(|(a, _), (b, _)| a == b);
+        modules.filter_map(|of| Some(of.first()?.0))
+    }
+
+    fn of_module(&self, module: ModuleKey) -> impl Iterator<Item = u32> + use<'_> {
+        let from = self.0.partition_point(|(of, _)| *of < module);
+        let of = self.0[from..].iter();
+        of.take_while(move |(of, _)| *of == module)
+            .map(|(_, instance)| *instance)
+    }
+}
+
 /// A lot standing in the arena, what it draws, how many instances it holds, and for a lot of
 /// props the source of each, none for one since changed while the lot stands until what replaces
 /// it does.
@@ -626,6 +737,7 @@ struct Standing {
     drawn: HashSet<Drawn>,
     instances: u32,
     sources: Vec<Option<PartKey<ModuleKey>>>,
+    modules: ModuleInstances,
     /// How each instance standing for a module stands, its leaves shut.
     records: Vec<InstanceRecord>,
     leaves: Vec<StoodLeaf>,
@@ -974,6 +1086,7 @@ struct Expanded {
     records: Vec<InstanceRecord>,
     drawn: HashSet<Drawn>,
     sources: Vec<Option<PartKey<ModuleKey>>>,
+    modules: ModuleInstances,
     /// The instances drawn as the leaf of a door apart from the rest of it.
     leaves: HashSet<u32>,
 }
@@ -1053,7 +1166,7 @@ fn room_in(world: &World) -> u32 {
 /// wanted to stand in it anew.
 fn refit(world: &mut World, instances: &mut Instances, root: Entity, room: u32) {
     instances.arena = InstanceArena::new(room);
-    instances.standing.clear();
+    instances.standing = StandingLots::default();
     instances.stale.clear();
     instances.retouched.clear();
     instances.dressing = Dressing::default();
@@ -1353,7 +1466,7 @@ fn swap(world: &mut World, streaming: &mut Streaming, root: Entity, wanted: &[Lo
     let mut ready = HashSet::new();
     let mut drawn = HashSet::new();
     let mut unseen = Vec::new();
-    for (key, standing) in &instances.standing {
+    for (key, standing) in instances.standing.iter() {
         let Lot::Node(node) = standing.lot else {
             continue;
         };
@@ -1428,7 +1541,7 @@ fn swap(world: &mut World, streaming: &mut Streaming, root: Entity, wanted: &[Lo
         else {
             continue;
         };
-        if let Some(standing) = instances.standing.get_mut(&key) {
+        if let Some(standing) = instances.standing.get_mut(key) {
             standing.shown = true;
             instances.props_revision += 1;
             changes.push(InstanceChange::Shown { chunk: key });
@@ -2194,6 +2307,7 @@ fn props_expanded(
             .collect(),
         drawn: drawn.into_iter().collect(),
         sources: shown.iter().map(|shown| shown.source).collect(),
+        modules: ModuleInstances::default(),
         leaves: HashSet::default(),
     };
     stand_leaves(&mut expanded, leafed);
@@ -2204,6 +2318,7 @@ fn props_expanded(
         (&span, anchor),
         |_| true,
     );
+    expanded.modules = ModuleInstances::of(&expanded.sources);
     expanded
 }
 
@@ -2248,6 +2363,7 @@ fn node_expanded(
             .collect(),
         drawn: drawn.into_iter().collect(),
         sources: shown.iter().map(|shown| shown.source).collect(),
+        modules: ModuleInstances::default(),
         leaves: HashSet::default(),
     };
     stand_leaves(&mut expanded, leafed);
@@ -2263,6 +2379,7 @@ fn node_expanded(
             shows >= thinning.least_placed()
         },
     );
+    expanded.modules = ModuleInstances::of(&expanded.sources);
     expanded
 }
 
@@ -2399,6 +2516,7 @@ fn copies_expanded(
         records,
         drawn,
         sources: Vec::new(),
+        modules: ModuleInstances::default(),
         leaves: HashSet::default(),
     }
 }
@@ -2514,11 +2632,8 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 .turned(expanded.sources[leaf.instance as usize]);
             drawn.to_mut()[leaf.instance as usize] = leaf.swung(turned);
         }
-        let aside = streaming.aside.among(&streaming.area);
-        let aside: HashSet<u32> = (0..)
-            .zip(&expanded.sources)
-            .filter(|(_, source)| source.is_some_and(&aside))
-            .map(|(instance, _)| instance)
+        let aside: HashSet<u32> = (streaming.aside.modules.iter())
+            .flat_map(|module| expanded.modules.of_module(*module))
             .collect();
         for &instance in &aside {
             let stands = &mut drawn.to_mut()[instance as usize];
@@ -2551,6 +2666,7 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                     expanded.records
                 },
                 sources: expanded.sources,
+                modules: expanded.modules,
                 leaves,
                 aside,
                 replacing: instances
@@ -2571,37 +2687,37 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
 /// longer set aside drawn again: but for one whose module has changed since, which stays undrawn
 /// until what replaces its lot stands.
 pub(super) fn settle_aside(world: &mut World, streaming: &mut Streaming, root: Entity) {
-    let aside = streaming.aside.among(&streaming.area);
-    let Instances {
-        standing,
-        made,
-        arena,
-        ..
-    } = &mut streaming.instances;
-    let mut moved = Vec::new();
-    for (&key, standing) in standing {
-        for (instance, source) in (0..).zip(&standing.sources) {
-            let Some(source) = *source else {
-                continue;
-            };
-            let goes = aside(source);
-            if goes == standing.aside.contains(&instance) {
-                continue;
-            }
-            let leaf = (standing.leaves.iter()).find(|leaf| leaf.instance == instance);
-            let stands = leaf.map_or(standing.records[instance as usize], |leaf| {
-                leaf.swung(made.doors.turned(Some(source)))
-            });
-            let undrawn = set_aside(&stands);
-            let between = if goes {
-                standing.aside.insert(instance);
-                [&stands, &undrawn]
-            } else {
-                standing.aside.remove(&instance);
-                [&undrawn, &stands]
-            };
-            moved.extend(arena.moved(key, instance, between));
+    let aside = &mut streaming.aside;
+    let unsettled = std::mem::replace(&mut aside.unsettled, aside.modules.clone());
+    let instances = &mut streaming.instances;
+    let mut settled = Vec::new();
+    for module in unsettled {
+        let goes = aside.modules.contains(&module);
+        let standing = instances.standing.of_module(module);
+        for stands in standing.filter(|stands| stands.lot.aside.contains(&stands.instance) != goes)
+        {
+            settled.push((
+                stands.key,
+                stands.instance,
+                goes,
+                stands.record(&instances.made.doors),
+            ));
         }
+    }
+    let mut moved = Vec::new();
+    for (key, instance, goes, stands) in settled {
+        let Some(lot) = instances.standing.get_mut(key) else {
+            continue;
+        };
+        let undrawn = set_aside(&stands);
+        let between = if goes {
+            lot.aside.insert(instance);
+            [&stands, &undrawn]
+        } else {
+            lot.aside.remove(&instance);
+            [&undrawn, &stands]
+        };
+        moved.extend(instances.arena.moved(key, instance, between));
     }
     changed(world, root, moved);
 }
@@ -2632,19 +2748,17 @@ pub(super) fn swing_doors(
         return;
     }
     let instances = &streaming.instances;
-    let moved: Vec<InstanceChange> = instances
-        .standing
-        .iter()
-        .flat_map(|(&key, standing)| {
-            let turned = &turned;
-            let leaves = standing.leaves.iter();
-            let drawn = leaves.filter(|leaf| !standing.aside.contains(&leaf.instance));
-            drawn.filter_map(move |leaf| {
-                let source = standing.sources[leaf.instance as usize]?;
-                let Turned { from, to } = *turned.get(&source)?;
-                let swings = [&leaf.swung(from), &leaf.swung(to)];
-                instances.arena.moved(key, leaf.instance, swings)
-            })
+    let moved: Vec<InstanceChange> = (turned.iter())
+        .flat_map(|(door, &Turned { from, to })| {
+            let standing = instances.standing.of_module(door.node);
+            standing
+                .filter(|stands| stands.source == *door)
+                .filter(|stands| !stands.lot.aside.contains(&stands.instance))
+                .filter_map(move |stands| {
+                    let leaf = stands.leaf()?;
+                    let swings = [&leaf.swung(from), &leaf.swung(to)];
+                    (instances.arena).moved(stands.key, stands.instance, swings)
+                })
         })
         .collect();
     changed(world, root, moved);
@@ -2914,7 +3028,7 @@ fn retire(world: &mut World, streaming: &mut Streaming, root: Entity) {
             .get(&replaced)
             .is_some_and(|standing| standing.shown);
         take_away(world, instances, root, replaced);
-        if let Some(standing) = instances.standing.get_mut(&key) {
+        if let Some(standing) = instances.standing.get_mut(key) {
             standing.replacing = None;
             if was_shown && !standing.shown {
                 standing.shown = true;
@@ -2928,7 +3042,7 @@ fn retire(world: &mut World, streaming: &mut Streaming, root: Entity) {
 fn take_away(world: &mut World, instances: &mut Instances, root: Entity, key: u64) {
     instances.stale.remove(&key);
     instances.retouched.remove(&key);
-    if let Some(standing) = instances.standing.remove(&key) {
+    if let Some(standing) = instances.standing.remove(key) {
         instances.dressing.leaves(&standing.drawn);
         if matches!(standing.lot, Lot::Node(_)) {
             instances.props_revision += 1;

@@ -25,6 +25,19 @@ pub struct ModuleKey {
     pub nth: u32,
 }
 
+impl ModuleKey {
+    /// Before every other in their order, or the first of them itself.
+    pub const FIRST: ModuleKey = ModuleKey {
+        node: SceneNodeKey(u32::MIN),
+        nth: u32::MIN,
+    };
+    /// After every other in their order, or the last of them itself.
+    pub const LAST: ModuleKey = ModuleKey {
+        node: SceneNodeKey(u32::MAX),
+        nth: u32::MAX,
+    };
+}
+
 impl From<ModuleKey> for BuildingKey {
     fn from(ModuleKey { node, nth }: ModuleKey) -> BuildingKey {
         BuildingKey(u64::from(node.0) << 32 | u64::from(nth))

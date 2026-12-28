@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::broken::JudgedArea;
+use super::enlivened::ByOrigin;
 use super::grounds::AreaGiven;
 use super::kinds::KINDS;
 use super::laid_scene::AreaModules;
@@ -85,6 +86,7 @@ pub(super) fn build_area(
             let liquid = liquid.get(content);
             !liquid.gives.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
         }),
+        by_origin: ByOrigin::of(&placed),
         placed,
         grown_missed: Mutex::default(),
         walks_missed: Mutex::default(),

@@ -5,6 +5,7 @@ use rayon::prelude::*;
 
 use super::area_def::AreaDef;
 use super::broken::JudgedArea;
+use super::enlivened::ByOrigin;
 use super::grounds::LiquidsAfoot;
 use super::grown::StrewnProp;
 use super::laid_scene::{self, AreaModules, LaidScene, ModuleKey};
@@ -384,6 +385,7 @@ pub struct Area {
     pub(super) liquids_act: bool,
     /// What its scene lays, each standing on its ground, in the scene's order.
     pub placed: Arc<[PlacedModule]>,
+    pub(super) by_origin: ByOrigin,
     /// The chunks a read at hand found nothing grown in yet.
     pub(super) grown_missed: Mutex<BTreeSet<SceneryChunk>>,
     /// The chunks a walk at hand found nobody has worked out yet.

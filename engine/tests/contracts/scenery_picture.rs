@@ -279,7 +279,8 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     drop(picture);
 
     let world = staged.app.world_mut();
-    let instances: Arc<[(Entity, u32)]> = scenery::instances_of(world, staged.stood, |_| true)
+    let nodes = (0..16).map(|node| format!("/{node}"));
+    let instances: Arc<[(Entity, u32)]> = scenery::instances_of(world, staged.stood, nodes)
         .into_iter()
         .map(|instance| (staged.stood.root, instance))
         .collect();

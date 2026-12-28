@@ -362,7 +362,8 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
 
     let (tufts, east_pebbles) = view(&mut app, overhead(Pos::new(496.0, 8.0), reach, 10.0));
     assert_eq!(tufts, 8, "the tufts stand once the view reaches them");
-    let standing = scenery::instances_of(app.world(), stood, |_| true);
+    let nodes = (0..16).map(|node| format!("/{node}"));
+    let standing = scenery::instances_of(app.world(), stood, nodes);
     let origins: HashSet<String> = standing
         .iter()
         .filter_map(|&instance| scenery::origin_of(app.world(), stood, instance))
@@ -372,7 +373,7 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
         (8, (0..8).map(|node| format!("/{node}")).collect()),
         "each standing tuft names the node it was written as"
     );
-    let third = scenery::instances_of(app.world(), stood, |origin| origin == "/3");
+    let third = scenery::instances_of(app.world(), stood, ["/3"]);
     assert_eq!(
         third
             .iter()
@@ -451,8 +452,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     let (mut app, area) = client(field(tufts(&[41.0, 8.0, 9.0, 40.0])), folder.path());
     let mut stood = stand(&mut app, &area);
     let root = stood;
-    let standing =
-        |app: &App, node: &str| scenery::instances_of(app.world(), root, |origin| origin == node);
+    let standing = |app: &App, node: &str| scenery::instances_of(app.world(), root, [node]);
     let kept = (standing(&app, "/1"), standing(&app, "/2"));
     let copies = scenery::arena_copies(app.world(), stood);
     let blades = scenery::grass_blades(app.world(), stood);
@@ -622,13 +622,13 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     settle(&mut app, |app| {
         !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
     });
-    let laid = scenery::instances_of(app.world(), stood, |origin| origin == "/0").len();
+    let laid = scenery::instances_of(app.world(), stood, ["/0"]).len();
     let whole_folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, whole) = client(housed(house), whole_folder.path());
     let stood = stand(&mut app, &whole);
     assert_eq!(
         laid,
-        scenery::instances_of(app.world(), stood, |origin| origin == "/0").len(),
+        scenery::instances_of(app.world(), stood, ["/0"]).len(),
         "a house laid stands as whole as one that stood from the start"
     );
 }
@@ -688,7 +688,7 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
     });
     for (index, &off) in BANDS.iter().enumerate() {
         let origin = format!("/{}", index + 1);
-        let standing = scenery::props_standing_for(app.world(), stood, |at| at == origin);
+        let standing = scenery::props_standing_for(app.world(), stood, &origin);
         let farthest = Meters((off + BAND_WIDTH).hypot(FIELD_DEPTH / 2.0));
         let across = SHRUB as f32 * lens.pixels_per_meter(farthest);
         let shown = lod::share_drawn(f64::from(across / GRAIN_PIXELS));
@@ -701,7 +701,7 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
         );
     }
     let origin = format!("/{}", BANDS.len() + 1);
-    let standing = scenery::props_standing_for(app.world(), stood, |at| at == origin);
+    let standing = scenery::props_standing_for(app.world(), stood, &origin);
     assert_eq!(
         standing, 0,
         "no shrub stands {TOO_FAR} m off the eye, where one spans an eighth of a pixel"
@@ -750,8 +750,7 @@ fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
             eyes: Eyes::standing(bevy::math::DVec3::new(at.x, 2.0, at.y), at, Meters(0.0)),
         }
     };
-    let drawn =
-        |app: &App| scenery::props_standing_for(app.world(), stood, |origin| origin == "/0");
+    let drawn = |app: &App| scenery::props_standing_for(app.world(), stood, "/0");
     let stands =
         |app: &mut App| !scenery::standing(app.world_mut()) && !world::readying(app.world_mut());
     scenery::view_from(app.world_mut(), stood, sight(64.0));
@@ -915,7 +914,7 @@ fn the_far_field_out_of_a_view_stands_ahead_of_it() {
         !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
     });
     assert!(
-        scenery::props_standing_for(app.world(), stood, |origin| origin == "/0") > 0,
+        scenery::props_standing_for(app.world(), stood, "/0") > 0,
         "the wood behind the view stands all the same"
     );
 }

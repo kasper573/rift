@@ -65,8 +65,8 @@ pub trait ScenePart<S: PartScene>: PartialEq + Send + Sync + Sized + 'static {
         None
     }
 
-    /// Tells what the part adds to what is told of the whole scene.
-    fn tally(&self, _tally: &mut PartTally) {}
+    /// Tells what the part, which goes by `key`, adds to what is told of the whole scene.
+    fn tally(&self, _key: PartKey<S::Key>, _tally: &mut PartTally) {}
 }
 
 /// Something asked for by place that is worked out of parts as one, such as a ground they shape.

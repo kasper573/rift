@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use imbl::OrdMap;
@@ -13,6 +15,8 @@ use crate::core::units::Meters;
 #[derive(Clone)]
 pub struct Places<T> {
     cells: OrdMap<PlaceCell, Arc<[T]>>,
+    /// How many of the cells are of each size.
+    sizes: BTreeMap<u8, u32>,
 }
 
 /// A cell by how many times the finest side is doubled to make its own, its row and its column.
@@ -20,11 +24,15 @@ type PlaceCell = (u8, i32, i32);
 
 const FINEST_SIDE: f64 = 4.0;
 const COARSEST: u8 = 40;
+/// How many cells of a size are looked up one by one: more are passed over in their order, which costs
+/// as much to begin as looking a few of them up.
+const LOOKED_UP: i64 = 16;
 
 impl<T> Default for Places<T> {
     fn default() -> Places<T> {
         Places {
             cells: OrdMap::new(),
+            sizes: BTreeMap::new(),
         }
     }
 }
@@ -33,6 +41,9 @@ impl<T: Copy + Ord> Places<T> {
     pub fn put(&mut self, thing: T, covers: Rect<Meters>) {
         for cell in filed_under(covers) {
             let filed = self.cells.entry(cell).or_default();
+            if filed.is_empty() {
+                *self.sizes.entry(cell.0).or_default() += 1;
+            }
             if let Err(at) = filed.binary_search(&thing) {
                 let (before, after) = filed.split_at(at);
                 *filed = [before, &[thing], after].concat().into();
@@ -48,6 +59,12 @@ impl<T: Copy + Ord> Places<T> {
             *filed = filed.iter().copied().filter(|&at| at != thing).collect();
             if filed.is_empty() {
                 self.cells.remove(&cell);
+                if let Entry::Occupied(mut left) = self.sizes.entry(cell.0) {
+                    *left.get_mut() -= 1;
+                    if *left.get() == 0 {
+                        left.remove();
+                    }
+                }
             }
         }
     }
@@ -56,12 +73,15 @@ impl<T: Copy + Ord> Places<T> {
     /// little outside it.
     pub fn within(&self, within: Rect<Meters>) -> Vec<T> {
         let mut found = Vec::new();
-        let mut finest = self.cells.get_min().map(|((size, ..), _)| *size);
-        while let Some(size) = finest {
+        for &size in self.sizes.keys() {
             let (low, high) = (cell_at(size, within.min()), cell_at(size, within.max()));
-            self.take_cells(low, high, &mut found);
-            let coarser = (size + 1, i32::MIN, i32::MIN);
-            finest = self.cells.range(coarser..).next().map(|(cell, _)| cell.0);
+            let across = |low: i32, high: i32| i64::from(high) - i64::from(low) + 1;
+            if across(low.1, high.1).saturating_mul(across(low.2, high.2)) <= LOOKED_UP {
+                let filed = cells_between(low, high).filter_map(|cell| self.cells.get(&cell));
+                filed.for_each(|filed| found.extend_from_slice(filed));
+            } else {
+                self.take_cells(low, high, &mut found);
+            }
         }
         found.sort_unstable();
         found.dedup();
@@ -95,7 +115,11 @@ fn filed_under(covers: Rect<Meters>) -> impl Iterator<Item = PlaceCell> {
     let fits = |size: &u8| widest <= FINEST_SIDE * f64::from(*size).exp2();
     let size = (0..COARSEST).find(fits).unwrap_or(COARSEST);
     let (low, high) = (cell_at(size, covers.min()), cell_at(size, covers.max()));
-    (low.1..=high.1).flat_map(move |row| (low.2..=high.2).map(move |column| (size, row, column)))
+    cells_between(low, high)
+}
+
+fn cells_between(low: PlaceCell, high: PlaceCell) -> impl Iterator<Item = PlaceCell> {
+    (low.1..=high.1).flat_map(move |row| (low.2..=high.2).map(move |column| (low.0, row, column)))
 }
 
 fn cell_at(size: u8, at: Pos<Meters>) -> PlaceCell {

@@ -20,7 +20,7 @@ use crate::core::content::{Content, ContentProblem, FileHashes, RowCheck, RowErr
 use crate::core::ground::GroundSize;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::parts::{
-    Asking, Laying, LazyPart, PartTally, SceneField, ScenePart, SceneSetting,
+    Asking, Laying, LazyPart, PartKey, PartTally, SceneField, ScenePart, SceneSetting,
 };
 use crate::core::units::{Bytes, Meters};
 use crate::systems::build::Climb;
@@ -72,7 +72,7 @@ impl<R: ModuleRule> ScenePart<AreaModules> for Breaks<R> {
             .collect()
     }
 
-    fn tally(&self, tally: &mut PartTally) {
+    fn tally(&self, _: PartKey<ModuleKey>, tally: &mut PartTally) {
         tally.add(self.breach.clone());
     }
 }

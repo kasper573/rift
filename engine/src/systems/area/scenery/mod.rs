@@ -548,28 +548,38 @@ pub fn set_aside(world: &mut World, scenery: Scenery, nodes: &std::collections::
         let Some(streaming) = streams.0.get_mut(&scenery.root) else {
             return;
         };
-        if streaming.aside.0 == *nodes {
+        if streaming.aside.nodes == *nodes {
             return;
         }
-        streaming.aside.0.clone_from(nodes);
+        streaming.aside.nodes.clone_from(nodes);
+        streaming.aside.stands(&streaming.area);
         instances::settle_aside(world, streaming, scenery.root);
         take_in_alone(world, streaming, scenery.root);
     });
 }
 
-/// The nodes of an area's scene a scenery draws nothing of, by their paths.
+/// The nodes of an area's scene a scenery draws nothing of.
 #[derive(Default)]
-struct Aside(std::collections::HashSet<String>);
+struct Aside {
+    /// By their paths.
+    nodes: std::collections::HashSet<String>,
+    /// What they are or bring in the area it stands.
+    modules: HashSet<ModuleKey>,
+    /// Those, and all they were or brought since what stands was last drawn by them.
+    unsettled: HashSet<ModuleKey>,
+}
 
 impl Aside {
-    /// Whether what `area` stands is of one of the nodes, by the module that brings it.
-    fn among(&self, area: &Area) -> impl Fn(AreaPart) -> bool + use<> {
-        let aside: HashSet<ModuleKey> = if self.0.is_empty() {
-            HashSet::default()
-        } else {
-            area.written_at(|origin| self.0.contains(origin)).collect()
-        };
-        move |source| aside.contains(&source.node)
+    /// Takes in that the scenery stands `area`, or that its nodes are others.
+    fn stands(&mut self, area: &Area) {
+        let nodes = self.nodes.iter();
+        self.modules = nodes.flat_map(|node| area.modules_of(node)).collect();
+        self.unsettled.extend(&self.modules);
+    }
+
+    /// Whether `part` is brought by one of the nodes.
+    fn holds(&self, part: AreaPart) -> bool {
+        self.modules.contains(&part.node)
     }
 }
 
@@ -979,7 +989,7 @@ impl Restand {
             self.made,
             &self.touched,
             &self.otherwise,
-            |source| !apart.contains(&source),
+            apart,
         );
         streaming
             .instances
@@ -998,6 +1008,7 @@ impl Restand {
             self.earlier,
         );
         streaming.grown = Arc::default();
+        streaming.aside.stands(&streaming.area);
         take_in_alone(world, streaming, scenery.root);
         work::drop_off_thread((replaced, self.under_alone));
         streaming.unsettle();
@@ -1182,29 +1193,33 @@ pub fn props_revision(world: &World, scenery: Scenery) -> Option<u64> {
     Some(streaming.instances.props_revision())
 }
 
-/// Every instance of `scenery`'s arena that a module written at an origin `outlined` takes stands.
-pub fn instances_of(world: &World, scenery: Scenery, outlined: impl Fn(&str) -> bool) -> Vec<u32> {
+/// Every instance of `scenery`'s arena that stands for what the `nodes` of its area's scene, by their
+/// paths, are or bring.
+pub fn instances_of(
+    world: &World,
+    scenery: Scenery,
+    nodes: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Vec<u32> {
     let Some(streaming) = world.resource::<Streams>().0.get(&scenery.root) else {
         return Vec::new();
     };
-    let outlined: HashSet<ModuleKey> = streaming.area.written_at(outlined).collect();
-    let standing = &streaming.instances;
-    standing.standing_for(|source| outlined.contains(&source.node))
+    let nodes = nodes.into_iter();
+    nodes
+        .flat_map(|node| streaming.area.modules_of(node.as_ref()).collect::<Vec<_>>())
+        .flat_map(|module| streaming.instances.standing_for(module))
+        .collect()
 }
 
-/// How many of the props `scenery` draws, near the view and far off it alike, stand for a module
-/// written at an origin `outlined` takes.
-pub fn props_standing_for(
-    world: &World,
-    scenery: Scenery,
-    outlined: impl Fn(&str) -> bool,
-) -> usize {
+/// How many of the props `scenery` draws, near the view and far off it alike, stand for what the
+/// node of its area's scene at the path `node` is or brings.
+pub fn props_standing_for(world: &World, scenery: Scenery, node: &str) -> usize {
     let Some(streaming) = world.resource::<Streams>().0.get(&scenery.root) else {
         return 0;
     };
-    let outlined: HashSet<ModuleKey> = streaming.area.written_at(outlined).collect();
-    let standing = &streaming.instances;
-    standing.count_standing_for(|source| outlined.contains(&source.node))
+    let modules = streaming.area.modules_of(node);
+    modules
+        .map(|module| streaming.instances.count_standing_for(module))
+        .sum()
 }
 
 /// How many copies of its covers' pieces `scenery` holds in its arena on the GPU.
@@ -1651,12 +1666,11 @@ fn stream_lights(
             waiting.stale += 1;
         }
     }
-    let aside = streaming.aside.among(&area);
     for &part in &plan.lights.near {
         let Some(light) = area.parts.part::<StoodLight>(part) else {
             continue;
         };
-        if aside(part) || streaming.stood.lights.holds(part) {
+        if streaming.aside.holds(part) || streaming.stood.lights.holds(part) {
             continue;
         }
         if footing_at_hand(streaming, light.light.at) {
@@ -1693,12 +1707,11 @@ fn stream_acting(
             waiting.stale += 1;
         }
     }
-    let aside = streaming.aside.among(&area);
     for &part in &plan.acting.near {
         let Some(acting) = area.parts.part::<ActingProp>(part) else {
             continue;
         };
-        if aside(part) || streaming.stood.acting.holds(part) {
+        if streaming.aside.holds(part) || streaming.stood.acting.holds(part) {
             continue;
         }
         if footing_at_hand(streaming, acting.0.at) {
@@ -1796,11 +1809,10 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
     };
     let begins = |at: Pos<Meters>| at.distance_to(sight.at) < sight.reach.0;
     let area = streaming.area.clone();
-    let aside = streaming.aside.among(&area);
     let kept = sight.kept();
     let lights = area.parts.near::<StoodLight>(kept).into_iter();
     let lights = lights
-        .filter(|(part, light)| sight.keeps(light.light.at) && !aside(*part))
+        .filter(|(part, light)| sight.keeps(light.light.at) && !streaming.aside.holds(*part))
         .map(|(part, light)| Near {
             part,
             stands: streaming.light(light),
@@ -1813,7 +1825,7 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let content = world.resource::<Content>().clone();
     let acting = area.parts.near::<ActingProp>(kept).into_iter();
     let acting = acting
-        .filter(|(part, acting)| sight.keeps(acting.0.at) && !aside(*part))
+        .filter(|(part, acting)| sight.keeps(acting.0.at) && !streaming.aside.holds(*part))
         .map(|(part, acting)| Near {
             part,
             stands: streaming.acts(&content, acting),
@@ -3098,8 +3110,9 @@ fn light_by_sky(
 /// Whether every id of `Row` that both contents have names the same file in both: what only one
 /// has, nothing made of the other names.
 pub(in crate::systems::area) fn same_paths<Row: ContentFile>(a: &Content, b: &Content) -> bool {
-    let both = a.table::<Row>().len().min(b.table::<Row>().len());
-    (a.ids::<Row>().filter(|id| id.index() < both)).all(|id| id.path(a) == id.path(b))
+    let (a, b) = (a.table::<Row>(), b.table::<Row>());
+    let both = a.len().min(b.len());
+    a.shares_names(b) || (a.ids().filter(|id| id.index() < both)).all(|id| a.path(id) == b.path(id))
 }
 
 /// The sources of props that stand otherwise in `now` than in `was`, by the `change` between the two,
@@ -3123,23 +3136,10 @@ fn sources_apart(
         .filter(|key| !alike.contains(key));
     let cut = change.went::<CutSource>().into_iter();
     let cut = cut.chain(change.came::<CutSource>());
-    let mut apart: HashSet<AreaPart> = changed
+    let apart: HashSet<AreaPart> = changed
         .chain(cut.map(|(key, cut)| cut.source(key.node)))
+        .chain(otherwise.iter().flat_map(|prop| now.sources_of(*prop)))
         .collect();
-    if !otherwise.is_empty() {
-        let stands_any = |source: &PropSource| {
-            let strewn = source.strewn().map(|strewn| &strewn.scatter.props);
-            let mut stands = source.placed().map(|placed| &placed.prop).into_iter();
-            stands.any(|prop| otherwise.contains(prop))
-                || strewn.is_some_and(|props| props.iter().any(|prop| otherwise.contains(prop)))
-        };
-        let every = now.parts.every::<PropSource>().into_iter();
-        apart.extend(
-            every
-                .filter(|(_, source)| stands_any(source))
-                .map(|(key, _)| key),
-        );
-    }
     let ground = apart.iter().flat_map(|key| {
         let either = [was, now].map(|area| area.parts.part::<PropSource>(*key));
         either.into_iter().flatten().filter_map(PropSource::covers)

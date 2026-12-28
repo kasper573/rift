@@ -1,5 +1,6 @@
 use std::any::{Any, TypeId};
 use std::collections::{BTreeSet, HashMap};
+use std::ops::RangeBounds;
 use std::sync::Arc;
 
 use imbl::OrdMap;
@@ -22,7 +23,7 @@ impl<T: Ord + Clone + Send + Sync + 'static> Summed for T {}
 
 impl PartTally<'_> {
     pub fn add<T: Summed>(&mut self, value: T) {
-        let mut counts = self.sums.counts::<T>().cloned().unwrap_or_default();
+        let counts = self.sums.counts_mut::<T>();
         let count = counts.get(&value).copied().unwrap_or(0);
         let count = if self.comes { count + 1 } else { count - 1 };
         if count == 0 {
@@ -30,7 +31,6 @@ impl PartTally<'_> {
         } else {
             counts.insert(value, count);
         }
-        self.sums.0.insert(TypeId::of::<T>(), Arc::new(counts));
     }
 }
 
@@ -38,6 +38,17 @@ impl PartTally<'_> {
 pub(super) fn told<T: Summed>(each: &[PartSums]) -> BTreeSet<&T> {
     each.iter()
         .flat_map(|sums| sums.counts::<T>().into_iter().flat_map(OrdMap::keys))
+        .collect()
+}
+
+/// Those of [`told`] that lie in `range`, none of the others gone over.
+pub(super) fn told_in<T: Summed>(
+    each: &[PartSums],
+    range: impl RangeBounds<T> + Clone,
+) -> BTreeSet<&T> {
+    let counts = each.iter().filter_map(PartSums::counts::<T>);
+    counts
+        .flat_map(|counts| counts.range(range.clone()).map(|(value, _)| value))
         .collect()
 }
 
@@ -75,5 +86,17 @@ pub(super) fn told_since<'a, T: Summed>(
 impl PartSums {
     fn counts<T: Summed>(&self) -> Option<&OrdMap<T, u32>> {
         self.0.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+
+    /// The counts to count on in: copied only while another scene shares them.
+    fn counts_mut<T: Summed>(&mut self) -> &mut OrdMap<T, u32> {
+        let counts = self.0.entry(TypeId::of::<T>());
+        let counts = counts.or_insert_with(|| Arc::new(OrdMap::<T, u32>::new()));
+        if Arc::get_mut(counts).is_none() {
+            let shared = counts.downcast_ref::<OrdMap<T, u32>>().cloned();
+            *counts = Arc::new(shared.unwrap_or_default());
+        }
+        let counts = Arc::get_mut(counts).and_then(|counts| counts.downcast_mut());
+        counts.expect("the counts of a type are kept under it, shared with none")
     }
 }

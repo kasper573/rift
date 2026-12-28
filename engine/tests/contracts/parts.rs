@@ -9,8 +9,8 @@ use engine::core::content::{
 };
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::parts::{
-    Asking, KindWork, Laying, LazyPart, NodeEdits, PartKinds, PartScene, PartSet, PartTally,
-    PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
+    Asking, KindWork, Laying, LazyPart, NodeEdits, PartKey, PartKinds, PartScene, PartSet,
+    PartTally, PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
 };
 use engine::core::units::{Bytes, Meters};
 use engine::core::work::wait_for;
@@ -62,7 +62,7 @@ impl ScenePart<Garden> for Glow {
         Some(self.lit)
     }
 
-    fn tally(&self, tally: &mut PartTally) {
+    fn tally(&self, _: PartKey<u32>, tally: &mut PartTally) {
         tally.add(self.lit.size.width as u32);
     }
 }
@@ -197,7 +197,7 @@ impl ScenePart<Garden> for Dazzles {
         Vec::from_iter((lights > MOST_LIGHTS).then_some(Dazzles(lights)))
     }
 
-    fn tally(&self, tally: &mut PartTally) {
+    fn tally(&self, _: PartKey<u32>, tally: &mut PartTally) {
         tally.add(self.0);
     }
 }

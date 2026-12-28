@@ -205,6 +205,12 @@ impl<Row: ContentFile> Table<Row> {
         self.rows.get(id.index())?.as_ref()
     }
 
+    /// Whether the two hold the names of their files between them, as contents do that no file came
+    /// to or went from between the one and the other.
+    pub fn shares_names(&self, other: &Table<Row>) -> bool {
+        Arc::ptr_eq(&self.files, &other.files)
+    }
+
     pub fn path(&self, id: ContentId<Row>) -> &str {
         self.files
             .path(id.raw())

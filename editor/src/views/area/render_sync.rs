@@ -254,7 +254,7 @@ impl StandingScene {
             let outlined: HashSet<String> = places.into_iter().flatten().collect();
             let instances: Arc<[(Entity, u32)]> = match &self.stood {
                 Some(stood) if !outlined.is_empty() => {
-                    scenery::instances_of(world, stood.scenery, |origin| outlined.contains(origin))
+                    scenery::instances_of(world, stood.scenery, &outlined)
                         .into_iter()
                         .map(|instance| (stood.scenery.root, instance))
                         .collect()

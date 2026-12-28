@@ -1,6 +1,6 @@
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ops::AddAssign;
+use std::ops::{AddAssign, RangeBounds};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
 use imbl::OrdMap;
@@ -12,7 +12,7 @@ use super::asking::{Asking, Seen};
 use super::index::{AskIndex, Asks, Mark, Marked};
 use super::kinds::{Stands, StoodTo};
 use super::places::Places;
-use super::sums::{PartSums, Summed, told};
+use super::sums::{PartSums, Summed, told, told_in};
 use super::{
     LazyPart, PartKey, PartKinds, PartScene, PartTally, SceneField, ScenePart, SceneSetting, meet,
 };
@@ -261,6 +261,14 @@ impl<S: PartScene> PartSet<S> {
     /// Each value the parts tell of the whole scene, once and in order.
     pub fn summed<T: Summed>(&self) -> impl Iterator<Item = &T> {
         told(&self.sums).into_iter()
+    }
+
+    /// Those of [`PartSet::summed`] that lie in `range`, none of the others gone over.
+    pub fn summed_in<T: Summed>(
+        &self,
+        range: impl RangeBounds<T> + Clone,
+    ) -> impl Iterator<Item = &T> {
+        told_in(&self.sums, range).into_iter()
     }
 
     pub fn node(&self, key: S::Key) -> Option<&Arc<S::Node>> {
@@ -529,10 +537,11 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
                 let Some(part) = part else {
                     continue;
                 };
-                part.tally(&mut PartTally {
+                let mut tally = PartTally {
                     sums: putting.sums,
                     comes,
-                });
+                };
+                part.tally(key, &mut tally);
                 let Some(covers) = part.covers() else {
                     putting.mark.nowhere = true;
                     continue;

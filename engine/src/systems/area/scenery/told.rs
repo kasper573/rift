@@ -73,7 +73,7 @@ impl Streaming {
             format!("is flooded {:x}", digest(liquid)),
             format!("by {:x}", digest(liquid_map)),
             format!("over the area's own: {}", laid_over.is_some()),
-            format!("undrawn: {:?}", aside.0),
+            format!("undrawn: {:?}", aside.nodes),
             format!("of {:?}", paths(content, terrains)),
             format!("and {:?}", paths(content, liquids)),
             format!("mirroring a sky: {}", mirrored.is_some()),

@@ -9,7 +9,7 @@ use super::stood_things::own_module;
 use super::{Area, Flattened, LaidModule, PlacedModule};
 use crate::core::chunk::Chunk;
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::parts::{Asking, Laying, PartTally, ScenePart, SceneSetting};
+use crate::core::parts::{Asking, Laying, PartKey, PartTally, ScenePart, SceneSetting};
 use crate::core::units::Meters;
 use crate::systems::population::ThickPopulation;
 use crate::systems::spawner::Stocked;
@@ -86,12 +86,10 @@ impl Area {
         Some(&placed.origin)
     }
 
-    /// The modules that are or are brought by a node at a path `at` takes.
-    pub fn written_at(&self, at: impl Fn(&str) -> bool) -> impl Iterator<Item = ModuleKey> {
-        let written = self.placed.iter();
-        written
-            .filter(move |placed| at(&placed.origin))
-            .map(|placed| placed.key)
+    /// The modules that the node at the path `node` in the area's scene is or brings, in their order.
+    pub fn modules_of(&self, node: &str) -> impl Iterator<Item = ModuleKey> {
+        let places = self.by_origin.places_of(node, &self.placed).iter();
+        places.filter_map(|&place| self.key_of(place))
     }
 
     /// The places among the area's placed modules of those that are or are brought by the node at
@@ -121,6 +119,25 @@ impl Area {
 /// The place among its siblings of each node on the way to that at `path` in a scene.
 fn steps(path: &str) -> impl Iterator<Item = u32> {
     path.split('/').filter_map(|step| step.parse().ok())
+}
+
+/// The places of an area's placed modules, in the order of the paths of the nodes that are or bring
+/// them.
+pub(super) struct ByOrigin(Vec<u32>);
+
+impl ByOrigin {
+    pub fn of(placed: &[PlacedModule]) -> ByOrigin {
+        let mut places: Vec<u32> = (0..placed.len() as u32).collect();
+        places.sort_by_key(|&place| &placed[place as usize].origin);
+        ByOrigin(places)
+    }
+
+    fn places_of(&self, node: &str, placed: &[PlacedModule]) -> &[u32] {
+        let origin = |place: &u32| &*placed[*place as usize].origin;
+        let from = self.0.partition_point(|place| origin(place) < node);
+        let of = &self.0[from..];
+        &of[..of.partition_point(|place| origin(place) == node)]
+    }
 }
 
 /// What a module brings to life on the ground it lies on.
@@ -178,7 +195,7 @@ impl ScenePart<AreaModules> for Enlivens {
         })
     }
 
-    fn tally(&self, tally: &mut PartTally) {
+    fn tally(&self, _: PartKey<ModuleKey>, tally: &mut PartTally) {
         if let Enlivens::Thick(_) = self {
             tally.add(LaysThickly);
         }
