@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 use ui::glyph::phosphor;
 use ui::menu;
@@ -28,7 +29,7 @@ use super::sky_marks::SkyMarks;
 use super::{AreaSnapshot, shapes, warps};
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
-use crate::doc::SceneDoc;
+use crate::doc::{SceneDoc, path_of};
 use crate::icons::{self, KindIcon};
 use crate::keymap::EditorKey;
 use crate::picker::Dragged;
@@ -184,6 +185,8 @@ pub struct SceneKept {
 struct KeptGathered {
     from: Option<GatheredFrom>,
     rows: HashMap<String, Gathered>,
+    /// What is wrong with the first of the nodes each row gathers, where something is.
+    problems: HashMap<String, String>,
 }
 
 struct GatheredFrom {
@@ -199,7 +202,6 @@ struct Gathered {
     count: usize,
     first: Option<String>,
     hidden: ToggleState,
-    problem: Option<String>,
     /// The times they show at, where all of them share those.
     hours: Option<String>,
 }
@@ -235,7 +237,8 @@ impl KeptOutline {
     fn of(snapshot: &AreaSnapshot, folds: bool, kept: Option<KeptOutline>) -> KeptOutline {
         let (doc, reader) = (&snapshot.doc, &snapshot.reader);
         let outline = match kept.filter(|kept| kept.folds == folds) {
-            Some(kept) if kept.doc.reads_as(doc) => kept.outline,
+            // The rows tell of no file, so they stand whatever became of the rest of the game.
+            Some(kept) if kept.of == snapshot.version || kept.doc.reads_as(doc) => kept.outline,
             Some(mut kept) if let Some(changed) = doc.since(&kept.doc) => {
                 let rows = Arc::make_mut(&mut kept.outline);
                 rows.follow((&kept.doc, doc), changed, reader, folds);
@@ -360,8 +363,10 @@ impl<'a> SceneSource<'a> {
                     Some(false) => false,
                     None => {
                         let mut all = true;
-                        self.outline
-                            .each_gathered(&folder, |member| all &= selected.contains(member));
+                        self.outline.each_gathered(&folder, |member| {
+                            all = selected.contains(member);
+                            goes_on_while(all)
+                        });
                         whole.insert(folder.clone(), all);
                         all
                     }
@@ -558,6 +563,7 @@ impl<'a> SceneSource<'a> {
         let mut kept = self.gathered.lock().unwrap_or_else(PoisonError::into_inner);
         if !kept.from.as_ref().is_some_and(|from| from.is_of(self)) {
             kept.rows.clear();
+            kept.problems = self.problems_gathered();
             kept.from = Some(GatheredFrom {
                 made: self.snapshot.made,
                 flags: self.snapshot.flags.clone(),
@@ -573,36 +579,63 @@ impl<'a> SceneSource<'a> {
         gathered
     }
 
+    /// What the nodes the row `id` gathers come to together. A row may gather a whole scene and is
+    /// gathered anew after every edit, so no node is gone to that can't tell anything more.
     fn gather(&self, id: &str) -> Gathered {
-        let mut count = 0;
-        let mut first = None;
-        let (mut all_hidden, mut own) = (true, false);
-        let mut problem: Option<&String> = None;
-        let mut shared: Option<Option<String>> = None;
-        self.outline.each_gathered(id, |node| {
-            count += 1;
-            first.get_or_insert_with(|| node.to_owned());
-            let flag = self.snapshot.flags.row(node);
-            all_hidden &= flag.on();
-            own |= flag == Flag::Own;
-            problem = problem.or_else(|| self.problems.get(node));
-            let hours = self.hours(node);
-            shared = Some(match shared.take() {
-                None => hours,
-                Some(before) => before.filter(|before| Some(before) == hours.as_ref()),
-            });
-        });
+        let (count, first) = self.outline.counted(id);
         Gathered {
+            hidden: self.hidden_among(id),
+            hours: self.hours_shared(id),
             count,
             first,
-            hidden: match (all_hidden, own) {
-                (false, _) => ToggleState::Off,
-                (true, true) => ToggleState::Own,
-                (true, false) => ToggleState::Inherited,
-            },
-            problem: problem.cloned(),
-            hours: shared.flatten(),
         }
+    }
+
+    fn hidden_among(&self, id: &str) -> ToggleState {
+        let flags = &self.snapshot.flags;
+        if flags.hides_none() {
+            return ToggleState::Off;
+        }
+        let (mut all_hidden, mut own) = (true, false);
+        self.outline.each_gathered(id, |node| {
+            let flag = flags.row(node);
+            all_hidden = flag.on();
+            own |= flag == Flag::Own;
+            goes_on_while(all_hidden)
+        });
+        match (all_hidden, own) {
+            (false, _) => ToggleState::Off,
+            (true, true) => ToggleState::Own,
+            (true, false) => ToggleState::Inherited,
+        }
+    }
+
+    /// What is wrong with the first of the nodes each fold and storey gathers, by its row.
+    fn problems_gathered(&self) -> HashMap<String, String> {
+        let mut written: Vec<(&String, &String)> = self.problems.iter().collect();
+        written.sort_by_key(|(node, _)| path_of(node));
+        let mut found = HashMap::new();
+        for (node, problem) in written {
+            let mut row = self.outline.parent(node);
+            while let RowId::Fold | RowId::Storey { .. } = RowId::of(&row) {
+                let above = self.outline.parent(&row);
+                found.entry(row).or_insert_with(|| problem.clone());
+                row = above;
+            }
+        }
+        found
+    }
+
+    /// The times all of the nodes are there at, where they share those.
+    fn hours_shared(&self, id: &str) -> Option<String> {
+        let mut shared: Option<String> = None;
+        self.outline.each_gathered(id, |node| {
+            let hours = self.hours(node);
+            let alike = shared.is_none() || shared == hours;
+            shared = hours.filter(|_| alike);
+            goes_on_while(shared.is_some())
+        });
+        shared
     }
 
     /// The times the module at `id` is there at, where it shows only at times.
@@ -615,10 +648,11 @@ impl<'a> SceneSource<'a> {
         let Gathered {
             count,
             hidden,
-            problem,
             hours,
             ..
         } = self.gathered(id);
+        let gathered = self.gathered.lock().unwrap_or_else(PoisonError::into_inner);
+        let problem = gathered.problems.get(id).cloned();
         let eye = (count > 0).then_some(Eye {
             hidden,
             disabled: self.read_only.is_some(),
@@ -1210,6 +1244,14 @@ fn problems(project: &Project, snapshot: &AreaSnapshot) -> HashMap<String, Strin
             .or_insert_with(|| format!("{count} problem{} inside", words::plural(count)));
     }
     out
+}
+
+fn goes_on_while(open: bool) -> ControlFlow<()> {
+    if open {
+        ControlFlow::Continue(())
+    } else {
+        ControlFlow::Break(())
+    }
 }
 
 /// The area or saved group a file of the game folder sits in, when it sits in one.

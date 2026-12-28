@@ -4,6 +4,8 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+use std::ops::ControlFlow;
+use std::slice;
 use std::sync::Arc;
 
 use engine::core::content::FolderReader;
@@ -217,27 +219,46 @@ impl Outline {
             .map(|row| row.name().into_owned())
     }
 
-    /// Goes through the nodes the row `id`, a fold or a storey, gathers, by their pointers: spelt out
-    /// one at a time, since a row may gather a whole scene.
-    pub(crate) fn each_gathered(&self, id: &str, mut each: impl FnMut(&str)) {
+    /// Goes through the nodes the row `id`, a fold or a storey, gathers, by their pointers, until
+    /// `each` breaks off: spelt out one at a time, since a row may gather a whole scene.
+    pub(crate) fn each_gathered(&self, id: &str, mut each: impl FnMut(&str) -> ControlFlow<()>) {
         let mut spelt = String::new();
         let mut node = |row: SceneRow| {
-            if let SceneRow::Node { holder, index } = row {
-                spelt.clear();
-                nodes::spell_child(&mut spelt, &holder, index);
-                each(&spelt);
-            }
+            let SceneRow::Node { holder, index } = row else {
+                return ControlFlow::Continue(());
+            };
+            spelt.clear();
+            nodes::spell_child(&mut spelt, &holder, index);
+            each(&spelt)
         };
         let row = SceneRow::named(id);
-        if let Some(members) = row.as_ref().and_then(|fold| self.members(fold)) {
-            members.for_each(&mut node);
-            return;
-        }
-        for row in self.lists.get(&row).into_iter().flatten() {
-            match self.members(row) {
-                Some(members) => members.for_each(&mut node),
-                None => node(row.clone()),
-            }
+        let mut gathered = self.gathered(&row).iter();
+        let _ = gathered.try_for_each(|row| match self.members(row) {
+            Some(mut members) => members.try_for_each(&mut node),
+            None => node(row.clone()),
+        });
+    }
+
+    /// How many nodes the row `id`, a fold or a storey, gathers, and the first of them.
+    pub(crate) fn counted(&self, id: &str) -> (usize, Option<String>) {
+        let row = SceneRow::named(id);
+        let counts = self.gathered(&row).iter().map(|row| match row {
+            SceneRow::Node { .. } => 1,
+            row => self.folds.get(row).copied().unwrap_or(0),
+        });
+        let mut first = None;
+        self.each_gathered(id, |node| {
+            first = Some(node.to_owned());
+            ControlFlow::Break(())
+        });
+        (counts.sum(), first)
+    }
+
+    /// The rows, folds among them, whose nodes `row` gathers: itself where it is a fold.
+    fn gathered<'r>(&'r self, row: &'r Option<SceneRow>) -> &'r [SceneRow] {
+        match row {
+            Some(fold) if self.folds.contains_key(fold) => slice::from_ref(fold),
+            row => self.lists.get(row).map_or(&[], Vec::as_slice),
         }
     }
 
@@ -247,7 +268,10 @@ impl Outline {
             RowId::Node(pointer) => vec![pointer.to_owned()],
             RowId::Fold | RowId::Storey { .. } => {
                 let mut nodes = Vec::new();
-                self.each_gathered(id, |node| nodes.push(node.to_owned()));
+                self.each_gathered(id, |node| {
+                    nodes.push(node.to_owned());
+                    ControlFlow::Continue(())
+                });
                 nodes
             }
             RowId::Ground | RowId::Patch(_) => Vec::new(),
@@ -585,15 +609,18 @@ impl Alike {
 }
 
 /// Where `node` stands, for what a storey lists: things, lives, copies and warps.
-fn standing(node: &SceneNode, paths: &FolderReader) -> Option<(Vec<Pos<Meters>>, Storey)> {
+fn standing<'n>(
+    node: &'n SceneNode,
+    paths: &FolderReader,
+) -> Option<(Cow<'n, [Pos<Meters>]>, Storey)> {
     match node {
         SceneNode::Module(module) => match module.as_ref() {
-            AreaModule::Thing(thing) => Some((vec![thing.at], thing.storey)),
+            AreaModule::Thing(thing) => Some((slice::from_ref(&thing.at).into(), thing.storey)),
             AreaModule::Life(life) => {
-                let points = life.at.map_or_else(|| life.outline.clone(), |at| vec![at]);
-                (!points.is_empty()).then_some((points, life.storey))
+                let points = (life.at.as_ref()).map_or(life.outline.as_slice(), slice::from_ref);
+                (!points.is_empty()).then_some((points.into(), life.storey))
             }
-            AreaModule::Group(copy) => Some((vec![copy.at], Storey::GROUND)),
+            AreaModule::Group(copy) => Some((slice::from_ref(&copy.at).into(), Storey::GROUND)),
             AreaModule::Place(place) if warps::is_warp(module, paths) => {
                 let outline = place.outlines.first()?;
                 let count = outline.len() as f64;
@@ -601,7 +628,7 @@ fn standing(node: &SceneNode, paths: &FolderReader) -> Option<(Vec<Pos<Meters>>,
                     outline.iter().map(|at| at.x).sum::<f64>() / count,
                     outline.iter().map(|at| at.y).sum::<f64>() / count,
                 );
-                Some((vec![middle], Storey::GROUND))
+                Some((vec![middle].into(), Storey::GROUND))
             }
             _ => None,
         },

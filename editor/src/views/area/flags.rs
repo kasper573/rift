@@ -53,6 +53,10 @@ impl SceneFlags {
         flags
     }
 
+    pub fn hides_none(&self) -> bool {
+        self.rows.is_empty()
+    }
+
     pub fn row(&self, id: &str) -> Flag {
         self.rows.get(id).copied().unwrap_or_default()
     }
