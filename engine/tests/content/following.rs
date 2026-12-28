@@ -193,7 +193,7 @@ fn what_stands_as_it_did_wears_what_it_did_whatever_others_gain() {
 const EDITS: usize = 3;
 
 /// The seed of the walks every run goes, beside those no run went before.
-const KNOWN_SEED: u64 = 3_613_176_537_125_108_194;
+pub const KNOWN_SEED: u64 = 3_613_176_537_125_108_194;
 
 /// What `opened`, the game of `files`, holds otherwise than as loaded after edits of the type
 /// `table`, and of any, picked from `edits`.
@@ -691,7 +691,7 @@ fn moved(
 }
 
 /// `thing` by its path without what tells its type.
-fn stem(thing: &str) -> &str {
+pub fn stem(thing: &str) -> &str {
     let folder = thing.rfind('/').map_or(0, |at| at + 1);
     let name = thing[folder..]
         .find('.')
@@ -705,7 +705,7 @@ fn renamed_to(thing: &str) -> String {
 }
 
 /// Whether `file` is of `thing`: the thing's own, or one in its folder or beside its media.
-fn is_of(thing: &str, file: &str) -> bool {
+pub fn is_of(thing: &str, file: &str) -> bool {
     let rest = file.strip_prefix(thing);
     rest.is_some_and(|rest| {
         rest.is_empty() || (rest.starts_with(['/', '.']) && table_of(thing).is_some())

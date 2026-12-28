@@ -275,14 +275,18 @@ impl LaidBuilding {
     /// that has one. Each is seeded from where the building stands, so it is strewn alike
     /// wherever it is read, and leaves out the pieces the building says are left out, each going
     /// to the patch whose prop it lies nearest.
-    pub fn dressing(&self, content: &Content, noon: Option<Degrees>) -> Vec<(usize, Strewn)> {
+    pub fn dressing(
+        &self,
+        content: &Content,
+        noon: impl Fn() -> Option<Degrees>,
+    ) -> Vec<(usize, Strewn)> {
         let plan = BuildingPlan::of(content, self);
         if plan.def.dressing.is_empty() || self.storeys.is_empty() {
             return Vec::new();
         }
         let shells = plan.shells(0);
         let face = plan.wall(0).thick.0 / 2.0;
-        let sun = noon.map(|noon| {
+        let sun = noon().map(|noon| {
             let (sin, cos) = f64::from(noon.radians().0).sin_cos();
             Offset::new(sin, -cos)
         });

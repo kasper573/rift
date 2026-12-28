@@ -5,6 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::group::LaidBy;
 use super::prop::MAX_POLYGON_POINTS;
 use super::sky::SkyCondition;
 use super::terrain::TerrainDef;
@@ -166,7 +167,7 @@ impl From<Option<Seconds>> for ComesBack {
 
 impl From<ComesBack> for Option<Seconds> {
     fn from(comes_back: ComesBack) -> Option<Seconds> {
-        comes_back.after(None)
+        comes_back.after(|| None)
     }
 }
 
@@ -176,9 +177,9 @@ impl ComesBack {
     }
 
     /// How long after a fall, in a game whose own time is `game`.
-    pub fn after(self, game: Option<Seconds>) -> Option<Seconds> {
+    pub fn after(self, game: impl FnOnce() -> Option<Seconds>) -> Option<Seconds> {
         match self {
-            ComesBack::AsGame => game,
+            ComesBack::AsGame => game(),
             ComesBack::After(after) => Some(after),
             ComesBack::Never => None,
         }
@@ -300,7 +301,7 @@ impl Life {
         &self,
         content: &Content,
         pointer: &str,
-        respawn: Option<Seconds>,
+        respawn: impl FnOnce() -> Option<Seconds>,
         cx: &mut RowCheck,
     ) -> Vec<LaidModule> {
         let respawn = self.respawn.after(respawn);
@@ -430,14 +431,13 @@ impl Life {
             || (self.lives_on.iter()).any(|ground| matches!(ground, LifeGround::Liquid(_)))
     }
 
-    /// Holds the life at `pointer`, in an area painted with `terrains` where that is known, to its
-    /// rules.
-    pub(super) fn check(&self, pointer: &str, terrains: Option<&[TerrainId]>, cx: &mut RowCheck) {
+    /// Holds the life at `pointer`, laid `by` its area where that is known, to its rules.
+    pub(super) fn check(&self, pointer: &str, by: Option<&dyn LaidBy>, cx: &mut RowCheck) {
         if let Some(name) = &self.name {
             cx.text(format!("{pointer}/name"), name, 1, 40);
         }
         self.check_where(pointer, cx);
-        self.check_ground(pointer, terrains, cx);
+        self.check_ground(pointer, by, cx);
         if let ComesBack::After(respawn) = self.respawn {
             cx.at_least(format!("{pointer}/respawn"), respawn.0, 0.0, "seconds");
         }
@@ -588,7 +588,7 @@ impl Life {
         }
     }
 
-    fn check_ground(&self, pointer: &str, terrains: Option<&[TerrainId]>, cx: &mut RowCheck) {
+    fn check_ground(&self, pointer: &str, by: Option<&dyn LaidBy>, cx: &mut RowCheck) {
         let at = format!("{pointer}/lives_on");
         let lived: Vec<TerrainId> = (self.lives_on.iter())
             .filter_map(|ground| match ground {
@@ -605,8 +605,8 @@ impl Life {
                 "Ground or water, not both.",
             );
         }
-        if let Some(terrains) = terrains
-            && !lived.is_empty()
+        if !lived.is_empty()
+            && let Some(terrains) = by.and_then(LaidBy::terrains)
             && !lived.iter().any(|terrain| terrains.contains(terrain))
         {
             cx.error(

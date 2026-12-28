@@ -204,11 +204,11 @@ impl AreaPlace {
     }
 
     /// What the area lays for each thing it carries, in an area whose ground spans `area`.
-    pub(super) fn lowered(&self, area: Rect<Meters>) -> Vec<LaidModule> {
+    pub(super) fn lowered(&self, area: impl FnOnce() -> Rect<Meters>) -> Vec<LaidModule> {
         let mut laid = Vec::new();
         let whole = self.outlines.is_empty();
         let outlines = if whole {
-            vec![corners(area).to_vec()]
+            vec![corners(area()).to_vec()]
         } else {
             self.outlines.clone()
         };

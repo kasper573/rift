@@ -252,15 +252,46 @@ pub struct FlattenedOnto<'a> {
     pub terrains: Option<&'a [TerrainId]>,
 }
 
+/// What a module may be laid by besides its own fields and the content, each asked only where it
+/// decides something.
+pub(super) trait LaidBy: Sync {
+    fn bounds(&self) -> Rect<Meters>;
+
+    /// The terrains the paint names, where the scene is an area's.
+    fn terrains(&self) -> Option<&[TerrainId]>;
+
+    /// How long after they fell the game has what lives somewhere back.
+    fn respawn(&self) -> Option<Seconds>;
+}
+
+struct LaidInGame<'a> {
+    content: &'a Content,
+    onto: FlattenedOnto<'a>,
+}
+
+impl LaidBy for LaidInGame<'_> {
+    fn bounds(&self) -> Rect<Meters> {
+        self.onto.bounds
+    }
+
+    fn terrains(&self) -> Option<&[TerrainId]> {
+        self.onto.terrains
+    }
+
+    fn respawn(&self) -> Option<Seconds> {
+        respawn_of(self.content)
+    }
+}
+
 impl Flattening {
     /// Strews each building round with its kind's dressing, `noon` the way the sun stands at noon
     /// over the area under a sky that has one: each patch right after its building, brought by the
     /// same node.
-    pub fn dress(&mut self, content: &Content, noon: Option<Degrees>) {
+    pub fn dress(&mut self, content: &Content, noon: impl Fn() -> Option<Degrees>) {
         let modules = std::mem::take(&mut self.modules);
         for placed in modules {
             let dressing = match &placed.module {
-                LaidModule::Building(building) => building.dressing(content, noon),
+                LaidModule::Building(building) => building.dressing(content, &noon),
                 _ => Vec::new(),
             };
             let (origin, chain) = (placed.origin.clone(), placed.chain.clone());
@@ -362,7 +393,8 @@ pub fn flatten_kept(
     keep: &dyn Fn(&[&str]) -> bool,
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
-    let mut laid = Laid::new(content, (onto, respawn_of(content)), errors);
+    let by = LaidInGame { content, onto };
+    let mut laid = Laid::new(content, &by, errors);
     let mut found = Vec::new();
     scene::walk(nodes, &mut |pointer, node, _| {
         if let SceneNode::Module(module) = node
@@ -373,7 +405,7 @@ pub fn flatten_kept(
     });
     let checks: Vec<RowCheck> = found
         .par_iter()
-        .map(|(pointer, module)| laid_alone(module, pointer, onto.terrains))
+        .map(|(pointer, module)| laid_alone(module, pointer, &by))
         .collect();
     for ((pointer, module), check) in found.into_iter().zip(checks) {
         laid.node(module, pointer, check, keep);
@@ -381,22 +413,20 @@ pub fn flatten_kept(
     laid.flattening
 }
 
-/// How long after they fell the game has what lives somewhere back.
 pub(super) fn respawn_of(content: &Content) -> Option<Seconds> {
     let settings = content.try_built::<GameSettings>()?;
     Some(settings.respawn)
 }
 
-/// What one module node lays by itself in a game whose fallen are back after `respawn`, every pointer
-/// told from the node on: the node's own is empty.
+/// What one module node lays by itself, every pointer told from the node on: the node's own is empty.
 pub(super) fn flatten_node(
     content: &Content,
     module: &AreaModule,
-    (onto, respawn): (FlattenedOnto, Option<Seconds>),
+    by: &dyn LaidBy,
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
-    let mut laid = Laid::new(content, (onto, respawn), errors);
-    let check = laid_alone(module, "", onto.terrains);
+    let mut laid = Laid::new(content, by, errors);
+    let check = laid_alone(module, "", by);
     laid.node(module, String::new(), check, &|_| true);
     laid.flattening
 }
@@ -415,7 +445,8 @@ pub fn flatten_group(
         bounds: Rect::zero(),
         terrains: None,
     };
-    let mut laid = Laid::new(content, (onto, respawn_of(content)), errors);
+    let by = LaidInGame { content, onto };
+    let mut laid = Laid::new(content, &by, errors);
     let copy = GroupCopy {
         name: None,
         based_on: group,
@@ -562,8 +593,7 @@ struct Copied<'a> {
 /// What a scene comes to as it is flattened.
 struct Laid<'a> {
     content: &'a Content,
-    onto: FlattenedOnto<'a>,
-    respawn: Option<Seconds>,
+    by: &'a dyn LaidBy,
     flattening: Flattening,
     errors: &'a mut Vec<FlattenError>,
 }
@@ -578,13 +608,12 @@ impl Flattened {
 impl<'a> Laid<'a> {
     fn new(
         content: &'a Content,
-        (onto, respawn): (FlattenedOnto<'a>, Option<Seconds>),
+        by: &'a dyn LaidBy,
         errors: &'a mut Vec<FlattenError>,
     ) -> Laid<'a> {
         Laid {
             content,
-            onto,
-            respawn,
+            by,
             flattening: Flattening::default(),
             errors,
         }
@@ -649,11 +678,11 @@ impl<'a> Laid<'a> {
                 }
             }
             AreaModule::Life(life) => {
-                let laid = life.lowered(content, pointer, self.respawn, &mut check);
+                let laid = life.lowered(content, pointer, || self.by.respawn(), &mut check);
                 laid.into_iter().for_each(one);
             }
             AreaModule::Place(place) => {
-                place.lowered(self.onto.bounds).into_iter().for_each(one);
+                place.lowered(|| self.by.bounds()).into_iter().for_each(one);
             }
             AreaModule::Building(building) => {
                 let laid = building.laid(content, pointer, &mut check);
@@ -803,7 +832,7 @@ impl<'a> Laid<'a> {
                 said_at: said_at.clone(),
                 ..Flattened::new(module, origin.clone(), chain.clone())
             };
-            let check = laid_alone(&module, told_at.pointer(), self.onto.terrains);
+            let check = laid_alone(&module, told_at.pointer(), self.by);
             self.lay(module, brought, told_at, check);
         }
     }
@@ -968,11 +997,11 @@ struct Stands(
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")] Pos<Meters>,
 );
 
-/// `module`, written at `pointer`, held to the rules it keeps alone on ground of `terrains`.
-fn laid_alone(module: &AreaModule, pointer: &str, terrains: Option<&[TerrainId]>) -> RowCheck {
+/// `module`, written at `pointer` and laid `by`, held to the rules it keeps alone.
+fn laid_alone(module: &AreaModule, pointer: &str, by: &dyn LaidBy) -> RowCheck {
     let mut check = RowCheck::default();
     match module {
-        AreaModule::Life(life) => life.check(pointer, terrains, &mut check),
+        AreaModule::Life(life) => life.check(pointer, Some(by), &mut check),
         module => module.check(pointer, &mut check),
     }
     check

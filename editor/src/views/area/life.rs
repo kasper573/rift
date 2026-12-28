@@ -909,7 +909,7 @@ fn comes_back(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> bool
                     "respawns after"
                 }
             };
-            let after = before.after(game).or(game).unwrap_or_default();
+            let after = before.after(|| game).or(game).unwrap_or_default();
             if field::kind_of(ui, "Once gone", &[false, true], title, &mut never).1 {
                 life.respawn = if never {
                     ComesBack::Never

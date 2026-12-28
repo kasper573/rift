@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 
-use super::group::{self, FlattenError, Flattened, FlattenedOnto, Flattening, GroupId};
+use super::group::{self, FlattenError, Flattened, Flattening, GroupId, LaidBy};
 use super::keyed::{KeyedNodes, SceneNodeKey};
 use super::{AreaDef, AreaModule, TerrainId};
 use crate::core::content::Content;
@@ -54,7 +54,6 @@ impl LaidScene {
             bounds: def.size.bounds(),
             terrains: def.terrains.in_order(),
             noon: def.light.sun.map(|sun| sun.azimuth),
-            respawn: group::respawn_of(content),
         };
         let laid = PartSet::standing(
             &NODE_KINDS,
@@ -157,7 +156,10 @@ impl PartScene for SceneNodes {
 
 static NODE_KINDS: LazyLock<PartKinds<SceneNodes>> = LazyLock::new(|| {
     PartKinds::default()
-        .setting::<LaidOnto>()
+        .setting::<OntoBounds>()
+        .setting::<OntoTerrains>()
+        .setting::<Noon>()
+        .setting::<Respawn>()
         .part::<LaidNode>()
 });
 
@@ -165,19 +167,62 @@ fn laid_by(laid: &PartSet<SceneNodes>, node: SceneNodeKey) -> Option<&NodeLaid> 
     laid.brought::<LaidNode>(node).first().map(|laid| &*laid.0)
 }
 
-/// What of its area and its game any node may be laid by.
-#[derive(Clone, PartialEq)]
+/// What of its area a node may be laid by.
+#[derive(Clone)]
 struct LaidOnto {
     bounds: Rect<Meters>,
     terrains: Vec<TerrainId>,
-    /// The way the sun stands at noon, under a sky that has one.
     noon: Option<Degrees>,
-    respawn: Option<Seconds>,
 }
 
-impl SceneSetting<SceneNodes> for LaidOnto {
-    fn of(laying: &Laying<SceneNodes>) -> LaidOnto {
-        laying.given::<LaidOnto>().clone()
+#[derive(PartialEq)]
+struct OntoBounds(Rect<Meters>);
+
+impl SceneSetting<SceneNodes> for OntoBounds {
+    fn of(laying: &Laying<SceneNodes>) -> OntoBounds {
+        OntoBounds(laying.given::<LaidOnto>().bounds)
+    }
+}
+
+#[derive(PartialEq)]
+struct OntoTerrains(Vec<TerrainId>);
+
+impl SceneSetting<SceneNodes> for OntoTerrains {
+    fn of(laying: &Laying<SceneNodes>) -> OntoTerrains {
+        OntoTerrains(laying.given::<LaidOnto>().terrains.clone())
+    }
+}
+
+/// The way the sun stands at noon, under a sky that has one.
+#[derive(PartialEq)]
+struct Noon(Option<Degrees>);
+
+impl SceneSetting<SceneNodes> for Noon {
+    fn of(laying: &Laying<SceneNodes>) -> Noon {
+        Noon(laying.given::<LaidOnto>().noon)
+    }
+}
+
+#[derive(PartialEq)]
+struct Respawn(Option<Seconds>);
+
+impl SceneSetting<SceneNodes> for Respawn {
+    fn of(laying: &Laying<SceneNodes>) -> Respawn {
+        Respawn(group::respawn_of(laying.content()))
+    }
+}
+
+impl LaidBy for Asking<'_, SceneNodes> {
+    fn bounds(&self) -> Rect<Meters> {
+        self.setting::<OntoBounds>().0
+    }
+
+    fn terrains(&self) -> Option<&[TerrainId]> {
+        Some(&self.setting::<OntoTerrains>().0)
+    }
+
+    fn respawn(&self) -> Option<Seconds> {
+        self.setting::<Respawn>().0
     }
 }
 
@@ -200,14 +245,10 @@ impl PartialEq for LaidNode {
 
 impl ScenePart<SceneNodes> for LaidNode {
     fn of(node: &Arc<AreaModule>, asking: &Asking<SceneNodes>) -> Vec<LaidNode> {
-        let (content, onto) = (asking.content(), asking.setting::<LaidOnto>());
-        let ground = FlattenedOnto {
-            bounds: onto.bounds,
-            terrains: Some(&onto.terrains),
-        };
+        let content = asking.content();
         let mut errors = Vec::new();
-        let mut laid = group::flatten_node(content, node, (ground, onto.respawn), &mut errors);
-        laid.dress(content, onto.noon);
+        let mut laid = group::flatten_node(content, node, asking, &mut errors);
+        laid.dress(content, || asking.setting::<Noon>().0);
         let Flattening {
             modules,
             groups,

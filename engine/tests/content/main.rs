@@ -29,6 +29,7 @@ mod stages;
 mod store;
 mod support;
 mod sync;
+mod twice_as_large;
 mod version;
 mod wardrobe;
 mod world_rules;

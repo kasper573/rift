@@ -404,7 +404,7 @@ pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept, off: &OffFrame) 
     let terrains = def.terrains.in_order();
     let onto = def.flattened_onto(&terrains);
     let mut flattening = group::flatten_kept(content, &def.scene, onto, keep, &mut Vec::new());
-    flattening.dress(content, def.light.sun.map(|sun| sun.azimuth));
+    flattening.dress(content, || def.light.sun.map(|sun| sun.azimuth));
     let scene = SceneToStand::once(flattening.modules);
     let Stood { area, placed, .. } = stand_on_ground(content, def, scene, None, off)?;
     Some(Picture {
@@ -420,7 +420,7 @@ pub(super) fn stood_on(
     mut flattening: group::Flattening,
     off: &OffFrame,
 ) -> Option<Picture> {
-    flattening.dress(content, ground.light.sun.map(|sun| sun.azimuth));
+    flattening.dress(content, || ground.light.sun.map(|sun| sun.azimuth));
     stand_from_ground(ground.heights.whole(off), &mut flattening.modules);
     let scene = SceneToStand::once(flattening.modules);
     let Stood { area, placed, .. } = stand(content, &ground, scene, None, off)?;
