@@ -1690,7 +1690,8 @@ impl Deref for AreaSnapshot {
 
 /// A snapshot of a view, with the files and the picture it is of.
 struct SnapshotCache {
-    revision: u64,
+    /// The step the files it was read from were at.
+    read_at: FilesStep,
     scene: Arc<PicturedScene>,
     snapshot: SnapshotParts,
 }
@@ -1825,7 +1826,7 @@ impl AreaSnapshot {
         let project = editor.project.as_ref()?;
         let content = project.staged()?;
         let step = project.content_step()?;
-        let revision = project.files.revision();
+        let files = project.files.step();
         let view = editor.views.area.views.get(view_key)?;
         let bundle = view.bundle.clone();
         let Some(scene) = project.pictured(&bundle).cloned() else {
@@ -1841,7 +1842,7 @@ impl AreaSnapshot {
         }
         let flagged = flagged_rows(editor, &bundle);
         let as_read =
-            |cache: &SnapshotCache| cache.revision == revision && cache.snapshot.flagged == flagged;
+            |cache: &SnapshotCache| cache.read_at == files && cache.snapshot.flagged == flagged;
         let current = cached.filter(|cache| Arc::ptr_eq(&cache.scene, &scene));
         // The bundle's files changed and it is read again off the frame; until it is, the view goes
         // on showing it as it was.
@@ -1849,8 +1850,8 @@ impl AreaSnapshot {
         let parts = match current.filter(|cache| behind || as_read(cache)) {
             Some(cache) => cache.snapshot.clone(),
             None => {
-                let drawn = cached.map(|cache| (cache.revision, cache.snapshot.clone()));
-                let (revision, reader, doc) = match &drawn {
+                let drawn = cached.map(|cache| (cache.read_at, cache.snapshot.clone()));
+                let (read_at, reader, doc) = match &drawn {
                     Some((read_at, drawn)) if behind => {
                         (*read_at, drawn.reader.clone(), drawn.doc.clone())
                     }
@@ -1860,7 +1861,7 @@ impl AreaSnapshot {
                         let changed = drawn.as_ref().and_then(|(read_at, drawn)| {
                             let nodes = project.nodes_changed(&bundle, *read_at)?;
                             let same_ids = drawn.reader.scope().same_ids(reader.scope());
-                            same_ids.then(|| nodes.clone())
+                            same_ids.then(|| Arc::new(nodes))
                         });
                         let doc = match drawn.as_ref().map(|(_, drawn)| &drawn.doc) {
                             Some(doc) if doc.bundle().same(&def) => doc.clone(),
@@ -1872,7 +1873,7 @@ impl AreaSnapshot {
                             }
                             _ => Arc::new(SceneDoc::of(def)),
                         };
-                        (revision, reader, doc)
+                        (files, reader, doc)
                     }
                 };
                 let read = SceneRead {
@@ -1884,7 +1885,7 @@ impl AreaSnapshot {
                 let parts = SnapshotParts::read(editor, (&content, &scene), read, drawn);
                 let view = editor.views.area.view_mut(view_key);
                 let drawn = view.cache.replace(SnapshotCache {
-                    revision,
+                    read_at,
                     scene,
                     snapshot: parts.clone(),
                 });

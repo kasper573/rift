@@ -2,7 +2,7 @@
 //! the job that brings the game along; one that goes by the names itself before that job is done has
 //! them read where it stands.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, PoisonError};
 
 use engine::core::content::{Content, FolderReader, Reference, RowNames, WholeRow, fields_file};
@@ -10,6 +10,7 @@ use engine::core::content::{Content, FolderReader, Reference, RowNames, WholeRow
 use super::files::{FileStamp, FilesStep};
 use super::scene_files::{self, SceneChange, keeps_area_scene, scene_file};
 use super::{Project, ProjectFiles, drop_in_background};
+use crate::doc::NodesChanged;
 use crate::usages::ContentUsages;
 
 /// What a folder holds, and what names what in it.
@@ -19,12 +20,14 @@ pub(super) struct NamedFiles {
     pub usages: Arc<ContentUsages>,
 }
 
-/// A change done to a scene, which versions of its file it leads from and to, and the step that did it.
+/// A change done to a scene, which versions of its file it leads from and to, and the steps the files
+/// were at before and after it.
 #[derive(Clone)]
 pub(super) struct SceneDone {
     change: Arc<SceneChange>,
     from: Option<FileStamp>,
     to: Option<FileStamp>,
+    was: FilesStep,
     step: FilesStep,
 }
 
@@ -94,28 +97,54 @@ impl Project {
     }
 
     /// Notes that each of `scenes` was done to its scene, which led from what the files `were` hold to
-    /// how they stand, and keeps it as the read of its bundle, so no view reads again what was just
-    /// made.
-    pub(super) fn note_scenes(&mut self, scenes: Vec<SceneChange>, were: &ProjectFiles) {
+    /// how they stand, but for those of the files `written_whole`, and keeps each as the read of its
+    /// bundle, so no view reads again what was just made.
+    pub(super) fn note_scenes(
+        &mut self,
+        scenes: Vec<SceneChange>,
+        were: &ProjectFiles,
+        written_whole: &HashSet<String>,
+    ) {
         let rows = scenes
             .iter()
             .map(|scene| (scene_files::scene_read(scene), None));
         self.typed.keep(&self.files, rows);
         for change in scenes {
             let file = scene_file(&change.bundle);
+            if written_whole.contains(&file) {
+                continue;
+            }
             self.scenes_done.push(SceneDone {
                 from: were.stamp_of(&file),
                 to: self.files.stamp_of(&file),
+                was: were.step(),
                 step: self.files.step(),
                 change: Arc::new(change),
             });
         }
     }
 
-    /// Goes by `named` from here on.
+    /// The nodes of `bundle`'s scene changed since the files were at `was`, where the latest edit is
+    /// all that was done to them since.
+    pub(crate) fn nodes_changed(&self, bundle: &str, was: FilesStep) -> Option<NodesChanged> {
+        let last = self
+            .scenes_done
+            .iter()
+            .rfind(|done| done.change.bundle == bundle)?;
+        let is_all = last.was == was && last.step == self.files.step();
+        is_all.then(|| last.change.changes.nodes())
+    }
+
+    /// Goes by `named` from here on. What was last done to each scene stays, for the views that have
+    /// yet to draw it.
     pub(super) fn name_as(&mut self, named: NamedFiles) {
         let step = named.files.step();
-        self.scenes_done.retain(|done| done.step > step);
+        let mut later: HashSet<String> = HashSet::new();
+        let done = std::mem::take(&mut self.scenes_done).into_iter().rev();
+        self.scenes_done = done
+            .filter(|done| later.insert(done.change.bundle.clone()) || done.step > step)
+            .collect();
+        self.scenes_done.reverse();
         let replaced = (
             std::mem::replace(&mut self.usages, named.usages),
             std::mem::replace(&mut self.named, named.files),
@@ -154,17 +183,18 @@ pub(super) fn scene_rows(
     rows.collect()
 }
 
-/// The changes among `done` that lead each area's scene from what `were` holds to what `files` does,
-/// in turn, by its file: only of those nothing else led there.
+/// The changes among `done`, of those done since `were`, that lead each area's scene from what it
+/// holds to what `files` does, in turn, by its file: only of those nothing else led there.
 fn led_there<'d>(
     done: &'d [SceneDone],
     were: &ProjectFiles,
     files: &ProjectFiles,
 ) -> BTreeMap<String, Vec<&'d SceneChange>> {
     let mut led: BTreeMap<String, (Option<FileStamp>, Vec<&SceneChange>)> = BTreeMap::new();
+    let since = done.iter().filter(|done| done.step > were.step());
     for SceneDone {
         change, from, to, ..
-    } in done
+    } in since
     {
         let file = scene_file(&change.bundle);
         if !keeps_area_scene(&file) {
