@@ -1,3 +1,4 @@
+mod asked;
 pub mod asset;
 pub mod based;
 mod built;
@@ -33,6 +34,7 @@ pub mod table;
 pub mod text;
 pub mod version;
 
+pub use asked::{ContentAsk, ContentRecord};
 pub use asset::{AssetKind, AudioRef, ClipFolder, FileSize, ImageRef, ModelRef};
 pub use based::{DefaultFor, How, Laid, Layer, Lays, Sources, laid_as_group, laid_as_value};
 pub use built::{BuiltOfRows, ToldPieces, pieces_of};

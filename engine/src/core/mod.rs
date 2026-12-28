@@ -17,6 +17,7 @@ pub mod math;
 pub mod net;
 pub mod os;
 pub mod par;
+pub mod parts;
 pub mod per_rank;
 pub mod render;
 pub mod script;

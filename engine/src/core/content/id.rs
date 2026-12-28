@@ -54,21 +54,21 @@ impl<Row> ContentId<Row> {
 
 impl<Row: ContentFile> ContentId<Row> {
     pub fn get(self, content: &Content) -> &Row {
-        content.table::<Row>().row(self)
+        content.table_for(self).row(self)
     }
 
     pub fn path(self, content: &Content) -> &str {
-        content.table::<Row>().path(self)
+        content.table_naming(self).path(self)
     }
 
     /// What saves name the file by, whatever path it has moved to since it was made.
     pub fn identity(self, content: &Content) -> &str {
-        content.table::<Row>().identity(self)
+        content.table_naming(self).identity(self)
     }
 
     /// The file that holds the fields of the file the id stands for, and where in it they are.
     pub fn kept_at(self, content: &Content) -> (String, String) {
-        match content.table::<Row>().listed_at(self) {
+        match content.table_naming(self).listed_at(self) {
             Some(place) => (place.file.clone(), row_pointer(Row::TABLE, place.index)),
             None => (fields_file(self.path(content)), String::new()),
         }
@@ -78,7 +78,7 @@ impl<Row: ContentFile> ContentId<Row> {
     /// for is: the file itself, or for a row of one of the lists of its type, the file that keeps
     /// that list.
     pub(super) fn read_with(self, content: &Content) -> FileKey {
-        match (Row::SHAPE, content.table::<Row>().listed_at(self)) {
+        match (Row::SHAPE, content.table_naming(self).listed_at(self)) {
             (FileShape::RowOf(lists), Some(place)) => (lists, place.file.clone()),
             _ => (Row::TABLE, self.path(content).to_owned()),
         }

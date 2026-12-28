@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use super::asked::{ContentAsk, ContentRecord};
 use super::based::Laid;
 use super::built::{BuiltOfRows, ToldPieces};
 use super::check::RowCheck;
@@ -242,6 +243,8 @@ pub trait AnyTable: Any + Send + Sync {
     fn read_rows(&self) -> Vec<ReadRow>;
     /// The row of the file at `path`, shared with the table: none where the table holds none.
     fn read_row(&self, path: &str) -> Option<Arc<dyn Any + Send + Sync>>;
+    /// The row of `id`, shared with the table: none where the table holds none.
+    fn row_of(&self, id: u32) -> Option<Arc<dyn Any + Send + Sync>>;
     /// The table holding no row at any of `paths`, every path kept so references still resolve.
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable>;
     /// The table of `files`, which are this one's but for those that are gone and any more after
@@ -301,7 +304,11 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
     }
 
     fn read_row(&self, path: &str) -> Option<Arc<dyn Any + Send + Sync>> {
-        let row = self.rows.get(self.id_of(path)?.index())?.clone()?;
+        self.row_of(self.id_of(path)?.raw())
+    }
+
+    fn row_of(&self, id: u32) -> Option<Arc<dyn Any + Send + Sync>> {
+        let row = self.rows.get(id as usize)?.clone()?;
         Some(row)
     }
 
@@ -373,7 +380,7 @@ impl Drop for Loaded {
 /// Every table of one content folder plus what the loader built from them (areas, models, compiled
 /// scripts).
 #[derive(Resource, Clone)]
-pub struct Content(Arc<Loaded>);
+pub struct Content(Arc<Loaded>, Option<Arc<ContentRecord>>);
 
 impl Content {
     /// Whether this is the very content `other` is, loaded once and shared.
@@ -381,7 +388,36 @@ impl Content {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// This content, and what is asked of it from now on by whoever is handed it.
+    pub fn recorded(&self) -> (Content, Arc<ContentRecord>) {
+        let record = Arc::new(ContentRecord::default());
+        (Content(self.0.clone(), Some(record.clone())), record)
+    }
+
+    fn note(&self, ask: ContentAsk) {
+        if let Some(record) = &self.1 {
+            record.note(ask);
+        }
+    }
+
     pub fn table<Row: ContentFile>(&self) -> &Table<Row> {
+        self.note(ContentAsk::Table(TypeId::of::<Row>()));
+        self.rows()
+    }
+
+    /// The table a row is asked of, noted as asked for that row alone.
+    pub(super) fn table_for<Row: ContentFile>(&self, id: ContentId<Row>) -> &Table<Row> {
+        self.note(ContentAsk::Row(TypeId::of::<Row>(), id.raw()));
+        self.rows()
+    }
+
+    /// The table that tells what the file of `id` goes by, noted as asked for that alone.
+    pub(super) fn table_naming<Row: ContentFile>(&self, id: ContentId<Row>) -> &Table<Row> {
+        self.note(ContentAsk::Name(TypeId::of::<Row>(), id.raw()));
+        self.rows()
+    }
+
+    fn rows<Row: ContentFile>(&self) -> &Table<Row> {
         self.0
             .tables
             .get(&TypeId::of::<Row>())
@@ -411,12 +447,25 @@ impl Content {
             ..BuiltValue::untold(value)
         };
         built.insert(TypeId::of::<T>(), value);
-        Content(Arc::new(Loaded {
+        self.holding(built)
+    }
+
+    /// This content but for what was built into it as `T`, for whoever is kept in a `T` itself and
+    /// keeps the content it was made of.
+    pub fn without_built<T: Any + Send + Sync>(&self) -> Content {
+        let mut built = self.0.built.clone();
+        built.remove(&TypeId::of::<T>());
+        self.holding(built)
+    }
+
+    fn holding(&self, built: Built) -> Content {
+        let loaded = Loaded {
             tables: self.0.tables.clone(),
             built,
             scope: self.0.scope.clone(),
             saved: self.0.saved.clone(),
-        }))
+        };
+        Content(Arc::new(loaded), None)
     }
 
     /// This content holding `row` too, as that of a file at `path`, where it has none: every id
@@ -437,6 +486,7 @@ impl Content {
 
     /// What was built into this content as `T`, if it was: a build that failed leaves none.
     pub fn try_built<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.note(ContentAsk::Built(TypeId::of::<T>()));
         self.0
             .built
             .get(&TypeId::of::<T>())
@@ -465,21 +515,30 @@ impl Content {
     }
 
     pub fn has_built<T: Any + Send + Sync>(&self) -> bool {
+        self.note(ContentAsk::Built(TypeId::of::<T>()));
         self.0.built.contains_key(&TypeId::of::<T>())
     }
 
     /// The row of type `row_type` of the file at `path`, shared with this content: none where
     /// no table of that type holds one.
     pub fn read_row(&self, row_type: TypeId, path: &str) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.note(ContentAsk::Table(row_type));
         self.0.tables.get(&row_type)?.read_row(path)
     }
 
+    pub(super) fn any_table(&self, row_type: TypeId) -> Option<&dyn AnyTable> {
+        self.0.tables.get(&row_type).map(AsRef::as_ref)
+    }
+
+    pub(super) fn any_built(&self, built: TypeId) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(self.0.built.get(&built)?.value.clone())
+    }
+
     pub fn table_named(&self, name: &str) -> Option<&dyn AnyTable> {
-        self.0
-            .tables
-            .values()
-            .find(|table| table.name() == name)
-            .map(|table| table.as_ref())
+        let mut tables = self.0.tables.iter();
+        let (&row_type, table) = tables.find(|(_, table)| table.name() == name)?;
+        self.note(ContentAsk::Table(row_type));
+        Some(table.as_ref())
     }
 
     pub(super) fn scope_tables(&self) -> Arc<ScopeTables> {
@@ -563,6 +622,13 @@ impl ContentBuilder {
             .insert(TypeId::of::<T>(), BuiltValue::untold(value));
     }
 
+    /// Holds the very value `earlier` had built into it as `T`.
+    pub(super) fn built_as<T: Any>(&mut self, earlier: &Content) {
+        if let Some(value) = earlier.0.built.get(&TypeId::of::<T>()) {
+            self.built.insert(TypeId::of::<T>(), value.clone());
+        }
+    }
+
     /// Builds `value`, which is built of the rows the content holds.
     pub(super) fn built_of_rows<T: BuiltOfRows>(&mut self, value: T) {
         let told: PiecesOf = |value, content| {
@@ -607,11 +673,12 @@ impl ContentBuilder {
     }
 
     pub fn build(&self) -> Content {
-        Content(Arc::new(Loaded {
+        let loaded = Loaded {
             tables: self.tables.clone(),
             built: self.built.clone(),
             scope: OnceLock::new(),
             saved: OnceLock::new(),
-        }))
+        };
+        Content(Arc::new(loaded), None)
     }
 }

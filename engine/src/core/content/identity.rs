@@ -263,6 +263,13 @@ impl FileNames {
         self.identities.get(id as usize).map(String::as_str)
     }
 
+    /// Whether the file of `id` goes by all it went by among `was`.
+    pub(super) fn names_alike(&self, was: &FileNames, id: u32) -> bool {
+        self.path(id) == was.path(id)
+            && self.identity(id) == was.identity(id)
+            && self.listed_at(id) == was.listed_at(id)
+    }
+
     /// Whether the file of `id` is there.
     fn stands(&self, id: u32) -> bool {
         matches!(self.places.get(id as usize), Some(IdPlace::At(_)))

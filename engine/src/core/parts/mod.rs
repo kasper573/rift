@@ -1,0 +1,92 @@
+//! What is worked out of the nodes of a scene, and kept for as long as nothing it asked for changes.
+//!
+//! A kind of part says how it is made of one node and of what it asks through [`Asking`], and nothing
+//! else: every question is recorded as it is put. After a change, exactly the parts whose record meets
+//! it are made again, in the order of the kinds, each kind's own changes joining what the later ones
+//! are held against. Opening a scene is the same call with nothing standing before it.
+
+mod asking;
+mod change;
+mod index;
+mod kinds;
+mod places;
+mod set;
+mod sums;
+
+use std::fmt::Debug;
+use std::hash::Hash;
+use std::sync::Arc;
+
+use crate::core::math::Rect;
+use crate::core::units::Meters;
+
+pub use asking::{Asking, HeldParts, Laying};
+pub use change::PartsChange;
+pub use kinds::PartKinds;
+pub use places::Places;
+pub use set::{GivenToParts, KindWork, NodeEdits, PartSet, SceneRank};
+pub use sums::{PartTally, Summed};
+
+/// The nodes a set of parts is made of.
+pub trait PartScene: Sized + 'static {
+    /// What a node goes by for as long as it stands.
+    type Key: SceneKey;
+    type Node: Send + Sync + 'static;
+}
+
+pub trait SceneKey: Copy + Ord + Hash + Debug + Send + Sync + 'static {}
+
+impl<T: Copy + Ord + Hash + Debug + Send + Sync + 'static> SceneKey for T {}
+
+/// One of what a node brings of a kind of part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PartKey<K> {
+    pub node: K,
+    pub nth: u32,
+}
+
+/// A kind of part. Whoever adds one writes how it is made of one node and what it asks for, says the
+/// ground it lies on if others are to find it by place, and lists it among the scene's [`PartKinds`].
+/// Nothing else is needed: it is then made off the frame, and again only where an edit reaches it.
+pub trait ScenePart<S: PartScene>: PartialEq + Send + Sync + Sized + 'static {
+    /// What `node` brings of the kind, in order: nothing where it brings none.
+    fn of(node: &Arc<S::Node>, asking: &Asking<S>) -> Vec<Self>;
+
+    /// The ground the part is found by, and that changes for whoever asks there when it does.
+    fn covers(&self) -> Option<Rect<Meters>> {
+        None
+    }
+
+    /// Tells what the part adds to what is told of the whole scene.
+    fn tally(&self, _tally: &mut PartTally) {}
+}
+
+/// Something asked for by place that is worked out of parts as one, such as a ground they shape.
+pub trait SceneField<S: PartScene>: Send + Sync + Sized + 'static {
+    /// The field now: `before`, laid again where [`Laying::changed`] says, or laid whole where
+    /// nothing is before it.
+    fn after(before: Option<&Self>, laying: &Laying<S>) -> Self;
+
+    /// Where the field reads otherwise than `was`.
+    fn apart(&self, was: &Self) -> Vec<Rect<Meters>>;
+}
+
+/// Something of the scene as a whole. Whoever asked for it is made again when it is another value,
+/// and it is worked out after every change to tell, so it reads little.
+pub trait SceneSetting<S: PartScene>: PartialEq + Send + Sync + Sized + 'static {
+    fn of(laying: &Laying<S>) -> Self;
+}
+
+/// A part of a place rather than of a node, made when someone first looks there. No other part may
+/// ask for one.
+pub trait LazyPart<S: PartScene>: Send + Sync + Sized + 'static {
+    type At: SceneKey;
+
+    fn of(at: Self::At, asking: &Asking<S>) -> Self;
+}
+
+/// Whether the two share any ground, be it a point or an edge.
+fn meet(a: Rect<Meters>, b: Rect<Meters>) -> bool {
+    let (a_min, a_max, b_min, b_max) = (a.min(), a.max(), b.min(), b.max());
+    a_min.x <= b_max.x && b_min.x <= a_max.x && a_min.y <= b_max.y && b_min.y <= a_max.y
+}

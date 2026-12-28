@@ -1,0 +1,253 @@
+use std::any::TypeId;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use super::change::places_apart;
+use super::index::{AskedThing, Asks, Mark};
+use super::kinds::{Field, Setting, Stands};
+use super::set::{GivenToParts, PartsOf};
+use super::{PartKey, PartKinds, PartScene, SceneField, ScenePart, SceneSetting, meet};
+use crate::core::content::{Content, ContentRecord};
+use crate::core::math::Rect;
+use crate::core::units::Meters;
+use crate::core::work::OffFrame;
+
+/// All a part may read as it is made. Every question is recorded with the part, so it is made again
+/// once the answer is another: also where the answer was that there is nothing.
+pub struct Asking<'a, S: PartScene> {
+    seen: Seen<'a, S>,
+    node: Option<S::Key>,
+    content: &'a Content,
+    off: &'a OffFrame,
+    asks: Mutex<Asks>,
+    found: AtomicUsize,
+}
+
+impl<'a, S: PartScene> Asking<'a, S> {
+    /// The content, which records what is asked of it: a row, or a whole table where it is asked for
+    /// as one.
+    pub fn content(&self) -> &'a Content {
+        self.content
+    }
+
+    /// The node the parts are made of: none for a part of a place.
+    pub fn node(&self) -> Option<S::Key> {
+        self.node
+    }
+
+    /// What the same node brings of an earlier kind.
+    pub fn own<P: ScenePart<S>>(&self) -> &'a [P] {
+        let (kind, parts) = self.seen.parts::<P>();
+        let node = self
+            .node
+            .expect("only what is made of a node has more of its own");
+        self.note(|asks| _ = asks.things.insert(AskedThing::Own(kind)));
+        parts.brought(node)
+    }
+
+    /// Every part of an earlier kind that covers any of `within`, in the scene's order.
+    pub fn near<P: ScenePart<S>>(&self, within: Rect<Meters>) -> Vec<(PartKey<S::Key>, &'a P)> {
+        let (kind, parts) = self.seen.parts::<P>();
+        self.note(|asks| asks.places.push((kind, within)));
+        let near = parts.near(within);
+        self.found.fetch_add(near.len(), Ordering::Relaxed);
+        near
+    }
+
+    /// A field laid before, to be read within `within` alone.
+    pub fn field<F: SceneField<S>>(&self, within: Rect<Meters>) -> &'a F {
+        let (kind, field) = self.seen.field::<F>();
+        self.note(|asks| asks.places.push((kind, within)));
+        field
+    }
+
+    pub fn setting<T: SceneSetting<S>>(&self) -> &'a T {
+        let (kind, setting) = self.seen.setting::<T>();
+        self.note(|asks| _ = asks.things.insert(AskedThing::Setting(kind)));
+        setting
+    }
+
+    /// Something worked out before the parts and handed over whole. Nobody can tell what of it an edit
+    /// changed, so whoever asks for it is made again after each: a part of its own, or a field, is what
+    /// keeps an edit's cost to the edit.
+    pub fn given<T: Send + Sync + 'static>(&self) -> &'a T {
+        self.note(|asks| _ = asks.things.insert(AskedThing::Given(TypeId::of::<T>())));
+        self.seen.given.get()
+    }
+
+    /// Parts are made off the frame alone, so what one reads may be worked out as it is read.
+    pub fn off(&self) -> &'a OffFrame {
+        self.off
+    }
+
+    pub(super) fn of(
+        seen: Seen<'a, S>,
+        node: Option<S::Key>,
+        content: &'a Content,
+        off: &'a OffFrame,
+    ) -> Asking<'a, S> {
+        Asking {
+            seen,
+            node,
+            content,
+            off,
+            asks: Mutex::default(),
+            found: AtomicUsize::new(0),
+        }
+    }
+
+    /// What was asked in all, and how many parts were found by it.
+    pub(super) fn told(self, record: &ContentRecord) -> (Asks, usize) {
+        let mut asks = self
+            .asks
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        let of_content = record.take().into_iter().map(AskedThing::Content);
+        asks.things.extend(of_content);
+        asks.places.dedup();
+        (asks, self.found.into_inner())
+    }
+
+    fn note(&self, ask: impl FnOnce(&mut Asks)) {
+        ask(&mut self.asks.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+}
+
+/// All a field or a setting may read as it is worked out.
+pub struct Laying<'a, S: PartScene> {
+    pub(super) seen: Seen<'a, S>,
+    pub(super) content: &'a Content,
+    pub(super) off: &'a OffFrame,
+    pub(super) marks: &'a [Mark<S::Key>],
+    pub(super) changed: OnceLock<Vec<Rect<Meters>>>,
+    pub(super) settings: Mutex<Vec<usize>>,
+}
+
+impl<'a, S: PartScene> Laying<'a, S> {
+    pub fn content(&self) -> &'a Content {
+        self.content
+    }
+
+    pub fn off(&self) -> &'a OffFrame {
+        self.off
+    }
+
+    /// The ground every part and field before this one changed on.
+    pub fn changed(&self) -> &[Rect<Meters>] {
+        self.changed.get_or_init(|| all_changed(self.marks))
+    }
+
+    pub fn near<P: ScenePart<S>>(&self, within: Rect<Meters>) -> Vec<(PartKey<S::Key>, &'a P)> {
+        self.seen.parts::<P>().1.near(within)
+    }
+
+    pub fn every<P: ScenePart<S>>(&self) -> Vec<(PartKey<S::Key>, &'a P)> {
+        self.seen.parts::<P>().1.every()
+    }
+
+    /// The parts of an earlier kind as they stand now, for a field that is worked out where it is
+    /// read, after this. What is asked of it isn't recorded.
+    pub fn held<P: ScenePart<S>>(&self) -> HeldParts<S, P> {
+        HeldParts(self.seen.parts::<P>().1.clone())
+    }
+
+    pub fn field<F: SceneField<S>>(&self) -> &'a F {
+        self.seen.field::<F>().1
+    }
+
+    pub fn setting<T: SceneSetting<S>>(&self) -> &'a T {
+        let (kind, setting) = self.seen.setting::<T>();
+        let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        settings.push(kind);
+        setting
+    }
+
+    /// Something handed over whole. A field that reads it tells by itself where it is otherwise.
+    pub fn given<T: Send + Sync + 'static>(&self) -> &'a T {
+        self.seen.given.get()
+    }
+}
+
+/// The parts of a kind as they stood when they were taken, whatever became of them since. A copy
+/// costs the same however many there are.
+pub struct HeldParts<S: PartScene, P>(PartsOf<S, P>);
+
+impl<S: PartScene, P> Clone for HeldParts<S, P> {
+    fn clone(&self) -> HeldParts<S, P> {
+        HeldParts(self.0.clone())
+    }
+}
+
+impl<S: PartScene, P: ScenePart<S>> HeldParts<S, P> {
+    /// Every part that covers any of `within`, in the scene's order.
+    pub fn near(&self, within: Rect<Meters>) -> Vec<(PartKey<S::Key>, &P)> {
+        self.0.near(within)
+    }
+
+    /// Every part, in the scene's order.
+    pub fn every(&self) -> Vec<(PartKey<S::Key>, &P)> {
+        self.0.every()
+    }
+
+    /// The ground the parts that stand here and not in `was`, or there and not here, cover.
+    pub fn apart_from(&self, was: &HeldParts<S, P>) -> Vec<Rect<Meters>> {
+        places_apart(&was.0, &self.0)
+    }
+}
+
+/// The kinds made so far.
+pub(super) struct Seen<'a, S: PartScene> {
+    pub kinds: &'a PartKinds<S>,
+    pub states: &'a [Arc<Stands>],
+    pub given: &'a GivenToParts,
+}
+
+impl<S: PartScene> Clone for Seen<'_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: PartScene> Copy for Seen<'_, S> {}
+
+impl<'a, S: PartScene> Seen<'a, S> {
+    pub fn parts<P: ScenePart<S>>(self) -> (usize, &'a PartsOf<S, P>) {
+        self.state(TypeId::of::<P>(), std::any::type_name::<P>())
+    }
+
+    pub fn field<F: SceneField<S>>(self) -> (usize, &'a F) {
+        let (kind, field) = self.state::<Field<F>>(TypeId::of::<F>(), std::any::type_name::<F>());
+        (kind, &field.field)
+    }
+
+    pub fn setting<T: SceneSetting<S>>(self) -> (usize, &'a T) {
+        let name = std::any::type_name::<T>();
+        let (kind, setting) = self.state::<Setting<T>>(TypeId::of::<T>(), name);
+        (kind, &setting.0)
+    }
+
+    pub fn state<T: 'static>(self, kind: TypeId, name: &str) -> (usize, &'a T) {
+        let Some(turn) = self.kinds.turn_of(kind) else {
+            panic!("{name} is not among the kinds of the scene");
+        };
+        let Some(state) = self.states.get(turn) else {
+            panic!("{name} is made later than what asks for it");
+        };
+        let state = state.downcast_ref();
+        (turn, state.expect("a kind stands as itself"))
+    }
+}
+
+/// The ground of `marks` in one.
+fn all_changed<K>(marks: &[Mark<K>]) -> Vec<Rect<Meters>> {
+    let mut changed: Vec<Rect<Meters>> = Vec::new();
+    for &place in marks.iter().flat_map(|mark| &mark.places) {
+        if !changed
+            .iter()
+            .any(|known| meet(*known, place) && known.contains_rect(&place))
+        {
+            changed.push(place);
+        }
+    }
+    changed
+}

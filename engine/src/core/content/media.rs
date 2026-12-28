@@ -73,6 +73,7 @@ pub fn check_media(loading: &mut Loading) {
             was.is_some() && was == hashes.get(path)
         })
     });
+    let same_files = anew.is_empty();
     let mut checked: Vec<(String, MediaCheck)> = match &passed {
         Some(earlier) => kept
             .into_iter()
@@ -142,7 +143,13 @@ pub fn check_media(loading: &mut Loading) {
         }
     }
     loading.built(ImageSizes(sizes));
-    loading.built(GltfInfos(models));
+    match passed.filter(|earlier| {
+        // Each was taken from there, so as many are the same ones.
+        same_files && earlier.built::<GltfInfos>().0.len() == models.len()
+    }) {
+        Some(earlier) => loading.built_as::<GltfInfos>(&earlier),
+        None => loading.built(GltfInfos(models)),
+    }
 }
 
 /// Reads what the game needs of every media file that differs from what the content held, trusting

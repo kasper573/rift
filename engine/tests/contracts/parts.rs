@@ -1,0 +1,422 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock};
+
+use engine::core::content::{ContentBuilder, ContentFile, ContentId, FileNames, Table};
+use engine::core::math::{Pos, Rect, Rng, Size};
+use engine::core::parts::{
+    Asking, GivenToParts, Laying, LazyPart, NodeEdits, PartKinds, PartScene, PartSet, PartTally,
+    PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
+};
+use engine::core::units::Meters;
+use engine::core::work::wait_for;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// A garden of lanterns, each of a make the content states, lit as far as its make reaches.
+struct Garden;
+
+impl PartScene for Garden {
+    type Key = u32;
+    type Node = Lantern;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Lantern {
+    at: Pos<Meters>,
+    make: ContentId<Make>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+struct Make {
+    reach: f64,
+}
+
+impl ContentFile for Make {
+    const TABLE: &'static str = "make";
+}
+
+#[derive(Debug, PartialEq)]
+struct Glow {
+    lit: Rect<Meters>,
+}
+
+impl ScenePart<Garden> for Glow {
+    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden>) -> Vec<Glow> {
+        let reach = lantern.make.get(asking.content()).reach;
+        let lit = around(lantern.at, reach);
+        if reach > 0.0 {
+            vec![Glow { lit }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn covers(&self) -> Option<Rect<Meters>> {
+        Some(self.lit)
+    }
+
+    fn tally(&self, tally: &mut PartTally) {
+        tally.add(self.lit.size.width as u32);
+    }
+}
+
+/// How much light lies over every eighth metre each way.
+struct Light(BTreeMap<(i32, i32), usize>);
+
+impl SceneField<Garden> for Light {
+    fn after(before: Option<&Light>, laying: &Laying<Garden>) -> Light {
+        let Some(before) = before else {
+            let glows = laying.every::<Glow>().into_iter();
+            let lit = glows.flat_map(|(_, glow)| cells(glow.lit));
+            return Light(lit.map(|cell| (cell, lit_at(laying, cell))).collect());
+        };
+        let mut light = before.0.clone();
+        for cell in laying.changed().iter().flat_map(|changed| cells(*changed)) {
+            match lit_at(laying, cell) {
+                0 => _ = light.remove(&cell),
+                lit => _ = light.insert(cell, lit),
+            }
+        }
+        Light(light)
+    }
+
+    fn apart(&self, was: &Light) -> Vec<Rect<Meters>> {
+        let cells = self.0.keys().chain(was.0.keys());
+        let apart = cells.filter(|cell| self.0.get(cell) != was.0.get(cell));
+        apart.map(|cell| cell_rect(*cell)).collect()
+    }
+}
+
+/// Whether the garden keeps to its paths, which is told of it as a whole.
+#[derive(PartialEq)]
+struct Dim(bool);
+
+impl SceneSetting<Garden> for Dim {
+    fn of(laying: &Laying<Garden>) -> Dim {
+        Dim(*laying.given::<bool>())
+    }
+}
+
+/// What a lantern sees from where it hangs: whose light reaches it, its own glow, and how light it
+/// is there.
+#[derive(Debug, PartialEq)]
+struct Sight {
+    lit_by: Vec<u32>,
+    glows: usize,
+    light: usize,
+    dim: bool,
+}
+
+impl ScenePart<Garden> for Sight {
+    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden>) -> Vec<Sight> {
+        let here = around(lantern.at, 0.0);
+        vec![Sight {
+            lit_by: (asking.near::<Glow>(here).iter())
+                .map(|(key, _)| key.node)
+                .collect(),
+            glows: asking.own::<Glow>().len(),
+            light: (asking.field::<Light>(here).0.get(&cell_of(lantern.at)))
+                .copied()
+                .unwrap_or(0),
+            dim: asking.setting::<Dim>().0,
+        }]
+    }
+}
+
+/// How many lights fall on a plot of eight metres each way.
+#[derive(Debug, PartialEq)]
+struct Plot(usize);
+
+impl LazyPart<Garden> for Plot {
+    type At = (i32, i32);
+
+    fn of(at: (i32, i32), asking: &Asking<Garden>) -> Plot {
+        Plot(asking.near::<Glow>(cell_rect(at)).len())
+    }
+}
+
+static KINDS: LazyLock<PartKinds<Garden>> = LazyLock::new(|| {
+    PartKinds::default()
+        .part::<Glow>()
+        .field::<Light>()
+        .setting::<Dim>()
+        .part::<Sight>()
+        .lazy::<Plot>()
+});
+
+const CELL: f64 = 8.0;
+
+fn around(at: Pos<Meters>, reach: f64) -> Rect<Meters> {
+    Rect::new(at, Size::zero()).inflate(reach, reach)
+}
+
+fn cell_of(at: Pos<Meters>) -> (i32, i32) {
+    let cell = |along: f64| (along / CELL).floor() as i32;
+    (cell(at.x), cell(at.y))
+}
+
+fn cell_rect((x, y): (i32, i32)) -> Rect<Meters> {
+    let corner = Pos::new(f64::from(x) * CELL, f64::from(y) * CELL);
+    Rect::new(corner, Size::new(CELL, CELL))
+}
+
+fn cells(of: Rect<Meters>) -> impl Iterator<Item = (i32, i32)> {
+    let (low, high) = (cell_of(of.min()), cell_of(of.max()));
+    (low.0..=high.0).flat_map(move |x| (low.1..=high.1).map(move |y| (x, y)))
+}
+
+fn lit_at(laying: &Laying<Garden>, cell: (i32, i32)) -> usize {
+    laying.near::<Glow>(cell_rect(cell)).len()
+}
+
+type Hung = BTreeMap<u32, (SceneRank, Arc<Lantern>)>;
+
+/// The garden as someone tends it, and the parts that follow.
+#[derive(Clone)]
+struct Tended {
+    lanterns: Hung,
+    makes: [Arc<Make>; 3],
+    dim: bool,
+    stands: PartSet<Garden>,
+}
+
+#[derive(Clone, Copy)]
+enum Act {
+    Hang(u32, SceneRank, Lantern),
+    TakeDown(u32),
+    Reorder(u32, SceneRank),
+    Remake(usize, f64),
+    Dim(bool),
+}
+
+impl Tended {
+    fn opened(lanterns: Hung, reaches: [f64; 3]) -> Tended {
+        let makes = reaches.map(|reach| Arc::new(Make { reach }));
+        let stands = stood(None, all_of(&lanterns), &makes, false);
+        Tended {
+            lanterns,
+            makes,
+            dim: false,
+            stands,
+        }
+    }
+
+    fn opened_anew(&self) -> PartSet<Garden> {
+        stood(None, all_of(&self.lanterns), &self.makes, self.dim)
+    }
+
+    fn tend(&mut self, act: Act) {
+        let mut edits = NodeEdits::default();
+        let hung = match act {
+            Act::Hang(key, rank, lantern) => Some((key, rank, Arc::new(lantern))),
+            Act::Reorder(key, rank) => Some((key, rank, self.lanterns[&key].1.clone())),
+            _ => None,
+        };
+        if let Some((key, rank, lantern)) = hung {
+            self.lanterns.insert(key, (rank, lantern.clone()));
+            edits.stand.push((key, rank, lantern));
+        }
+        match act {
+            Act::Hang(..) | Act::Reorder(..) => {}
+            Act::TakeDown(key) => {
+                self.lanterns.remove(&key);
+                edits.gone.push(key);
+            }
+            Act::Remake(make, reach) => self.makes[make] = Arc::new(Make { reach }),
+            Act::Dim(dim) => self.dim = dim,
+        }
+        self.stands = stood(Some(&self.stands), edits, &self.makes, self.dim);
+    }
+}
+
+fn all_of(lanterns: &Hung) -> NodeEdits<Garden> {
+    let stand = lanterns.iter();
+    NodeEdits {
+        gone: Vec::new(),
+        stand: stand
+            .map(|(key, (rank, lantern))| (*key, *rank, lantern.clone()))
+            .collect(),
+    }
+}
+
+fn stood(
+    before: Option<&PartSet<Garden>>,
+    edits: NodeEdits<Garden>,
+    makes: &[Arc<Make>],
+    dim: bool,
+) -> PartSet<Garden> {
+    let path = |nth: usize| format!("{nth}.make.json");
+    let names = FileNames::of_paths((0..makes.len()).map(path));
+    let mut table = Table::<Make>::of_files(Arc::new(names));
+    for (nth, make) in makes.iter().enumerate() {
+        table.keep(&path(nth), make.clone());
+    }
+    let mut content = ContentBuilder::default();
+    let content = content.insert_table(table).build();
+    let given = GivenToParts::default().with(Arc::new(dim));
+    wait_for(|off| PartSet::standing(&KINDS, before, edits, (&content, given), off))
+}
+
+const SPREAD: f64 = 120.0;
+/// Farther than any light reaches, so what stands beyond it is no neighbour of the garden.
+const FAR: f64 = 100_000.0;
+
+fn lantern(rng: &mut Rng) -> Lantern {
+    let mut along = || f64::from(rng.rand_float()) * SPREAD;
+    Lantern {
+        at: Pos::new(along(), along()),
+        make: ContentId::new(rng.rand_range(0..3)),
+    }
+}
+
+fn act(rng: &mut Rng, garden: &Tended, round: u32) -> Act {
+    let keys: Vec<u32> = garden
+        .lanterns
+        .keys()
+        .copied()
+        .filter(|key| *key < BESIDE)
+        .collect();
+    let rank = SceneRank(u64::from(rng.rand_range(0..10_000)), 0);
+    match (rng.rand_range(0..8), rng.choose(&keys).copied()) {
+        (0..=2, _) | (_, None) => Act::Hang(1000 + round, rank, lantern(rng)),
+        (3, Some(key)) => Act::Hang(key, garden.lanterns[&key].0, lantern(rng)),
+        (4, Some(key)) => Act::TakeDown(key),
+        (5, Some(key)) => Act::Reorder(key, rank),
+        (6, _) => Act::Remake(2, f64::from(rng.rand_range(0..20))),
+        _ => Act::Dim(!garden.dim),
+    }
+}
+
+/// The keys of what stands beside the garden start here.
+const BESIDE: u32 = 1_000_000;
+
+/// Everything there is to ask of the parts of the garden itself.
+fn told(stands: &PartSet<Garden>) -> impl PartialEq + std::fmt::Debug + use<> {
+    let glows = stands.every::<Glow>().into_iter();
+    let glows: Vec<String> = glows.map(|glow| format!("{glow:?}")).collect();
+    let sights = stands.every::<Sight>().into_iter();
+    let sights: Vec<String> = sights.map(|sight| format!("{sight:?}")).collect();
+    let plots = cells(Rect::new(Pos::origin(), Size::new(SPREAD, SPREAD)));
+    let plots: Vec<usize> = wait_for(|off| plots.map(|at| stands.at::<Plot>(at, off).0).collect());
+    let widths: Vec<u32> = stands.summed::<u32>().copied().collect();
+    (
+        glows,
+        sights,
+        stands.field::<Light>().0.clone(),
+        plots,
+        widths,
+    )
+}
+
+/// Whatever is done to a scene, and in whatever order, its parts are those of the scene opened
+/// anew, made again for no more than the same acts take where nothing stands beside it.
+#[test]
+fn parts_follow_every_edit_at_the_cost_of_the_edit() {
+    let mut rng = Rng::from_entropy();
+    for _ in 0..6 {
+        let reaches = [0, 1, 2].map(|_| f64::from(rng.rand_range(0..20)));
+        let few: Hung = (0..12)
+            .map(|key| {
+                (
+                    key,
+                    (SceneRank(u64::from(key), 0), Arc::new(lantern(&mut rng))),
+                )
+            })
+            .collect();
+        let mut doubled = few.clone();
+        for nth in 0..200 {
+            let mut beside = lantern(&mut rng);
+            beside.at.x += FAR;
+            beside.make = ContentId::new(nth % 2);
+            let rank = SceneRank(u64::from(20_000 + nth), 0);
+            doubled.insert(BESIDE + nth, (rank, Arc::new(beside)));
+        }
+        let mut garden = Tended::opened(few, reaches);
+        let mut beside_more = Tended::opened(doubled, reaches);
+        for round in 0..40 {
+            let act = act(&mut rng, &garden, round);
+            garden.tend(act);
+            beside_more.tend(act);
+            assert_eq!(told(&garden.stands), told(&garden.opened_anew()));
+            if !matches!(act, Act::Dim(_)) {
+                assert_eq!(garden.stands.work(), beside_more.stands.work());
+            }
+        }
+        assert_eq!(told(&beside_more.stands), told(&beside_more.opened_anew()));
+    }
+}
+
+/// A part that asked and found nothing is made again once there is something to find.
+#[test]
+fn what_was_asked_in_vain_is_made_again_when_the_answer_comes() {
+    let hang = |key, at| {
+        Act::Hang(
+            key,
+            SceneRank(u64::from(key), 0),
+            Lantern {
+                at,
+                make: ContentId::new(0),
+            },
+        )
+    };
+    let mut garden = Tended::opened(Hung::new(), [0.0, 0.0, 0.0]);
+    garden.tend(hang(1, Pos::new(10.0, 10.0)));
+    let alone = garden.stands.brought::<Sight>(1)[0].lit_by.clone();
+    garden.tend(Act::Hang(
+        2,
+        SceneRank(2, 0),
+        Lantern {
+            at: Pos::new(12.0, 10.0),
+            make: ContentId::new(1),
+        },
+    ));
+    garden.tend(Act::Remake(1, 5.0));
+    assert_eq!(
+        (alone, garden.stands.brought::<Sight>(1)[0].lit_by.clone()),
+        (vec![], vec![2])
+    );
+}
+
+/// However many edits lie between two standings, what is told of the change is what differs.
+#[test]
+fn a_change_tells_what_went_and_what_came_since_any_standing() {
+    let mut rng = Rng::from_entropy();
+    let hung = (0..40).map(|key| {
+        (
+            key,
+            (SceneRank(u64::from(key), 0), Arc::new(lantern(&mut rng))),
+        )
+    });
+    let mut garden = Tended::opened(hung.collect(), [3.0, 6.0, 0.0]);
+    let was = garden.stands.clone();
+    for round in 0..15 {
+        let act = act(&mut rng, &garden, round);
+        garden.tend(act);
+    }
+    let now = &garden.stands;
+    let change = PartsChange::between(Some(&was), now);
+    let mut kept: Vec<String> = was
+        .every::<Glow>()
+        .iter()
+        .map(|glow| format!("{glow:?}"))
+        .collect();
+    for went in change.went::<Glow>() {
+        let went = format!("{went:?}");
+        let at = kept.iter().position(|glow| *glow == went);
+        kept.remove(at.expect("what went had stood"));
+    }
+    kept.extend(change.came::<Glow>().iter().map(|glow| format!("{glow:?}")));
+    kept.sort();
+    let mut stands: Vec<String> = now
+        .every::<Glow>()
+        .iter()
+        .map(|glow| format!("{glow:?}"))
+        .collect();
+    stands.sort();
+    assert_eq!(kept, stands);
+    let anew = PartsChange::between(None, now);
+    assert!(anew.went::<Glow>().is_empty());
+    assert_eq!(anew.came::<Glow>().len(), stands.len());
+    let back = PartsChange::between(Some(now), now);
+    assert!(back.went::<Glow>().is_empty() && back.came::<Glow>().is_empty());
+}

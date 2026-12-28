@@ -2517,6 +2517,13 @@ impl Loading {
         self.builder.set_aside_built::<T>();
     }
 
+    /// Builds into the content the very value `earlier` had as `T`, where this load found the same: what
+    /// was worked out of that then still holds.
+    pub(super) fn built_as<T: Any>(&mut self, earlier: &Content) {
+        self.snapshot = None;
+        self.builder.built_as::<T>(earlier);
+    }
+
     /// Keeps `value` with the content as what judging it found out, which nothing is drawn from:
     /// content that follows its files holds what the last load found.
     pub fn found<T: Any + Send + Sync>(&mut self, value: T) {
