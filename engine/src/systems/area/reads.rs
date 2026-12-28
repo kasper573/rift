@@ -26,7 +26,7 @@ use crate::core::units::{
     CellPos, Celsius, Degrees, GridDims, GroundCell, MeterSize, Meters, Storey, StoreyPos,
 };
 use crate::core::work::{NoFrames, OffFrame};
-use crate::systems::build::{BuiltPiece, BuiltShape, LaidUpon};
+use crate::systems::build::{BuiltPiece, BuiltShape, GroundUnder, LaidUpon};
 use crate::systems::liquid::Footing;
 use crate::systems::movement::field::WalkChunk;
 
@@ -141,7 +141,7 @@ impl Area {
     }
 }
 
-impl LaidUpon for AreaReads<'_> {
+impl GroundUnder for AreaReads<'_> {
     fn heights(&self, _: Pos<Meters>) -> HeightReads<'_> {
         self.heights
     }
@@ -149,7 +149,9 @@ impl LaidUpon for AreaReads<'_> {
     fn liquid(&self, _: Pos<Meters>) -> LiquidReads<'_> {
         self.liquid
     }
+}
 
+impl LaidUpon for AreaReads<'_> {
     fn stood(&self, _: Pos<Meters>) -> &StoodOn {
         self.area.stood_on()
     }
@@ -443,7 +445,7 @@ impl<'a> AreaReads<'a> {
 }
 
 /// As [`AreaReads::storey_of`], over the ground of `upon`.
-pub(super) fn storey_under(upon: &impl LaidUpon, placed: &PropPlacement) -> Storey {
+pub(super) fn storey_under(upon: &dyn LaidUpon, placed: &PropPlacement) -> Storey {
     let stood = upon.stood(placed.at);
     if stood.floors_within(spot(placed.at)).next().is_none() {
         return Storey::GROUND;

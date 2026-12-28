@@ -1,4 +1,4 @@
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -12,9 +12,65 @@ use crate::core::content::ContentAsk;
 use crate::core::math::{Rect, Size};
 use crate::core::work::OffFrame;
 
-/// The kinds of a scene in the order they are made. A kind may ask only for those before it.
+/// Lists the kinds of a scene in the order they are made, which gives each its turn: a kind may ask only
+/// for those before it. The `judged` stand only in a set that is
+/// [`PartSet::judged`](crate::core::parts::PartSet::judged), such as what breaks a rule: standing the scene
+/// to be seen makes nothing of them.
+#[macro_export]
+macro_rules! part_kinds {
+    (
+        $(#[$doc:meta])*
+        $vis:vis static $kinds:ident: $scene:ty {
+            $($how:ident $kind:ty),+ $(,)?
+        }
+        $(judged {
+            $($judged_how:ident $judged:ty),+ $(,)?
+        })?
+    ) => {
+        $(#[$doc])*
+        $vis static $kinds: ::std::sync::LazyLock<$crate::core::parts::PartKinds<$scene>> =
+            ::std::sync::LazyLock::new(|| {
+                $crate::core::parts::PartKinds::default()
+                    $(.$how::<$kind>())+
+                    $(.judged()$(.$judged_how::<$judged>())+)?
+            });
+
+        const _: () = {
+            use $crate::core::parts::{KindOf, turn_among};
+
+            const LISTED: &[&str] = &[$(stringify!($kind),)+ $($(stringify!($judged),)+)?];
+
+            $(impl KindOf<$scene> for $kind {
+                const TURN: usize = turn_among(LISTED, stringify!($kind));
+            })+
+            $($(impl KindOf<$scene> for $judged {
+                const TURN: usize = turn_among(LISTED, stringify!($judged));
+            })+)?
+        };
+    };
+}
+
+/// The place of `kind` among those `listed`.
+pub const fn turn_among(listed: &[&str], kind: &str) -> usize {
+    let mut turn = 0;
+    while !is_same(listed[turn], kind) {
+        turn += 1;
+    }
+    turn
+}
+
+const fn is_same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut nth = 0;
+    while nth < a.len() && nth < b.len() && a[nth] == b[nth] {
+        nth += 1;
+    }
+    nth == a.len() && nth == b.len()
+}
+
+/// The kinds of a scene in the order they are made, as [`part_kinds!`](crate::part_kinds) lists them.
 pub struct PartKinds<S: PartScene> {
-    kinds: Vec<(TypeId, &'static str, Box<dyn Kind<S>>)>,
+    kinds: Vec<(&'static str, Box<dyn Kind<S>>)>,
     /// How many of them stand wherever the scene does.
     standing: Option<usize>,
 }
@@ -57,8 +113,7 @@ impl<S: PartScene> PartKinds<S> {
         self.with::<C>(OfLazy::<C>(PhantomData))
     }
 
-    /// Has the kinds listed after this stand only in a set that is [`PartSet::judged`], such as what
-    /// breaks a rule: standing the scene to be seen makes nothing of them.
+    /// Has the kinds listed after this stand only in a set that is [`PartSet::judged`].
     pub fn judged(self) -> PartKinds<S> {
         PartKinds {
             standing: Some(self.kinds.len()),
@@ -67,17 +122,9 @@ impl<S: PartScene> PartKinds<S> {
     }
 
     fn with<T: 'static>(mut self, kind: impl Kind<S> + 'static) -> PartKinds<S> {
-        let name = std::any::type_name::<T>();
-        assert!(
-            self.turn_of(TypeId::of::<T>()).is_none(),
-            "{name} is among the kinds twice"
-        );
-        self.kinds.push((TypeId::of::<T>(), name, Box::new(kind)));
+        self.kinds
+            .push((std::any::type_name::<T>(), Box::new(kind)));
         self
-    }
-
-    pub(super) fn turn_of(&self, kind: TypeId) -> Option<usize> {
-        self.kinds.iter().position(|(of, ..)| *of == kind)
     }
 
     /// The kinds a scene stood `to` that has, in order.
@@ -88,7 +135,7 @@ impl<S: PartScene> PartKinds<S> {
             StoodTo::BeJudged => all,
         };
         let kinds = self.kinds[..many].iter();
-        kinds.map(|(_, name, kind)| (*name, kind.as_ref()))
+        kinds.map(|(name, kind)| (*name, kind.as_ref()))
     }
 }
 
@@ -114,11 +161,6 @@ pub(super) trait Kind<S: PartScene>: Send + Sync {
     /// Whether the kind, which `stands`, came out otherwise among the parts of the same nodes all made
     /// `anew`.
     fn is_stale(&self, stands: &Stands, anew: &PartSet<S>, off: &OffFrame) -> bool;
-
-    /// Whether the kind holds something else `now` than it `was` and tells nobody where.
-    fn is_untold(&self, _was: &Stands, _now: &Stands) -> bool {
-        false
-    }
 }
 
 fn standing<T: 'static>(stands: &Stands) -> &T {
@@ -173,6 +215,7 @@ impl<S: PartScene, C: LazyPart<S>> Kind<S> for OfLazy<C> {
                 ..Mark::default()
             },
             work: KindWork {
+                compared: after.compared,
                 changed: after.went,
                 ..KindWork::default()
             },
@@ -214,7 +257,7 @@ impl<S: PartScene, F: SceneField<S>> Kind<S> for OfField<F> {
         let laying = Laying::of(changing, &content);
         let kept = was.filter(alike);
         let field = F::after(kept.map(|was| &was.field), &laying);
-        let (mut read, mut content) = (laying.told(), record.take());
+        let ((mut read, found), mut content) = (laying.told(), record.take());
         // What stands on from before was laid by what was asked then.
         if let Some(kept) = kept {
             read.extend(&kept.read);
@@ -225,6 +268,12 @@ impl<S: PartScene, F: SceneField<S>> Kind<S> for OfField<F> {
         content.sort_unstable();
         content.dedup();
         let places = was.map_or_else(Vec::new, |was| field.apart(&was.field));
+        let work = KindWork {
+            found,
+            compared: was.map_or(0, |was| was.content.len()),
+            changed: usize::from(!places.is_empty()),
+            ..KindWork::default()
+        };
         KindAfter {
             state: Arc::new(Field {
                 field,
@@ -235,17 +284,13 @@ impl<S: PartScene, F: SceneField<S>> Kind<S> for OfField<F> {
                 places,
                 ..Mark::default()
             },
-            work: KindWork::default(),
+            work,
         }
     }
 
     fn is_stale(&self, stands: &Stands, anew: &PartSet<S>, _: &OffFrame) -> bool {
-        standing::<Field<F>>(stands).field != *anew.field::<F>()
-    }
-
-    fn is_untold(&self, was: &Stands, now: &Stands) -> bool {
-        let [was, now] = [was, now].map(|stands| &standing::<Field<F>>(stands).field);
-        was != now && now.apart(was).is_empty()
+        let apart = standing::<Field<F>>(stands).field.apart(anew.field::<F>());
+        !apart.is_empty()
     }
 }
 
@@ -263,7 +308,9 @@ impl<S: PartScene, T: SceneSetting<S>> Kind<S> for OfSetting<T> {
         changing: &Changing<S>,
         _: &mut PartSums,
     ) -> KindAfter<S> {
-        let now = T::of(&Laying::of(changing, changing.content));
+        let laying = Laying::of(changing, changing.content);
+        let now = T::of(&laying);
+        let (_, found) = laying.told();
         let was = was.and_then(|was| was.downcast_ref::<Setting<T>>());
         let setting = was.is_none_or(|was| was.0 != now);
         let listed = was.map_or_else(BTreeSet::new, |was| (self.differing)(&was.0, &now));
@@ -274,7 +321,11 @@ impl<S: PartScene, T: SceneSetting<S>> Kind<S> for OfSetting<T> {
                 listed,
                 ..Mark::default()
             },
-            work: KindWork::default(),
+            work: KindWork {
+                found,
+                changed: usize::from(setting),
+                ..KindWork::default()
+            },
         }
     }
 
@@ -286,7 +337,6 @@ impl<S: PartScene, T: SceneSetting<S>> Kind<S> for OfSetting<T> {
 impl<S: PartScene> Changing<'_, S> {
     pub fn seen(&self) -> Seen<'_, S> {
         Seen {
-            kinds: self.kinds,
             states: &self.states,
             given: self.given,
         }

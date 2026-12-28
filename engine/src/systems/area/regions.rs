@@ -8,7 +8,9 @@ use super::group::Flattened;
 use super::laid_scene::{AreaModules, ModuleKey};
 use crate::core::content::ContentProblem;
 use crate::core::math::Rect;
-use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart};
+use crate::core::parts::{
+    Asking, HeldParts, Laying, PlacesAsked, ReadByPlace, SceneField, ScenePart,
+};
 use crate::core::units::Meters;
 use crate::systems::region::{RegionDef, Regions};
 
@@ -17,7 +19,7 @@ use crate::systems::region::{RegionDef, Regions};
 pub(super) struct NamedRegion(RegionDef);
 
 impl ScenePart<AreaModules> for NamedRegion {
-    fn of(module: &Arc<Flattened>, _: &Asking<AreaModules>) -> Vec<NamedRegion> {
+    fn of(module: &Arc<Flattened>, _: &Asking<AreaModules, Self>) -> Vec<NamedRegion> {
         match &module.module {
             LaidModule::Region(region) => vec![NamedRegion(region.clone())],
             _ => Vec::new(),
@@ -29,7 +31,7 @@ impl ScenePart<AreaModules> for NamedRegion {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub(super) struct StoodRegions {
     named: HeldParts<AreaModules, NamedRegion>,
     pub regions: Arc<Regions>,
@@ -55,10 +57,10 @@ impl StoodRegions {
 }
 
 impl SceneField<AreaModules> for StoodRegions {
-    fn after(before: Option<&StoodRegions>, laying: &Laying<AreaModules>) -> StoodRegions {
+    fn after(before: Option<&StoodRegions>, laying: &Laying<AreaModules, Self>) -> StoodRegions {
         let named = laying.held::<NamedRegion>();
         if let Some(before) = before
-            && named.apart_from(&before.named).is_empty()
+            && named.apart(&before.named).is_empty()
         {
             return StoodRegions {
                 named,
@@ -82,13 +84,22 @@ impl SceneField<AreaModules> for StoodRegions {
             named,
         }
     }
+}
 
-    /// One region decides what is wrong with another anywhere.
+/// One region decides what is wrong with another anywhere.
+impl ReadByPlace for StoodRegions {
     fn apart(&self, was: &StoodRegions) -> Vec<Rect<Meters>> {
         if Arc::ptr_eq(&self.regions, &was.regions) {
             return Vec::new();
         }
         let named = [&self.named, &was.named];
         named.into_iter().flat_map(HeldParts::places).collect()
+    }
+
+    fn held_to(&self, asked: &PlacesAsked) -> StoodRegions {
+        StoodRegions {
+            named: self.named.held_to(asked),
+            ..self.clone()
+        }
     }
 }

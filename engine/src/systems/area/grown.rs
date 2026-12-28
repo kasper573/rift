@@ -5,33 +5,40 @@
 use std::sync::{Arc, PoisonError};
 
 use super::cleared::{GrownOn, StrewClearing};
-use super::grounds::Lying;
+use super::grounds::{LieOfLand, Lying};
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::scenery::expand::SceneryChunk;
 use super::stand::{GrownProp, PaintBlock, Stands, StandsOn};
 use super::stood_things::{PropSource, own_module};
 use super::{Area, Flattened, LaidModule, PropPlacement, automatic, scenery};
 use crate::core::aged::Kept;
-use crate::core::ground::{AirWarmth, GroundHeight, LaidGround, LiquidLevel, MadeTerrains};
+use crate::core::ground::{GroundHeight, LaidGround, LiquidLevel};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{
-    Asking, Laying, LazyPart, PartKey, SceneField, SceneList, ScenePart, SceneSetting, Untold,
+    Asking, Laying, LazyPart, PartKey, SceneField, SceneList, ScenePart, SceneSetting,
 };
 use crate::core::units::{Bytes, MeterSize, Meters};
 use crate::core::work::OffFrame;
+use crate::read_by_place;
 
-/// The ground an area's terrains grow on, as it is played.
+read_by_place! {
+    /// The ground an area's terrains grow on, as it is played.
+    pub(super) struct GrownUpon {
+        paint: Lying<u8>,
+        heights: Lying<GroundHeight>,
+        liquid: Lying<LiquidLevel>,
+        lie: LieOfLand,
+    }
+}
+
+/// The places an area leaves out the prop it grows nearest each.
 #[derive(PartialEq)]
-pub(super) struct GrownUpon {
-    size: Size<Meters>,
-    paint: Lying<u8>,
-    heights: Lying<GroundHeight>,
-    liquid: Lying<LiquidLevel>,
-    warmth: Lying<AirWarmth>,
-    made: MadeTerrains,
-    /// The places it leaves out the prop it grows nearest each. Which props those are, what is cleared
-    /// tells.
-    pub skips: Untold<Vec<Pos<Meters>>>,
+pub(super) struct GrownSkips(pub Vec<Pos<Meters>>);
+
+impl SceneSetting<AreaModules> for GrownSkips {
+    fn of(laying: &Laying<AreaModules, Self>) -> GrownSkips {
+        GrownSkips(laying.given().ground.left_out.clone())
+    }
 }
 
 /// A prop a patch strews.
@@ -77,30 +84,28 @@ impl Area {
 }
 
 impl GrownUpon {
+    fn bounds(&self) -> Rect<Meters> {
+        self.paint.size().bounds()
+    }
+
     fn laid(&self) -> LaidGround<'_> {
-        LaidGround {
-            paint: &self.paint,
-            heights: &self.heights,
-            warmth: &self.warmth,
-            liquid: &self.liquid,
-            made: &self.made,
-        }
+        self.lie.over(&self.paint)
     }
 
     fn whole<'a>(&'a self, off: &'a OffFrame) -> GrownOn<'a> {
         (self.heights.whole(off), self.liquid.whole(off))
     }
 
-    /// Where the prop of `stands` nearest each of the skips stands, among those `clearing` lets grow.
+    /// Where the prop of `stands` nearest each of `skips` stands, among those `clearing` lets grow.
     pub fn places_left_out(
         &self,
-        stands: &Stands,
+        (stands, skips): (&Stands, &GrownSkips),
         clearing: &StrewClearing,
         off: &OffFrame,
     ) -> Vec<Pos<Meters>> {
-        let ground = self.size.bounds();
+        let ground = self.bounds();
         let reach = automatic::SKIP_REACH.0;
-        let chunks = self.skips.0.iter().flat_map(|&skip| {
+        let chunks = skips.0.iter().flat_map(|&skip| {
             let around = Rect::new(skip, Size::zero()).inflate(reach, reach);
             SceneryChunk::within(ground, around).iter()
         });
@@ -111,7 +116,7 @@ impl GrownUpon {
             .into_iter()
             .flat_map(|chunk| stands.props_in((self.laid(), off), clearing, ground, chunk));
         let grown: Vec<Pos<Meters>> = grown.map(|grown| grown.placed.at).collect();
-        automatic::nearest_pieces(&self.skips.0, grown.iter().copied())
+        automatic::nearest_pieces(&skips.0, grown.iter().copied())
             .into_iter()
             .map(|index| grown[index])
             .collect()
@@ -119,36 +124,20 @@ impl GrownUpon {
 }
 
 impl SceneField<AreaModules> for GrownUpon {
-    fn after(_: Option<&GrownUpon>, laying: &Laying<AreaModules>) -> GrownUpon {
+    fn after(_: Option<&GrownUpon>, laying: &Laying<AreaModules, Self>) -> GrownUpon {
         let given = laying.given();
         let ground = &given.ground;
         GrownUpon {
-            size: ground.size.meters(),
             paint: Lying::of(&ground.paint, given),
             heights: Lying::of(&ground.heights, given),
             liquid: Lying::of(&ground.liquid, given),
-            warmth: Lying::of(&ground.warmth, given),
-            made: ground.made_terrains.clone(),
-            skips: Untold(ground.left_out.clone()),
+            lie: LieOfLand::of(given),
         }
-    }
-
-    fn apart(&self, was: &GrownUpon) -> Vec<Rect<Meters>> {
-        if self.made != was.made {
-            return vec![self.size.bounds(), was.size.bounds()];
-        }
-        [
-            self.paint.apart(&was.paint),
-            self.heights.apart(&was.heights),
-            self.liquid.apart(&was.liquid),
-            self.warmth.apart(&was.warmth),
-        ]
-        .concat()
     }
 }
 
 impl SceneSetting<AreaModules> for Stands {
-    fn of(laying: &Laying<AreaModules>) -> Stands {
+    fn of(laying: &Laying<AreaModules, Self>) -> Stands {
         Stands::of(laying.content(), &laying.given().ground.terrains)
     }
 }
@@ -166,13 +155,13 @@ impl SceneList<AreaModules> for Stands {
 pub(super) struct GrowsAnything(bool);
 
 impl SceneSetting<AreaModules> for GrowsAnything {
-    fn of(laying: &Laying<AreaModules>) -> GrowsAnything {
+    fn of(laying: &Laying<AreaModules, Self>) -> GrowsAnything {
         GrowsAnything(!laying.setting::<Stands>().is_empty())
     }
 }
 
 impl ScenePart<AreaModules> for StrewnProp {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StrewnProp> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<StrewnProp> {
         let LaidModule::Strewn(strewn) = &own_module(asking).module else {
             return Vec::new();
         };
@@ -203,14 +192,14 @@ impl LazyPart<AreaModules> for GrownChunk {
         chunk.bounds(Size::zero().bounds()).center()
     }
 
-    fn of(chunk: SceneryChunk, asking: &Asking<AreaModules>) -> GrownChunk {
+    fn of(chunk: SceneryChunk, asking: &Asking<AreaModules, Self>) -> GrownChunk {
         let mut grown = GrownChunk { props: Vec::new() };
         let GrowsAnything(true) = asking.setting() else {
             return grown;
         };
         let lies = chunk.bounds(Size::zero().bounds());
         let upon = asking.field::<GrownUpon>(scenery::as_wide_as_read(lies));
-        let ground = upon.size.bounds();
+        let ground = upon.bounds();
         let paint = PaintBlock::under(upon.laid(), ground, chunk);
         for stands in paint
             .slots()

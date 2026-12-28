@@ -2,14 +2,15 @@
 //! that has an earlier one's flattens those alone that something is otherwise for.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use super::group::{self, FlattenError, Flattening};
 use super::{AreaWork, Areas, GroupDef, GroupId};
 use crate::core::content::{Content, Loading};
 use crate::core::math::Pos;
-use crate::core::parts::{Asking, NodeEdits, PartKinds, PartScene, PartSet, ScenePart, SceneRank};
+use crate::core::parts::{Asking, NodeEdits, PartScene, PartSet, ScenePart, SceneRank};
 use crate::core::work::OffFrame;
+use crate::part_kinds;
 use crate::systems::npc::NpcDef;
 
 struct GameGroups;
@@ -20,8 +21,11 @@ impl PartScene for GameGroups {
     type Given = ();
 }
 
-static KINDS: LazyLock<PartKinds<GameGroups>> =
-    LazyLock::new(|| PartKinds::default().part::<LaidAlone>());
+part_kinds! {
+    static KINDS: GameGroups {
+        part LaidAlone,
+    }
+}
 
 #[derive(PartialEq)]
 pub(super) struct LaidAlone {
@@ -32,7 +36,7 @@ pub(super) struct LaidAlone {
 }
 
 impl ScenePart<GameGroups> for LaidAlone {
-    fn of(_: &Arc<GroupDef>, asking: &Asking<GameGroups>) -> Vec<LaidAlone> {
+    fn of(_: &Arc<GroupDef>, asking: &Asking<GameGroups, Self>) -> Vec<LaidAlone> {
         let group = asking.node().expect("a group is laid by itself");
         let (foot, mut errors) = (Pos::origin(), Vec::new());
         let Flattening { refused, .. } =

@@ -13,7 +13,7 @@ use crate::systems::area::automatic::{AutomaticPiece, LaidAutomatic, hidden};
 use crate::systems::build::laid::{
     LaidBuilder, LaidLine, LaidOn, SUNK, offset_line, stand_along, strip_outline,
 };
-use crate::systems::build::{LaidFault, LaidWork, StepsLook, WallGap};
+use crate::systems::build::{GroundUnder, LaidFault, LaidWork, StepsLook, WallGap};
 
 /// A stretch of a way between two places along its line.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,22 +143,26 @@ impl Way {
         gaps
     }
 
-    /// What the way lays for bodies to stand on over the ground of `on`: a deck over every
+    /// What the way lays for bodies to stand on over the ground `under` it: a deck over every
     /// stretch of liquid deeper than its kind fords, and steps up every stretch steeper than
     /// its kind holds. What it can lay neither over is told as a fault.
-    pub fn decks(&self, on: &LaidOn, faults: &mut Vec<LaidFault>) -> Vec<WayDeck> {
-        let content = on.content;
+    pub fn decks(
+        &self,
+        content: &Content,
+        under: &dyn GroundUnder,
+        faults: &mut Vec<LaidFault>,
+    ) -> Vec<WayDeck> {
         let def = self.way.get(content);
         let line = LaidLine::of(&self.points);
         let half = self.width(content).0 / 2.0;
         let along: Vec<f64> = stations(&line);
         let ground: Vec<f64> = along
             .iter()
-            .map(|along| on.ground(line.at(*along).0))
+            .map(|along| under.ground(line.at(*along).0))
             .collect();
         let depth: Vec<f64> = along
             .iter()
-            .map(|along| on.depth(line.at(*along).0))
+            .map(|along| under.depth(line.at(*along).0))
             .collect();
         let mut decks = Vec::new();
         for (first, last) in runs(&depth, |depth| *depth > 0.0) {

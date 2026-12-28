@@ -345,7 +345,7 @@ impl WalkLayer {
 pub(super) struct LongestWalk(pub Meters);
 
 impl SceneSetting<AreaModules> for LongestWalk {
-    fn of(laying: &Laying<AreaModules>) -> LongestWalk {
+    fn of(laying: &Laying<AreaModules, Self>) -> LongestWalk {
         // A game whose settings didn't load is only told what is wrong with it.
         let settings = laying.content().try_built::<GameSettings>();
         LongestWalk(settings.map_or(TILE_SIDE, |settings| settings.walk_distance_cap))
@@ -440,8 +440,8 @@ struct WalkedGround<'a> {
 #[derive(Clone, Copy)]
 enum Named<'a> {
     Area(&'a Area),
-    /// A part, which rests on those it asks for alone.
-    Part(&'a Asking<'a, AreaModules>),
+    /// A chunk, which rests on those it asks for alone.
+    Chunk(&'a Asking<'a, AreaModules, WalkChunk>),
 }
 
 impl Named<'_> {
@@ -449,13 +449,13 @@ impl Named<'_> {
         let nth = usize::from(terrain);
         let known = match self {
             Named::Area(area) => area.parts.setting::<WalkedTerrains>().0.get(nth),
-            Named::Part(asking) => asking.listed::<WalkedTerrains>(nth),
+            Named::Chunk(asking) => asking.listed::<WalkedTerrains>(nth),
         };
         known.copied().unwrap_or_else(|| {
             // Past the area's terrains lies its last.
             let WalkedTerrains(all) = match self {
                 Named::Area(area) => area.parts.setting(),
-                Named::Part(asking) => asking.setting(),
+                Named::Chunk(asking) => asking.setting(),
             };
             all.last().copied().unwrap_or(true)
         })
@@ -465,7 +465,7 @@ impl Named<'_> {
         let nth = usize::from(liquid);
         let known = match self {
             Named::Area(area) => area.parts.setting::<LiquidsAfoot>().0.get(nth),
-            Named::Part(asking) => asking.listed::<LiquidsAfoot>(nth),
+            Named::Chunk(asking) => asking.listed::<LiquidsAfoot>(nth),
         };
         known.copied()
     }
@@ -493,26 +493,22 @@ impl<'a> WalkedGround<'a> {
     }
 
     /// The ground a part is made on, to be read within `within` alone.
-    fn asked(asking: &'a Asking<'a, AreaModules>, within: Rect<Meters>) -> WalkedGround<'a> {
+    fn asked(
+        asking: &'a Asking<'a, AreaModules, WalkChunk>,
+        within: Rect<Meters>,
+    ) -> WalkedGround<'a> {
         let heights = asking.field::<PlayedHeights>(within);
         let liquid = asking.field::<PlayedLiquid>(within);
-        let paint = asking.field::<PlayedPaint>(within);
         let liquid_map = asking.field::<PlayedLiquidMap>(within);
         WalkedGround {
-            laid: LaidGround {
-                paint: paint.paint(),
-                heights,
-                warmth: paint.warmth(),
-                liquid,
-                made: &paint.made,
-            },
+            laid: asking.field::<PlayedPaint>(within).laid(),
             liquid_map,
             heights: heights.whole(asking.off()),
             liquid: liquid.whole(asking.off()),
             stood: asking.field::<StoodUpon>(within).on(),
-            bounds: asking.field::<GroundEnds>(within).0,
+            bounds: asking.field::<GroundEnds>(within).bounds(),
             steepest: asking.setting::<SteepestWalk>().0,
-            named: Named::Part(asking),
+            named: Named::Chunk(asking),
         }
     }
 
@@ -531,17 +527,21 @@ impl LazyPart<AreaModules> for WalkChunk {
         at.chunk.rect().center()
     }
 
-    fn of(place: WalkPlace, asking: &Asking<AreaModules>) -> WalkChunk {
+    fn of(place: WalkPlace, asking: &Asking<AreaModules, Self>) -> WalkChunk {
         let GoingBodies(bodies) = *asking.setting();
         WalkChunk::build(place.chunk, blocking(asking, bodies, place), bodies.radius)
     }
 }
 
 /// What keeps `bodies` off the chunk at `place`.
-fn blocking(asking: &Asking<AreaModules>, bodies: Bodies, place: WalkPlace) -> WalkBlocking {
+fn blocking(
+    asking: &Asking<AreaModules, WalkChunk>,
+    bodies: Bodies,
+    place: WalkPlace,
+) -> WalkBlocking {
     let WalkPlace { layer, chunk } = place;
     let near = near(bodies, chunk);
-    let bounds = asking.field::<GroundEnds>(near).0;
+    let bounds = asking.field::<GroundEnds>(near).bounds();
     let ground = || {
         let read = near.inflate(READ_BESIDE, READ_BESIDE);
         WalkedGround::asked(asking, read)
@@ -658,7 +658,7 @@ fn rails(ground: WalkedGround, deck: &Deck, near: Rect<Meters>) -> Vec<[Pos<Mete
 /// take up, those placed and scattered, its walls, the wells in its floors and the steps that rise
 /// from it, and on the ground's storey also what the terrains' stands grow there.
 fn taken_within(
-    asking: &Asking<AreaModules>,
+    asking: &Asking<AreaModules, WalkChunk>,
     reach: Rect<Meters>,
     storey: Storey,
 ) -> Vec<BlockedOutline> {
@@ -675,7 +675,7 @@ fn taken_within(
     if !storey.is_ground() {
         return standing.map(BlockedOutline::new).collect();
     }
-    let bounds = asking.field::<GroundEnds>(reach).0;
+    let bounds = asking.field::<GroundEnds>(reach).bounds();
     let grown = SceneryChunk::within(bounds, reach)
         .iter()
         .flat_map(|chunk| {

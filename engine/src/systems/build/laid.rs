@@ -31,19 +31,33 @@ pub struct LaidOn<'a> {
     pub max_slope: Degrees,
 }
 
-/// A ground things are laid on and what is stood on over it, each told for reading at a place.
-pub trait LaidUpon: Sync {
+/// A ground things are laid on, told for reading at a place.
+pub trait GroundUnder: Sync {
     fn heights(&self, at: Pos<Meters>) -> HeightReads<'_>;
 
     fn liquid(&self, at: Pos<Meters>) -> LiquidReads<'_>;
 
+    /// How high the ground lies at `at`.
+    fn ground(&self, at: Pos<Meters>) -> f64 {
+        self.heights(at).height_at(at).0
+    }
+
+    /// How deep the liquid stands over the ground at `at`: nothing where the ground lies dry.
+    fn depth(&self, at: Pos<Meters>) -> f64 {
+        let liquid = self.liquid(at);
+        liquid.depth_at(self.heights(at), at).0.max(0.0)
+    }
+}
+
+/// A ground things are laid on, with what is stood on over it.
+pub trait LaidUpon: GroundUnder {
     fn stood(&self, at: Pos<Meters>) -> &StoodOn;
 }
 
 impl LaidOn<'_> {
     /// How high the ground lies at `at`.
     pub fn ground(&self, at: Pos<Meters>) -> f64 {
-        self.upon.heights(at).height_at(at).0
+        self.upon.ground(at)
     }
 
     /// How high what a body stands on at `at` lies.
@@ -64,8 +78,7 @@ impl LaidOn<'_> {
 
     /// How deep the liquid stands over the ground at `at`: nothing where the ground lies dry.
     pub fn depth(&self, at: Pos<Meters>) -> f64 {
-        let liquid = self.upon.liquid(at);
-        liquid.depth_at(self.upon.heights(at), at).0.max(0.0)
+        self.upon.depth(at)
     }
 
     /// The highest a body steps up or down between two places it stands: as high as the

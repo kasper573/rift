@@ -22,7 +22,7 @@ impl<S: PartScene> Clone for PartsChange<'_, S> {
 
 impl<S: PartScene> Copy for PartsChange<'_, S> {}
 
-type KeyedParts<'a, S, P> = Vec<(PartKey<<S as PartScene>::Key>, &'a P)>;
+pub(super) type KeyedParts<'a, S, P> = Vec<(PartKey<<S as PartScene>::Key>, &'a P)>;
 
 impl<'a, S: PartScene> PartsChange<'a, S> {
     pub fn between(was: Option<&'a PartSet<S>>, now: &'a PartSet<S>) -> PartsChange<'a, S> {
@@ -80,7 +80,8 @@ pub(super) fn places_apart<S: PartScene, P: ScenePart<S>>(
     both.filter_map(|(_, part)| part.covers()).collect()
 }
 
-fn differing_parts<'a, S: PartScene, P: ScenePart<S>>(
+/// The parts of `was` that `now` doesn't hold alike, and those of `now` that `was` doesn't.
+pub(super) fn differing_parts<'a, S: PartScene, P: ScenePart<S>>(
     was: &'a PartsOf<S, P>,
     now: &'a PartsOf<S, P>,
 ) -> (KeyedParts<'a, S, P>, KeyedParts<'a, S, P>) {

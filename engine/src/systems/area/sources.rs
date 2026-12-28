@@ -52,7 +52,7 @@ pub(super) fn build_area(
     let faults: Vec<(usize, LaidFault)> = faults.collect();
     let placed: Arc<[PlacedModule]> = (modules.into_iter().zip(stands))
         .map(|(laid, (_, stood))| PlacedModule {
-            laid: stood.module.stands.clone(),
+            laid: stood.module.clone(),
             ..laid
         })
         .collect();

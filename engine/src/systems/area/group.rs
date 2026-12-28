@@ -156,6 +156,29 @@ pub struct Flattened {
     pub(super) written: OnceLock<String>,
 }
 
+/// How it is written follows from the rest, and is worked out only of some.
+impl PartialEq for Flattened {
+    fn eq(&self, other: &Flattened) -> bool {
+        let Flattened {
+            module,
+            chain,
+            dressing,
+            light,
+            stands,
+            foot,
+            said_at,
+            written: _,
+        } = self;
+        *module == other.module
+            && *chain == other.chain
+            && *dressing == other.dressing
+            && *light == other.light
+            && *stands == other.stands
+            && *foot == other.foot
+            && *said_at == other.said_at
+    }
+}
+
 impl Flattened {
     fn new(module: LaidModule, chain: Vec<(GroupId, String)>) -> Flattened {
         Flattened {

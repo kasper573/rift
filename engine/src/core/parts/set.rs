@@ -1,20 +1,20 @@
-use std::any::TypeId;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{AddAssign, RangeBounds};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockWriteGuard};
 
-use imbl::OrdMap;
+use imbl::{OrdMap, OrdSet};
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::asking::{Asking, Seen};
-use super::index::{AskIndex, Asks, Mark, Marked};
+use super::index::{AskIndex, Asks, Mark};
 use super::kinds::{Stands, StoodTo};
 use super::places::Places;
 use super::sums::{PartSums, Summed, told, told_in};
 use super::{
-    LazyPart, PartKey, PartKinds, PartScene, PartTally, SceneField, ScenePart, SceneSetting, meet,
+    LazyPart, PartKey, PartKinds, PartScene, PartTally, SceneField, SceneKey, ScenePart,
+    SceneSetting, meet,
 };
 use crate::core::aged::{Aged, AgedHold, Kept};
 use crate::core::budget::Taken;
@@ -51,12 +51,13 @@ pub struct KindWork {
     pub made: usize,
     /// How many nodes there are to make parts of.
     pub nodes: usize,
-    /// How much was asked for by that, and how many parts were found.
+    /// How much was asked for by that, and how many parts were found: for a field or a setting, how many
+    /// it was handed as it was laid.
     pub asked: usize,
     pub found: usize,
     /// How many of the things asked for were held against what changed.
     pub compared: usize,
-    /// How many parts came, went or are otherwise.
+    /// How many parts came, went or are otherwise, a field or a setting being one.
     pub changed: usize,
 }
 
@@ -148,8 +149,7 @@ impl<S: PartScene> PartSet<S> {
         let mut sums = Vec::new();
         let mut work = BTreeMap::new();
         let was = before.map_or(content, |before| &before.content);
-        let mut changing = Changing {
-            kinds,
+        let mut changing = Changing::<S> {
             content,
             off,
             change: ContentChange::between(content, was),
@@ -212,11 +212,11 @@ impl<S: PartScene> PartSet<S> {
     }
 
     pub fn field<F: SceneField<S>>(&self) -> &F {
-        self.seen().field::<F>().1
+        self.seen().field()
     }
 
     pub fn setting<T: SceneSetting<S>>(&self) -> &T {
-        self.seen().setting::<T>().1
+        self.seen().setting()
     }
 
     /// As [`PartSet::setting`], of one that stands only where the scene is judged: none where it isn't.
@@ -311,36 +311,21 @@ impl<S: PartScene> PartSet<S> {
             .collect()
     }
 
-    /// The fields that hold something else than they did in `was`, the set this one was stood from, and
-    /// tell it of no ground, so that nobody who asked for one was made again: none, for as long as
-    /// each tells of all it holds.
-    pub fn untold_since(&self, was: &PartSet<S>) -> Vec<&'static str> {
-        let kinds = self.kinds.each(self.to);
-        let states = was.states.iter().zip(&self.states);
-        kinds
-            .zip(states)
-            .filter(|((_, kind), (was, now))| kind.is_untold(was.as_ref(), now.as_ref()))
-            .map(|((name, _), _)| name)
-            .collect()
-    }
-
     /// What the change that led here cost each kind, by its name.
     pub fn work(&self) -> &BTreeMap<&'static str, KindWork> {
         &self.work
     }
 
     pub(super) fn parts<P: ScenePart<S>>(&self) -> &PartsOf<S, P> {
-        self.seen().parts::<P>().1
+        self.seen().parts()
     }
 
     fn lazy<C: LazyPart<S>>(&self) -> &LazyParts<S, C> {
-        let name = std::any::type_name::<C>();
-        self.seen().state(TypeId::of::<C>(), name).1
+        self.seen().lazy()
     }
 
     fn seen(&self) -> Seen<'_, S> {
         Seen {
-            kinds: self.kinds,
             states: &self.states,
             given: &self.given,
         }
@@ -364,7 +349,6 @@ impl<S: PartScene> Clone for PartSet<S> {
 
 /// A set between what stood and what will.
 pub(super) struct Changing<'a, S: PartScene> {
-    pub kinds: &'a PartKinds<S>,
     pub content: &'a Content,
     pub off: &'a OffFrame,
     change: ContentChange<'a>,
@@ -459,7 +443,7 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
             .map_init(
                 || changing.content.recorded(),
                 |(content, record), (key, stood)| {
-                    let asking = Asking::of(seen, Some(*key), content, changing.off);
+                    let asking = Asking::<S, P>::of(seen, Some(*key), content, changing.off);
                     let made = P::of(&stood.node, &asking);
                     (made, asking.told(record))
                 },
@@ -492,7 +476,7 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
             putting.work.made += 1;
             putting.work.asked += asks.things.len() + asks.places.len();
             putting.work.found += found;
-            parts.asked.put(key, asks);
+            parts.asked.put(key, Arc::new(asks));
             let brought = (!made.is_empty()).then(|| Brought {
                 rank: stood.rank,
                 parts: Arc::new(made),
@@ -616,9 +600,40 @@ struct Putting<'s, S: PartScene> {
 pub(super) struct LazyParts<S: PartScene, C: LazyPart<S>> {
     kept: Arc<Aged<C::At, MadeAt<C>>>,
     making: Mutex<Makings<C::At, C>>,
-    /// What each part asked for that the parts of a node rest on, for as long as it stands: also
-    /// where the pool has let go of the part itself.
-    rested_on: RwLock<AskIndex<C::At>>,
+    filed: RwLock<FiledAsks<C::At>>,
+}
+
+/// What the parts kept of a kind asked for, so that a change is held against what it meets of that alone.
+#[derive(Clone)]
+struct FiledAsks<At> {
+    asked: AskIndex<At>,
+    /// The places the parts of a node rest on. What was asked there stays filed for as long as the part
+    /// would stand: also where the pool has let go of the part itself.
+    rested_on: OrdSet<At>,
+}
+
+impl<At> Default for FiledAsks<At> {
+    fn default() -> FiledAsks<At> {
+        FiledAsks {
+            asked: AskIndex::default(),
+            rested_on: OrdSet::new(),
+        }
+    }
+}
+
+impl<At: SceneKey> FiledAsks<At> {
+    /// Lets go of what nobody rests on and `is_kept` no more, once that is the most of what is filed.
+    fn tidy(&mut self, kept: usize, is_kept: impl Fn(At) -> bool) {
+        const FEW: usize = 64;
+        if self.asked.many() <= 2 * (kept + self.rested_on.len()) + FEW {
+            return;
+        }
+        let gone = self.asked.askers();
+        let gone = gone.filter(|at| !self.rested_on.contains(at) && !is_kept(*at));
+        for at in gone.collect::<Vec<_>>() {
+            self.asked.take(at);
+        }
+    }
 }
 
 /// The parts being made, each of which whoever else asks for it waits for.
@@ -627,7 +642,7 @@ type Makings<At, C> = BTreeMap<At, Arc<OnceLock<Arc<MadeAt<C>>>>>;
 /// A part of a place, and all it asked for.
 pub(super) struct MadeAt<C> {
     pub part: Arc<C>,
-    pub asks: Asks,
+    pub asks: Arc<Asks>,
     bytes: Taken,
 }
 
@@ -643,6 +658,8 @@ pub(super) struct LazyAfter<S: PartScene, C: LazyPart<S>> {
     pub parts: LazyParts<S, C>,
     /// How many don't.
     pub went: usize,
+    /// How many of the things they asked for were held against what changed.
+    pub compared: usize,
     /// The middle of every one that doesn't and that something rests on.
     pub otherwise: Vec<Pos<Meters>>,
 }
@@ -653,51 +670,54 @@ impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
             let none = LazyParts {
                 kept: Aged::new(C::AGES),
                 making: Mutex::default(),
-                rested_on: RwLock::default(),
+                filed: RwLock::default(),
             };
             return LazyAfter {
                 parts: none,
                 went: 0,
+                compared: 0,
                 otherwise: Vec::new(),
             };
         };
-        let mut marked = Marked::of(&changing.change, &changing.marks);
-        let every = was.kept.every();
-        let stood = every.len();
-        let stand = every
-            .into_iter()
-            .filter(|(_, made)| !marked.meet(&made.asks));
-        // Whatever is made of what was while this is told apart isn't among them.
-        let stand: HashSet<C::At> = stand.map(|(at, _)| at).collect();
-        let rested_on = was.rested_on.read();
-        let mut rested_on = rested_on.unwrap_or_else(PoisonError::into_inner).clone();
-        let (otherwise, _) = rested_on.asked_for_change(&changing.change, &changing.marks);
-        for &at in &otherwise {
-            rested_on.take(at);
+        let filed = was.filed.read();
+        let mut filed = filed.unwrap_or_else(PoisonError::into_inner).clone();
+        let (gone, compared) = filed
+            .asked
+            .asked_for_change(&changing.change, &changing.marks);
+        let went = gone.iter().filter(|&&at| was.kept.contains(at)).count();
+        // Whatever is made of what was while this is told apart isn't filed here, and doesn't stand.
+        let stands = |at| filed.asked.holds(at) && !gone.contains(&at);
+        let kept = was.kept.fork(stands);
+        let mut otherwise = Vec::new();
+        for at in gone {
+            filed.asked.take(at);
+            if filed.rested_on.remove(&at).is_some() {
+                otherwise.push(C::middle(at));
+            }
         }
-        let parts = LazyParts {
-            kept: was.kept.fork(|at| stand.contains(&at)),
-            making: Mutex::default(),
-            rested_on: RwLock::new(rested_on),
-        };
         LazyAfter {
-            parts,
-            went: stood - stand.len(),
-            otherwise: otherwise.into_iter().map(C::middle).collect(),
+            parts: LazyParts {
+                kept,
+                making: Mutex::default(),
+                filed: RwLock::new(filed),
+            },
+            went,
+            compared,
+            otherwise,
         }
     }
 
     /// Notes that parts of a node rest on the one at `at`, which asked for `asks`.
-    pub fn rest_on(&self, at: C::At, asks: &Asks) {
-        let rested_on = self.rested_on.read();
-        let known = rested_on.unwrap_or_else(PoisonError::into_inner);
-        if known.holds(at) {
+    pub fn rest_on(&self, at: C::At, asks: &Arc<Asks>) {
+        let filed = self.filed.read();
+        let known = filed.unwrap_or_else(PoisonError::into_inner);
+        if known.rested_on.contains(&at) {
             return;
         }
         drop(known);
-        let rested_on = self.rested_on.write();
-        let mut rested_on = rested_on.unwrap_or_else(PoisonError::into_inner);
-        rested_on.put(at, asks.clone());
+        let mut filed = self.filed_now();
+        filed.rested_on.insert(at);
+        filed.asked.put(at, asks.clone());
     }
 
     /// Every part at hand.
@@ -752,16 +772,23 @@ impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
         (content, off): (&Content, &OffFrame),
     ) -> Arc<MadeAt<C>> {
         let (content, record) = content.recorded();
-        let asking = Asking::of(seen, None, &content, off);
+        let asking = Asking::<S, C>::of(seen, None, &content, off);
         let part = Arc::new(C::of(at, &asking));
         let (asks, _) = asking.told(&record);
         let made = Arc::new(MadeAt {
             bytes: C::AGES.take(Bytes(part.bytes().0 + asks.bytes().0)),
             part,
-            asks,
+            asks: Arc::new(asks),
         });
+        let mut filed = self.filed_now();
+        filed.asked.put(at, made.asks.clone());
         self.kept.insert(at, made.clone());
+        filed.tidy(self.kept.len(), |at| self.kept.contains(at));
         made
+    }
+
+    fn filed_now(&self) -> RwLockWriteGuard<'_, FiledAsks<C::At>> {
+        self.filed.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn making(&self) -> MutexGuard<'_, Makings<C::At, C>> {

@@ -168,7 +168,6 @@ pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
         let judged = content.table::<AreaDef>().shared(id).map(|def| JudgedArea {
             id,
             def: def.clone(),
-            hashes: content.shared_built(),
             thorough,
             warps: (warps(&content, id).into_iter())
                 .map(|(key, warp)| (key, warp.clone()))

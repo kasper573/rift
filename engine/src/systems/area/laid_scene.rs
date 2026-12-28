@@ -2,7 +2,7 @@
 //! for as long as neither the node nor anything it is laid by is otherwise.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use super::grounds::AreaGiven;
 use super::group::{self, FlattenError, Flattened, Flattening, GroupId, LaidBy, PlacedModule};
@@ -12,11 +12,12 @@ use crate::core::content::Content;
 use crate::core::ground::BuildingKey;
 use crate::core::math::Rect;
 use crate::core::parts::{
-    Asking, KindWork, Laying, NodeEdits, PartKinds, PartScene, PartSet, PartsChange, ScenePart,
+    Asking, KindWork, Laying, NodeEdits, PartKey, PartScene, PartSet, PartsChange, ScenePart,
     SceneRank, SceneSetting,
 };
 use crate::core::units::{Degrees, Meters, Seconds};
 use crate::core::work::OffFrame;
+use crate::part_kinds;
 
 /// A module of an area, for as long as the node laying it stands: one of what the node lays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -129,6 +130,11 @@ impl LaidScene {
         self.laid.work()
     }
 
+    /// The kinds of what a node lays that would be otherwise had it all been laid just now.
+    pub fn stale(&self, off: &OffFrame) -> Vec<&'static str> {
+        self.laid.stale(off)
+    }
+
     /// How many nodes were looked into to tell them from those laid before.
     pub fn looked_into(&self) -> usize {
         self.nodes.looked_into()
@@ -147,25 +153,25 @@ impl LaidScene {
         S: PartScene<Key = ModuleKey, Node = Flattened>,
     {
         let change = PartsChange::between(was.map(|was| &was.laid), &self.laid);
-        let went: HashMap<SceneNodeKey, usize> = (change.went::<LaidNode>().into_iter())
-            .map(|(key, laid)| (key.node, laid.0.modules.len()))
+        let went: HashMap<SceneNodeKey, &NodeLaid> = (change.went::<LaidNode>().into_iter())
+            .map(|(key, laid)| (key.node, &*laid.0))
             .collect();
+        let ranked = |node| was.and_then(|was| was.laid.rank(node));
         let mut edits = NodeEdits::default();
-        for (key, laid) in change.came::<LaidNode>() {
-            let rank = self.laid.rank(key.node).expect("a node that came stands");
-            for (nth, module) in (0..).zip(&laid.0.modules) {
-                let key = ModuleKey {
-                    node: key.node,
-                    nth,
-                };
-                edits
-                    .stand
-                    .push((key, SceneRank(rank.0, nth), module.clone()));
-            }
+        for (PartKey { node, .. }, laid) in change.came::<LaidNode>() {
+            let rank = self.laid.rank(node).expect("a node that came stands");
+            let had = went.get(&node).filter(|_| ranked(node) == Some(rank));
+            let had = had.map_or(&[][..], |had| &had.modules);
+            let modules = (0..).zip(&laid.0.modules);
+            let other = modules.filter(|&(nth, module)| had.get(nth as usize) != Some(module));
+            edits.stand.extend(other.map(|(nth, module)| {
+                let key = ModuleKey { node, nth };
+                (key, SceneRank(rank.0, nth), module.clone())
+            }));
         }
         for (node, had) in went {
             let has = laid_by(&self.laid, node).map_or(0, |laid| laid.modules.len());
-            let gone = has as u32..had as u32;
+            let gone = has as u32..had.modules.len() as u32;
             edits.gone.extend(gone.map(|nth| ModuleKey { node, nth }));
         }
         edits
@@ -197,13 +203,14 @@ impl PartScene for SceneNodes {
     type Given = LaidOnto;
 }
 
-static NODE_KINDS: LazyLock<PartKinds<SceneNodes>> = LazyLock::new(|| {
-    PartKinds::default()
-        .setting::<OntoBounds>()
-        .setting::<Noon>()
-        .setting::<Respawn>()
-        .part::<LaidNode>()
-});
+part_kinds! {
+    static NODE_KINDS: SceneNodes {
+        setting OntoBounds,
+        setting Noon,
+        setting Respawn,
+        part LaidNode,
+    }
+}
 
 fn laid_by(laid: &PartSet<SceneNodes>, node: SceneNodeKey) -> Option<&NodeLaid> {
     laid.brought::<LaidNode>(node).first().map(|laid| &*laid.0)
@@ -220,7 +227,7 @@ struct LaidOnto {
 struct OntoBounds(Rect<Meters>);
 
 impl SceneSetting<SceneNodes> for OntoBounds {
-    fn of(laying: &Laying<SceneNodes>) -> OntoBounds {
+    fn of(laying: &Laying<SceneNodes, Self>) -> OntoBounds {
         OntoBounds(laying.given().bounds)
     }
 }
@@ -230,7 +237,7 @@ impl SceneSetting<SceneNodes> for OntoBounds {
 struct Noon(Option<Degrees>);
 
 impl SceneSetting<SceneNodes> for Noon {
-    fn of(laying: &Laying<SceneNodes>) -> Noon {
+    fn of(laying: &Laying<SceneNodes, Self>) -> Noon {
         Noon(laying.given().noon)
     }
 }
@@ -239,12 +246,12 @@ impl SceneSetting<SceneNodes> for Noon {
 struct Respawn(Option<Seconds>);
 
 impl SceneSetting<SceneNodes> for Respawn {
-    fn of(laying: &Laying<SceneNodes>) -> Respawn {
+    fn of(laying: &Laying<SceneNodes, Self>) -> Respawn {
         Respawn(group::respawn_of(laying.content()))
     }
 }
 
-impl LaidBy for Asking<'_, SceneNodes> {
+impl LaidBy for Asking<'_, SceneNodes, LaidNode> {
     fn bounds(&self) -> Rect<Meters> {
         self.setting::<OntoBounds>().0
     }
@@ -254,9 +261,11 @@ impl LaidBy for Asking<'_, SceneNodes> {
     }
 }
 
+#[derive(PartialEq)]
 struct LaidNode(Arc<NodeLaid>);
 
 /// What a node lays, every pointer told from the node on.
+#[derive(PartialEq)]
 struct NodeLaid {
     modules: Vec<Arc<Flattened>>,
     groups: Vec<GroupId>,
@@ -264,15 +273,8 @@ struct NodeLaid {
     errors: Vec<FlattenError>,
 }
 
-/// One laid again is another, however alike it came out.
-impl PartialEq for LaidNode {
-    fn eq(&self, other: &LaidNode) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
 impl ScenePart<SceneNodes> for LaidNode {
-    fn of(node: &Arc<AreaModule>, asking: &Asking<SceneNodes>) -> Vec<LaidNode> {
+    fn of(node: &Arc<AreaModule>, asking: &Asking<SceneNodes, Self>) -> Vec<LaidNode> {
         let content = asking.content();
         let mut errors = Vec::new();
         let Flattening {

@@ -2,7 +2,7 @@
 //! for as long as neither the module nor anything it names is otherwise.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use super::group::{Flattened, SceneOf};
 use super::laid_scene::{LaidScene, ModuleKey};
@@ -18,13 +18,14 @@ use crate::core::content::{
 };
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{
-    Asking, Laying, PartKinds, PartScene, PartSet, PartsChange, ScenePart, SceneSetting,
+    Asking, Laying, PartScene, PartSet, PartsChange, ScenePart, SceneSetting,
 };
 use crate::core::script::{
     Behaving, Behaviour, Bind, BoundBehaviour, Facts, OwnerRow, ScriptSite, owner_label,
 };
 use crate::core::units::Meters;
 use crate::core::work::OffFrame;
+use crate::part_kinds;
 use crate::systems::spawner::LifeOf;
 
 /// The modules of an area by what they do, which stand on no ground.
@@ -37,15 +38,16 @@ impl PartScene for AreaScripts {
     type Given = AreaId;
 }
 
-static KINDS: LazyLock<PartKinds<AreaScripts>> = LazyLock::new(|| {
-    PartKinds::default()
-        .setting::<SaidIn>()
-        .part::<BoundScript>()
-        .part::<KeptByPlace>()
-        .part::<FollowedSky>()
-        .part::<RefusedInScene>()
-        .part::<StoodWarp>()
-});
+part_kinds! {
+    static KINDS: AreaScripts {
+        setting SaidIn,
+        part BoundScript,
+        part KeptByPlace,
+        part FollowedSky,
+        part RefusedInScene,
+        part StoodWarp,
+    }
+}
 
 /// What the scene of each area does, by the area's index.
 #[derive(Clone, Default)]
@@ -226,7 +228,7 @@ fn keep(
 struct SaidIn(AreaId);
 
 impl SceneSetting<AreaScripts> for SaidIn {
-    fn of(laying: &Laying<AreaScripts>) -> SaidIn {
+    fn of(laying: &Laying<AreaScripts, Self>) -> SaidIn {
         SaidIn(*laying.given())
     }
 }
@@ -267,7 +269,7 @@ impl BoundScript {
 }
 
 impl ScenePart<AreaScripts> for BoundScript {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts>) -> Vec<BoundScript> {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts, Self>) -> Vec<BoundScript> {
         let key = asking.node().expect("a part of a module");
         let content = asking.content();
         let area = asking.setting::<SaidIn>().0;
@@ -339,7 +341,7 @@ struct KeptByPlace {
 }
 
 impl ScenePart<AreaScripts> for KeptByPlace {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts>) -> Vec<KeptByPlace> {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts, Self>) -> Vec<KeptByPlace> {
         let LaidModule::Object(object) = &module.module else {
             return Vec::new();
         };
@@ -367,7 +369,7 @@ struct RefusedInScene {
 }
 
 impl ScenePart<AreaScripts> for RefusedInScene {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts>) -> Vec<RefusedInScene> {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts, Self>) -> Vec<RefusedInScene> {
         let bound = asking.own::<BoundScript>().iter();
         let refused = bound.flat_map(|script| {
             let refused = script.bound.refused.iter();
@@ -398,7 +400,7 @@ impl ScenePart<AreaScripts> for RefusedInScene {
 fn kept_as_another(
     module: &Flattened,
     kept: &KeptByPlace,
-    asking: &Asking<AreaScripts>,
+    asking: &Asking<AreaScripts, RefusedInScene>,
 ) -> Option<RefusedInScene> {
     let key = asking.node()?;
     let near = asking.near::<KeptByPlace>(kept.covers()?);
@@ -428,7 +430,7 @@ fn kept_as_another(
 pub(super) struct StoodWarp(pub WarpObject);
 
 impl ScenePart<AreaScripts> for StoodWarp {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts>) -> Vec<StoodWarp> {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts, Self>) -> Vec<StoodWarp> {
         let LaidModule::Object(object) = &module.module else {
             return Vec::new();
         };

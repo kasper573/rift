@@ -21,7 +21,7 @@ pub(super) struct FollowedSky {
 }
 
 impl ScenePart<AreaScripts> for FollowedSky {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts>) -> Vec<FollowedSky> {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts, Self>) -> Vec<FollowedSky> {
         let followed = whens(module).map(|(field, when)| FollowedSky {
             answer: when.answering(asking.content()),
             when: when.clone(),

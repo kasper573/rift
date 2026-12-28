@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock};
 
 use engine::core::aged::{Ages, Kept};
 use engine::core::budget::{Held, Pool};
@@ -9,11 +9,12 @@ use engine::core::content::{
 };
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::parts::{
-    Asking, KindWork, Laying, LazyPart, NodeEdits, PartKey, PartKinds, PartScene, PartSet,
-    PartTally, PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
+    Asking, ByPlace, HeldParts, KindOf, KindWork, Laying, LazyPart, Lies, NodeEdits, PartKey,
+    PartScene, PartSet, PartTally, PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
 };
 use engine::core::units::{Bytes, Meters};
 use engine::core::work::wait_for;
+use engine::{part_kinds, read_by_place};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +49,7 @@ struct Glow {
 }
 
 impl ScenePart<Garden> for Glow {
-    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden>) -> Vec<Glow> {
+    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden, Self>) -> Vec<Glow> {
         let reach = lantern.make.get(asking.content()).reach;
         let lit = around(lantern.at, reach);
         if reach > 0.0 {
@@ -67,31 +68,40 @@ impl ScenePart<Garden> for Glow {
     }
 }
 
-/// How much light lies over every eighth metre each way.
-#[derive(PartialEq)]
-struct Light(BTreeMap<(i32, i32), usize>);
+read_by_place! {
+    /// How much light lies over every eighth metre each way.
+    struct Light {
+        over: ByPlace<Cell, usize>,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Cell(i32, i32);
+
+impl Lies for Cell {
+    fn lies(&self) -> Rect<Meters> {
+        cell_rect((self.0, self.1))
+    }
+}
 
 impl SceneField<Garden> for Light {
-    fn after(before: Option<&Light>, laying: &Laying<Garden>) -> Light {
+    fn after(before: Option<&Light>, laying: &Laying<Garden, Self>) -> Light {
         let Some(before) = before else {
             let glows = laying.every::<Glow>().into_iter();
             let lit = glows.flat_map(|(_, glow)| cells(glow.lit));
-            return Light(lit.map(|cell| (cell, lit_at(laying, cell))).collect());
+            let lit = lit.map(|cell| (Cell(cell.0, cell.1), lit_at(laying, cell)));
+            return Light {
+                over: lit.collect(),
+            };
         };
-        let mut light = before.0.clone();
-        for cell in laying.changed().iter().flat_map(|changed| cells(*changed)) {
-            match lit_at(laying, cell) {
-                0 => _ = light.remove(&cell),
-                lit => _ = light.insert(cell, lit),
+        let mut over = before.over.clone();
+        for (x, y) in laying.changed().iter().flat_map(|changed| cells(*changed)) {
+            match lit_at(laying, (x, y)) {
+                0 => over.take(&Cell(x, y)),
+                lit => over.put(Cell(x, y), lit),
             }
         }
-        Light(light)
-    }
-
-    fn apart(&self, was: &Light) -> Vec<Rect<Meters>> {
-        let cells = self.0.keys().chain(was.0.keys());
-        let apart = cells.filter(|cell| self.0.get(cell) != was.0.get(cell));
-        apart.map(|cell| cell_rect(*cell)).collect()
+        Light { over }
     }
 }
 
@@ -100,7 +110,7 @@ impl SceneField<Garden> for Light {
 struct Dim(bool);
 
 impl SceneSetting<Garden> for Dim {
-    fn of(laying: &Laying<Garden>) -> Dim {
+    fn of(laying: &Laying<Garden, Self>) -> Dim {
         Dim(*laying.given())
     }
 }
@@ -116,14 +126,15 @@ struct Sight {
 }
 
 impl ScenePart<Garden> for Sight {
-    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden>) -> Vec<Sight> {
+    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden, Self>) -> Vec<Sight> {
         let here = around(lantern.at, 0.0);
+        let (x, y) = cell_of(lantern.at);
         vec![Sight {
             lit_by: (asking.near::<Glow>(here).iter())
                 .map(|(key, _)| key.node)
                 .collect(),
             glows: asking.own::<Glow>().len(),
-            light: (asking.field::<Light>(here).0.get(&cell_of(lantern.at)))
+            light: (asking.field::<Light>(here).over.get(&Cell(x, y)))
                 .copied()
                 .unwrap_or(0),
             dim: asking.setting::<Dim>().0,
@@ -148,7 +159,7 @@ impl LazyPart<Garden> for Plot {
         cell_rect(at).center()
     }
 
-    fn of(at: (i32, i32), asking: &Asking<Garden>) -> Plot {
+    fn of(at: (i32, i32), asking: &Asking<Garden, Self>) -> Plot {
         Plot(asking.near::<Glow>(cell_rect(at)).len())
     }
 }
@@ -176,7 +187,7 @@ impl LazyPart<Garden> for Corner {
         cell_rect(at).center()
     }
 
-    fn of((x, y): (i32, i32), asking: &Asking<Garden>) -> Corner {
+    fn of((x, y): (i32, i32), asking: &Asking<Garden, Self>) -> Corner {
         let around = [(x - 1, y - 1), (x, y - 1), (x - 1, y), (x, y)];
         let lights = around.map(|at| asking.at::<Plot>(at).0);
         Corner(lights.iter().sum())
@@ -192,7 +203,7 @@ const MOST_LIGHTS: usize = 6;
 struct Dazzles(usize);
 
 impl ScenePart<Garden> for Dazzles {
-    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden>) -> Vec<Dazzles> {
+    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden, Self>) -> Vec<Dazzles> {
         let Corner(lights) = *asking.at::<Corner>(cell_of(lantern.at));
         Vec::from_iter((lights > MOST_LIGHTS).then_some(Dazzles(lights)))
     }
@@ -202,18 +213,19 @@ impl ScenePart<Garden> for Dazzles {
     }
 }
 
-static KINDS: LazyLock<PartKinds<Garden>> = LazyLock::new(|| {
-    CORNERS.bound(Bytes(CORNER_BYTES * 20));
-    PartKinds::default()
-        .part::<Glow>()
-        .field::<Light>()
-        .setting::<Dim>()
-        .part::<Sight>()
-        .lazy::<Plot>()
-        .lazy::<Corner>()
-        .judged()
-        .part::<Dazzles>()
-});
+part_kinds! {
+    static KINDS: Garden {
+        part Glow,
+        field Light,
+        setting Dim,
+        part Sight,
+        lazy Plot,
+        lazy Corner,
+    }
+    judged {
+        part Dazzles,
+    }
+}
 
 const CELL: f64 = 8.0;
 
@@ -236,7 +248,7 @@ fn cells(of: Rect<Meters>) -> impl Iterator<Item = (i32, i32)> {
     (low.0..=high.0).flat_map(move |x| (low.1..=high.1).map(move |y| (x, y)))
 }
 
-fn lit_at(laying: &Laying<Garden>, cell: (i32, i32)) -> usize {
+fn lit_at(laying: &Laying<Garden, impl KindOf<Garden>>, cell: (i32, i32)) -> usize {
     laying.near::<Glow>(cell_rect(cell)).len()
 }
 
@@ -351,6 +363,7 @@ fn stood(
     edits: NodeEdits<Garden>,
     (makes, dim): (&[Arc<Make>], bool),
 ) -> PartSet<Garden> {
+    CORNERS.bound(Bytes(CORNER_BYTES * 20));
     let content = holding(makes);
     let handed = (&content, Arc::new(dim));
     match to {
@@ -403,14 +416,10 @@ fn told(stands: &PartSet<Garden>) -> impl PartialEq + std::fmt::Debug + use<> {
         let lights = |at| (stands.at::<Plot>(at, off).0, stands.at::<Corner>(at, off).0);
         plots.map(lights).collect()
     });
+    let light = stands.field::<Light>().over.every();
+    let light: Vec<(Cell, usize)> = light.map(|(cell, lit)| (*cell, *lit)).collect();
     let widths: Vec<u32> = stands.summed::<u32>().copied().collect();
-    (
-        glows,
-        sights,
-        stands.field::<Light>().0.clone(),
-        plots,
-        widths,
-    )
+    (glows, sights, light, plots, widths)
 }
 
 fn broken(judged: &PartSet<Garden>) -> String {
@@ -460,10 +469,8 @@ fn parts_follow_every_edit_at_the_cost_of_the_edit() {
                 told(&tended.stands);
                 told(&tended.judged);
             }
-            let was = garden.stands.clone();
             garden.tend(act);
             beside_more.tend(act);
-            assert!(garden.stands.untold_since(&was).is_empty());
             let seen = garden.opened_anew(StoodTo::BeSeen);
             assert_eq!(told(&garden.stands), told(&seen));
             let judged = garden.opened_anew(StoodTo::BeJudged);
@@ -550,27 +557,46 @@ fn what_was_asked_in_vain_is_made_again_when_the_answer_comes() {
 struct Burns(f64);
 
 impl ScenePart<Garden> for Burns {
-    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden>) -> Vec<Burns> {
+    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden, Self>) -> Vec<Burns> {
         vec![Burns(lantern.make.get(asking.content()).reach)]
     }
 }
 
-/// How thick the smoke of all the lanterns lies over the garden.
-#[derive(PartialEq)]
-struct Smoke(f64);
+read_by_place! {
+    /// How thick the smoke of all the lanterns lies over the garden.
+    struct Smoke {
+        over: ByPlace<AllOver, f64>,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct AllOver;
+
+impl Lies for AllOver {
+    fn lies(&self) -> Rect<Meters> {
+        around(Pos::origin(), SPREAD)
+    }
+}
 
 impl SceneField<Garden> for Smoke {
-    fn after(before: Option<&Smoke>, laying: &Laying<Garden>) -> Smoke {
+    fn after(before: Option<&Smoke>, laying: &Laying<Garden, Self>) -> Smoke {
         if let Some(before) = before.filter(|_| laying.changed().is_empty()) {
-            return Smoke(before.0);
+            return Smoke {
+                over: before.over.clone(),
+            };
         }
         let burn = laying.every::<Burns>().into_iter();
-        Smoke(burn.map(|(_, burns)| burns.0).sum())
+        let burn = burn.map(|(_, burns)| burns.0).sum();
+        Smoke {
+            over: ByPlace::from_iter([(AllOver, burn)]),
+        }
     }
+}
 
-    fn apart(&self, was: &Smoke) -> Vec<Rect<Meters>> {
-        let over = around(Pos::origin(), SPREAD);
-        Vec::from_iter((self.0 != was.0).then_some(over))
+part_kinds! {
+    static SMOKING: Garden {
+        part Burns,
+        field Smoke,
     }
 }
 
@@ -578,8 +604,6 @@ impl SceneField<Garden> for Smoke {
 /// same once a part it read that lies nowhere is another.
 #[test]
 fn a_field_follows_what_it_read_that_lies_nowhere() {
-    static SMOKING: LazyLock<PartKinds<Garden>> =
-        LazyLock::new(|| PartKinds::default().part::<Burns>().field::<Smoke>());
     let mut hung = Hung::new();
     let mut last: Option<PartSet<Garden>> = None;
     for (key, reach) in [(1, 3.0), (2, 4.0)] {
@@ -591,9 +615,77 @@ fn a_field_follows_what_it_read_that_lies_nowhere() {
         let handed = (&content, Arc::new(false));
         let edits = all_of(&hung);
         let stands = PartSet::standing(&SMOKING, last.as_ref(), edits, handed, testkit::off());
-        assert_eq!(stands.field::<Smoke>().0, reach * hung.len() as f64);
+        let smoke = stands.field::<Smoke>().over.get(&AllOver).copied();
+        assert_eq!(smoke, Some(reach * hung.len() as f64));
         last = Some(stands);
     }
+}
+
+struct Yard;
+
+impl PartScene for Yard {
+    type Key = u32;
+    type Node = Pos<Meters>;
+    type Given = ();
+}
+
+#[derive(PartialEq)]
+struct Post(Pos<Meters>);
+
+impl ScenePart<Yard> for Post {
+    fn of(at: &Arc<Pos<Meters>>, _: &Asking<Yard, Self>) -> Vec<Post> {
+        vec![Post(**at)]
+    }
+
+    fn covers(&self) -> Option<Rect<Meters>> {
+        Some(around(self.0, 0.0))
+    }
+}
+
+read_by_place! {
+    struct Fence {
+        posts: HeldParts<Yard, Post>,
+    }
+}
+
+impl SceneField<Yard> for Fence {
+    fn after(_: Option<&Fence>, laying: &Laying<Yard, Self>) -> Fence {
+        Fence {
+            posts: laying.held(),
+        }
+    }
+}
+
+/// The posts by a post, looked for farther off than they were asked for.
+#[derive(PartialEq)]
+struct Beside(usize);
+
+impl ScenePart<Yard> for Beside {
+    fn of(at: &Arc<Pos<Meters>>, asking: &Asking<Yard, Self>) -> Vec<Beside> {
+        let fence = asking.field::<Fence>(around(**at, 1.0));
+        vec![Beside(fence.posts.near(around(**at, 5.0)).len())]
+    }
+}
+
+part_kinds! {
+    static FENCED: Yard {
+        part Post,
+        field Fence,
+        part Beside,
+    }
+}
+
+/// A part that reads a field where it never asked would go stale there unseen, so it doesn't get to.
+#[test]
+#[should_panic(expected = "never asked for")]
+fn a_part_reads_a_field_only_where_it_asked() {
+    let edits = NodeEdits {
+        gone: Vec::new(),
+        stand: vec![(1, SceneRank(1, 0), Arc::new(Pos::origin()))],
+    };
+    let content = holding(&[]);
+    let handed = (&content, Arc::new(()));
+    PartSet::standing(&FENCED, None, edits, handed, testkit::off());
 }
 
 /// However many edits lie between two standings, what is told of the change is what differs.

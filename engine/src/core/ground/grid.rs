@@ -35,6 +35,7 @@ use crate::core::content::{ContentProblem, FileVersion, StoredPart};
 use crate::core::derived::{self, DerivedKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::par;
+use crate::core::parts::PlacesAsked;
 use crate::core::units::{
     Bytes, CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters,
 };
@@ -74,6 +75,7 @@ pub struct GroundGrid<T: Value> {
     earlier: Arc<Earlier<T>>,
     /// Where its files and edits were found to say otherwise than those of others.
     said_apart: Arc<Mutex<Vec<SaidApart<T>>>>,
+    asked: PlacesAsked,
     made_heights: Arc<MadeHeights<T>>,
 }
 
@@ -191,6 +193,7 @@ impl<T: Value> Clone for GroundGrid<T> {
             last_top: self.last_top.clone(),
             earlier: self.earlier.clone(),
             said_apart: self.said_apart.clone(),
+            asked: self.asked.clone(),
             made_heights: self.made_heights.clone(),
         }
     }
@@ -500,6 +503,7 @@ impl<T: Value> GroundGrid<T> {
             last_top: Arc::default(),
             earlier: Arc::default(),
             said_apart: Arc::default(),
+            asked: PlacesAsked::default(),
             made_heights: Arc::default(),
         }
     }
@@ -574,6 +578,35 @@ impl<T: Value> GroundGrid<T> {
             held.take_in(&kept);
         }
         held
+    }
+
+    /// The same ground with its values read at the places of `asked` alone, those past an edge at the edge
+    /// too.
+    pub fn held_to(&self, asked: &PlacesAsked) -> GroundGrid<T> {
+        GroundGrid {
+            asked: asked.nearest_in(self.size.bounds()),
+            ..self.clone()
+        }
+    }
+
+    /// Whether the `columns` × `rows` values of `level` from `first` were asked for, by whoever the
+    /// ground is held to.
+    pub(super) fn was_asked(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> bool {
+        if self.asked.are_nobodys() || columns == 0 || rows == 0 {
+            return true;
+        }
+        let spacing = TileKey::spacing(level).0;
+        let (last_column, last_row) = self.last_at(level);
+        let within = |at: i64, last: u32| at.clamp(0, i64::from(last)) as f64 * spacing;
+        let lies = |column: i64, row: i64| {
+            let (across, down) = (within(column, last_column), within(row, last_row));
+            Pos::new(GROUND_ORIGIN.x + across, GROUND_ORIGIN.y + down)
+        };
+        let (last_across, last_down) = (i64::from(columns) - 1, i64::from(rows) - 1);
+        self.asked.hold(Rect::from_points([
+            lies(first.0, first.1),
+            lies(first.0 + last_across, first.1 + last_down),
+        ]))
     }
 
     /// The ground's coarsest level.
@@ -1985,6 +2018,10 @@ impl<T: Value> GroundGrid<T> {
     /// from the level above where they say nothing, with which of them were made. What nothing
     /// says where a file doesn't load.
     pub fn window(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> GroundWindow<T> {
+        debug_assert!(
+            self.was_asked(level, first, columns, rows),
+            "{first:?} was never asked for"
+        );
         match self.window_at(level, first, columns, rows, true) {
             Ok(window) => window,
             Err(problem) => {
@@ -2001,6 +2038,10 @@ impl<T: Value> GroundGrid<T> {
 
     /// The values [`GroundGrid::window`] reads, alone.
     pub fn block_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
+        debug_assert!(
+            self.was_asked(level, first, columns, rows),
+            "{first:?} was never asked for"
+        );
         match self.window_at(level, first, columns, rows, false) {
             Ok(window) => window.values,
             Err(problem) => {
@@ -2014,6 +2055,10 @@ impl<T: Value> GroundGrid<T> {
     /// reader works out of the ground the next finds there, where `block_at` makes anew, from
     /// the top level down, whatever no file says.
     pub fn block_kept(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
+        debug_assert!(
+            self.was_asked(level, first, columns, rows),
+            "{first:?} was never asked for"
+        );
         let (last_x, last_y) = self.last_at(level);
         let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
         let blocks = self.blocks_at(level);
@@ -4051,6 +4096,7 @@ impl<T: Value> WeakGround<T> {
             last_top: Arc::default(),
             earlier: Arc::default(),
             said_apart: Arc::default(),
+            asked: PlacesAsked::default(),
             made_heights: self.made_heights.upgrade()?,
         })
     }

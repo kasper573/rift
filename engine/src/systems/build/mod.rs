@@ -43,7 +43,7 @@ pub use climb::{
     Climb, LONGEST_CLIMB, LaidClimb, SHORTEST_CLIMB, clear_of_wall, lead as climb_lead,
 };
 pub use floor::Floor;
-pub use laid::{LaidFault, LaidOn, LaidProp, LaidShape, LaidUpon, LaidWork};
+pub use laid::{GroundUnder, LaidFault, LaidOn, LaidProp, LaidShape, LaidUpon, LaidWork};
 pub use look::{FacedWall, FloorLook, PostsLook, StepsLook, WallLook};
 pub use mesh::{BuiltModel, BuiltPart};
 pub use pointed::{BuildingPart, TurnedBox, part_pointed_at};

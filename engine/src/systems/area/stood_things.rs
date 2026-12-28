@@ -17,44 +17,23 @@ use super::{Area, LaidModule, PointLightDef, PropPlacement, PropStance, Strewn, 
 use crate::core::carve::Opening;
 use crate::core::ground::HousedIn;
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::parts::{Asking, PartKey, PartTally, ScenePart};
+use crate::core::parts::{Asking, KindOf, PartKey, PartTally, ScenePart};
 use crate::core::units::Meters;
-use crate::systems::build::{BuiltPiece, DoorLeaf, LaidFault, LaidUpon, LaidWork, StoodBuilding};
+use crate::systems::build::{
+    BuiltPiece, DoorLeaf, GroundUnder, LaidFault, LaidUpon, LaidWork, StoodBuilding,
+};
 
 /// A module standing at its height: over the ground its copy's foot is on, and on the floor it
 /// names.
 #[derive(PartialEq)]
 pub(super) struct StoodModule {
-    pub module: ModuleAtHeight,
+    pub module: Arc<Flattened>,
     /// Where it asks for a floor that isn't there.
     pub fault: Option<LaidFault>,
 }
 
-#[derive(Clone)]
-pub(super) struct ModuleAtHeight {
-    laid: Arc<Flattened>,
-    pub stands: Arc<Flattened>,
-}
-
-impl PartialEq for ModuleAtHeight {
-    fn eq(&self, other: &ModuleAtHeight) -> bool {
-        Arc::ptr_eq(&self.laid, &other.laid)
-            && height_of(&self.stands.module) == height_of(&other.stands.module)
-    }
-}
-
-impl ModuleAtHeight {
-    /// `laid` as it `stands`.
-    pub fn of(laid: &Arc<Flattened>, stands: Arc<Flattened>) -> ModuleAtHeight {
-        ModuleAtHeight {
-            laid: laid.clone(),
-            stands,
-        }
-    }
-}
-
 impl ScenePart<AreaModules> for StoodModule {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodModule> {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<StoodModule> {
         let footed = asking.own::<FootedModule>().first();
         let FootedModule(footed) = footed.expect("every module has its height");
         let Some(at) = module.stands.and(module.module.anchor()) else {
@@ -63,26 +42,14 @@ impl ScenePart<AreaModules> for StoodModule {
                 fault: None,
             }];
         };
-        let mut stands = Flattened::clone(&footed.stands);
+        let mut stands = Flattened::clone(footed);
         let heights = asking.field::<PlayedHeights>(spot(at));
         let upon = asking.field::<StoodUpon>(spot(at)).on();
         let fault = on_storey(heights.whole(asking.off()), upon, &mut stands);
         vec![StoodModule {
-            module: ModuleAtHeight::of(module, Arc::new(stands)),
+            module: Arc::new(stands),
             fault,
         }]
-    }
-}
-
-/// How high `module` stands by what it says of itself, for one that is raised by what it stands on.
-fn height_of(module: &LaidModule) -> Option<Meters> {
-    match module {
-        LaidModule::Floor(floor) => Some(floor.height),
-        LaidModule::Building(building) => building.base,
-        LaidModule::Prop(prop) => Some(prop.rise),
-        LaidModule::Object(object) => Some(object.rise),
-        LaidModule::Light(light) => Some(light.height),
-        _ => None,
     }
 }
 
@@ -91,11 +58,15 @@ pub(super) fn spot(at: Pos<Meters>) -> Rect<Meters> {
 }
 
 /// The module the parts are made of as it stands, which nearly every kind starts from.
-pub(super) fn own_module<'a>(asking: &Asking<'a, AreaModules>) -> &'a Flattened {
-    &own_at_height(asking).stands
+pub(super) fn own_module<'a>(
+    asking: &Asking<'a, AreaModules, impl KindOf<AreaModules>>,
+) -> &'a Flattened {
+    own_at_height(asking)
 }
 
-fn own_at_height<'a>(asking: &Asking<'a, AreaModules>) -> &'a ModuleAtHeight {
+fn own_at_height<'a>(
+    asking: &Asking<'a, AreaModules, impl KindOf<AreaModules>>,
+) -> &'a Arc<Flattened> {
     let stood = asking.own::<StoodModule>();
     &stood.first().expect("every module stands").module
 }
@@ -105,7 +76,7 @@ fn own_at_height<'a>(asking: &Asking<'a, AreaModules>) -> &'a ModuleAtHeight {
 pub(super) struct StoodHouse(pub StoodBuilding);
 
 impl ScenePart<AreaModules> for StoodHouse {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodHouse> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<StoodHouse> {
         let LaidModule::Building(building) = &own_module(asking).module else {
             return Vec::new();
         };
@@ -121,7 +92,9 @@ impl ScenePart<AreaModules> for StoodHouse {
 }
 
 /// What the module of the parts lays by itself, where it is one that lays.
-fn own_work<'a>(asking: &Asking<'a, AreaModules>) -> Option<&'a LaidWork> {
+fn own_work<'a>(
+    asking: &Asking<'a, AreaModules, impl KindOf<AreaModules>>,
+) -> Option<&'a LaidWork> {
     let work = asking.own::<StoodWork>().first();
     work.map(|stood| &stood.work)
 }
@@ -131,7 +104,7 @@ fn own_work<'a>(asking: &Asking<'a, AreaModules>) -> Option<&'a LaidWork> {
 pub(super) struct StoodPiece(pub BuiltPiece);
 
 impl ScenePart<AreaModules> for StoodPiece {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodPiece> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<StoodPiece> {
         let pieces = match &own_module(asking).module {
             LaidModule::Building(_) => {
                 let house = asking.own::<StoodHouse>().first();
@@ -247,7 +220,7 @@ impl Area {
 #[derive(PartialEq)]
 pub(super) enum SourceStands {
     /// A module that stands no prop at a place of its own: what it lays, builds or strews.
-    Module(ModuleAtHeight),
+    Module(Arc<Flattened>),
     Prop(PropPlacement),
 }
 
@@ -271,7 +244,7 @@ impl PropSource {
 
     pub fn strewn(&self) -> Option<&Strewn> {
         match &self.stands {
-            SourceStands::Module(module) => match &module.stands.module {
+            SourceStands::Module(module) => match &module.module {
                 LaidModule::Strewn(strewn) => Some(strewn),
                 _ => None,
             },
@@ -283,8 +256,9 @@ impl PropSource {
     pub(super) fn told(&self, area: &Area) -> String {
         let stands = match &self.stands {
             SourceStands::Prop(placed) => format!("{placed:?}"),
-            SourceStands::Module(module) => serde_json::to_string(&module.stands.module)
-                .unwrap_or_else(|error| error.to_string()),
+            SourceStands::Module(module) => {
+                serde_json::to_string(&module.module).unwrap_or_else(|error| error.to_string())
+            }
         };
         format!(
             "{stands} {:?} {:?}",
@@ -298,7 +272,7 @@ impl PropSource {
         Meters(self.strewn_reach.map_or(0.0, |reach| reach.0))
     }
 
-    fn itself(asking: &Asking<AreaModules>) -> PropSource {
+    fn itself(asking: &Asking<AreaModules, impl KindOf<AreaModules>>) -> PropSource {
         let mut over = None;
         let strewn_reach = match &own_module(asking).module {
             LaidModule::Strewn(strewn) => {
@@ -327,7 +301,7 @@ impl PropSource {
     /// `placed`, in the part of a building it is set in, or the one it lies in where it is set in
     /// none.
     fn prop(
-        asking: &Asking<AreaModules>,
+        asking: &Asking<AreaModules, impl KindOf<AreaModules>>,
         placed: PropPlacement,
         set_in: Option<HousedIn>,
         light: Option<&PropLight>,
@@ -352,7 +326,7 @@ impl PropSource {
 }
 
 impl ScenePart<AreaModules> for PropSource {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<PropSource> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<PropSource> {
         let content = asking.content();
         let module = own_module(asking);
         let carried = |placed: &PropPlacement| placed.prop.get(content).light.as_ref();
@@ -442,7 +416,7 @@ pub struct StoodObject {
 }
 
 impl ScenePart<AreaModules> for StoodObject {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodObject> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<StoodObject> {
         let module = own_module(asking);
         let LaidModule::Object(object) = &module.module else {
             return Vec::new();
@@ -463,7 +437,10 @@ impl ScenePart<AreaModules> for StoodObject {
 }
 
 /// The ground a prop's footprint takes, or where it stands when it takes none.
-fn ground_under(asking: &Asking<AreaModules>, placed: &PropPlacement) -> Rect<Meters> {
+fn ground_under(
+    asking: &Asking<AreaModules, impl KindOf<AreaModules>>,
+    placed: &PropPlacement,
+) -> Rect<Meters> {
     let footprint = &placed.prop.get(asking.content()).footprint;
     let taken = footprint.bounds(placed.at, placed.yaw, placed.scale);
     let taken = taken.unwrap_or_else(|| spot(placed.at));
@@ -471,9 +448,9 @@ fn ground_under(asking: &Asking<AreaModules>, placed: &PropPlacement) -> Rect<Me
 }
 
 /// Every prop the module stands, each with its place among the module's sources where it is one.
-pub(super) fn own_props<'a>(
-    asking: &Asking<'a, AreaModules>,
-) -> impl Iterator<Item = (Option<usize>, &'a PropPlacement)> + use<'a> {
+pub(super) fn own_props<'a, K: KindOf<AreaModules>>(
+    asking: &Asking<'a, AreaModules, K>,
+) -> impl Iterator<Item = (Option<usize>, &'a PropPlacement)> + use<'a, K> {
     let sources = asking.own::<PropSource>().iter().enumerate();
     let sources = sources.filter_map(|(nth, source)| Some((Some(nth), source.placed()?)));
     let objects = asking.own::<StoodObject>().iter();
@@ -501,7 +478,7 @@ pub enum LitFrom {
 }
 
 impl ScenePart<AreaModules> for ActingProp {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<ActingProp> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<ActingProp> {
         let content = asking.content();
         let acts = |placed: &&PropPlacement| {
             let def = placed.prop.get(content);
@@ -520,7 +497,7 @@ impl ScenePart<AreaModules> for ActingProp {
 }
 
 impl ScenePart<AreaModules> for StoodLight {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodLight> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<StoodLight> {
         if let LaidModule::Light(light) = &own_module(asking).module {
             return vec![StoodLight {
                 light: light.clone(),
@@ -563,7 +540,7 @@ impl ScenePart<AreaModules> for StoodLight {
 }
 
 impl ScenePart<AreaModules> for RestedOn {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<RestedOn> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<RestedOn> {
         let props = own_props(asking);
         props
             .filter_map(|(_, placed)| RestedOn::of(asking.content(), placed))
@@ -583,7 +560,7 @@ pub(super) struct StoodGate {
 }
 
 impl ScenePart<AreaModules> for StoodGate {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodGate> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<StoodGate> {
         let props = own_props(asking).filter(|(source, _)| source.is_some());
         props
             .filter_map(|(_, placed)| {
@@ -619,7 +596,7 @@ impl CutSource {
 }
 
 impl ScenePart<AreaModules> for CutSource {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<CutSource> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<CutSource> {
         let content = asking.content();
         let sources = asking.own::<PropSource>().iter().enumerate();
         sources
@@ -661,7 +638,7 @@ impl ScenePart<AreaModules> for CutSource {
 }
 
 fn taking(
-    upon: &AskedGround,
+    upon: &dyn LaidUpon,
     placed: &PropPlacement,
     outlines: Vec<Vec<Pos<Meters>>>,
 ) -> impl Iterator<Item = TakenGround> {
@@ -681,7 +658,7 @@ fn taking(
 pub(super) struct TakenGround(pub Obstacle);
 
 impl ScenePart<AreaModules> for TakenGround {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<TakenGround> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<TakenGround> {
         let (sources, cuts) = (asking.own::<PropSource>(), asking.own::<CutSource>());
         let upon = AskedGround::of(asking);
         let mut taken = Vec::new();

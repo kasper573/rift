@@ -166,7 +166,7 @@ impl Enlivens {
 }
 
 impl ScenePart<AreaModules> for Enlivens {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<Enlivens> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<Enlivens> {
         let module = &own_module(asking).module;
         let brought = match module {
             LaidModule::Object(object) => Some(Enlivens::Itself(object.shape.center())),
@@ -210,7 +210,7 @@ struct LaysThickly;
 pub(super) struct SpannedGround(Rect<Meters>);
 
 impl SceneSetting<AreaModules> for SpannedGround {
-    fn of(laying: &Laying<AreaModules>) -> SpannedGround {
+    fn of(laying: &Laying<AreaModules, Self>) -> SpannedGround {
         SpannedGround(laying.field::<PlayedHeights>().size().bounds())
     }
 }

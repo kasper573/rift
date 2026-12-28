@@ -14,6 +14,7 @@ use super::visited;
 pub fn check(files: &[(String, PathBuf)], out: &mut Vec<String>) {
     let files = beside_parts(files);
     check_held(&files, &kinds(&files), out);
+    check_fields(&files, out);
     for (told, file) in files {
         for (line, changeable) in visited(file, KeptBeside::default()).0 {
             out.push(format!(
@@ -72,6 +73,22 @@ fn check_held(files: &[&(String, PathBuf)], kinds: &BTreeSet<String>, out: &mut 
     }
 }
 
+/// A field that leaves out of what it tells something it holds keeps the old where that is another.
+fn check_fields(files: &[&(String, PathBuf)], out: &mut Vec<String>) {
+    let fields = |file: &PathBuf| visited(file, Implemented::of(&["SceneField"])).types;
+    let fields = files.iter().flat_map(|(_, file)| fields(file));
+    let fields: BTreeSet<String> = fields.map(|(_, field)| field).collect();
+    for (told, file) in files {
+        for (line, field) in visited(file, Implemented::of(&["ReadByPlace"])).types {
+            if fields.contains(&field) && !FIELDS_TOLD_BY_HAND.contains(&field.as_str()) {
+                out.push(format!(
+                    "{told}:{line}: `impl ReadByPlace for {field}` — a field tells of a change by all it holds: declare it with `read_by_place!`, and tell by hand only of a thing that fields are made of"
+                ));
+            }
+        }
+    }
+}
+
 /// Every type that is a kind, by an `impl` or by a macro that writes one.
 fn kinds(files: &[&(String, PathBuf)]) -> BTreeSet<String> {
     let all = |file: &PathBuf| visited(file, Implemented::of(KINDS)).types;
@@ -102,19 +119,17 @@ const KINDS: &[&str] = &[
 /// same could hold: what it passes over follows from what it compares, or is told by itself.
 const TOLD_BY_HAND: &[&str] = &[
     "Breach",
+    "Flattened",
     "GrownStand",
     "LaidFog",
-    "LaidNode",
-    "Lying",
-    "ModuleAtHeight",
-    "PlayedLiquidMap",
-    "PlayedPaint",
     "SharedTop",
     "SkyAnswer",
     "SkyCondition",
-    "SolidLiquids",
     "Upward",
 ];
+
+/// The fields that tell by hand, of more ground than what is otherwise in them lies on.
+const FIELDS_TOLD_BY_HAND: &[&str] = &["StoodRegions", "StoodWarps"];
 
 /// Those that work something out of what they hold themselves once it is asked for, with what they keep it
 /// in: it comes to the same whenever that is.
@@ -253,6 +268,13 @@ impl DefinedTypes {
 impl<'ast> Visit<'ast> for DefinedTypes {
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
         self.take(&item.ident, &item.fields);
+    }
+
+    // A field is declared through a macro, whole.
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if let Ok(declared) = item.mac.parse_body::<syn::ItemStruct>() {
+            self.take(&declared.ident, &declared.fields);
+        }
     }
 
     fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {

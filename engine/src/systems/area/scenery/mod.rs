@@ -3003,7 +3003,7 @@ fn lay_changed_ground(
 /// How far past a tile of ground what stands on it may read the ground, so a change to the tile
 /// changes it too: the samples a slope is read across, and the reach of a copy or a blade over
 /// the edge of the cell it is laid out in.
-const EDGE_REACH: Meters = Meters(2.0);
+pub(super) const EDGE_REACH: Meters = Meters(2.0);
 
 /// Stands the terrain of `area` under `root`: its ground drawn in the terrains laid under it, the
 /// pictures white until they load, from a clipmap of the area's ground.

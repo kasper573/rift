@@ -7,23 +7,28 @@ use std::sync::Arc;
 use super::LaidModule;
 use super::automatic::{AutomaticPiece, LaidAutomatic, left_out};
 use super::grounds::{
-    AskedGround, FileHeights, FlooredHeights, GoingBodies, LiquidsAfoot, Lying, PlayedHeights,
+    AskedGround, FileHeights, FlooredHeights, GoingBodies, LiquidsAfoot, PlayedHeights,
     PlayedLiquid, PlayedLiquidMap, SteepestWalk, otherwise_at,
 };
 use super::group::Flattened;
 use super::laid_scene::AreaModules;
 use super::recheck::covered;
 use super::standing::from_foot;
-use super::stood_things::{ModuleAtHeight, own_module, spot};
+use super::stood_things::{own_module, spot};
 use super::storey::{AreaBuilding, AreaClimb, SightWall, open_edges, sight_walls};
 use crate::core::audio::playback::SfxId;
 use crate::core::ground::{
     BuildingKey, ClimbLine, Deck, OverGround, StoodOn, UpperFloor, WalkedLiquids,
 };
 use crate::core::math::{Pos, Rect};
-use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart, Untold};
+use crate::core::parts::{
+    Asking, HeldParts, KindOf, Laying, PlacesAsked, ReadByPlace, SceneField, ScenePart, WorkedOut,
+};
 use crate::core::units::{Meters, Storey};
-use crate::systems::build::{Climb, LaidClimb, LaidFault, LaidOn, LaidProp, LaidWork, WallGap};
+use crate::read_by_place;
+use crate::systems::build::{
+    Climb, GroundUnder, LaidClimb, LaidFault, LaidOn, LaidProp, LaidWork, WallGap,
+};
 use crate::systems::liquid::Footing;
 use crate::systems::movement::Bodies;
 use crate::systems::way::{Way, WayDeck, WaySection};
@@ -31,10 +36,10 @@ use crate::systems::way::{Way, WayDeck, WaySection};
 /// A module at the heights its file gives, counted from the ground under its copy's foot: what a floor
 /// and a building are laid by, before anything is stood on them.
 #[derive(PartialEq)]
-pub(super) struct FootedModule(pub ModuleAtHeight);
+pub(super) struct FootedModule(pub Arc<Flattened>);
 
 impl ScenePart<AreaModules> for FootedModule {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<FootedModule> {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<FootedModule> {
         let stands = module.foot.map_or_else(
             || module.clone(),
             |foot| {
@@ -44,13 +49,13 @@ impl ScenePart<AreaModules> for FootedModule {
                 Arc::new(stands)
             },
         );
-        vec![FootedModule(ModuleAtHeight::of(module, stands))]
+        vec![FootedModule(stands)]
     }
 }
 
-fn footed<'a>(asking: &Asking<'a, AreaModules>) -> &'a LaidModule {
+fn footed<'a>(asking: &Asking<'a, AreaModules, impl KindOf<AreaModules>>) -> &'a LaidModule {
     let footed = asking.own::<FootedModule>().first();
-    &footed.expect("every module has its height").0.stands.module
+    &footed.expect("every module has its height").0.module
 }
 
 /// How high the ground floor of a building lies.
@@ -58,7 +63,7 @@ fn footed<'a>(asking: &Asking<'a, AreaModules>) -> &'a LaidModule {
 pub(super) struct HouseFoot(Meters);
 
 impl ScenePart<AreaModules> for HouseFoot {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<HouseFoot> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<HouseFoot> {
         let LaidModule::Building(building) = footed(asking) else {
             return Vec::new();
         };
@@ -67,13 +72,13 @@ impl ScenePart<AreaModules> for HouseFoot {
     }
 }
 
-pub(super) fn own_foot(asking: &Asking<AreaModules>) -> Meters {
+pub(super) fn own_foot(asking: &Asking<AreaModules, impl KindOf<AreaModules>>) -> Meters {
     let foot = asking.own::<HouseFoot>().first();
     foot.expect("a building has its foot").0
 }
 
 /// What the building of the parts goes by.
-pub(super) fn own_key(asking: &Asking<AreaModules>) -> BuildingKey {
+pub(super) fn own_key(asking: &Asking<AreaModules, impl KindOf<AreaModules>>) -> BuildingKey {
     asking.node().expect("a building is a module's").into()
 }
 
@@ -85,7 +90,7 @@ pub(super) struct RunningWay {
 }
 
 impl ScenePart<AreaModules> for RunningWay {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<RunningWay> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<RunningWay> {
         let LaidModule::Way(way) = footed(asking) else {
             return Vec::new();
         };
@@ -115,16 +120,15 @@ pub(super) struct WayLaid {
 }
 
 impl ScenePart<AreaModules> for WayLaid {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<WayLaid> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<WayLaid> {
         let LaidModule::Way(way) = footed(asking) else {
             return Vec::new();
         };
         let content = asking.content();
         let upon = AskedGround::of(asking);
-        let on = laid_on(asking, &upon);
         let mut faults = Vec::new();
-        let decks = way.decks(&on, &mut faults);
-        let dry = way.dry(|at| on.depth(at)).into_iter();
+        let decks = way.decks(content, &upon, &mut faults);
+        let dry = way.dry(|at| upon.depth(at)).into_iter();
         vec![WayLaid {
             decks,
             dry: dry.map(|section| way.taken(content, section)).collect(),
@@ -133,7 +137,10 @@ impl ScenePart<AreaModules> for WayLaid {
     }
 }
 
-fn laid_on<'q>(asking: &'q Asking<AreaModules>, upon: &'q AskedGround) -> LaidOn<'q> {
+fn laid_on<'q, K: KindOf<AreaModules>>(
+    asking: &'q Asking<AreaModules, K>,
+    upon: &'q AskedGround<K>,
+) -> LaidOn<'q> {
     LaidOn {
         content: asking.content(),
         upon,
@@ -141,7 +148,7 @@ fn laid_on<'q>(asking: &'q Asking<AreaModules>, upon: &'q AskedGround) -> LaidOn
     }
 }
 
-fn asked_bodies(asking: &Asking<AreaModules>) -> Bodies {
+fn asked_bodies(asking: &Asking<AreaModules, impl KindOf<AreaModules>>) -> Bodies {
     asking.setting::<GoingBodies>().0
 }
 
@@ -153,7 +160,7 @@ pub struct StoodDeck {
 }
 
 impl ScenePart<AreaModules> for StoodDeck {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodDeck> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<StoodDeck> {
         let content = asking.content();
         let decks: Vec<(Deck, Option<SfxId>)> = match footed(asking) {
             LaidModule::Floor(floor) => floor.deck(content).into_iter().collect(),
@@ -184,7 +191,7 @@ pub(super) struct LaidFloor {
 }
 
 impl ScenePart<AreaModules> for LaidFloor {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<LaidFloor> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<LaidFloor> {
         let content = asking.content();
         let floors: Vec<(UpperFloor, Option<SfxId>)> = match footed(asking) {
             LaidModule::Floor(floor) => floor.upper(content).into_iter().collect(),
@@ -210,15 +217,8 @@ struct SolidLiquids {
     map: PlayedLiquidMap,
 }
 
-// Which liquid lies where is told by itself: these are alike where the same ground is walked on.
-impl PartialEq for SolidLiquids {
-    fn eq(&self, other: &SolidLiquids) -> bool {
-        self.apart(other).is_empty()
-    }
-}
-
 impl SolidLiquids {
-    fn of(laying: &Laying<AreaModules>) -> SolidLiquids {
+    fn of(laying: &Laying<AreaModules, impl KindOf<AreaModules>>) -> SolidLiquids {
         let map = laying.field::<PlayedLiquidMap>();
         let afoot = laying.setting::<LiquidsAfoot>().0.iter();
         SolidLiquids {
@@ -230,6 +230,16 @@ impl SolidLiquids {
     fn walked(&self) -> Option<WalkedLiquids> {
         WalkedLiquids::of(&self.map, self.solid.clone())
     }
+}
+
+/// Where other ground is walked on: which liquid lies where, the map tells.
+impl ReadByPlace for SolidLiquids {
+    fn held_to(&self, asked: &PlacesAsked) -> SolidLiquids {
+        SolidLiquids {
+            solid: self.solid.clone(),
+            map: self.map.held_to(asked),
+        }
+    }
 
     fn apart(&self, was: &SolidLiquids) -> Vec<Rect<Meters>> {
         let walked = |solid: &[bool]| solid.contains(&true);
@@ -237,25 +247,28 @@ impl SolidLiquids {
             return Vec::new();
         }
         let otherwise = otherwise_at(&self.solid, &was.solid);
-        let mut apart = Lying::<u8>::apart(&self.map, &was.map);
+        let mut apart = self.map.named_apart(&was.map);
         apart.extend(self.map.naming(&was.map, otherwise));
         apart
     }
 }
 
-/// What is stood on over the ground by whoever takes no climb: what a climb's ends lie as high as,
-/// which no climb changes.
-#[derive(PartialEq)]
-pub(super) struct FloorsLaid {
-    on: Untold<StoodOn>,
-    decks: HeldParts<AreaModules, StoodDeck>,
-    floors: HeldParts<AreaModules, LaidFloor>,
-    liquids: SolidLiquids,
+read_by_place! {
+    /// What is stood on over the ground by whoever takes no climb: what a climb's ends lie as high as,
+    /// which no climb changes.
+    pub(super) struct FloorsLaid {
+        laid: UnderClimbs,
+        liquids: SolidLiquids,
+        on: WorkedOut<StoodOn>,
+    }
 }
 
-struct UnderClimbs {
-    decks: HeldParts<AreaModules, StoodDeck>,
-    floors: HeldParts<AreaModules, LaidFloor>,
+read_by_place! {
+    #[derive(Clone)]
+    struct UnderClimbs {
+        decks: HeldParts<AreaModules, StoodDeck>,
+        floors: HeldParts<AreaModules, LaidFloor>,
+    }
 }
 
 impl OverGround for UnderClimbs {
@@ -278,27 +291,23 @@ fn decks_of(decks: &HeldParts<AreaModules, StoodDeck>, within: Rect<Meters>) -> 
     decks.map(|(_, laid)| &laid.deck).collect()
 }
 
-impl SceneField<AreaModules> for FloorsLaid {
-    fn after(_: Option<&FloorsLaid>, laying: &Laying<AreaModules>) -> FloorsLaid {
-        let (decks, floors) = (laying.held::<StoodDeck>(), laying.held::<LaidFloor>());
-        let liquids = SolidLiquids::of(laying);
-        let laid = UnderClimbs {
-            decks: decks.clone(),
-            floors: floors.clone(),
-        };
-        FloorsLaid {
-            on: Untold(StoodOn::over(Arc::new(laid), liquids.walked())),
-            decks,
-            floors,
-            liquids,
-        }
+impl FloorsLaid {
+    fn on(&self) -> &StoodOn {
+        self.on
+            .by(|| StoodOn::over(Arc::new(self.laid.clone()), self.liquids.walked()))
     }
+}
 
-    fn apart(&self, was: &FloorsLaid) -> Vec<Rect<Meters>> {
-        let mut apart = self.decks.apart_from(&was.decks);
-        apart.extend(self.floors.apart_from(&was.floors));
-        apart.extend(self.liquids.apart(&was.liquids));
-        apart
+impl SceneField<AreaModules> for FloorsLaid {
+    fn after(_: Option<&FloorsLaid>, laying: &Laying<AreaModules, Self>) -> FloorsLaid {
+        FloorsLaid {
+            laid: UnderClimbs {
+                decks: laying.held(),
+                floors: laying.held(),
+            },
+            liquids: SolidLiquids::of(laying),
+            on: WorkedOut::default(),
+        }
     }
 }
 
@@ -312,7 +321,7 @@ pub(super) struct ClimbLaid {
 }
 
 impl ScenePart<AreaModules> for ClimbLaid {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<ClimbLaid> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<ClimbLaid> {
         let content = asking.content();
         match footed(asking) {
             LaidModule::Building(building) => {
@@ -328,7 +337,7 @@ impl ScenePart<AreaModules> for ClimbLaid {
                     .collect()
             }
             LaidModule::Climb(climb) => {
-                let floors = |at| &asking.field::<FloorsLaid>(spot(at)).on.0;
+                let floors = |at| asking.field::<FloorsLaid>(spot(at)).on();
                 let stood_at = |at: Pos<Meters>, storey: Storey| {
                     let heights = asking.field::<PlayedHeights>(spot(at));
                     let liquid = asking.field::<PlayedLiquid>(spot(at));
@@ -402,7 +411,7 @@ pub struct StoodFloor {
 }
 
 impl ScenePart<AreaModules> for StoodFloor {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodFloor> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<StoodFloor> {
         let floors = asking.own::<LaidFloor>().iter();
         floors
             .map(|laid| {
@@ -441,20 +450,22 @@ impl ScenePart<AreaModules> for StoodFloor {
 /// How far beside a floor one lies that may share an edge with it.
 const BESIDE: f64 = 0.01;
 
-/// What is stood on over the ground, all of it laid.
-#[derive(PartialEq)]
-pub(super) struct StoodUpon {
-    on: Untold<StoodOn>,
-    decks: HeldParts<AreaModules, StoodDeck>,
-    floors: HeldParts<AreaModules, StoodFloor>,
-    climbs: HeldParts<AreaModules, ClimbLaid>,
-    liquids: SolidLiquids,
+read_by_place! {
+    /// What is stood on over the ground, all of it laid.
+    pub(super) struct StoodUpon {
+        laid: AllLaid,
+        liquids: SolidLiquids,
+        on: WorkedOut<StoodOn>,
+    }
 }
 
-struct AllLaid {
-    decks: HeldParts<AreaModules, StoodDeck>,
-    floors: HeldParts<AreaModules, StoodFloor>,
-    climbs: HeldParts<AreaModules, ClimbLaid>,
+read_by_place! {
+    #[derive(Clone)]
+    struct AllLaid {
+        decks: HeldParts<AreaModules, StoodDeck>,
+        floors: HeldParts<AreaModules, StoodFloor>,
+        climbs: HeldParts<AreaModules, ClimbLaid>,
+    }
 }
 
 impl OverGround for AllLaid {
@@ -474,36 +485,23 @@ impl OverGround for AllLaid {
 }
 
 impl SceneField<AreaModules> for StoodUpon {
-    fn after(_: Option<&StoodUpon>, laying: &Laying<AreaModules>) -> StoodUpon {
-        let (decks, floors) = (laying.held::<StoodDeck>(), laying.held::<StoodFloor>());
-        let climbs = laying.held::<ClimbLaid>();
-        let liquids = SolidLiquids::of(laying);
-        let laid = AllLaid {
-            decks: decks.clone(),
-            floors: floors.clone(),
-            climbs: climbs.clone(),
-        };
+    fn after(_: Option<&StoodUpon>, laying: &Laying<AreaModules, Self>) -> StoodUpon {
         StoodUpon {
-            on: Untold(StoodOn::over(Arc::new(laid), liquids.walked())),
-            decks,
-            floors,
-            climbs,
-            liquids,
+            laid: AllLaid {
+                decks: laying.held(),
+                floors: laying.held(),
+                climbs: laying.held(),
+            },
+            liquids: SolidLiquids::of(laying),
+            on: WorkedOut::default(),
         }
-    }
-
-    fn apart(&self, was: &StoodUpon) -> Vec<Rect<Meters>> {
-        let mut apart = self.decks.apart_from(&was.decks);
-        apart.extend(self.floors.apart_from(&was.floors));
-        apart.extend(self.climbs.apart_from(&was.climbs));
-        apart.extend(self.liquids.apart(&was.liquids));
-        apart
     }
 }
 
 impl StoodUpon {
     pub fn on(&self) -> &StoodOn {
-        &self.on.0
+        self.on
+            .by(|| StoodOn::over(Arc::new(self.laid.clone()), self.liquids.walked()))
     }
 }
 
@@ -517,7 +515,7 @@ pub struct StoodWork {
 }
 
 impl ScenePart<AreaModules> for StoodWork {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodWork> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<StoodWork> {
         let content = asking.content();
         let module = &own_module(asking).module;
         let upon = AskedGround::of(asking);
@@ -569,7 +567,10 @@ impl ScenePart<AreaModules> for StoodWork {
 }
 
 /// The stretches of the line through `points` the area's ways pass through.
-fn gaps_in(asking: &Asking<AreaModules>, points: &[Pos<Meters>]) -> Vec<WallGap> {
+fn gaps_in(
+    asking: &Asking<AreaModules, impl KindOf<AreaModules>>,
+    points: &[Pos<Meters>],
+) -> Vec<WallGap> {
     let along = Rect::from_points(points.iter().copied());
     let ways = asking.near::<RunningWay>(along).into_iter();
     ways.flat_map(|(_, met)| met.way.gaps_in(asking.content(), points))
@@ -577,7 +578,7 @@ fn gaps_in(asking: &Asking<AreaModules>, points: &[Pos<Meters>]) -> Vec<WallGap>
 }
 
 impl ScenePart<AreaModules> for SightWall {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<SightWall> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<SightWall> {
         let LaidModule::Wall(run) = &own_module(asking).module else {
             return Vec::new();
         };
@@ -599,7 +600,7 @@ pub(super) struct BlockedGround {
 }
 
 impl ScenePart<AreaModules> for BlockedGround {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<BlockedGround> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<BlockedGround> {
         let content = asking.content();
         let module = &own_module(asking).module;
         let mut blocked: Vec<BlockedGround> = Vec::new();
@@ -638,7 +639,7 @@ impl ScenePart<AreaModules> for BlockedGround {
 }
 
 impl ScenePart<AreaModules> for AreaBuilding {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<AreaBuilding> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<AreaBuilding> {
         let LaidModule::Building(building) = &own_module(asking).module else {
             return Vec::new();
         };
@@ -657,7 +658,7 @@ impl ScenePart<AreaModules> for AreaBuilding {
 }
 
 impl ScenePart<AreaModules> for AreaClimb {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<AreaClimb> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<AreaClimb> {
         let climbs = asking.own::<ClimbLaid>().iter();
         let climbs = climbs.map(|climb| AreaClimb::going_up(&climb.laid));
         let doors = match &own_module(asking).module {
@@ -678,7 +679,7 @@ impl ScenePart<AreaModules> for AreaClimb {
 
 /// What could not be laid of the module.
 impl ScenePart<AreaModules> for LaidFault {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<LaidFault> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<LaidFault> {
         let ways = asking.own::<WayLaid>().iter().flat_map(|laid| &laid.faults);
         let climbs = asking.own::<ClimbLaid>().iter();
         let climbs = climbs.flat_map(|climb| &climb.faults);

@@ -228,16 +228,10 @@ pub fn nodes_looked_into(content: &Content, area: AreaId) -> usize {
 
 /// The kinds of part of `area` that would stand otherwise had all of it been made just now.
 pub fn stale(content: &Content, area: AreaId, off: &OffFrame) -> Vec<&'static str> {
-    loaded(content, area).map_or_else(Vec::new, |area| area.parts.stale(off))
-}
-
-/// The fields of the parts of `area` that hold something else than in `was`, which `content` followed, and
-/// tell it of no ground.
-pub fn untold_since(content: &Content, was: &Content, area: AreaId) -> Vec<&'static str> {
-    let stood = was.by_path::<AreaDef>(area.path(content));
-    let stood = stood.and_then(|area| loaded(was, area));
-    let untold = loaded(content, area).zip(stood);
-    untold.map_or_else(Vec::new, |(area, was)| area.parts.untold_since(&was.parts))
+    let laid = standing(content, area).and_then(|standing| standing.laid.as_ref());
+    let mut stale = laid.map_or_else(Vec::new, |laid| laid.stale(off));
+    stale.extend(loaded(content, area).map_or_else(Vec::new, |area| area.parts.stale(off)));
+    stale
 }
 
 /// Whether `area` is yet to stand as `content` has it.
@@ -457,7 +451,7 @@ impl Area {
     pub fn hold_under_laid(&self) -> AgedHold {
         let mut held = AgedHold::default();
         let modules = self.parts.every::<StoodModule>().into_iter();
-        let laid = modules.map(|(_, stood)| &stood.module.stands.module);
+        let laid = modules.map(|(_, stood)| &stood.module.module);
         for rect in laid.flat_map(super::laid::stretches) {
             held = held
                 .and(self.heights.hold(rect))

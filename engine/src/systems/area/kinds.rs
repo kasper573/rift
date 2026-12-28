@@ -2,21 +2,19 @@
 //! before it. What a feature works out of an area's modules is a kind of its own here, and what it
 //! holds them to is one among those an area is judged by.
 
-use std::sync::LazyLock;
-
 use super::SafeGround;
 use super::broken::{
     Breaks, IsListed, Judged, ListedTerrains, LivesHere, LivesOnPaint, LivesOnce, LivesTwice,
     MadeRight, OnItsGround, RegionsApart, StoodWarps, Thorough, WarpsApart, WrittenClimb,
 };
-use super::budget::{BlocksOver, OnBlock, WithinBudget};
+use super::budget::{BlocksCounted, BlocksOver, OnBlock, WithinBudget};
 use super::cleared::{ClearedGround, StrewClearing};
 use super::enlivened::{Enlivens, SpannedGround};
 use super::grounds::{
     FileHeights, FlooredHeights, GoingBodies, GroundEnds, LiquidsAfoot, PlayedHeights,
     PlayedLiquid, PlayedLiquidMap, PlayedPaint, SteepestWalk, WalkedTerrains,
 };
-use super::grown::{GrownChunk, GrownUpon, GrowsAnything, StrewnProp};
+use super::grown::{GrownChunk, GrownSkips, GrownUpon, GrowsAnything, StrewnProp};
 use super::laid_over::LaidOver;
 use super::laid_scene::AreaModules;
 use super::laid_things::{
@@ -34,84 +32,88 @@ use super::stood_things::{
 use super::storey::{AreaBuilding, AreaClimb, SightWall};
 use super::tiles_said::{GroundBreaks, TilesSaid};
 use super::walk::LongestWalk;
-use crate::core::parts::PartKinds;
+use crate::part_kinds;
 use crate::systems::build::LaidFault;
 use crate::systems::movement::field::WalkChunk;
 
-pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
-    PartKinds::default()
-        .field::<FileHeights>()
-        .field::<FlooredHeights>()
-        .field::<PlayedHeights>()
-        .field::<PlayedLiquid>()
-        .field::<PlayedLiquidMap>()
-        .list::<LiquidsAfoot>()
-        .field::<PlayedPaint>()
-        .list::<WalkedTerrains>()
-        .setting::<SteepestWalk>()
-        .field::<GroundEnds>()
-        .setting::<GoingBodies>()
-        .setting::<LongestWalk>()
-        .part::<FootedModule>()
-        .part::<HouseFoot>()
-        .part::<RunningWay>()
-        .part::<WayLaid>()
-        .part::<StoodDeck>()
-        .part::<LaidFloor>()
-        .field::<FloorsLaid>()
-        .part::<ClimbLaid>()
-        .part::<StoodFloor>()
-        .field::<StoodUpon>()
-        .part::<StoodModule>()
-        .setting::<SpannedGround>()
-        .part::<Enlivens>()
-        .part::<SafeGround>()
-        .part::<LaidOver>()
-        .part::<StoodHouse>()
-        .part::<StoodWork>()
-        .part::<SightWall>()
-        .part::<BlockedGround>()
-        .part::<AreaBuilding>()
-        .part::<AreaClimb>()
-        .part::<LaidFault>()
-        .part::<StoodPiece>()
-        .part::<PropSource>()
-        .part::<StoodObject>()
-        .part::<StoodLight>()
-        .part::<SoundingProp>()
-        .part::<RestedOn>()
-        .part::<StoodGate>()
-        .part::<CutSource>()
-        .part::<ClearedGround>()
-        .field::<GrownUpon>()
-        .list::<Stands>()
-        .setting::<GrowsAnything>()
-        .field::<StrewClearing>()
-        .part::<StrewnProp>()
-        .part::<ActingProp>()
-        .part::<TakenGround>()
-        .lazy::<GrownChunk>()
-        .lazy::<WalkChunk>()
-        .part::<NamedRegion>()
-        .field::<StoodRegions>()
-        .judged()
-        .setting::<Judged>()
-        .setting::<Thorough>()
-        .field::<TilesSaid>()
-        .setting::<GroundBreaks>()
-        .part::<LivesHere>()
-        .setting::<LivesTwice>()
-        .part::<WrittenClimb>()
-        .part::<Breaks<MadeRight>>()
-        .part::<Breaks<RegionsApart>>()
-        .part::<Breaks<OnItsGround>>()
-        .part::<Breaks<LivesOnce>>()
-        .setting::<ListedTerrains>()
-        .lazy::<IsListed>()
-        .part::<Breaks<LivesOnPaint>>()
-        .field::<StoodWarps>()
-        .part::<Breaks<WarpsApart>>()
-        .part::<OnBlock>()
-        .field::<BlocksOver>()
-        .part::<Breaks<WithinBudget>>()
-});
+part_kinds! {
+    pub(super) static KINDS: AreaModules {
+        field FileHeights,
+        field FlooredHeights,
+        field PlayedHeights,
+        field PlayedLiquid,
+        field PlayedLiquidMap,
+        list LiquidsAfoot,
+        field PlayedPaint,
+        list WalkedTerrains,
+        setting SteepestWalk,
+        field GroundEnds,
+        setting GoingBodies,
+        setting LongestWalk,
+        part FootedModule,
+        part HouseFoot,
+        part RunningWay,
+        part WayLaid,
+        part StoodDeck,
+        part LaidFloor,
+        field FloorsLaid,
+        part ClimbLaid,
+        part StoodFloor,
+        field StoodUpon,
+        part StoodModule,
+        setting SpannedGround,
+        part Enlivens,
+        part SafeGround,
+        part LaidOver,
+        part StoodHouse,
+        part StoodWork,
+        part SightWall,
+        part BlockedGround,
+        part AreaBuilding,
+        part AreaClimb,
+        part LaidFault,
+        part StoodPiece,
+        part PropSource,
+        part StoodObject,
+        part StoodLight,
+        part SoundingProp,
+        part RestedOn,
+        part StoodGate,
+        part CutSource,
+        part ClearedGround,
+        field GrownUpon,
+        setting GrownSkips,
+        list Stands,
+        setting GrowsAnything,
+        field StrewClearing,
+        part StrewnProp,
+        part ActingProp,
+        part TakenGround,
+        lazy GrownChunk,
+        lazy WalkChunk,
+        part NamedRegion,
+        field StoodRegions,
+    }
+    judged {
+        setting Judged,
+        setting Thorough,
+        field TilesSaid,
+        setting GroundBreaks,
+        part LivesHere,
+        setting LivesTwice,
+        part WrittenClimb,
+        part Breaks<MadeRight>,
+        part Breaks<RegionsApart>,
+        part Breaks<OnItsGround>,
+        part Breaks<LivesOnce>,
+        setting ListedTerrains,
+        lazy IsListed,
+        part Breaks<LivesOnPaint>,
+        field StoodWarps,
+        part Breaks<WarpsApart>,
+        part OnBlock,
+        field BlocksCounted,
+        field BlocksOver,
+        part Breaks<WithinBudget>,
+    }
+}

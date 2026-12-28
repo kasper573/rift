@@ -147,6 +147,17 @@ impl MadeTerrains {
         self.rules.iter().any(|rule| rule.under_liquid.is_some())
     }
 
+    /// How far from where the heights or the liquid lie otherwise another terrain may lie for it: as
+    /// far as its widest shore is told from.
+    pub fn told_from(&self) -> Meters {
+        let shores = self.rules.iter().filter_map(|rule| rule.shore);
+        let told_from = |shore: Meters| {
+            let finest = 1.0 / f64::from(SAMPLES_PER_METER);
+            shore.0 + (shore.0 / SAMPLES_PER_REACH).max(finest) * 2.0
+        };
+        Meters(shores.map(told_from).fold(0.0, f64::max))
+    }
+
     /// Every terrain that may lie where paint names `names`: those and every terrain a rule lays
     /// over any of them.
     pub fn names(&self, names: PaintNames) -> PaintNames {

@@ -16,11 +16,12 @@ use super::regions::StoodRegions;
 use super::warp::WarpObject;
 use super::{AreaId, LaidModule, TerrainId};
 use crate::core::aged::Kept;
-use crate::core::content::{Content, ContentProblem, FileHashes, RowCheck, RowError};
+use crate::core::content::{Content, ContentProblem, RowCheck, RowError};
 use crate::core::ground::GroundSize;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::parts::{
-    Asking, Laying, LazyPart, PartKey, PartTally, SceneField, ScenePart, SceneSetting,
+    Asking, KindOf, Laying, LazyPart, PartKey, PartTally, PlacesAsked, ReadByPlace, SceneField,
+    ScenePart, SceneSetting,
 };
 use crate::core::units::{Bytes, Meters};
 use crate::systems::build::Climb;
@@ -29,11 +30,11 @@ use crate::systems::population::{LivesIn, LivesOn};
 
 /// A rule each module of an area is held to. Whoever adds one says what of a module breaks it, and
 /// lists it as [`Breaks`] among the kinds an area is judged by.
-pub(super) trait ModuleRule: PartialEq + Send + Sync + 'static {
+pub(super) trait ModuleRule: PartialEq + Send + Sync + Sized + 'static {
     const TOLD: ToldAt = ToldAt::Laid;
 
     /// Tells `check` what of `module` breaks the rule, each at its field.
-    fn hold(module: &Flattened, asking: &Asking<AreaModules>, check: &mut RowCheck);
+    fn hold(module: &Flattened, asking: &Asking<AreaModules, Breaks<Self>>, check: &mut RowCheck);
 }
 
 /// Where what breaks a rule is told.
@@ -52,8 +53,11 @@ pub(super) struct Breaks<R> {
     rule: PhantomData<fn() -> R>,
 }
 
-impl<R: ModuleRule> ScenePart<AreaModules> for Breaks<R> {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<Breaks<R>> {
+impl<R: ModuleRule> ScenePart<AreaModules> for Breaks<R>
+where
+    Breaks<R>: KindOf<AreaModules>,
+{
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<Breaks<R>> {
         let of = asking.node().expect("a rule is held a module at a time");
         let mut check = RowCheck::default();
         R::hold(module, asking, &mut check);
@@ -148,7 +152,6 @@ impl Eq for Breach {}
 pub(super) struct JudgedArea {
     pub id: AreaId,
     pub def: Arc<AreaDef>,
-    pub hashes: Arc<FileHashes>,
     /// Whether it is held to the rules too that only a game being checked is.
     pub thorough: bool,
     /// What in it takes whoever steps onto it somewhere, in the order of its scene.
@@ -162,7 +165,7 @@ pub(super) struct Judged {
 }
 
 impl SceneSetting<AreaModules> for Judged {
-    fn of(laying: &Laying<AreaModules>) -> Judged {
+    fn of(laying: &Laying<AreaModules, Self>) -> Judged {
         let judged = laying.given().judged();
         Judged {
             id: judged.id,
@@ -176,7 +179,7 @@ impl SceneSetting<AreaModules> for Judged {
 pub(super) struct Thorough(pub bool);
 
 impl SceneSetting<AreaModules> for Thorough {
-    fn of(laying: &Laying<AreaModules>) -> Thorough {
+    fn of(laying: &Laying<AreaModules, Self>) -> Thorough {
         Thorough(laying.given().judged().thorough)
     }
 }
@@ -186,10 +189,10 @@ impl SceneSetting<AreaModules> for Thorough {
 pub(super) struct OnItsGround;
 
 impl ModuleRule for OnItsGround {
-    fn hold(module: &Flattened, asking: &Asking<AreaModules>, check: &mut RowCheck) {
+    fn hold(module: &Flattened, asking: &Asking<AreaModules, Breaks<Self>>, check: &mut RowCheck) {
         let outside = |at: Pos<Meters>| {
-            let ends = asking.field::<GroundEnds>(Rect::new(at, Size::zero())).0;
-            (!ends.contains(at)).then_some(at)
+            let ends = asking.field::<GroundEnds>(Rect::new(at, Size::zero()));
+            (!ends.bounds().contains(at)).then_some(at)
         };
         let corner_outside = |rect: Rect<Meters>| {
             outside(rect.min())
@@ -238,7 +241,7 @@ impl ModuleRule for OnItsGround {
 pub(super) struct LivesHere(NpcId);
 
 impl ScenePart<AreaModules> for LivesHere {
-    fn of(module: &Arc<Flattened>, _: &Asking<AreaModules>) -> Vec<LivesHere> {
+    fn of(module: &Arc<Flattened>, _: &Asking<AreaModules, Self>) -> Vec<LivesHere> {
         match &module.module {
             LaidModule::Resident(resident) => vec![LivesHere(resident.npc)],
             _ => Vec::new(),
@@ -251,7 +254,7 @@ impl ScenePart<AreaModules> for LivesHere {
 pub(super) struct LivesTwice(BTreeSet<ModuleKey>);
 
 impl SceneSetting<AreaModules> for LivesTwice {
-    fn of(laying: &Laying<AreaModules>) -> LivesTwice {
+    fn of(laying: &Laying<AreaModules, Self>) -> LivesTwice {
         let mut met = BTreeSet::new();
         let residents = laying.every::<LivesHere>().into_iter();
         let twice = residents.filter(|(_, resident)| !met.insert(resident.0));
@@ -264,7 +267,7 @@ impl SceneSetting<AreaModules> for LivesTwice {
 pub(super) struct LivesOnce;
 
 impl ModuleRule for LivesOnce {
-    fn hold(module: &Flattened, asking: &Asking<AreaModules>, check: &mut RowCheck) {
+    fn hold(module: &Flattened, asking: &Asking<AreaModules, Breaks<Self>>, check: &mut RowCheck) {
         let LaidModule::Resident(resident) = &module.module else {
             return;
         };
@@ -291,7 +294,7 @@ impl ModuleRule for LivesOnce {
 pub(super) struct WrittenClimb(Climb);
 
 impl ScenePart<AreaModules> for WrittenClimb {
-    fn of(module: &Arc<Flattened>, _: &Asking<AreaModules>) -> Vec<WrittenClimb> {
+    fn of(module: &Arc<Flattened>, _: &Asking<AreaModules, Self>) -> Vec<WrittenClimb> {
         match &module.module {
             LaidModule::Climb(climb) => vec![WrittenClimb(climb.clone())],
             _ => Vec::new(),
@@ -310,7 +313,7 @@ pub(super) struct MadeRight;
 impl ModuleRule for MadeRight {
     const TOLD: ToldAt = ToldAt::Written;
 
-    fn hold(module: &Flattened, asking: &Asking<AreaModules>, check: &mut RowCheck) {
+    fn hold(module: &Flattened, asking: &Asking<AreaModules, Breaks<Self>>, check: &mut RowCheck) {
         let climbs = |within| {
             let climbs = asking.near::<WrittenClimb>(within).into_iter();
             climbs.map(|(_, climb)| &climb.0).collect()
@@ -341,7 +344,7 @@ pub(super) fn check_made<'c>(
 pub(super) struct ListedTerrains(Vec<TerrainId>);
 
 impl SceneSetting<AreaModules> for ListedTerrains {
-    fn of(laying: &Laying<AreaModules>) -> ListedTerrains {
+    fn of(laying: &Laying<AreaModules, Self>) -> ListedTerrains {
         ListedTerrains(laying.given().judged().def.terrains.in_order())
     }
 }
@@ -365,7 +368,7 @@ impl LazyPart<AreaModules> for IsListed {
         Pos::new(f64::from(terrain.raw()), 0.0)
     }
 
-    fn of(terrain: TerrainId, asking: &Asking<AreaModules>) -> IsListed {
+    fn of(terrain: TerrainId, asking: &Asking<AreaModules, Self>) -> IsListed {
         IsListed(asking.setting::<ListedTerrains>().0.contains(&terrain))
     }
 }
@@ -377,7 +380,7 @@ pub(super) struct LivesOnPaint;
 impl ModuleRule for LivesOnPaint {
     const TOLD: ToldAt = ToldAt::Written;
 
-    fn hold(module: &Flattened, asking: &Asking<AreaModules>, check: &mut RowCheck) {
+    fn hold(module: &Flattened, asking: &Asking<AreaModules, Breaks<Self>>, check: &mut RowCheck) {
         let lives = match &module.module {
             LaidModule::Population(lives) => Some(&lives.population),
             LaidModule::Spawner(spawner) => {
@@ -405,7 +408,7 @@ impl ModuleRule for LivesOnPaint {
 pub(super) struct RegionsApart;
 
 impl ModuleRule for RegionsApart {
-    fn hold(module: &Flattened, asking: &Asking<AreaModules>, check: &mut RowCheck) {
+    fn hold(module: &Flattened, asking: &Asking<AreaModules, Breaks<Self>>, check: &mut RowCheck) {
         let LaidModule::Region(region) = &module.module else {
             return;
         };
@@ -417,43 +420,63 @@ impl ModuleRule for RegionsApart {
 }
 
 /// The warps of the area, in the order of its scene.
-#[derive(PartialEq)]
-pub(super) struct StoodWarps(Arc<[(ModuleKey, WarpObject)]>);
+pub(super) struct StoodWarps {
+    warps: Arc<[(ModuleKey, WarpObject)]>,
+    asked: PlacesAsked,
+}
 
 impl StoodWarps {
-    /// The warp that `node` lays, and those the scene lays after it.
-    fn from(&self, node: Option<ModuleKey>) -> Option<(&WarpObject, &[(ModuleKey, WarpObject)])> {
-        let own = self.0.iter().position(|(key, _)| Some(*key) == node)?;
-        Some((&self.0[own].1, &self.0[own + 1..]))
+    /// The warp that `node` lays, and those the scene lays after it that lie over it.
+    fn from(&self, node: Option<ModuleKey>) -> Option<(&WarpObject, Vec<&WarpObject>)> {
+        let own = self.warps.iter().position(|(key, _)| Some(*key) == node)?;
+        let warp = &self.warps[own].1;
+        let bounds = warp.shape.bounds();
+        debug_assert!(self.asked.hold(bounds), "{bounds:?} was never asked for");
+        let after = self.warps[own + 1..].iter().map(|(_, other)| other);
+        let over = after.filter(|other| warp.shape.overlaps(&other.shape));
+        Some((warp, over.collect()))
     }
 
     /// Those that are in `other` too, in the order these come in.
     fn shared_with(&self, other: &StoodWarps) -> Vec<&(ModuleKey, WarpObject)> {
         let others: BTreeMap<ModuleKey, &WarpObject> =
-            other.0.iter().map(|(key, warp)| (*key, warp)).collect();
-        let shared = self.0.iter();
+            other.warps.iter().map(|(key, warp)| (*key, warp)).collect();
+        let shared = self.warps.iter();
         let shared = shared.filter(|(key, warp)| others.get(key) == Some(&warp));
         shared.collect()
     }
 }
 
 impl SceneField<AreaModules> for StoodWarps {
-    fn after(_: Option<&StoodWarps>, laying: &Laying<AreaModules>) -> StoodWarps {
-        StoodWarps(laying.given().judged().warps.clone())
+    fn after(_: Option<&StoodWarps>, laying: &Laying<AreaModules, Self>) -> StoodWarps {
+        StoodWarps {
+            warps: laying.given().judged().warps.clone(),
+            asked: PlacesAsked::default(),
+        }
     }
+}
 
+/// Where a warp came, went or is another, and where all lie once they come in another order.
+impl ReadByPlace for StoodWarps {
     fn apart(&self, was: &StoodWarps) -> Vec<Rect<Meters>> {
         let (now, then) = (self.shared_with(was), was.shared_with(self));
         let reordered = now != then;
         let apart = |of: &StoodWarps, shared: &[&(ModuleKey, WarpObject)]| {
             let shared: BTreeSet<ModuleKey> = shared.iter().map(|(key, _)| *key).collect();
-            let warps = of.0.iter();
+            let warps = of.warps.iter();
             let warps = warps.filter(|(key, _)| reordered || !shared.contains(key));
             warps
                 .map(|(_, warp)| warp.shape.bounds())
                 .collect::<Vec<_>>()
         };
         [apart(self, &now), apart(was, &then)].concat()
+    }
+
+    fn held_to(&self, asked: &PlacesAsked) -> StoodWarps {
+        StoodWarps {
+            warps: self.warps.clone(),
+            asked: asked.clone(),
+        }
     }
 }
 
@@ -462,17 +485,15 @@ impl SceneField<AreaModules> for StoodWarps {
 pub(super) struct WarpsApart;
 
 impl ModuleRule for WarpsApart {
-    fn hold(module: &Flattened, asking: &Asking<AreaModules>, check: &mut RowCheck) {
+    fn hold(module: &Flattened, asking: &Asking<AreaModules, Breaks<Self>>, check: &mut RowCheck) {
         let LaidModule::Object(object) = &module.module else {
             return;
         };
         let warps = asking.field::<StoodWarps>(object.shape.bounds());
-        let Some((warp, after)) = warps.from(asking.node()) else {
+        let Some((warp, over)) = warps.from(asking.node()) else {
             return;
         };
-        let after = after.iter().map(|(_, other)| other);
-        let over = after.filter(|other| warp.shape.overlaps(&other.shape));
-        let over: Vec<String> = over.map(WarpObject::called).collect();
+        let over: Vec<String> = over.into_iter().map(WarpObject::called).collect();
         if !over.is_empty() {
             check.error(
                 "",

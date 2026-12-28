@@ -4,7 +4,7 @@ use std::sync::Arc;
 use bevy::math::Vec3;
 use engine::core::content::{Content, FolderReader};
 use engine::core::ground::{
-    ClumpField, Clumps, GroundSize, Heightfield, PaintMap, SAMPLES_PER_METER,
+    ClumpField, Clumps, GroundSize, Heightfield, LiquidSurface, PaintMap, SAMPLES_PER_METER,
 };
 use engine::core::math::Pos;
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
@@ -466,6 +466,8 @@ fn an_area_that_follows_an_edit_of_it_stands_as_one_loaded_with_it() {
         ("a hill raised", raised(woodland(), 3.0)),
         ("raised higher", raised(woodland(), 4.0)),
         ("as it was", woodland()),
+        ("a wood only along a pool", wooded_strand(200.0)),
+        ("the pool run wider", wooded_strand(240.0)),
     ];
 
     let id = |content: &Content| {
@@ -613,6 +615,29 @@ fn woodland() -> Game {
     let paint = PaintMap::from_fn(size, |column, _| {
         u8::from(f64::from(column / SAMPLES_PER_METER) >= WOOD_FROM) * 2
     });
+    unpainted_wood().tiles("wood", area::PAINT, &paint)
+}
+
+/// The wood on nothing but the strand of a pool that covers the ground west of `east`.
+fn wooded_strand(east: f64) -> Game {
+    let size = GroundSize {
+        width: WIDE,
+        height: DEEP,
+    };
+    let pool = LiquidSurface::from_fn(size, testkit::HEIGHTS, |x, _| {
+        let is_in = f64::from(x) / f64::from(SAMPLES_PER_METER) < east;
+        Meters(if is_in { 0.5 } else { -0.5 })
+    });
+    unpainted_wood()
+        .edit("area", "wood", |area| {
+            let strand = json!({ "terrain": path("terrain", "woodland"), "shore": 100.0 });
+            area["made"] = json!({ "rules": [strand] });
+        })
+        .liquid("wood", &pool)
+}
+
+/// What [`woodland`] is of, on ground no paint says anything of.
+fn unpainted_wood() -> Game {
     Game::new()
         .terrains()
         .prop("tree", round_footprint(0.5))
@@ -662,7 +687,6 @@ fn woodland() -> Game {
         .edit("area", "wood", |row| {
             row["terrains"] = json!({ "0": path("terrain", testkit::TURF), "1": path("terrain", testkit::ROCK), "2": path("terrain", "woodland") });
         })
-        .tiles("wood", area::PAINT, &paint)
         .hero("wood", 4.0, 50.0)
 }
 

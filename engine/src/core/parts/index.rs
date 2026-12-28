@@ -91,41 +91,6 @@ fn is_otherwise<K>(thing: &AskedThing, change: &ContentChange, marks: &[Mark<K>]
     }
 }
 
-/// What changed, to hold one after another's asks against: each thing is looked into once.
-pub(super) struct Marked<'a, K> {
-    change: &'a ContentChange<'a>,
-    marks: &'a [Mark<K>],
-    otherwise: BTreeMap<AskedThing, bool>,
-}
-
-impl<'a, K> Marked<'a, K> {
-    /// What changed of the content and of each kind.
-    pub fn of(change: &'a ContentChange<'a>, marks: &'a [Mark<K>]) -> Marked<'a, K> {
-        Marked {
-            change,
-            marks,
-            otherwise: BTreeMap::new(),
-        }
-    }
-
-    /// Whether anything of `asks` is otherwise.
-    pub fn meet(&mut self, asks: &Asks) -> bool {
-        let mut things = asks.things.iter();
-        let (change, marks) = (self.change, self.marks);
-        things.any(|thing| match self.otherwise.get(thing) {
-            Some(&known) => known,
-            None => {
-                let otherwise = is_otherwise(thing, change, marks);
-                self.otherwise.insert(thing.clone(), otherwise);
-                otherwise
-            }
-        }) || asks.places.iter().any(|&(kind, asked)| {
-            let mut places = marks[kind].places.iter();
-            places.any(|&changed| meet(asked, changed))
-        })
-    }
-}
-
 /// Who asked for each of the things that rest on one source.
 type Askers<K> = BTreeMap<AskedThing, OrdSet<K>>;
 
@@ -149,12 +114,12 @@ impl<K> Default for AskIndex<K> {
 
 impl<K: SceneKey> AskIndex<K> {
     /// Files what `key` asked for in place of what it asked before.
-    pub fn put(&mut self, key: K, asks: Asks) {
-        if self.asks.get(&key).is_some_and(|was| **was == asks) {
+    pub fn put(&mut self, key: K, asks: Arc<Asks>) {
+        if self.asks.get(&key) == Some(&asks) {
             return;
         }
         self.take(key);
-        if asks == Asks::default() {
+        if *asks == Asks::default() {
             return;
         }
         for thing in &asks.things {
@@ -165,11 +130,21 @@ impl<K: SceneKey> AskIndex<K> {
         for &(kind, asked) in &asks.places {
             self.by_place.entry(kind).or_default().put(key, asked);
         }
-        self.asks.insert(key, Arc::new(asks));
+        self.asks.insert(key, asks);
     }
 
     pub fn holds(&self, key: K) -> bool {
         self.asks.contains_key(&key)
+    }
+
+    /// Everyone whose asks are filed.
+    pub fn askers(&self) -> impl Iterator<Item = K> {
+        self.asks.keys().copied()
+    }
+
+    /// How many have asks filed.
+    pub fn many(&self) -> usize {
+        self.asks.len()
     }
 
     pub fn take(&mut self, key: K) {

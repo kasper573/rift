@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use imbl::OrdMap;
-
-use super::broken::{ModuleRule, Thorough};
+use super::broken::{Breaks, ModuleRule, Thorough};
 use super::group::Flattened;
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::lighting::MAX_LIGHTS;
@@ -13,8 +11,9 @@ use super::{LaidModule, StoodLight, StrewnProp};
 use crate::core::content::RowCheck;
 use crate::core::ground::{GroundSize, TILE_SIDE};
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart, Untold};
+use crate::core::parts::{Asking, ByPlace, HeldParts, Laying, Lies, SceneField, ScenePart};
 use crate::core::units::{GROUND_ORIGIN, Meters};
+use crate::read_by_place;
 
 /// How many tiles a side the blocks of an area's ground are that its budgets of props and lights
 /// hold over on average: as much ground as a view takes in at once, so a dense thicket or a lit
@@ -117,7 +116,7 @@ pub(super) struct OnBlock {
 }
 
 impl ScenePart<AreaModules> for OnBlock {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<OnBlock> {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<OnBlock> {
         if !asking.setting::<Thorough>().0 {
             return Vec::new();
         }
@@ -145,11 +144,47 @@ impl ScenePart<AreaModules> for OnBlock {
     }
 }
 
-/// The blocks of an area's ground that hold more than they may.
-#[derive(PartialEq)]
-pub(super) struct BlocksOver {
-    counted: Untold<HeldParts<AreaModules, OnBlock>>,
-    over: OrdMap<(Budgeted, Block), Over>,
+read_by_place! {
+    /// How many props and lights stand on each block of an area's ground.
+    pub(super) struct BlocksCounted {
+        on: HeldParts<AreaModules, OnBlock>,
+        held: ByPlace<(Budgeted, Block), usize>,
+    }
+}
+
+impl SceneField<AreaModules> for BlocksCounted {
+    fn after(before: Option<&BlocksCounted>, laying: &Laying<AreaModules, Self>) -> BlocksCounted {
+        let on = laying.held::<OnBlock>();
+        let (went, came) = on.otherwise_than(before.map(|before| &before.on));
+        let mut held = before.map_or_else(ByPlace::default, |before| before.held.clone());
+        let mut counts: BTreeMap<(Budgeted, Block), (usize, usize)> = BTreeMap::new();
+        for (_, on) in came {
+            counts.entry((on.what, on.block)).or_default().0 += on.count;
+        }
+        for (_, on) in went {
+            counts.entry((on.what, on.block)).or_default().1 += on.count;
+        }
+        for (of, (more, fewer)) in counts {
+            match held.get(&of).copied().unwrap_or(0) + more - fewer {
+                0 => held.take(&of),
+                count => held.put(of, count),
+            }
+        }
+        BlocksCounted { on, held }
+    }
+}
+
+read_by_place! {
+    /// The blocks of an area's ground that hold more than they may.
+    pub(super) struct BlocksOver {
+        over: ByPlace<(Budgeted, Block), Over>,
+    }
+}
+
+impl Lies for (Budgeted, Block) {
+    fn lies(&self) -> Rect<Meters> {
+        self.1.middle()
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -160,48 +195,36 @@ struct Over {
 }
 
 impl SceneField<AreaModules> for BlocksOver {
-    fn after(before: Option<&BlocksOver>, laying: &Laying<AreaModules>) -> BlocksOver {
-        let counted = laying.held::<OnBlock>();
+    fn after(before: Option<&BlocksOver>, laying: &Laying<AreaModules, Self>) -> BlocksOver {
+        let counted = &laying.field::<BlocksCounted>().held;
         let blocks: BTreeSet<Block> = match before {
-            Some(before) => {
-                let apart = counted.apart_from(&before.counted.0).into_iter();
+            Some(_) => {
+                let apart = laying.changed_of::<OnBlock>().iter();
                 apart.map(|spot| Block::around(spot.origin)).collect()
             }
-            None => (laying.every::<OnBlock>().into_iter())
-                .map(|(_, on)| on.block)
-                .collect(),
+            None => counted.every().map(|((_, block), _)| *block).collect(),
         };
-        let mut over = before.map_or_else(OrdMap::new, |before| before.over.clone());
+        let mut over = before.map_or_else(ByPlace::default, |before| before.over.clone());
         for block in blocks {
-            let on_block = laying.near::<OnBlock>(block.middle());
             for what in [Budgeted::Prop, Budgeted::Light] {
-                let counted = on_block.iter().filter(|(_, on)| on.what == what);
-                let (mut held, mut by) = (0, None);
-                for (key, on) in counted {
-                    held += on.count;
-                    if held > what.most() {
-                        by.get_or_insert(key.node);
-                    }
+                let held = counted.get(&(what, block)).copied().unwrap_or(0);
+                if held <= what.most() {
+                    over.take(&(what, block));
+                    continue;
                 }
-                match by {
-                    Some(by) => _ = over.insert((what, block), Over { held, by }),
-                    None => _ = over.remove(&(what, block)),
+                let on_block = laying.near::<OnBlock>(block.middle()).into_iter();
+                let mut so_far = 0;
+                let mut on_block = on_block.filter(|(_, on)| on.what == what);
+                let by = on_block.find(|(_, on)| {
+                    so_far += on.count;
+                    so_far > what.most()
+                });
+                if let Some((key, _)) = by {
+                    over.put((what, block), Over { held, by: key.node });
                 }
             }
         }
-        BlocksOver {
-            counted: Untold(counted),
-            over,
-        }
-    }
-
-    fn apart(&self, was: &BlocksOver) -> Vec<Rect<Meters>> {
-        let blocks: BTreeSet<&(Budgeted, Block)> =
-            self.over.keys().chain(was.over.keys()).collect();
-        let apart = blocks
-            .into_iter()
-            .filter(|&block| self.over.get(block) != was.over.get(block));
-        apart.map(|(_, block)| block.middle()).collect()
+        BlocksOver { over }
     }
 }
 
@@ -210,7 +233,7 @@ impl SceneField<AreaModules> for BlocksOver {
 pub(super) struct WithinBudget;
 
 impl ModuleRule for WithinBudget {
-    fn hold(_: &Flattened, asking: &Asking<AreaModules>, check: &mut RowCheck) {
+    fn hold(_: &Flattened, asking: &Asking<AreaModules, Breaks<Self>>, check: &mut RowCheck) {
         for on in asking.own::<OnBlock>() {
             let blocks = asking.field::<BlocksOver>(on.block.middle());
             let over = blocks.over.get(&(on.what, on.block));

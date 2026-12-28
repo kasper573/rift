@@ -3,125 +3,112 @@
 
 use std::collections::BTreeSet;
 
-use imbl::{OrdMap, OrdSet};
 use rayon::prelude::*;
 
-use super::broken::JudgedArea;
+use super::grounds::Lying;
 use super::laid_scene::AreaModules;
 use super::numbered::Numbered;
-use super::shaped::tile_alike;
 use super::{HEIGHT, LIQUID};
-use crate::core::content::{ContentProblem, FileHashes, PartSpec, fields_file};
-use crate::core::ground::{GroundGrid, GroundValue, PaintMap, PaintNames, TileKey};
+use crate::core::content::{ContentProblem, PartSpec, fields_file};
+use crate::core::ground::{GroundHeight, GroundValue, LiquidLevel, PaintNames, TileKey};
 use crate::core::math::Rect;
-use crate::core::parts::{Laying, SceneField, SceneSetting, Untold};
+use crate::core::parts::{ByPlace, Laying, Lies, SceneField, SceneSetting};
 use crate::core::units::Meters;
+use crate::read_by_place;
 
-#[derive(PartialEq)]
-pub(super) struct TilesSaid {
-    area: Untold<JudgedArea>,
-    painted: OrdMap<TileKey, PaintNames>,
-    mapped: OrdMap<TileKey, PaintNames>,
-    /// The tiles beside each other that say two things along the edge they share.
-    heights_apart: Seams,
-    liquid_apart: Seams,
+read_by_place! {
+    pub(super) struct TilesSaid {
+        paint: Lying<u8>,
+        liquid_map: Lying<u8>,
+        heights: Lying<GroundHeight>,
+        liquid: Lying<LiquidLevel>,
+        painted: Names,
+        mapped: Names,
+        /// The tiles beside each other that say two things along the edge they share.
+        heights_apart: Seams,
+        liquid_apart: Seams,
+    }
 }
 
-type Seams = OrdSet<(TileKey, TileKey)>;
+type Names = ByPlace<TileKey, PaintNames>;
+type Seams = ByPlace<(TileKey, TileKey), ()>;
+
+impl Lies for TileKey {
+    fn lies(&self) -> Rect<Meters> {
+        self.whole_rect()
+    }
+}
+
+impl Lies for (TileKey, TileKey) {
+    fn lies(&self) -> Rect<Meters> {
+        self.0.whole_rect().union(&self.1.whole_rect())
+    }
+}
 
 impl SceneField<AreaModules> for TilesSaid {
-    fn after(before: Option<&TilesSaid>, laying: &Laying<AreaModules>) -> TilesSaid {
-        let area = laying.given().judged().clone();
-        let hashes = (before.map(|before| &*before.area.0.hashes), &*area.hashes);
-        let def = &area.def;
-        let names = |was: Option<(&PaintMap, &OrdMap<TileKey, PaintNames>)>, now: &PaintMap| {
-            let changed = changed(was.map(|(was, _)| was), now, hashes);
-            let mut names = was.map_or_else(OrdMap::new, |(_, names)| names.clone());
-            for tile in &changed {
-                names.remove(tile);
-            }
-            let read = changed
-                .into_par_iter()
-                .map(|tile| (tile, now.names_said_by(tile)));
-            let read: Vec<_> = read.filter(|(_, names)| !names.is_empty()).collect();
-            names.extend(read);
-            names
-        };
-        let was = before.map(|before| (&*before.area.0.def, before));
+    fn after(before: Option<&TilesSaid>, laying: &Laying<AreaModules, Self>) -> TilesSaid {
+        let given = laying.given();
+        let def = &given.judged().def;
+        let paint = Lying::of(&def.paint, given);
+        let liquid_map = Lying::of(&def.liquid_map, given);
+        let heights = Lying::of(&def.heights, given);
+        let liquid = Lying::of(&def.liquid, given);
         TilesSaid {
-            painted: names(was.map(|(def, was)| (&def.paint, &was.painted)), &def.paint),
+            painted: names(before.map(|was| (&was.paint, &was.painted)), &paint),
             mapped: names(
-                was.map(|(def, was)| (&def.liquid_map, &was.mapped)),
-                &def.liquid_map,
+                before.map(|was| (&was.liquid_map, &was.mapped)),
+                &liquid_map,
             ),
             heights_apart: seams(
-                was.map(|(def, was)| (&def.heights, &was.heights_apart)),
-                &def.heights,
-                hashes,
+                before.map(|was| (&was.heights, &was.heights_apart)),
+                &heights,
             ),
-            liquid_apart: seams(
-                was.map(|(def, was)| (&def.liquid, &was.liquid_apart)),
-                &def.liquid,
-                hashes,
-            ),
-            area: Untold(area),
+            liquid_apart: seams(before.map(|was| (&was.liquid, &was.liquid_apart)), &liquid),
+            paint,
+            liquid_map,
+            heights,
+            liquid,
         }
-    }
-
-    fn apart(&self, was: &TilesSaid) -> Vec<Rect<Meters>> {
-        let names = |now: &OrdMap<TileKey, PaintNames>, was: &OrdMap<TileKey, PaintNames>| {
-            let tiles: BTreeSet<TileKey> = now.keys().chain(was.keys()).copied().collect();
-            let apart = tiles
-                .into_iter()
-                .filter(|tile| now.get(tile) != was.get(tile));
-            apart.collect::<Vec<_>>()
-        };
-        let seams = |now: &Seams, was: &Seams| {
-            let apart = now.clone().symmetric_difference(was.clone());
-            apart.into_iter().map(|(tile, _)| tile).collect::<Vec<_>>()
-        };
-        let tiles = [
-            names(&self.painted, &was.painted),
-            names(&self.mapped, &was.mapped),
-            seams(&self.heights_apart, &was.heights_apart),
-            seams(&self.liquid_apart, &was.liquid_apart),
-        ];
-        let size = self.area.0.def.size;
-        let tiles = tiles.into_iter().flatten();
-        tiles.map(|tile| tile.rect(size)).collect()
     }
 }
 
 /// The tiles `now` says otherwise than `was`: with nothing before, all it says anything of.
-fn changed<T: GroundValue>(
-    was: Option<&GroundGrid<T>>,
-    now: &GroundGrid<T>,
-    (before, after): (Option<&FileHashes>, &FileHashes),
-) -> BTreeSet<TileKey> {
+fn changed<T: GroundValue>(was: Option<&Lying<T>>, now: &Lying<T>) -> BTreeSet<TileKey> {
     let mut said = now.sources();
-    if let (Some(was), Some(before)) = (was, before) {
+    if let Some(was) = was {
         said.extend(was.sources());
-        said.retain(|&tile| !tile_alike(was, now, tile, (&before.0, &after.0)));
+        said.retain(|&tile| !now.says_alike(was, tile));
     }
     said
 }
 
-fn seams<T: GroundValue>(
-    was: Option<(&GroundGrid<T>, &Seams)>,
-    now: &GroundGrid<T>,
-    hashes: (Option<&FileHashes>, &FileHashes),
-) -> Seams {
-    let changed = changed(was.map(|(was, _)| was), now, hashes);
-    let seams = was.map_or_else(OrdSet::new, |(_, seams)| seams.clone());
+fn names(was: Option<(&Lying<u8>, &Names)>, now: &Lying<u8>) -> Names {
+    let changed = changed(was.map(|(was, _)| was), now);
+    let mut names = was.map_or_else(Names::default, |(_, names)| names.clone());
+    let read = (changed.into_par_iter()).map(|tile| (tile, now.names_said_by(tile)));
+    for (tile, said) in read.collect::<Vec<_>>() {
+        if said.is_empty() {
+            names.take(&tile);
+        } else {
+            names.put(tile, said);
+        }
+    }
+    names
+}
+
+fn seams<T: GroundValue>(was: Option<(&Lying<T>, &Seams)>, now: &Lying<T>) -> Seams {
+    let changed = changed(was.map(|(was, _)| was), now);
+    let seams = was.map_or_else(Seams::default, |(_, seams)| seams.clone());
     if changed.is_empty() {
         return seams;
     }
-    let stand = seams.into_iter().filter(|(tile, other)| {
+    let stand = seams.every().map(|(seam, ())| *seam);
+    let stand = stand.filter(|(tile, other)| {
         let touched = changed.contains(tile) || changed.contains(other);
         !touched
     });
     let apart = now.seams_apart(|tile| changed.contains(&tile));
-    stand.chain(apart).collect()
+    stand.chain(apart).map(|seam| (seam, ())).collect()
 }
 
 /// What of an area's ground breaks a rule: the file and the pointer it is told at, and what it is.
@@ -129,9 +116,9 @@ fn seams<T: GroundValue>(
 pub(super) struct GroundBreaks(pub Vec<(String, &'static str, ContentProblem)>);
 
 impl SceneSetting<AreaModules> for GroundBreaks {
-    fn of(laying: &Laying<AreaModules>) -> GroundBreaks {
+    fn of(laying: &Laying<AreaModules, Self>) -> GroundBreaks {
         let said = laying.field::<TilesSaid>();
-        let Untold(area) = &said.area;
+        let area = laying.given().judged();
         let (path, def) = (area.id.path(laying.content()), &area.def);
         let mut broken = Vec::new();
         let fields = || fields_file(path);
@@ -172,7 +159,7 @@ impl SceneSetting<AreaModules> for GroundBreaks {
             ("liquid", LIQUID, &said.liquid_apart),
         ];
         for (what, spec, apart) in grounds {
-            for (tile, other) in apart {
+            for ((tile, other), ()) in apart.every() {
                 broken.push((
                     format!("{path}/{}", spec.named(&tile.name(), "png")),
                     "",
@@ -192,14 +179,14 @@ impl SceneSetting<AreaModules> for GroundBreaks {
     }
 }
 
-fn names_all(by_tile: &OrdMap<TileKey, PaintNames>) -> PaintNames {
-    let names = by_tile.values().copied();
+fn names_all(by_tile: &Names) -> PaintNames {
+    let names = by_tile.every().map(|(_, names)| *names);
     names.fold(PaintNames::default(), PaintNames::with)
 }
 
 /// The numbers the tiles name that `listed` has nothing at.
 fn missing<Id: Copy + PartialEq>(
-    by_tile: &OrdMap<TileKey, PaintNames>,
+    by_tile: &Names,
     listed: &Numbered<Id>,
 ) -> impl Iterator<Item = u8> {
     let names = names_all(by_tile);

@@ -174,7 +174,7 @@ pub struct SoundingProp {
 }
 
 impl ScenePart<AreaModules> for SoundingProp {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<SoundingProp> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<SoundingProp> {
         own_props(asking)
             .filter_map(|(_, placed)| {
                 let sound = placed.prop.get(asking.content()).sound.as_ref()?;

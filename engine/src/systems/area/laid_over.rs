@@ -42,7 +42,7 @@ impl Area {
 }
 
 impl ScenePart<AreaModules> for SafeGround {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<SafeGround> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<SafeGround> {
         match &own_module(asking).module {
             LaidModule::Safe(ground) => vec![ground.clone()],
             _ => Vec::new(),
@@ -62,7 +62,7 @@ pub(super) enum LaidOver {
 }
 
 impl ScenePart<AreaModules> for LaidOver {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<LaidOver> {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<LaidOver> {
         let over = match &own_module(asking).module {
             LaidModule::Fog(bank) => {
                 // How a bank lies is worked out once it is seen, over the ground asked for here.

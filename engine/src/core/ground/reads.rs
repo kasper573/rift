@@ -76,6 +76,7 @@ impl<'g, T: Value> GroundReads<'g, T> {
 
     /// The value of `level` at its `(column, row)`, the nearest within the level.
     pub fn value_at(self, level: u8, column: u32, row: u32) -> T {
+        self.hold_to_asked(level, column, row);
         let (key, x, y) =
             BlockKey::holding::<T>(level, (column, row), self.ground.blocks_at(level));
         match self.block(key) {
@@ -285,6 +286,7 @@ impl<T: Value> GroundReader<'_, T> {
 
     pub fn index(&mut self, column: u32, row: u32) -> T {
         let (column, row) = self.ground.ground.clamp(column, row);
+        self.ground.hold_to_asked(0, column, row);
         let (key, x, y) = BlockKey::holding::<T>(0, (column, row), self.blocks);
         match self.block(key) {
             Some(block) => block.at(x, y),
@@ -294,6 +296,7 @@ impl<T: Value> GroundReader<'_, T> {
 
     /// The value of `level` at `(column, row)`, as [`GroundReads::value_at`] reads it.
     pub fn value_at(&mut self, level: u8, column: u32, row: u32) -> T {
+        self.ground.hold_to_asked(level, column, row);
         let blocks = self.ground.ground.blocks_at(level);
         let (key, x, y) = BlockKey::holding::<T>(level, (column, row), blocks);
         match self.block(key) {
@@ -403,6 +406,14 @@ impl GroundReader<'_, AirWarmth> {
 }
 
 impl<T: Value> GroundReads<'_, T> {
+    fn hold_to_asked(self, level: u8, column: u32, row: u32) {
+        let at = (i64::from(column), i64::from(row));
+        debug_assert!(
+            self.ground.was_asked(level, at, 1, 1),
+            "{at:?} was never asked for"
+        );
+    }
+
     /// The block at `key` as a read has it: worked out where it isn't in memory, but by a read at
     /// hand, which notes it as missed instead and has none.
     fn block(self, key: BlockKey) -> Option<Arc<Block<T>>> {
