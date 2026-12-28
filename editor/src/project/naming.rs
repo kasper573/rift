@@ -199,11 +199,6 @@ impl Project {
         self.scene_versions.any_under_way()
     }
 
-    /// Waits until what is being found of which nodes are which is.
-    pub(crate) fn finish_matching(&mut self) {
-        self.scene_versions.finish_matching(&self.work);
-    }
-
     /// The scenes `files` change that `told` says nothing of, each by its bundle, with the version it
     /// is of and what reads it so.
     pub(super) fn written_otherwise<'f>(

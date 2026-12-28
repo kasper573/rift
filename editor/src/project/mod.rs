@@ -1226,7 +1226,7 @@ impl Project {
     /// Waits out every pending load, so what is asked of the content is what loaded.
     pub fn settle(&mut self) {
         self.finish_loads();
-        self.finish_matching();
+        self.scene_versions.finish_matching(&self.work);
         self.finish_following();
         self.overview.finish(self);
     }

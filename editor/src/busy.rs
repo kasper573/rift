@@ -396,5 +396,5 @@ const TOLD: Awaited = Awaited {
         project.is_none_or(|project| !project.is_matching_any())
     },
     waiting: "Telling the things of a scene apart",
-    block: Project::finish_matching,
+    block: Project::settle,
 };
