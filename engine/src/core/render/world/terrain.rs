@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
@@ -29,6 +29,8 @@ use crate::core::render::RenderOrigin;
 use crate::core::units::Meters;
 use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
+/// The ground's pictures scaled to the size they are all drawn at.
+pub static SCALING: WorkKind = WorkKind::new("Scaling ground pictures", WorkStep::Preparing);
 /// The ground's pictures stacked into the one its draw reads.
 pub static STACKING: WorkKind = WorkKind::new("Stacking ground pictures", WorkStep::Preparing);
 
@@ -87,26 +89,35 @@ pub struct WetLook {
     pub roughness: f32,
 }
 
-/// A ground whose pictures are still loading, or being stacked once they have: its layers, and
-/// each picture in their order.
+/// A ground whose pictures aren't all stacked: its layers, their pictures as far as they are in
+/// hand, and those still being read or scaled.
 #[derive(Component)]
 pub struct GroundPictures {
     layers: Vec<GroundLayer>,
-    loading: Vec<Handle<Image>>,
-    stacking: Option<WorkTask<StackedPictures>>,
+    in_hand: PicturesInHand,
+    making: HashMap<PictureFile, PictureMaking>,
+    stacking: Option<WorkTask<Image>>,
 }
 
-/// The pictures of a ground's layers as one stack, and where in it each layer's lies: at the white
-/// one where it has none.
-struct StackedPictures {
-    stack: Image,
-    places: Vec<u32>,
+enum PictureMaking {
+    Reading(Handle<Image>),
+    Scaling(WorkTask<ScaledPicture>),
 }
 
-/// Where the pictures a ground is drawn with lie in their stack, each by its file, and the layers
-/// it is drawn in.
+/// The pictures of a ground's layers, each by the file it is made from: white where the file
+/// doesn't read.
+type PicturesInHand = HashMap<PictureFile, ScaledPicture>;
+
+/// A picture [`GROUND_PICTURE`] pixels square with its smaller copies down to a pixel, as bytes,
+/// the largest first.
+#[derive(Clone)]
+struct ScaledPicture(Arc<[u8]>);
+
+/// The pictures a ground is drawn with, where each lies in their stack, and the layers it is drawn
+/// in.
 #[derive(Component, Clone, Default)]
 pub struct PicturePlaces {
+    in_hand: PicturesInHand,
     places: HashMap<PictureFile, u32>,
     drawn: Vec<GroundLayer>,
 }
@@ -142,11 +153,17 @@ pub fn paint(
         let places: Option<Vec<u32>> = known.of(layers).into_iter().collect();
         Some((draw.paint.pictures.clone(), known.clone(), places?))
     });
+    let in_hand = || -> PicturesInHand {
+        (grounds.iter(world))
+            .flat_map(|(_, known)| known.in_hand.clone())
+            .collect()
+    };
+    let in_hand = stacked.is_none().then(in_hand);
     let origin = *world.resource::<RenderOrigin>();
     let mut images = world.resource_mut::<Assets<Image>>();
     let (pictures, known, places) = match stacked {
         Some((pictures, known, places)) => (pictures, Some(known), places),
-        None => (images.add(stack(1, &[])), None, vec![0; layers.len()]),
+        None => (images.add(white()), None, vec![0; layers.len()]),
     };
     let paint = GroundPaint {
         pictures,
@@ -161,7 +178,8 @@ pub fn paint(
         sheets: Arc::new([]),
     };
     let loading = (world.resource::<Work>(), world.resource::<AssetServer>());
-    let waiting = (known.is_none()).then(|| ground_pictures(layers, loading));
+    let waiting =
+        in_hand.map(|in_hand| GroundPictures::of(layers, in_hand, HashMap::default(), loading));
     let mut ground = world.entity_mut(ground);
     ground.insert((
         draw,
@@ -197,6 +215,7 @@ pub fn repaint(
     known.drawn = drawn.cloned().collect();
     let places = known.of(&known.drawn).into_iter();
     let places: Vec<u32> = places.map(Option::unwrap_or_default).collect();
+    let mut in_hand = known.in_hand.clone();
     let origin = *world.resource::<RenderOrigin>();
     let looks = phased(layers_image(&known.drawn, &places), &origin);
     let looks = world.resource_mut::<Assets<Image>>().add(looks);
@@ -204,12 +223,15 @@ pub fn repaint(
     if let Some(mut draw) = world.get_mut::<GroundDraw>(ground) {
         draw.paint.layers = looks;
     }
+    let waited = world.entity_mut(ground).take::<GroundPictures>();
     if lacking {
+        let making = waited.map_or_else(HashMap::default, |waited| {
+            in_hand.extend(waited.in_hand);
+            waited.making
+        });
         let loading = (world.resource::<Work>(), world.resource::<AssetServer>());
-        let pictures = ground_pictures(layers, loading);
+        let pictures = GroundPictures::of(layers, in_hand, making, loading);
         world.entity_mut(ground).insert(pictures);
-    } else {
-        world.entity_mut(ground).remove::<GroundPictures>();
     }
 }
 
@@ -218,16 +240,22 @@ pub fn pictured(world: &World, ground: Entity) -> bool {
     !world.entity(ground).contains::<GroundPictures>()
 }
 
-/// What waits for the pictures of `layers` to load, to paint the ground with them once they are
-/// stacked.
-fn ground_pictures(
-    layers: &[GroundLayer],
-    (work, assets): (&Work, &AssetServer),
-) -> GroundPictures {
-    let loading = layers
-        .iter()
-        .filter_map(|layer| {
-            let picture = layer.picture.as_ref()?.0.path.clone();
+impl GroundPictures {
+    /// The pictures of `layers` on their way: those neither `in_hand` nor in the `making` are read
+    /// from their files.
+    fn of(
+        layers: &[GroundLayer],
+        mut in_hand: PicturesInHand,
+        mut making: HashMap<PictureFile, PictureMaking>,
+        (work, assets): (&Work, &AssetServer),
+    ) -> GroundPictures {
+        let files: HashSet<&PictureFile> = pictures_of(layers).collect();
+        in_hand.retain(|file, _| files.contains(file));
+        making.retain(|file, _| files.contains(file));
+        for &file in &files {
+            if in_hand.contains_key(file) || making.contains_key(file) {
+                continue;
+            }
             // Only the stack made of them is drawn with: read for the GPU too, each would be
             // copied to the render world and sent to the GPU for nothing.
             let reading = work
@@ -235,20 +263,59 @@ fn ground_pictures(
                 .with_settings(|settings: &mut ImageLoaderSettings| {
                     settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
                 })
-                .load(picture);
-            Some(reading)
-        })
-        .collect();
-    GroundPictures {
-        layers: layers.to_vec(),
-        loading,
-        stacking: None,
+                .load(file.path.clone());
+            making.insert(file.clone(), PictureMaking::Reading(reading));
+        }
+        GroundPictures {
+            layers: layers.to_vec(),
+            in_hand,
+            making,
+            stacking: None,
+        }
+    }
+
+    /// Takes on every picture as far as it has come: whether all of them are in hand.
+    fn make(&mut self, (work, assets): (&Work, &AssetServer), images: &Assets<Image>) -> bool {
+        let in_hand = &mut self.in_hand;
+        self.making.retain(|file, making| {
+            if let PictureMaking::Reading(reading) = making {
+                let read = images.get(&*reading).cloned();
+                if read.is_none() && !assets.load_state(&*reading).is_failed() {
+                    return true;
+                }
+                let scaling = async move { ScaledPicture::of(read) };
+                *making = PictureMaking::Scaling(work.spawn(&SCALING, scaling));
+            }
+            let PictureMaking::Scaling(scaling) = making else {
+                return true;
+            };
+            let Some(scaled) = check_ready(scaling) else {
+                return true;
+            };
+            in_hand.insert(file.clone(), scaled);
+            false
+        });
+        self.making.is_empty()
+    }
+
+    /// The pictures in hand in the order they lie in their stack, over the white one.
+    fn stacked(&self) -> Vec<(PictureFile, ScaledPicture)> {
+        let mut listed = HashSet::new();
+        pictures_of(&self.layers)
+            .filter(|file| listed.insert(*file))
+            .filter_map(|file| Some((file.clone(), self.in_hand.get(file)?.clone())))
+            .collect()
     }
 }
 
-/// Stacks every waiting ground's pictures once they have all loaded, or failed, which leaves
-/// that terrain unpictured: on a task, so the frames keep coming while each is scaled down level
-/// by level.
+fn pictures_of(layers: &[GroundLayer]) -> impl Iterator<Item = &PictureFile> {
+    layers
+        .iter()
+        .filter_map(|layer| Some(&layer.picture.as_ref()?.0))
+}
+
+/// Stacks every waiting ground's pictures once all of them are in hand: each scaled on a task of
+/// its own and stacked on another, so the frames keep coming meanwhile.
 pub(super) fn stack_pictures(
     mut waiting: Query<(Entity, &mut GroundPictures, &mut GroundDraw)>,
     origin: Res<RenderOrigin>,
@@ -257,66 +324,52 @@ pub(super) fn stack_pictures(
     mut commands: Commands,
 ) {
     for (entity, mut ground, mut draw) in &mut waiting {
-        if let Some(task) = &mut ground.stacking {
-            let Some(StackedPictures { stack, places }) = check_ready(task) else {
-                continue;
-            };
-            let files = (ground.layers.iter()).map(|layer| Some(layer.picture.as_ref()?.0.clone()));
-            let known = (files.zip(&places))
-                .filter_map(|(file, &place)| Some((file?, place)))
-                .collect();
-            draw.paint.pictures = images.add(stack);
-            draw.paint.layers = images.add(phased(layers_image(&ground.layers, &places), &origin));
-            (commands.entity(entity))
-                .remove::<GroundPictures>()
-                .insert(PicturePlaces {
-                    places: known,
-                    drawn: ground.layers.clone(),
-                });
+        if !ground.make((&work, &assets), &images) {
             continue;
         }
-        if ground
-            .loading
-            .iter()
-            .any(|picture| images.get(picture).is_none() && !assets.load_state(picture).is_failed())
-        {
+        if ground.stacking.is_none() {
+            let pictures = ground.stacked().into_iter().map(|(_, picture)| picture);
+            let pictures: Vec<ScaledPicture> = pictures.collect();
+            ground.stacking = Some(work.spawn(&STACKING, async move { stack(&pictures) }));
             continue;
         }
-        let loaded: Vec<Option<Image>> = ground
-            .loading
-            .iter()
-            .map(|picture| images.get(picture).cloned())
-            .collect();
-        let layers = ground.layers.clone();
-        ground.stacking = Some(work.spawn(&STACKING, async move { stacked(&layers, loaded) }));
+        let Some(stack) = ground.stacking.as_mut().and_then(check_ready) else {
+            continue;
+        };
+        let files = ground.stacked().into_iter().map(|(file, _)| file);
+        let known = PicturePlaces {
+            places: files.zip(1..).collect(),
+            in_hand: std::mem::take(&mut ground.in_hand),
+            drawn: ground.layers.clone(),
+        };
+        let places = known.of(&ground.layers).into_iter();
+        let places: Vec<u32> = places.map(Option::unwrap_or_default).collect();
+        draw.paint.pictures = images.add(stack);
+        draw.paint.layers = images.add(phased(layers_image(&ground.layers, &places), &origin));
+        (commands.entity(entity))
+            .remove::<GroundPictures>()
+            .insert(known);
     }
 }
 
-/// The pictures of `layers`, `loaded` in their order, stacked.
-fn stacked(layers: &[GroundLayer], loaded: Vec<Option<Image>>) -> StackedPictures {
-    let mut loaded = loaded.into_iter().map(|image| {
-        let image = image?.try_into_dynamic().ok()?;
-        Some(imageops::resize(
-            &image.to_rgba8(),
-            GROUND_PICTURE,
-            GROUND_PICTURE,
-            FilterType::Triangle,
-        ))
-    });
-    let mut stacked = Vec::new();
-    let places: Vec<u32> = layers
-        .iter()
-        .map(|layer| {
-            let picture = layer.picture.as_ref().and_then(|_| loaded.next().flatten());
-            picture.map_or(0, |picture| {
-                stacked.push(picture);
-                stacked.len() as u32
-            })
-        })
-        .collect();
-    StackedPictures {
-        stack: stack(GROUND_PICTURE, &stacked),
-        places,
+impl ScaledPicture {
+    /// `read` scaled, or white where it is none or holds no picture.
+    fn of(read: Option<Image>) -> ScaledPicture {
+        let picture = read.and_then(|image| image.try_into_dynamic().ok());
+        let side = GROUND_PICTURE;
+        let mut level = picture.map_or_else(
+            || RgbaImage::from_pixel(side, side, image::Rgba([255; 4])),
+            |picture| imageops::resize(&picture.to_rgba8(), side, side, FilterType::Triangle),
+        );
+        let mut bytes = Vec::new();
+        loop {
+            bytes.extend_from_slice(level.as_raw());
+            if level.width() == 1 {
+                return ScaledPicture(bytes.into());
+            }
+            let half = level.width() / 2;
+            level = imageops::resize(&level, half, half, FilterType::Triangle);
+        }
     }
 }
 
@@ -435,25 +488,28 @@ fn layers_image(layers: &[GroundLayer], places: &[u32]) -> Image {
     )
 }
 
-/// `pictures`, each `side` pixels square, stacked over a white one, every one with its smaller
-/// copies down to a pixel, for the ground to draw sharp up close and calm far off; repeating
-/// every way.
-fn stack(side: u32, pictures: &[RgbaImage]) -> Image {
-    let white = RgbaImage::from_pixel(side, side, image::Rgba([255; 4]));
-    let levels = side.max(1).ilog2() + 1;
-    let layers = pictures.len() as u32 + 1;
-    let data = std::iter::once(&white)
-        .chain(pictures)
-        .flat_map(|picture| {
-            (0..levels).scan(picture.clone(), |level, _| {
-                let bytes = level.as_raw().clone();
-                let half = (level.width() / 2).max(1);
-                *level = imageops::resize(level, half, half, FilterType::Triangle);
-                Some(bytes)
-            })
-        })
-        .flatten()
+/// `pictures` stacked over a white one, every one with its smaller copies, for the ground to draw
+/// sharp up close and calm far off; repeating every way.
+fn stack(pictures: &[ScaledPicture]) -> Image {
+    let white = ScaledPicture::of(None);
+    let layers: Vec<&[u8]> = (std::iter::once(&white).chain(pictures))
+        .map(|picture| &*picture.0)
         .collect();
+    let mut image = stack_of(GROUND_PICTURE, layers.len() as u32);
+    image.data = Some(layers.concat());
+    image
+}
+
+/// The picture a ground draws until its own are stacked: a white pixel.
+fn white() -> Image {
+    let mut image = stack_of(1, 1);
+    image.data = Some(vec![255; 4]);
+    image
+}
+
+/// A stack of `layers` pictures `side` pixels square with their smaller copies, holding nothing
+/// yet.
+fn stack_of(side: u32, layers: u32) -> Image {
     let mut image = Image::new_uninit(
         Extent3d {
             width: side,
@@ -464,8 +520,7 @@ fn stack(side: u32, pictures: &[RgbaImage]) -> Image {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     );
-    image.texture_descriptor.mip_level_count = levels;
-    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = side.ilog2() + 1;
     image.data_order = TextureDataOrder::LayerMajor;
     image.texture_view_descriptor = Some(TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2Array),

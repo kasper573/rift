@@ -133,7 +133,12 @@ fn work_said(words: &ScreenMessages, content: &Content, area: AreaId, working: W
         words.awaiting_textures(count)
     } else if among(&[&world::COMPILING]) {
         words.awaiting_shaders(count)
-    } else if among(&[&world::PAINTING, &terrain::STACKING, &paint::BAKING_PAINTS]) {
+    } else if among(&[
+        &world::PAINTING,
+        &terrain::SCALING,
+        &terrain::STACKING,
+        &paint::BAKING_PAINTS,
+    ]) {
         words.awaiting_ground_pictures().to_owned()
     } else if among(&[&world::DRESSING]) {
         words.awaiting_skins(count)
