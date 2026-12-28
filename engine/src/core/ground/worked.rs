@@ -232,6 +232,7 @@ impl<T: Value> WorkedGround<T> {
 const ROOM_TOLD: usize = 2;
 
 /// The columns and rows of a tile's values that are asked for.
+#[derive(Clone, PartialEq)]
 pub struct TileWindow {
     pub(super) columns: Range<u32>,
     pub(super) rows: Range<u32>,

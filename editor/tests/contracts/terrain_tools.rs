@@ -10,7 +10,7 @@ use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind};
 use editor::views::area::liquid::{Flood, OpenSides};
 use editor::views::area::{catalogue, contours, nodes, view_key};
-use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, TileKey};
+use engine::core::ground::{GroundHeight, GroundSize, Heightfield, LiquidSurface, Relief, TileKey};
 use engine::core::math::Pos;
 use engine::core::units::{Degrees, Meters};
 use engine::core::work::Work;
@@ -181,6 +181,64 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
             Meters(-1.0),
             "a ring wider than the area shapes all of it, at {corner:?}"
         );
+    }
+}
+
+/// Where most of a world lies as high as its limit, each stroke raises the limit all of it was made
+/// within, and lands all the same.
+#[test]
+fn strokes_past_the_limit_of_ground_as_wide_as_a_world_each_land() {
+    let world = GroundSize {
+        width: 10_000_000,
+        height: 10_000_000,
+    };
+    let relief = Relief {
+        detail: 200,
+        roughness: 25,
+        ..HEIGHTS
+    };
+    let mut heights = Heightfield::flat(world, relief);
+    heights.put_level(heights.top(), |_, _| Some(GroundHeight::of(relief.highest)));
+    let game = Game::new()
+        .area_of_size(support::AREA, world, &Map::open(8, 8), json!([]))
+        .ground(support::AREA, &heights)
+        .edit("area", support::AREA, |area| {
+            area["made"] = json!({ "detail": relief.detail, "roughness": relief.roughness });
+        })
+        .hero(support::AREA, 1.0, 1.0)
+        .engine_rows()
+        .whole();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    let brush = Brush {
+        radius: Meters(6.0),
+        ..Brush::default()
+    };
+    for at in [40.0, 80.0, 120.0].map(|along| Pos::new(along, 40.0)) {
+        let raise = StrokeKind::Sculpt(SculptMode::Raise);
+        let on = played_on(&mut editor);
+        let mut stroke =
+            Stroke::begin(&Work::default(), &terrain(&editor), on, raise).expect("a stroke");
+        for _ in 0..6 {
+            laid(&mut stroke, &brush, at, 0.5);
+            draw_round(&stroke.shown.heights, at);
+        }
+        commit(&mut editor, &area(), stroke);
+        support::settled(&mut editor);
+        let written = terrain(&editor);
+        assert!(
+            height(&written, at) > relief.highest && written.relief.highest > relief.highest,
+            "the stroke at {at:?} lands past the limit the ground had: {:?}",
+            written.relief
+        );
+    }
+}
+
+/// Reads `heights` at each of its levels round `at`, as a view drawing the ground from there does.
+fn draw_round(heights: &Heightfield, at: Pos<Meters>) {
+    for level in 0..=heights.top() {
+        let along = |at: f64| (at / TileKey::spacing(level).0) as i64 - 256;
+        heights.block_kept(level, (along(at.x), along(at.y)), 512, 512);
     }
 }
 

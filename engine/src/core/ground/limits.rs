@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 
 use super::Relief;
 use super::values::Value;
+use super::worked::TileWindow;
 
 /// Which heights come out otherwise in ground held within other limits: those as low as the
 /// higher of the two lowest, and those as high as the lower of the two highest, none on a side
@@ -34,17 +35,16 @@ impl<T: Value> Relieved<T> {
         self.low.is_some() || self.high.is_some()
     }
 
-    pub(super) fn takes(&self, value: T) -> bool {
-        self.takes_any((value, value))
-    }
-
-    fn takes_any(&self, (lowest, highest): (T, T)) -> bool {
-        self.low.is_some_and(|low| lowest <= low) || self.high.is_some_and(|high| highest >= high)
+    fn takes(&self, (lowest, highest): &(T, T)) -> bool {
+        self.low.is_some_and(|low| *lowest <= low) || self.high.is_some_and(|high| *highest >= high)
     }
 }
 
-/// The side of the squares of a level's values that [`MadeHeights`] keeps the extremes of.
+/// The side of the squares of a level's values that [`MadeHeights`] keeps the extremes of, and of
+/// the cells of one it tells them apart by.
 const PATCH: u32 = 128;
+const CELL: u32 = 32;
+const CELLS: usize = (PATCH / CELL) as usize;
 
 /// A square of [`PATCH`] values each way of a level.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,30 +55,123 @@ pub(super) struct LevelPatch {
 }
 
 impl LevelPatch {
-    pub(super) const SIDE: u32 = PATCH;
-
     /// Its first value among its level's.
     pub(super) fn first(&self) -> (u32, u32) {
         (self.column * PATCH, self.row * PATCH)
     }
 }
 
+/// Where a patch holds what comes out otherwise by the limits.
+#[derive(Clone)]
+pub(super) struct Beyond {
+    pub(super) patch: LevelPatch,
+    /// The values of the patch it lies among.
+    pub(super) window: TileWindow,
+    /// Whether any of the patch was worked out rather than made of the level above, so that the
+    /// levels over it may say it.
+    pub(super) worked: bool,
+}
+
+/// How a patch's values came to be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Came {
+    Made,
+    Worked,
+}
+
+/// The lowest and the highest of a patch's values, cell by cell: none of a cell nothing was
+/// noted in.
+#[derive(Clone)]
+struct PatchHeights<T> {
+    cells: [[Option<(T, T)>; CELLS]; CELLS],
+    worked: bool,
+}
+
+impl<T: Value> PatchHeights<T> {
+    fn unnoted(came: Came) -> PatchHeights<T> {
+        PatchHeights {
+            cells: [[None; CELLS]; CELLS],
+            worked: came == Came::Worked,
+        }
+    }
+
+    fn widen(&mut self, more: &PatchHeights<T>) {
+        self.worked |= more.worked;
+        for (cell, more) in (self.cells.iter_mut().flatten()).zip(more.cells.iter().flatten()) {
+            *cell = match (*cell, *more) {
+                (Some(known), Some(more)) => Some((known.0.min(more.0), known.1.max(more.1))),
+                (known, more) => known.or(more),
+            };
+        }
+    }
+
+    fn beyond(&self, patch: LevelPatch, relieved: &Relieved<T>) -> Option<Beyond> {
+        let within = |at: usize| at as u32 * CELL..(at as u32 + 1) * CELL;
+        let window = (self.cells.iter().enumerate())
+            .flat_map(|(row, cells)| {
+                let beyond = move |(_, cell): &(usize, &Option<(T, T)>)| {
+                    cell.as_ref().is_some_and(|heights| relieved.takes(heights))
+                };
+                (cells.iter().enumerate())
+                    .filter(beyond)
+                    .map(move |(column, _)| TileWindow {
+                        columns: within(column),
+                        rows: within(row),
+                    })
+            })
+            .reduce(|all, cell| all.with(&cell))?;
+        Some(Beyond {
+            patch,
+            window,
+            worked: self.worked,
+        })
+    }
+}
+
 /// The lowest and the highest of what a ground has made or worked out, square by square: which of
-/// it other limits would have come out otherwise. It outlasts the values themselves, as what was
-/// made of them does. Grounds that go on from each other share it, since they hold each other's
-/// values, so it may tell of heights that no longer stand.
+/// it other limits would have come out otherwise, told without making any of it again. It outlasts
+/// the values themselves, as what was made of them does. Grounds that go on from each other share
+/// it, since they hold each other's values, so it may tell of heights that no longer stand.
 pub(super) struct MadeHeights<T>(RwLock<Arc<Shared<T>>>);
 
 struct Shared<T> {
-    patches: Mutex<HashMap<LevelPatch, (T, T)>>,
+    patches: Mutex<HashMap<LevelPatch, PatchHeights<T>>>,
     watches: Mutex<Vec<Weak<Watch<T>>>>,
 }
 
 /// What was made of heights that come out otherwise within other limits, since it was asked for.
 struct Watch<T> {
     relieved: Relieved<T>,
-    any: AtomicBool,
-    found: Mutex<Vec<LevelPatch>>,
+    /// How many times `found` came to tell more.
+    grown: AtomicUsize,
+    found: Mutex<HashMap<LevelPatch, Beyond>>,
+}
+
+impl<T: Value> Watch<T> {
+    fn tell(&self, made: &HashMap<LevelPatch, PatchHeights<T>>) {
+        let mut beyond = (made.iter())
+            .filter_map(|(&patch, heights)| heights.beyond(patch, &self.relieved))
+            .peekable();
+        if beyond.peek().is_none() {
+            return;
+        }
+        let mut found = lock(&self.found);
+        let mut more = false;
+        for beyond in beyond {
+            let Some(known) = found.get_mut(&beyond.patch) else {
+                found.insert(beyond.patch, beyond);
+                more = true;
+                continue;
+            };
+            let window = known.window.with(&beyond.window);
+            let worked = known.worked || beyond.worked;
+            more |= window != known.window || worked != known.worked;
+            (known.window, known.worked) = (window, worked);
+        }
+        if more {
+            self.grown.fetch_add(1, Ordering::Release);
+        }
+    }
 }
 
 /// What [`MadeHeights::watched`] keeps watch by.
@@ -106,15 +199,22 @@ impl<T> Default for MadeHeights<T> {
 }
 
 impl<T: Value> MadeHeights<T> {
-    /// Notes `values` of `level`, row by row from `first`, `columns` a row, before anybody is
-    /// handed them.
-    pub(super) fn note(&self, level: u8, first: (u32, u32), columns: u32, values: &[T]) {
-        let mut made: HashMap<LevelPatch, (T, T)> = HashMap::new();
+    /// Notes `values` of `level`, row by row from `first`, `columns` a row, as they `came` to be,
+    /// before anybody is handed them.
+    pub(super) fn note(
+        &self,
+        level: u8,
+        first: (u32, u32),
+        columns: u32,
+        values: &[T],
+        came: Came,
+    ) {
+        let mut made: HashMap<LevelPatch, PatchHeights<T>> = HashMap::new();
         for (row, values) in (first.1..).zip(values.chunks_exact(columns as usize)) {
             let mut column = first.0;
             let mut values = values;
             while !values.is_empty() {
-                let count = ((PATCH - column % PATCH) as usize).min(values.len());
+                let count = ((CELL - column % CELL) as usize).min(values.len());
                 let (here, rest) = values.split_at(count);
                 let extremes = (here.iter().filter(|value| **value != T::UNSAID)).fold(
                     None,
@@ -123,13 +223,18 @@ impl<T: Value> MadeHeights<T> {
                         Some((low.min(value), high.max(value)))
                     },
                 );
-                let patch = LevelPatch {
-                    level,
-                    column: column / PATCH,
-                    row: row / PATCH,
-                };
-                if let Some(extremes) = extremes {
-                    widen(&mut made, patch, extremes);
+                if let Some((low, high)) = extremes {
+                    let patch = LevelPatch {
+                        level,
+                        column: column / PATCH,
+                        row: row / PATCH,
+                    };
+                    let heights =
+                        (made.entry(patch)).or_insert_with(|| PatchHeights::unnoted(came));
+                    let along = |at: u32| (at % PATCH / CELL) as usize;
+                    let cell = &mut heights.cells[along(row)][along(column)];
+                    let known = cell.unwrap_or((low, high));
+                    *cell = Some((known.0.min(low), known.1.max(high)));
                 }
                 column += count as u32;
                 values = rest;
@@ -138,44 +243,35 @@ impl<T: Value> MadeHeights<T> {
         // Held while it is noted, so it is noted in what other grounds go on from.
         let shared = self.0.read().unwrap_or_else(PoisonError::into_inner);
         let mut patches = lock(&shared.patches);
-        for (&patch, &extremes) in &made {
-            widen(&mut patches, patch, extremes);
+        for (&patch, heights) in &made {
+            widen(&mut patches, patch, heights);
         }
         // Under the same lock as those who begin to watch, who miss nothing between.
         for watch in lock(&shared.watches).iter().filter_map(Weak::upgrade) {
-            let found = made
-                .iter()
-                .filter(|(_, made)| watch.relieved.takes_any(**made));
-            let found: Vec<LevelPatch> = found.map(|(&patch, _)| patch).collect();
-            if !found.is_empty() {
-                lock(&watch.found).extend(found);
-                watch.any.store(true, Ordering::Release);
-            }
+            watch.tell(&made);
         }
     }
 
-    /// The squares holding what comes out otherwise by `relieved`, and what tells of those noted
-    /// from now on.
-    pub(super) fn watched(&self, relieved: &Relieved<T>) -> (Vec<LevelPatch>, Watching<T>) {
+    /// What comes out otherwise by `relieved`, and what tells of that noted from now on.
+    pub(super) fn watched(&self, relieved: &Relieved<T>) -> (Vec<Beyond>, Watching<T>) {
         if !relieved.any() {
             return (Vec::new(), Watching::default());
         }
         let shared = self.0.read().unwrap_or_else(PoisonError::into_inner);
         let patches = lock(&shared.patches);
-        let found = (patches.iter())
-            .filter(|(_, extremes)| relieved.takes_any(**extremes))
-            .map(|(&patch, _)| patch)
+        let beyond = (patches.iter())
+            .filter_map(|(&patch, heights)| heights.beyond(patch, relieved))
             .collect();
         let watch = Arc::new(Watch {
             relieved: *relieved,
-            any: AtomicBool::new(false),
+            grown: AtomicUsize::new(0),
             found: Mutex::default(),
         });
         let mut watches = lock(&shared.watches);
         watches.retain(|watch| watch.strong_count() > 0);
         watches.push(Arc::downgrade(&watch));
         drop(patches);
-        (found, Watching(Some(watch)))
+        (beyond, Watching(Some(watch)))
     }
 
     /// Goes on from `was`, whose values its ground takes over.
@@ -187,8 +283,8 @@ impl<T: Value> MadeHeights<T> {
         }
         let own = std::mem::take(&mut *lock(&now.patches));
         let mut patches = lock(&was.patches);
-        for (patch, extremes) in own {
-            widen(&mut patches, patch, extremes);
+        for (patch, heights) in &own {
+            widen(&mut patches, *patch, heights);
         }
         drop(patches);
         *now = was;
@@ -196,22 +292,26 @@ impl<T: Value> MadeHeights<T> {
 }
 
 impl<T> Watching<T> {
-    pub(super) fn found(&self) -> Vec<LevelPatch> {
-        match &self.0 {
-            Some(watch) if watch.any.load(Ordering::Acquire) => lock(&watch.found).clone(),
-            _ => Vec::new(),
-        }
+    /// How many times it came to tell more: what it tells is the same while this is.
+    pub(super) fn grown(&self) -> usize {
+        (self.0.as_ref()).map_or(0, |watch| watch.grown.load(Ordering::Acquire))
+    }
+
+    pub(super) fn found(&self) -> Vec<Beyond> {
+        (self.0.as_ref()).map_or_else(Vec::new, |watch| {
+            lock(&watch.found).values().cloned().collect()
+        })
     }
 }
 
 fn widen<T: Value>(
-    patches: &mut HashMap<LevelPatch, (T, T)>,
+    patches: &mut HashMap<LevelPatch, PatchHeights<T>>,
     patch: LevelPatch,
-    (low, high): (T, T),
+    more: &PatchHeights<T>,
 ) {
     (patches.entry(patch))
-        .and_modify(|known| *known = (known.0.min(low), known.1.max(high)))
-        .or_insert((low, high));
+        .and_modify(|known| known.widen(more))
+        .or_insert_with(|| more.clone());
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
