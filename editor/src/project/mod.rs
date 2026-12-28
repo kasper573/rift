@@ -651,6 +651,8 @@ pub struct Project {
     /// The files that held the same bytes as another when the content was loaded.
     pub asset_copies: Arc<AssetCopies>,
     clips: Arc<HeldClips>,
+    /// What is yet to be told of clips no copy can be kept of.
+    clips_unheld: Option<String>,
     pub outside_rewrote: usize,
     /// The paths references name that were moved away on disk, while the folder doesn't load.
     pub moved_outside: Vec<MovedOutside>,
@@ -943,6 +945,7 @@ impl Project {
             content_generation: 0,
             asset_copies: Arc::default(),
             clips: Arc::new(HeldClips::none_in(aside)),
+            clips_unheld: None,
             outside_rewrote: 0,
             moved_outside: Vec::new(),
             typed: typed::TypedFiles::default(),
@@ -1391,8 +1394,16 @@ impl Project {
             self.hints = hints.clone();
         }
         if let Some(clips) = &loaded.clips {
+            if let Some(told) = clips.told_since(&self.clips) {
+                self.clips_unheld = Some(told);
+            }
             self.clips = clips.clone();
         }
+    }
+
+    /// What there is to tell, once, of clips no copy can be kept of.
+    pub fn take_clips_unheld(&mut self) -> Option<String> {
+        self.clips_unheld.take()
     }
 
     /// The edit a load took back, once: what the folder didn't load for after it.

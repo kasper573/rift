@@ -1,7 +1,7 @@
 //! What the clips of the game's sounds held when the folder last loaded: another program saves
 //! over a clip, and what it held before is nowhere else by the time that is found.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -10,8 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::{AssetKind, ContentFile};
 use rayon::prelude::*;
+use ui::words;
 
-use super::files::{FileBytes, FileStamp, ProjectFiles};
+use super::files::{FileBytes, FileStamp, ProjectFiles, content_holding};
+use crate::names::title_of_file;
 
 /// The clips as they were, on disk: those of a big game are more than it is worth to hold in memory
 /// for the one that is saved over.
@@ -19,6 +21,8 @@ pub(super) struct HeldClips {
     /// The folder they are set aside in.
     folder: Arc<Path>,
     clips: HashMap<String, (FileStamp, Aside)>,
+    /// The clips that couldn't be set aside, each with why.
+    unheld: BTreeMap<String, String>,
 }
 
 impl HeldClips {
@@ -27,6 +31,7 @@ impl HeldClips {
         HeldClips {
             folder: folder.into(),
             clips: HashMap::new(),
+            unheld: BTreeMap::new(),
         }
     }
 
@@ -46,8 +51,13 @@ impl HeldClips {
         for (clip, stamp) in clips {
             let aside = match earlier.clips.get(&clip) {
                 Some((known, aside)) if *known == stamp => Some(aside.clone()),
-                // One that can't be set aside only means that saving over it is no step to take back.
-                _ => held.set_aside(&mut file, files, &clip).ok().flatten(),
+                _ => match held.set_aside(&mut file, files, &clip) {
+                    Ok(aside) => aside,
+                    Err(why) => {
+                        held.unheld.insert(clip.clone(), why.to_string());
+                        None
+                    }
+                },
             };
             if let Some(aside) = aside {
                 held.clips.insert(clip, (stamp, aside));
@@ -59,6 +69,26 @@ impl HeldClips {
     pub(super) fn get(&self, clip: &str) -> Option<FileBytes> {
         let (_, aside) = self.clips.get(clip)?;
         Some(aside.read().ok()?.into())
+    }
+
+    /// What is told of the clips that couldn't be set aside though `earlier` told of none of them: none
+    /// where there are none.
+    pub(super) fn told_since(&self, earlier: &HeldClips) -> Option<String> {
+        let unheld = self.unheld.iter();
+        let unheld: Vec<(&String, &String)> = unheld
+            .filter(|(clip, _)| !earlier.unheld.contains_key(*clip))
+            .collect();
+        let (clip, why) = unheld.first()?;
+        let (clips, them) = match unheld.len() {
+            1 => (
+                title_of_file(content_holding(clip).unwrap_or(clip.as_str())),
+                "it",
+            ),
+            many => (words::counted(many, "clip"), "them"),
+        };
+        Some(format!(
+            "No copy of {clips} can be kept, so what another program saves over {them} can't be undone: {why}"
+        ))
     }
 
     /// Sets the clip at `path` aside in `file`, made when the first is.

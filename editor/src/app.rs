@@ -1251,8 +1251,12 @@ impl Editor {
     }
 
     /// Tells what the last load found of the acts it loaded with: why one was taken back, and what
-    /// they left wrong with other things.
+    /// they left wrong with other things, and of what in the folder no copy can be kept.
     pub fn tell_of_load(&mut self) {
+        let unheld = self.project.as_mut().and_then(Project::take_clips_unheld);
+        if let Some(unheld) = unheld {
+            self.warn(unheld);
+        }
         self.take_refused();
         self.tell_left_wrong();
     }

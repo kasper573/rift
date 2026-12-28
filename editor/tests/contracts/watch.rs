@@ -164,6 +164,25 @@ fn what_another_program_saves_over_a_clip_is_a_step_that_undo_takes_back() {
     }
 }
 
+/// Where no copy of a clip can be kept, as where a file lies in the way of the folder they go to, the
+/// editor says so once, before another program saves over any.
+#[test]
+fn a_clip_no_copy_can_be_kept_of_is_told_of() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    std::fs::write(scratch.path().join("aside"), b"in the way").expect("written");
+    let mut editor = support::open(support::game().sfx("hit"), &scratch);
+    editor.tell_of_load();
+    let told = support::told(&editor);
+    assert!(told.starts_with("No copy of "), "{told:?}");
+    assert!(told.contains("can't be undone"), "{told:?}");
+
+    editor.messages = Default::default();
+    support::files(&mut editor);
+    editor.project.as_mut().expect("a project").reload();
+    support::judged(&mut editor);
+    assert_eq!(support::told(&editor), "", "told of again");
+}
+
 const QUIET: Duration = Duration::from_millis(50);
 
 /// The first change the watcher tells of, given ample time to tell one.
