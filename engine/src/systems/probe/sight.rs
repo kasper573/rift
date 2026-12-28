@@ -767,10 +767,10 @@ fn warps(world: &World, area: Option<AreaId>) -> Vec<ProbeWarp> {
         return Vec::new();
     };
     let content = world.resource::<Content>();
-    let mut warps: Vec<ProbeWarp> = area::warp::warp_objects(content, area)
-        .iter()
-        .map(|object| ProbeWarp {
-            name: object.name.clone(),
+    let mut warps: Vec<ProbeWarp> = area::warps(content, area)
+        .into_iter()
+        .map(|(_, object)| ProbeWarp {
+            name: object.name.clone().unwrap_or_default(),
             to: object.to.area,
             at: object.shape.center(),
             rect: object.shape.bounds(),

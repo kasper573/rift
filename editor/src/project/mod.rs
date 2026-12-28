@@ -11,7 +11,7 @@ pub mod lock;
 mod naming;
 mod pictured;
 pub mod save;
-mod scene_files;
+pub(crate) mod scene_files;
 mod stated;
 mod step_words;
 mod typed;
@@ -36,7 +36,6 @@ pub use typed::IdPaths;
 
 use rayon::prelude::*;
 use std::any::Any;
-use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -88,7 +87,7 @@ use crate::rules;
 use crate::schema::SchemaShapes;
 use crate::tabs::EditorPage;
 use crate::unused::UnusedContent;
-use crate::usages::{ContentUsage, ContentUsages, is_model};
+use crate::usages::{ContentUsage, ContentUsages, PathUses, is_model};
 use crate::views::area::nodes::SceneBundle;
 use ui::words;
 
@@ -1061,10 +1060,9 @@ impl Project {
             .flat_map(|step| {
                 self.usages
                     .of_content(&step.from)
-                    .iter()
-                    .chain(self.usages.of_media(&step.from))
+                    .files()
+                    .chain(self.usages.of_media(&step.from).files())
             })
-            .map(|usage| usage.file.as_str())
             .collect();
         !naming.is_empty()
             && report.errors.iter().all(|error| {
@@ -1487,9 +1485,8 @@ impl Project {
         // whatever names it, and whatever named a file removed must do without it.
         for change in &changes {
             let usages = || self.usages_now();
-            let named_by = |naming: &[ContentUsage]| -> Vec<String> {
-                naming.iter().map(|usage| usage.file.clone()).collect()
-            };
+            let named_by =
+                |naming: PathUses| -> Vec<String> { naming.files().map(str::to_owned).collect() };
             touched.extend(match content_holding(&change.file) {
                 Some(content) if change.bytes.is_none() => named_by(usages().of_content(content)),
                 Some(_) => continue,
@@ -1831,7 +1828,7 @@ impl Project {
         let files = now.files.with(&written);
         let changed = files.changed_since(&now.files);
         let reader = self.reader_of(&files);
-        let (next, _) = now.followed(&reader, &files, &[]);
+        let next = now.followed(&reader, &files, &[]);
         let made = theirs.with(&written);
         let mut scenes = step.scenes.iter();
         let fits = scenes.all(|scene| scene_files::ops_among(&scene.ops, reader.scope()).is_some())
@@ -1854,11 +1851,11 @@ impl Project {
         let mut unmet = BTreeSet::new();
         for (path, places) in now.usages.content().chain(now.usages.media()) {
             let (lost, taken) = (lost(path), taken(path));
-            for place in places {
-                if !kept.contains(&place.file) {
+            for file in places.files() {
+                if !kept.contains(file) {
                     unmet.extend(taken.iter().cloned());
                 } else if !lost.is_empty() {
-                    unmet.insert(place.file.clone());
+                    unmet.insert(file.to_owned());
                 }
             }
         }
@@ -1998,18 +1995,18 @@ impl Project {
             let file = scene_file(&scene.bundle);
             let usages = LazyCell::new(|| self.usages_now());
             let read = crate::views::area::nodes::bundle_in(self, &scene.bundle)?;
-            let named = || Some(Cow::Borrowed(usages.of_file(&file)));
+            let named = || Some(usages.of_file(&file).collect());
             let read = scene_files::read_among(read, named, (&standing, &reader))?;
             let ops = scene_files::ops_among(&scene.ops, reader.scope())?;
             let mut nodes = read.nodes().to_vec();
             let changes = SceneChanges::made(&mut nodes, ops).ok()?;
             let changed = SceneChange::of(&reader, &scene.bundle, read.with_nodes(nodes), changes);
             let changed = changed.ok()?;
-            let named = || {
-                let named = usages.of_file(&file);
-                scene_files::scene_references(&reader, named, &changed).map(Cow::Owned)
+            let read = {
+                let after = LazyCell::new(|| usages.after_scene(&reader, &changed, None));
+                let named = || Some(after.as_ref()?.of_file(&file).collect());
+                scene_files::read_among(changed.scene.clone(), named, (&reader, &left))?
             };
-            let read = scene_files::read_among(changed.scene.clone(), named, (&reader, &left))?;
             let changed = SceneChange::of(&left, &scene.bundle, read, changed.changes).ok()?;
             let stood = self.files.same_as(&file);
             let same_as = match side {
@@ -2137,7 +2134,7 @@ impl Project {
 
     /// Every place that names the thing or the file at `path` from outside it: what is counted
     /// as using it, wherever that is told.
-    pub(crate) fn places_naming(&self, path: &str) -> Vec<&ContentUsage> {
+    pub(crate) fn places_naming(&self, path: &str) -> Vec<ContentUsage> {
         self.usages.outside_of(path, &self.files).collect()
     }
 

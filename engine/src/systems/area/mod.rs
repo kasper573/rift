@@ -91,6 +91,7 @@ pub use prop::{
 pub(crate) use reached::walk_reach;
 pub use reached::{IslandSite, check_islands, check_place, sixteenth, standable};
 pub use reads::AreaReads;
+pub use said::{warps, warps_at};
 pub use scene::SceneNode;
 pub use script::{AREA_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps, owned};
 pub(super) use shaped::Ground;
@@ -103,9 +104,9 @@ pub use soundscape::{LaidSoundscape, SoundLoop, SoundingProp};
 pub use standing::{
     Area, AreaWork, Areas, LiquidLying, Obstacle, behind, is_behind, laid, load, loaded,
     module_keys, modules, npcs, objects, placed, residences, shared, stale, standing_again,
-    warping_objects, work_since,
+    work_since,
 };
-use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing, warping_among};
+use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing};
 pub use stood_things::{LitFrom, PropSource, StoodLight, StoodObject};
 pub use storey::{AreaBuilding, AreaClimb, ReachEnd, Storeys};
 pub use terrain::{TerrainDef, TerrainId};

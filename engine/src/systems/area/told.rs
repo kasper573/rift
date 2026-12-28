@@ -118,7 +118,6 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         walk_cap,
         // Told by what they bring: a key is only for as long as its scene is held.
         modules: _,
-        warps,
         parts,
     } = area;
     let bounds: Rect<Meters> = size.bounds();
@@ -227,7 +226,6 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
             format!("{footprints:?} {:?}", area.strewn_reach()),
         ),
         ("enlivened", format!("{enlivened:?}")),
-        ("warps", format!("{warps:?}")),
     ]
 }
 

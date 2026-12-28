@@ -1,5 +1,4 @@
 use std::any::{Any, TypeId};
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
@@ -13,13 +12,13 @@ use engine::core::content::{
 use engine::systems::area::AreaDef;
 use engine::systems::area::group::{CHILDREN, GroupDef};
 use engine::systems::area::scene::{self, SceneNode};
-use engine::systems::{self};
 
 use super::files::{FileBytes, FileChange, FileStamp, ProjectFiles};
 use super::journal::JournalOp;
 use crate::doc::history::SceneOps;
-use crate::doc::ops::{Held, NodePath, SceneOp, follow_through, node_at_mut};
+use crate::doc::ops::{Held, NodePath, SceneOp, node_at_mut};
 use crate::doc::{SceneChanges, node_at, pointer_of};
+use crate::usages::ContentUsages;
 use crate::views::area::nodes::{SceneBundle, StagedGroup};
 
 /// A change an edit makes to the scene of a bundle: the bundle as it reads after it, its ids
@@ -189,68 +188,21 @@ pub(crate) fn scene_read(change: &SceneChange) -> ReadRow {
 pub(crate) fn scene_names(
     before: &RowNames,
     change: &SceneChange,
-    now: &[Reference],
+    now: &ContentUsages,
 ) -> Option<RowNames> {
     let read = |nodes: &serde_json::Value| {
         let (_, read) = with_content(change.scope.clone(), || scene::read_nodes(nodes));
         read
     };
     let (left, put) = (read(&left_by(change)?), read(&put_in(change)?));
-    let names = |kind: LeafKind, value: &str| {
-        let mut now = now.iter();
-        now.any(|now| now.kind == kind && now.value == value && now.in_text.is_none())
-    };
-    let tells = |thing: &ThingRef| now.iter().any(|now| now.in_text.as_ref() == Some(thing));
     let file = scene_file(&change.bundle);
+    let names = |kind: LeafKind, value: &str| now.names(&file, kind, value);
+    let tells = |thing: &ThingRef| now.tells_of(&file, thing);
     Some(before.with_part(&file, (&left, &put), names, tells))
 }
 
-/// What the scene of the bundle `change` left names and where, read among the files of `reader`:
-/// what it named in `before`, each where its node stands now, and what the nodes the change made
-/// or changed name. The lines are those of the scene as it was last written.
-pub(crate) fn scene_references(
-    reader: &FolderReader,
-    before: &[Reference],
-    change: &SceneChange,
-) -> Option<Vec<Reference>> {
-    let SceneChanges { moves, touched, .. } = &change.changes;
-    let is_touched = |at: &NodePath| touched.iter().any(|touched| at.starts_with(touched));
-    let stands = before.iter().filter_map(|reference| {
-        let (node, within) = node_of(&reference.pointer)?;
-        let now = follow_through(moves, &node).filter(|now| !is_touched(now))?;
-        Some((now, within, reference))
-    });
-    let mut named: Vec<(NodePath, Reference)> = stands
-        .map(|(now, within, reference)| {
-            let pointer = format!("{}{within}", pointer_of(&now));
-            let reference = Reference {
-                pointer,
-                ..reference.clone()
-            };
-            (now, reference)
-        })
-        .collect();
-    let file = scene_file(&change.bundle);
-    let put = put_in(change)?.to_string();
-    for reference in systems::registry().references(reader, &file, &put) {
-        let (mut at, within) = node_of(&reference.pointer)?;
-        let mut now = touched.get(at.first().copied()?)?.clone();
-        now.extend(at.drain(1..));
-        let pointer = format!("{}{within}", pointer_of(&now));
-        named.push((
-            now,
-            Reference {
-                pointer,
-                ..reference
-            },
-        ));
-    }
-    named.sort_by(|(a, _), (b, _)| a.cmp(b));
-    Some(named.into_iter().map(|(_, reference)| reference).collect())
-}
-
 /// The node the place at `pointer` of a scene is in, and what of the pointer lies within the node.
-pub(super) fn node_of(pointer: &str) -> Option<(NodePath, &str)> {
+pub(crate) fn node_of(pointer: &str) -> Option<(NodePath, &str)> {
     let mut path = NodePath::new();
     let mut rest = pointer;
     loop {
@@ -271,7 +223,7 @@ pub(super) fn node_of(pointer: &str) -> Option<(NodePath, &str)> {
 }
 
 /// The nodes `change` made or changed, in the order of their places, as a scene file writes them.
-fn put_in(change: &SceneChange) -> Option<serde_json::Value> {
+pub(crate) fn put_in(change: &SceneChange) -> Option<serde_json::Value> {
     let nodes = change.changes.touched.iter();
     let nodes = nodes.filter_map(|path| node_at(change.scene.nodes(), path).cloned());
     json_of(change, nodes.collect())
@@ -296,7 +248,7 @@ fn json_of(change: &SceneChange, nodes: Vec<SceneNode>) -> Option<serde_json::Va
 /// there is read again, as `named` tells what its scene names, and a saved group's scene whole.
 pub(crate) fn read_among<'n>(
     scene: SceneBundle,
-    named: impl FnOnce() -> Option<Cow<'n, [Reference]>>,
+    named: impl FnOnce() -> Option<Vec<(String, &'n Reference)>>,
     (was, now): (&FolderReader, &FolderReader),
 ) -> Option<SceneBundle> {
     if was.scope().same_ids(now.scope()) {
@@ -307,12 +259,12 @@ pub(crate) fn read_among<'n>(
     }
     let apart = was.scope().numbered_apart(now.scope());
     let named = named()?;
-    let naming = named.iter().filter(|reference| match reference.kind {
+    let naming = named.iter().filter(|(_, reference)| match reference.kind {
         LeafKind::Row(table) => apart.contains(&(table, reference.value.clone())),
         _ => false,
     });
     let naming: BTreeSet<NodePath> = naming
-        .filter_map(|reference| Some(node_of(&reference.pointer)?.0))
+        .filter_map(|(pointer, _)| Some(node_of(pointer)?.0))
         .collect();
     if naming.is_empty() {
         return Some(scene);

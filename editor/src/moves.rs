@@ -208,13 +208,13 @@ pub(crate) fn point_there(editor: &mut Editor) {
 fn repoint_named(editor: &mut Editor, moved: &[MovedOutside]) -> Result<(), String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let usages = project.usages_now();
-    let named: Vec<(&ContentUsage, String, String)> = moved
+    let named: Vec<(ContentUsage, String, String)> = moved
         .iter()
         .flat_map(|step| {
             usages
                 .of_content(&step.from)
                 .iter()
-                .chain(usages.of_media(&step.from))
+                .chain(usages.of_media(&step.from).iter())
                 .map(|usage| (usage, step.from.clone(), step.to.clone()))
         })
         .collect();
@@ -342,13 +342,13 @@ fn moved_folder(step: &MovedOutside, index: &FolderIndex) -> Option<(String, Str
 fn rewrite_named(
     project: &Project,
     edit: &mut ContentEdit,
-    named: &[(&ContentUsage, String, String)],
+    named: &[(ContentUsage, String, String)],
 ) -> Result<(), String> {
     let renames: BTreeMap<String, String> = named
         .iter()
         .map(|(_, from, to)| (from.clone(), to.clone()))
         .collect();
-    let usages = named.iter().map(|(usage, ..)| *usage);
+    let usages = named.iter().map(|(usage, ..)| usage);
     rewrite_renamed(project, edit, usages, &renames)
 }
 
@@ -416,7 +416,7 @@ pub(crate) fn rewrite_renamed<'u>(
 fn rewrite_models(
     project: &Project,
     edit: &mut ContentEdit,
-    named: &[(&ContentUsage, String, String)],
+    named: &[(ContentUsage, String, String)],
     moves: &[PathMove],
 ) {
     let lands = |path: &str| {
@@ -502,10 +502,7 @@ pub fn renamed(path: &str, name: &str) -> String {
 }
 
 /// Every reference to a path that moves, with that path and where it lands.
-fn named_inside<'u>(
-    usages: &'u ContentUsages,
-    moves: &[PathMove],
-) -> Vec<(&'u ContentUsage, String, String)> {
+fn named_inside(usages: &ContentUsages, moves: &[PathMove]) -> Vec<(ContentUsage, String, String)> {
     let mut named = Vec::new();
     for (path, uses) in usages.content().chain(usages.media()) {
         if let Some(to) = moves.iter().find_map(|step| step.moved(path)) {

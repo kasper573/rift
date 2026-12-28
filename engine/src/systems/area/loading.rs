@@ -14,7 +14,7 @@ use super::laid_scene::LaidScene;
 use super::recheck::{AreasRechecked, Rechecked};
 use super::scene::scene_file;
 use super::shaped::AreaBefore;
-use super::skies::{check_modules, follow_things};
+use super::skies::{check_modules, check_skies, follow_scenes, follow_things};
 use super::sources::region_defs;
 use super::standing::{
     AreaStanding, Areas, SceneToStand, StandingArea, Stood, loaded, placed, stand_from_ground,
@@ -166,6 +166,7 @@ fn build_all_off(loading: &mut Loading, off: &OffFrame) {
     let mut rechecked: Vec<Rechecked> = areas.iter().map(|_| Rechecked::Whole).collect();
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
     let mut sky = SkyTable::default();
+    follow_scenes(loading, &content, &mut sky);
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let path = id.path(&content);
         let Some(laid) = areas[id.index()].laid.clone() else {
@@ -179,7 +180,7 @@ fn build_all_off(loading: &mut Loading, off: &OffFrame) {
         let mut scene = SceneToStand::of(&laid, before.as_ref().and(last));
         stand_from_ground(def.heights.whole(off), &mut scene.modules);
         let modules = &scene.modules;
-        let found = check_modules(&content, SceneOf::Area(id), modules, &mut sky);
+        let found = check_modules(&content, SceneOf::Area(id), modules);
         for (file, error) in found {
             if reported.insert((file.clone(), error.pointer.clone())) {
                 loading.json_error(&file, &error.pointer, error.problem);
@@ -215,7 +216,6 @@ fn build_all_off(loading: &mut Loading, off: &OffFrame) {
                 fault.expected,
             );
         }
-        area.warps = said::warps_of(&content, id);
         check_placed(&content, id, &modules, &mut check);
         check_laid(&ground, &area, &modules, &mut check);
         let again = Rechecked::of(loading, &content, id, def, &modules);
@@ -249,8 +249,9 @@ fn build_all_off(loading: &mut Loading, off: &OffFrame) {
     }
     for (id, _) in loading.rows::<GroupDef>(&content) {
         let alone = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut Vec::new());
-        let laid = check_modules(&content, SceneOf::Group(id), &alone.modules, &mut sky);
-        for (file, error) in laid {
+        let made = check_modules(&content, SceneOf::Group(id), &alone.modules);
+        let followed = check_skies(&content, SceneOf::Group(id), &alone.modules, &mut sky);
+        for (file, error) in made.into_iter().chain(followed) {
             if reported.insert((file.clone(), error.pointer.clone())) {
                 loading.json_error(&file, &error.pointer, error.problem);
             }

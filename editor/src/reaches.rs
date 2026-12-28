@@ -113,9 +113,11 @@ pub(crate) fn quest_parties(project: &Project, path: &str) -> [Vec<String>; 2] {
             .places_naming(path)
             .into_iter()
             .filter(|usage| usage.pointer.contains(&within))
-            .filter_map(|usage| content_holding(&usage.file))
-            .filter(|thing| unfinished.contains(thing))
-            .map(|thing| called(project, thing));
+            .filter_map(|usage| {
+                let thing = content_holding(&usage.file)?;
+                let is_unfinished = unfinished.contains(thing);
+                is_unfinished.then(|| called(project, thing))
+            });
         let mut parties: Vec<String> = whole.chain(written).collect();
         let mut seen = HashSet::new();
         parties.retain(|party| seen.insert(party.clone()));

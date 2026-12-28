@@ -2,9 +2,11 @@ use rayon::prelude::*;
 
 use super::area_def::AreaDef;
 use super::checks::module_pointer;
+use super::laid_scene::ModuleKey;
 use super::recheck::AreasRechecked;
+use super::said::{warps, warps_at};
 use super::scene::scene_file;
-use super::standing::{Area, loaded, placed, warping_objects};
+use super::standing::{Area, loaded, module_keys, placed};
 use super::{LaidModule, Place, character_select};
 use crate::core::chunk::CHUNK_SIDE;
 use crate::core::content::{Content, ContentProblem};
@@ -39,9 +41,9 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
         };
         let walk = area.walk();
         let modules = placed(content, id);
-        let mut entrances: Vec<(Option<u32>, Rect<Meters>)> = warping_objects(content, id)
+        let mut entrances: Vec<(Option<ModuleKey>, Rect<Meters>)> = warps(content, id)
             .into_iter()
-            .map(|(index, object)| (Some(index), object.shape.bounds()))
+            .map(|(key, warp)| (Some(key), warp.shape.bounds()))
             .collect();
         if spawn.area == id {
             entrances.push((None, Rect::new(spawn.at, Size::zero())));
@@ -52,7 +54,8 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
         let several = entrances.len() > 1;
         let scene = scene_file(id.path(content));
         let mut asked: Vec<Asked> = Vec::new();
-        for (index, placed) in modules.iter().enumerate() {
+        let keyed = module_keys(content, id).iter().zip(modules);
+        for (index, (key, placed)) in keyed.enumerate() {
             let site =
                 |field: &str| IslandSite::Scene(scene.clone(), module_pointer(placed, field));
             let (site, what, place, except) = match &placed.module {
@@ -77,16 +80,13 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
                     }
                 }
                 LaidModule::Object(object)
-                    if several
-                        && entrances
-                            .iter()
-                            .any(|(warp, _)| *warp == Some(index as u32)) =>
+                    if several && entrances.iter().any(|(warp, _)| warp.as_ref() == Some(key)) =>
                 {
                     (
                         site(""),
                         object.display_name(index as u32),
                         AskedPlace::Within(object.shape.bounds()),
-                        Some(Some(index as u32)),
+                        Some(Some(*key)),
                     )
                 }
                 _ => continue,
@@ -124,7 +124,7 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
                     let out = reached.leaves()
                         || entrances
                             .iter()
-                            .filter(|(index, _)| Some(*index) != asked.except)
+                            .filter(|(warp, _)| Some(*warp) != asked.except)
                             .any(|(_, bounds)| reached.touches(&walk, *bounds));
                     (out, reached)
                 };
@@ -171,7 +171,7 @@ struct Asked {
     what: String,
     place: AskedPlace,
     /// The entrance it is, which leads nowhere else from it.
-    except: Option<Option<u32>>,
+    except: Option<Option<ModuleKey>>,
 }
 
 /// Where a place a check asks about lies: at a point, or at the first ground within bounds.
@@ -199,7 +199,7 @@ pub fn standable(content: &Content, place: Place) -> Option<Place> {
     let at =
         area.walk_on(place.storey, false)
             .nearest_where(place.at, area.bodies.spacing(), |at| {
-                !area.warps.iter().any(|warp| warp.shape.covers(at))
+                !warps_at(content, place.area, at)
             })?;
     Some(Place { at, ..place })
 }
@@ -226,7 +226,7 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
     let problem = |rule: &'static str, found: String| {
         let nearest = walk
             .nearest_where(place.at, area.bodies.spacing(), |at| {
-                !area.warps.iter().any(|warp| warp.shape.covers(at))
+                !warps_at(content, place.area, at)
             })
             .map(describe_point);
         ContentProblem::new(
@@ -242,15 +242,15 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
             format!("{key} {}", describe_point(place.at)),
         ));
     }
-    for (index, object) in warping_objects(content, place.area) {
-        if object.shape.covers(place.at) {
+    for (_, warp) in warps(content, place.area) {
+        if warp.shape.covers(place.at) {
             return Err(problem(
                 "in a warp object",
                 format!(
                     "{key} {}, {} inside object {}",
                     place.at.x,
                     place.at.y,
-                    object.display_name(index)
+                    warp.called()
                 ),
             ));
         }

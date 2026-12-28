@@ -333,8 +333,8 @@ fn runs_as(cx: &FormCx, path: &str) -> Option<RunnerKind> {
         (BodyDef::TABLE, at) if at == field!(BodyDef, ridden) => Some(MOUNT_RUNNER),
         (RoutineDef::TABLE, "") => {
             let users = cx.usages.of_content(cx.row_key.as_deref()?);
-            let mut kinds = users.iter().map(|usage| {
-                let table = table_of(&usage.file)?;
+            let mut kinds = users.files().map(|file| {
+                let table = table_of(file)?;
                 RunnerKind::named(table)
             });
             let first = kinds.next()??;

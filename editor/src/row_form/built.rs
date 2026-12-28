@@ -160,8 +160,8 @@ fn pictured(content: &Content, path: &str) -> Option<Pictured> {
 fn made_of(editor: &mut Editor, ui: &mut Ui, key: &str) -> Option<String> {
     let project = editor.project.as_ref()?;
     let mut things: Vec<String> = Vec::new();
-    for usage in project.usages.of_content(key) {
-        let thing = content_holding(&usage.file).filter(|thing| {
+    for file in project.usages.of_content(key).files() {
+        let thing = content_holding(file).filter(|thing| {
             let shows = [
                 PropDef::TABLE,
                 WallDef::TABLE,

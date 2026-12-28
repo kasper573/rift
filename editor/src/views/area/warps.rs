@@ -558,14 +558,14 @@ fn warp_back(editor: &Editor, frame: &AreaSnapshot, node: &str) -> Result<Conten
     let there_def =
         (project.read_so_far::<AreaDef>(&there_path)).ok_or_else(|| doesnt_read(&there_path))?;
     let private = there_def.private.is_some();
-    let here = (content.by_path::<AreaDef>(&frame.bundle))
-        .and_then(|here| area::loaded(&content, here))
-        .ok_or_else(|| doesnt_read(&frame.bundle))?;
+    let here_now = content.by_path::<AreaDef>(&frame.bundle);
+    let here_now = here_now.ok_or_else(|| doesnt_read(&frame.bundle))?;
+    let here = area::loaded(&content, here_now).ok_or_else(|| doesnt_read(&frame.bundle))?;
     let sends = ObjectShape::Outlines(place.outlines.clone().into());
     let back = here
         .walk()
         .nearest_where(bounds.center(), here.bodies.spacing(), |at| {
-            !sends.covers(at) && !here.warps.iter().any(|warp| warp.shape.covers(at))
+            !sends.covers(at) && !area::warps_at(&content, here_now, at)
         })
         .ok_or("No ground to walk on outside the warp to come back to")?;
     let here_name = frame.called(&frame.bundle);

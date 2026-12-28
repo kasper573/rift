@@ -326,14 +326,14 @@ impl Bringing {
             from,
             scenes,
         } = self;
-        let (named, scenes_named) = named.followed(&reader, &files, &scenes_done);
+        let named = named.followed(&reader, &files, &scenes_done);
         let mut area_work = AreaWork::default();
         let (game, staged) = match from {
             Some(BroughtFrom::Before(mut before)) => {
                 let was = before.held.content.clone();
                 let held = &before.held;
                 let game = (&held.content, &held.behind);
-                let rows = scene_rows(game, (&held.files, &files), &scenes_done, &scenes_named);
+                let rows = scene_rows(game, (&held.files, &files), &scenes_done, &named.usages);
                 before.read.extend(rows);
                 let mut held = before.followed(&reader, files, off);
                 let in_sight = scenes.iter();

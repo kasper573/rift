@@ -12,11 +12,12 @@ use editor::views::area::nodes;
 use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, default_file, fields_file};
 use engine::core::ground::RainMap;
 use engine::systems::area::AreaDef;
+use engine::systems::area::scene::SceneNode;
 use engine::systems::messages::MESSAGES_FILE;
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::EditorSaved;
 use serde_json::{Value, json};
-use testkit::{Game, chain, held_otherwise, one_of_each, path, script, told};
+use testkit::{Game, YARD, chain, held_otherwise, one_of_each, path, script, told};
 use ui::egui::{Key, Modifiers};
 use ui::field::FieldState;
 
@@ -1485,4 +1486,86 @@ fn an_act_goes_by_the_names_things_go_by_and_is_never_told_of() {
     support::settled(&mut editor);
     editor.tell_of_load();
     assert_eq!(editor.messages.newest(), None);
+}
+
+/// What names a thing is told of an area's scene as its nodes come, go and move about, and that is
+/// what the game opened anew tells of it.
+#[test]
+fn what_a_scene_names_is_told_as_the_game_opened_anew_tells_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(one_of_each(), &scratch);
+    let yard = path("area", YARD);
+    let at = |pointer: &str| pointer.to_owned();
+    type Act = Box<dyn Fn(&mut nodes::SceneTree)>;
+    let acts: [(&str, Act); 7] = [
+        ("one goes", Box::new(move |tree| tree.remove(&[at("/1")]))),
+        (
+            "one is doubled",
+            Box::new(move |tree| _ = tree.duplicate(&[at("/0")], SceneNode::clone)),
+        ),
+        (
+            "some are grouped",
+            Box::new(move |tree| _ = tree.group(&[at("/2"), at("/4")], "Held")),
+        ),
+        (
+            "one is put in the group",
+            Box::new(move |tree| {
+                let group = held_in(tree);
+                _ = tree.move_nodes(&[at("/0")], &group, &nodes::Landing::First);
+            }),
+        ),
+        (
+            "one within it goes",
+            Box::new(move |tree| {
+                let group = held_in(tree);
+                tree.remove(&[format!("{group}/children/1")]);
+            }),
+        ),
+        (
+            "one moves up",
+            Box::new(move |tree| tree.reorder(&[at("/3")], -1)),
+        ),
+        (
+            "the group comes apart",
+            Box::new(move |tree| {
+                let group = held_in(tree);
+                tree.ungroup(&[group]);
+            }),
+        ),
+    ];
+    let told_alike = |editor: &mut Editor, what: &str| {
+        support::written(editor);
+        let held = names_told(support::followed(editor));
+        let mut anew = support::reopen(&scratch);
+        assert_eq!(held, names_told(support::settled(&mut anew)), "{what}");
+    };
+    for (what, act) in &acts {
+        let changed = nodes::change_scene(&mut editor, &yard, |scene| {
+            nodes::restructure(scene, act);
+            Some((*what).to_owned())
+        });
+        assert!(changed, "{what}");
+        told_alike(&mut editor, what);
+    }
+    for _ in &acts {
+        editor.undo();
+    }
+    told_alike(&mut editor, "all of it is taken back");
+}
+
+/// Where the scene's one group of nodes is.
+fn held_in(tree: &nodes::SceneTree) -> String {
+    let mut nodes = tree.nodes().iter();
+    let group = nodes.position(|node| matches!(node, SceneNode::Group(_)));
+    format!("/{}", group.expect("a group"))
+}
+
+/// Every place that names anything, by what it names.
+fn names_told(project: &Project) -> Vec<(String, String, String)> {
+    let usages = project.usages.content().chain(project.usages.media());
+    let told = usages.flat_map(|(named, uses)| {
+        uses.iter()
+            .map(|usage| (named.to_owned(), usage.file, usage.pointer))
+    });
+    told.collect()
 }

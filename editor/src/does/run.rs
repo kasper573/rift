@@ -70,8 +70,8 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
         }
         let project = editor.project.as_ref()?;
         let mut users: Vec<RunOwner> = Vec::new();
-        for usage in project.usages.of_content(key) {
-            let user = table_of(&usage.file).and_then(|table| owns(table, &usage.file));
+        for file in project.usages.of_content(key).files() {
+            let user = table_of(file).and_then(|table| owns(table, file));
             users.extend(user.filter(|user| !users.contains(user)));
         }
         Some((users, Some(fields_file(key))))

@@ -62,9 +62,8 @@ pub fn staged(me: &Playtest, staging: Staging) {
 
 /// Where the warps out of `from` lead.
 pub fn warps_from(content: &Content, from: area::AreaId) -> impl Iterator<Item = Place> + '_ {
-    area::warp::warp_objects(content, from)
-        .iter()
-        .map(|warp| warp.to)
+    let warps = area::warps(content, from).into_iter();
+    warps.map(|(_, warp)| warp.to)
 }
 
 /// The legs of a walk from `from` to `to` along a short walk there, each no longer than the
@@ -109,7 +108,7 @@ pub fn legs(content: &Content, from: Place, to: Pos<Meters>) -> Vec<Pos<Meters>>
 
 /// Open ground a few steps from the first warp out of `area`, where a walk into it starts.
 pub fn beside_warp(content: &Content, area: area::AreaId) -> Option<Place> {
-    let warp = area::warp::warp_objects(content, area).first()?;
+    let (_, warp) = area::warps(content, area).into_iter().next()?;
     let middle = warp.shape.center();
     let ground = area::load(content, area).walk();
     let at = (0..8).find_map(|step| {

@@ -89,7 +89,7 @@ fn stops(project: &Project, key: &str) -> Vec<QuestStop> {
     let quests = project.reader();
     for quest in quests.scope().paths_named(QuestDef::TABLE) {
         let mut asked = project.places_naming(quest).into_iter();
-        if quest != key && asked.any(|usage| asks_for(usage) && usage.file == key) {
+        if quest != key && asked.any(|usage| asks_for(&usage) && usage.file == key) {
             add(QuestStop {
                 at: PagePlace {
                     file: quest.clone(),

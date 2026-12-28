@@ -32,8 +32,12 @@ impl UnusedContent {
         let mut used_assets: BTreeSet<&str> = BTreeSet::new();
         for (row, uses) in usages.content() {
             // A text that names a thing leads nobody to it.
-            for usage in uses.iter().filter(|usage| usage.in_text.is_none()) {
-                match content_holding(&usage.file) {
+            let outright = uses
+                .references()
+                .filter(|(_, named)| named.in_text.is_none());
+            let files: BTreeSet<&str> = outright.map(|(file, _)| file).collect();
+            for file in files {
+                match content_holding(file) {
                     Some(reader) => {
                         names.entry(reader).or_default().insert(row);
                         named_by.entry(row).or_default().insert(reader);
@@ -44,8 +48,8 @@ impl UnusedContent {
         }
         let mut asset_readers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (path, uses) in usages.media() {
-            for usage in uses {
-                match content_holding(&usage.file) {
+            for file in uses.files() {
+                match content_holding(file) {
                     Some(reader) => asset_readers.entry(reader).or_default().push(path),
                     None => {
                         used_assets.insert(path);

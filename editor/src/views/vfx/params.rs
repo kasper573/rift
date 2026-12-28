@@ -256,7 +256,7 @@ fn wherever_set(
     edit: &mut ContentEdit,
     change: impl Fn(&mut Map<String, Value>),
 ) {
-    for usage in project.usages_now().of_content(key) {
+    for usage in project.usages_now().of_content(key).iter() {
         let Some((holder, named_at)) = usage.pointer.rsplit_once('/') else {
             continue;
         };

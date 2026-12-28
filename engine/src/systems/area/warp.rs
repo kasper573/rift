@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::object::Entered;
 use super::transition::Crossing;
-use super::{AreaId, AreaTag, ObjectShape, Warps};
+use super::{AreaTag, ObjectShape, Warps};
 use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, Vocabulary};
@@ -27,14 +27,22 @@ use crate::systems::{WorldArea, area_instance, dialogue, held_ground, mount, mov
 /// An object that surely takes whoever steps onto it to `to`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WarpObject {
-    pub name: String,
+    pub name: Option<String>,
+    /// What players read it is called, where they do.
+    pub title: Option<String>,
     pub shape: ObjectShape,
     pub to: Place,
 }
 
-/// The warps of `area` of `content`.
-pub fn warp_objects(content: &Content, area: AreaId) -> &[WarpObject] {
-    &super::load(content, area).warps
+impl WarpObject {
+    /// What a designer is told it is called.
+    pub fn called(&self) -> String {
+        let called = self.name.as_ref().or(self.title.as_ref());
+        called.cloned().unwrap_or_else(|| {
+            let at = self.shape.center();
+            format!("the warp at {}, {}", at.x, at.y)
+        })
+    }
 }
 
 /// Where an object surely takes whoever steps onto it, if it is a warp.

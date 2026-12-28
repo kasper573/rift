@@ -65,12 +65,12 @@ impl UsedMemories {
     pub fn of(project: &Project, page: &str) -> UsedMemories {
         let mut used: HashMap<String, MemoryUse> = HashMap::new();
         for file in project.files.files_of(page) {
-            for reference in project.usages.of_file(&file) {
+            for (pointer, reference) in project.usages.of_file(&file) {
                 if !matches!(reference.kind, LeafKind::Row(MemoryDef::TABLE)) {
                     continue;
                 }
                 let found = used.entry(reference.value.clone()).or_default();
-                if is_set_at(&reference.pointer) {
+                if is_set_at(&pointer) {
                     found.sets += 1;
                 } else {
                     found.reads += 1;

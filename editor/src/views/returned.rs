@@ -191,9 +191,9 @@ pub(crate) fn cards_of_named(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let unfinished = project.unfinished.iter().map(|error| error.file.as_str());
     let known = unfinished.chain(editor.views.returned.paths());
     let named = |path: &&str| {
-        let usages = project.usages.of_media(path).iter();
-        let things = usages.map(|usage| content_holding(&usage.file).unwrap_or(&usage.file));
-        things.into_iter().any(|thing| thing == key)
+        let files = project.usages.of_media(path).files();
+        let mut things = files.map(|file| content_holding(file).unwrap_or(file));
+        things.any(|thing| thing == key)
     };
     let models: BTreeSet<String> = known.filter(named).map(str::to_owned).collect();
     for model in models {

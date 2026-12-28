@@ -1,6 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine::core::content::id::LeafKind;
@@ -10,10 +9,15 @@ use engine::core::content::{
     AssetKind, FolderReader, Reference, ThingRef, references_in, with_references,
 };
 use engine::systems::registry;
-use imbl::OrdMap;
+use imbl::{OrdMap, OrdSet};
 use rayon::prelude::*;
 use serde_json::Value;
 
+mod names;
+
+use names::{FileNames, NamedPlace, PlaceInFile};
+
+use crate::project::scene_files::{SceneChange, scene_file};
 use crate::project::{FileBytes, FileStamp, ProjectFiles};
 use crate::rules;
 
@@ -102,7 +106,7 @@ impl ContentUsage {
 pub struct ContentUsages {
     content: Places,
     media: Places,
-    by_file: OrdMap<String, Arc<[Reference]>>,
+    by_file: OrdMap<String, FileNames>,
     /// The version of each file its references were read from.
     read_from: OrdMap<String, FileStamp>,
     /// What each file of JSON held as its references were read from it, which the disk may not hold
@@ -115,11 +119,14 @@ pub struct ContentUsages {
     naming: u64,
 }
 
-/// Where each path is named, in the order of the files that do.
-type Places = OrdMap<String, Arc<Vec<ContentUsage>>>;
+/// Where each path is named.
+type Places = OrdMap<String, NamingFiles>;
+
+/// Where each file that names a path does.
+type NamingFiles = OrdMap<String, OrdSet<PlaceInFile>>;
 
 /// A path something names, and whether it is one of media.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Named {
     media: bool,
     path: String,
@@ -128,15 +135,77 @@ struct Named {
 impl Named {
     /// What `reference` names, by what it goes by among the usages.
     fn by(reference: &Reference) -> Named {
+        Named::of(reference.kind, &reference.value)
+    }
+
+    fn of(kind: LeafKind, value: &str) -> Named {
         // A word may be a row of several tables, so a row goes by its place among them.
-        let path = match row_of(reference) {
-            Some(table) => rules::path_of(table, &reference.value),
-            None => reference.value.clone(),
+        let path = match row_among(kind) {
+            Some(table) => rules::path_of(table, value),
+            None => value.to_owned(),
         };
         Named {
-            media: matches!(reference.kind, LeafKind::Asset | LeafKind::Folder),
+            media: matches!(kind, LeafKind::Asset | LeafKind::Folder),
             path,
         }
+    }
+}
+
+/// Where a path is named, in the order of the files that do.
+#[derive(Clone, Copy)]
+pub struct PathUses<'u> {
+    usages: &'u ContentUsages,
+    files: Option<&'u NamingFiles>,
+}
+
+impl<'u> PathUses<'u> {
+    pub fn len(self) -> usize {
+        self.places_by_file().map(|(_, places)| places.len()).sum()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.files.is_none_or(OrdMap::is_empty)
+    }
+
+    /// The files that name it, each once.
+    pub fn files(self) -> impl Iterator<Item = &'u str> {
+        self.places_by_file().map(|(file, _)| file.as_str())
+    }
+
+    /// What names it, with the file that holds it, as it was read there. Where in the file that is,
+    /// [`PathUses::iter`] tells.
+    pub fn references(self) -> impl Iterator<Item = (&'u str, &'u Reference)> {
+        self.found()
+            .map(|(file, _, _, reference)| (file.as_str(), reference))
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = ContentUsage> + use<'u> {
+        self.found()
+            .map(|(file, names, part, reference)| ContentUsage {
+                file: file.clone(),
+                pointer: names.pointer(part, reference),
+                key: reference.key,
+                row_of: row_of(reference),
+                in_text: reference.in_text.clone(),
+            })
+    }
+
+    fn found(
+        self,
+    ) -> impl Iterator<Item = (&'u String, &'u FileNames, usize, &'u Reference)> + use<'u> {
+        self.places_by_file().flat_map(move |(file, places)| {
+            let names = self.usages.by_file.get(file).into_iter();
+            names.flat_map(move |names| {
+                places.iter().filter_map(move |place| {
+                    let (part, reference) = names.at(place)?;
+                    Some((file, names, part, reference))
+                })
+            })
+        })
+    }
+
+    fn places_by_file(self) -> impl Iterator<Item = (&'u String, &'u OrdSet<PlaceInFile>)> {
+        self.files.into_iter().flatten()
     }
 }
 
@@ -148,7 +217,7 @@ struct ReadFile {
     /// What a file of JSON held; none for a model, as only JSON is put back from here, and all the
     /// models of a game together are large.
     held: Option<FileBytes>,
-    references: Arc<[Reference]>,
+    names: FileNames,
 }
 
 impl ReadFile {
@@ -158,18 +227,17 @@ impl ReadFile {
         path: &str,
         (stamp, bytes): (FileStamp, FileBytes),
     ) -> Option<ReadFile> {
-        let (references, held): (Arc<[Reference]>, _) = if is_model(path) {
-            (pictures_of(path, &bytes).into(), None)
+        let (references, held) = if is_model(path) {
+            (pictures_of(path, &bytes), None)
         } else {
             let text = std::str::from_utf8(&bytes).ok()?;
-            let read = registry().references(reader, path, text).into();
-            (read, Some(bytes))
+            (registry().references(reader, path, text), Some(bytes))
         };
         Some(ReadFile {
             file: path.to_owned(),
             stamp,
             held,
-            references,
+            names: FileNames::of(path, references),
         })
     }
 }
@@ -190,11 +258,11 @@ impl ContentUsages {
                 let unchanged = last.filter(|last| last.read_from.get(*path) == Some(&stamp));
                 let held = unchanged.and_then(|last| last.held.get(*path)).cloned();
                 match unchanged.and_then(|last| last.by_file.get(*path)) {
-                    Some(references) => Some(ReadFile {
+                    Some(names) => Some(ReadFile {
                         file: (*path).clone(),
                         stamp,
                         held,
-                        references: references.clone(),
+                        names: names.clone(),
                     }),
                     None => {
                         let bytes = held.or_else(|| files.get(path))?;
@@ -209,43 +277,38 @@ impl ContentUsages {
         let naming = last.filter(alike).map(|last| last.naming);
         let mut usages = ContentUsages {
             paths_revision: files.paths_revision(),
-            naming: naming.unwrap_or_else(new_naming),
             ..ContentUsages::default()
         };
         for read in parsed {
             let file = read.file.clone();
             usages.put(&file, Some(read));
         }
+        usages.naming = naming.unwrap_or_else(new_naming);
         usages
     }
 
     /// These usages with what `files` hold at `changed` read in place of what stood there: none
-    /// where that names all it did where it did. What `told` tells a file names isn't read from it: an
-    /// area's scene is yet to be written until something asks for its bytes.
-    pub fn following(
+    /// where that names all it did where it did.
+    pub fn following<'f>(
         &self,
         reader: &FolderReader,
         files: &ProjectFiles,
-        changed: &[String],
-        told: impl Fn(&str) -> Option<Arc<[Reference]>>,
+        changed: impl Iterator<Item = &'f String>,
     ) -> Option<ContentUsages> {
         let read = |file: &str| {
             let stamp = files.stamp_of(file)?;
-            match told(file) {
-                Some(references) => Some(ReadFile {
-                    file: file.to_owned(),
-                    stamp,
-                    held: None,
-                    references,
-                }),
-                None => ReadFile::of(reader, file, (stamp, files.get(file)?)),
-            }
+            ReadFile::of(reader, file, (stamp, files.get(file)?))
         };
-        let changed = changed.iter().filter(|file| names_any(file));
+        let changed = changed.filter(|file| names_any(file));
         let read = changed.map(|file| (file, read(file)));
         let differs = |(file, read): &(&String, Option<ReadFile>)| {
-            let names = read.as_ref().map_or(&[][..], |read| &*read.references);
-            self.of_file(file) != names
+            let was = self
+                .by_file
+                .get(*file)
+                .into_iter()
+                .flat_map(FileNames::iter);
+            let is = read.iter().flat_map(|read| read.names.iter());
+            !was.eq(is)
         };
         let read: Vec<(&String, Option<ReadFile>)> = read.filter(differs).collect();
         if read.is_empty() {
@@ -256,11 +319,34 @@ impl ContentUsages {
             ..self.clone()
         };
         for (file, read) in read {
-            if !read.as_ref().is_some_and(|read| self.names_alike(read)) {
-                usages.naming = new_naming();
-            }
             usages.put(file, read);
         }
+        Some(usages)
+    }
+
+    /// These usages once `change` was done to its scene, which left its file as the version `stamp`,
+    /// read among the files of `reader`: none where these don't hold the scene as it was before that.
+    /// The lines are those of the scene as it was last written.
+    pub(crate) fn after_scene(
+        &self,
+        reader: &FolderReader,
+        change: &SceneChange,
+        stamp: Option<FileStamp>,
+    ) -> Option<ContentUsages> {
+        let file = scene_file(&change.bundle);
+        let mut names = match self.by_file.get(&file) {
+            Some(names) => names.clone(),
+            None => FileNames::of(&file, Vec::new()),
+        };
+        let (went, came) = names.change(reader, change)?;
+        let mut usages = self.clone();
+        usages.replace_places(&file, went, came);
+        usages.held.remove(&file);
+        match stamp {
+            Some(stamp) => usages.read_from.insert(file.clone(), stamp),
+            None => usages.read_from.remove(&file),
+        };
+        usages.by_file.insert(file, names);
         Some(usages)
     }
 
@@ -273,11 +359,11 @@ impl ContentUsages {
         let mut usages = self.clone();
         for file in files {
             let read = other.by_file.get(file).zip(other.read_from.get(file));
-            let read = read.map(|(references, stamp)| ReadFile {
+            let read = read.map(|(names, stamp)| ReadFile {
                 file: file.clone(),
                 stamp: *stamp,
                 held: other.held.get(file).cloned(),
-                references: references.clone(),
+                names: names.clone(),
             });
             usages.put(file, read);
         }
@@ -287,7 +373,7 @@ impl ContentUsages {
     /// Whether `read` names what its file did when these were read.
     fn names_alike(&self, read: &ReadFile) -> bool {
         let before = self.by_file.get(&read.file);
-        before.is_some_and(|before| named(before) == named(&read.references))
+        before.is_some_and(|before| before.named() == read.names.named())
     }
 
     /// Holds `read` as what `file` names in place of what it named before, or that it names
@@ -295,45 +381,58 @@ impl ContentUsages {
     fn put(&mut self, file: &str, read: Option<ReadFile>) {
         self.read_from.remove(file);
         self.held.remove(file);
-        let mut named: BTreeMap<Named, Vec<ContentUsage>> = BTreeMap::new();
-        let before = self.by_file.remove(file);
-        for reference in before.iter().flat_map(|references| references.iter()) {
-            named.entry(Named::by(reference)).or_default();
-        }
+        let went = self.by_file.remove(file);
+        let went = went.iter().flat_map(FileNames::places).collect();
+        let came = read.iter().flat_map(|read| read.names.places()).collect();
+        self.replace_places(file, went, came);
         if let Some(read) = read {
-            for reference in read.references.iter() {
-                let usage = ContentUsage {
-                    file: file.to_owned(),
-                    pointer: reference.pointer.clone(),
-                    key: reference.key,
-                    row_of: row_of(reference),
-                    in_text: reference.in_text.clone(),
-                };
-                named.entry(Named::by(reference)).or_default().push(usage);
-            }
             if let Some(held) = read.held {
                 self.held.insert(file.to_owned(), held);
             }
             self.read_from.insert(file.to_owned(), read.stamp);
-            self.by_file.insert(file.to_owned(), read.references);
+            self.by_file.insert(file.to_owned(), read.names);
         }
-        for (Named { media, path }, usages) in named {
-            let named = if media {
-                &mut self.media
-            } else {
-                &mut self.content
-            };
-            let places = named.entry(path.clone()).or_default();
-            let from = places.partition_point(|place| *place.file < *file);
-            let to = places.partition_point(|place| *place.file <= *file);
-            if places[from..to] == usages[..] {
+    }
+
+    /// Has `file` name what it does at the places that `came` in place of those that `went`.
+    fn replace_places(&mut self, file: &str, went: Vec<NamedPlace>, came: Vec<NamedPlace>) {
+        let went: BTreeSet<NamedPlace> = went.into_iter().collect();
+        let came: BTreeSet<NamedPlace> = came.into_iter().collect();
+        let mut names_otherwise = false;
+        // What came first, so what is named before and after is named all along.
+        for (named, place) in came.difference(&went) {
+            let files = self.places_mut(named.media).entry(named.path.clone());
+            let places = files.or_default().entry(file.to_owned()).or_default();
+            names_otherwise |= places.is_empty();
+            places.insert(*place);
+        }
+        for (named, place) in went.difference(&came) {
+            let all = self.places_mut(named.media);
+            let Some(files) = all.get_mut(&named.path) else {
                 continue;
-            }
-            let places = Arc::make_mut(places);
-            places.splice(from..to, usages);
+            };
+            let Some(places) = files.get_mut(file) else {
+                continue;
+            };
+            places.remove(place);
             if places.is_empty() {
-                named.remove(&path);
+                files.remove(file);
+                names_otherwise = true;
             }
+            if files.is_empty() {
+                all.remove(&named.path);
+            }
+        }
+        if names_otherwise {
+            self.naming = new_naming();
+        }
+    }
+
+    fn places_mut(&mut self, media: bool) -> &mut Places {
+        if media {
+            &mut self.media
+        } else {
+            &mut self.content
         }
     }
 
@@ -348,35 +447,66 @@ impl ContentUsages {
         self.naming == other.naming && self.paths_revision == other.paths_revision
     }
 
-    /// What `file` names, in the order it does.
-    pub(crate) fn of_file(&self, file: &str) -> &[Reference] {
-        self.by_file
-            .get(file)
-            .map_or(&[], |references| &**references)
+    /// What `file` names, each at its pointer in the file, in the order it does.
+    pub(crate) fn of_file(&self, file: &str) -> impl Iterator<Item = (String, &Reference)> {
+        let names = self.by_file.get(file).into_iter();
+        names.flat_map(FileNames::iter)
+    }
+
+    /// Whether `file` names `value`, of `kind`, outright rather than in a text.
+    pub(crate) fn names(&self, file: &str, kind: LeafKind, value: &str) -> bool {
+        self.in_file(file, &Named::of(kind, value))
+            .any(|now| now.kind == kind && now.in_text.is_none())
+    }
+
+    /// Whether a text of `file` tells of `thing`.
+    pub(crate) fn tells_of(&self, file: &str, thing: &ThingRef) -> bool {
+        let named = Named {
+            media: false,
+            path: thing.path.clone(),
+        };
+        self.in_file(file, &named)
+            .any(|now| now.in_text.as_ref() == Some(thing))
+    }
+
+    /// Every place in `file` that names `named`.
+    fn in_file(&self, file: &str, named: &Named) -> impl Iterator<Item = &Reference> {
+        let all = if named.media {
+            &self.media
+        } else {
+            &self.content
+        };
+        let places = all.get(&named.path).and_then(|files| files.get(file));
+        let names = self.by_file.get(file);
+        let places = places.into_iter().flatten();
+        places.filter_map(move |place| Some(names?.at(place)?.1))
     }
 
     /// Every content file named anywhere, by its path, with where it is named.
-    pub fn content(&self) -> impl Iterator<Item = (&str, &[ContentUsage])> {
-        self.content
-            .iter()
-            .map(|(path, usages)| (path.as_str(), usages.as_slice()))
+    pub fn content(&self) -> impl Iterator<Item = (&str, PathUses<'_>)> {
+        let content = self.content.iter();
+        content.map(|(path, files)| (path.as_str(), self.uses(Some(files))))
     }
 
     /// Every media path named anywhere, a file's or a folder's, with where it is named.
-    pub fn media(&self) -> impl Iterator<Item = (&str, &[ContentUsage])> {
-        self.media
-            .iter()
-            .map(|(path, usages)| (path.as_str(), usages.as_slice()))
+    pub fn media(&self) -> impl Iterator<Item = (&str, PathUses<'_>)> {
+        let media = self.media.iter();
+        media.map(|(path, files)| (path.as_str(), self.uses(Some(files))))
     }
 
-    pub(crate) fn of_content(&self, path: &str) -> &[ContentUsage] {
-        self.content
-            .get(path)
-            .map_or(&[], |places| places.as_slice())
+    pub(crate) fn of_content(&self, path: &str) -> PathUses<'_> {
+        self.uses(self.content.get(path))
     }
 
-    pub(crate) fn of_media(&self, path: &str) -> &[ContentUsage] {
-        self.media.get(path).map_or(&[], |places| places.as_slice())
+    pub(crate) fn of_media(&self, path: &str) -> PathUses<'_> {
+        self.uses(self.media.get(path))
+    }
+
+    fn uses<'u>(&'u self, files: Option<&'u NamingFiles>) -> PathUses<'u> {
+        PathUses {
+            usages: self,
+            files,
+        }
     }
 
     /// Every place that names the thing or the file at `path` from outside it, of `files`.
@@ -384,8 +514,11 @@ impl ContentUsages {
         &'u self,
         path: &'p str,
         files: &'p ProjectFiles,
-    ) -> impl Iterator<Item = &'u ContentUsage> {
-        let named = self.of_content(path).iter().chain(self.of_media(path));
+    ) -> impl Iterator<Item = ContentUsage> + use<'u, 'p> {
+        let named = self
+            .of_content(path)
+            .iter()
+            .chain(self.of_media(path).iter());
         named.filter(move |usage| !files.is_file_of(path, &usage.file))
     }
 }
@@ -407,7 +540,11 @@ fn names_any(path: &str) -> bool {
 
 /// The table the row `reference` names is of, where it names one.
 fn row_of(reference: &Reference) -> Option<&'static str> {
-    match reference.kind {
+    row_among(reference.kind)
+}
+
+fn row_among(kind: LeafKind) -> Option<&'static str> {
+    match kind {
         LeafKind::Row(table) if rules::lists(table) => Some(table),
         _ => None,
     }
@@ -429,19 +566,6 @@ fn pictures_of(model: &str, bytes: &[u8]) -> Vec<Reference> {
             in_text: None,
             line: 0,
             column: 0,
-        })
-        .collect()
-}
-
-/// What `references` name: each file or media path, once however often.
-fn named(references: &[Reference]) -> BTreeSet<(bool, &str)> {
-    references
-        .iter()
-        .map(|reference| {
-            (
-                matches!(reference.kind, LeafKind::Asset),
-                reference.value.as_str(),
-            )
         })
         .collect()
 }

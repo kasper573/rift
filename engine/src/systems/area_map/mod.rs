@@ -304,8 +304,9 @@ pub fn marks(world: &mut World, viewer: Entity) -> Vec<MapMark> {
             ..mark
         })
         .collect();
-    let ways: Vec<MapMark> = area::warp::warp_objects(&content, area)
-        .iter()
+    let ways: Vec<MapMark> = area::warps(&content, area)
+        .into_iter()
+        .map(|(_, warp)| warp)
         .filter(|object| object.to.area != area)
         .map(|object| {
             let to = Whereabouts::at(&content, object.to.area, object.to.at);

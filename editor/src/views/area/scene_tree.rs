@@ -1516,7 +1516,7 @@ fn rename_in_texts(
     bundle: &str,
     (from, to): (&str, &str),
 ) {
-    for usage in project.usages_now().of_content(bundle) {
+    for usage in project.usages_now().of_content(bundle).iter() {
         let named = usage
             .in_text
             .as_ref()

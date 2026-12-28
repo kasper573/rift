@@ -2,10 +2,11 @@
 //! the job that brings the game along; one that goes by the names itself before that job is done has
 //! them read where it stands.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, PoisonError};
 
-use engine::core::content::{Content, FolderReader, Reference, WholeRow, fields_file};
+use engine::core::content::{Content, FolderReader, WholeRow, fields_file};
 
 use super::files::{FileStamp, FilesStep};
 use super::scene_files::{self, SceneChange, keeps_area_scene, scene_file};
@@ -32,36 +33,41 @@ pub(super) struct SceneDone {
     step: FilesStep,
 }
 
-/// What each scene names, by its file.
-pub(super) type ScenesNaming = BTreeMap<String, Arc<[Reference]>>;
-
 impl NamedFiles {
-    /// These as `files` hold them, which `reader` reads, and what the scenes only the changes `done`
-    /// led to name: told by what each named and what was changed in it, as reading all of it again
-    /// tells.
+    /// These as `files` hold them, which `reader` reads. A scene only the changes `done` led to is told
+    /// by what it named and what was changed in it, as reading all of it again tells.
     pub fn followed(
         &self,
         reader: &FolderReader,
         files: &ProjectFiles,
         done: &[SceneDone],
-    ) -> (NamedFiles, ScenesNaming) {
-        let mut scenes = ScenesNaming::new();
+    ) -> NamedFiles {
+        let mut usages = Cow::Borrowed(&*self.usages);
+        let mut scenes = HashSet::new();
         for (file, changes) in led_there(done, &self.files, files) {
-            let mut named: Arc<[Reference]> = self.usages.of_file(&file).into();
-            let told = changes.iter().try_for_each(|change| {
-                named = scene_files::scene_references(reader, &named, change)?.into();
-                Some(())
-            });
-            scenes.extend(told.map(|()| (file, named)));
+            let stamp = files.stamp_of(&file);
+            let told = changes
+                .iter()
+                .try_fold(usages.as_ref().clone(), |named, change| {
+                    named.after_scene(reader, change, stamp)
+                });
+            if let Some(told) = told {
+                scenes.insert(file);
+                usages = Cow::Owned(told);
+            }
         }
         let changed = files.changed_since(&self.files);
-        let told = |file: &str| scenes.get(file).cloned();
-        let usages = self.usages.following(reader, files, &changed, told);
-        let named = NamedFiles {
+        let changed = changed.iter().filter(|file| !scenes.contains(*file));
+        if let Some(read) = usages.following(reader, files, changed) {
+            usages = Cow::Owned(read);
+        }
+        NamedFiles {
             files: files.clone(),
-            usages: usages.map_or_else(|| self.usages.clone(), Arc::new),
-        };
-        (named, scenes)
+            usages: match usages {
+                Cow::Borrowed(_) => self.usages.clone(),
+                Cow::Owned(usages) => Arc::new(usages),
+            },
+        }
     }
 }
 
@@ -79,7 +85,7 @@ impl Project {
             return read.usages.clone();
         }
         let from = self.latest_named(read.take());
-        let (now, _) = from.followed(&self.reader(), &self.files, &self.scenes_done);
+        let now = from.followed(&self.reader(), &self.files, &self.scenes_done);
         read.insert(now).usages.clone()
     }
 
@@ -156,12 +162,12 @@ impl Project {
 
 /// The rows of the areas that only the changes `done` lead to from what `content` holds, the game of
 /// the files `were` but for those left `behind`, to how `files` hold them: each as the last of them
-/// left it, with what it names, its scene naming `scenes`.
+/// left it, with what it names, as `named` tells of its scene.
 pub(super) fn scene_rows(
     (content, behind): (&Content, &BTreeSet<String>),
     (were, files): (&ProjectFiles, &ProjectFiles),
     done: &[SceneDone],
-    scenes: &ScenesNaming,
+    named: &ContentUsages,
 ) -> Vec<WholeRow> {
     let rows = led_there(done, were, files).into_iter();
     let rows = rows.filter_map(|(file, changes)| {
@@ -171,10 +177,9 @@ pub(super) fn scene_rows(
         if is_behind || files.stamp_of(&rest) != were.stamp_of(&rest) {
             return None;
         }
-        let now = scenes.get(&file)?;
         let mut names = content.row_names(&last.bundle)?;
         for change in changes {
-            names = Arc::new(scene_files::scene_names(&names, change, now)?);
+            names = Arc::new(scene_files::scene_names(&names, change, named)?);
         }
         Some(WholeRow {
             read: scene_files::scene_read(last),

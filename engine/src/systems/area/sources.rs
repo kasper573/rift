@@ -312,7 +312,6 @@ pub(super) fn build_area(
     ));
     let snap_surfaces = parts.field::<SnapSurfaces>().clone();
     let area = Area {
-        warps: Vec::new(),
         size: ground.size.meters(),
         max_slope: ground.steepest_walk,
         bodies,

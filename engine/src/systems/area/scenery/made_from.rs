@@ -120,7 +120,6 @@ impl<'a> SceneryParts<'a> {
             fields: _,
             walk_cap: _,
             modules: _,
-            warps: _,
             parts: _,
         } = area;
         SceneryParts {

@@ -96,7 +96,8 @@ impl SkyCondition {
             .collect())
     }
 
-    fn answering(&self, content: &Content) -> Result<Eval, ScriptFault> {
+    /// What answers it under any sky, or what keeps it from being answered.
+    pub fn answering(&self, content: &Content) -> Result<SkyAnswer, ScriptFault> {
         let tree = self.lowered(content)?;
         let (_, given) = Compiler::standalone(content).typed(&tree)?;
         let want = [ValueType::Boolean, ValueType::Number]
@@ -106,7 +107,8 @@ impl SkyCondition {
                 let expected = format!("a yes or no, or a share from 0 to 1, not {}", given.said());
                 ScriptFault::new("wrong type", expected)
             })?;
-        Compiler::standalone(content).expr(&tree, want)
+        let answer = Compiler::standalone(content).expr(&tree, want)?;
+        Ok(SkyAnswer(Arc::new(answer)))
     }
 }
 
@@ -156,9 +158,19 @@ pub struct Sky {
 /// content loads, so however many lights or sounds follow one condition, it is kept once.
 #[derive(Clone, Default)]
 pub struct SkyTable {
-    answers: OrdMap<Arc<str>, Arc<Eval>>,
+    answers: OrdMap<Arc<str>, SkyAnswer>,
     /// What couldn't be answered, which it may be once what it names is otherwise.
     unanswered: OrdMap<Arc<str>, SkyCondition>,
+}
+
+/// What answers a sky condition. What it does no comparison can tell, so one compiled again is another.
+#[derive(Clone)]
+pub struct SkyAnswer(Arc<Eval>);
+
+impl PartialEq for SkyAnswer {
+    fn eq(&self, other: &SkyAnswer) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl BuiltOfRows for SkyTable {
@@ -177,8 +189,7 @@ impl SkyTable {
         }
         match when.answering(content) {
             Ok(answer) => {
-                self.unanswered.remove(&when.text);
-                self.answers.insert(when.text.clone(), Arc::new(answer));
+                self.take_in(when, answer);
                 Ok(())
             }
             Err(fault) => {
@@ -186,6 +197,12 @@ impl SkyTable {
                 Err(fault)
             }
         }
+    }
+
+    /// Has `answer` be what answers `when`.
+    pub fn take_in(&mut self, when: &SkyCondition, answer: SkyAnswer) {
+        self.unanswered.remove(&when.text);
+        self.answers.insert(when.text.clone(), answer);
     }
 
     /// Asks again what couldn't be answered.
@@ -406,8 +423,8 @@ fn daylight(world: &World) -> Option<&DayCycle> {
         .as_ref()
 }
 
-fn share_of(answer: &Eval, world: &World) -> f32 {
-    match answer(world, &FlowCx::nobody()) {
+fn share_of(answer: &SkyAnswer, world: &World) -> f32 {
+    match (answer.0)(world, &FlowCx::nobody()) {
         Value::Bool(holds) => f32::from(u8::from(holds)),
         Value::Num(share) => share.clamp(0.0, 1.0) as f32,
         _ => 0.0,

@@ -470,7 +470,7 @@ fn plan_deletion(
         }
         Some(to) => {
             let renames = gone.iter().map(|gone| (gone.clone(), to.to_owned()));
-            let usages = usages.iter().copied();
+            let usages = usages.iter();
             moves::rewrite_renamed(project, &mut edit, usages, &renames.collect())
                 .map_err(|reason| Refused::told(&reason))?;
         }
@@ -505,7 +505,7 @@ fn named_from_outside<'u>(
     project: &'u Project,
     usages: &'u ContentUsages,
     gone: &'u [String],
-) -> Vec<&'u ContentUsage> {
+) -> Vec<ContentUsage> {
     let own: HashSet<String> = gone
         .iter()
         .flat_map(|path| project.files.files_of(path))

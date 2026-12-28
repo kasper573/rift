@@ -86,12 +86,12 @@ fn naming<'u>(
     project: &'u Project,
     usages: &'u ContentUsages,
     path: &'u str,
-) -> Vec<(String, Vec<&'u ContentUsage>)> {
+) -> Vec<(String, Vec<ContentUsage>)> {
     let usages = usages.outside_of(path, &project.files).filter(|usage| {
         let thing = content_holding(&usage.file).unwrap_or(&usage.file);
         table_of(thing) == Some(AreaDef::TABLE) && scene_kept_in(&usage.file).is_none()
     });
-    let usages: Vec<&ContentUsage> = usages.collect();
+    let usages: Vec<ContentUsage> = usages.collect();
     let mut areas = project.names_of(AreaDef::TABLE);
     areas.sort();
     areas
@@ -99,7 +99,7 @@ fn naming<'u>(
         .filter_map(|area| {
             let laid = project.laid_json(&area)?;
             let names = |usage: &&ContentUsage| usage.named_in(&laid).as_deref() == Some(path);
-            let named: Vec<_> = usages.iter().copied().filter(names).collect();
+            let named: Vec<_> = usages.iter().filter(names).cloned().collect();
             (!named.is_empty()).then_some((area, named))
         })
         .collect()

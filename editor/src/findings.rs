@@ -379,15 +379,13 @@ fn thing_among(
     }
     let file = error.file.as_str();
     let named_by = || {
-        let naming = usages.of_media(file).first();
+        let naming = usages.of_media(file).files().next();
         naming.filter(|_| weighs == Weighs::Hint)
     };
     match content_holding(file) {
         Some(thing) => thing.to_owned(),
         None => match named_by() {
-            Some(usage) => content_holding(&usage.file)
-                .unwrap_or(&usage.file)
-                .to_owned(),
+            Some(naming) => content_holding(naming).unwrap_or(naming).to_owned(),
             None => file.to_owned(),
         },
     }

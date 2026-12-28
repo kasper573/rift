@@ -4,16 +4,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::group::Flattened;
-use super::object::ObjectDef;
 use super::prop::PropPlacement;
 use super::scene::scene_file;
 use super::{
     AreaDef, AreaId, HEIGHT, LIQUID, LIQUID_MAP, LaidModule, PAINT, RAIN, WARMTH, placed,
-    tile_alike, warping_among, warping_objects,
+    tile_alike, warps,
 };
-use crate::core::content::{
-    Content, ContentFile, ContentScope, FileHash, FileHashes, Loading, PartSpec, with_content,
-};
+use crate::core::content::{Content, ContentFile, FileHash, FileHashes, Loading, PartSpec};
 use crate::core::ground::{GroundGrid, GroundValue, TileKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
@@ -160,9 +157,7 @@ fn differing(
     let ground = ground_differing(before, def, hashes);
     let mut scene = Vec::new();
     if scene_differs {
-        if written(earlier, warping_objects(earlier, was))
-            != written(content, warping_among(content, id, modules))
-        {
+        if warps_written(earlier, was) != warps_written(content, id) {
             return None;
         }
         scene = modules_differing((earlier, placed(earlier, was)), (content, modules));
@@ -277,16 +272,15 @@ fn written_modules<'a>(
         .collect()
 }
 
-/// `objects` as they are written, ids as the paths they name, in order.
-fn written(content: &Content, objects: Vec<(u32, &ObjectDef)>) -> Vec<String> {
-    let (mut written, _): (Vec<String>, _) = with_content(ContentScope::of(content), || {
-        objects
-            .iter()
-            .map(|(_, object)| serde_json::to_string(object).unwrap_or_default())
-            .collect()
+/// Where the warps of `area` stand and where they lead, told alike by whatever content holds them.
+fn warps_written(content: &Content, area: AreaId) -> Vec<String> {
+    let warps = warps(content, area).into_iter().map(|(_, warp)| {
+        let to = (warp.to.area.path(content), warp.to.stands());
+        format!("{:?} to {to:?}", warp.shape)
     });
-    written.sort();
-    written
+    let mut warps: Vec<String> = warps.collect();
+    warps.sort();
+    warps
 }
 
 /// The ground `module` lies on, where the rules of an area read it and what lies near it: none

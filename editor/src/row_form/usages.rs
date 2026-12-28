@@ -71,9 +71,9 @@ pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
         count: 1,
     });
     let mut groups: Vec<FieldUsages> = users.collect();
-    let named = project
-        .places_naming(path)
-        .into_iter()
+    let named = project.places_naming(path);
+    let named = named
+        .iter()
         .map(|usage| (&usage.file, &usage.pointer, None));
     let reaches = project.reached_by_kind(path);
     let reached = reaches

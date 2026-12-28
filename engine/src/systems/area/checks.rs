@@ -1,8 +1,10 @@
 use super::area_def::{AreaDef, HEIGHT, LIQUID};
+use super::laid_scene::ModuleKey;
 use super::reached::{describe_point, walk_reach};
 use super::recheck::Rechecked;
+use super::said::warps;
 use super::shaped::Ground;
-use super::standing::{Area, warping_objects};
+use super::standing::{Area, module_keys};
 use super::{AreaId, AreaReads, Flattened, LaidModule, ObjectDef, ObjectShape, WalkQuestion, walk};
 use crate::core::content::{Content, ContentProblem, Loading, RowCheck, fields_file};
 use crate::core::ground::{GroundSize, MAX_TERRAINS, TileKey};
@@ -167,14 +169,6 @@ pub(super) fn check_bounds(
     }
 }
 
-/// The area's warps, each with its display name.
-fn named_warps(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef, String)> {
-    warping_objects(content, area)
-        .into_iter()
-        .map(|(index, object)| (index, object, object.display_name(index)))
-        .collect()
-}
-
 pub(super) fn check_placed(
     content: &Content,
     id: AreaId,
@@ -199,19 +193,26 @@ pub(super) fn check_placed(
             seen_residents.push(resident.npc);
         }
     }
-    let warps = named_warps(content, id);
-    for (index, (object_index, object, name)) in warps.iter().enumerate() {
-        for (_, other, other_name) in &warps[index + 1..] {
-            if object.shape.overlaps(&other.shape) {
+    let warps = warps(content, id);
+    for (index, (key, warp)) in warps.iter().enumerate() {
+        for (_, other) in &warps[index + 1..] {
+            if warp.shape.overlaps(&other.shape) {
                 check.error(
-                    module_pointer(&modules[*object_index as usize], ""),
+                    warp_pointer(content, id, modules, *key),
                     "warp objects overlap",
-                    format!("{name} and {other_name}"),
+                    format!("{} and {}", warp.called(), other.called()),
                     "warp objects that never overlap",
                 );
             }
         }
     }
+}
+
+/// Where the scene of `area` lays its warp that goes by `key`.
+fn warp_pointer(content: &Content, area: AreaId, modules: &[Flattened], key: ModuleKey) -> String {
+    let mut keyed = module_keys(content, area).iter().zip(modules);
+    let module = keyed.find(|(of, _)| **of == key);
+    module.map_or_else(String::new, |(_, module)| module_pointer(module, ""))
 }
 
 /// What the scene could not lay on the area's ground, each told at the module that lays it.
@@ -309,12 +310,12 @@ pub(super) fn check_footing(
     again: &Rechecked,
     check: &mut RowCheck,
 ) {
-    let warps = named_warps(content, id);
+    let warps = warps(content, id);
     let in_warp = |at: Pos<Meters>| {
         warps
             .iter()
-            .find(|(_, object, _)| object.shape.covers(at))
-            .map(|(_, _, name)| name.clone())
+            .find(|(_, warp)| warp.shape.covers(at))
+            .map(|(_, warp)| warp.called())
     };
     let nearest_ground = |at: Pos<Meters>| area.walk().nearest(at).map(describe_point);
     let beside = |object: &ObjectDef| {
@@ -353,7 +354,7 @@ pub(super) fn check_footing(
         }
         _ => None,
     };
-    let ground_of = |object: &ObjectDef| match &object.shape {
+    let ground_of = |shape: &ObjectShape| match shape {
         ObjectShape::Point(at) => WalkQuestion::Walkable(*at),
         shape => WalkQuestion::Covers {
             bounds: shape.bounds(),
@@ -363,7 +364,7 @@ pub(super) fn check_footing(
     let questions: Vec<WalkQuestion> = modules
         .iter()
         .filter_map(footing)
-        .chain(warps.iter().map(|(_, object, _)| ground_of(object)))
+        .chain(warps.iter().map(|(_, warp)| ground_of(&warp.shape)))
         .collect();
     let near = walk_reach(area);
     let asked: Vec<bool> = questions
@@ -457,12 +458,12 @@ pub(super) fn check_footing(
             _ => {}
         }
     }
-    for ((object_index, _, name), covered) in warps.iter().zip(answered) {
+    for ((key, warp), covered) in warps.iter().zip(answered) {
         if !covered {
             check.flaw(
-                module_pointer(&modules[*object_index as usize], ""),
+                warp_pointer(content, id, modules, *key),
                 "warp object has no ground",
-                name.clone(),
+                warp.called(),
                 "a warp object covering some walkable ground",
             );
         }

@@ -588,7 +588,7 @@ impl Laid {
                     })
                     .collect::<io::Result<Vec<_>>>()?,
             )?,
-            warps: named(area.warps.iter().map(|warp| {
+            warps: named(area::warps(content, id).into_iter().map(|(_, warp)| {
                 let to = Warp {
                     stands: (&warp.shape).into(),
                     to: warp.to.area.path(content).to_owned(),
@@ -596,7 +596,10 @@ impl Laid {
                     storey: warp.to.storey,
                 };
                 let stands = place(warp.shape.center());
-                (format!("{} at {stands}", warp.name), to)
+                (
+                    format!("{} at {stands}", warp.name.as_deref().unwrap_or_default()),
+                    to,
+                )
             }))?,
             residents: named(
                 placed

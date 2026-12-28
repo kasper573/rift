@@ -121,6 +121,11 @@ impl ScriptSite {
         }
     }
 
+    /// What is at `within`, a pointer from here on.
+    pub fn beneath(&self, within: &str) -> ScriptSite {
+        self.with_pointer(format!("{}{within}", self.pointer))
+    }
+
     pub(super) fn with_pointer(&self, pointer: String) -> ScriptSite {
         ScriptSite {
             file: self.file.clone(),

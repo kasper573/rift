@@ -1,5 +1,5 @@
-//! What the things of an area's scene do, compiled a module at a time and kept for as long as neither
-//! the module nor anything its script reads is otherwise.
+//! What the things of an area's scene do and the sky they follow, compiled a module at a time and kept
+//! for as long as neither the module nor anything it names is otherwise.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -8,6 +8,7 @@ use super::group::{Flattened, SceneOf};
 use super::laid_scene::{AreaModules, LaidScene, ModuleKey};
 use super::prop::{PropDef, PropId};
 use super::scene::scene_file;
+use super::skies::FollowedSky;
 use super::standing::{AreaWork, Areas, standing};
 use super::warp::{self, WarpObject};
 use super::{AreaDef, AreaId, LaidModule, ObjectDef, StandsOn};
@@ -31,7 +32,8 @@ static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
         .setting::<SaidIn>()
         .part::<BoundScript>()
         .part::<KeptByPlace>()
-        .part::<RefusedScript>()
+        .part::<FollowedSky>()
+        .part::<RefusedInScene>()
         .part::<StoodWarp>()
 });
 
@@ -51,7 +53,7 @@ impl BuiltOfRows for AreasSaid {
         let said = content.ids::<AreaDef>().filter_map(|area| {
             let scripts = &self.of(area)?.scripts;
             let bound = scripts.every::<BoundScript>().len();
-            let refused = scripts.every::<RefusedScript>().len();
+            let refused = scripts.every::<RefusedInScene>().len();
             let warps = scripts.every::<StoodWarp>().into_iter();
             let warps: Vec<&WarpObject> = warps.map(|(_, warp)| &warp.0).collect();
             let told = format!("{bound} scripts, {refused} faults, {warps:?}");
@@ -75,20 +77,25 @@ pub(super) fn work_since(content: &Content, was: &Content, area: AreaId) -> Opti
     again.then(|| now.scripts.work().clone())
 }
 
-/// The objects of `area` that surely take whoever steps onto them somewhere, in the scene's order.
-pub(super) fn warps(content: &Content, area: AreaId) -> Vec<(ModuleKey, &WarpObject)> {
-    let said = content.try_built::<AreasSaid>();
-    let scripts = said.and_then(|said| Some(&*said.of(area)?.scripts));
-    let warps = scripts.map_or_else(Vec::new, PartSet::every::<StoodWarp>);
-    warps
-        .into_iter()
-        .map(|(key, warp)| (key.node, &warp.0))
-        .collect()
+/// What the scene of `area` does, by its modules.
+pub(super) fn scripts_of(content: &Content, area: AreaId) -> Option<&Arc<PartSet<AreaModules>>> {
+    Some(&content.try_built::<AreasSaid>()?.of(area)?.scripts)
 }
 
-pub(super) fn warps_of(content: &Content, area: AreaId) -> Vec<WarpObject> {
-    let warps = warps(content, area).into_iter();
-    warps.map(|(_, warp)| warp.clone()).collect()
+/// The objects of `area` that surely take whoever steps onto them somewhere, in the scene's order.
+pub fn warps(content: &Content, area: AreaId) -> Vec<(ModuleKey, &WarpObject)> {
+    let warps = scripts_of(content, area).map_or_else(Vec::new, |said| said.every::<StoodWarp>());
+    let warps = warps.into_iter();
+    warps.map(|(key, warp)| (key.node, &warp.0)).collect()
+}
+
+/// Whether a warp of `area` takes whoever steps to `at`.
+pub fn warps_at(content: &Content, area: AreaId, at: Pos<Meters>) -> bool {
+    let near = |said: &Arc<PartSet<AreaModules>>| {
+        let near = said.near::<StoodWarp>(Rect::new(at, Size::zero()));
+        near.iter().any(|(_, warp)| warp.0.shape.covers(at))
+    };
+    scripts_of(content, area).is_some_and(near)
 }
 
 /// Compiles what the scenes do that may do otherwise than it is compiled in `bind`, and tells what
@@ -125,7 +132,7 @@ pub(super) fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, of
             bind.forget_row(AreaDef::TABLE, id.raw());
         }
         keep(bind, id, PartsChange::between(was, &scripts), &scripts);
-        for (_, refused) in scripts.every::<RefusedScript>() {
+        for (_, refused) in scripts.every::<RefusedInScene>() {
             // What a prop says wrongly is told of the prop, once.
             let of_unsound = refused.look.is_some_and(|look| {
                 let sound = sound.get_or_insert_with(|| -> HashSet<PropId> {
@@ -338,18 +345,18 @@ impl ScenePart<AreaModules> for KeptByPlace {
 
 /// Something a script of the scene says that can't be.
 #[derive(PartialEq)]
-struct RefusedScript {
+struct RefusedInScene {
     look: Option<PropId>,
     site: ScriptSite,
     problem: ContentProblem,
 }
 
-impl ScenePart<AreaModules> for RefusedScript {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<RefusedScript> {
+impl ScenePart<AreaModules> for RefusedInScene {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<RefusedInScene> {
         let bound = asking.own::<BoundScript>().iter();
         let refused = bound.flat_map(|script| {
             let refused = script.bound.refused.iter();
-            refused.map(|(site, problem)| RefusedScript {
+            refused.map(|(site, problem)| RefusedInScene {
                 look: script.look,
                 site: site.clone(),
                 problem: problem.clone(),
@@ -357,7 +364,17 @@ impl ScenePart<AreaModules> for RefusedScript {
         });
         let kept = asking.own::<KeptByPlace>().iter();
         let alike = kept.filter_map(|kept| kept_as_another(module, kept, asking));
-        refused.chain(alike).collect()
+        let followed = asking.own::<FollowedSky>().iter();
+        let skies = followed.filter_map(|followed| {
+            let (field, problem) = followed.refused(asking.content(), module)?;
+            let (key, area) = (asking.node()?, asking.setting::<SaidIn>().0);
+            Some(RefusedInScene {
+                look: None,
+                site: site_of(module, key, area, asking.content()).beneath(field),
+                problem,
+            })
+        });
+        refused.chain(alike).chain(skies).collect()
     }
 }
 
@@ -367,14 +384,14 @@ fn kept_as_another(
     module: &Flattened,
     kept: &KeptByPlace,
     asking: &Asking<AreaModules>,
-) -> Option<RefusedScript> {
+) -> Option<RefusedInScene> {
     let key = asking.node()?;
     let near = asking.near::<KeptByPlace>(kept.covers()?);
     let (first, _) = near.iter().find(|(_, other)| other.told == kept.told)?;
     let LaidModule::Object(object) = &module.module else {
         return None;
     };
-    (first.node != key).then(|| RefusedScript {
+    (first.node != key).then(|| RefusedInScene {
         look: None,
         site: site_of(module, key, asking.setting::<SaidIn>().0, asking.content()),
         problem: ContentProblem::new(
@@ -393,7 +410,7 @@ fn kept_as_another(
 
 /// An object whose script surely takes whoever steps onto it somewhere.
 #[derive(PartialEq)]
-struct StoodWarp(WarpObject);
+pub(super) struct StoodWarp(pub WarpObject);
 
 impl ScenePart<AreaModules> for StoodWarp {
     fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodWarp> {
@@ -403,11 +420,16 @@ impl ScenePart<AreaModules> for StoodWarp {
         let bound = asking.own::<BoundScript>().iter();
         let warps = bound.filter_map(|script| {
             Some(StoodWarp(WarpObject {
-                name: object.name.clone().unwrap_or_default(),
+                name: object.name.clone(),
+                title: object.title().map(str::to_owned),
                 shape: object.shape.clone(),
                 to: warp::warp_of(&script.bound.does.as_ref()?.procedures)?,
             }))
         });
         warps.collect()
+    }
+
+    fn covers(&self) -> Option<Rect<Meters>> {
+        Some(self.0.shape.bounds())
     }
 }

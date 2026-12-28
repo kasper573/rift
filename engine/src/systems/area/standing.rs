@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
@@ -14,7 +14,7 @@ use super::stood_things::{StoodModule, TakenGround};
 use super::{
     AreaId, AreaLight, AreaWalk, Flattened, LaidModule, ObjectDef, Place, PointLightDef, PropId,
     PropPlacement, SnapSurfaces, StrewClearing, TerrainId, WalkLayer, WalksHeld, WeatherDef, said,
-    scenery, storey, walk, warp,
+    scenery, storey, walk,
 };
 use crate::core::aged::AgedHold;
 use crate::core::audio::playback::SfxId;
@@ -117,12 +117,7 @@ impl AreaStanding {
             stand_on_ground(content, def, scene, before.as_ref(), off)
         });
         let (placed, area) = match stood {
-            Some(Stood {
-                mut area, placed, ..
-            }) => {
-                area.warps = said::warps_of(content, id);
-                (placed, Some(Arc::new(area)))
-            }
+            Some(Stood { area, placed, .. }) => (placed, Some(Arc::new(area))),
             None => (laid.modules.clone(), None),
         };
         Some(AreaStanding::of(StandingArea {
@@ -304,32 +299,6 @@ pub fn npcs(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
         })
 }
 
-/// The objects of `area` its scripts make warps, each with its index among the area's laid
-/// modules.
-pub fn warping_objects(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef)> {
-    warping_among(content, area, laid(content, area))
-}
-
-/// The objects among `modules`, those of `area`, its scripts make warps, each with its index: for
-/// the checks that run before the area stands.
-pub(super) fn warping_among<'m>(
-    content: &'m Content,
-    area: AreaId,
-    modules: &'m [Flattened],
-) -> Vec<(u32, &'m ObjectDef)> {
-    let warps = said::warps(content, area).into_iter();
-    let warps: HashSet<ModuleKey> = warps.map(|(key, _)| key).collect();
-    let keyed = module_keys(content, area).iter().zip(modules);
-    keyed
-        .enumerate()
-        .filter(|(_, (key, _))| warps.contains(*key))
-        .filter_map(|(index, (_, placed))| match &placed.module {
-            LaidModule::Object(object) => Some((index as u32, object)),
-            _ => None,
-        })
-        .collect()
-}
-
 /// A part of a prop's footprint where it stands, with the placement it came from: its model's
 /// top then says how high it stands over any spot of it.
 #[derive(Clone, Debug, PartialEq)]
@@ -471,8 +440,6 @@ pub struct Area {
     pub(super) walk_cap: Meters,
     /// Its placed modules, in their order.
     pub(super) modules: Vec<ModuleKey>,
-    /// Its warps, as its scripts say once the game has loaded.
-    pub warps: Vec<warp::WarpObject>,
     /// All of it that is worked out a module at a time.
     pub parts: PartSet<AreaModules>,
 }
