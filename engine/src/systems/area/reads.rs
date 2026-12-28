@@ -1,10 +1,24 @@
 //! What lies and what is stood on at a place of an area, read by one of the doors to its ground:
 //! at hand on a frame, whole off it.
 
+use bevy_ecs::world::World;
+use bevy_math::{Vec3, Vec3Swizzles};
+
+use super::area_def::REGION_READS;
 use super::sky::SkyOver;
-use super::*;
-use crate::core::ground::{HeightReads, LiquidReads};
+use super::standing::{Area, LiquidLying};
+use super::{ClimateRegion, PropPlacement, ReachEnd, RegionClimate, WeatherRegion, rain, walk};
+use crate::core::audio::playback::SfxId;
+use crate::core::content::Content;
+use crate::core::geometry::inside_outline;
+use crate::core::ground::{HeightReads, LiquidReads, StoodOn, TileKey, UpperFloor};
+use crate::core::math::{Offset, Pos, Rect, Size};
+use crate::core::render::world::gpu::arena::Housed;
+use crate::core::units::{
+    CellPos, Celsius, Degrees, GridDims, GroundCell, MeterSize, Meters, Storey, StoreyPos,
+};
 use crate::core::work::{NoFrames, OffFrame, wait_for};
+use crate::systems::liquid::Footing;
 use crate::systems::population::{LivedGround, Population};
 
 /// An area read a point at a time, through the door to its ground its reader took:
