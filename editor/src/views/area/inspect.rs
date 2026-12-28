@@ -916,12 +916,10 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
             editor.warn(error);
         }
     }
-    if group {
-        let ids = super::AreaSnapshot::for_view(editor, view_key)
-            .map(|snapshot| snapshot.selected_in_order(editor))
-            .unwrap_or_default();
-        editor.views.area.view_mut(view_key).scene.queued =
-            Some(scene_tree::SceneAction::Group(ids));
+    if group && let Some(snapshot) = super::AreaSnapshot::for_view(editor, view_key) {
+        let nodes = snapshot.selected_in_order(editor);
+        let action = scene_tree::SceneAction::Group(nodes);
+        super::panel::act(editor, view_key, &snapshot, action);
     }
     for action in out.actions {
         if let Some(snapshot) = super::AreaSnapshot::for_bundle(editor, &bundle) {

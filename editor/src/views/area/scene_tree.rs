@@ -71,43 +71,6 @@ pub enum SceneAction {
 }
 
 impl SceneAction {
-    /// Has the rows it is about go where `follow` has them. Gives whether any is left.
-    pub(super) fn follow(&mut self, follow: &dyn Fn(&str) -> Option<String>) -> bool {
-        match self {
-            SceneAction::Rename(row)
-            | SceneAction::Open(row)
-            | SceneAction::OpenSavedGroup(row)
-            | SceneAction::Unpack(row)
-            | SceneAction::ReturnWarp(row) => match follow(row) {
-                Some(now) => {
-                    *row = now;
-                    true
-                }
-                None => false,
-            },
-            SceneAction::GoTo(rows)
-            | SceneAction::MoveTo(rows)
-            | SceneAction::Group(rows)
-            | SceneAction::Ungroup(rows)
-            | SceneAction::Hide(rows)
-            | SceneAction::Copy(rows)
-            | SceneAction::Cut(rows)
-            | SceneAction::Duplicate(rows)
-            | SceneAction::SaveForReuse(rows)
-            | SceneAction::Delete(rows) => {
-                let of_all = rows.is_empty();
-                *rows = rows.iter().filter_map(|row| follow(row)).collect();
-                of_all || !rows.is_empty()
-            }
-            SceneAction::Paste
-            | SceneAction::OpenAll
-            | SceneAction::CloseAll
-            | SceneAction::ShowEverything
-            | SceneAction::PickUp(_)
-            | SceneAction::FrameGround(_) => true,
-        }
-    }
-
     /// Whether it is done to nodes as the files have them.
     pub(super) fn is_on_files(&self) -> bool {
         match self {

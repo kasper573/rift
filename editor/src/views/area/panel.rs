@@ -29,8 +29,6 @@ pub struct ScenePanel {
     shown: Vec<String>,
     /// What the rows were last found from.
     pub(crate) kept: SceneKept,
-    /// What another part of the view asked of the scene graph, done on its next frame.
-    pub queued: Option<SceneAction>,
     /// A folder just made by grouping, with its step, so naming it joins that step.
     grouped: Option<(String, String)>,
     typed: String,
@@ -43,34 +41,18 @@ impl ScenePanel {
         self.tree.follow(follow);
         self.shown = self.shown.iter().filter_map(|row| follow(row)).collect();
         self.grouped = (self.grouped.take()).and_then(|(row, step)| Some((follow(&row)?, step)));
-        if let Some(action) = &mut self.queued
-            && !action.follow(follow)
-        {
-            self.queued = None;
-        }
     }
 }
 
-/// What the scene graph does while the list panel shows something else: what another part of
-/// the view asked of it.
+/// What the scene graph does while the list panel shows something else.
 pub fn unshown(editor: &mut Editor, view_key: &str) {
     let view = editor.views.area.view_mut(view_key);
     view.takes_keys(TakesKeys::SceneList, false, false);
-    if let Some(action) = editor.views.area.view_mut(view_key).scene.queued.take()
-        && let Some(snapshot) = AreaSnapshot::for_view(editor, view_key)
-    {
-        act(editor, view_key, &snapshot, action);
-    }
 }
 
 /// The scene of a view, in the list panel: its head, its filter, its rows, then what acts on the
 /// whole of it.
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    if let Some(action) = editor.views.area.view_mut(view_key).scene.queued.take()
-        && let Some(snapshot) = AreaSnapshot::for_view(editor, view_key)
-    {
-        act(editor, view_key, &snapshot, action);
-    }
     let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
         if super::page::on_its_way(editor, view_key) {
             ui.spinner();
@@ -310,12 +292,7 @@ fn renamed(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, id: &st
     });
 }
 
-pub(super) fn act(
-    editor: &mut Editor,
-    view_key: &str,
-    snapshot: &AreaSnapshot,
-    action: SceneAction,
-) {
+pub fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: SceneAction) {
     if let Some(reason) = editor.project.as_ref().and_then(|p| p.read_only.clone())
         && action.writes()
     {

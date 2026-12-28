@@ -295,13 +295,10 @@ fn an_act_on_a_row_listed_before_the_scene_was_written_again_takes_the_node_it_l
 #[test]
 fn an_act_on_a_row_waits_until_it_is_told_which_node_that_is() {
     let asks = |action: fn(String) -> SceneAction| {
-        move |editor: &mut Editor, _: &AreaSnapshot| {
-            let key = view_key(&area());
-            let listed = AreaSnapshot::for_bundle(editor, &area()).expect("the scene is listed");
+        move |editor: &mut Editor, listed: &AreaSnapshot| {
             let row = names(listed.nodes()).iter().position(|name| name == "b");
             let row = format!("/{}", row.expect("b is listed"));
-            editor.views.area.view_mut(&key).scene.queued = Some(action(row));
-            panel::unshown(editor, &key);
+            panel::act(editor, &view_key(&area()), listed, action(row));
         }
     };
     type Asks<'a> = &'a dyn Fn(&mut Editor, &AreaSnapshot);
