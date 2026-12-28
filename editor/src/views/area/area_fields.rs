@@ -33,6 +33,7 @@ pub struct PanelState {
     pub(super) waiting: area_parts::WaitingParts,
     /// The smaller size asked for, which waits to be confirmed for what it cuts off.
     pub(super) cut: Option<GroundSize>,
+    pub(super) cuts_off: area_size::CutsOff,
     pub(super) light_open: bool,
     pub(super) select_folded: bool,
     /// The body shown waiting in every slot of character select, by its file.

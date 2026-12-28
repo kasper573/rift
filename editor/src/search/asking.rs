@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use bevy::tasks::futures::check_ready;
-use engine::core::work::{WorkStep, WorkTask};
+use engine::core::work::WorkStep;
 
 use super::answers::{AnswerSort, SearchGroup, SearchedGame};
 use super::is_read;
 use crate::app::Editor;
+use crate::kept_answer::{Answered, KeptAnswer};
 use crate::pools::PooledWork;
 
 static ANSWERING: PooledWork = PooledWork::awaited("Searching", WorkStep::Preparing);
@@ -29,10 +29,7 @@ pub(super) struct SearchQuestion {
     playing: bool,
 }
 
-pub(super) struct StandingAnswers {
-    pub question: SearchQuestion,
-    pub groups: Vec<SearchGroup>,
-}
+pub(super) type StandingAnswers = Answered<SearchQuestion, Vec<SearchGroup>>;
 
 /// What the keys asked of the answers.
 #[derive(Default)]
@@ -45,10 +42,13 @@ pub(super) struct PressedKeys {
 
 #[derive(Default)]
 pub(super) struct KeptAnswers {
-    stands: Option<Arc<StandingAnswers>>,
-    asked: Option<(SearchQuestion, WorkTask<Vec<SearchGroup>>)>,
-    /// What was pressed on the text asked about.
-    pub waiting: PressedKeys,
+    kept: KeptAnswer<SearchQuestion, Vec<SearchGroup>>,
+    /// The text the box held last.
+    text: String,
+    /// What was pressed on that text.
+    waiting: PressedKeys,
+    /// What was asked as an answer was confirmed.
+    confirmed: Option<SearchQuestion>,
 }
 
 impl SearchQuestion {
@@ -66,35 +66,16 @@ impl SearchQuestion {
 }
 
 impl KeptAnswers {
-    fn take_in(&mut self) {
-        let Some((question, task)) = &mut self.asked else {
-            return;
-        };
-        if let Some(groups) = check_ready(task) {
-            self.stands = Some(Arc::new(StandingAnswers {
-                question: question.clone(),
-                groups,
-            }));
-            self.asked = None;
-        }
-    }
-
-    /// What was asked last.
-    fn last(&self) -> Option<&SearchQuestion> {
-        let asked = self.asked.as_ref().map(|(question, _)| question);
-        asked.or(self.stands.as_ref().map(|stands| &stands.question))
-    }
-
-    fn stand_for(&self, question: &SearchQuestion) -> bool {
-        (self.stands.as_ref()).is_some_and(|stands| stands.question == *question)
+    pub fn forget_keys(&mut self) {
+        self.waiting = PressedKeys::default();
+        self.confirmed = None;
     }
 }
 
 /// Whether the answers that stand are those to what is asked now.
 pub(super) fn is_answered(editor: &Editor) -> bool {
-    let kept = &editor.search.answers;
     let now = SearchQuestion::of(editor);
-    kept.asked.is_none() && now.is_none_or(|now| kept.stand_for(&now))
+    now.is_none_or(|now| editor.search.answers.kept.is_answered(&now))
 }
 
 /// Takes in the answers that came and asks for those to what is typed now. Gives the answers that
@@ -103,39 +84,27 @@ pub(super) fn keep_up(
     editor: &mut Editor,
     pressed: PressedKeys,
 ) -> Option<(Arc<StandingAnswers>, Option<PressedKeys>)> {
-    editor.search.answers.take_in();
     // A confirmed text is acted on by its own answers, whatever is typed after it.
-    if editor.search.answers.waiting.confirmed.is_none() {
-        ask(editor);
-        let waiting = &mut editor.search.answers.waiting;
-        waiting.steps.extend(pressed.steps);
-        waiting.confirmed = pressed.confirmed;
-    }
-    let search = &mut editor.search;
-    let stands = search.answers.stands.clone()?;
-    let keys = if search.answers.asked.is_none() {
-        Some(std::mem::take(&mut search.answers.waiting))
-    } else {
-        (stands.question.text == search.text).then(PressedKeys::default)
+    let question = match editor.search.answers.confirmed.clone() {
+        Some(confirmed) => confirmed,
+        None => {
+            let search = &mut editor.search;
+            if search.answers.text != search.text {
+                search.answers.text.clone_from(&search.text);
+                search.start_over();
+            }
+            let now = SearchQuestion::of(editor)?;
+            let answers = &mut editor.search.answers;
+            answers.waiting.steps.extend(pressed.steps);
+            answers.waiting.confirmed = pressed.confirmed;
+            answers.confirmed = pressed.confirmed.map(|_| now.clone());
+            now
+        }
     };
-    Some((stands, keys))
-}
-
-fn ask(editor: &mut Editor) {
-    let search = &mut editor.search;
-    let last = search.answers.last();
-    if last.is_some_and(|last| last.text != search.text) {
-        search.start_over();
-    }
-    let Some(now) = SearchQuestion::of(editor) else {
-        return;
-    };
-    if editor.search.answers.stand_for(&now) {
-        editor.search.answers.asked = None;
-    } else if editor.search.answers.last() != Some(&now)
-        && let Some(game) = SearchedGame::of(editor)
-    {
-        let (text, whole) = (now.text.clone(), now.whole);
+    let mut kept = std::mem::take(&mut editor.search.answers.kept);
+    let stands = kept.keep_up(question.clone(), |question, _| {
+        let game = SearchedGame::of(editor);
+        let (text, whole) = (question.text.clone(), question.whole);
         let most = move |sort| {
             if whole == Some(sort) {
                 usize::MAX
@@ -143,7 +112,19 @@ fn ask(editor: &mut Editor) {
                 SHOWN
             }
         };
-        let task = ANSWERING.work_out(&editor.work, move |off| game.answers(&text, most, off));
-        editor.search.answers.asked = Some((now, task));
-    }
+        ANSWERING.work_out(&editor.work, move |off| {
+            game.map_or_default(|game| game.answers(&text, most, off))
+        })
+    });
+    let answered = kept.is_answered(&question);
+    let search = &mut editor.search;
+    search.answers.kept = kept;
+    let stands = stands?;
+    let keys = if answered {
+        search.answers.confirmed = None;
+        Some(std::mem::take(&mut search.answers.waiting))
+    } else {
+        (stands.question.text == search.text).then(PressedKeys::default)
+    };
+    Some((stands, keys))
 }

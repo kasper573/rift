@@ -43,7 +43,7 @@ pub(super) fn show(
     let mut told = ShownSearch {
         text: answers.question.text.clone(),
         groups: answers
-            .groups
+            .answer
             .iter()
             .map(|group| ShownAnswerGroup {
                 title: group.sort.title(),
@@ -101,7 +101,10 @@ fn rows(
     keys: Option<&PressedKeys>,
     told: &mut ShownSearch,
 ) -> Option<(SearchAnswer, bool)> {
-    let StandingAnswers { question, groups } = answers;
+    let StandingAnswers {
+        question,
+        answer: groups,
+    } = answers;
     let typed = question.text.trim();
     let nothing = groups.iter().all(|group| group.sort == AnswerSort::Nearest);
     if nothing && question.read {

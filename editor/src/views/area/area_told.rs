@@ -1,16 +1,24 @@
 //! What the area's panel finds by reading a whole scene, kept while what it was found in stays: a
-//! panel that is drawn every frame walks the scene once an edit.
+//! panel that is drawn every frame walks the scene once an edit, and what takes every scene of the
+//! game is found beside the frames.
 
 use std::sync::{Arc, Weak};
 
+use engine::core::work::WorkStep;
 use engine::systems::area::AreaPlace;
 
 use super::area_parts::{self, RulesSoFar};
 use super::area_places::{self, AreaWarp};
 use super::{AreaSnapshot, area_fields, area_start, view_key};
 use crate::app::Editor;
+use crate::kept_answer::KeptAnswer;
+use crate::overview::GameState;
+use crate::pools::PooledWork;
 use crate::project::Project;
 use crate::usages::ContentUsages;
+
+static FINDING_WARPS: PooledWork =
+    PooledWork::awaited("Finding the warps of an area", WorkStep::Preparing);
 
 /// What the files of an area say of it.
 pub(super) struct AreaTold {
@@ -21,7 +29,7 @@ pub(super) struct AreaTold {
 }
 
 /// The warps that lead into an area, and those out of it.
-pub(super) struct AreaWarps {
+pub struct AreaWarps {
     pub inward: Vec<AreaWarp>,
     pub outward: Vec<AreaWarp>,
 }
@@ -29,7 +37,7 @@ pub(super) struct AreaWarps {
 #[derive(Default)]
 pub(super) struct KeptTold {
     told: Option<((u64, u64), Arc<AreaTold>)>,
-    warps: Option<(WarpsFrom, Arc<AreaWarps>)>,
+    warps: KeptAnswer<WarpsFrom, Arc<AreaWarps>>,
 }
 
 /// What the warps of an area are found in. The usages come of a load of their own, and the snapshot
@@ -40,8 +48,8 @@ struct WarpsFrom {
     usages: Weak<ContentUsages>,
 }
 
-impl WarpsFrom {
-    fn same(&self, other: &WarpsFrom) -> bool {
+impl PartialEq for WarpsFrom {
+    fn eq(&self, other: &WarpsFrom) -> bool {
         (self.files, self.snapshot) == (other.files, other.snapshot)
             && Weak::ptr_eq(&self.usages, &other.usages)
     }
@@ -71,28 +79,27 @@ pub(super) fn told(editor: &mut Editor, bundle: &str) -> Option<Arc<AreaTold>> {
     Some(told)
 }
 
-pub(super) fn warps(editor: &mut Editor, bundle: &str) -> Option<Arc<AreaWarps>> {
+/// The warps into the area at `bundle` and out of it, as they were last found: none until they first
+/// are.
+pub fn warps(editor: &mut Editor, bundle: &str) -> Option<Arc<AreaWarps>> {
     let snapshot = AreaSnapshot::for_bundle(editor, bundle);
+    editor.views.area.ensure_view(bundle);
     let project = editor.project.as_ref()?;
     let from = WarpsFrom {
         files: as_of(project),
         snapshot: snapshot.as_ref().map(|snapshot| snapshot.made),
         usages: Arc::downgrade(&project.usages),
     };
-    editor.views.area.ensure_view(bundle);
-    let key = view_key(bundle);
-    let kept = &editor.views.area.view(&key).panel.kept.warps;
-    if let Some((_, warps)) = kept.as_ref().filter(|(of, _)| of.same(&from)) {
-        return Some(warps.clone());
-    }
-    let warps = Arc::new(AreaWarps {
-        inward: area_places::warps_in(editor, bundle),
-        outward: snapshot
-            .as_ref()
-            .map(area_places::warps_out)
-            .unwrap_or_default(),
+    let panel = &mut editor.views.area.view_mut(&view_key(bundle)).panel;
+    let found = panel.kept.warps.keep_up(from, |_, _| {
+        let (game, bundle) = (GameState::of(project), bundle.to_owned());
+        FINDING_WARPS.work_out(&editor.work, move |off| {
+            Arc::new(AreaWarps {
+                inward: area_places::warps_in(&game, &bundle, off),
+                outward: (snapshot.as_ref())
+                    .map_or_default(|snapshot| area_places::warps_out(snapshot, off)),
+            })
+        })
     });
-    let panel = &mut editor.views.area.view_mut(&key).panel;
-    panel.kept.warps = Some((from, warps.clone()));
-    Some(warps)
+    found.map(|found| found.answer.clone())
 }

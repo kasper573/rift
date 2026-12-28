@@ -1001,17 +1001,6 @@ impl Project {
         self.typed.settings(&self.files)
     }
 
-    /// The value at `pointer` in the file `file` as a `T`, its ids among the files' paths as they
-    /// stand now: a value the usages of another file found there, in a row of any type.
-    pub(crate) fn value_at<T: serde::de::DeserializeOwned>(
-        &self,
-        file: &str,
-        pointer: &str,
-    ) -> Option<T> {
-        let json = self.files.json(file)?;
-        self.reader().from_json(json.pointer(pointer)?).ok()
-    }
-
     /// The fields of the content file at `path`, or of the settings, as they stand laid over what is
     /// under them, or as the file alone states them where they don't lay.
     pub fn laid_json(&self, path: &str) -> Option<Arc<serde_json::Value>> {

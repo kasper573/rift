@@ -5,7 +5,8 @@ use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::shown::{ShownList, ShownListRow};
 use editor::tabs::{EditorPage, TabsClosed};
-use editor::views::area::area_places::{self, AreaWarp};
+use editor::views::area::area_places::AreaWarp;
+use editor::views::area::area_told;
 use editor::views::area::automatic::{self, Worked};
 use editor::views::area::draw::{CardSet, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
@@ -18,6 +19,7 @@ use editor::views::area::{AreaAction, nodes, run_action, select, view_key};
 use engine::core::content::ContentFile;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Meters, Storey, StoreyPos};
+use engine::core::work::WorkStep;
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::climbs::Goer;
 use engine::systems::area::scene::SceneNode;
@@ -486,7 +488,10 @@ fn an_arrival_is_called_by_what_its_area_is_called_not_its_path() {
     let editor = support::open(game, &scratch);
     let shown = HashMap::new();
 
-    let names: Vec<(String, Option<String>)> = pins::arrivals(&editor, &area())
+    let project = editor.project.as_ref().expect("a project");
+    let reader = project.reader();
+    let files = (&project.files, &*project.usages, &*reader);
+    let names: Vec<(String, Option<String>)> = pins::arrivals(files, &area())
         .iter()
         .filter(|arrival| !arrival.initial_spawn)
         .map(|arrival| arrival.names(&editor, &shown))
@@ -495,7 +500,8 @@ fn an_arrival_is_called_by_what_its_area_is_called_not_its_path() {
 }
 
 /// The warps in and out of an area count those that copies of saved groups bring, a copy inside
-/// another too, each going to its copy: a warp a copy leaves out is none.
+/// another too, each going to its copy: a warp a copy leaves out is none. Every scene of the game is
+/// gone through for them, which no frame waits for.
 #[test]
 fn the_warps_in_and_out_of_an_area_hold_those_its_copies_bring() {
     let scratch = tempfile::tempdir().expect("scratch");
@@ -530,13 +536,19 @@ fn the_warps_in_and_out_of_an_area_hold_those_its_copies_bring() {
             json!([shut, copy("gate", 4.0)]),
         );
     let mut editor = support::open(game, &scratch);
-    let snapshot = support::shown(&mut editor, &area());
+    support::shown(&mut editor, &area());
     let warp = |node: &str| AreaWarp {
         area: path("area", "hall"),
         node: node.to_owned(),
     };
-    assert_eq!(area_places::warps_in(&editor, &area()), [warp("/0")]);
-    assert_eq!(area_places::warps_out(&snapshot), [warp("/1")]);
+    let hold = editor.work.hold(WorkStep::Preparing);
+    assert!(area_told::warps(&mut editor, &area()).is_none());
+    drop(hold);
+    let warps = support::come(&editor.work.clone(), "the warps", || {
+        area_told::warps(&mut editor, &area())
+    });
+    assert_eq!(warps.inward, [warp("/0")]);
+    assert_eq!(warps.outward, [warp("/1")]);
 }
 
 /// What a thing, a place or a life does is read on its card in the panel, in one place.

@@ -58,7 +58,7 @@ impl SearchBox {
     fn start_over(&mut self) {
         self.lit = None;
         self.whole = None;
-        self.answers.waiting = PressedKeys::default();
+        self.answers.forget_keys();
     }
 
     /// Whether what answers the text shows under the box.

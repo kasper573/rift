@@ -9,17 +9,25 @@ use engine::core::content::{Content, ContentScope, FolderReader, rescoped};
 use engine::core::ground::{self, GroundSize};
 use engine::core::math::{Pos, Rect};
 use engine::core::units::Meters;
+use engine::core::work::WorkStep;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{self, AreaDef, AreaId, AreaModule};
 use ui::egui::{self, Color32, Stroke};
 use ui::theme;
 
-use super::nodes::SceneModule;
 use super::placement::copy_bounds;
 use super::{AreaFrame, area_fields, draw, heights, nodes, shapes, view_key};
 use crate::app::Editor;
 use crate::doc::SceneEdit;
+use crate::kept_answer::KeptAnswer;
 use crate::keymap::EditorKey;
+use crate::pools::PooledWork;
+
+static COUNTING: PooledWork =
+    PooledWork::awaited("Counting what a size cuts off", WorkStep::Preparing);
+
+/// How many things a size cuts off the scene of a snapshot, by when that was made.
+pub(super) type CutsOff = KeptAnswer<(u64, GroundSize), usize>;
 
 /// Gives the area at `bundle` the ground of `size`: at once where nothing is cut off, else the
 /// size waits for [`confirm_cut`].
@@ -80,7 +88,7 @@ pub fn cut_off(editor: &Editor, bundle: &str, size: GroundSize) -> Vec<String> {
 
 /// Draws the edge the waiting size would cut along, and how much it cuts off.
 pub(super) fn draw_cut(
-    editor: &Editor,
+    editor: &mut Editor,
     painter: &egui::Painter,
     view_key: &str,
     frame: &AreaFrame,
@@ -101,8 +109,26 @@ pub(super) fn draw_cut(
         10.0,
         6.0,
     ));
-    let read = (&frame.content, frame.reader.as_ref());
-    let count = outside(size, frame.nodes(), |copy| frame.covered_by(copy), read).len();
+    let kept = &mut editor.views.area.view_mut(view_key).panel.cuts_off;
+    let counted = kept.keep_up((frame.made, size), |_, _| {
+        let snapshot = frame.snapshot.clone();
+        COUNTING.work_out(&editor.work, move |_| {
+            let read = (&snapshot.content, snapshot.reader.as_ref());
+            outside(
+                size,
+                snapshot.nodes(),
+                |copy| snapshot.covered_by(copy),
+                read,
+            )
+            .len()
+        })
+    });
+    let Some(count) = counted
+        .filter(|counted| counted.question.1 == size)
+        .map(|counted| counted.answer)
+    else {
+        return;
+    };
     let things = if count == 1 { "thing" } else { "things" };
     let words = format!("Cuts off {count} {things}");
     (frame.labels).chip(frame.canvas.to_screen(corner), words, Color32::WHITE);
@@ -137,17 +163,21 @@ fn covered(
         return HashMap::new();
     };
     let to = ContentScope::of(content);
-    nodes::modules(scene)
-        .into_iter()
-        .filter(|found| matches!(found.module, AreaModule::Group(_)))
-        .filter_map(|SceneModule { pointer, module }| {
-            let copy = SceneNode::module(rescoped(&module, reader.scope(), &to).ok()?);
-            let laid = stands
-                .at_hand()
-                .laid_in_hand(content, std::slice::from_ref(&copy));
-            Some((pointer, copy_bounds(&laid).into_values().next()?))
-        })
-        .collect()
+    let bounds = |module: &AreaModule| {
+        let copy = SceneNode::module(rescoped(module, reader.scope(), &to).ok()?);
+        let laid = stands
+            .at_hand()
+            .laid_in_hand(content, std::slice::from_ref(&copy));
+        copy_bounds(&laid).into_values().next()
+    };
+    let mut covered = HashMap::new();
+    nodes::walk(scene, &mut |pointer, node| {
+        let copy = (node.as_module()).filter(|module| matches!(module, AreaModule::Group(_)));
+        if let Some(bounds) = copy.and_then(bounds) {
+            covered.insert(pointer.to_owned(), bounds);
+        }
+    });
+    covered
 }
 
 /// Which nodes of `scene` don't lie wholly on ground of `size`, a copy in it covering what `copies`
@@ -159,15 +189,18 @@ fn outside(
     (content, reader): (&Content, &FolderReader),
 ) -> Vec<String> {
     let ground = size.bounds();
-    nodes::modules(scene)
-        .into_iter()
-        .filter(|SceneModule { pointer, module }| {
-            let bounds = footprint(content, reader, module)
-                .or_else(|| shapes::bounds(module, copies(pointer)));
-            bounds.is_some_and(|bounds| !holds(ground, bounds))
-        })
-        .map(|module| module.pointer)
-        .collect()
+    let mut outside = Vec::new();
+    nodes::walk(scene, &mut |pointer, node| {
+        let Some(module) = node.as_module() else {
+            return;
+        };
+        let bounds =
+            footprint(content, reader, module).or_else(|| shapes::bounds(module, copies(pointer)));
+        if bounds.is_some_and(|bounds| !holds(ground, bounds)) {
+            outside.push(pointer.to_owned());
+        }
+    });
+    outside
 }
 
 /// The ground a thing's prop covers.

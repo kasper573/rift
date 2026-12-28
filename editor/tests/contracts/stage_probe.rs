@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bevy::math::UVec2;
 use editor::app::Editor;
-use editor::shown::{self, ShownStage};
+use editor::shown::{self, ShownCatalogue, ShownStage};
 use editor::views::area::draw::{DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Narrowing, ReadyCard, Shelf};
 use editor::views::area::render_sync::StagePick;
@@ -462,6 +462,59 @@ fn the_key_of_the_search_has_what_is_typed_replace_the_words_it_held() {
     }
 }
 
+/// Listing cards goes through the whole game, so the cards that stand stay until those asked for are
+/// listed, and a search confirmed before that picks up the first card it finds then.
+#[test]
+fn a_shelf_shows_the_cards_in_sight_and_keeps_them_until_others_are_listed() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let crates = (0..60).map(|index| format!("crate_{index:02}"));
+    let game = crates.fold(field(), |game, name| {
+        game.prop(&name, box_footprint(1.0, 1.0))
+    });
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let shelf = &mut editor.views.area.ensure_view(&area()).catalogue.shelf;
+    *shelf = Shelf::Things;
+    support::shown(&mut editor, &area());
+    let names = |shown: &ShownCatalogue| -> Vec<String> {
+        shown.cards.iter().map(|card| card.name.clone()).collect()
+    };
+    let stood = support::settle(&mut editor, |editor| {
+        catalogue(&mut frames, editor, Vec::new())
+    });
+    assert!(
+        (5..30).contains(&stood.cards.len()),
+        "those in sight: {:?}",
+        names(&stood)
+    );
+
+    let stage = probed(&mut frames, &mut editor, Vec::new()).rect;
+    let hold = editor.work.hold(WorkStep::Preparing);
+    let pressed = |key| support::key(key, egui::Modifiers::NONE);
+    for events in [
+        vec![egui::Event::PointerMoved(stage.center())],
+        pressed(egui::Key::Slash),
+        Vec::new(),
+        vec![egui::Event::Text("crate 07".to_owned())],
+        pressed(egui::Key::Enter),
+    ] {
+        let shown = catalogue(&mut frames, &mut editor, events);
+        assert_eq!(names(&shown), names(&stood), "none is listed yet");
+    }
+    let armed = |editor: &Editor| {
+        let view = editor.views.area.view(&view_key(&area()));
+        view.drawing.armed().cloned()
+    };
+    assert_eq!(armed(&editor), None);
+    drop(hold);
+    let found = support::settle(&mut editor, |editor| {
+        catalogue(&mut frames, editor, Vec::new())
+    });
+    assert_eq!(names(&found), ["Crate 07"]);
+    let found = Armed::File(path("prop", "crate_07"));
+    assert_eq!(armed(&editor), Some(found));
+}
+
 /// The list that narrows a shelf says a folder as the lists say a group: by its name in words.
 #[test]
 fn a_shelf_narrows_by_the_names_of_groups() {
@@ -918,6 +971,17 @@ fn hollow_is_wet(editor: &mut Editor) -> bool {
 
 /// How low the ground lies in the hollow the things of the field stand in.
 const HOLLOW_FLOOR: Meters = Meters(-2.0);
+
+/// Draws a frame of the view with `events`: what the catalogue under its stage told a probe.
+fn catalogue(frames: &mut Frames, editor: &mut Editor, events: Vec<egui::Event>) -> ShownCatalogue {
+    let mut told = None;
+    frames.run(events, |ui| {
+        shown::begin(ui.ctx(), true, Vec::new());
+        editor::views::area::show(editor, ui, &area());
+        told = shown::pass(ui.ctx()).catalogue;
+    });
+    told.expect("a catalogue under the stage")
+}
 
 /// What the stage of the area tells a probe once `events` are drawn.
 fn probed(frames: &mut Frames, editor: &mut Editor, events: Vec<egui::Event>) -> ShownStage {

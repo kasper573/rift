@@ -4,6 +4,7 @@
 
 use engine::core::content::{Content, ContentFile, name_of, table_of};
 use engine::core::script::{Script, ScriptNode, Trigger};
+use engine::core::work::OffFrame;
 use engine::systems::GameSettings;
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::scene::SceneNode;
@@ -21,6 +22,7 @@ use super::{AreaSnapshot, area_told, inspect, nodes, pins, view_key, warps};
 use crate::app::Editor;
 use crate::does::wiring;
 use crate::forms::{self, FormAction, FormChange, FormCx, name_of_thing};
+use crate::overview::GameState;
 use crate::project::{ContentEdit, file_pointer, scene_file, scene_kept_in};
 use crate::scene_graph;
 
@@ -315,14 +317,14 @@ pub struct AreaWarp {
 }
 
 /// The warps of other areas that lead here, each by its area and its node there.
-pub fn warps_in(editor: &Editor, bundle: &str) -> Vec<AreaWarp> {
-    let arrivals = pins::arrivals(editor, bundle);
+pub(super) fn warps_in(game: &GameState, bundle: &str, _: &OffFrame) -> Vec<AreaWarp> {
+    let arrivals = pins::arrivals((&game.files, &game.usages, &game.reader), bundle);
     let grouped = (arrivals.iter())
         .filter_map(|arrival| scene_kept_in(&arrival.file))
         .any(|scene| table_of(scene) == Some(GroupDef::TABLE));
-    let copied = (editor.loaded())
+    let copied = (game.content.as_ref())
         .filter(|_| grouped)
-        .map(|content| copied_warps_in(&content, bundle))
+        .map(|content| copied_warps_in(content, bundle))
         .unwrap_or_default();
     let mut warps: Vec<AreaWarp> = (arrivals.into_iter())
         .filter_map(|arrival| {
@@ -382,7 +384,7 @@ fn copied_warps(content: &Content, bundle: &str) -> Vec<AreaWarp> {
 }
 
 /// The warps here that lead to other areas, each by the area it leads to and its node here.
-pub fn warps_out(snapshot: &AreaSnapshot) -> Vec<AreaWarp> {
+pub(super) fn warps_out(snapshot: &AreaSnapshot, _: &OffFrame) -> Vec<AreaWarp> {
     let mut warps = Vec::new();
     for (id, module) in snapshot.doc.modules_by_id() {
         let does = module.behaviour().unwrap_or_default();

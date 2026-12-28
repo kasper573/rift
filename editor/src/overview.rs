@@ -126,7 +126,7 @@ impl KeptOverview {
 }
 
 impl GameState {
-    fn of(project: &Project) -> GameState {
+    pub fn of(project: &Project) -> GameState {
         GameState {
             content: project.content.clone(),
             files: project.files.clone(),

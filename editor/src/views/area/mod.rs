@@ -5,7 +5,7 @@ pub mod area_places;
 pub mod area_select;
 pub mod area_size;
 pub mod area_start;
-mod area_told;
+pub mod area_told;
 pub mod automatic;
 pub mod brush;
 mod building_ground;

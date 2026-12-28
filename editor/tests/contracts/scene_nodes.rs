@@ -16,11 +16,11 @@ use editor::views::area::warps::LeadsTo;
 use editor::views::area::{
     AreaAction, AreaSnapshot, Inside, PickedInside, automatic, nodes, run_action, view_key,
 };
-use engine::core::content::{Content, ContentFile};
+use engine::core::content::{Content, ContentFile, Said};
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{MeterSize, Meters, Storey};
-use engine::systems::area::group::GroupDef;
+use engine::systems::area::group::{GroupDef, OwnOfCopy};
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::steps::WhenEntered;
@@ -1645,7 +1645,11 @@ fn a_change_for_every_copy_leaves_what_another_says_and_a_new_name_is_followed()
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let copy = |y: f32, own: Value| json!({ "type": "group", "based_on": path("group", "cart"), "at": { "x": 2.0, "y": y }, "own": own });
     let wheel = json!({ "type": "thing", "name": "wheel", "prop": path("prop", "plank"), "at": { "x": 0.5, "y": 0.5 } });
+    let cart_in_a_train = json!({ "type": "group", "name": "first", "based_on": path("group", "cart"), "at": { "x": 1.0, "y": 1.0 } });
+    let train = json!({ "type": "group", "based_on": path("group", "train"), "at": { "x": 2.0, "y": 2.0 }, "own": { "first": { "own": { "wheel": { "turn": 45.0 } } } } });
     let game = support::game()
+        .group("train", json!([cart_in_a_train]))
+        .area("yard", &Map::open(8, 8), json!([train]))
         .prop("plank", box_footprint(1.0, 1.0))
         .group("cart", json!([wheel]))
         .edit_scene(support::AREA, |scene| {
@@ -1689,6 +1693,17 @@ fn a_change_for_every_copy_leaves_what_another_says_and_a_new_name_is_followed()
     let scene = support::scene(&editor, &area());
     let says = &nodes::copy_of(&scene[1]).expect("a copy").own;
     assert_eq!(says.keys().collect::<Vec<_>>(), ["hub"]);
+    let yard = support::scene(&editor, &path("area", "yard"));
+    let Some(Said::Differs(first)) = nodes::copy_of(&yard[0]).expect("a copy").own.get("first")
+    else {
+        panic!("the copy says something of the cart in its train");
+    };
+    let first = OwnOfCopy::read(first).ok().expect("what it says reads");
+    assert_eq!(
+        first.own.keys().collect::<Vec<_>>(),
+        ["hub"],
+        "in a copy within a copy too"
+    );
 }
 
 /// A chapel: a group of two pews, copies of a saved group of two planks side by side.

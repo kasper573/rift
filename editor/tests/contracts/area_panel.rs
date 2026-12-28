@@ -13,6 +13,7 @@ use editor::views::area::{inspect, view_key};
 use engine::core::ground::GroundSize;
 use engine::core::math::Pos;
 use engine::core::units::Degrees;
+use engine::core::work::WorkStep;
 use engine::systems::area::group::{GroupCopy, GroupDef};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaDef, AreaModule, AreaPlace, TimeOfDayName};
@@ -110,6 +111,30 @@ fn a_new_size_moves_nothing_and_one_that_cuts_things_off_waits_to_be_confirmed()
     editor.undo();
     assert_eq!(read(&mut editor).size, size(16, 16), "growing is one undo");
     assert_eq!(things(&mut editor), placed, "growing moved nothing");
+}
+
+/// The stage says how much a waiting size cuts off once that is counted, which no frame waits for.
+#[test]
+fn how_much_a_size_cuts_off_is_said_once_it_is_counted() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open_with_things(&scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    support::settle(&mut editor, |editor| {
+        support::area_frames(&mut frames, editor, &area(), Vec::new())
+    });
+    let mut said = |editor: &mut Editor| {
+        let drawn = support::area_frames(&mut frames, editor, &area(), Vec::new());
+        let mut texts = drawn.0.into_iter().map(|(text, _)| text);
+        texts.find(|text| text.starts_with("Cuts off"))
+    };
+    let hold = editor.work.hold(WorkStep::Preparing);
+    area_size::resize(&mut editor, &area(), size(10, 10));
+    for _ in 0..3 {
+        assert_eq!(said(&mut editor), None);
+    }
+    drop(hold);
+    let said = support::settle(&mut editor, said);
+    assert_eq!(said.as_deref(), Some("Cuts off 1 thing"));
 }
 
 /// The game drawn may be a step behind the files as a size is typed: what was just laid counts.

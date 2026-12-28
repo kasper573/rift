@@ -3,11 +3,11 @@
 //! row of cards. A click on a card picks it up; a drag from one lays it where it is dropped.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
-use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentFile, FolderReader, parent_of, table_of};
-use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use engine::core::work::{OffFrame, Work, WorkStep};
 use engine::systems::GameSettings;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::SceneNode;
@@ -19,7 +19,7 @@ use engine::systems::way::WayDef;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 use ui::egui;
-use ui::egui::{Rect as ERect, Stroke as EStroke, Ui, Vec2};
+use ui::egui::{Rangef, Rect as ERect, Stroke as EStroke, Ui, Vec2};
 use ui::glyph::Mark;
 use ui::input;
 use ui::theme;
@@ -28,10 +28,12 @@ use super::kinds::{Armed, Narrowing, ReadyCard, Shelf};
 use super::{AreaSnapshot, nodes, view_key};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
+use crate::kept_answer::{Answered, KeptAnswer};
 use crate::keymap::EditorKey;
 use crate::lists::group_titles;
 use crate::names::title_of_file;
 use crate::naming;
+use crate::pools::PooledWork;
 use crate::rows;
 use crate::shown::{self, ShownCard, ShownSlot};
 
@@ -54,6 +56,8 @@ const GAP: f32 = 6.0;
 const UNDER_NAME: f32 = 12.0;
 const ROW: f32 = ui::controls::CONTROL_HEIGHT;
 const OVER_CARDS: f32 = 2.0;
+/// The room a first word takes over its cards.
+const HEADING: f32 = 18.0;
 
 /// How many cards the hotbar holds.
 pub const SLOTS: usize = 9;
@@ -123,8 +127,8 @@ impl Hotbar {
 }
 
 /// What the catalogue of a view shows: the shelf picked and what narrows it, what is searched
-/// for, whether every card is browsed, the group whose kinds are shown, and its cards as last
-/// listed.
+/// for, whether every card is browsed, the group whose kinds are shown, and its cards and folders
+/// as last listed.
 #[derive(Default)]
 pub struct Catalogue {
     pub shelf: Shelf,
@@ -135,26 +139,37 @@ pub struct Catalogue {
     pub browse_all: bool,
     /// The group whose kinds stand as the row of cards, with what it is called.
     pub opened: Option<(Armed, String)>,
-    row: Lister,
-    every: Lister,
+    /// The text whose search was confirmed before its cards were listed: the first of them is
+    /// picked up once they are.
+    confirmed: Option<String>,
+    row: KeptAnswer<CardQuestion, ListedCards>,
+    every: KeptAnswer<CardQuestion, ListedCards>,
+    folders: KeptAnswer<(u64, Shelf), ShelfFolders>,
 }
 
-/// The cards one place of the catalogue shows, as last listed for it.
-#[derive(Default)]
-struct Lister {
-    listed: Option<Listing>,
-    /// The listing after an edit being found.
-    listing: Option<WorkTask<Listing>>,
-    /// What was last searched for among the cards listed, and which of them it found.
-    found: Option<(String, Arc<[Card]>)>,
-}
+static LISTING: PooledWork = PooledWork::awaited("Listing the cards", WorkStep::Preparing);
 
-/// The cards listed for a snapshot and what was asked of the catalogue, whatever is searched for
-/// among them.
-struct Listing {
+/// All that the cards of a place of the catalogue depend on.
+#[derive(Clone, PartialEq)]
+struct CardQuestion {
     made: u64,
     asked: Asked,
-    cards: Arc<[Card]>,
+    searched: String,
+}
+
+/// The cards asked for, whatever is searched for among them, and those the search finds.
+struct ListedCards {
+    every: Arc<[Card]>,
+    found: Arc<[Card]>,
+    /// Which of those found stand together under one first word.
+    by_word: Vec<Range<usize>>,
+}
+
+/// The folders a shelf narrows to, and how each reads.
+#[derive(Default)]
+struct ShelfFolders {
+    folders: Vec<String>,
+    titles: HashMap<String, String>,
 }
 
 /// Which cards are asked for.
@@ -235,6 +250,7 @@ pub fn arm(editor: &mut Editor, view_key: &str, card: Armed) {
     view.let_go();
     view.drawing.arm(card);
     view.catalogue.browse_all = false;
+    view.catalogue.confirmed = None;
 }
 
 /// Opens the area worked in last, or the one the game starts in, with the thing at `path` in hand.
@@ -278,7 +294,16 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
     let (asked, searched) = (asked_of(catalogue), searched_in(catalogue));
     let shelf = catalogue.shelf;
-    let cards = catalogue.row.cards(&work, snapshot, &asked, &searched);
+    let listed = list(&mut catalogue.row, &work, snapshot, &asked, &searched);
+    if confirmed {
+        catalogue.confirmed = Some(searched.clone());
+    }
+    catalogue.confirmed.take_if(|text| *text != searched);
+    // The cards of the game as it was before an edit are still those asked for.
+    let is_listed =
+        (listed.as_ref()).is_some_and(|listed| listed.question.asks_for(&asked, &searched));
+    let confirmed = is_listed && catalogue.confirmed.take().is_some();
+    let cards = listed.map_or_default(|listed| listed.answer.found.clone());
     let mut decodes = PICTURES_DECODED_PER_FRAME;
     let opened = editor.views.area.view(view_key).catalogue.opened.clone();
     ui.add_space(OVER_CARDS);
@@ -293,15 +318,24 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
         }
         egui::ScrollArea::horizontal()
             .id_salt((view_key, "catalogue"))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let clicked =
-                        card_row(editor, ui, snapshot, &cards, armed.as_ref(), &mut decodes);
-                    picked = clicked.or(picked.take());
-                    if cards.is_empty() {
+            .show_viewport(ui, |ui, view| {
+                if cards.is_empty() {
+                    if is_listed {
                         picked = empty_shelf(ui, shelf, &searched).or(picked.take());
                     }
+                    return;
+                }
+                let origin = ui.max_rect().min;
+                let step = CARD.x + GAP;
+                ui.set_width(cards.len() as f32 * step - GAP);
+                ui.set_height(CARD.y);
+                let placed = near(view.x_range(), step, cards.len()).map(|index| {
+                    let at = origin + Vec2::new(index as f32 * step, 0.0);
+                    (index, ERect::from_min_size(at, CARD))
                 });
+                let armed = armed.as_ref();
+                let clicked = show_cards(editor, ui, snapshot, &cards, placed, armed, &mut decodes);
+                picked = clicked.or(picked.take());
             });
     });
     if confirmed && let Some(first) = cards.iter().find(|card| card.refused.is_none()) {
@@ -320,7 +354,8 @@ pub fn browse_all(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &A
     let work = editor.work.clone();
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
     let searched = searched_in(catalogue);
-    let cards = (catalogue.every).cards(&work, snapshot, &Asked::ByName, &searched);
+    let every = &mut catalogue.every;
+    let listed = list(every, &work, snapshot, &Asked::ByName, &searched);
     let mut decodes = PICTURES_DECODED_PER_FRAME;
     let mut picked = None;
     egui::Frame::new()
@@ -331,28 +366,55 @@ pub fn browse_all(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &A
             ui.set_min_size(ui.available_size());
             egui::ScrollArea::vertical()
                 .id_salt((view_key, "browse all"))
-                .show(ui, |ui| {
-                    let mut at = 0;
-                    while at < cards.len() {
-                        let word = first_word(&cards[at].name);
-                        let end = (at..cards.len())
-                            .find(|next| first_word(&cards[*next].name) != word)
-                            .unwrap_or(cards.len());
-                        ui.label(theme::muted(word).size(11.5));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-                            let clicked = card_row(
+                .show_viewport(ui, |ui, view| {
+                    let Some(ListedCards { found, by_word, .. }) =
+                        listed.as_deref().map(|listed| &listed.answer)
+                    else {
+                        return;
+                    };
+                    let origin = ui.max_rect().min;
+                    let width = ui.available_width();
+                    let step = CARD + Vec2::splat(GAP);
+                    let columns = (((width + GAP) / step.x) as usize).max(1);
+                    let in_view = view.y_range().expand(step.y);
+                    let mut top = 0.0;
+                    for group in by_word {
+                        let rows = group.len().div_ceil(columns);
+                        let under = top + HEADING;
+                        let bottom = under + rows as f32 * step.y;
+                        if in_view.intersects(Rangef::new(top, bottom)) {
+                            let heading = ERect::from_min_size(
+                                origin + Vec2::new(0.0, top),
+                                Vec2::new(width, HEADING),
+                            );
+                            ui.new_child(egui::UiBuilder::new().max_rect(heading))
+                                .label(
+                                    theme::muted(first_word(&found[group.start].name)).size(11.5),
+                                );
+                            let seen = Rangef::new(view.min.y - under, view.max.y - under);
+                            let rows = near(seen, step.y, rows);
+                            let cells = rows.start * columns..(rows.end * columns).min(group.len());
+                            let placed = cells.map(|cell| {
+                                let (row, column) = (cell / columns, cell % columns);
+                                let at = Vec2::new(column as f32, row as f32) * step;
+                                let at = origin + Vec2::new(0.0, under) + at;
+                                (group.start + cell, ERect::from_min_size(at, CARD))
+                            });
+                            let armed = armed.as_ref();
+                            let clicked = show_cards(
                                 editor,
                                 ui,
                                 snapshot,
-                                &cards[at..end],
-                                armed.as_ref(),
+                                found,
+                                placed,
+                                armed,
                                 &mut decodes,
                             );
                             picked = clicked.or(picked.take());
-                        });
-                        at = end;
+                        }
+                        top = bottom;
                     }
+                    ui.set_height(top);
                 });
         });
     take(editor, view_key, picked);
@@ -381,28 +443,45 @@ fn take(editor: &mut Editor, view_key: &str, picked: Option<Picked>) {
     }
 }
 
-/// The cards of `cards` side by side: what a click on one asks for.
-fn card_row(
+/// Which of `count` places of `step` along a line lie in `view`, and the one beside them at each
+/// end, for the keyboard to go on to.
+fn near(view: Rangef, step: f32, count: usize) -> Range<usize> {
+    let last = ((view.max / step).ceil() as usize + 1).min(count);
+    let first = ((view.min / step).floor() - 1.0) as usize;
+    first.min(last)..last
+}
+
+/// Those of `cards` that are `placed`, each where it stands: what a click on one asks for.
+fn show_cards(
     editor: &mut Editor,
     ui: &mut Ui,
     snapshot: &AreaSnapshot,
     cards: &[Card],
+    placed: impl Iterator<Item = (usize, ERect)>,
     armed: Option<&Armed>,
     decodes: &mut u32,
 ) -> Option<Picked> {
     let mut picked = None;
-    for card in cards {
+    for (index, rect) in placed {
+        let card = &cards[index];
         let lit = armed == Some(&card.armed);
-        let response = show_card(editor, ui, snapshot, card, lit, decodes);
-        shown::catalogue(ui.ctx(), |shown| {
-            shown.cards.push(ShownCard {
-                kind: card.armed.key(),
-                name: card.name.clone(),
-                rect: response.rect.intersect(ui.clip_rect()),
-                armed: lit,
-                refused: card.refused.clone(),
+        let id = ui.id().with(("card", index));
+        let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+        let response = show_card(editor, ui, snapshot, card, lit, response, decodes);
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
+        if ui.is_rect_visible(rect) {
+            shown::catalogue(ui.ctx(), |shown| {
+                shown.cards.push(ShownCard {
+                    kind: card.armed.key(),
+                    name: card.name.clone(),
+                    rect: rect.intersect(ui.clip_rect()),
+                    armed: lit,
+                    refused: card.refused.clone(),
+                });
             });
-        });
+        }
         if card.refused.is_some() {
             continue;
         }
@@ -458,7 +537,7 @@ fn searched_in(catalogue: &Catalogue) -> String {
 fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) -> bool {
     let armed = editor.views.area.view(view_key).drawing.armed();
     let armed_shelf = armed.map(|armed| shelf_of(snapshot, armed));
-    let folders = folders_of(snapshot, editor.views.area.view(view_key).catalogue.shelf);
+    let work = editor.work.clone();
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
     let mut confirmed = false;
     ui.horizontal(|ui| {
@@ -486,15 +565,24 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
             }
         }
         let shelf = catalogue.shelf;
+        let asked = (snapshot.made, shelf);
+        let listed = catalogue.folders.keep_up(asked, |_, _| {
+            let snapshot = snapshot.clone();
+            LISTING.work_out(&work, move |off| ShelfFolders::of(&snapshot, shelf, off))
+        });
+        let of_shelf = listed
+            .as_deref()
+            .filter(|listed| listed.question.1 == shelf);
+        let none = ShelfFolders::default();
+        let ShelfFolders { folders, titles } = of_shelf.map_or(&none, |listed| &listed.answer);
         let choices: Vec<Narrowing> = (shelf.narrowings().iter().cloned())
             .chain(folders.iter().cloned().map(Narrowing::Folder))
             .collect();
         if choices.is_empty() {
             return;
         }
-        let groups = group_titles(folders.iter());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let said = catalogue.narrowing.said(shelf, &groups);
+            let said = catalogue.narrowing.said(shelf, titles);
             let list = ui::controls::combo((view_key, "catalogue narrowing"))
                 .selected_text(said.clone())
                 .named("Narrow the shelf")
@@ -504,7 +592,7 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
                     for choice in &choices {
                         let lit = *choice == catalogue.narrowing;
                         if ui
-                            .selectable_label(lit, choice.said(shelf, &groups))
+                            .selectable_label(lit, choice.said(shelf, titles))
                             .clicked()
                         {
                             catalogue.narrowing = choice.clone();
@@ -556,73 +644,78 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
     confirmed
 }
 
-/// The folders the files of `shelf` lie in, where its list narrows to folders: those of props for
-/// the things, of creatures and people for the life.
-fn folders_of(snapshot: &AreaSnapshot, shelf: Shelf) -> Vec<String> {
-    let paths = match shelf {
-        Shelf::Things => snapshot.reader.paths_of::<PropDef>(),
-        Shelf::Life => snapshot.reader.paths_of::<NpcDef>(),
-        Shelf::Ground | Shelf::Build | Shelf::Places => return Vec::new(),
-    };
-    let mut folders: Vec<String> = paths
-        .iter()
-        .map(|path| parent_of(path).to_owned())
-        .filter(|folder| !folder.is_empty() && !rows::is_starters_folder(folder))
-        .collect();
-    folders.sort();
-    folders.dedup();
-    folders
-}
-
-impl Lister {
-    /// The cards asked for that `searched` finds, worked out again only when the snapshot or what
-    /// is asked changes.
-    fn cards(
-        &mut self,
-        work: &Work,
-        snapshot: &AreaSnapshot,
-        asked: &Asked,
-        searched: &str,
-    ) -> Arc<[Card]> {
-        let listing = self.up_to_date(work, snapshot, asked);
-        let every = listing.cards.clone();
-        self.listed = Some(listing);
-        if searched.is_empty() {
-            return every;
-        }
-        match &self.found {
-            Some((last, found)) if last == searched => found.clone(),
-            _ => {
-                let found = found_among(&every, searched);
-                self.found = Some((searched.to_owned(), found.clone()));
-                found
-            }
+impl ShelfFolders {
+    /// The folders the files of `shelf` lie in, where its list narrows to folders: those of props
+    /// for the things, of creatures and people for the life.
+    fn of(snapshot: &AreaSnapshot, shelf: Shelf, _: &OffFrame) -> ShelfFolders {
+        let paths = match shelf {
+            Shelf::Things => snapshot.reader.paths_of::<PropDef>(),
+            Shelf::Life => snapshot.reader.paths_of::<NpcDef>(),
+            Shelf::Ground | Shelf::Build | Shelf::Places => return ShelfFolders::default(),
+        };
+        let mut folders: Vec<String> = paths
+            .iter()
+            .map(|path| parent_of(path).to_owned())
+            .filter(|folder| !folder.is_empty() && !rows::is_starters_folder(folder))
+            .collect();
+        folders.sort();
+        folders.dedup();
+        ShelfFolders {
+            titles: group_titles(folders.iter()),
+            folders,
         }
     }
+}
 
-    fn up_to_date(&mut self, work: &Work, snapshot: &AreaSnapshot, asked: &Asked) -> Listing {
-        let coming = self.listing.take();
-        let Some(shown) = self.listed.take_if(|listed| listed.asked == *asked) else {
-            self.found = None;
-            return Listing::of(snapshot, asked.clone());
+/// The cards `asked` for that `searched` finds, as last listed.
+fn list(
+    kept: &mut KeptAnswer<CardQuestion, ListedCards>,
+    work: &Work,
+    snapshot: &AreaSnapshot,
+    asked: &Asked,
+    searched: &str,
+) -> Option<Arc<Answered<CardQuestion, ListedCards>>> {
+    let question = CardQuestion {
+        made: snapshot.made,
+        asked: asked.clone(),
+        searched: searched.to_owned(),
+    };
+    kept.keep_up(question, |question, stands| {
+        let every = stands
+            .filter(|stands| {
+                (stands.question.made, &stands.question.asked) == (question.made, &question.asked)
+            })
+            .map(|stands| stands.answer.every.clone());
+        let (snapshot, question) = (snapshot.clone(), question.clone());
+        LISTING.work_out(work, move |off| {
+            let every = every.unwrap_or_else(|| listed(&snapshot, &question.asked, off));
+            ListedCards::among(every, &question.searched)
+        })
+    })
+}
+
+impl CardQuestion {
+    fn asks_for(&self, asked: &Asked, searched: &str) -> bool {
+        self.asked == *asked && self.searched == searched
+    }
+}
+
+impl ListedCards {
+    fn among(every: Arc<[Card]>, searched: &str) -> ListedCards {
+        let found = if searched.is_empty() {
+            every.clone()
+        } else {
+            found_among(&every, searched)
         };
-        // What an edit changes of the cards is found beside the frames, those found before it
-        // shown until then.
-        let mut coming = coming.or_else(|| {
-            let (of, asked) = (snapshot.clone(), asked.clone());
-            (shown.made != snapshot.made)
-                .then(|| work.spawn(&LISTING, async move { Listing::of(&of, asked) }))
-        });
-        match coming.as_mut().and_then(check_ready) {
-            Some(come) if come.asked == *asked => {
-                self.found = None;
-                come
-            }
-            Some(_) => shown,
-            None => {
-                self.listing = coming;
-                shown
-            }
+        let mut by_word: Vec<Range<usize>> = Vec::new();
+        for group in found.chunk_by(|a, b| first_word(&a.name) == first_word(&b.name)) {
+            let start = by_word.last().map_or(0, |before| before.end);
+            by_word.push(start..start + group.len());
+        }
+        ListedCards {
+            every,
+            found,
+            by_word,
         }
     }
 }
@@ -640,32 +733,25 @@ fn found_among(among: &[Card], searched: &str) -> Arc<[Card]> {
         .collect()
 }
 
-static LISTING: WorkKind = WorkKind::new("Listing the cards", WorkStep::Refining);
-
-impl Listing {
-    fn of(snapshot: &AreaSnapshot, asked: Asked) -> Listing {
-        let every = || {
-            (Shelf::VARIANTS.iter())
-                .flat_map(|shelf| shelf_cards(snapshot, *shelf, &Narrowing::All))
-                .collect::<Vec<Card>>()
-        };
-        let cards = match &asked {
-            Asked::Shelf(shelf, narrowing) => shelf_cards(snapshot, *shelf, narrowing),
-            Asked::KindsIn(group) => kinds_in(snapshot, group),
-            Asked::EveryShelf => every(),
-            Asked::ByName => {
-                let mut cards = every();
-                cards.sort_by_key(|card| card.name.to_lowercase());
-                cards.dedup_by(|a, b| a.armed == b.armed);
-                cards
-            }
-        };
-        Listing {
-            made: snapshot.made,
-            asked,
-            cards: cards.into(),
+/// The cards `asked` for, whatever is searched for among them.
+fn listed(snapshot: &AreaSnapshot, asked: &Asked, _: &OffFrame) -> Arc<[Card]> {
+    let every = || {
+        (Shelf::VARIANTS.iter())
+            .flat_map(|shelf| shelf_cards(snapshot, *shelf, &Narrowing::All))
+            .collect::<Vec<Card>>()
+    };
+    let cards = match asked {
+        Asked::Shelf(shelf, narrowing) => shelf_cards(snapshot, *shelf, narrowing),
+        Asked::KindsIn(group) => kinds_in(snapshot, group),
+        Asked::EveryShelf => every(),
+        Asked::ByName => {
+            let mut cards = every();
+            cards.sort_by_key(|card| card.name.to_lowercase());
+            cards.dedup_by(|a, b| a.armed == b.armed);
+            cards
         }
-    }
+    };
+    cards.into()
 }
 
 /// The card of a file at `path`, picked up as `armed`.
@@ -785,8 +871,8 @@ fn shelf_cards(snapshot: &AreaSnapshot, shelf: Shelf, narrowing: &Narrowing) -> 
 /// How many times the scene of the snapshot lays what each card lays.
 fn used_here(snapshot: &AreaSnapshot) -> HashMap<Armed, usize> {
     let mut used = HashMap::new();
-    for module in nodes::modules(snapshot.nodes()) {
-        if let Some(card) = Armed::of_module(&module.module, &snapshot.reader) {
+    for (_, module) in snapshot.doc.modules_by_id() {
+        if let Some(card) = Armed::of_module(module, &snapshot.reader) {
             *used.entry(card).or_default() += 1;
         }
     }
@@ -808,7 +894,7 @@ fn group_cards(snapshot: &AreaSnapshot) -> Vec<Card> {
                 }
             }
             SceneNode::Group(group) => {
-                let things = nodes::modules(&group.children).len();
+                let things = things_in(&group.children);
                 if let (Some(name), true) = (&group.name, things > 0) {
                     cards.push(Card {
                         armed: Armed::AreaGroup {
@@ -839,16 +925,26 @@ fn group_cards(snapshot: &AreaSnapshot) -> Vec<Card> {
     saved
 }
 
+fn things_in(nodes: &[SceneNode]) -> usize {
+    let things = nodes.iter().map(|node| match node {
+        SceneNode::Module(_) => 1,
+        SceneNode::Group(group) => things_in(&group.children),
+    });
+    things.sum()
+}
+
 /// The kinds the group of the card `group` holds, one card each.
 fn kinds_in(snapshot: &AreaSnapshot, group: &Armed) -> Vec<Card> {
     let held = held_in(&snapshot.content, group);
     let mut cards: Vec<Card> = Vec::new();
-    for module in nodes::modules(&held) {
-        let Some(armed) = Armed::of_module(&module.module, &snapshot.reader) else {
-            continue;
+    nodes::walk(&held, &mut |_, node| {
+        let module = node.as_module();
+        let Some(armed) = module.and_then(|module| Armed::of_module(module, &snapshot.reader))
+        else {
+            return;
         };
         if cards.iter().any(|card| card.armed == armed) {
-            continue;
+            return;
         }
         cards.push(match &armed {
             Armed::File(path) | Armed::Harvest(path) => {
@@ -856,9 +952,9 @@ fn kinds_in(snapshot: &AreaSnapshot, group: &Armed) -> Vec<Card> {
                 file_card(snapshot, armed, &path)
             }
             Armed::Ready(card) => ready_card(*card),
-            _ => continue,
+            _ => return,
         });
-    }
+    });
     cards
 }
 
@@ -941,17 +1037,18 @@ fn paths_of<'r>(reader: &'r FolderReader, table: &str) -> &'r [String] {
     }
 }
 
-/// A card: its picture over its name, outlined when it is the one held, and crossed out with the
-/// reason when its file doesn't load.
+/// A card where `response` is had: its picture over its name, outlined when it is the one held,
+/// and crossed out with the reason when its file doesn't load.
 fn show_card(
     editor: &mut Editor,
     ui: &mut Ui,
     snapshot: &AreaSnapshot,
     card: &Card,
     lit: bool,
+    response: egui::Response,
     decodes: &mut u32,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(CARD, egui::Sense::click_and_drag());
+    let rect = response.rect;
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::Button,

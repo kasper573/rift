@@ -5,8 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use engine::core::content::Content;
-use engine::core::content::{SETTINGS, SETTINGS_FILE, default_file};
+use engine::core::content::{Content, FolderReader, SETTINGS, SETTINGS_FILE, default_file};
 use engine::core::geometry::inside_outline;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
@@ -26,8 +25,9 @@ use crate::doc::{HeldValue, Unplaced};
 use crate::forms::metres;
 use crate::names::{Naming, owner_called};
 use crate::project::files::content_of;
-use crate::project::{ContentEdit, Project, scene_kept_in};
+use crate::project::{ContentEdit, Project, ProjectFiles, scene_kept_in};
 use crate::scene_graph;
+use crate::usages::ContentUsages;
 
 const INITIAL_SPAWN: &str = field!(GameSettings, start);
 
@@ -84,37 +84,44 @@ impl PinHit {
     }
 }
 
+/// What says where arrivals are: the files, what names what in them, and what reads them.
+pub type ArrivalsIn<'a> = (&'a ProjectFiles, &'a ContentUsages, &'a FolderReader);
+
 /// Every arrival into `area_key`: each place in the files that leads there.
-pub fn arrivals(editor: &Editor, area_key: &str) -> Vec<ArrivalPin> {
-    arrivals_where(editor, area_key, |_, _| true)
+pub fn arrivals(files: ArrivalsIn, area_key: &str) -> Vec<ArrivalPin> {
+    arrivals_where(files, area_key, |_| true)
 }
 
 /// The arrivals into `area_key` whose files are at hand, so a frame drawing them parses nothing:
 /// one in a file not yet parsed shows once the background has parsed it.
 fn arrivals_at_hand(editor: &Editor, area_key: &str) -> Vec<ArrivalPin> {
-    arrivals_where(editor, area_key, |project, file| {
+    let Some(project) = &editor.project else {
+        return Vec::new();
+    };
+    let reader = project.reader();
+    let files = (&project.files, &*project.usages, &*reader);
+    arrivals_where(files, area_key, |file| {
         project.files.json_at_hand(&project.work, file)
     })
 }
 
 fn arrivals_where(
-    editor: &Editor,
+    (files, usages, reader): ArrivalsIn,
     area_key: &str,
-    at_hand: impl Fn(&Project, &str) -> bool,
+    at_hand: impl Fn(&str) -> bool,
 ) -> Vec<ArrivalPin> {
-    let Some(project) = &editor.project else {
-        return Vec::new();
-    };
     let default_settings = default_file(SETTINGS);
     let mut out = Vec::new();
-    for usage in project.places_naming(area_key) {
+    for usage in usages.outside_of(area_key, files) {
         let Some(parent) = usage.pointer.strip_suffix(field!(Place, area)) else {
             continue;
         };
-        if !at_hand(project, &usage.file) {
+        if !at_hand(&usage.file) {
             continue;
         }
-        let Some(place) = project.value_at::<Place>(&usage.file, parent) else {
+        let json = files.json(&usage.file);
+        let place = json.as_ref().and_then(|json| json.pointer(parent));
+        let Some(place) = place.and_then(|place| reader.from_json::<Place>(place).ok()) else {
             continue;
         };
         let settings = usage.file == SETTINGS_FILE || usage.file == default_settings;
