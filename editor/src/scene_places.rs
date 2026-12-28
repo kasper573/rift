@@ -56,6 +56,42 @@ impl Editor {
         }
     }
 
+    /// Has what is kept of each scene stay with it where `moved` says its file went, which leaves every
+    /// node of it at its place.
+    pub(crate) fn move_scenes(&mut self, moved: &dyn Fn(&str) -> Option<String>) {
+        if let Some(project) = &mut self.project {
+            let places = &mut project.scene_places;
+            let kept = std::mem::take(&mut places.kept).into_iter();
+            places.kept = kept
+                .map(|(bundle, kept)| (moved(&bundle).unwrap_or(bundle), kept))
+                .collect();
+            if let Some((bundle, _)) = &mut places.selection
+                && let Some(now) = moved(bundle)
+            {
+                *bundle = now;
+            }
+        }
+        let scenes = self.remembered().map_or_else(Vec::new, |game| {
+            let kept = game.scene_rows.keys().chain(game.scene_trees.keys());
+            kept.filter_map(|bundle| Some((bundle.clone(), moved(bundle)?)))
+                .collect()
+        });
+        if scenes.is_empty() {
+            return;
+        }
+        self.remember(|game| {
+            for (was, now) in scenes {
+                if let Some(rows) = game.scene_rows.remove(&was) {
+                    game.scene_rows.insert(now.clone(), rows);
+                }
+                if let Some(tree) = game.scene_trees.remove(&was) {
+                    game.scene_trees.insert(now, tree);
+                }
+            }
+        });
+        self.follow_scenes();
+    }
+
     /// Selects `selection`, whose parts stood where it says in the version `version` of their scene,
     /// or in the one the files hold for none.
     pub(crate) fn select_as_of(&mut self, selection: RowSelection, version: Option<SceneVersion>) {
@@ -249,8 +285,12 @@ fn waits(project: &Project, bundle: &str, since: &NodesSince) -> bool {
 }
 
 /// The row of the scene list `row` is now: a node by its pointer, or one of the rows told by a node's.
+/// The rows of the ground are of no node.
 fn follow(since: &NodesSince, row: &str) -> Option<String> {
     let (pointer, told_by) = row.split_at(row.find('#').unwrap_or(row.len()));
+    if pointer.is_empty() {
+        return Some(row.to_owned());
+    }
     let now = pointer_of(&since.follow(&path_of(pointer)?)?);
     Some(format!("{now}{told_by}"))
 }

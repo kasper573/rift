@@ -482,6 +482,7 @@ pub fn follow(editor: &mut Editor, moves: &[PathMove]) {
         }
     }
     editor.views.area.moved(&moved);
+    editor.move_scenes(&moved);
     editor.remember(|game| game.outlines.follow(&moved));
     editor.views.letters.follow(moved);
 }

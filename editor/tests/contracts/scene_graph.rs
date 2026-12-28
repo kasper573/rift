@@ -6,6 +6,7 @@ use engine::core::units::MeterSize;
 
 use editor::app::Editor;
 use editor::doc::SceneDoc;
+use editor::moves::{self, PathMove};
 use editor::project::RowSelection;
 use editor::project::watch::FolderChange;
 use editor::tabs::EditorPage;
@@ -721,14 +722,14 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
     );
     editor.remember(|game| {
         let tree = game.scene_trees.entry(area()).or_default();
-        tree.open.insert("/1".to_owned());
+        tree.open.extend(["/1", GROUND].map(str::to_owned));
     });
     nodes::select(&mut editor, &area(), vec!["/4".to_owned()]);
     editor.poll_project();
 
-    let all = (vec!["fence"], vec!["well", "fence"], vec!["Market"]);
-    let without_fence = (vec![], vec!["well"], vec!["Market"]);
-    let without_market = (vec!["fence"], vec!["fence"], vec![]);
+    let all = (vec!["fence"], vec!["well", "fence"], vec!["Market", GROUND]);
+    let without_fence = (vec![], vec!["well"], vec!["Market", GROUND]);
+    let without_market = (vec!["fence"], vec!["fence"], vec![GROUND]);
     let removes = |at: &'static str| {
         move |editor: &mut Editor| {
             let gone = [at.to_owned()];
@@ -771,7 +772,11 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
     };
     let undo = |editor: &mut Editor| editor.undo();
     let redo = |editor: &mut Editor| editor.redo();
-    let acts: [(&str, Act, &Names); 13] = [
+    let moved = |editor: &mut Editor| {
+        let to = PathMove::new(area(), path("area", "harbour"));
+        moves::apply(editor, &[to], "Move the area".to_owned()).expect("the area moves");
+    };
+    let acts: [(&str, Act, &Names); 15] = [
         ("one before them deleted", &removes("/0"), &all),
         ("undone", &undo, &all),
         ("done again", &redo, &all),
@@ -795,6 +800,8 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
             }),
             &all,
         ),
+        ("the area moved to another file", &moved, &all),
+        ("the area moved back", &undo, &all),
     ];
     for (act, does, stay) in acts {
         does(&mut editor);
@@ -805,6 +812,9 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
 
 type Act<'a> = &'a dyn Fn(&mut Editor);
 
+/// The row of the scene list that holds the ground, which is none of the scene's nodes.
+const GROUND: &str = "#ground";
+
 /// The names of what is selected, hidden and open.
 type Names = (Vec<&'static str>, Vec<&'static str>, Vec<&'static str>);
 
@@ -814,11 +824,15 @@ fn owned((selected, hidden, open): &Names) -> Kept {
     [selected, hidden, open].map(|names| names.iter().map(|&name| name.to_owned()).collect())
 }
 
-/// The names of the nodes of the area that are selected, hidden and open.
+/// The names of the nodes of the selected area that are selected, hidden and open.
 fn kept_of(editor: &Editor) -> Kept {
-    let scene = support::scene(editor, &area());
+    let area = &editor.selection.keys[0];
+    let scene = support::scene(editor, area);
     let named = |rows: &mut dyn Iterator<Item = &String>| {
         rows.map(|row| {
+            if row == GROUND {
+                return row.clone();
+            }
             let node = nodes::node(&scene, row);
             let name = node.and_then(|node| node.name());
             name.unwrap_or("nothing there").to_owned()
@@ -826,8 +840,8 @@ fn kept_of(editor: &Editor) -> Kept {
         .collect()
     };
     let game = editor.remembered().expect("the game is open");
-    let hidden = (game.scene_rows.get(&area())).map(|rows| &rows.hidden);
-    let open = (game.scene_trees.get(&area())).map(|tree| &tree.open);
+    let hidden = (game.scene_rows.get(area)).map(|rows| &rows.hidden);
+    let open = (game.scene_trees.get(area)).map(|tree| &tree.open);
     [
         named(&mut editor.selection.parts.iter()),
         named(&mut hidden.into_iter().flatten()),
