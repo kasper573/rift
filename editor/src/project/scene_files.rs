@@ -104,19 +104,21 @@ pub(crate) fn put_scene(
 ) -> FileStamp {
     let file = scene_file(&change.bundle);
     if let Some(bytes) = change.written.clone() {
-        return files.project(file, same_as, Box::new(move || bytes.clone()));
+        return files.project(file, same_as, bytes);
     }
     let (scene, scope, at) = (
         change.scene.clone(),
         change.scope.clone(),
         change.bundle.clone(),
     );
-    let make = Box::new(move || {
+    let bytes = FileBytes::later(move || {
         // The ids were read among these very paths, so each names a file the scope holds.
         nodes_written(&at, scene.nodes(), &scope)
             .expect("a scene writes among the paths its ids were read among")
+            .shared()
+            .clone()
     });
-    files.project(file, same_as, make)
+    files.project(file, same_as, bytes)
 }
 
 /// The scene file of the bundle at `bundle` holding `nodes`, their ids among `scope`'s paths.

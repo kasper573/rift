@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io;
-use std::ops::Bound;
+use std::ops::{Bound, Deref};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
@@ -26,7 +26,71 @@ use crate::pools::PooledWork;
 
 pub use super::index::FolderIndex;
 
-pub type FileBytes = Arc<[u8]>;
+/// The bytes of a file: given, or made when something first reads them, on whatever thread that
+/// is. A copy costs nothing.
+#[derive(Clone)]
+pub struct FileBytes(Arc<HeldBytes>);
+
+struct HeldBytes {
+    bytes: OnceLock<Arc<[u8]>>,
+    make: Option<Box<dyn Fn() -> Arc<[u8]> + Send + Sync>>,
+}
+
+impl FileBytes {
+    /// Those `make` makes once something reads them.
+    pub fn later(make: impl Fn() -> Arc<[u8]> + Send + Sync + 'static) -> FileBytes {
+        FileBytes(Arc::new(HeldBytes {
+            bytes: OnceLock::new(),
+            make: Some(Box::new(make)),
+        }))
+    }
+
+    /// Those in memory: none while nothing has read them yet.
+    pub(crate) fn made(&self) -> Option<&Arc<[u8]>> {
+        self.0.bytes.get()
+    }
+
+    pub fn shared(&self) -> &Arc<[u8]> {
+        let HeldBytes { bytes, make } = &*self.0;
+        bytes.get_or_init(|| make.as_ref().map_or_else(|| Arc::from([]), |make| make()))
+    }
+}
+
+impl Deref for FileBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.shared()
+    }
+}
+
+impl PartialEq for FileBytes {
+    fn eq(&self, other: &FileBytes) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self[..] == other[..]
+    }
+}
+
+impl AsRef<[u8]> for FileBytes {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl<Bytes: Into<Arc<[u8]>>> From<Bytes> for FileBytes {
+    fn from(bytes: Bytes) -> FileBytes {
+        FileBytes(Arc::new(HeldBytes {
+            bytes: OnceLock::from(bytes.into()),
+            make: None,
+        }))
+    }
+}
+
+impl fmt::Debug for FileBytes {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let bytes = self.made().map(|bytes| bytes.len());
+        f.debug_tuple("FileBytes").field(&bytes).finish()
+    }
+}
 
 /// The game folder's files as the editor works on them: the folder on disk, read only as each file
 /// is asked for, under the edits not yet written there. A copy costs nothing and a change costs what it
@@ -154,13 +218,12 @@ enum Entry {
     Folder,
 }
 
-/// Bytes an edit put at a path: given, or made the first time they are asked for.
+/// Bytes an edit put at a path.
 struct Edited {
     stamp: FileStamp,
     /// The entry it holds the same as: itself, or one it was made to be like again.
     same_as: FileStamp,
-    bytes: OnceLock<FileBytes>,
-    make: Option<MakeBytes>,
+    bytes: FileBytes,
     hash: OnceLock<String>,
     json: OnceLock<Option<Arc<serde_json::Value>>>,
 }
@@ -205,19 +268,9 @@ pub(crate) struct Written {
     pub now: Option<OnDisk>,
 }
 
-/// What makes a file's bytes from what the editor holds of it, on whatever thread first asks.
-pub type MakeBytes = Box<dyn Fn() -> FileBytes + Send + Sync>;
-
 impl Edited {
-    fn bytes(&self) -> &FileBytes {
-        self.bytes.get_or_init(|| match &self.make {
-            Some(make) => make(),
-            None => FileBytes::from([]),
-        })
-    }
-
     fn hash(&self) -> &str {
-        self.hash.get_or_init(|| hash(self.bytes()))
+        self.hash.get_or_init(|| hash(&self.bytes))
     }
 }
 
@@ -266,7 +319,7 @@ impl ProjectFiles {
     /// The bytes of the file or kept folder at `path`, as the files stand now.
     pub fn get(&self, path: &str) -> Option<FileBytes> {
         match self.entries.get(path)? {
-            Entry::Edited(edited) => Some(edited.bytes().clone()),
+            Entry::Edited(edited) => Some(edited.bytes.clone()),
             Entry::Folder => Some(FileBytes::from([])),
             Entry::OnDisk { .. } => self.read_disk(path),
         }
@@ -314,8 +367,7 @@ impl ProjectFiles {
             Entry::Edited(Arc::new(Edited {
                 stamp,
                 same_as: same_as.unwrap_or(stamp),
-                bytes: OnceLock::from(bytes),
-                make: None,
+                bytes,
                 hash: OnceLock::new(),
                 json: OnceLock::new(),
             }))
@@ -323,21 +375,20 @@ impl ProjectFiles {
         self.put(path, Some(entry));
     }
 
-    /// Puts at `path` a scene file whose bytes `make` writes once something asks for them, the
+    /// Puts at `path` a scene file holding `bytes`, the editor's own writing of its scene, the
     /// same as the entry `same_as` when it is one made again; answers what it is the same as.
     pub(crate) fn project(
         &mut self,
         path: String,
         same_as: Option<FileStamp>,
-        make: MakeBytes,
+        bytes: FileBytes,
     ) -> FileStamp {
         let stamp = FileStamp(next_revision());
         let same_as = same_as.unwrap_or(stamp);
         let entry = Entry::Edited(Arc::new(Edited {
             stamp,
             same_as,
-            bytes: OnceLock::new(),
-            make: Some(make),
+            bytes,
             hash: OnceLock::new(),
             json: OnceLock::new(),
         }));
@@ -470,7 +521,7 @@ impl ProjectFiles {
         match entry {
             Entry::Edited(edited) => edited
                 .json
-                .get_or_init(|| parse_json(path, edited.bytes()))
+                .get_or_init(|| parse_json(path, &edited.bytes))
                 .clone(),
             Entry::Folder => None,
             Entry::OnDisk { .. } => {
@@ -570,7 +621,11 @@ impl ProjectFiles {
             {
                 false
             }
-            (Some(Entry::Edited(edited)), Some(OnDisk::File(_))) if edited.make.is_some() => true,
+            (Some(Entry::Edited(edited)), Some(OnDisk::File(_)))
+                if edited.bytes.made().is_none() =>
+            {
+                true
+            }
             (Some(Entry::Edited(edited)), Some(OnDisk::File(disk))) => {
                 self.disk_file_hash(path, *disk).as_deref() != Some(edited.hash())
             }
@@ -615,7 +670,7 @@ impl ProjectFiles {
         {
             let edited = edited.clone();
             if let Some(json) = edited.json.get() {
-                let parsed = ParsedJson(edited.bytes().len(), json.clone());
+                let parsed = ParsedJson(edited.bytes.len(), json.clone());
                 self.cache.json.insert(edited.stamp, parsed);
             }
             self.cache

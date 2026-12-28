@@ -1450,7 +1450,8 @@ impl Project {
             .into_iter()
             .filter(
                 |change| match (&change.bytes, self.files.get(&change.file)) {
-                    (Some(new), Some(old)) => new[..] != old[..],
+                    // What is only made once it is read is written because it changed.
+                    (Some(new), Some(old)) => new.made().is_none() || new[..] != old[..],
                     (None, None) => false,
                     _ => true,
                 },
@@ -1933,7 +1934,9 @@ impl Project {
         let read = |bytes: &FileBytes| serde_json::from_slice::<serde_json::Value>(bytes).ok();
         let place = |change: &FileChange| {
             let file = &change.file;
-            if content_holding(file).is_some_and(|thing| *file == scene_file(thing)) {
+            let holds_values = file.ends_with(".json")
+                && content_holding(file).is_none_or(|thing| *file != scene_file(thing));
+            if !holds_values {
                 return None;
             }
             let (was, now) = (self.files.get(file)?, change.bytes.as_ref()?);
@@ -2991,6 +2994,9 @@ fn checks_within(
     let mut decoded = 0;
     for file in &read {
         if let Some(bytes) = files.get(file) {
+            if touched.contains(file) && bytes.made().is_none() {
+                return false;
+            }
             decoded += media::decoded_size(file, &bytes);
         }
         if decoded > budget {

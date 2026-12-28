@@ -1148,11 +1148,14 @@ fn a_stroke_taken_back_or_made_again_shows_its_ground_at_once() {
     };
 
     let flat = shown(&editor);
-    let mut raises = HeldStroke::new(StrokeKind::Sculpt(SculptMode::Raise));
-    raises.dab(&Brush::default(), hill, 0.5);
-    raises.end();
-    let view = editor.views.area.view_mut(&view_key(&area()));
-    view.held_strokes.push_back(raises);
+    let raise = |editor: &mut Editor, at: Pos<Meters>| {
+        let mut raises = HeldStroke::new(StrokeKind::Sculpt(SculptMode::Raise));
+        raises.dab(&Brush::default(), at, 0.5);
+        raises.end();
+        let view = editor.views.area.view_mut(&view_key(&area()));
+        view.held_strokes.push_back(raises);
+    };
+    raise(&mut editor, hill);
     window.frame(&mut editor, Vec::new());
     support::settled(&mut editor);
     window.frame(&mut editor, Vec::new());
@@ -1175,6 +1178,23 @@ fn a_stroke_taken_back_or_made_again_shows_its_ground_at_once() {
             (stood(&editor) == ground).then_some(())
         });
     }
+
+    // Another is begun elsewhere right as the first is taken back, and is taken back itself.
+    editor.redo();
+    support::settled(&mut editor);
+    window.frame(&mut editor, Vec::new());
+    editor.undo();
+    raise(&mut editor, Pos::new(50.0, 20.0));
+    window.frame(&mut editor, Vec::new());
+    support::settled(&mut editor);
+    window.frame(&mut editor, Vec::new());
+    editor.undo();
+    let work = editor.work.clone();
+    support::come(&work, "the other taken back", || {
+        window.pass(&mut editor, Vec::new());
+        assert_eq!(shown(&editor), flat, "the ground of files taken back");
+        (!editor.project.as_ref()?.following()).then_some(())
+    });
 }
 
 /// What the last view drawn asks its stage for.

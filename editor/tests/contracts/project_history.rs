@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use editor::project::watch::FolderChange;
 use editor::project::{ContentEdit, EditViewpoint, FileBytes, Project, RowSelection, json_bytes};
 use engine::core::content::SETTINGS_FILE;
@@ -34,7 +32,7 @@ fn an_edit_is_on_disk_once_it_is_checked_and_a_change_made_there_wins_over_what_
 
     let note = |project: &mut Project, text: &str| {
         let mut edit = ContentEdit::new(text);
-        edit.write("plan.md", Arc::from(text.as_bytes()));
+        edit.write("plan.md", FileBytes::from(text.as_bytes()));
         project.apply(edit, viewpoint()).expect("applies");
     };
     note(&mut project, "Dig");
@@ -81,7 +79,7 @@ fn a_write_that_fails_is_told_and_made_again_once_it_can_be() {
     // A file where a folder is to be keeps anything from being written in it.
     let in_the_way = folder.join("plans");
     let mut edit = ContentEdit::new("A plan");
-    edit.write("plans/dig.md", Arc::from(&b"Dig"[..]));
+    edit.write("plans/dig.md", FileBytes::from(&b"Dig"[..]));
     project.apply(edit, viewpoint()).expect("applies");
     std::fs::write(&in_the_way, "in the way").expect("written");
 
@@ -157,7 +155,7 @@ fn undoing_a_merged_step_restores_every_file_it_came_to_touch() {
         .apply(first.merging(), viewpoint())
         .expect("applies");
     let mut second = ContentEdit::new("paint");
-    second.write(note, Arc::from(&b"later"[..]));
+    second.write(note, FileBytes::from(&b"later"[..]));
     project
         .apply(second.merging(), viewpoint())
         .expect("applies");

@@ -30,8 +30,6 @@ pub(super) struct Tile<T> {
     /// Whether any of its values were made from the level above, rather than said by a file or
     /// an edit: what an edit of the level above may change.
     pub(super) made: bool,
-    /// What tells its values from any others in every program that holds them, once sought.
-    hash: OnceLock<[u8; 32]>,
 }
 
 impl<T: Value> Tile<T> {
@@ -48,7 +46,6 @@ impl<T: Value> Tile<T> {
             encoded: None,
             revision: next_revision(),
             made: false,
-            hash: OnceLock::new(),
         }
     }
 
@@ -63,7 +60,6 @@ impl<T: Value> Tile<T> {
             encoded: None,
             revision: next_revision(),
             made: false,
-            hash: OnceLock::new(),
         }
     }
 
@@ -102,15 +98,15 @@ impl<T: Value> Tile<T> {
             self.encoded = None;
             self.revision = next_revision();
             self.names = OnceLock::new();
-            self.hash = OnceLock::new();
         }
     }
 
-    /// What tells its values from any others, alike in every program that holds the same.
-    pub(super) fn hash(&self) -> [u8; 32] {
-        *self
-            .hash
-            .get_or_init(|| *blake3::hash(&T::encode(&self.values)).as_bytes())
+    /// What tells its values from any others in this program.
+    pub(super) fn told(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"revision");
+        hasher.update(&self.revision.to_le_bytes());
+        *hasher.finalize().as_bytes()
     }
 
     /// Whether every value says what lies there, none left for the level above to make.

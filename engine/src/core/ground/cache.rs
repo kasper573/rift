@@ -169,6 +169,21 @@ impl<T: Value> Cache<T> {
         Some(resident.tile.clone())
     }
 
+    /// The resident tiles made from the level above whose keys `wanted` asks for.
+    pub(super) fn made_where(
+        &self,
+        wanted: impl Fn(TileKey) -> bool,
+    ) -> Vec<(TileKey, Arc<Tile<T>>)> {
+        let mut found = Vec::new();
+        for shard in &self.shards {
+            let tiles = shard.tiles.read().expect("a ground cache lock");
+            let made = (tiles.resident.iter())
+                .filter(|(key, resident)| resident.tile.made && wanted(**key));
+            found.extend(made.map(|(key, resident)| (*key, resident.tile.clone())));
+        }
+        found
+    }
+
     /// Reads `read` of the tile at `key` while it is resident, without taking hold of it.
     pub(super) fn with<R>(&self, key: TileKey, read: impl FnOnce(&Tile<T>) -> R) -> Option<R> {
         let tiles = self.read(key);
@@ -254,6 +269,8 @@ impl<T: Value> Cache<T> {
                 resident.held = Arc::new(self.pool.hold(resident.tile.bytes()));
             }
             change(Arc::make_mut(&mut resident.tile));
+            // Whoever keeps a tile in step with what lies under it is still at work there.
+            resident.touch();
         }
     }
 

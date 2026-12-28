@@ -490,7 +490,13 @@ fn an_area_that_follows_an_edit_of_it_stands_as_one_loaded_with_it() {
                 )
             })
             .collect();
-        (grown, ground)
+        let size = wood.heights.size();
+        let tiles: Vec<_> = (0..=size.top())
+            .flat_map(|level| size.keys_within(level, bounds))
+            .map(|key| (wood.heights.tile_values(key), wood.paint.tile_values(key)))
+            .map(|(heights, paint)| (heights.expect("heights"), paint.expect("paint")))
+            .collect();
+        (grown, (ground, tiles))
     };
     let mut files = woodland().folder().files;
     let mut content = woodland().load();

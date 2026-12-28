@@ -311,7 +311,12 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
         let Some(on) = PlayedOn::of(frame) else {
             return;
         };
-        let Some(stroke) = held.begin(&work, &area, Arc::new(on)) else {
+        let files = editor.project.as_ref().map(|project| project.files.step());
+        let last = (view.written.as_ref())
+            .filter(|written| written.is_all && Some(written.step) == files)
+            .filter(|written| written.terrain.is_named_as_in(&frame.content))
+            .map(|written| written.terrain.ground.clone());
+        let Some(stroke) = held.begin(&work, &area, Arc::new(on), last) else {
             view.held_strokes.clear();
             editor.warn(format!(
                 "{} already names every terrain or liquid it can; lay one it has",
@@ -319,7 +324,10 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
             ));
             return;
         };
-        if let Some(project) = editor.project.as_ref() {
+        // Begun before the game is brought to the files, it begins on the ground of older ones.
+        if let Some(project) = editor.project.as_ref()
+            && project.holds(&frame.bundle)
+        {
             let held = project.files_held(&frame.bundle);
             (view.grounds).keep(held, stroke.terrain(), stroke.kept_bytes());
         }
@@ -334,9 +342,12 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
     if !stroke.lay() {
         ui.ctx().request_repaint();
     } else if stroke.is_whole()
+        // What the editor waits on may still change what the stroke is written into.
+        && !editor.busy.is_busy()
         && let Some(stroke) = view.stroke.take()
     {
         if let Some(Refused(why)) = stroke.refused().cloned() {
+            view.taking_back = view.taking_back.saturating_sub(1);
             editor.warn(why);
             return;
         }
@@ -344,6 +355,16 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
         super::brush::commit(editor, &frame.bundle, stroke);
         if let Some(armed) = armed {
             super::catalogue::used(editor, armed);
+        }
+    }
+}
+
+/// Takes back what was laid while the view was still laying it, once nothing it lays waits.
+pub(super) fn take_back_laid(editor: &mut Editor, view_key: &str) {
+    let view = editor.views.area.view_mut(view_key);
+    if !view.laying() {
+        for _ in 0..std::mem::take(&mut view.taking_back) {
+            editor.undo();
         }
     }
 }

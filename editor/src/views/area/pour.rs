@@ -2,12 +2,9 @@
 //! the ground from where it rises to where it ends, and liquid taken away again. What it lays is
 //! written to the area's own ground, the heights, the liquid and what liquid it is together.
 
-use std::collections::BTreeSet;
-
 use engine::core::ground::{
-    BODY_REACH, BedPoint, DrawnBody, DrawnLiquid, DrawnLiquids, GroundGrid, GroundHeight,
-    GroundValue, Groundwork, Groundworks, Heightfield, LiquidLevel, LiquidMap, LiquidSurface,
-    Relief, SAMPLES_PER_METER, TILE_PIXELS, TileKey,
+    BODY_REACH, BedPoint, DrawnBody, DrawnLiquid, DrawnLiquids, GroundHeight, Groundwork,
+    Groundworks, Heightfield, LiquidLevel, LiquidMap, LiquidSurface, Relief, SAMPLES_PER_METER,
 };
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::Meters;
@@ -83,13 +80,12 @@ impl PouredGround<'_> {
                     level,
                     within,
                 };
-                self.lay(DrawnLiquid::Body(body), &tiles_of(self.heights, [reach]));
+                self.lay(DrawnLiquid::Body(body), &[reach]);
             }
             Pour::River { bed, .. } => self.run(bed, index, points, off)?,
             Pour::Dry => {
                 let outline = Rect::from_points(points.iter().copied());
-                let reached = tiles_of(self.heights, [outline]);
-                self.lay(DrawnLiquid::Dry(points.to_vec()), &reached);
+                self.lay(DrawnLiquid::Dry(points.to_vec()), &[outline]);
             }
             Pour::Drain => self.drain(at),
         }
@@ -141,23 +137,19 @@ impl PouredGround<'_> {
             )));
         }
         let across = bed.width.0 / 2.0 + bed.bank.0 + 1.0;
-        let reached = tiles_of(
-            self.heights,
-            points
-                .windows(2)
-                .map(|run| Rect::from_points(run.iter().copied()).inflate(across, across)),
-        );
-        let heights = works.heights();
-        write(self.heights, &heights, &reached);
-        let cut_to: Vec<GroundHeight> = reached
-            .iter()
-            .flat_map(|key| {
-                let from = (
-                    i64::from(key.column * TILE_PIXELS),
-                    i64::from(key.row * TILE_PIXELS),
+        let reached: Vec<Rect<Meters>> = points
+            .windows(2)
+            .map(|run| Rect::from_points(run.iter().copied()).inflate(across, across))
+            .collect();
+        self.heights.write_worked(&*works, &reached);
+        let cut_to: Vec<GroundHeight> = (reached.iter())
+            .flat_map(|rect| {
+                let (first, last) = (
+                    self.heights.sample_near(rect.origin),
+                    (self.heights).sample_near(Pos::new(rect.max_x(), rect.max_y())),
                 );
-                self.heights
-                    .block_at(0, from, TILE_PIXELS + 1, TILE_PIXELS + 1)
+                let from = (i64::from(first.0), i64::from(first.1));
+                (self.heights).block_at(0, from, last.0 - first.0 + 1, last.1 - first.1 + 1)
             })
             .collect();
         widen(self.heights, cut_to);
@@ -174,14 +166,13 @@ impl PouredGround<'_> {
         Ok(())
     }
 
-    /// Writes `drawn` to the liquid where it lies on `reached`.
-    fn lay(&mut self, drawn: DrawnLiquid, reached: &BTreeSet<TileKey>) {
+    /// Writes `drawn` to the liquid where it lies within `reached`.
+    fn lay(&mut self, drawn: DrawnLiquid, reached: &[Rect<Meters>]) {
         let Some(lying) = DrawnLiquids::over(self.heights, self.liquid, vec![drawn]) else {
             return;
         };
-        let (surface, map) = (lying.surface(), lying.map(self.map));
-        write(self.liquid, &surface, reached);
-        write(self.map, &map, reached);
+        self.liquid.write_worked(&*lying, reached);
+        self.map.write_worked(&*lying, reached);
     }
 
     /// Takes away the liquid over `at` and what it is joined to by ground it stands over, with the
@@ -236,36 +227,4 @@ pub fn runs_off(falls: Option<Offset<Meters>>) -> Refused {
         ),
         None => "The ground holds no liquid here".to_owned(),
     })
-}
-
-fn tiles_of(
-    heights: &Heightfield,
-    reaches: impl IntoIterator<Item = Rect<Meters>>,
-) -> BTreeSet<TileKey> {
-    reaches
-        .into_iter()
-        .flat_map(|reach| heights.size().keys_within(0, reach))
-        .collect()
-}
-
-/// Writes to `files` what `worked` says otherwise on the finest tiles `reached`.
-fn write<T: GroundValue>(
-    files: &mut GroundGrid<T>,
-    worked: &GroundGrid<T>,
-    reached: &BTreeSet<TileKey>,
-) {
-    let side = TILE_PIXELS + u32::from(T::SAMPLED);
-    for key in reached {
-        let first = (key.column * TILE_PIXELS, key.row * TILE_PIXELS);
-        let from = (i64::from(first.0), i64::from(first.1));
-        let before = files.block_at(0, from, side, side);
-        let after = worked.block_at(0, from, side, side);
-        if before == after {
-            continue;
-        }
-        files.put_block(0, first, side, side, |column, row| {
-            let at = ((row - first.1) * side + column - first.0) as usize;
-            (before[at] != after[at]).then_some(after[at])
-        });
-    }
 }

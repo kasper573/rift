@@ -2,13 +2,12 @@
 //! would write it.
 
 use editor::app::Editor;
-use editor::project::ContentEdit;
+use editor::project::{ContentEdit, FileBytes};
 use editor::shown::ShownPasteAnswer;
 use editor::user::{FilterTest, TableFilter};
 use engine::core::content::fields_file;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
-use std::sync::Arc;
 use testkit::{GEAR, Game, chain, path, told};
 use ui::egui::{self, Key, Modifiers};
 
@@ -426,7 +425,7 @@ fn a_table_shows_each_row_as_its_file_holds_it_after_any_edit() {
         let mut edit = ContentEdit::new("Write a test character");
         edit.write(
             fields_file(&path("test_character", to)),
-            Arc::from(serde_json::to_vec_pretty(&fields).expect("json")),
+            FileBytes::from(serde_json::to_vec_pretty(&fields).expect("json")),
         );
         assert!(editor.apply(edit));
     }

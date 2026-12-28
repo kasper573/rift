@@ -287,7 +287,7 @@ fn code_pane(
         if typed != current {
             let label = format!("Edit the code of {}", editor.name_of(key));
             let mut edit = ContentEdit::new(label).merging();
-            edit.write_as_is(file.to_owned(), Arc::from(typed.as_bytes()));
+            edit.write_as_is(file.to_owned(), typed.as_bytes().into());
             editor.apply(edit);
         }
     }

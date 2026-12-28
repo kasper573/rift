@@ -163,7 +163,7 @@ impl AskedAhead {
             models: AskedInHand::standing(frame, &held.pieces, props),
             stands_for: shown.stands_for.clone(),
             ground: shown.ground.as_ref().map(|ground| {
-                let laid = written.filter(|written| written.step == Some(shown.step));
+                let laid = written.filter(|written| written.step == shown.step);
                 laid.map_or(ground.revision, |written| written.terrain.revision)
             }),
             over: shown.over,

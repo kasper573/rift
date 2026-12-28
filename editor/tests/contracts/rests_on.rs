@@ -163,8 +163,8 @@ impl Walk {
         let mut edit = ContentEdit::new("Change it");
         for (file, bytes) in changes {
             let bytes: Arc<[u8]> = bytes.clone().into();
-            files.insert(file.clone(), bytes.clone());
-            edit.write(file.clone(), bytes);
+            files.insert(file.clone(), bytes.clone().into());
+            edit.write(file.clone(), bytes.into());
         }
         let load = loaded(&files)?;
         if !self.editor.apply(edit) {

@@ -732,6 +732,9 @@ fn print_result(result: &ScenarioResult) {
     if let Some(edits) = edits.and_then(EditTimes::summary) {
         println!("[bench]   {edits}");
     }
+    if let Some(dabs) = result.stats.as_ref().and_then(|stats| stats.dabs) {
+        println!("[bench]   {}", dabs.summary());
+    }
     for failure in &result.failures {
         println!("[bench]   {failure}");
     }

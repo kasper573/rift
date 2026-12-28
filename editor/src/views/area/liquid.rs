@@ -74,19 +74,9 @@ impl FloodGhost {
         let of = HollowOf::at(made, heights, at);
         if self.hollow.as_ref().is_none_or(|sought| sought.of != of) {
             let rested = self.rested.replace(of) == Some(of);
-            self.hollow = rested.then(|| {
-                let heights = heights.clone();
-                let finding = async move { Arc::new(Hollow::round(&heights, at)) };
-                HollowSought {
-                    of,
-                    hollow: Sought::Finding(work.spawn(&FINDING_THE_RIM, finding)),
-                }
-            });
+            self.hollow = rested.then(|| HollowSought::begin(work, of, heights, at));
         }
-        let sought = self.hollow.as_mut()?;
-        if let Sought::Finding(finding) = &mut sought.hollow {
-            sought.hollow = Sought::Found(check_ready(finding)?);
-        }
+        self.hollow.as_mut()?.found()?;
         self.hollow_found(made, heights, at)
     }
 
@@ -132,6 +122,29 @@ impl HollowOf {
 struct HollowSought {
     of: HollowOf,
     hollow: Sought,
+}
+
+impl HollowSought {
+    /// The hollow of `heights` round `at`, which `of` tells apart, looked for off the frame.
+    fn begin(work: &Work, of: HollowOf, heights: &Heightfield, at: Pos<Meters>) -> HollowSought {
+        let heights = heights.clone();
+        let finding = async move { Arc::new(Hollow::round(&heights, at)) };
+        HollowSought {
+            of,
+            hollow: Sought::Finding(work.spawn(&FINDING_THE_RIM, finding)),
+        }
+    }
+
+    /// The hollow, once it is found.
+    fn found(&mut self) -> Option<&Arc<Hollow>> {
+        if let Sought::Finding(finding) = &mut self.hollow {
+            self.hollow = Sought::Found(check_ready(finding)?);
+        }
+        match &self.hollow {
+            Sought::Found(hollow) => Some(hollow),
+            Sought::Finding(_) => None,
+        }
+    }
 }
 
 enum Sought {

@@ -307,53 +307,19 @@ impl Bundle for AreaDef {
 
 impl AreaDef {
     /// The files of the area at `bundle` its ground keeps that differ from `before`'s: each tile
-    /// of its heights, paint, liquid or liquid map whose values changed.
-    pub fn ground_files_changed(&self, before: &AreaDef, bundle: &str) -> BTreeSet<String> {
-        let part = |spec: PartSpec, key: &str| format!("{bundle}/{}", spec.named(key, "png"));
-        let resized = self.size != before.size;
-        let mut files = BTreeSet::new();
-        let mut changed =
-            |spec: PartSpec, keys: BTreeSet<TileKey>, differs: &dyn Fn(TileKey) -> bool| {
-                for key in keys {
-                    if resized || differs(key) {
-                        files.insert(part(spec, &key.name()));
-                    }
-                }
-            };
-        let both = |now: BTreeSet<TileKey>, was: BTreeSet<TileKey>| -> BTreeSet<TileKey> {
-            now.into_iter().chain(was).collect()
-        };
-        changed(
-            HEIGHT,
-            both(self.heights.sources(), before.heights.sources()),
-            &|key| self.heights.changed(&before.heights, key),
-        );
-        changed(
-            PAINT,
-            both(self.paint.sources(), before.paint.sources()),
-            &|key| self.paint.changed(&before.paint, key),
-        );
-        changed(
-            LIQUID,
-            both(self.liquid.sources(), before.liquid.sources()),
-            &|key| self.liquid.changed(&before.liquid, key),
-        );
-        changed(
-            LIQUID_MAP,
-            both(self.liquid_map.sources(), before.liquid_map.sources()),
-            &|key| self.liquid_map.changed(&before.liquid_map, key),
-        );
-        changed(
-            RAIN,
-            both(self.rain.sources(), before.rain.sources()),
-            &|key| self.rain.changed(&before.rain, key),
-        );
-        changed(
-            WARMTH,
-            both(self.warmth.sources(), before.warmth.sources()),
-            &|key| self.warmth.changed(&before.warmth, key),
-        );
-        files
+    /// of its heights, paint, liquid, liquid map, rain or warmth whose values changed.
+    pub fn ground_files_changed(&self, before: &AreaDef, bundle: &str) -> Vec<GroundFile> {
+        [
+            files_changed(&self.heights, &before.heights, bundle, HEIGHT),
+            files_changed(&self.paint, &before.paint, bundle, PAINT),
+            files_changed(&self.liquid, &before.liquid, bundle, LIQUID),
+            files_changed(&self.liquid_map, &before.liquid_map, bundle, LIQUID_MAP),
+            files_changed(&self.rain, &before.rain, bundle, RAIN),
+            files_changed(&self.warmth, &before.warmth, bundle, WARMTH),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// The area over ground of `size`, its heights, paint and liquid kept from the top-left corner.
@@ -398,6 +364,35 @@ impl AreaDef {
             liquid_map: ground.liquid_map,
             liquids: ground.liquids,
         }
+    }
+
+    /// The ground as [`AreaDef::played_ground`] gives it while its ground is being shaped: `last`,
+    /// the ground as last played over that of `was`, with all its scene lays on it left as it
+    /// stands, so it costs what the two say otherwise, however much lies there. None where the
+    /// terrains the scene lays would be numbered otherwise.
+    pub fn ground_reshaped(
+        &self,
+        content: &Content,
+        last: &PlayedGround,
+        was: (&Heightfield, &PaintMap),
+    ) -> Option<PlayedGround> {
+        let own = self.terrains.in_order();
+        let terrains = if last.terrains.starts_with(&own) {
+            last.terrains.clone()
+        } else if own.starts_with(&last.terrains) {
+            own
+        } else {
+            return None;
+        };
+        let (liquids, liquid_map) = self.lying_liquids(content);
+        Some(PlayedGround {
+            terrains,
+            heights: last.heights.laid_over(was.0, &self.heights)?,
+            paint: last.paint.laid_over(was.1, &self.paint)?,
+            liquid: self.liquid.clone(),
+            liquid_map,
+            liquids,
+        })
     }
 
     /// How its ground's heights stand, made ones among them.
@@ -641,6 +636,39 @@ pub(super) fn check_used(
             _ => {}
         }
     }
+}
+
+/// A file of an area's ground: a tile of one of its grids.
+pub struct GroundFile {
+    /// Its path from the game folder.
+    pub path: String,
+    /// What makes the bytes it holds, none where the ground keeps no such file any more.
+    pub encode: Option<Box<dyn Fn() -> Arc<[u8]> + Send + Sync>>,
+}
+
+/// The files of the bundle at `bundle` that keep the tiles of `now` that `before` held otherwise.
+fn files_changed<T: GroundValue>(
+    now: &GroundGrid<T>,
+    before: &GroundGrid<T>,
+    bundle: &str,
+    spec: PartSpec,
+) -> Vec<GroundFile> {
+    let resized = now.size() != before.size();
+    let keys: BTreeSet<TileKey> = now.sources().into_iter().chain(before.sources()).collect();
+    keys.into_iter()
+        .filter(|&key| resized || now.changed(before, key))
+        .map(|key| GroundFile {
+            path: format!("{bundle}/{}", spec.named(&key.name(), "png")),
+            encode: now.says(key).then(|| {
+                let now = now.clone();
+                let encode = move || {
+                    now.encode_tile(key)
+                        .expect("a tile changed since its file was read is held in memory")
+                };
+                Box::new(encode) as Box<dyn Fn() -> Arc<[u8]> + Send + Sync>
+            }),
+        })
+        .collect()
 }
 
 /// What makes the file of a tile of the ground: none for a tile with nothing to write.

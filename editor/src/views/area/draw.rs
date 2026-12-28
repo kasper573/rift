@@ -22,7 +22,7 @@ use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::theme;
 
-use super::brush::HeldStroke;
+use super::brush::{DabNumber, HeldStroke};
 use super::copy_card::{self, NamedPart};
 use super::kinds::{Armed, Drag, Kind};
 use super::nodes::{self, SceneModule};
@@ -567,10 +567,10 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     {
         laid = Some(Gesture::click(kind.click(), at(ground)));
     }
+    let down = down.map(|(_, storey)| storey);
     let Some(gesture) = laid else {
         return;
     };
-    let down = down.map(|(_, storey)| storey);
     let gesture = made_on(editor, view_key, frame, &kind, gesture, (down, held));
     lay(editor, view_key, frame, &armed, &kind, &gesture);
     ui.ctx().request_repaint();
@@ -648,6 +648,14 @@ pub struct Laying {
     card: CardSet,
     inside: Option<String>,
     copied: Option<Arc<[SceneNode]>>,
+    /// Which dab of the hand it is, where it lays liquid.
+    dab: Option<DabNumber>,
+}
+
+impl Laying {
+    pub(super) fn dab(&self) -> Option<DabNumber> {
+        self.dab
+    }
 }
 
 /// Lays what `gesture` of the card `armed`, of `kind`, makes, as the view holds the card: once the
@@ -669,6 +677,7 @@ pub fn lay(
         card: view.drawing.set.clone(),
         inside: view.inside.as_ref().map(|inside| inside.building.clone()),
         copied: view.drawing.copied.clone(),
+        dab: matches!(kind, Kind::Liquid(_)).then(DabNumber::next),
     });
     lay_waiting(editor, view_key, frame);
 }
@@ -730,8 +739,8 @@ fn lay_now(
     if area.missed_any() {
         return Err(Box::new(laying));
     }
-    match laid {
-        Ok(lays) if lays.changes.is_empty() => {}
+    let is_laid = match laid {
+        Ok(lays) if lays.changes.is_empty() => false,
         Ok(lays) => {
             let name = (lays.name).unwrap_or_else(|| kind.name(&frame.reader, &frame.names));
             let label = if gesture.take_away {
@@ -740,15 +749,25 @@ fn lay_now(
                 format!("{name} laid")
             };
             let folder = goes_into(frame, &laying.card, inside);
-            if apply(editor, &frame.bundle, lays.changes, &label, &folder) {
+            let applied = apply(editor, &frame.bundle, lays.changes, &label, &folder);
+            if applied {
                 // What was picked inside is named by its place in a list the edit may have changed.
                 if let Some(view) = editor.views.area.views.get_mut(view_key) {
                     view.pick_inside(None, None);
                 }
                 super::catalogue::used(editor, laying.armed);
             }
+            applied
         }
-        Err(Refused(why)) => editor.warn(why),
+        Err(Refused(why)) => {
+            editor.warn(why);
+            false
+        }
+    };
+    if !is_laid {
+        // What takes it back finds nothing of it to take.
+        let view = editor.views.area.view_mut(view_key);
+        view.taking_back = view.taking_back.saturating_sub(1);
     }
     Ok(())
 }

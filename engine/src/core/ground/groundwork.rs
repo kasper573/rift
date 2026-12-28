@@ -110,8 +110,10 @@ pub trait LaysGroundwork {
 /// A ground's heights with groundwork worked in.
 pub struct Groundworks {
     files: Heightfield,
+    /// The heights each piece that rises and falls with the ground along itself was graded by.
+    graded_by: Heightfield,
     /// Every piece in the order it is worked in, with its place among those handed in.
-    works: Vec<(usize, Work)>,
+    works: Arc<[(usize, Work)]>,
 }
 
 impl Groundworks {
@@ -129,6 +131,7 @@ impl Groundworks {
         works.sort_by_key(|(_, work)| order(work));
         Some(Arc::new(Groundworks {
             files: heights.clone(),
+            graded_by: heights.clone(),
             works: works
                 .into_iter()
                 .map(|(index, work)| (index, Work::of(work, heights)))
@@ -156,7 +159,7 @@ impl Groundworks {
         let (across, down) = self.files.size().tiles();
         let mut reached: BTreeMap<TileKey, Option<(blake3::Hasher, bool)>> = BTreeMap::new();
         let said = self.files.said_tiles();
-        for (_, work) in &self.works {
+        for (_, work) in self.works.iter() {
             let along = work.reads_along().map(|reach| said.version_within(reach));
             for key in tiles_in(work.reach(), (across, down)) {
                 let told = reached
@@ -194,15 +197,18 @@ impl TileWorker<GroundHeight> for Groundworks {
         mut said: Vec<GroundHeight>,
         window: &TileWindow,
     ) -> Vec<GroundHeight> {
-        let Ok(lay) = self.files.tile_values(key) else {
-            return said;
-        };
+        let first = (
+            i64::from(key.column * TILE_PIXELS + window.columns.start),
+            i64::from(key.row * TILE_PIXELS + window.rows.start),
+        );
+        let (columns, rows) = (window.columns.len() as u32, window.rows.len() as u32);
+        let lay = self.files.block_at(key.level, first, columns, rows);
         let points = TilePoints::samples(key, window);
-        let mut heights = vec![0.0; lay.len()];
-        for at in window.places(points.side) {
-            heights[at] = f64::from(lay[at].millimeters()) / 1000.0;
+        let mut heights = vec![0.0; said.len()];
+        for (at, lay) in window.places(points.side).zip(lay) {
+            heights[at] = f64::from(lay.millimeters()) / 1000.0;
         }
-        for (_, work) in &self.works {
+        for (_, work) in self.works.iter() {
             work.shape(&points, &mut heights);
         }
         let relief = self.files.relief();
@@ -222,17 +228,28 @@ impl TileWorker<GroundHeight> for Groundworks {
 
     fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>> {
         let before = before.downcast_ref::<Groundworks>()?;
+        if Arc::ptr_eq(&self.works, &before.works) {
+            return Some(Vec::new());
+        }
         let [now, was] = [self, before].map(Groundworks::told);
         let PiecesApart { apart, alike } = PiecesApart::between(&now, &was);
         let mut under: Vec<Rect<Meters>> = Vec::new();
         for (works, apart) in [self, before].into_iter().zip(apart) {
             under.extend(apart.into_iter().map(|at| works.works[at].1.reach()));
         }
-        let lies = self.files.differing(&before.files);
+        let lies = self.graded_by.differing(&before.graded_by);
         for [now, was] in alike {
             under.extend((self.works[now].1).lies_apart(&before.works[was].1, &lies));
         }
         Some(under)
+    }
+
+    fn over(&self, files: &Heightfield) -> Option<Arc<dyn TileWorker<GroundHeight>>> {
+        Some(Arc::new(Groundworks {
+            files: files.clone(),
+            graded_by: self.graded_by.clone(),
+            works: self.works.clone(),
+        }))
     }
 }
 

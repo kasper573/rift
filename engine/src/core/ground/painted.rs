@@ -50,11 +50,12 @@ pub fn painted_over(paint: &PaintMap, laid: Vec<LaidPaint>) -> PaintMap {
                 };
                 (laid, line)
             })
-            .collect(),
+            .collect::<Vec<_>>()
+            .into(),
     });
     let tiles = paint.size().tiles();
     let mut reached: BTreeMap<TileKey, blake3::Hasher> = BTreeMap::new();
-    for (laid, _) in &worker.laid {
+    for (laid, _) in worker.laid.iter() {
         for key in tiles_in(laid.reach(), tiles) {
             laid.tell(reached.entry(key).or_default());
         }
@@ -93,13 +94,13 @@ impl LaidPaint {
 }
 
 struct Painted {
-    laid: Vec<(LaidPaint, Option<Line>)>,
+    laid: Arc<[(LaidPaint, Option<Line>)]>,
 }
 
 impl TileWorker<u8> for Painted {
     fn work_out(&self, key: TileKey, mut said: Vec<u8>, window: &TileWindow) -> Vec<u8> {
         let pixels = TilePoints::pixels(key, window);
-        for (laid, line) in &self.laid {
+        for (laid, line) in self.laid.iter() {
             match (&laid.over, line) {
                 (PaintedOver::Along { half, .. }, Some(line)) => {
                     line.near(&pixels, half.0, (line.length(), true), |index, _, _| {
@@ -125,6 +126,9 @@ impl TileWorker<u8> for Painted {
 
     fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>> {
         let before = before.downcast_ref::<Painted>()?;
+        if Arc::ptr_eq(&self.laid, &before.laid) {
+            return Some(Vec::new());
+        }
         let told = |painted: &Painted| -> Vec<PieceTold> {
             (painted.laid.iter())
                 .map(|(laid, _)| {
@@ -139,5 +143,11 @@ impl TileWorker<u8> for Painted {
         let now = now.into_iter().map(|at| reach(self, at));
         let was = was.into_iter().map(|at| reach(before, at));
         Some(now.chain(was).collect())
+    }
+
+    fn over(&self, _files: &PaintMap) -> Option<Arc<dyn TileWorker<u8>>> {
+        Some(Arc::new(Painted {
+            laid: self.laid.clone(),
+        }))
     }
 }

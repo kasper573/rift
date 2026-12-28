@@ -16,8 +16,8 @@ use super::groundwork::{Channel, TilePoints, tiles_in};
 use super::values::Value;
 use super::worked::{PieceTold, PiecesApart, TileWindow, TileWorker, WorkedFrom};
 use super::{
-    GroundHeight, Heightfield, Level, LiquidLevel, LiquidMap, LiquidSurface, SAMPLES_PER_METER,
-    TILE_PIXELS, TileKey,
+    GroundHeight, GroundReads, Heightfield, Level, LiquidLevel, LiquidMap, LiquidSurface,
+    SAMPLES_PER_METER, TILE_PIXELS, TileKey,
 };
 use crate::core::geometry::inside_outline;
 use crate::core::math::{Offset, Pos, Rect, Size};
@@ -95,9 +95,9 @@ impl Hollow {
     /// The hollow of `heights` round `at`.
     pub fn round(heights: &Heightfield, at: Pos<Meters>) -> Hollow {
         let stretch = Stretch::round(heights, at, BODY_REACH);
-        let ground = |at: u32| stretch.ground[at as usize].millimeters();
+        let mut ground = stretch.ground(heights);
         let middle = stretch.index(stretch.middle.0, stretch.middle.1) as u32;
-        let mut seen = vec![false; stretch.ground.len()];
+        let mut seen = vec![false; stretch.samples()];
         let mut open = BinaryHeap::from([Reverse((ground(middle), middle))]);
         seen[middle as usize] = true;
         let mut level = ground(middle);
@@ -130,14 +130,16 @@ impl Hollow {
         reaches.push((level, stretch.meters(farthest)));
         let look = (FALL_LOOK.0 * f64::from(SAMPLES_PER_METER)) as u32;
         let (column, row) = stretch.middle;
-        let height = |column: u32, row: u32| f64::from(ground(stretch.index(column, row) as u32));
+        let lowest = GroundHeight(ground(middle)).meters();
+        let mut height =
+            |column: u32, row: u32| f64::from(ground(stretch.index(column, row) as u32));
         let east = height(column.saturating_sub(look), row)
             - height((column + look).min(stretch.columns - 1), row);
         let south = height(column, row.saturating_sub(look))
             - height(column, (row + look).min(stretch.rows - 1));
         let falls = (east != 0.0 || south != 0.0).then(|| Offset::new(east, south));
         Hollow {
-            ground: GroundHeight(ground(middle)).meters(),
+            ground: lowest,
             falls,
             spill,
             reaches,
@@ -457,11 +459,10 @@ impl Basin {
     fn of(body: &DrawnBody, heights: &Heightfield) -> Basin {
         let stretch = Stretch::round(heights, body.at, body.within);
         let level = LiquidLevel::of(body.level).millimeters();
-        let under = |column: u32, row: u32| {
-            stretch.ground[stretch.index(column, row)].millimeters() < level
-        };
+        let mut ground = stretch.ground(heights);
+        let mut under = |column: u32, row: u32| ground(stretch.index(column, row) as u32) < level;
         let (columns, rows) = (stretch.columns, stretch.rows);
-        let mut lies = vec![Lies::Not; stretch.ground.len()];
+        let mut lies = vec![Lies::Not; stretch.samples()];
         let mut open = Vec::new();
         if under(stretch.middle.0, stretch.middle.1) {
             lies[stretch.index(stretch.middle.0, stretch.middle.1)] = Lies::Wet;
@@ -562,7 +563,6 @@ struct Stretch {
     middle: (u32, u32),
     /// The reach in samples.
     reach: u32,
-    ground: Vec<GroundHeight>,
 }
 
 impl Stretch {
@@ -581,7 +581,21 @@ impl Stretch {
             rows,
             middle: (middle.0 - first.0, middle.1 - first.1),
             reach,
-            ground: heights.block((i64::from(first.0), i64::from(first.1)), columns, rows),
+        }
+    }
+
+    fn samples(&self) -> usize {
+        self.columns as usize * self.rows as usize
+    }
+
+    /// How high the ground of `heights` lies at the sample at each index, in millimetres, read as
+    /// it is asked for: a hollow is most often far smaller than the stretch a body may reach.
+    fn ground<'g>(&self, heights: &'g Heightfield) -> impl FnMut(u32) -> i32 + use<'g> {
+        let mut reader = GroundReads::new(heights, false).reader();
+        let (first, columns) = (self.first, self.columns);
+        move |at| {
+            let sample = reader.index(first.0 + at % columns, first.1 + at / columns);
+            sample.millimeters()
         }
     }
 

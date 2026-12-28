@@ -15,7 +15,7 @@ use super::tile::Tile;
 use super::values::Value;
 use crate::core::content::{ContentProblem, FileVersion, StoredPart};
 use crate::core::derived::{self, DerivedKey};
-use crate::core::math::Rect;
+use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 
 /// What works out tiles of a ground over what its files say.
@@ -33,9 +33,20 @@ pub trait TileWorker<T: Value>: Any + Send + Sync {
     /// The ground outside which it leaves every value as the files say it.
     fn reach(&self) -> Vec<Rect<Meters>>;
 
+    /// The ground outside which it leaves the values of the tile at `key` as the files say them.
+    fn reach_on(&self, _key: TileKey) -> Vec<Rect<Meters>> {
+        self.reach()
+    }
+
     /// The ground outside which it works out from the same files' values what `before` does:
     /// none where `before` is another kind of worker.
     fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>>;
+
+    /// All it lays as it stands, laid over `files` instead: none where it can't tell what it lays
+    /// apart from the files it found it by.
+    fn over(&self, _files: &GroundGrid<T>) -> Option<Arc<dyn TileWorker<T>>> {
+        None
+    }
 }
 
 /// What tells what a tile is worked out from apart from anything else it could be worked out
@@ -90,14 +101,78 @@ pub(super) struct WorkedTile<T: Value> {
     /// What it is worked out from, where that can be told: without, it is worked out each time it
     /// is read.
     pub(super) from: Option<WorkedFrom>,
-    /// The tile as an earlier ground worked it out, until it is read.
+    /// The tile as an earlier ground worked it out.
     pub(super) earlier: Mutex<Option<WorkedEarlier<T>>>,
 }
 
 /// A tile as an earlier ground worked it out, and the ground outside which it is worked out alike.
+#[derive(Clone)]
 pub(super) struct WorkedEarlier<T> {
-    pub(super) tile: Arc<Tile<T>>,
+    pub(super) tile: EarlierTile<T>,
     pub(super) apart: Vec<Rect<Meters>>,
+}
+
+/// Where a tile an earlier ground worked out is had from.
+#[derive(Clone)]
+pub(super) enum EarlierTile<T> {
+    Held(Arc<Tile<T>>),
+    /// The derived store, while it keeps it.
+    Stored(DerivedKey),
+}
+
+/// How many stretches a tile handed on is kept apart by at the most: past it they are one, as a
+/// tile nobody asks for goes on through every edit.
+const MOST_APART: usize = 64;
+
+impl<T: Value> WorkedEarlier<T> {
+    /// It handed on once more, to a ground that is worked out otherwise within `more` besides.
+    pub(super) fn handed_on(&self, more: impl IntoIterator<Item = Rect<Meters>>) -> Self {
+        let mut apart = self.apart.clone();
+        for more in more {
+            join(&mut apart, more);
+        }
+        if apart.len() > MOST_APART {
+            let one = apart.into_iter().reduce(|all, rect| all.union(&rect));
+            apart = one.into_iter().collect();
+        }
+        WorkedEarlier {
+            tile: self.tile.clone(),
+            apart,
+        }
+    }
+
+    /// The memory it keeps to itself.
+    pub(super) fn bytes(&self) -> u64 {
+        match &self.tile {
+            EarlierTile::Held(tile) => tile.bytes(),
+            EarlierTile::Stored(_) => 0,
+        }
+    }
+
+    /// The tile as it was, to work out again what lies apart: none where nothing holds it now.
+    pub(super) fn read(self) -> Option<(Tile<T>, Vec<Rect<Meters>>)> {
+        let tile = match self.tile {
+            EarlierTile::Held(tile) => Tile::clone(&tile),
+            EarlierTile::Stored(key) => {
+                let mut tile = Tile::decode(&derived::store()?.read(&key)?).ok()?;
+                tile.encoded = None;
+                tile
+            }
+        };
+        Some((tile, self.apart))
+    }
+}
+
+/// Adds `more` to the stretches of ground `apart`, as one with each it covers no more ground
+/// beside than the two do by themselves: so stretches laid over each other are gone over once.
+fn join(apart: &mut Vec<Rect<Meters>>, mut more: Rect<Meters>) {
+    let area = |rect: &Rect<Meters>| rect.size.width * rect.size.height;
+    while let Some(at) =
+        (apart.iter()).position(|known| area(&known.union(&more)) <= area(known) + area(&more))
+    {
+        more = apart.swap_remove(at).union(&more);
+    }
+    apart.push(more);
 }
 
 /// A ground as its files have it, and what works tiles out over what they say.
@@ -159,7 +234,7 @@ pub struct TileWindow {
 }
 
 impl TileWindow {
-    fn whole<T: Value>() -> TileWindow {
+    pub(super) fn whole<T: Value>() -> TileWindow {
         TileWindow {
             columns: 0..Tile::<T>::SIDE,
             rows: 0..Tile::<T>::SIDE,
@@ -167,24 +242,80 @@ impl TileWindow {
     }
 
     /// The values of the tile at `key` that lie on any of `rects`: none where none does.
-    fn over<T: Value>(key: TileKey, rects: &[Rect<Meters>]) -> Option<TileWindow> {
+    pub(super) fn over<T: Value>(key: TileKey, rects: &[Rect<Meters>]) -> Option<TileWindow> {
+        TileWindow::each::<T>(key, rects).reduce(|a, b| TileWindow {
+            columns: a.columns.start.min(b.columns.start)..a.columns.end.max(b.columns.end),
+            rows: a.rows.start.min(b.rows.start)..a.rows.end.max(b.rows.end),
+        })
+    }
+
+    /// The ground under its values of the tile at `key`.
+    pub(super) fn ground(&self, key: TileKey) -> Rect<Meters> {
         let spacing = TileKey::spacing(key.level).0;
         let tile = key.whole_rect();
-        let span = |low: f64, high: f64, origin: f64| {
+        let along = |values: &Range<u32>| f64::from(values.len() as u32) * spacing;
+        Rect::new(
+            Pos::new(
+                tile.min_x() + f64::from(self.columns.start) * spacing,
+                tile.min_y() + f64::from(self.rows.start) * spacing,
+            ),
+            Size::new(along(&self.columns), along(&self.rows)),
+        )
+    }
+
+    /// The values of the tile at `key` that lie on each of `rects` that any does.
+    pub(super) fn each<T: Value>(
+        key: TileKey,
+        rects: &[Rect<Meters>],
+    ) -> impl Iterator<Item = TileWindow> + '_ {
+        let spacing = TileKey::spacing(key.level).0;
+        let tile = key.whole_rect();
+        let span = move |low: f64, high: f64, origin: f64| {
             let first = ((low - origin) / spacing).floor().max(0.0) as u32;
             let last = ((high - origin) / spacing).ceil().max(-1.0) + 1.0;
             first..(last as u32).min(Tile::<T>::SIDE)
         };
         (rects.iter())
-            .map(|rect| TileWindow {
+            .map(move |rect| TileWindow {
                 columns: span(rect.min_x(), rect.max_x(), tile.min_x()),
                 rows: span(rect.min_y(), rect.max_y(), tile.min_y()),
             })
             .filter(|window| !window.columns.is_empty() && !window.rows.is_empty())
-            .reduce(|a, b| TileWindow {
-                columns: a.columns.start.min(b.columns.start)..a.columns.end.max(b.columns.end),
-                rows: a.rows.start.min(b.rows.start)..a.rows.end.max(b.rows.end),
-            })
+    }
+
+    /// The part of it that holds every place `holds` answers for: none where it holds none.
+    pub(super) fn around(&self, holds: impl Fn(u32, u32) -> bool) -> Option<TileWindow> {
+        let mut around: Option<TileWindow> = None;
+        for row in self.rows.clone() {
+            let Some(first) = self.columns.clone().find(|&column| holds(column, row)) else {
+                continue;
+            };
+            let last = (self.columns.clone().rev()).find(|&column| holds(column, row));
+            let columns = first..last.unwrap_or(first) + 1;
+            around = Some(match around {
+                Some(around) => TileWindow {
+                    columns: around.columns.start.min(columns.start)
+                        ..around.columns.end.max(columns.end),
+                    rows: around.rows.start..row + 1,
+                },
+                None => TileWindow {
+                    columns,
+                    rows: row..row + 1,
+                },
+            });
+        }
+        around
+    }
+
+    /// `values`, one for each of its places row by row, each at its column and row.
+    pub(super) fn values<T>(&self, values: Vec<T>) -> impl Iterator<Item = (u32, u32, T)> + '_
+    where
+        T: 'static,
+    {
+        (self.rows.clone())
+            .flat_map(move |row| self.columns.clone().map(move |column| (column, row)))
+            .zip(values)
+            .map(|((column, row), value)| (column, row, value))
     }
 
     /// The places of its values among all of a tile `side` each way.
@@ -275,20 +406,26 @@ impl<T: Value> TileSource<T> {
 }
 
 impl<T: Value> WorkedTile<T> {
+    /// The tile, kept for as long as this is where no store may keep it.
     fn read(&self) -> Result<Tile<T>, ContentProblem> {
+        let tile = self.work_out()?;
+        if self.from.is_some_and(|from| from.kept().is_none()) {
+            *(self.earlier.lock()).unwrap_or_else(PoisonError::into_inner) = Some(WorkedEarlier {
+                tile: EarlierTile::Held(Arc::new(tile.clone())),
+                apart: Vec::new(),
+            });
+        }
+        Ok(tile)
+    }
+
+    fn work_out(&self) -> Result<Tile<T>, ContentProblem> {
         let earlier = (self.earlier.lock())
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(earlier) = earlier {
-            return self.worked_again(earlier);
+            .clone();
+        if let Some((tile, apart)) = earlier.and_then(WorkedEarlier::read) {
+            return self.worked_again(tile, &apart);
         }
-        let kept = self.from.as_ref().and_then(WorkedFrom::kept).map(|from| {
-            DerivedKey::of(
-                "worked ground tile",
-                [std::any::type_name::<T>().as_bytes(), from.as_slice()],
-            )
-        });
-        let kept = derived::store().zip(kept);
+        let kept = derived::store().zip(self.kept_as());
         if let Some((store, key)) = &kept
             && let Some(bytes) = store.read(key)
             && let Ok(tile) = Tile::decode(&bytes)
@@ -305,18 +442,31 @@ impl<T: Value> WorkedTile<T> {
         Ok(tile)
     }
 
-    fn worked_again(&self, earlier: WorkedEarlier<T>) -> Result<Tile<T>, ContentProblem> {
-        let WorkedEarlier { tile, apart } = earlier;
-        let Some(window) = TileWindow::over::<T>(self.key, &apart) else {
-            return Ok(Tile::clone(&tile));
+    /// What the derived store keeps it as, while it is worked out from files alone.
+    pub(super) fn kept_as(&self) -> Option<DerivedKey> {
+        let from = self.from.as_ref()?.kept()?;
+        Some(DerivedKey::of(
+            "worked ground tile",
+            [std::any::type_name::<T>().as_bytes(), from.as_slice()],
+        ))
+    }
+
+    fn worked_again(
+        &self,
+        mut tile: Tile<T>,
+        apart: &[Rect<Meters>],
+    ) -> Result<Tile<T>, ContentProblem> {
+        let Some(window) = TileWindow::over::<T>(self.key, apart) else {
+            return Ok(tile);
         };
         let WorkedGround { files, worker, .. } = &*self.ground;
         let now = worker.work_out(self.key, files.said_of(self.key)?, &window);
-        let mut values = tile.values.to_vec();
-        for at in window.places(Tile::<T>::SIDE) {
-            values[at] = now[at];
-        }
-        Ok(Tile::of(values))
+        tile.set_many((window.rows.clone()).flat_map(|row| {
+            let now = &now;
+            (window.columns.clone())
+                .map(move |column| (column, row, now[(row * Tile::<T>::SIDE + column) as usize]))
+        }));
+        Ok(tile)
     }
 }
 

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use editor::app::{DrawnPass, EditsShown};
 use editor::project::FilesStep;
+use editor::views::area::viewport::ShownStep;
 use engine::core::units::{Bytes, Millis, Seconds};
 use engine::systems::probe::{
     FrameSample, MissingParts, ProbeFramePasses, ProbeMeasures, ProbeSlowFrame,
@@ -194,6 +195,7 @@ impl Criteria {
             ));
         }
         broken.extend(EditTimes::failures(&stats.edits));
+        broken.extend(stats.dabs.as_ref().and_then(DabTimes::failure));
         if stats.missing.0 > self.missing.0 {
             broken.push(format!(
                 "the view's scenery missing for {:.2} s over {} frames (at most {:.2} s)",
@@ -269,11 +271,6 @@ impl Window {
         let (Some(first), Some(last)) = (self.samples.first(), self.samples.last()) else {
             return Vec::new();
         };
-        let took = |act: u32, then: u32| {
-            let frames = act + TOLD_AFTER..=then + TOLD_AFTER;
-            let within = (self.samples.iter()).filter(|sample| frames.contains(&sample.frame));
-            Seconds(within.map(|sample| sample.dt_ms.0).sum::<f32>() / 1000.0)
-        };
         let changes = (1..told.len()).filter(|&at| told[at].1.made != told[at - 1].1.made);
         changes
             .filter_map(|at| {
@@ -302,15 +299,51 @@ impl Window {
                 Some(EditTimes {
                     act,
                     seen: match shown {
-                        Some(_) if drawn_live => Some(took(act, act)),
-                        Some(shown) => Some(took(act, told[shown].0)),
+                        Some(_) if drawn_live => Some(self.took(act, act)),
+                        Some(shown) => Some(self.took(act, told[shown].0)),
                         None => None,
                     },
-                    settled: settled.map(|&(frame, _)| took(act, frame)),
+                    settled: settled.map(|&(frame, _)| self.took(act, frame)),
                     overtaken: settled.is_some_and(|(_, edits)| edits.made > made),
                 })
             })
             .collect()
+    }
+
+    /// How long each dab of a brush took from the hand until the view drew the ground with it.
+    fn dab_times(&self) -> Option<DabTimes> {
+        let shown: Vec<(u32, ShownStep)> = (self.passes.iter())
+            .filter_map(|(frame, pass)| Some((*frame, pass.edits?.shows)))
+            .collect();
+        let (first, last) = (self.samples.first()?, self.samples.last()?);
+        let mut latest = None;
+        let mut took = Vec::new();
+        for (at, (frame, shows)) in shown.iter().enumerate() {
+            let Some(dab) = shows
+                .dabbed
+                .filter(|dab| latest.is_none_or(|last| *dab > last))
+            else {
+                continue;
+            };
+            latest = Some(dab);
+            if !(first.frame..last.frame).contains(frame) {
+                continue;
+            }
+            // A scene that stands the stroke shows every dab of it.
+            let drawn = shown[at..].iter().find(|(_, shows)| {
+                shows.dab.is_some_and(|drawn| drawn >= dab)
+                    || (shows.dabbed.is_none() && !shows.stroked)
+            });
+            took.push(drawn.map(|&(drawn, _)| self.took(*frame, drawn)));
+        }
+        DabTimes::of(took)
+    }
+
+    /// How long the frames from `act` to `then` took, both among them.
+    fn took(&self, act: u32, then: u32) -> Seconds {
+        let frames = act + TOLD_AFTER..=then + TOLD_AFTER;
+        let within = (self.samples.iter()).filter(|sample| frames.contains(&sample.frame));
+        Seconds(within.map(|sample| sample.dt_ms.0).sum::<f32>() / 1000.0)
     }
 
     fn arriving(&self, frame: u32) -> bool {
@@ -504,6 +537,7 @@ impl Window {
             slowest_arrival: arrivals.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)),
             arrivals,
             edits: self.edit_times(),
+            dabs: self.dab_times(),
             missing_frames: self
                 .samples
                 .iter()
@@ -565,6 +599,9 @@ pub struct FrameStats {
     /// How long each edit made in the editor took to be seen and to settle, in order.
     #[serde(default)]
     pub edits: Vec<EditTimes>,
+    /// How long the dabs of its brushes took to be drawn: none where none was made.
+    #[serde(default)]
+    pub dabs: Option<DabTimes>,
     /// Frames outside arrivals that showed anything the view takes in missing, and how long they
     /// showed it for.
     pub missing_frames: u32,
@@ -628,6 +665,7 @@ impl FrameStats {
             slowest_arrival: arrivals.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)),
             arrivals,
             edits: Vec::new(),
+            dabs: None,
             missing_frames: 0,
             missing: Seconds(0.0),
             stale_frames: 0,
@@ -762,6 +800,56 @@ impl EditTimes {
             said(seen),
             said(settled)
         ))
+    }
+}
+
+/// How long the dabs of a brush took, each from the frame the hand made it on until the view drew
+/// the ground with it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct DabTimes {
+    pub dabs: u32,
+    pub median: Seconds,
+    pub p95: Seconds,
+    /// None where one was never drawn.
+    pub slowest: Option<Seconds>,
+}
+
+impl DabTimes {
+    fn of(took: Vec<Option<Seconds>>) -> Option<DabTimes> {
+        let mut times: Vec<f32> = took.iter().flatten().map(|time| time.0).collect();
+        times.sort_by(f32::total_cmp);
+        let longest = Seconds(*times.last()?);
+        Some(DabTimes {
+            dabs: took.len() as u32,
+            median: Seconds(super::nearest_rank(&times, 0.5)),
+            p95: Seconds(super::nearest_rank(&times, 0.95)),
+            slowest: took.iter().all(Option::is_some).then_some(longest),
+        })
+    }
+
+    fn failure(&self) -> Option<String> {
+        let most = gates::EDIT_SEEN.most();
+        match self.slowest {
+            None => Some("a dab of a brush was never drawn".to_owned()),
+            Some(slowest) => (f64::from(slowest.0) * 1000.0 > most).then(|| {
+                format!(
+                    "a dab of a brush took {:.0} ms to be drawn (at most {most:.0})",
+                    slowest.0 * 1000.0
+                )
+            }),
+        }
+    }
+
+    /// The times as a line of the log reads them.
+    pub fn summary(&self) -> String {
+        let ms = |time: Seconds| format!("{:.0} ms", time.0 * 1000.0);
+        format!(
+            "{} dabs, each drawn in {}, {} at the 95th percentile and {} at the slowest",
+            self.dabs,
+            ms(self.median),
+            ms(self.p95),
+            self.slowest.map_or("never".to_owned(), ms)
+        )
     }
 }
 

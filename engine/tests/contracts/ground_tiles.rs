@@ -1,5 +1,8 @@
-use engine::core::ground::{GROUND_TILES, GroundSize, Heightfield};
-use engine::core::math::Pos;
+use engine::core::ground::{
+    GROUND_TILES, GroundGrid, GroundHeight, GroundSize, GroundValue, Groundwork, Groundworks,
+    Heightfield, LaidPaint, LiquidLevel, PaintMap, PaintedOver, Relief, TileKey, painted_over,
+};
+use engine::core::math::{Pos, Rng};
 use engine::core::units::{Bytes, GROUND_ORIGIN, Meters};
 use engine::systems::area::{self, AreaDef};
 use serde_json::json;
@@ -43,4 +46,142 @@ fn the_grounds_a_process_reads_keep_no_more_of_their_tiles_than_the_pool_may_how
         vec![0; fields.len()],
         "a ground nobody reads any longer keeps tiles past what the pool may hold"
     );
+}
+
+/// A ground that goes on from an earlier one reads at every level just as one that never saw it,
+/// whatever was edited between the two, however coarse, and however much of each was read.
+#[test]
+fn a_ground_that_goes_on_from_an_earlier_one_reads_as_one_made_anew() {
+    let rough = Relief {
+        detail: 500,
+        roughness: 300,
+        ..HEIGHTS
+    };
+    let heights = |by: i32| GroundHeight::of(Meters(f64::from(by % 7) * 0.5));
+    let liquids = |by: i32| LiquidLevel::of(Meters(f64::from(by % 5) * 0.5));
+    let outline = |from: f64, side: f64| -> Vec<Pos<Meters>> {
+        [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)]
+            .map(|(x, y)| Pos::new(GROUND_ORIGIN.x + from + x, GROUND_ORIGIN.y + from + y))
+            .to_vec()
+    };
+    let floors: Vec<Groundwork> = [(20.0, 30.0), (240.0, 60.0)]
+        .map(|(from, side)| Groundwork::Level {
+            outline: outline(from, side),
+            height: Meters(2.0),
+            skirt: Meters(4.0),
+            drops: false,
+        })
+        .to_vec();
+    let floored = |heights: &Heightfield| {
+        Groundworks::over(heights, &floors).map_or_else(|| heights.clone(), |works| works.heights())
+    };
+    let painted = |paint: &PaintMap| {
+        let laid = LaidPaint {
+            terrain: 5,
+            over: PaintedOver::Outline(outline(200.0, 80.0)),
+        };
+        painted_over(paint, vec![laid])
+    };
+    goes_on(&GroundGrid::new(WIDE, rough), heights, floored);
+    goes_on(&GroundGrid::new(WIDE, rough), liquids, GroundGrid::clone);
+    goes_on(&PaintMap::plain(WIDE), |by| (by % 3) as u8, painted);
+}
+
+const WIDE: GroundSize = GroundSize {
+    width: 900,
+    height: 700,
+};
+
+/// How wide the widest edit that says only some of the values under it is.
+const PATCH: u32 = 60;
+
+/// Edits `bare` over and over with what `value` makes of numbers, `lay` working in what lies on
+/// it, each ground going on from the last, some of whose tiles are read before the next.
+fn goes_on<T: GroundValue>(
+    bare: &GroundGrid<T>,
+    value: impl Fn(i32) -> T + Sync,
+    lay: impl Fn(&GroundGrid<T>) -> GroundGrid<T>,
+) {
+    let mut rng = Rng::from_entropy();
+    let mut edits: Vec<(u8, (u32, u32), u32, i32)> = Vec::new();
+    let made = |edits: &[(u8, (u32, u32), u32, i32)]| {
+        // Copied before it is edited, so it keeps nothing the grounds before it read.
+        let mut ground = bare.clone();
+        for &(level, first, side, by) in edits {
+            let whole = side >= PATCH;
+            ground.put_block(level, first, side, side, |column, row| {
+                (whole || (column + row) % 4 != 0).then(|| value(by + (column / 3) as i32))
+            });
+        }
+        ground
+    };
+    let keys: Vec<TileKey> = (0..=WIDE.top())
+        .flat_map(|level| WIDE.keys_within(level, WIDE.bounds()))
+        .collect();
+    let read = |ground: &GroundGrid<T>, key: TileKey| ground.tile_values(key).expect("a tile");
+    let mut files = made(&edits);
+    let mut last = lay(&files);
+    for _ in 0..12 {
+        let level = rng.rand_range(0..u32::from(WIDE.top()) + 1) as u8;
+        let within = |along: u32| ((along * 2) >> level).saturating_sub(1).max(1);
+        if !edits.is_empty() && rng.rand_float() < 0.25 {
+            edits.remove(rng.rand_range(0..edits.len() as u32) as usize);
+        } else {
+            // A patch leaves values of its tiles to the level above; what is wider leaves none.
+            let side = if rng.rand_float() < 0.7 {
+                rng.rand_range(1..PATCH)
+            } else {
+                rng.rand_range(PATCH..1100)
+            };
+            edits.push((
+                level,
+                (
+                    rng.rand_range(0..within(WIDE.width)),
+                    rng.rand_range(0..within(WIDE.height)),
+                ),
+                side,
+                rng.rand_range(0..100) as i32,
+            ));
+        }
+        for &key in &keys {
+            if rng.rand_float() < 0.6 {
+                read(&last, key);
+            }
+        }
+        for _ in 0..40 {
+            let column = rng.rand_range(0..WIDE.width * 2);
+            (last.whole(testkit::off())).value_at(0, column, rng.rand_range(0..WIDE.height * 2));
+        }
+        let edited = made(&edits);
+        let now = if rng.rand_float() < 0.5 {
+            (last.laid_over(&files, &edited)).expect("what lies on it stays as it lies")
+        } else {
+            lay(&edited)
+        };
+        let alike = |key: TileKey| !now.changed(&last, key);
+        let (now, _) = now.keeping(&last, alike);
+        let anew = lay(&made(&edits));
+        if rng.rand_float() < 0.7 {
+            for &key in &keys {
+                assert!(
+                    read(&now, key) == read(&anew, key),
+                    "{} after {edits:?}",
+                    key.name()
+                );
+            }
+            for _ in 0..400 {
+                let (column, row) = (
+                    rng.rand_range(0..WIDE.width * 2),
+                    rng.rand_range(0..WIDE.height * 2),
+                );
+                assert!(
+                    now.whole(testkit::off()).value_at(0, column, row)
+                        == anew.whole(testkit::off()).value_at(0, column, row),
+                    "({column}, {row}) after {edits:?}"
+                );
+            }
+        }
+        last = now;
+        files = edited;
+    }
 }

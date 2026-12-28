@@ -7,10 +7,11 @@ use std::any::Any;
 use std::sync::Arc;
 
 use super::laid::Air;
+use super::values::Value;
 use super::worked::{TileWindow, TileWorker, WorkedFrom};
 use super::{
-    GroundReads, HeightReads, Level, LiquidMap, LiquidReads, LiquidSurface, SaidTiles, TILE_PIXELS,
-    TileKey, WarmthMap,
+    GroundReads, HeightReads, Level, LiquidLevel, LiquidMap, LiquidReads, LiquidSurface, SaidTiles,
+    TILE_PIXELS, TileKey, WarmthMap,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::units::{Celsius, Meters};
@@ -105,35 +106,33 @@ struct Frozen {
 }
 
 impl TileWorker<u8> for Frozen {
+    /// Only where the map or the surface says something of the tile itself: the rest is made from
+    /// the level above, frozen there already.
     fn work_out(&self, key: TileKey, mut said: Vec<u8>, window: &TileWindow) -> Vec<u8> {
-        let Ok(surface) = self.surface.tile_values(key) else {
+        let Some(window) = self.said_on(key, &said, window) else {
             return said;
         };
-        let (last_column, last_row) = self.surface.last_at(key.level);
-        let sample = |index: usize| {
-            let column = (index as u32 % TILE_PIXELS).min(last_column - key.column * TILE_PIXELS);
-            let row = (index as u32 / TILE_PIXELS).min(last_row - key.row * TILE_PIXELS);
-            surface[(row * (TILE_PIXELS + 1) + column) as usize]
-        };
-        if window
-            .places(TILE_PIXELS)
-            .all(|index| sample(index).is_dry())
-        {
+        let (columns, rows) = (window.columns.len() as u32, window.rows.len() as u32);
+        let first = (
+            i64::from(key.column * TILE_PIXELS + window.columns.start),
+            i64::from(key.row * TILE_PIXELS + window.rows.start),
+        );
+        let surface = self.surface.block_at(key.level, first, columns, rows);
+        if surface.iter().all(|level| level.is_dry()) {
             return said;
         }
-        let warmth = (self.warmth.is_said()).then(|| self.warmth.tile_values(key));
-        let (Ok(named), Ok(warmth)) = (self.map.tile_values(key), warmth.transpose()) else {
-            return said;
-        };
-        for index in window.places(TILE_PIXELS) {
-            let named = usize::from(named[index]);
-            let Some(&Some((below, into))) = self.freezing.freezes.get(named) else {
+        let named = self.map.block_at(key.level, first, columns, rows);
+        let warmth =
+            (self.warmth.is_said()).then(|| self.warmth.block_at(key.level, first, columns, rows));
+        for (at, index) in window.places(TILE_PIXELS).enumerate() {
+            let Some(&Some((below, into))) = self.freezing.freezes.get(usize::from(named[at]))
+            else {
                 continue;
             };
-            let Some(level) = sample(index).height() else {
+            let Some(level) = surface[at].height() else {
                 continue;
             };
-            let at_zero = (warmth.as_ref()).and_then(|warmth| warmth[index].celsius());
+            let at_zero = (warmth.as_ref()).and_then(|warmth| warmth[at].celsius());
             if self.freezing.air.warmth(at_zero, level) < below {
                 said[index] = into;
             }
@@ -149,6 +148,14 @@ impl TileWorker<u8> for Frozen {
         vec![self.map.size().bounds()]
     }
 
+    fn reach_on(&self, key: TileKey) -> Vec<Rect<Meters>> {
+        let Ok(said) = self.map.said_of(key) else {
+            return self.reach();
+        };
+        let on = self.said_on(key, &said, &TileWindow::whole::<u8>());
+        on.into_iter().map(|on| on.ground(key)).collect()
+    }
+
     fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>> {
         let before = before.downcast_ref::<Frozen>()?;
         if self.freezing != before.freezing {
@@ -157,6 +164,19 @@ impl TileWorker<u8> for Frozen {
         let mut under = self.surface.differing(&before.surface);
         under.extend(self.warmth.differing(&before.warmth));
         Some(under)
+    }
+}
+
+impl Frozen {
+    /// Where in `window` of the tile at `key`, of which the map's files say `said`, either the map
+    /// or the surface says anything: none where neither does, or the surface doesn't read.
+    fn said_on(&self, key: TileKey, said: &[u8], window: &TileWindow) -> Option<TileWindow> {
+        let surface = self.surface.said_of(key).ok()?;
+        let side = TILE_PIXELS + 1;
+        window.around(|column, row| {
+            said[(row * TILE_PIXELS + column) as usize] != u8::UNSAID
+                || surface[(row * side + column) as usize] != LiquidLevel::UNSAID
+        })
     }
 }
 

@@ -98,7 +98,7 @@ impl FileAfter {
 
     fn weight(&self) -> usize {
         match &self.held {
-            HeldAfter::Bytes(Some(bytes)) => bytes.len(),
+            HeldAfter::Bytes(Some(bytes)) => bytes.made().map_or(0, |bytes| bytes.len()),
             _ => 0,
         }
     }
@@ -195,7 +195,8 @@ impl EditStep {
         let before: usize = self
             .before
             .iter()
-            .map(|change| change.bytes.as_ref().map_or(0, |bytes| bytes.len()))
+            .filter_map(|change| change.bytes.as_ref()?.made())
+            .map(|bytes| bytes.len())
             .sum();
         let after: usize = self.after.iter().map(FileAfter::weight).sum();
         before + after + self.scenes.iter().map(SceneStep::weight).sum::<usize>()

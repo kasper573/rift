@@ -18,7 +18,7 @@ use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, POND, box_footprint, path};
 use ui::egui;
 
-use crate::support::{self, Frames, area};
+use crate::support::{self, Frames, Window, area};
 
 const STONE: &str = "stone";
 
@@ -321,7 +321,7 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         dab(&mut held);
         held.end();
         let mut stroke = held
-            .begin(&Work::default(), &terrain(editor), played_on(editor))
+            .begin(&Work::default(), &terrain(editor), played_on(editor), None)
             .expect("room for a terrain");
         support::come(&stroke.work.clone(), "the stroke whole", || {
             stroke.lay();
@@ -801,6 +801,97 @@ fn a_river_drawn_over_the_ground_falls_all_the_way_and_is_one_step() {
     );
 }
 
+/// However soon after a stroke's end the next press comes, it is heard: undo takes back that very
+/// stroke, whether it is still being laid or was just written, and another click begins another.
+#[test]
+fn what_is_pressed_right_as_a_stroke_ends_is_done_as_if_it_had_landed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    editor.open_path(&area());
+    let mut window = Window::new(1600.0);
+    window.frame(&mut editor, Vec::new());
+    let arm = |editor: &mut Editor| {
+        let view = editor.views.area.view_mut(&view_key(&area()));
+        view.drawing.arm(Armed::Shape);
+    };
+    let steps = |editor: &Editor| {
+        let project = editor.project.as_ref().expect("a project");
+        project.history.applied()
+    };
+    let ground = |editor: &Editor| {
+        let area = terrain(editor);
+        let (columns, rows) = area.heights.samples();
+        let samples = (0..rows).flat_map(move |row| (0..columns).map(move |column| (column, row)));
+        let height = |(column, row)| area.heights.whole(testkit::off()).sample(column, row);
+        samples.map(height).collect::<Vec<_>>()
+    };
+    let laid = |editor: &mut Editor, window: &mut Window| {
+        support::come(&editor.work.clone(), "the strokes laid", || {
+            window.pass(editor, Vec::new());
+            let view = editor.views.area.view(&view_key(&area()));
+            (!view.laying()).then_some(())
+        });
+        support::settled(editor);
+        window.frame(editor, Vec::new());
+    };
+    let middle = egui::pos2(800.0, 450.0);
+    let click = |editor: &mut Editor, window: &mut Window, at: egui::Pos2| {
+        for events in support::click(at) {
+            window.pass(editor, events);
+        }
+    };
+    arm(&mut editor);
+    click(&mut editor, &mut window, middle);
+    laid(&mut editor, &mut window);
+    let first = ground(&editor);
+    let before = steps(&editor);
+    assert_eq!(before, 1, "a click shapes the ground");
+
+    for after in 0..8 {
+        arm(&mut editor);
+        click(&mut editor, &mut window, middle);
+        for _ in 0..after {
+            window.pass(&mut editor, Vec::new());
+        }
+        window.pass(
+            &mut editor,
+            support::key(egui::Key::Z, egui::Modifiers::COMMAND),
+        );
+        window.pass(
+            &mut editor,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+        );
+        laid(&mut editor, &mut window);
+        assert_eq!(
+            steps(&editor),
+            before,
+            "undone {after} frames after its end"
+        );
+        assert!(
+            ground(&editor) == first,
+            "the ground as before it, {after} frames after its end"
+        );
+    }
+    for after in 0..8 {
+        let before = steps(&editor);
+        arm(&mut editor);
+        click(&mut editor, &mut window, middle);
+        for _ in 0..after {
+            window.pass(&mut editor, Vec::new());
+        }
+        click(&mut editor, &mut window, middle + egui::vec2(60.0, 0.0));
+        laid(&mut editor, &mut window);
+        assert_eq!(
+            steps(&editor),
+            before + 2,
+            "another click {after} frames after it"
+        );
+        editor.undo();
+        editor.undo();
+        laid(&mut editor, &mut window);
+    }
+}
+
 /// A box drawn on the stage begins on the ground where the button went down, though the drag is
 /// known only once the pointer has gone some way from there.
 #[test]
@@ -854,6 +945,11 @@ fn a_drag_on_the_stage_counts_from_where_the_button_went_down() {
             );
         }
         show(editor, vec![press(from + step * steps as f32, false)]);
+        support::come(&editor.work.clone(), "what it lays laid", || {
+            show(editor, Vec::new());
+            let view = editor.views.area.view(&view_key(&area()));
+            (!view.laying()).then_some(())
+        });
     };
     drag(
         &mut editor,
@@ -1007,7 +1103,7 @@ fn pour(editor: &mut Editor, armed: &Armed, gesture: &Gesture, notches: i32) {
     editor.views.area.close();
     for held in held {
         let mut stroke = held
-            .begin(&Work::default(), &terrain(editor), played_on(editor))
+            .begin(&Work::default(), &terrain(editor), played_on(editor), None)
             .expect("room for a liquid");
         support::come(&stroke.work.clone(), "the stroke whole", || {
             stroke.lay();

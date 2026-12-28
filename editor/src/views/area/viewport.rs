@@ -64,6 +64,7 @@ use engine::systems::notification::pop::{PopFrom, Pops, leaves_at};
 use serde::{Deserialize, Serialize};
 use ui::egui;
 
+use super::brush::DabNumber;
 use super::camera::{OrbitCamera, view_from};
 use super::in_hand::{AskedAhead, AskedInHand, HELD, StandingInHand};
 use super::overlays::OutlineSet;
@@ -110,6 +111,8 @@ pub struct Request {
     pub stroke_step: Option<FilesStep>,
     /// Whether the terrain is shown as a stroke still shapes it, or until its files are written.
     pub stroking: bool,
+    /// The last dab a brush made of a stroke the picture doesn't hold yet.
+    pub dabbed: Option<DabNumber>,
     /// The weather the area is shown under, and the hour of the game's day: none in the light
     /// it is authored in.
     pub weather: Weather,
@@ -183,6 +186,8 @@ pub enum PlayedOn {
 #[derive(Clone)]
 pub struct StrokeTerrain {
     pub revision: u64,
+    /// The last dab of the brush laid on it.
+    pub dab: Option<DabNumber>,
     pub ground: Arc<PlayedGround>,
     /// The files of the terrains the paint names, by their place in it.
     pub terrains: Vec<String>,
@@ -339,8 +344,12 @@ pub struct ShownStep {
     pub ahead: Option<FilesStep>,
     /// Whether it shows other ground than its scene's.
     pub stroked: bool,
-    /// Whether that is the ground of a stroke not written yet.
+    /// Whether that is the ground of a stroke not written yet, with all that was laid by hand on it.
     pub stroking: bool,
+    /// The last dab a brush made of a stroke its scene doesn't stand yet, and the last on the
+    /// ground it shows.
+    pub dabbed: Option<DabNumber>,
+    pub dab: Option<DabNumber>,
 }
 
 /// A ground whose changes are being read before it is laid.
@@ -361,8 +370,9 @@ struct RenderedView {
     scene: StandingScene,
     /// The hold on the ground under what is laid on it, so an edit finds that at hand.
     under_laid: Option<WorkTask<AgedHold>>,
-    /// The stroke whose terrain is laid.
+    /// The stroke whose terrain is laid, and the last dab on it.
     shaped: Option<u64>,
+    dab: Option<DabNumber>,
     /// The stroke whose terrain's top tiles are being read before it is laid.
     reading_tops: Option<(StrokeTerrain, WorkTask<()>)>,
     reading_changes: Option<ReadingChanges>,
@@ -682,6 +692,7 @@ impl RenderedView {
             rendered: OrbitCamera::default(),
             scene: StandingScene::new(root, layer, camera),
             shaped: None,
+            dab: None,
             under_laid: None,
             reading_tops: None,
             reading_changes: None,
@@ -756,6 +767,7 @@ impl RenderedView {
         if stands == Stands::Coming && request.stroke.is_some() {
             // What comes stands on its area's own ground until the stroke is laid on it too.
             self.shaped = None;
+            self.dab = None;
         }
         if stands == Stands::Another
             && let Some(area) = self.scene.area().cloned()
@@ -862,7 +874,9 @@ impl RenderedView {
             stroke: request.stroke_step.filter(|_| laid),
             ahead: ahead.filter(stands_ahead).and_then(|ahead| ahead.step),
             stroked: self.shaped.is_some(),
-            stroking: request.stroking && self.shaped.is_some(),
+            stroking: request.stroking && laid && self.dab == request.dabbed,
+            dabbed: request.dabbed,
+            dab: self.dab,
         };
         self.haunt(world, request.ghost);
         // What was laid by hand shows until it stands.
@@ -967,6 +981,7 @@ impl RenderedView {
             }
         }
         self.scene.lay_ground(world, ground);
+        self.dab = stroke.as_ref().and_then(|stroke| stroke.dab);
         self.shaped = stroke.map(|stroke| stroke.revision);
     }
 

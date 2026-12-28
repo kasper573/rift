@@ -168,11 +168,11 @@ pub enum AreaAction {
     RemoveTopStorey(String),
 }
 
-/// The ground of the files a stroke wrote, or a step taken back, and the change of the files that wrote it, once
-/// it is made.
+/// The ground of the files a stroke wrote, or a step taken back, and the change of the files that
+/// wrote it.
 pub struct WrittenStroke {
     pub terrain: StrokeTerrain,
-    pub step: Option<FilesStep>,
+    pub step: FilesStep,
     /// Whether that is all there is to see of the change, as of a stroke.
     pub is_all: bool,
 }
@@ -230,8 +230,9 @@ pub struct AreaViewState {
     /// The strokes the brush has begun that wait to be laid, in order: each on the bundle as it
     /// stands once it is read again, after the stroke before it.
     pub held_strokes: VecDeque<HeldStroke>,
-    /// A stroke whose files are being written, shown until they are.
-    pub committing: Option<Stroke>,
+    /// How many steps were asked back while the last of its strokes was still being laid: taken
+    /// back once it is written, as it is the one they were asked of.
+    pub(crate) taking_back: usize,
     /// The ground of the last stroke written, shown until the load that reads it lands, so the
     /// ground never falls back to what the load before it read.
     pub written: Option<WrittenStroke>,
@@ -398,6 +399,7 @@ impl AreaViewState {
         std::mem::take(&mut self.picks_back_to)
             | self.drag.take().is_some()
             | self.drawing.drop_gesture()
+            | !std::mem::take(&mut self.laying).is_empty()
             | self.stroke.take().is_some()
             | !std::mem::take(&mut self.held_strokes).is_empty()
     }
@@ -691,6 +693,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     show::hear(editor, view_key, &frame);
     request_viewport(editor, ui, view_key, &frame, rect);
     draw::lay_waiting(editor, view_key, &frame);
+    tools::take_back_laid(editor, view_key);
     ground_beside(editor, ui, view_key, &frame);
     remember_camera(editor, view_key);
 }
@@ -1021,18 +1024,25 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         *laid = (in_hand.clone(), ghost.clone());
     }
     let view = editor.views.area.view(view_key);
-    let stroking = view
-        .stroke
-        .as_ref()
-        .or(view.committing.as_ref())
-        .or(view.liquid.shown().map(|flood| &flood.stroke));
-    let is_being_written = |written: &WrittenStroke| written.step.is_none();
-    let is_stroking = stroking.is_some() || view.written.as_ref().is_some_and(is_being_written);
+    // A stroke shows once a dab of it is laid, and until the picture holds it. The ghost of a
+    // flood shows on ground no stroke is laid over: it spreads over the ground of the picture.
+    let flood = view.liquid.shown().map(|flood| &flood.stroke);
+    let stroke = view.stroke.as_ref();
+    let laid = stroke.filter(|stroke| stroke.has_laid());
+    let stroking = match &view.written {
+        Some(_) => laid,
+        None => laid.or(flood).or(stroke),
+    };
+    let is_stroking = stroking.is_some();
     let stroke = stroking
         .map(Stroke::terrain)
         .or_else(|| Some(view.written.as_ref()?.terrain.clone()));
+    let dabbed = (view.laying.back().and_then(draw::Laying::dab))
+        .or_else(|| view.held_strokes.back()?.last_dab())
+        .or_else(|| view.stroke.as_ref()?.last_dab())
+        .or_else(|| view.written.as_ref()?.terrain.dab);
     let written = view.written.as_ref().filter(|written| written.is_all);
-    let stroke_step = written.and_then(|written| written.step);
+    let stroke_step = written.map(|written| written.step);
     let camera = view.camera;
     let lifted = view.inside.as_ref().and_then(|inside| {
         let (index, stood) = frame.stood(&inside.building)?;
@@ -1058,6 +1068,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         pictured_step: Some(frame.step),
         stroke_step,
         stroking: is_stroking,
+        dabbed,
         ahead: AskedAhead::of(frame, &view.ahead, view.written.as_ref()),
         weather,
         hour,

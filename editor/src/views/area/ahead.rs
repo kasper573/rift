@@ -155,7 +155,7 @@ pub(super) fn follow(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     let view = editor.views.area.view_mut(view_key);
     view.ahead.take_in(frame, files, stands);
     // The ground of a stroke is shown already, by the stroke itself.
-    if let Some(written) = view.written.as_ref().and_then(|written| written.step)
+    if let Some(written) = view.written.as_ref().map(|written| written.step)
         && (view.ahead.read.back()).is_some_and(|read| read.step == written)
     {
         view.ahead.stroked = Some(written);
@@ -165,12 +165,12 @@ pub(super) fn follow(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
         let is_new = |than: Option<FilesStep>| than.is_none_or(|than| than < shown.step);
         if is_new(stands) {
             let written = view.written.as_ref().map(|written| written.step);
-            let is_later = written.is_none_or(|step| step.is_some_and(|step| step < shown.step));
+            let is_later = written.is_none_or(|step| step < shown.step);
             match shown.ground.clone() {
                 Some(terrain) if is_later => {
                     view.written = Some(WrittenStroke {
                         terrain,
-                        step: Some(shown.step),
+                        step: shown.step,
                         is_all: false,
                     });
                 }

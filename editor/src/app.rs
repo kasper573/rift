@@ -819,7 +819,17 @@ impl Editor {
         said
     }
 
+    /// Takes the last step back: a stroke that is still being laid where the view in front has
+    /// one, once it is.
     pub fn undo(&mut self) {
+        let front = self.tabs.in_front().and_then(EditorPage::scene);
+        let view = front.map(crate::views::area::view_key);
+        if let Some(view) = view.and_then(|view| self.views.area.views.get_mut(&view))
+            && view.laying()
+        {
+            view.taking_back += 1;
+            return;
+        }
         self.revisit(UNDO);
     }
 
