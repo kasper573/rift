@@ -651,7 +651,7 @@ fn warps_in(group: &SceneNode, frame: &AreaSnapshot) -> usize {
 }
 
 /// The names the objects of `placed` go by.
-pub(crate) fn object_names(placed: &[area::group::Flattened]) -> HashSet<String> {
+pub(crate) fn object_names(placed: &[area::PlacedModule]) -> HashSet<String> {
     area::objects(placed)
         .filter_map(|(_, object)| object.name.clone())
         .collect()

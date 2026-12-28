@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use super::group::{Flattened, SceneOf};
-use super::laid_scene::{AreaModules, LaidScene, ModuleKey};
+use super::laid_scene::{LaidScene, ModuleKey};
 use super::prop::{PropDef, PropId};
 use super::scene::scene_file;
 use super::skies::FollowedSky;
@@ -18,7 +18,7 @@ use crate::core::content::{
 };
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{
-    Asking, GivenToParts, Laying, PartKinds, PartSet, PartsChange, ScenePart, SceneSetting,
+    Asking, Laying, PartKinds, PartScene, PartSet, PartsChange, ScenePart, SceneSetting,
 };
 use crate::core::script::{
     Behaving, Behaviour, Bind, BoundBehaviour, Facts, OwnerRow, ScriptSite, owner_label,
@@ -27,7 +27,17 @@ use crate::core::units::Meters;
 use crate::core::work::OffFrame;
 use crate::systems::spawner::LifeOf;
 
-static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
+/// The modules of an area by what they do, which stand on no ground.
+pub(super) struct AreaScripts;
+
+impl PartScene for AreaScripts {
+    type Key = ModuleKey;
+    type Node = Flattened;
+    /// The area whose scene it is.
+    type Given = AreaId;
+}
+
+static KINDS: LazyLock<PartKinds<AreaScripts>> = LazyLock::new(|| {
     PartKinds::default()
         .setting::<SaidIn>()
         .part::<BoundScript>()
@@ -44,7 +54,7 @@ pub(super) struct AreasSaid(Vec<Option<AreaSaid>>);
 #[derive(Clone)]
 struct AreaSaid {
     laid: Arc<LaidScene>,
-    scripts: Arc<PartSet<AreaModules>>,
+    scripts: Arc<PartSet<AreaScripts>>,
 }
 
 impl BuiltOfRows for AreasSaid {
@@ -78,7 +88,7 @@ pub(super) fn work_since(content: &Content, was: &Content, area: AreaId) -> Opti
 }
 
 /// What the scene of `area` does, by its modules.
-pub(super) fn scripts_of(content: &Content, area: AreaId) -> Option<&Arc<PartSet<AreaModules>>> {
+pub(super) fn scripts_of(content: &Content, area: AreaId) -> Option<&Arc<PartSet<AreaScripts>>> {
     Some(&content.try_built::<AreasSaid>()?.of(area)?.scripts)
 }
 
@@ -91,7 +101,7 @@ pub fn warps(content: &Content, area: AreaId) -> Vec<(ModuleKey, &WarpObject)> {
 
 /// Whether a warp of `area` takes whoever steps to `at`.
 pub fn warps_at(content: &Content, area: AreaId, at: Pos<Meters>) -> bool {
-    let near = |said: &Arc<PartSet<AreaModules>>| {
+    let near = |said: &Arc<PartSet<AreaScripts>>| {
         let near = said.near::<StoodWarp>(Rect::new(at, Size::zero()));
         near.iter().any(|(_, warp)| warp.0.shape.covers(at))
     };
@@ -124,9 +134,8 @@ pub(super) fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, of
             earlier.try_built::<AreasSaid>()?.of(was).cloned()
         });
         let edits = laid.edits_since(last.as_ref().map(|last| &*last.laid));
-        let given = GivenToParts::default().with(Arc::new(SaidIn(id)));
         let before = last.as_ref().map(|last| &*last.scripts);
-        let scripts = PartSet::standing(&KINDS, before, edits, (&unstood, given), off);
+        let scripts = PartSet::standing(&KINDS, before, edits, (&unstood, Arc::new(id)), off);
         let was = said.of(id).map(|was| &*was.scripts);
         if was.is_none() {
             bind.forget_row(AreaDef::TABLE, id.raw());
@@ -177,8 +186,8 @@ fn told_by_place(module: &Flattened, object: &ObjectDef) -> String {
 fn keep(
     bind: &mut Bind,
     area: AreaId,
-    change: PartsChange<AreaModules>,
-    scripts: &PartSet<AreaModules>,
+    change: PartsChange<AreaScripts>,
+    scripts: &PartSet<AreaScripts>,
 ) {
     let (went, came) = (change.went::<BoundScript>(), change.came::<BoundScript>());
     let mut of_area = false;
@@ -207,18 +216,18 @@ fn keep(
 }
 
 /// The area whose scene it is.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 struct SaidIn(AreaId);
 
-impl SceneSetting<AreaModules> for SaidIn {
-    fn of(laying: &Laying<AreaModules>) -> SaidIn {
-        *laying.given::<SaidIn>()
+impl SceneSetting<AreaScripts> for SaidIn {
+    fn of(laying: &Laying<AreaScripts>) -> SaidIn {
+        SaidIn(*laying.given())
     }
 }
 
 /// Where the scene of `area` tells of `module`, which `key` is of.
 fn site_of(module: &Flattened, key: ModuleKey, area: AreaId, content: &Content) -> ScriptSite {
-    let (file, pointer) = module.site(content, SceneOf::Area(area));
+    let (file, pointer) = module.site("", content, SceneOf::Area(area));
     if file == scene_file(area.path(content)) {
         ScriptSite::of_laid(file, OwnerRow::of_module(area, key))
     } else {
@@ -251,8 +260,8 @@ impl BoundScript {
     }
 }
 
-impl ScenePart<AreaModules> for BoundScript {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<BoundScript> {
+impl ScenePart<AreaScripts> for BoundScript {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts>) -> Vec<BoundScript> {
         let key = asking.node().expect("a part of a module");
         let content = asking.content();
         let area = asking.setting::<SaidIn>().0;
@@ -323,8 +332,8 @@ struct KeptByPlace {
     told: String,
 }
 
-impl ScenePart<AreaModules> for KeptByPlace {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<KeptByPlace> {
+impl ScenePart<AreaScripts> for KeptByPlace {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts>) -> Vec<KeptByPlace> {
         let LaidModule::Object(object) = &module.module else {
             return Vec::new();
         };
@@ -351,8 +360,8 @@ struct RefusedInScene {
     problem: ContentProblem,
 }
 
-impl ScenePart<AreaModules> for RefusedInScene {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<RefusedInScene> {
+impl ScenePart<AreaScripts> for RefusedInScene {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts>) -> Vec<RefusedInScene> {
         let bound = asking.own::<BoundScript>().iter();
         let refused = bound.flat_map(|script| {
             let refused = script.bound.refused.iter();
@@ -383,7 +392,7 @@ impl ScenePart<AreaModules> for RefusedInScene {
 fn kept_as_another(
     module: &Flattened,
     kept: &KeptByPlace,
-    asking: &Asking<AreaModules>,
+    asking: &Asking<AreaScripts>,
 ) -> Option<RefusedInScene> {
     let key = asking.node()?;
     let near = asking.near::<KeptByPlace>(kept.covers()?);
@@ -412,8 +421,8 @@ fn kept_as_another(
 #[derive(PartialEq)]
 pub(super) struct StoodWarp(pub WarpObject);
 
-impl ScenePart<AreaModules> for StoodWarp {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodWarp> {
+impl ScenePart<AreaScripts> for StoodWarp {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts>) -> Vec<StoodWarp> {
         let LaidModule::Object(object) = &module.module else {
             return Vec::new();
         };

@@ -424,9 +424,8 @@ impl<'c> Book<'c> {
             objects: Named::new(),
         };
         let mut objects = Vec::new();
-        let keys = area::module_keys(content, id);
         for (index, object) in area::objects(placed) {
-            let key = keys[index as usize];
+            let key = placed[index as usize].key;
             let scripts = self.owned(OwnerRow::of_object(id, key), &BTreeSet::new())?;
             if !scripts.is_blank() {
                 let called = object.name.as_deref().or(object.title());
@@ -728,8 +727,7 @@ impl Reading<'_, '_> {
         let started = event.downcast_ref().map(|RoundStarted { life, .. }| life);
         let cleared = || event.downcast_ref().map(|RoundCleared { life, .. }| life);
         let life = ModuleKey::of_laid(started.or_else(cleared)?.0);
-        let keys = area::module_keys(self.book.content, self.area?);
-        keys.iter().position(|key| *key == life)
+        area::module_index(self.book.content, self.area?, life)
     }
 
     fn doing(&self, name: &str, node: &Node) -> io::Result<Doing> {

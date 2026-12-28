@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use super::change::places_apart;
 use super::index::{AskedThing, Asks, Mark};
 use super::kinds::{Field, Setting, Stands};
-use super::set::{GivenToParts, LazyParts, PartsOf};
+use super::set::{LazyParts, PartsOf};
 use super::{LazyPart, PartKey, PartKinds, PartScene, SceneField, ScenePart, SceneSetting, meet};
 use crate::core::content::{Content, ContentRecord};
 use crate::core::math::{Rect, Size};
@@ -180,11 +180,10 @@ impl<'a, S: PartScene> Laying<'a, S> {
         setting
     }
 
-    /// Something worked out before the parts and handed over whole. Nobody can tell what of it an edit
-    /// changed, so no part may ask for it: a field or a setting that holds it tells where it is
-    /// otherwise.
-    pub fn given<T: Send + Sync + 'static>(&self) -> &'a T {
-        self.seen.given.get()
+    /// What the scene is given to stand on. Nobody can tell what of it an edit changed, so no part may
+    /// ask for it: a field or a setting that holds some of it tells where that is otherwise.
+    pub fn given(&self) -> &'a S::Given {
+        self.seen.given
     }
 }
 
@@ -219,7 +218,7 @@ impl<S: PartScene, P: ScenePart<S>> HeldParts<S, P> {
 pub(super) struct Seen<'a, S: PartScene> {
     pub kinds: &'a PartKinds<S>,
     pub states: &'a [Arc<Stands>],
-    pub given: &'a GivenToParts,
+    pub given: &'a S::Given,
 }
 
 impl<S: PartScene> Clone for Seen<'_, S> {

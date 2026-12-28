@@ -9,7 +9,7 @@ use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters, StoreyPos};
 use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::GameSettings;
-use engine::systems::area::group::Flattened;
+use engine::systems::area::group::PlacedModule;
 use engine::systems::area::soundscape::ZoneSource;
 use engine::systems::area::{Area, LaidModule, WalkReach};
 use serde::{Deserialize, Serialize};
@@ -409,8 +409,9 @@ pub(super) fn hear(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
 /// the file of the terrain or the liquid that sounds.
 fn source_pick(frame: &AreaFrame, source: &ZoneSource) -> Option<SourcePick> {
     let placed = &frame.picture.placed;
-    let node =
-        |found: Option<&Flattened>| found.map(|placed| SourcePick::Node(placed.origin.clone()));
+    let node = |found: Option<&PlacedModule>| {
+        found.map(|placed| SourcePick::Node(placed.origin.to_string()))
+    };
     match source {
         ZoneSource::Place(heard) => node(
             placed

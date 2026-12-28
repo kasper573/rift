@@ -1,5 +1,6 @@
 //! What follows from an edit costs what the edit touches: the same in an area and in that area with all
-//! that stands in it standing there again and again beside it, however large that makes it.
+//! that stands in it standing there again and again beside it, however large that makes it. Of another
+//! area it costs nothing where it only touches what one lays, or its ground.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -43,14 +44,15 @@ const OF_EACH: usize = 6;
 #[test]
 fn an_edit_costs_what_follows_from_it_no_more_in_an_area_many_times_as_large() {
     let game = with_ground().folder();
-    let areas = standing(&game).map(Worked::opened);
-    let others = areas[2].files.files.keys();
+    let areas = standing(&game);
+    let others = areas[2].files.keys();
     let others = others.filter(|file| !game.files.contains_key(*file));
     let under: BTreeSet<String> = others
         .filter_map(|file| table_of(file))
         .map(default_file)
         .filter(|file| game.files.contains_key(file))
         .collect();
+    let areas = areas.map(|large| Worked::opened(beside_another(large, &game)));
     let scene = scene_file(&path("area", YARD));
     let nodes: Value = serde_json::from_slice(&game.files[&scene]).expect("json");
     // The nodes of a scene are as unlike each other as things of two types are, and so are the layers of
@@ -231,6 +233,16 @@ impl Worked {
         let stale = |yard| area::stale(&content, yard, testkit::off());
         let stale = yard.map_or_else(Vec::new, stale);
         assert!(stale.is_empty(), "{edit:?}: {stale:?} stand as they did");
+        if changed(&self.files, &files)
+            .iter()
+            .all(|file| is_laid_in_yard(file))
+        {
+            let elsewhere = content.ids::<AreaDef>().filter(|area| Some(*area) != yard);
+            let elsewhere: Vec<AreaId> = elsewhere.collect();
+            let mut made = area::work_since(&content, &self.content, &elsewhere);
+            made.retain(|_, work| work.made > 0);
+            assert!(made.is_empty(), "{edit:?}: {made:?} in another area");
+        }
         Some(Edited {
             way,
             now: Worked { files, content },
@@ -283,6 +295,12 @@ fn grown_in(
     grown
 }
 
+/// Whether `file` says what the yard lays or its ground, which no other area reads.
+fn is_laid_in_yard(file: &str) -> bool {
+    let yard = path("area", YARD);
+    is_of(&yard, file) && *file != fields_file(&yard)
+}
+
 /// How many buildings the yard of `game` lays by itself.
 fn buildings(game: &MemoryFolder) -> usize {
     let scene = game.files.get(&scene_file(&path("area", YARD)));
@@ -296,10 +314,7 @@ fn buildings(game: &MemoryFolder) -> usize {
 /// `content`, made of the files `was`, brought to `now` with every area of it standing so, and what that
 /// takes the yard.
 fn followed(content: &Content, was: &MemoryFolder, now: &MemoryFolder) -> (Content, AreaWork) {
-    let files: BTreeSet<&String> = was.files.keys().chain(now.files.keys()).collect();
-    let changed = files.into_iter();
-    let changed = changed.filter(|file| was.files.get(*file) != now.files.get(*file));
-    let changed: Vec<String> = changed.cloned().collect();
+    let changed = changed(was, now);
     let reader = FolderReader::new(registry(), Arc::new(now.clone()));
     // Whoever makes an edit hands over what it read or made of the files for it.
     let read = reader.check(&changed).read;
@@ -310,6 +325,14 @@ fn followed(content: &Content, was: &MemoryFolder, now: &MemoryFolder) -> (Conte
     });
     let work = of_yard(&after, content);
     (after, work)
+}
+
+/// Every file `now` holds otherwise than `was`, or only one of them.
+fn changed(was: &MemoryFolder, now: &MemoryFolder) -> Vec<String> {
+    let files: BTreeSet<&String> = was.files.keys().chain(now.files.keys()).collect();
+    let changed = files.into_iter();
+    let changed = changed.filter(|file| was.files.get(*file) != now.files.get(*file));
+    changed.cloned().collect()
 }
 
 /// What came of the yard in `content` that it didn't have when it `was` so.
@@ -392,6 +415,17 @@ fn standing(game: &MemoryFolder) -> [MemoryFolder; 3] {
         stand.contains(&at)
     };
     TIMES.map(|times| wide(times, &stands))
+}
+
+/// `large` with the yard of `game` in it once more, as an area of its own.
+fn beside_another(mut large: MemoryFolder, game: &MemoryFolder) -> MemoryFolder {
+    let yard = path("area", YARD);
+    let another = beside(&yard);
+    let own = game.files.iter().filter(|(file, _)| is_of(&yard, file));
+    let others =
+        own.map(|(file, bytes)| (format!("{another}{}", &file[yard.len()..]), bytes.clone()));
+    large.files.extend(others);
+    large
 }
 
 /// `game` with another of each thing `nodes` rest on beside it, however far down, and which things those

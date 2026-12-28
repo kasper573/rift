@@ -206,7 +206,9 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
                 .iter()
                 .enumerate()
                 .find_map(|(index, laid)| match &laid.module {
-                    LaidModule::Object(object) if laid.chain.is_empty() && laid.origin == node => {
+                    LaidModule::Object(object)
+                        if laid.chain.is_empty() && *laid.origin == *node =>
+                    {
                         Some((index as u32, object.display_name(index as u32)))
                     }
                     _ => None,
@@ -214,7 +216,7 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
             match object {
                 Some((index, name)) => owner(
                     format!("{} › {name}", title_of_file(key)),
-                    OwnerRow::of_object(area, area::module_keys(content, area)[index as usize]),
+                    OwnerRow::of_object(area, placed[index as usize].key),
                 ),
                 None => owner(title_of_file(key), OwnerRow::of_area(area)),
             }

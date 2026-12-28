@@ -26,7 +26,7 @@ pub use asking::{Asking, HeldParts, Laying};
 pub use change::PartsChange;
 pub use kinds::PartKinds;
 pub use places::Places;
-pub use set::{GivenToParts, KindWork, NodeEdits, PartSet, SceneRank};
+pub use set::{KindWork, NodeEdits, PartSet, SceneRank};
 pub use sums::{PartTally, Summed};
 
 /// The nodes a set of parts is made of.
@@ -34,6 +34,8 @@ pub trait PartScene: Sized + 'static {
     /// What a node goes by for as long as it stands.
     type Key: SceneKey;
     type Node: Send + Sync + 'static;
+    /// What it stands on besides its nodes and the content.
+    type Given: Send + Sync + 'static;
 }
 
 pub trait SceneKey: Copy + Ord + Hash + Debug + Send + Sync + 'static {}

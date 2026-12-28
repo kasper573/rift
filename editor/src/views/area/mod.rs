@@ -1657,7 +1657,7 @@ fn stocked_of<'a>(frame: &'a AreaFrame) -> impl Iterator<Item = (&'a str, u32, &
             placed
                 .chain
                 .is_empty()
-                .then_some((placed.origin.as_str(), module, stocked))
+                .then_some((&*placed.origin, module, stocked))
         })
 }
 
@@ -2001,7 +2001,7 @@ impl AreaSnapshot {
     pub(crate) fn stood(&self, pointer: &str) -> Option<(u32, &AreaBuilding)> {
         let Picture { area, placed } = &*self.picture;
         let index = placed.iter().position(|placed| {
-            placed.origin == pointer && matches!(placed.module, LaidModule::Building(_))
+            *placed.origin == *pointer && matches!(placed.module, LaidModule::Building(_))
         })?;
         let stood = area
             .parts

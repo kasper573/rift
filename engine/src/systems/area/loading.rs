@@ -18,7 +18,7 @@ use super::standing::{
     standing,
 };
 use super::tiles_said::GroundBreaks;
-use super::{AreaId, Flattened, GroupDef, GroupId, LaidModule, group};
+use super::{AreaId, GroupDef, GroupId, LaidModule, PlacedModule, group};
 use crate::core::content::{
     Content, ContentFile, ContentProblem, Loading, RowCheck, RowError, fields_file,
 };
@@ -71,7 +71,7 @@ pub(super) fn flatten_all(loading: &mut Loading, off: &OffFrame) {
         let scene = LaidScene::of(&unstood, def, was, off);
         let (mut errors, refused) = scene.faults();
         let mut parts: HashMap<Option<TileAt>, usize> = HashMap::new();
-        for placed in &scene.modules {
+        for placed in scene.modules.iter() {
             let tile = placed.module.anchor().map(|at| def.size.tile_at(at));
             *parts.entry(tile).or_insert(0) += 1;
         }
@@ -180,14 +180,10 @@ pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
                 .collect(),
         });
         let stood = stand(&content, &ground, scene, (before.as_ref(), judged), off);
-        let Some(Stood {
-            area,
-            placed: modules,
-            faults,
-        }) = stood
-        else {
+        let Some(Stood { area, faults }) = stood else {
             continue;
         };
+        let modules = area.placed.clone();
         for (file, pointer, problem) in breaks_of(&content, id, &area, (&laid, &modules)) {
             if broken.insert((file.clone(), pointer.clone(), problem.rule)) {
                 loading.json_error(&file, &pointer, problem);
@@ -216,7 +212,6 @@ pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
         }
         areas[id.index()] = Arc::new(AreaStanding::of(StandingArea {
             laid,
-            placed: modules,
             area: Some(Arc::new(area)),
         }));
     }
@@ -235,7 +230,6 @@ pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
         if let Some(laid) = area.behind() {
             *area = Arc::new(AreaStanding::of(StandingArea {
                 laid: laid.clone(),
-                placed: laid.modules.clone(),
                 area: None,
             }));
         }
@@ -251,7 +245,7 @@ fn breaks_of(
     content: &Content,
     id: AreaId,
     area: &Area,
-    (laid, modules): (&LaidScene, &[Flattened]),
+    (laid, modules): (&LaidScene, &[PlacedModule]),
 ) -> Vec<(String, String, ContentProblem)> {
     let breaches = area.parts.summed::<Breach>();
     let place = |breach: &Breach| laid.index_of(breach.of).expect("a module that stands");
@@ -270,7 +264,7 @@ fn breaks_of(
 }
 
 /// What of `modules`, those of the saved group at `id` by itself, is made as no such thing is.
-fn made_wrong(content: &Content, id: GroupId, modules: &[Flattened]) -> Vec<(String, RowError)> {
+fn made_wrong(content: &Content, id: GroupId, modules: &[PlacedModule]) -> Vec<(String, RowError)> {
     let climbs = modules.iter().filter_map(|placed| match &placed.module {
         LaidModule::Climb(climb) => Some(climb),
         _ => None,

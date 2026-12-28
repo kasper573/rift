@@ -2,7 +2,7 @@
 //! are: what a view shows of what is about to be laid.
 
 use super::group;
-use super::{AreaReads, Flattened, LaidModule, PropPlacement, SceneNode, stand_from_ground};
+use super::{AreaReads, LaidModule, PlacedModule, PropPlacement, SceneNode, stand_from_ground};
 use crate::core::content::Content;
 use crate::core::units::{MeterSize, Meters};
 use crate::systems::build::{BuiltPiece, LaidOn, LaidWork, WallGap};
@@ -24,12 +24,17 @@ pub struct InHand {
 impl AreaReads<'_> {
     /// What `nodes` would stand were they laid on the area as it lies, whose own modules are
     /// `placed`. A wall opens for the ways of both.
-    pub fn in_hand(self, content: &Content, placed: &[Flattened], nodes: &[SceneNode]) -> InHand {
+    pub fn in_hand(
+        self,
+        content: &Content,
+        placed: &[PlacedModule],
+        nodes: &[SceneNode],
+    ) -> InHand {
         self.stands_in_hand(content, placed, &self.laid_in_hand(content, nodes))
     }
 
     /// The modules `nodes` would lay on the area as it lies.
-    pub fn laid_in_hand(self, content: &Content, nodes: &[SceneNode]) -> Vec<Flattened> {
+    pub fn laid_in_hand(self, content: &Content, nodes: &[SceneNode]) -> Vec<PlacedModule> {
         let bounds = self.area().size.bounds();
         let mut laid = group::flatten(content, nodes, bounds, &mut Vec::new()).modules;
         stand_from_ground(self.heights, &mut laid);
@@ -40,8 +45,8 @@ impl AreaReads<'_> {
     pub fn stands_in_hand(
         self,
         content: &Content,
-        placed: &[Flattened],
-        laid: &[Flattened],
+        placed: &[PlacedModule],
+        laid: &[PlacedModule],
     ) -> InHand {
         let area = self.area();
         let on = LaidOn {

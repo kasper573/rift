@@ -340,7 +340,7 @@ fn what_a_node_set_aside_stands_is_drawn_no_more_and_never_again_where_an_edit_t
         let lamp = here.area.place_of(lamps.next().expect("the lamp").0.node);
         let yard = here.content.ids::<AreaDef>().next().expect("the yard");
         let lamp = &area::placed(&here.content, yard)[lamp.expect("it is placed") as usize];
-        let lamp = HashSet::from([lamp.origin.clone()]);
+        let lamp = HashSet::from([lamp.origin.to_string()]);
         let aside = |here: &mut Viewed, nodes: &HashSet<String>| {
             scenery::set_aside(here.app.world_mut(), here.stood, nodes);
             here.handed.shown(&mut here.app, here.stood, here.camera)

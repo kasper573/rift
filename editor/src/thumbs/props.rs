@@ -222,8 +222,8 @@ fn stood(content: &Content, card: &Armed) -> Vec<Posed> {
     let mut pieces: Vec<BuiltPiece> = Vec::new();
     let mut placed: Vec<PropPlacement> = Vec::new();
     for laid in group::flatten(content, &laid_by(content, card), bounds, &mut Vec::new()).modules {
-        match laid.module {
-            LaidModule::Prop(prop) => placed.push(prop),
+        match &laid.module {
+            LaidModule::Prop(prop) => placed.push(prop.clone()),
             LaidModule::Object(object) => placed.extend(object.look.map(|prop| PropPlacement {
                 prop,
                 at: object.shape.center(),

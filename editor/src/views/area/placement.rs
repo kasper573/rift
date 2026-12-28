@@ -7,7 +7,7 @@ use engine::core::content::over::Said;
 use engine::core::content::{Content, ContentFile, ContentScope, FolderReader, table_of};
 use engine::core::math::{Pos, Rect};
 use engine::core::units::Meters;
-use engine::systems::area::group::{self, Flattened, GroupCopy, GroupDef, GroupId};
+use engine::systems::area::group::{self, GroupCopy, GroupDef, GroupId, PlacedModule};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{self, AreaDef, AreaId, AreaModule};
 use ui::egui::Stroke as EStroke;
@@ -20,7 +20,7 @@ use crate::names::title_of_file;
 use crate::project::{ContentEdit, Project};
 
 /// What each copy of a scene covers on the map, by its node's pointer: the modules it brings, placed.
-pub(crate) fn copy_bounds(placed: &[Flattened]) -> HashMap<String, Rect<Meters>> {
+pub(crate) fn copy_bounds(placed: &[PlacedModule]) -> HashMap<String, Rect<Meters>> {
     let mut out: HashMap<String, Rect<Meters>> = HashMap::new();
     for placed in placed {
         if placed.chain.is_empty() {
@@ -29,7 +29,7 @@ pub(crate) fn copy_bounds(placed: &[Flattened]) -> HashMap<String, Rect<Meters>>
         let Some(bounds) = shapes::laid_bounds(&placed.module) else {
             continue;
         };
-        out.entry(placed.origin.clone())
+        out.entry(placed.origin.to_string())
             .and_modify(|known| *known = known.union(&bounds))
             .or_insert(bounds);
     }
@@ -45,9 +45,7 @@ pub(crate) fn copies_of(content: &Content, group: GroupId) -> Vec<(AreaId, usize
             let mut copies = BTreeSet::new();
             for placed in area::laid(content, area) {
                 let through = placed.chain.iter().map(|(_, pointer)| pointer.as_str());
-                let path: Vec<&str> = std::iter::once(placed.origin.as_str())
-                    .chain(through)
-                    .collect();
+                let path: Vec<&str> = std::iter::once(&*placed.origin).chain(through).collect();
                 for (depth, _) in
                     (placed.chain.iter().enumerate()).filter(|(_, (id, _))| *id == group)
                 {
@@ -154,8 +152,8 @@ pub(super) fn overlay_part(
 /// its group.
 fn part_bounds(frame: &AreaSnapshot, node: &str) -> Vec<(String, Rect<Meters>)> {
     let mut covers: Vec<(String, Rect<Meters>)> = Vec::new();
-    for placed in &frame.picture.placed {
-        let (Some((_, part)), true) = (placed.chain.first(), placed.origin == node) else {
+    for placed in frame.picture.placed.iter() {
+        let (Some((_, part)), true) = (placed.chain.first(), *placed.origin == *node) else {
             continue;
         };
         let Some(bounds) = shapes::laid_bounds(&placed.module) else {

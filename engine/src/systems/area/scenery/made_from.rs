@@ -71,8 +71,7 @@ impl<'a> SceneryParts<'a> {
             liquids_act: _,
             fields: _,
             walk_cap: _,
-            modules: _,
-            origins: _,
+            placed: _,
             grown_missed: _,
             parts: _,
         } = area;

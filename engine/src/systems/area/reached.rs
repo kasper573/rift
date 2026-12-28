@@ -6,7 +6,7 @@ use super::laid_scene::ModuleKey;
 use super::recheck::AreasRechecked;
 use super::said::{warps, warps_at};
 use super::scene::scene_file;
-use super::standing::{Area, loaded, module_keys, placed};
+use super::standing::{Area, loaded, placed};
 use super::{LaidModule, Place, character_select};
 use crate::core::chunk::CHUNK_SIDE;
 use crate::core::content::{Content, ContentProblem};
@@ -54,8 +54,7 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
         let several = entrances.len() > 1;
         let scene = scene_file(id.path(content));
         let mut asked: Vec<Asked> = Vec::new();
-        let keyed = module_keys(content, id).iter().zip(modules);
-        for (index, (key, placed)) in keyed.enumerate() {
+        for (index, placed) in modules.iter().enumerate() {
             let site =
                 |field: &str| IslandSite::Scene(scene.clone(), module_pointer(placed, field));
             let (site, what, place, except) = match &placed.module {
@@ -80,13 +79,13 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
                     }
                 }
                 LaidModule::Object(object)
-                    if several && entrances.iter().any(|(warp, _)| warp.as_ref() == Some(key)) =>
+                    if several && entrances.iter().any(|(warp, _)| *warp == Some(placed.key)) =>
                 {
                     (
                         site(""),
                         object.display_name(index as u32),
                         AskedPlace::Within(object.shape.bounds()),
-                        Some(Some(*key)),
+                        Some(Some(placed.key)),
                     )
                 }
                 _ => continue,

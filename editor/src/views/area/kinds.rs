@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader, table_of};
 use engine::core::script::{OwnerRow, Scripts};
-use engine::systems::area::group::{Flattened, GroupId};
+use engine::systems::area::group::{GroupId, PlacedModule};
 use engine::systems::area::meant::SaysThing;
 use engine::systems::area::object::StoodOn;
 use engine::systems::area::prop::{PropDef, PropId, PropStance};
@@ -857,11 +857,11 @@ fn shared_by_copies(
 ) -> Option<Vec<String>> {
     let group = content.by_path::<GroupDef>(reader.path_of(group)?)?;
     let own = content.table::<GroupDef>().get(group)?.names();
-    let of_group = |placed: &Flattened| placed.chain.first().is_some_and(|(of, _)| *of == group);
+    let of_group = |placed: &PlacedModule| placed.chain.first().is_some_and(|(of, _)| *of == group);
     content.ids::<AreaDef>().find_map(|area| {
         let placed = area::laid(content, area);
         let first = &placed.iter().find(|placed| of_group(placed))?.origin;
-        let brought = |placed: &Flattened| of_group(placed) && placed.origin == *first;
+        let brought = |placed: &PlacedModule| of_group(placed) && placed.origin == *first;
         Some(shared(content, area, &brought, &|name| {
             !own.contains(&name)
         }))
@@ -882,7 +882,9 @@ fn shared_by_plain_copies(content: &Content, area: &str, name: &str) -> Option<V
     let (under, group) = found?;
     let mut own = Vec::new();
     super::nodes::walk(group.children(), &mut |_, node| own.extend(node.name()));
-    let brought = |placed: &Flattened| placed.chain.is_empty() && placed.origin.starts_with(&under);
+    let brought = |placed: &PlacedModule| {
+        placed.chain.is_empty() && placed.origin.starts_with(under.as_str())
+    };
     Some(shared(content, area, &brought, &|name| own.contains(&name)))
 }
 
@@ -891,7 +893,7 @@ fn shared_by_plain_copies(content: &Content, area: &str, name: &str) -> Option<V
 fn shared(
     content: &Content,
     area: AreaId,
-    brought: &dyn Fn(&Flattened) -> bool,
+    brought: &dyn Fn(&PlacedModule) -> bool,
     shared: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
     if !content.has_built::<Scripts>() {
@@ -900,11 +902,9 @@ fn shared(
     let scripts = content.built::<Scripts>();
     let heard = scripts.hearing::<StoodOn>();
     let mut lines = Vec::new();
-    let keyed = area::laid(content, area)
-        .iter()
-        .zip(area::module_keys(content, area));
-    for (_, key) in keyed.filter(|(at, _)| brought(at)) {
-        let owner = OwnerRow::of_object(area, *key);
+    let laid = area::laid(content, area).iter();
+    for placed in laid.filter(|placed| brought(placed)) {
+        let owner = OwnerRow::of_object(area, placed.key);
         let may = scripts.may_do(owner);
         for Remembers(memory) in may.reaching::<Remembers>() {
             lines.push(format!(

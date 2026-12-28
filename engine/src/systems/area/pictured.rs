@@ -4,11 +4,10 @@ use super::area_def::AreaDef;
 use super::practice::{PRACTICE_SIZE, PracticeGround};
 use super::shaped::Ground;
 use super::standing::{
-    Area, SHORE_RISE, SceneToStand, Stood, is_behind, loaded, placed, stand_from_ground,
-    stand_on_ground,
+    Area, SHORE_RISE, SceneToStand, is_behind, loaded, stand_from_ground, stand_on_ground,
 };
 use super::{
-    AreaId, AreaModule, Flattened, GroupId, LaidModule, TerrainId, Thing, WeatherId, group,
+    AreaId, AreaModule, GroupId, LaidModule, PlacedModule, TerrainId, Thing, WeatherId, group,
     practice, prop, scene, stand,
 };
 use crate::core::content::Content;
@@ -206,7 +205,17 @@ pub const GROUP_FOOT: Pos<Meters> = Pos::new(64.0, 64.0);
 pub struct Picture {
     /// The area the scene makes with the nodes kept in it, as the game builds it.
     pub area: Arc<Area>,
-    pub placed: Vec<Flattened>,
+    /// What its scene lays, in the scene's order.
+    pub placed: Arc<[PlacedModule]>,
+}
+
+impl Picture {
+    fn of(area: Arc<Area>) -> Picture {
+        Picture {
+            placed: area.placed.clone(),
+            area,
+        }
+    }
 }
 
 /// Which module nodes a picture draws, each named by its path as `group::flatten_kept` names
@@ -220,10 +229,7 @@ pub enum Kept<'a> {
 /// The picture of the bare stage, which stands in every content that has one.
 pub fn bare_stage(content: &Content) -> Option<Picture> {
     let ground = PracticeGround::of(content)?.area;
-    Some(Picture {
-        area: loaded(content, ground)?.clone(),
-        placed: placed(content, ground).to_vec(),
-    })
+    Some(Picture::of(loaded(content, ground)?.clone()))
 }
 
 /// The picture of `pictured`, drawing the module nodes `kept`. A saved group is pictured with
@@ -239,10 +245,7 @@ pub fn picture(
         && !is_behind(content, id)
         && let Some(area) = loaded(content, id)
     {
-        return Some(Picture {
-            area: area.clone(),
-            placed: placed(content, id).to_vec(),
-        });
+        return Some(Picture::of(area.clone()));
     }
     let mut errors = Vec::new();
     let keep: &dyn Fn(&[&str]) -> bool = match kept {
@@ -380,7 +383,7 @@ pub fn picture(
             // What a prop is used for shows in play alone: its picture is of how it stands.
             for flattened in &mut flattening.modules {
                 if let (LaidModule::Object(_), Some(placed)) = (&flattened.module, &placed) {
-                    flattened.module = LaidModule::Prop(placed.clone());
+                    Arc::make_mut(&mut flattened.laid).module = LaidModule::Prop(placed.clone());
                 }
             }
             (ground, flattening)
@@ -400,11 +403,8 @@ pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept, off: &OffFrame) 
     let mut flattening = group::flatten_kept(content, &def.scene, bounds, keep, &mut Vec::new());
     flattening.dress(content, || def.light.sun.map(|sun| sun.azimuth));
     let scene = SceneToStand::once(flattening.modules);
-    let Stood { area, placed, .. } = stand_on_ground(content, def, scene, None, off)?;
-    Some(Picture {
-        area: Arc::new(area),
-        placed,
-    })
+    let stood = stand_on_ground(content, def, scene, None, off)?;
+    Some(Picture::of(Arc::new(stood.area)))
 }
 
 /// The picture of what is flattened, standing on `ground`.
@@ -417,11 +417,8 @@ pub(super) fn stood_on(
     flattening.dress(content, || ground.light.sun.map(|sun| sun.azimuth));
     stand_from_ground(ground.heights.whole(off), &mut flattening.modules);
     let scene = SceneToStand::once(flattening.modules);
-    let Stood { area, placed, .. } = stand(content, &ground, scene, (None, None), off)?;
-    Some(Picture {
-        area: Arc::new(area),
-        placed,
-    })
+    let stood = stand(content, &ground, scene, (None, None), off)?;
+    Some(Picture::of(Arc::new(stood.area)))
 }
 
 /// A piece of what `kind` builds, in the middle of its stage: a wall round a corner, a floor out

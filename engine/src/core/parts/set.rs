@@ -1,5 +1,5 @@
 use std::any::TypeId;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::AddAssign;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
@@ -44,26 +44,6 @@ impl<S: PartScene> Default for NodeEdits<S> {
     }
 }
 
-/// What the parts are handed whole, by its type.
-#[derive(Clone, Default)]
-pub struct GivenToParts(HashMap<TypeId, Arc<Stands>>);
-
-impl GivenToParts {
-    pub fn with<T: Send + Sync + 'static>(mut self, given: Arc<T>) -> GivenToParts {
-        self.0.insert(TypeId::of::<T>(), given);
-        self
-    }
-
-    pub(super) fn get<T: 'static>(&self) -> &T {
-        let given = self.0.get(&TypeId::of::<T>());
-        given
-            .and_then(|given| given.downcast_ref())
-            .unwrap_or_else(|| {
-                panic!("{} was not handed over", std::any::type_name::<T>());
-            })
-    }
-}
-
 /// What a change cost a kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KindWork {
@@ -93,7 +73,7 @@ impl AddAssign for KindWork {
 pub struct PartSet<S: PartScene> {
     kinds: &'static PartKinds<S>,
     content: Content,
-    given: GivenToParts,
+    given: Arc<S::Given>,
     nodes: OrdMap<S::Key, StoodNode<S>>,
     states: Vec<Arc<Stands>>,
     pub(super) sums: PartSums,
@@ -122,7 +102,7 @@ impl<S: PartScene> PartSet<S> {
         kinds: &'static PartKinds<S>,
         before: Option<&PartSet<S>>,
         edits: NodeEdits<S>,
-        handed: (&Content, GivenToParts),
+        handed: (&Content, Arc<S::Given>),
         off: &OffFrame,
     ) -> PartSet<S> {
         PartSet::stood((kinds, StoodTo::BeSeen), before, edits, handed, off)
@@ -135,7 +115,7 @@ impl<S: PartScene> PartSet<S> {
         kinds: &'static PartKinds<S>,
         before: Option<&PartSet<S>>,
         edits: NodeEdits<S>,
-        handed: (&Content, GivenToParts),
+        handed: (&Content, Arc<S::Given>),
         off: &OffFrame,
     ) -> PartSet<S> {
         PartSet::stood((kinds, StoodTo::BeJudged), before, edits, handed, off)
@@ -145,7 +125,7 @@ impl<S: PartScene> PartSet<S> {
         (kinds, to): (&'static PartKinds<S>, StoodTo),
         before: Option<&PartSet<S>>,
         edits: NodeEdits<S>,
-        (content, given): (&Content, GivenToParts),
+        (content, given): (&Content, Arc<S::Given>),
         off: &OffFrame,
     ) -> PartSet<S> {
         let mut nodes = before.map_or_else(OrdMap::new, |before| before.nodes.clone());
@@ -351,7 +331,7 @@ pub(super) struct Changing<'a, S: PartScene> {
     pub content: &'a Content,
     pub off: &'a OffFrame,
     was: &'a Content,
-    pub given: &'a GivenToParts,
+    pub given: &'a S::Given,
     nodes: &'a OrdMap<S::Key, StoodNode<S>>,
     changed: &'a BTreeSet<S::Key>,
     moved: &'a [S::Key],

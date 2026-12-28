@@ -15,8 +15,8 @@ use engine::systems::area::prop::{LetsThrough, PropDef, PropId, PropLight};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{
-    Area, AreaDef, AreaModule, AreaModuleKind, AreaPlace, Flattened, GroupCopy, LaidModule, Life,
-    Thing,
+    Area, AreaDef, AreaModule, AreaModuleKind, AreaPlace, GroupCopy, LaidModule, Life,
+    PlacedModule, Thing,
 };
 use engine::systems::build::{
     Building, BuildingDef, BuildingPartition, BuildingStairs, Floor, FloorDef, FloorId,
@@ -1551,10 +1551,10 @@ fn side_names(outline: &[engine::core::math::Pos<Meters>]) -> Vec<String> {
 
 /// What the fields of the fog of the place at `node` leave unsaid: how high its top stands over the
 /// ground it lies on in the area as it is built, and how many banks the picture draws of those the area lays.
-fn fog_extras(ui: &mut Ui, work: &Work, built: Option<(&[Flattened], &Area)>, node: &str) {
+fn fog_extras(ui: &mut Ui, work: &Work, built: Option<(&[PlacedModule], &Area)>, node: &str) {
     let laid = built.and_then(|(placed, built)| {
         let bank = placed.iter().find_map(|placed| match &placed.module {
-            LaidModule::Fog(bank) if placed.origin == node => Some(bank),
+            LaidModule::Fog(bank) if *placed.origin == *node => Some(bank),
             _ => None,
         })?;
         built

@@ -4,14 +4,15 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 
-use super::group::{self, FlattenError, Flattened, Flattening, GroupId, LaidBy};
+use super::grounds::AreaGiven;
+use super::group::{self, FlattenError, Flattened, Flattening, GroupId, LaidBy, PlacedModule};
 use super::keyed::{KeyedNodes, SceneNodeKey};
 use super::{AreaDef, AreaModule};
 use crate::core::content::Content;
 use crate::core::math::Rect;
 use crate::core::parts::{
-    Asking, GivenToParts, KindWork, Laying, NodeEdits, PartKinds, PartScene, PartSet, PartsChange,
-    ScenePart, SceneRank, SceneSetting,
+    Asking, KindWork, Laying, NodeEdits, PartKinds, PartScene, PartSet, PartsChange, ScenePart,
+    SceneRank, SceneSetting,
 };
 use crate::core::units::{Degrees, Meters, Seconds};
 use crate::core::work::OffFrame;
@@ -29,14 +30,14 @@ pub struct AreaModules;
 impl PartScene for AreaModules {
     type Key = ModuleKey;
     type Node = Flattened;
+    type Given = AreaGiven;
 }
 
 pub(super) struct LaidScene {
     nodes: KeyedNodes,
     laid: PartSet<SceneNodes>,
-    /// Every module, in the scene's order, and what each goes by.
-    pub modules: Vec<Flattened>,
-    pub keys: Vec<ModuleKey>,
+    /// Every module, in the scene's order.
+    pub modules: Arc<[PlacedModule]>,
 }
 
 impl LaidScene {
@@ -58,20 +59,17 @@ impl LaidScene {
             &NODE_KINDS,
             before.map(|before| &before.laid),
             nodes.edits_since(stood),
-            (content, GivenToParts::default().with(Arc::new(onto))),
+            (content, Arc::new(onto)),
             off,
         );
-        let (mut modules, mut keys) = (Vec::new(), Vec::new());
-        for (node, pointer) in nodes.pointed() {
+        let modules = nodes.pointed().flat_map(|(node, pointer)| {
             let laid = laid_by(&laid, node).map_or(&[][..], |laid| &laid.modules);
-            modules.extend(laid.iter().map(|module| module.in_scene(pointer)));
-            keys.extend((0..).zip(laid).map(|(nth, _)| ModuleKey { node, nth }));
-        }
+            group::placed_by(node, pointer.clone(), laid.iter().cloned())
+        });
         LaidScene {
+            modules: modules.collect(),
             nodes,
             laid,
-            modules,
-            keys,
         }
     }
 
@@ -80,10 +78,7 @@ impl LaidScene {
     pub fn faults(&self) -> (Vec<FlattenError>, Vec<FlattenError>) {
         let (mut errors, mut refused) = (Vec::new(), Vec::new());
         for (key, pointer) in self.nodes.pointed() {
-            let in_scene = |error: &FlattenError| FlattenError {
-                at: error.at.in_scene(pointer),
-                problem: error.problem.clone(),
-            };
+            let in_scene = |error: &FlattenError| error.in_scene(pointer);
             if let Some(laid) = laid_by(&self.laid, key) {
                 errors.extend(laid.errors.iter().map(in_scene));
                 refused.extend(laid.refused.iter().map(in_scene));
@@ -96,8 +91,8 @@ impl LaidScene {
     pub fn index_of(&self, key: ModuleKey) -> Option<usize> {
         let place = |key: ModuleKey| (self.laid.rank(key.node), key.nth);
         // The modules are in the order of their nodes' ranks.
-        let found = (self.keys).binary_search_by_key(&place(key), |other| place(*other));
-        found.ok().filter(|index| self.keys[*index] == key)
+        let found = (self.modules).binary_search_by_key(&place(key), |other| place(other.key));
+        found.ok().filter(|index| self.modules[*index].key == key)
     }
 
     /// What laying it again cost each kind of what a node lays.
@@ -113,7 +108,10 @@ impl LaidScene {
 
     /// What leads from the modules of the scene as it was laid before to these: from none where
     /// it wasn't.
-    pub fn edits_since(&self, was: Option<&LaidScene>) -> NodeEdits<AreaModules> {
+    pub fn edits_since<S>(&self, was: Option<&LaidScene>) -> NodeEdits<S>
+    where
+        S: PartScene<Key = ModuleKey, Node = Flattened>,
+    {
         let change = PartsChange::between(was.map(|was| &was.laid), &self.laid);
         let went: HashMap<SceneNodeKey, usize> = (change.went::<LaidNode>().into_iter())
             .map(|(key, laid)| (key.node, laid.0.modules.len()))
@@ -141,15 +139,18 @@ impl LaidScene {
 }
 
 /// `modules` as those of a scene that stands once, to be looked at.
-pub(super) fn all_laid(modules: &[Flattened]) -> NodeEdits<AreaModules> {
-    let keyed = (0..).zip(modules).map(|(nth, module)| {
-        let node = SceneNodeKey(nth);
-        let rank = SceneRank(u64::from(nth), 0);
-        (ModuleKey { node, nth: 0 }, rank, Arc::new(module.clone()))
+pub(super) fn all_laid(modules: &[PlacedModule]) -> NodeEdits<AreaModules> {
+    let stand = modules.iter().map(|placed| {
+        let ModuleKey { node, nth } = placed.key;
+        (
+            placed.key,
+            SceneRank(u64::from(node.0), nth),
+            placed.laid.clone(),
+        )
     });
     NodeEdits {
         gone: Vec::new(),
-        stand: keyed.collect(),
+        stand: stand.collect(),
     }
 }
 
@@ -159,6 +160,7 @@ struct SceneNodes;
 impl PartScene for SceneNodes {
     type Key = SceneNodeKey;
     type Node = AreaModule;
+    type Given = LaidOnto;
 }
 
 static NODE_KINDS: LazyLock<PartKinds<SceneNodes>> = LazyLock::new(|| {
@@ -185,7 +187,7 @@ struct OntoBounds(Rect<Meters>);
 
 impl SceneSetting<SceneNodes> for OntoBounds {
     fn of(laying: &Laying<SceneNodes>) -> OntoBounds {
-        OntoBounds(laying.given::<LaidOnto>().bounds)
+        OntoBounds(laying.given().bounds)
     }
 }
 
@@ -195,7 +197,7 @@ struct Noon(Option<Degrees>);
 
 impl SceneSetting<SceneNodes> for Noon {
     fn of(laying: &Laying<SceneNodes>) -> Noon {
-        Noon(laying.given::<LaidOnto>().noon)
+        Noon(laying.given().noon)
     }
 }
 
@@ -239,15 +241,13 @@ impl ScenePart<SceneNodes> for LaidNode {
     fn of(node: &Arc<AreaModule>, asking: &Asking<SceneNodes>) -> Vec<LaidNode> {
         let content = asking.content();
         let mut errors = Vec::new();
-        let mut laid = group::flatten_node(content, node, asking, &mut errors);
-        laid.dress(content, || asking.setting::<Noon>().0);
         let Flattening {
             modules,
             groups,
             refused,
-        } = laid;
+        } = group::flatten_node(content, node, asking, &mut errors);
         vec![LaidNode(Arc::new(NodeLaid {
-            modules: modules.into_iter().map(Arc::new).collect(),
+            modules: group::dressed(content, modules, &|| asking.setting::<Noon>().0),
             groups,
             refused,
             errors,

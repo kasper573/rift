@@ -362,7 +362,8 @@ pub struct PlacedObjects(HashMap<u32, Entity>);
 pub fn spawn_placed(world: &mut World, index: u32) {
     let zone = world.resource::<WorldArea>().0;
     let content = world.resource::<Content>().clone();
-    let LaidModule::Object(object) = &area::placed(&content, zone)[index as usize].module else {
+    let placed = &area::placed(&content, zone)[index as usize];
+    let LaidModule::Object(object) = &placed.module else {
         return;
     };
     let standing = AreaObject {
@@ -377,8 +378,7 @@ pub fn spawn_placed(world: &mut World, index: u32) {
         rise: object.rise,
         warp: None,
     };
-    let key = area::module_keys(&content, zone)[index as usize];
-    let owner = OwnerRow::of_object(zone, key);
+    let owner = OwnerRow::of_object(zone, placed.key);
     let stood = stand(world, standing, owner, object.used.as_ref());
     if let Some(shown) = &object.shown {
         world

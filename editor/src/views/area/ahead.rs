@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentScope, FolderReader, rescoped};
 use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
-use engine::systems::area::{Flattened, InHand, LaidModule, Picture, Pictured, SceneNode};
+use engine::systems::area::{InHand, LaidModule, Picture, Pictured, PlacedModule, SceneNode};
 
 use super::brush::{self, PlayedOn};
 use super::nodes::SceneBundle;
@@ -207,9 +207,9 @@ impl Stood {
             .map(SceneNode::module)
             .collect();
         let laid = area.laid_in_hand(&self.content, &come);
-        let goes = |placed: &&Flattened| changed.gone.contains(placed.origin.as_str());
-        let gone: Vec<&Flattened> = self.picture.placed.iter().filter(goes).collect();
-        let shapes = |placed: &Flattened| {
+        let goes = |placed: &&PlacedModule| changed.gone.contains(&*placed.origin);
+        let gone: Vec<&PlacedModule> = self.picture.placed.iter().filter(goes).collect();
+        let shapes = |placed: &PlacedModule| {
             matches!(
                 placed.module,
                 LaidModule::Floor(_) | LaidModule::Way(_) | LaidModule::Building(_)
@@ -231,7 +231,7 @@ impl Stood {
             SceneBundle::Group(_) => (None, !shaped),
         };
         // What a building is dressed with grows round it once it stands.
-        let shows = |placed: &Flattened| {
+        let shows = |placed: &PlacedModule| {
             placed.dressing.is_some()
                 || matches!(
                     placed.module,

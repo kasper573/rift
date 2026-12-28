@@ -99,7 +99,7 @@ pub(super) fn under(frame: &AreaFrame, screen: Pos2) -> Option<Worked> {
 /// be told apart the line itself is what a click takes, and of those strewn over a place the
 /// nearest.
 pub(super) fn prop_under(frame: &AreaFrame, node: &str, screen: Pos2) -> Option<Worked> {
-    let index = (frame.picture.placed.iter()).position(|placed| placed.origin == node)?;
+    let index = (frame.picture.placed.iter()).position(|placed| *placed.origin == *node)?;
     let off = |laid: &LaidAutomatic| {
         let placed = laid.prop.as_ref()?;
         let height = scene_map::model_height(&frame.content, placed.prop);
@@ -254,7 +254,8 @@ pub(super) fn delete(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) 
 /// Turns the scatter at `node` into the things it strews, each a placed thing of its own in a
 /// group of the scatter's name, as one step.
 pub(super) fn make_separate(editor: &mut Editor, frame: &AreaSnapshot, node: &str) -> bool {
-    let Some(index) = (frame.picture.placed.iter()).position(|placed| placed.origin == node) else {
+    let Some(index) = (frame.picture.placed.iter()).position(|placed| *placed.origin == *node)
+    else {
         return false;
     };
     let Some(bounds) = frame.module_bounds(node) else {
@@ -440,7 +441,7 @@ fn source(frame: &AreaSnapshot, worked: &Worked) -> Option<(usize, String)> {
         return None;
     };
     let placed = frame.picture.placed.get(*module)?;
-    Some((*module, placed.origin.clone()))
+    Some((*module, placed.origin.to_string()))
 }
 
 /// The name of the saved group `worked` comes from, where it comes through a copy: what only that

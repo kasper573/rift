@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::area_def::AreaDef;
 use super::checks::module_pointer;
-use super::group::{Flattened, SceneOf};
+use super::group::{Flattened, PlacedModule, SceneOf};
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::regions::StoodRegions;
 use super::warp::WarpObject;
@@ -89,7 +89,7 @@ impl Breach {
     /// what is wrong.
     pub fn told_of(
         &self,
-        module: &Flattened,
+        module: &PlacedModule,
         (content, area): (&Content, AreaId),
     ) -> (String, String, ContentProblem) {
         let field = &self.error.pointer;
@@ -162,7 +162,7 @@ pub(super) struct Judged {
 
 impl SceneSetting<AreaModules> for Judged {
     fn of(laying: &Laying<AreaModules>) -> Judged {
-        let judged = laying.given::<JudgedArea>();
+        let judged = laying.given().judged();
         Judged {
             id: judged.id,
             size: judged.def.size,
@@ -176,7 +176,7 @@ pub(super) struct Thorough(pub bool);
 
 impl SceneSetting<AreaModules> for Thorough {
     fn of(laying: &Laying<AreaModules>) -> Thorough {
-        Thorough(laying.given::<JudgedArea>().thorough)
+        Thorough(laying.given().judged().thorough)
     }
 }
 
@@ -211,12 +211,13 @@ impl ModuleRule for OnItsGround {
             _ => None,
         };
         if let Some(at) = lands {
+            let brought = module.brought_as(asking.content());
             check.error(
                 "",
                 "outside the terrain",
                 format!(
                     "{} lands outside the terrain at {}, {}",
-                    module.describe(asking.content()),
+                    brought.unwrap_or_else(|| "it".to_owned()),
                     at.x,
                     at.y
                 ),
@@ -338,7 +339,7 @@ pub(super) struct ListedTerrains(Vec<TerrainId>);
 
 impl SceneSetting<AreaModules> for ListedTerrains {
     fn of(laying: &Laying<AreaModules>) -> ListedTerrains {
-        ListedTerrains(laying.given::<JudgedArea>().def.terrains.in_order())
+        ListedTerrains(laying.given().judged().def.terrains.in_order())
     }
 }
 
@@ -434,7 +435,7 @@ impl StoodWarps {
 
 impl SceneField<AreaModules> for StoodWarps {
     fn after(_: Option<&StoodWarps>, laying: &Laying<AreaModules>) -> StoodWarps {
-        StoodWarps(laying.given::<JudgedArea>().warps.clone())
+        StoodWarps(laying.given().judged().warps.clone())
     }
 
     fn apart(&self, was: &StoodWarps) -> Vec<Rect<Meters>> {

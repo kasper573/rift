@@ -22,7 +22,7 @@ fn a_scene_comes_to_exactly_its_things_in_order_groups_dissolved_and_copies_laid
         .iter()
         .map(|part| {
             let copies = part.chain.len();
-            (part.origin.as_str(), copies, prop_at(&part.module).0)
+            (&*part.origin, copies, prop_at(&part.module).0)
         })
         .collect();
     assert_eq!(
@@ -47,7 +47,7 @@ fn a_scene_comes_to_exactly_its_things_in_order_groups_dissolved_and_copies_laid
     .load();
     let order: Vec<(f64, &str)> = area::placed(&content, start(&content))
         .iter()
-        .map(|part| (prop_at(&part.module).0.x, part.origin.as_str()))
+        .map(|part| (prop_at(&part.module).0.x, &*part.origin))
         .collect();
     assert_eq!(
         order,
@@ -193,7 +193,7 @@ fn a_copy_holds_what_differs_and_follows_its_file_in_the_rest() {
     let laid = |node: &str| -> Vec<(Pos<Meters>, Option<String>, bool)> {
         area::placed(&content, start(&content))
             .iter()
-            .filter(|part| part.origin == node)
+            .filter(|part| *part.origin == *node)
             .map(|part| match &part.module {
                 LaidModule::Prop(prop) => (prop.at, None, part.light.is_some()),
                 LaidModule::Object(object) => (

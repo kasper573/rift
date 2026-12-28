@@ -501,7 +501,7 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     };
     let area = frame.area();
     let lying: Vec<&FogBank> = (frame.picture.placed.iter())
-        .filter(|placed| placed.origin == *node)
+        .filter(|placed| *placed.origin == **node)
         .filter_map(|placed| match &placed.module {
             LaidModule::Fog(bank) => Some(bank),
             _ => None,
@@ -1086,7 +1086,7 @@ fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
         };
         work.iter()
             .any(|work| work.holds(at))
-            .then(|| placed.origin.clone())
+            .then(|| placed.origin.to_string())
     })
 }
 

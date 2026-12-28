@@ -15,7 +15,7 @@ use super::scene::{SCENE, SCENE_FILE};
 use super::shaped::{AreaBefore, Ground, PlayedGround};
 use super::standing::UPRIGHT;
 use super::{
-    AreaLight, AreaReads, Flattened, LaidModule, MadeGround, Numbered, Overlook, PropPlacement,
+    AreaLight, AreaReads, LaidModule, MadeGround, Numbered, Overlook, PlacedModule, PropPlacement,
     SceneNode, TerrainId, WeatherId, made_terrain, prop, scene,
 };
 use crate::core::content::{
@@ -543,7 +543,7 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut G
 pub(super) fn check_used(
     content: &Content,
     on: AreaReads<'_>,
-    modules: &[Flattened],
+    modules: &[PlacedModule],
     again: &Rechecked,
     check: &mut RowCheck,
 ) {

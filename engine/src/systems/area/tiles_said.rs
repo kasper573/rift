@@ -30,7 +30,7 @@ type Seams = OrdSet<(TileKey, TileKey)>;
 
 impl SceneField<AreaModules> for TilesSaid {
     fn after(before: Option<&TilesSaid>, laying: &Laying<AreaModules>) -> TilesSaid {
-        let area = laying.given::<JudgedArea>().clone();
+        let area = laying.given().judged().clone();
         let hashes = (before.map(|before| &*before.area.hashes), &*area.hashes);
         let def = &area.def;
         let names = |was: Option<(&PaintMap, &OrdMap<TileKey, PaintNames>)>, now: &PaintMap| {

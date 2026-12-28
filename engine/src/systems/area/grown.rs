@@ -5,7 +5,7 @@
 use std::sync::{Arc, PoisonError};
 
 use super::cleared::{GrownOn, StrewClearing};
-use super::grounds::{GroundGiven, Lying};
+use super::grounds::Lying;
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::scenery::expand::SceneryChunk;
 use super::stand::{GrownProp, Stands};
@@ -116,7 +116,7 @@ impl GrownUpon {
 
 impl SceneField<AreaModules> for GrownUpon {
     fn after(_: Option<&GrownUpon>, laying: &Laying<AreaModules>) -> GrownUpon {
-        let given = laying.given::<GroundGiven>();
+        let given = laying.given();
         let ground = &given.ground;
         GrownUpon {
             size: ground.size.meters(),
@@ -145,10 +145,7 @@ impl SceneField<AreaModules> for GrownUpon {
 
 impl SceneSetting<AreaModules> for Stands {
     fn of(laying: &Laying<AreaModules>) -> Stands {
-        Stands::of(
-            laying.content(),
-            &laying.given::<GroundGiven>().ground.terrains,
-        )
+        Stands::of(laying.content(), &laying.given().ground.terrains)
     }
 }
 

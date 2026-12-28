@@ -6,8 +6,8 @@ use engine::core::budget::{Held, Pool};
 use engine::core::content::{ContentBuilder, ContentFile, ContentId, FileNames, Table};
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::parts::{
-    Asking, GivenToParts, KindWork, Laying, LazyPart, NodeEdits, PartKinds, PartScene, PartSet,
-    PartTally, PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
+    Asking, KindWork, Laying, LazyPart, NodeEdits, PartKinds, PartScene, PartSet, PartTally,
+    PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
 };
 use engine::core::units::{Bytes, Meters};
 use engine::core::work::wait_for;
@@ -20,6 +20,8 @@ struct Garden;
 impl PartScene for Garden {
     type Key = u32;
     type Node = Lantern;
+    /// Whether it keeps to its paths.
+    type Given = bool;
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -95,7 +97,7 @@ struct Dim(bool);
 
 impl SceneSetting<Garden> for Dim {
     fn of(laying: &Laying<Garden>) -> Dim {
-        Dim(*laying.given::<bool>())
+        Dim(*laying.given())
     }
 }
 
@@ -329,8 +331,7 @@ fn stood(
     }
     let mut content = ContentBuilder::default();
     let content = content.insert_table(table).build();
-    let given = GivenToParts::default().with(Arc::new(dim));
-    let handed = (&content, given);
+    let handed = (&content, Arc::new(dim));
     match to {
         StoodTo::BeSeen => PartSet::standing(&KINDS, before, edits, handed, testkit::off()),
         StoodTo::BeJudged => PartSet::judged(&KINDS, before, edits, handed, testkit::off()),

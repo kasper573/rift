@@ -3,7 +3,7 @@
 
 use bevy_ecs::prelude::*;
 
-use super::group::{CopyKey, Flattened};
+use super::group::{CopyKey, PlacedModule};
 use super::object::{AreaObject, StoodOn};
 use super::script::{AREA_RUNNER, OBJECT_RUNNER};
 use super::{AreaDef, AreaId, LaidModule};
@@ -103,7 +103,7 @@ pub fn check_said(loading: &mut Loading) {
 
 /// Whether what `row` owns runs in `area`, whose modules are `placed`: whatever belongs to no area
 /// runs in each.
-fn runs_in(row: OwnerRow, area: AreaId, placed: &[Flattened]) -> bool {
+fn runs_in(row: OwnerRow, area: AreaId, placed: &[PlacedModule]) -> bool {
     match row.kind {
         AREA_RUNNER => row.id::<AreaDef>() == area,
         OBJECT_RUNNER if row.object.is_some() => row.id::<AreaDef>() == area,

@@ -781,7 +781,7 @@ fn a_run_of_edits_shows_as_it_goes_on_each_time_whole() {
         let creature = content.by_path::<NpcDef>(&wolf).expect("the wolf");
         assert_eq!(creature.get(content).name.to_string(), *name);
         let stands = view.picture.placed.iter();
-        let stands = stands.filter(|placed| placed.origin == post);
+        let stands = stands.filter(|placed| *placed.origin == *post);
         let props = stands.filter_map(|placed| match &placed.module {
             LaidModule::Prop(prop) => Some(prop.at.x),
             _ => None,

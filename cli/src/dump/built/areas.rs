@@ -21,10 +21,9 @@ use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::soundscape::SoundOver;
 use engine::systems::area::storey::AreaClimbKind;
 use engine::systems::area::{
-    self, ActingProp, Area, AreaBuilding, AreaClimb, AreaDef, AreaId, Flattened, LaidModule,
-    LaidSoundscape, ObjectDef, ObjectShape, PointLightDef, PropPlacement, PropSource, Resident,
-    SnapSurfaces, SoundingProp, StoodDeck, StoodFloor, StoodLight, StoodObject, StoodWork,
-    StrewnProp,
+    self, ActingProp, Area, AreaBuilding, AreaClimb, AreaDef, AreaId, LaidModule, LaidSoundscape,
+    ObjectDef, ObjectShape, PointLightDef, PropPlacement, PropSource, Resident, SnapSurfaces,
+    SoundingProp, StoodDeck, StoodFloor, StoodLight, StoodObject, StoodWork, StrewnProp,
 };
 use engine::systems::population::LivedGround;
 use engine::systems::region::Regions;
@@ -759,7 +758,7 @@ fn standing_props(
         let module = area
             .place_of(by.node)
             .expect("what stands a prop is placed");
-        let node = Some(placed[module as usize].origin.clone());
+        let node = Some(placed[module as usize].origin.to_string());
         if let Some(prop) = source.placed() {
             let door = source.door.as_ref().map(|leaf| {
                 Ok::<_, io::Error>(Door {
@@ -886,10 +885,13 @@ fn borders_of(regions: &Regions) -> io::Result<Named<Border>> {
 
 /// Where the `module` of `area` is written, as the file of its scene and the place in it.
 fn written_at(content: &Content, area: AreaId, module: u32) -> String {
-    let Flattened { origin, chain, .. } = &area::placed(content, area)[module as usize];
-    let (file, node) = match chain.last() {
-        Some((group, node)) => (group.path(content).to_owned(), node),
-        None => (format!("{}/{SCENE_FILE}", area.path(content)), origin),
+    let placed = &area::placed(content, area)[module as usize];
+    let (file, node) = match placed.chain.last() {
+        Some((group, node)) => (group.path(content).to_owned(), node.as_str()),
+        None => (
+            format!("{}/{SCENE_FILE}", area.path(content)),
+            &*placed.origin,
+        ),
     };
     format!("{file}#{}", node.trim_start_matches('/'))
 }

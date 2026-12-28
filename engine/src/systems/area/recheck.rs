@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::group::Flattened;
+use super::group::PlacedModule;
 use super::prop::PropPlacement;
 use super::scene::scene_file;
 use super::{
@@ -67,7 +67,7 @@ impl Rechecked {
         content: &Content,
         id: AreaId,
         def: &AreaDef,
-        modules: &[Flattened],
+        modules: &[PlacedModule],
     ) -> Rechecked {
         if !loading.thorough() {
             return Rechecked::Nothing;
@@ -91,7 +91,7 @@ fn differing(
     (earlier, was): (&Content, AreaId),
     (content, id): (&Content, AreaId),
     def: &AreaDef,
-    modules: &[Flattened],
+    modules: &[PlacedModule],
 ) -> Option<Rechecked> {
     let before = was.get(earlier);
     let path = id.path(content);
@@ -176,8 +176,8 @@ fn tiles_differing<T: GroundValue>(
 /// The ground under every module that only one of two flattened scenes holds as it is written:
 /// one added, taken away, or changed, which is one taken away and another added.
 fn modules_differing(
-    (earlier, was): (&Content, &[Flattened]),
-    (content, now): (&Content, &[Flattened]),
+    (earlier, was): (&Content, &[PlacedModule]),
+    (content, now): (&Content, &[PlacedModule]),
 ) -> Vec<Rect<Meters>> {
     let mut count: HashMap<&str, (i64, Option<Rect<Meters>>)> = HashMap::new();
     for (content, modules, one) in [(earlier, was, -1), (content, now, 1)] {
@@ -197,7 +197,7 @@ fn modules_differing(
 /// read it on.
 fn written_modules<'a>(
     content: &Content,
-    modules: &'a [Flattened],
+    modules: &'a [PlacedModule],
 ) -> Vec<(&'a str, Option<Rect<Meters>>)> {
     modules
         .iter()

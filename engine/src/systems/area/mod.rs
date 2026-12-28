@@ -77,7 +77,7 @@ pub use character_select::{CharacterPlace, CharacterPlaceIndex, Overlook};
 pub use cleared::{GrownOn, StrewClearing};
 pub use climbs::{ClimbStep, FoundWay, Goer};
 pub use fog::{FogBank, FogShafts, LaidFog};
-pub use group::{CopyKey, Flattened, GroupCopy, GroupDef, GroupId};
+pub use group::{CopyKey, Flattened, GroupCopy, GroupDef, GroupId, PlacedModule};
 pub use grown::{GrownChunk, StrewnProp};
 pub use in_hand::InHand;
 pub use keyed::SceneNodeKey;
@@ -113,8 +113,8 @@ pub use snap::SnapSurfaces;
 pub use soundscape::{LaidSoundscape, SoundLoop, SoundingProp};
 pub use standing::{
     Area, AreaWork, Areas, LiquidLying, Obstacle, behind, is_behind, laid, load, loaded,
-    module_index, module_keys, modules, npcs, objects, placed, residences, shared, stale,
-    standing_again, work_since,
+    module_index, modules, npcs, objects, placed, residences, shared, stale, standing_again,
+    work_since,
 };
 use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing};
 pub use stood_things::{ActingProp, LitFrom, PropSource, StoodLight, StoodObject};

@@ -14,7 +14,7 @@ use super::prop::{self, PropDef};
 use super::query;
 use super::recheck::AreasRechecked;
 use super::scene::scene_file;
-use super::{AreaDef, AreaId, AreaObject, Flattened, ModuleKey, SceneNodeKey};
+use super::{AreaDef, AreaId, AreaObject, ModuleKey, PlacedModule, SceneNodeKey};
 use crate::core::content::{
     BuiltOfRows, Content, ContentFile, ContentProblem, Loading, SchemaMark,
 };
@@ -454,7 +454,7 @@ fn area_site(content: &Content, row: OwnerRow) -> ScriptSite {
 }
 
 /// The module that `row` stands for where it is a thing its area lays, and its place among them.
-pub fn owned(content: &Content, row: OwnerRow) -> Option<(usize, &Flattened)> {
+pub fn owned(content: &Content, row: OwnerRow) -> Option<(usize, &PlacedModule)> {
     let key = ModuleKey::of_laid(row.object?);
     let index = super::module_index(content, row.id(), key)?;
     Some((index, super::laid(content, row.id()).get(index)?))

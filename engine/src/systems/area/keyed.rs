@@ -21,7 +21,7 @@ pub struct SceneNodeKey(pub u32);
 pub struct KeyedNodes {
     nodes: Vec<KeyedNode>,
     /// The pointer in the scene each is at.
-    pointers: Vec<String>,
+    pointers: Vec<Arc<str>>,
     /// The key the next node that comes is given.
     next: u32,
 }
@@ -45,7 +45,7 @@ impl KeyedNodes {
         scene::walk(scene, &mut |pointer, node, _| {
             if let SceneNode::Module(module) = node {
                 now.push(module.clone());
-                pointers.push(pointer.to_owned());
+                pointers.push(Arc::from(pointer));
             }
         });
         self.take_alike(content, &mut now);
@@ -145,9 +145,8 @@ impl KeyedNodes {
     }
 
     /// Each node's key with the pointer in the scene it is at, in the scene's order.
-    pub fn pointed(&self) -> impl Iterator<Item = (SceneNodeKey, &str)> {
-        let pointers = self.pointers.iter().map(String::as_str);
-        self.nodes.iter().map(|node| node.key).zip(pointers)
+    pub fn pointed(&self) -> impl Iterator<Item = (SceneNodeKey, &Arc<str>)> {
+        self.nodes.iter().map(|node| node.key).zip(&self.pointers)
     }
 
     /// What leads from the nodes `was` to these.

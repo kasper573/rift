@@ -374,7 +374,7 @@ fn copied_warps(content: &Content, bundle: &str) -> Vec<AreaWarp> {
             (warps::warp_destinations(&object.behaviour, content).into_iter()).map(|(area, _)| {
                 AreaWarp {
                     area,
-                    node: placed.origin.clone(),
+                    node: placed.origin.to_string(),
                 }
             })
         })

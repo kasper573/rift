@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::grounds::PlayedHeights;
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::stood_things::own_module;
-use super::{Area, Flattened, LaidModule};
+use super::{Area, Flattened, LaidModule, PlacedModule};
 use crate::core::chunk::Chunk;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{Asking, Laying, PartTally, ScenePart, SceneSetting};
@@ -68,28 +68,29 @@ impl Area {
 
     /// The place of a module among the area's placed modules.
     pub fn place_of(&self, module: ModuleKey) -> Option<u32> {
-        let ranked = |module: &ModuleKey| (self.parts.rank(*module), *module);
-        let place = self.modules.binary_search_by_key(&ranked(&module), ranked);
+        let ranked = |module: ModuleKey| (self.parts.rank(module), module);
+        let placed = |placed: &PlacedModule| ranked(placed.key);
+        let place = self.placed.binary_search_by_key(&ranked(module), placed);
         Some(place.ok()? as u32)
     }
 
     /// What the `module`th of the area's placed modules goes by.
     pub fn key_of(&self, module: u32) -> Option<ModuleKey> {
-        self.modules.get(module as usize).copied()
+        Some(self.placed.get(module as usize)?.key)
     }
 
     /// The path of the node in the area's scene that is `module` or brings it.
     pub fn origin_of(&self, module: ModuleKey) -> Option<&str> {
-        let origin = self.origins.get(self.place_of(module)? as usize)?;
-        Some(origin)
+        let placed = self.placed.get(self.place_of(module)? as usize)?;
+        Some(&placed.origin)
     }
 
     /// The modules that are or are brought by a node at a path `at` takes.
     pub fn written_at(&self, at: impl Fn(&str) -> bool) -> impl Iterator<Item = ModuleKey> {
-        let written = self.modules.iter().zip(&self.origins);
+        let written = self.placed.iter();
         written
-            .filter(move |(_, origin)| at(origin))
-            .map(|(module, _)| *module)
+            .filter(move |placed| at(&placed.origin))
+            .map(|placed| placed.key)
     }
 
     fn enlivened_by(&self, module: u32) -> Option<&Enlivens> {

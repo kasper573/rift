@@ -933,8 +933,8 @@ fn tell<E: RoundEvent>(world: &mut World, at: SpawnerAt, spawner: &Spawner, popu
         ),
     ];
     let area = world.resource::<WorldArea>().0;
-    let keys = area::module_keys(world.resource::<Content>(), area);
-    let life = LifeOf(keys[at.0 as usize].as_laid());
+    let placed = area::placed(world.resource::<Content>(), area);
+    let life = LifeOf(placed[at.0 as usize].key.as_laid());
     let mut instances = world.resource_mut::<Instances>();
     let kind = EventKind::of::<E>();
     for owner in instances.owners_answering(kind).to_vec() {
@@ -1304,7 +1304,7 @@ fn time_now(world: &World) -> Option<TimeOfDayName> {
 /// the resident is back. Says whether none of them stays for anyone.
 fn keep_residents(
     world: &mut World,
-    placed: &[area::Flattened],
+    placed: &[area::PlacedModule],
     homes: &[SpawnerAt],
     sessions: &mut dialogue::Sessions,
 ) -> bool {

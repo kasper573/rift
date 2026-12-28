@@ -332,7 +332,7 @@ pub(super) const ANY_LIQUID: Meters = Meters(0.0);
 
 /// The draughts `area_modules` and the game's mounts have an area keep a field of liquid for, the
 /// shallowest first: every mount's, and any liquid at all where something is spawned on it.
-pub(super) fn draughts(content: &Content, area_modules: &[super::Flattened]) -> Vec<Meters> {
+pub(super) fn draughts(content: &Content, area_modules: &[super::PlacedModule]) -> Vec<Meters> {
     let mut draughts = crate::systems::mount::draughts(content);
     let spawns_afloat = area_modules.iter().any(|placed| match &placed.module {
         super::LaidModule::Spawner(spawner) => spawner.afloat(),

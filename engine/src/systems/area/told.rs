@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 
 use super::enlivened::Enlivens;
-use super::group::Flattened;
+use super::group::{Flattened, PlacedModule};
 use super::laid_things::{BlockedGround, RailedDeck, StoodDeck, StoodFloor, StoodWork};
 use super::scenery::expand::SceneryChunk;
 use super::soundscape::SoundingProp;
@@ -31,7 +31,7 @@ impl BuiltOfRows for Areas {
                 pieces.insert(path.to_owned(), "stands nowhere".to_owned());
                 continue;
             };
-            for (index, placed) in stands.placed.iter().enumerate() {
+            for (index, placed) in stands.placed().iter().enumerate() {
                 pieces.insert(format!("{path}: module {index}"), told_module(placed));
             }
             let told = match &stands.area {
@@ -45,10 +45,15 @@ impl BuiltOfRows for Areas {
     }
 }
 
-fn told_module(placed: &Flattened) -> String {
+fn told_module(placed: &PlacedModule) -> String {
+    let PlacedModule {
+        // Told by where it is laid: a key is only for as long as its scene is held.
+        key: _,
+        origin,
+        laid,
+    } = placed;
     let Flattened {
         module,
-        origin,
         chain,
         dressing,
         light,
@@ -57,8 +62,9 @@ fn told_module(placed: &Flattened) -> String {
         said_at,
         // The module and its light as they are written, once something asks.
         written: _,
-    } = placed;
+    } = &**laid;
     let module = written(module);
+    let said_at = said_at.as_ref().map(|at| at.in_scene(origin));
     format!("{module} {origin} {chain:?} {dressing:?} {light:?} {stands:?} {foot:?} {said_at:?}")
 }
 
@@ -88,9 +94,8 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         // Told by where they let a body walk.
         fields: _,
         walk_cap,
-        // Told by what they bring: a key is only for as long as its scene is held.
-        modules: _,
-        origins: _,
+        // Told one by one.
+        placed: _,
         // What a read at hand has yet to be given.
         grown_missed: _,
         parts,

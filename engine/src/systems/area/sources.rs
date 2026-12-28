@@ -1,17 +1,17 @@
 use std::sync::{Arc, Mutex};
 
 use super::broken::JudgedArea;
-use super::grounds::GroundGiven;
+use super::grounds::AreaGiven;
 use super::kinds::KINDS;
 use super::laid_scene::AreaModules;
 use super::regions::StoodRegions;
 use super::shaped::{Ground, read_side_by_side};
 use super::standing::{Area, Areas, LiquidAfoot, SceneToStand, Stood};
 use super::stood_things::StoodModule;
-use super::{Flattened, laid, walk};
+use super::{PlacedModule, laid, walk};
 use crate::core::content::Content;
 use crate::core::ground::TILE_SIDE;
-use crate::core::parts::{GivenToParts, PartSet};
+use crate::core::parts::PartSet;
 use crate::core::work::OffFrame;
 use crate::systems::GameSettings;
 use crate::systems::build::LaidFault;
@@ -27,11 +27,7 @@ pub(super) fn build_area(
     (was, judged): (Option<&PartSet<AreaModules>>, Option<JudgedArea>),
     off: &OffFrame,
 ) -> Stood {
-    let SceneToStand {
-        modules,
-        keys,
-        edits,
-    } = scene;
+    let SceneToStand { modules, edits } = scene;
     // What is said under the modules laid is worked out side by side before they read it.
     let lies = laid::places(modules.iter().map(|placed| &placed.module));
     read_side_by_side(&[
@@ -40,25 +36,24 @@ pub(super) fn build_area(
         &|| ground.liquid_map.read_said_at(lies.iter().copied()),
     ]);
     let kept = content.without_built::<Areas>();
-    let given = GivenToParts::default().with(Arc::new(GroundGiven {
+    let stands_as = match judged {
+        Some(_) => PartSet::judged,
+        None => PartSet::standing,
+    };
+    let given = Arc::new(AreaGiven {
         ground: ground.clone(),
         hashes: content.shared_built(),
         bodies,
-    }));
-    let parts = match judged {
-        Some(judged) => {
-            let handed = (&kept, given.with(Arc::new(judged)));
-            PartSet::judged(&KINDS, was, edits, handed, off)
-        }
-        None => PartSet::standing(&KINDS, was, edits, (&kept, given), off),
-    };
+        judged,
+    });
+    let parts = stands_as(&KINDS, was, edits, (&kept, given), off);
     let stands = parts.every::<StoodModule>();
     let faults = stands.iter().enumerate();
     let faults = faults.filter_map(|(index, (_, stood))| Some((index, stood.fault.clone()?)));
     let faults: Vec<(usize, LaidFault)> = faults.collect();
-    let modules: Vec<Flattened> = (modules.into_iter().zip(stands))
-        .map(|(laid, (_, stood))| Flattened {
-            module: stood.module.stands.module.clone(),
+    let placed: Arc<[PlacedModule]> = (modules.into_iter().zip(stands))
+        .map(|(laid, (_, stood))| PlacedModule {
+            laid: stood.module.stands.clone(),
             ..laid
         })
         .collect();
@@ -97,19 +92,14 @@ pub(super) fn build_area(
             let liquid = liquid.get(content);
             !liquid.gives.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
         }),
-        fields: walk::WalkFields::empty(walk::draughts(content, &modules)),
+        fields: walk::WalkFields::empty(walk::draughts(content, &placed)),
         // A game whose settings didn't load is only told what is wrong with it.
         walk_cap: content
             .try_built::<GameSettings>()
             .map_or(TILE_SIDE, |settings| settings.walk_distance_cap),
-        modules: keys,
-        origins: modules.iter().map(|placed| placed.origin.clone()).collect(),
+        placed,
         grown_missed: Mutex::default(),
         parts,
     };
-    Stood {
-        area,
-        placed: modules,
-        faults,
-    }
+    Stood { area, faults }
 }

@@ -4,7 +4,9 @@ use super::recheck::Rechecked;
 use super::said::warps;
 use super::shaped::Ground;
 use super::standing::{Area, module_index};
-use super::{AreaId, AreaReads, Flattened, LaidModule, ObjectDef, ObjectShape, WalkQuestion, walk};
+use super::{
+    AreaId, AreaReads, LaidModule, ObjectDef, ObjectShape, PlacedModule, WalkQuestion, walk,
+};
 use crate::core::content::{Content, ContentProblem, RowCheck};
 use crate::core::ground::MAX_TERRAINS;
 use crate::core::math::{Offset, Pos};
@@ -16,16 +18,21 @@ use crate::systems::spawner::Stocked;
 
 /// Where in the area's scene a problem with `placed` is reported: at its own node and field, or at
 /// the placement that brings it.
-pub(super) fn module_pointer(placed: &Flattened, field: &str) -> String {
+pub(super) fn module_pointer(placed: &PlacedModule, field: &str) -> String {
     if placed.chain.is_empty() {
         format!("{}{field}", placed.origin)
     } else {
-        placed.origin.clone()
+        placed.origin.to_string()
     }
 }
 
 /// Where the scene of `area` lays its warp that goes by `key`.
-fn warp_pointer(content: &Content, area: AreaId, modules: &[Flattened], key: ModuleKey) -> String {
+fn warp_pointer(
+    content: &Content,
+    area: AreaId,
+    modules: &[PlacedModule],
+    key: ModuleKey,
+) -> String {
     let module = module_index(content, area, key).and_then(|index| modules.get(index));
     module.map_or_else(String::new, |module| module_pointer(module, ""))
 }
@@ -34,7 +41,7 @@ fn warp_pointer(content: &Content, area: AreaId, modules: &[Flattened], key: Mod
 pub(super) fn check_laid(
     ground: &Ground,
     area: &Area,
-    modules: &[Flattened],
+    modules: &[PlacedModule],
     check: &mut RowCheck,
 ) {
     if ground.terrains.len() > MAX_TERRAINS {
@@ -69,7 +76,7 @@ pub(super) fn check_laid(
 pub(super) fn check_lived(
     content: &Content,
     on: AreaReads<'_>,
-    modules: &[Flattened],
+    modules: &[PlacedModule],
     again: &Rechecked,
     check: &mut RowCheck,
 ) {
@@ -122,7 +129,7 @@ pub(super) fn check_footing(
     content: &Content,
     id: AreaId,
     area: &Area,
-    modules: &[Flattened],
+    modules: &[PlacedModule],
     again: &Rechecked,
     check: &mut RowCheck,
 ) {
@@ -144,7 +151,7 @@ pub(super) fn check_footing(
                 .inflate(room, room),
         )
     };
-    let footing = |placed: &Flattened| match &placed.module {
+    let footing = |placed: &PlacedModule| match &placed.module {
         LaidModule::Object(object) => match &object.shape {
             &ObjectShape::Point(at) => Some(match beside(object) {
                 Some(bounds) => WalkQuestion::Covers {

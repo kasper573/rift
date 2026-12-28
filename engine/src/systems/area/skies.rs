@@ -2,10 +2,9 @@ use std::sync::Arc;
 
 use super::area_def::AreaDef;
 use super::group::SceneOf;
-use super::laid_scene::AreaModules;
-use super::said::scripts_of;
+use super::said::{AreaScripts, scripts_of};
 use super::sky::{SkyAnswer, SkyCondition};
-use super::{Flattened, GroupDef, LaidModule, PropDef, TerrainDef, group, life};
+use super::{Flattened, GroupDef, LaidModule, PlacedModule, PropDef, TerrainDef, group, life};
 use crate::core::content::{Content, ContentProblem, Loading, RowCheck, RowError};
 use crate::core::math::Pos;
 use crate::core::parts::{Asking, PartsChange, ScenePart};
@@ -21,8 +20,8 @@ pub(super) struct FollowedSky {
     pub answer: Result<SkyAnswer, ScriptFault>,
 }
 
-impl ScenePart<AreaModules> for FollowedSky {
-    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<FollowedSky> {
+impl ScenePart<AreaScripts> for FollowedSky {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts>) -> Vec<FollowedSky> {
         let followed = whens(module).map(|(field, when)| FollowedSky {
             answer: when.answering(asking.content()),
             when: when.clone(),
@@ -49,7 +48,7 @@ pub(super) fn follow_skies(loading: &mut Loading) {
     follow_scenes(loading, &content, &mut sky);
     for (id, _) in loading.rows::<GroupDef>(&content) {
         let alone = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut Vec::new());
-        for (_, when) in alone.modules.iter().flat_map(whens) {
+        for (_, when) in alone.modules.iter().flat_map(|placed| whens(placed)) {
             // What is wrong with any of them, a load tells.
             _ = sky.follow(&content, when);
         }
@@ -124,7 +123,7 @@ pub(super) fn follow_things(loading: &mut Loading, content: &Content, sky: &mut 
 pub(super) fn check_skies(
     content: &Content,
     of: SceneOf,
-    modules: &[Flattened],
+    modules: &[PlacedModule],
     sky: &mut SkyTable,
 ) -> Vec<(String, RowError)> {
     let mut found = Vec::new();

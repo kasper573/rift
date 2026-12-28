@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rayon::prelude::*;
 
+use super::broken::JudgedArea;
 use super::laid_scene::AreaModules;
 use super::laid_things::StoodUpon;
 use super::shaped::Ground;
@@ -24,11 +25,20 @@ use crate::systems::build::LaidUpon;
 use crate::systems::liquid::Footing;
 use crate::systems::movement::Bodies;
 
-/// The ground a scene is stood on, worked out before any of its parts.
-pub(super) struct GroundGiven {
-    pub ground: Ground,
-    pub hashes: Arc<FileHashes>,
-    pub bodies: Bodies,
+/// The ground a scene is stood on, worked out before any of its parts, and what its area is where that
+/// is held to its rules.
+pub struct AreaGiven {
+    pub(super) ground: Ground,
+    pub(super) hashes: Arc<FileHashes>,
+    pub(super) bodies: Bodies,
+    pub(super) judged: Option<JudgedArea>,
+}
+
+impl AreaGiven {
+    /// The area whose rules are held, for those that stand only where they are.
+    pub(super) fn judged(&self) -> &JudgedArea {
+        self.judged.as_ref().expect("an area that is judged")
+    }
 }
 
 /// A grid of the ground with the files it reads.
@@ -39,7 +49,7 @@ pub(super) struct Lying<T: GroundValue> {
 }
 
 impl<T: GroundValue> Lying<T> {
-    pub fn of(grid: &GroundGrid<T>, given: &GroundGiven) -> Lying<T> {
+    pub fn of(grid: &GroundGrid<T>, given: &AreaGiven) -> Lying<T> {
         Lying {
             grid: grid.clone(),
             hashes: given.hashes.clone(),
@@ -101,7 +111,7 @@ macro_rules! ground_field {
 
         impl SceneField<AreaModules> for $name {
             fn after(_: Option<&$name>, laying: &Laying<AreaModules>) -> $name {
-                let given = laying.given::<GroundGiven>();
+                let given = laying.given();
                 let of: fn(&Ground) -> &GroundGrid<$value> = $of;
                 $name(Lying::of(of(&given.ground), given))
             }
@@ -161,7 +171,7 @@ impl PlayedLiquidMap {
 
 impl SceneField<AreaModules> for PlayedLiquidMap {
     fn after(_: Option<&PlayedLiquidMap>, laying: &Laying<AreaModules>) -> PlayedLiquidMap {
-        let given = laying.given::<GroundGiven>();
+        let given = laying.given();
         PlayedLiquidMap {
             map: Lying::of(&given.ground.liquid_map, given),
             liquid: Lying::of(&given.ground.liquid, given),
@@ -219,7 +229,7 @@ impl WalkedPaint {
 
 impl SceneField<AreaModules> for WalkedPaint {
     fn after(_: Option<&WalkedPaint>, laying: &Laying<AreaModules>) -> WalkedPaint {
-        let given = laying.given::<GroundGiven>();
+        let given = laying.given();
         WalkedPaint {
             paint: Lying::of(&given.ground.paint, given),
             warmth: Lying::of(&given.ground.warmth, given),
@@ -276,7 +286,7 @@ pub(super) struct GoneOver {
 
 impl SceneSetting<AreaModules> for GoneOver {
     fn of(laying: &Laying<AreaModules>) -> GoneOver {
-        let ground = &laying.given::<GroundGiven>().ground;
+        let ground = &laying.given().ground;
         GoneOver {
             bounds: ground.size.meters().bounds(),
             steepest: ground.steepest_walk,
@@ -291,7 +301,7 @@ pub(super) struct GoingBodies(pub Bodies);
 
 impl SceneSetting<AreaModules> for GoingBodies {
     fn of(laying: &Laying<AreaModules>) -> GoingBodies {
-        GoingBodies(laying.given::<GroundGiven>().bodies)
+        GoingBodies(laying.given().bodies)
     }
 }
 

@@ -2,6 +2,7 @@
 //! what each says of its own, and what an area's scene comes to with its copies laid out.
 
 use std::collections::BTreeMap;
+use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
@@ -9,6 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::keyed::SceneNodeKey;
+use super::laid_scene::ModuleKey;
 use super::prop::PropLight;
 use super::scene::{self, SceneGroup, SceneNode, scene_file};
 use super::thing::StandsOn;
@@ -130,12 +133,10 @@ impl GroupDef {
     }
 }
 
-/// A module of an area once its scene is flattened: groups dissolved and copies laid out.
+/// A module that a node of a scene lays, groups dissolved and copies laid out, told from the node on.
 #[derive(Clone)]
 pub struct Flattened {
     pub module: LaidModule,
-    /// The path of the node in the area's scene that is the module or brings it.
-    pub origin: String,
     /// The copies it came through, each with the path of the node in that group's file that is the
     /// module or the next copy.
     pub chain: Vec<(GroupId, String)>,
@@ -156,10 +157,9 @@ pub struct Flattened {
 }
 
 impl Flattened {
-    fn new(module: LaidModule, origin: String, chain: Vec<(GroupId, String)>) -> Flattened {
+    fn new(module: LaidModule, chain: Vec<(GroupId, String)>) -> Flattened {
         Flattened {
             module,
-            origin,
             chain,
             dressing: None,
             light: None,
@@ -167,15 +167,6 @@ impl Flattened {
             foot: None,
             said_at: None,
             written: OnceLock::new(),
-        }
-    }
-
-    /// This module of a node flattened by itself, as one of the scene that holds the node at `path`.
-    pub(super) fn in_scene(&self, path: &str) -> Flattened {
-        Flattened {
-            origin: path.to_owned(),
-            said_at: self.said_at.as_ref().map(|at| at.in_scene(path)),
-            ..self.clone()
         }
     }
 
@@ -191,14 +182,53 @@ impl Flattened {
         })
     }
 
-    /// The file and JSON pointer the module is written at: its node, or the copy that says
-    /// something of its own of it.
-    pub fn site(&self, content: &Content, of: SceneOf) -> (String, String) {
+    /// Which node of which saved group it is, where a copy brings it: one the scene holds itself is told
+    /// by where that holds it.
+    pub fn brought_as(&self, content: &Content) -> Option<String> {
+        let ((group, pointer), through) = self.chain.split_last()?;
+        let mut text = format!("node {pointer} of {}", group.name(content));
+        if !through.is_empty() {
+            let through: Vec<&str> = (through.iter())
+                .map(|(group, _)| group.name(content))
+                .collect();
+            text.push_str(&format!(", through {}", through.join(" → ")));
+        }
+        Some(text)
+    }
+
+    /// The file and JSON pointer the module is written at, where the scene of `of` holds the node that
+    /// lays it at `origin`: that node, or the copy that says something of its own of it.
+    pub fn site(&self, origin: &str, content: &Content, of: SceneOf) -> (String, String) {
         let own = match self.chain.last() {
-            None => FlattenAt::Scene(self.origin.clone()),
+            None => FlattenAt::Scene(String::new()),
             Some((group, pointer)) => FlattenAt::Group(*group, pointer.clone()),
         };
-        self.said_at.clone().unwrap_or(own).site(content, of)
+        let at = self.said_at.as_ref().unwrap_or(&own);
+        at.in_scene(origin).site(content, of)
+    }
+}
+
+/// A module of a scene, with where the scene lays it. A copy shares the module.
+#[derive(Clone)]
+pub struct PlacedModule {
+    pub key: ModuleKey,
+    /// The path of the node in the scene that is the module or brings it.
+    pub origin: Arc<str>,
+    pub laid: Arc<Flattened>,
+}
+
+impl Deref for PlacedModule {
+    type Target = Flattened;
+
+    fn deref(&self) -> &Flattened {
+        &self.laid
+    }
+}
+
+impl PlacedModule {
+    /// The file and JSON pointer the module is written at, in the scene of `of`.
+    pub fn site(&self, content: &Content, of: SceneOf) -> (String, String) {
+        self.laid.site(&self.origin, content, of)
     }
 
     /// The copy it came through last, told apart from every other of its area: none for a module
@@ -206,27 +236,8 @@ impl Flattened {
     pub fn copy(&self) -> Option<CopyKey> {
         let (_, through) = self.chain.split_last()?;
         let through = through.iter().map(|(_, pointer)| pointer.as_str());
-        let key: Vec<&str> = std::iter::once(self.origin.as_str())
-            .chain(through)
-            .collect();
+        let key: Vec<&str> = std::iter::once(&*self.origin).chain(through).collect();
         Some(CopyKey(key.join(" ").into()))
-    }
-
-    pub fn describe(&self, content: &Content) -> String {
-        match self.chain.last() {
-            None => format!("node {}", self.origin),
-            Some((group, pointer)) => {
-                let through: Vec<&str> = self.chain[..self.chain.len() - 1]
-                    .iter()
-                    .map(|(group, _)| group.name(content))
-                    .collect();
-                let mut text = format!("node {pointer} of {}", group.name(content));
-                if !through.is_empty() {
-                    text.push_str(&format!(", through {}", through.join(" → ")));
-                }
-                text
-            }
-        }
     }
 }
 
@@ -235,13 +246,23 @@ impl Flattened {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CopyKey(Arc<str>);
 
-#[derive(Default)]
-pub struct Flattening {
-    pub modules: Vec<Flattened>,
+/// What a scene, or a node of one, comes to: the modules, each an `M`.
+pub struct Flattening<M = PlacedModule> {
+    pub modules: Vec<M>,
     /// Every group laid, at any depth.
     pub groups: Vec<GroupId>,
     /// What breaks the rules a node keeps alone, each once.
     pub refused: Vec<FlattenError>,
+}
+
+impl<M> Default for Flattening<M> {
+    fn default() -> Flattening<M> {
+        Flattening {
+            modules: Vec::new(),
+            groups: Vec::new(),
+            refused: Vec::new(),
+        }
+    }
 }
 
 /// What a module may be laid by besides its own fields and the content, each asked only where it
@@ -269,25 +290,53 @@ impl LaidBy for LaidInGame<'_> {
 }
 
 impl Flattening {
-    /// Strews each building round with its kind's dressing, `noon` the way the sun stands at noon
-    /// over the area under a sky that has one: each patch right after its building, brought by the
-    /// same node.
+    /// Strews each building round with its kind's dressing, as [`dressed`] does.
     pub fn dress(&mut self, content: &Content, noon: impl Fn() -> Option<Degrees>) {
         let modules = std::mem::take(&mut self.modules);
-        for placed in modules {
-            let dressing = match &placed.module {
-                LaidModule::Building(building) => building.dressing(content, &noon),
-                _ => Vec::new(),
-            };
-            let (origin, chain) = (placed.origin.clone(), placed.chain.clone());
-            self.modules.push(placed);
-            self.modules
-                .extend(dressing.into_iter().map(|(index, strewn)| Flattened {
-                    dressing: Some(index),
-                    ..Flattened::new(LaidModule::Strewn(strewn), origin.clone(), chain.clone())
-                }));
+        for of_node in modules.chunk_by(|one, other| one.key.node == other.key.node) {
+            let (node, origin) = (of_node[0].key.node, of_node[0].origin.clone());
+            let laid = of_node.iter().map(|placed| placed.laid.clone());
+            let laid = dressed(content, laid, &noon);
+            self.modules.extend(placed_by(node, origin, laid));
         }
     }
+}
+
+/// `modules`, each building among them strewn round with its kind's dressing, `noon` the way the sun
+/// stands at noon over the area under a sky that has one: each patch right after its building.
+pub(super) fn dressed(
+    content: &Content,
+    modules: impl IntoIterator<Item = Arc<Flattened>>,
+    noon: &dyn Fn() -> Option<Degrees>,
+) -> Vec<Arc<Flattened>> {
+    let mut dressed = Vec::new();
+    for laid in modules {
+        let dressing = match &laid.module {
+            LaidModule::Building(building) => building.dressing(content, noon),
+            _ => Vec::new(),
+        };
+        let patches = dressing.into_iter().map(|(index, strewn)| Flattened {
+            dressing: Some(index),
+            ..Flattened::new(LaidModule::Strewn(strewn), laid.chain.clone())
+        });
+        let patches: Vec<Arc<Flattened>> = patches.map(Arc::new).collect();
+        dressed.push(laid);
+        dressed.extend(patches);
+    }
+    dressed
+}
+
+/// What a node that goes by `node` lays, where its scene holds it at `origin`.
+pub(super) fn placed_by(
+    node: SceneNodeKey,
+    origin: Arc<str>,
+    laid: impl IntoIterator<Item = Arc<Flattened>>,
+) -> impl Iterator<Item = PlacedModule> {
+    (0..).zip(laid).map(move |(nth, laid)| PlacedModule {
+        key: ModuleKey { node, nth },
+        origin: origin.clone(),
+        laid,
+    })
 }
 
 /// Whose scene is flattened: an area's, or a saved group's own things.
@@ -358,6 +407,16 @@ pub struct FlattenError {
     pub problem: ContentProblem,
 }
 
+impl FlattenError {
+    /// What is wrong with a node by itself, as one of the scene that holds the node at `path`.
+    pub(super) fn in_scene(&self, path: &str) -> FlattenError {
+        FlattenError {
+            at: self.at.in_scene(path),
+            problem: self.problem.clone(),
+        }
+    }
+}
+
 /// The modules an area's scene adds up to on ground within `bounds`, in tree order: groups dissolve and
 /// each copy brings its file's things, placed.
 pub fn flatten(
@@ -379,7 +438,6 @@ pub fn flatten_kept(
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
     let by = LaidInGame { content, bounds };
-    let mut laid = Laid::new(content, &by, errors);
     let mut found = Vec::new();
     scene::walk(nodes, &mut |pointer, node, _| {
         if let SceneNode::Module(module) = node
@@ -390,12 +448,31 @@ pub fn flatten_kept(
     });
     let checks: Vec<RowCheck> = found
         .par_iter()
-        .map(|(pointer, module)| laid_alone(module, pointer))
+        .map(|(_, module)| laid_alone(module, ""))
         .collect();
-    for ((pointer, module), check) in found.into_iter().zip(checks) {
-        laid.node(module, pointer, check, keep);
+    let mut whole = Flattening::default();
+    for (nth, ((pointer, module), check)) in (0..).zip(found.into_iter().zip(checks)) {
+        let mut wrong = Vec::new();
+        let mut laid = Laid::new(content, &by, &mut wrong);
+        laid.node(module, &pointer, check, keep);
+        let laid = laid.flattening;
+        errors.extend(wrong.iter().map(|error| error.in_scene(&pointer)));
+        for refused in laid.refused {
+            let refused = refused.in_scene(&pointer);
+            if !whole
+                .refused
+                .iter()
+                .any(|other: &FlattenError| other.at == refused.at)
+            {
+                whole.refused.push(refused);
+            }
+        }
+        whole.groups.extend(laid.groups);
+        whole
+            .modules
+            .extend(placed_by(SceneNodeKey(nth), pointer.into(), laid.modules));
     }
-    laid.flattening
+    whole
 }
 
 pub(super) fn respawn_of(content: &Content) -> Option<Seconds> {
@@ -409,10 +486,10 @@ pub(super) fn flatten_node(
     module: &AreaModule,
     by: &dyn LaidBy,
     errors: &mut Vec<FlattenError>,
-) -> Flattening {
+) -> Flattening<Arc<Flattened>> {
     let mut laid = Laid::new(content, by, errors);
     let check = laid_alone(module, "");
-    laid.node(module, String::new(), check, &|_| true);
+    laid.node(module, "", check, &|_| true);
     laid.flattening
 }
 
@@ -447,14 +524,35 @@ pub fn flatten_group(
             keep: &|path| keep(&path[1..]),
         },
     );
-    let mut flattening = laid.flattening;
-    for placed in &mut flattening.modules {
-        if !placed.chain.is_empty() {
-            placed.origin = placed.chain.remove(0).1;
-        }
-        placed.foot = None;
+    let Flattening {
+        modules,
+        groups,
+        refused,
+    } = laid.flattening;
+    let mut placed: Vec<PlacedModule> = Vec::new();
+    for laid in modules {
+        let mut laid = Arc::unwrap_or_clone(laid);
+        let (_, origin) = laid.chain.remove(0);
+        laid.foot = None;
+        let (node, nth) = match placed.last() {
+            None => (0, 0),
+            Some(last) if *last.origin == *origin => (last.key.node.0, last.key.nth + 1),
+            Some(last) => (last.key.node.0 + 1, 0),
+        };
+        placed.push(PlacedModule {
+            key: ModuleKey {
+                node: SceneNodeKey(node),
+                nth,
+            },
+            origin: origin.into(),
+            laid: Arc::new(laid),
+        });
     }
-    flattening
+    Flattening {
+        modules: placed,
+        groups,
+        refused,
+    }
 }
 
 /// The parts of `copy` as an ordinary group holds them: its file's things with what the copy says
@@ -562,6 +660,7 @@ fn said_of<'a>(node: &SceneNode, own: &[OwnLayer<'a>]) -> SaidOf<'a> {
 
 /// A copy being laid out: how it was come to, and what the copies round it say of its things.
 struct Copied<'a> {
+    /// The pointer of the node of the scene that brings it, which `keep` is asked by.
     origin: String,
     chain: Vec<(GroupId, String)>,
     /// Where the copy is written: in the area's scene, or in the file of the group that holds it.
@@ -576,15 +675,8 @@ struct Copied<'a> {
 struct Laid<'a> {
     content: &'a Content,
     by: &'a dyn LaidBy,
-    flattening: Flattening,
+    flattening: Flattening<Arc<Flattened>>,
     errors: &'a mut Vec<FlattenError>,
-}
-
-impl Flattened {
-    /// What brings a module, before the module is known.
-    fn blank(origin: String, chain: Vec<(GroupId, String)>) -> impl Fn(LaidModule) -> Flattened {
-        move |module| Flattened::new(module, origin.clone(), chain.clone())
-    }
 }
 
 impl<'a> Laid<'a> {
@@ -601,21 +693,21 @@ impl<'a> Laid<'a> {
         }
     }
 
-    /// Lays the module node of the scene at `pointer`, with what `check` found of the rules it
-    /// keeps alone.
+    /// Lays a module node, with what `check` found of the rules it keeps alone, every pointer told from
+    /// the node on: `keep` alone is asked by the pointer `origin` its scene holds it at.
     fn node(
         &mut self,
         module: &AreaModule,
-        pointer: String,
+        origin: &str,
         check: RowCheck,
         keep: &dyn Fn(&[&str]) -> bool,
     ) {
-        let at = FlattenAt::Scene(pointer.clone());
+        let at = FlattenAt::Scene(String::new());
         match module {
             AreaModule::Group(copy) => self.expand(
                 copy,
                 &Copied {
-                    origin: pointer,
+                    origin: origin.to_owned(),
                     chain: Vec::new(),
                     at,
                     own: vec![],
@@ -624,7 +716,7 @@ impl<'a> Laid<'a> {
                 },
             ),
             module => {
-                let brought = Flattened::blank(pointer, Vec::new());
+                let brought = |module| Flattened::new(module, Vec::new());
                 self.lay(module.clone(), brought, at, check);
             }
         }
@@ -648,15 +740,15 @@ impl<'a> Laid<'a> {
     ) {
         let content = self.content;
         let pointer = at.pointer();
-        let mut one = |laid: LaidModule| self.flattening.modules.push(brought(laid));
+        let mut one = |laid: LaidModule| self.flattening.modules.push(Arc::new(brought(laid)));
         match module {
             AreaModule::Thing(thing) => {
                 if let Some(laid) = thing.laid(content, pointer, &mut check) {
-                    self.flattening.modules.push(Flattened {
+                    self.flattening.modules.push(Arc::new(Flattened {
                         light: laid.light,
                         stands: Some(laid.stands),
                         ..brought(laid.module)
-                    });
+                    }));
                 }
             }
             AreaModule::Life(life) => {
@@ -807,12 +899,12 @@ impl<'a> Laid<'a> {
                 }
             };
             module.place(copy.at, copy.turn);
-            let (origin, foot) = (copied.origin.clone(), copied.foot);
+            let foot = copied.foot;
             let told_at = said_at.clone().unwrap_or(in_file);
             let brought = move |module| Flattened {
                 foot: Some(foot),
                 said_at: said_at.clone(),
-                ..Flattened::new(module, origin.clone(), chain.clone())
+                ..Flattened::new(module, chain.clone())
             };
             let check = laid_alone(&module, told_at.pointer());
             self.lay(module, brought, told_at, check);
