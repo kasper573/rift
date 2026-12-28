@@ -25,7 +25,7 @@ use crate::app::Editor;
 use crate::forms::metres;
 use crate::landing::PagePlace;
 use crate::project::files::bundle_of;
-use crate::project::{RowSelection, scene_kept_in};
+use crate::project::scene_kept_in;
 use crate::scene_graph;
 use crate::tabs::EditorPage;
 
@@ -288,9 +288,6 @@ pub(crate) fn go_to(editor: &mut Editor, problem: &Problem) {
 
 /// Selects the scene's row at `node` on the page of `bundle`, which looks at where it stands.
 pub(crate) fn select_node(editor: &mut Editor, bundle: &str, node: &str) {
-    let Some(table) = table_of(bundle) else {
-        return;
-    };
     let bounds = nodes::bundle_of(editor, bundle).and_then(|read| {
         let module = nodes::module(read.nodes(), node)?;
         super::shapes::bounds(module, None)
@@ -300,7 +297,7 @@ pub(crate) fn select_node(editor: &mut Editor, bundle: &str, node: &str) {
         view.camera.frame(bounds.inflate(1.0, 1.0));
         view.fitted = true;
     }
-    editor.selection = RowSelection::parts(table, bundle, vec![node.to_owned()]);
+    editor.select_nodes(bundle, vec![node.to_owned()]);
 }
 
 pub(crate) fn move_there(editor: &mut Editor, problem: &Problem) {

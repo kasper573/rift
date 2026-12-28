@@ -11,6 +11,7 @@ use engine::core::time::UnixMillis;
 use serde::{Deserialize, Serialize};
 
 use crate::app::Editor;
+use crate::doc::NodeTold;
 use crate::views::area::camera::OrbitCamera;
 use crate::views::area::catalogue::Hotbar;
 
@@ -190,6 +191,9 @@ pub struct RememberedGame {
     /// What is hidden in the scene of each area and saved group while it is worked on.
     #[serde(default)]
     pub scene_rows: BTreeMap<String, SceneRows>,
+    /// What the node of each row hidden or open there is told by, for the next time the game opens.
+    #[serde(default)]
+    pub scene_nodes: BTreeMap<String, BTreeMap<String, NodeTold>>,
     /// The outlines kept as they were while their prop's model changed.
     #[serde(default)]
     pub outlines: KeptOutlines,
@@ -210,6 +214,7 @@ impl RememberedGame {
             hotbar: Hotbar::default(),
             scene_trees: BTreeMap::new(),
             scene_rows: BTreeMap::new(),
+            scene_nodes: BTreeMap::new(),
             outlines: KeptOutlines::default(),
             last_used: LastUsed::default(),
         }

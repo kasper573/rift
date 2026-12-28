@@ -476,11 +476,6 @@ pub fn apply(editor: &mut Editor, moves: &[PathMove], label: String) -> Result<(
 pub fn follow(editor: &mut Editor, moves: &[PathMove]) {
     let moved = |path: &str| moves.iter().find_map(|step| step.moved(path));
     editor.rename_pages(|page| page.moved(moved));
-    for key in &mut editor.selection.keys {
-        if let Some(to) = moved(key) {
-            *key = to;
-        }
-    }
     editor.views.area.moved(&moved);
     editor.move_scenes(&moved);
     editor.remember(|game| game.outlines.follow(&moved));

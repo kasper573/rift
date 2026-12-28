@@ -415,12 +415,12 @@ pub(super) fn warps(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let left = rows_of(editor, ui, "Warps out", &warps.outward);
     if let Some((warp, press)) = came {
         editor.follow(press, |editor| editor.open_row(AreaDef::TABLE, &warp.area));
-        nodes::select(editor, &warp.area, vec![warp.node]);
+        editor.select_nodes(&warp.area, vec![warp.node]);
     }
     if let Some((warp, _)) = left {
         let bounds = AreaSnapshot::for_bundle(editor, bundle)
             .and_then(|snapshot| snapshot.module_bounds(&warp.node));
-        nodes::select(editor, bundle, vec![warp.node]);
+        editor.select_nodes(bundle, vec![warp.node]);
         if let Some(bounds) = bounds {
             let view = editor.views.area.view_mut(&view_key(bundle));
             view.camera.frame(bounds.inflate(1.0, 1.0));

@@ -391,7 +391,7 @@ fn deleted(editor: &mut Editor, mut deletion: Deletion, lacked: Arc<[LoadError]>
         deletion.gone.iter().any(|(path, _)| path == key)
             || (deletion.paths.iter()).any(|path| key.starts_with(&folder_entry(path)))
     };
-    editor.selection.keys.retain(|key| !gone(key));
+    editor.unselect(gone);
     let project = editor.project.as_ref();
     deletion.applied = project.map(|project| project.history.applied());
     if let Some(acts) = &mut editor.unseen_acts {

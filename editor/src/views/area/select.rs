@@ -151,18 +151,17 @@ pub(super) fn select_input(
                 editor.views.area.view_mut(view_key).copy_part =
                     picked.filter(|picked| part.as_ref() != Some(picked));
                 let piece = frame.piece_at(&node, ground, frame.canvas.scale());
-                editor.selection = std::mem::take(&mut editor.selection).with_piece(piece);
+                editor.pick_piece(piece);
             }
             Some(node) => {
                 let piece = frame.piece_at(&node, ground, frame.canvas.scale());
                 let parts = toggled(editor, frame, node, modifiers);
                 frame.select(editor, parts);
-                let selection = std::mem::take(&mut editor.selection);
-                editor.selection = selection.with_piece(piece.filter(|_| plain));
+                editor.pick_piece(piece.filter(|_| plain));
             }
             None if plain => {
                 let table = table_of(&frame.bundle).unwrap_or_default();
-                editor.selection = RowSelection::row(table, &frame.bundle);
+                editor.select(RowSelection::row(table, &frame.bundle));
                 automatic::click(editor, view_key, frame);
             }
             None => {}
@@ -249,14 +248,14 @@ pub(super) fn go_inside(
         storey: Storey(u8::try_from(storey).unwrap_or(u8::MAX)),
         picked: None,
     });
-    editor.selection.parts.clear();
+    editor.unselect_parts();
 }
 
 fn start_select_drag(editor: &mut Editor, view_key: &str, frame: &AreaFrame, press: StagePress) {
     let StagePress { at, ground, hit } = press;
     let hit = hit.and_then(|node| frame.place_of(editor, &node));
     if handles::named_at(editor, view_key, frame, at).is_some() {
-        editor.selection = std::mem::take(&mut editor.selection).with_piece(None);
+        editor.pick_piece(None);
         set_drag(
             editor,
             view_key,
@@ -464,7 +463,7 @@ pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy
 }
 
 pub(crate) fn copy_selection(editor: &mut Editor, frame: &AreaSnapshot) {
-    let ids = scene_tree::selected_ids(frame, &editor.selection);
+    let ids = frame.selected_in_order(editor);
     scene_tree::copy_rows(editor, frame, &ids);
 }
 
@@ -523,12 +522,12 @@ pub(super) fn pasted(editor: &mut Editor, clip: &SceneClip) -> Option<Vec<SceneN
 }
 
 pub(crate) fn duplicate_selection(editor: &mut Editor, frame: &AreaSnapshot) {
-    let ids = scene_tree::selected_ids(frame, &editor.selection);
+    let ids = frame.selected_in_order(editor);
     scene_tree::duplicate_rows(editor, frame, &ids);
 }
 
 pub(crate) fn delete_selection(editor: &mut Editor, frame: &AreaSnapshot) {
-    let ids = scene_tree::selected_ids(frame, &editor.selection);
+    let ids = frame.selected_in_order(editor);
     scene_tree::delete_rows(editor, frame, &ids);
 }
 

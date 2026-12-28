@@ -150,7 +150,7 @@ pub fn save_for_reuse(editor: &mut Editor, frame: &AreaSnapshot, name: &str) -> 
         scene.replace(&first, copy);
     })?;
     editor.try_apply(edit)?;
-    nodes::select(editor, &bundle, vec![first]);
+    editor.select_nodes(&bundle, vec![first]);
     Ok(())
 }
 

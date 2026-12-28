@@ -136,7 +136,7 @@ impl Project {
 
     /// What reads the files as they stand, taking what they hold still from all that was read of them
     /// already: what an act is worked out and checked with, so that it reads what it touches alone.
-    pub(super) fn holding_reader(&self) -> FolderReader {
+    pub(crate) fn holding_reader(&self) -> FolderReader {
         self.typed.tell_scenes(&self.files, || self.usages_now());
         self.typed.holding_reader(&self.files)
     }

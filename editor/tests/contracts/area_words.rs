@@ -1,10 +1,8 @@
 use editor::app::Editor;
-use editor::project::RowSelection;
 use editor::views::area::scene_tree;
-use engine::core::content::ContentFile;
 use engine::core::math::Rgb;
 use engine::core::units::Degrees;
-use engine::systems::area::{AreaDef, AreaModule};
+use engine::systems::area::AreaModule;
 use engine::systems::spawner::Schedule;
 use serde_json::json;
 use testkit::{Map, chain, path};
@@ -80,7 +78,7 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
         ("/5", &["Nothing wakes this yet"], &["Woken by"]),
     ];
     for (node, words, never) in cases {
-        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
+        editor.select_nodes(&area(), vec![node.to_owned()]);
         support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
         let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
         for word in words {
@@ -115,7 +113,7 @@ fn a_round_says_who_comes_and_the_rounds_how_they_follow_each_other() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let mut frame =
         |events: Vec<egui::Event>| support::area_frames(&mut frames, &mut editor, &area(), events);
     frame(Vec::new());
@@ -190,7 +188,7 @@ fn creatures_of_one_life_stand_side_by_side_and_have_shares_once_they_come_by_th
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let mut frame =
         |events: Vec<egui::Event>| support::area_frames(&mut frames, &mut editor, &area(), events);
     frame(Vec::new());
@@ -226,7 +224,7 @@ fn what_different_kinds_share_is_edited_as_one() {
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
     let both = vec!["/0".to_owned(), "/1".to_owned()];
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), both);
+    editor.select_nodes(&area(), both);
     let mut frame = |editor: &mut Editor, events: Vec<egui::Event>| {
         support::area_frames(&mut frames, editor, &area(), events)
     };
@@ -277,7 +275,7 @@ fn a_place_of_any_shape_takes_fog() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let mut frame =
         |events: Vec<egui::Event>| support::area_frames(&mut frames, &mut editor, &area(), events);
     frame(Vec::new());
@@ -311,7 +309,7 @@ fn what_a_kind_has_none_of_is_whole_when_added_and_a_condition_waits_until_it_is
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let mut frame = |editor: &mut Editor, events: Vec<egui::Event>| {
         support::area_frames(&mut frames, editor, &area(), events)
     };

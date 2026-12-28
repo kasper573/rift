@@ -97,11 +97,11 @@ fn a_page_keeps_what_was_selected_on_it_while_another_tab_is_in_front() {
     let part = RowSelection::parts("npc", &orc, vec!["drops/0".to_owned()]);
     editor.select(part.clone());
     editor.open_page_apart(EditorPage::for_row("npc", &goblin));
-    assert_ne!(editor.selection, part);
+    assert_ne!(*editor.selection, part);
 
     editor.next_tab();
     assert_eq!(front(&editor), Some(orc));
-    assert_eq!(editor.selection, part);
+    assert_eq!(*editor.selection, part);
 }
 
 #[test]

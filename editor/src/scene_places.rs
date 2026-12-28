@@ -1,14 +1,21 @@
 //! The places in scenes the editor keeps for its user (what is selected, hidden and open, what was
 //! typed or asked for): each goes along with its node, whatever changes the scene.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Deref;
+
+use engine::core::jobs::Handoff;
+use engine::core::work::WorkTask;
+use engine::systems::area::AreaModule;
 
 use crate::app::Editor;
-use crate::doc::{path_of, pointer_of};
+use crate::doc::ops::NodePath;
+use crate::doc::{NodeTold, node_at, path_of, pointer_of};
 use crate::forms::node_and_field;
 use crate::modal::{ModalDialog, PickRowThen};
+use crate::project::history::PickedPiece;
 use crate::project::scene_files::scene_file;
-use crate::project::{NodesSince, Project, RowSelection, SceneVersion, file_pointer};
+use crate::project::{NodesFound, NodesSince, Project, RowSelection, SceneVersion, file_pointer};
 use crate::tabs::EditorPage;
 use crate::views::area::view_key;
 
@@ -16,7 +23,27 @@ use crate::views::area::view_key;
 #[derive(Default)]
 pub(crate) struct ScenePlaces {
     kept: HashMap<String, KeptPlaces>,
-    selection: Option<(String, SceneVersion)>,
+    /// The scenes whose rows remembered from before the game opened are being found among their nodes,
+    /// or that don't read in the version these were last looked for in.
+    finding: HashMap<String, Finding>,
+}
+
+/// What the user has selected. Only an [`Editor`] changes it, so that no part of it is taken for one
+/// of another version of its scene.
+#[derive(Clone, Debug, Default)]
+pub struct Selected(RowSelection);
+
+impl Deref for Selected {
+    type Target = RowSelection;
+
+    fn deref(&self) -> &RowSelection {
+        &self.0
+    }
+}
+
+enum Finding {
+    UnderWay(WorkTask<NodesFound>),
+    Missed(SceneVersion),
 }
 
 struct KeptPlaces {
@@ -24,6 +51,16 @@ struct KeptPlaces {
     /// The rows hidden and the folders open that went with their nodes, which come back with them.
     hidden: Vec<GoneRow>,
     open: Vec<GoneRow>,
+}
+
+impl KeptPlaces {
+    fn of(version: SceneVersion) -> KeptPlaces {
+        KeptPlaces {
+            version,
+            hidden: Vec::new(),
+            open: Vec::new(),
+        }
+    }
 }
 
 /// A row whose node is gone, where it stood in the last version of the scene that had it.
@@ -49,8 +86,9 @@ impl Editor {
             return;
         };
         let mut places = std::mem::take(&mut project.scene_places);
+        self.find_remembered(&mut places);
         self.follow_kept(&mut places);
-        self.follow_selection(&mut places);
+        self.follow_selection();
         if let Some(project) = &mut self.project {
             project.scene_places = places;
         }
@@ -65,10 +103,10 @@ impl Editor {
             places.kept = kept
                 .map(|(bundle, kept)| (moved(&bundle).unwrap_or(bundle), kept))
                 .collect();
-            if let Some((bundle, _)) = &mut places.selection
-                && let Some(now) = moved(bundle)
-            {
-                *bundle = now;
+        }
+        for key in &mut self.selection.0.keys {
+            if let Some(now) = moved(key) {
+                *key = now;
             }
         }
         let scenes = self.remembered().map_or_else(Vec::new, |game| {
@@ -85,71 +123,77 @@ impl Editor {
                     game.scene_rows.insert(now.clone(), rows);
                 }
                 if let Some(tree) = game.scene_trees.remove(&was) {
-                    game.scene_trees.insert(now, tree);
+                    game.scene_trees.insert(now.clone(), tree);
+                }
+                if let Some(nodes) = game.scene_nodes.remove(&was) {
+                    game.scene_nodes.insert(now, nodes);
                 }
             }
         });
         self.follow_scenes();
     }
 
-    /// Selects `selection`, whose parts stood where it says in the version `version` of their scene,
-    /// or in the one the files hold for none.
-    pub(crate) fn select_as_of(&mut self, selection: RowSelection, version: Option<SceneVersion>) {
-        self.selection = selection;
-        let bundle = self.selection.scene().map(str::to_owned);
-        if let Some(project) = &mut self.project {
-            project.scene_places.selection = bundle.zip(version);
+    pub fn select(&mut self, rows: RowSelection) {
+        self.selection = Selected(rows);
+        self.follow_selection();
+    }
+
+    /// Selects the nodes at `nodes` of the scene of `bundle`, by where the files have them.
+    pub fn select_nodes(&mut self, bundle: &str, nodes: Vec<String>) {
+        let files = self.project.as_ref().map(|project| &project.files);
+        if let Some(now) = files.and_then(|files| files.scene_version(bundle)) {
+            self.select(RowSelection::nodes(bundle, nodes, now));
         }
-        self.follow_scenes();
     }
 
-    /// What `selection`, whose parts stood where it says in the version `version` of their scene, is
-    /// in the one the files hold: no part of a scene that isn't told of yet.
-    pub(crate) fn selected_now(
-        &self,
-        mut selection: RowSelection,
-        version: Option<SceneVersion>,
-    ) -> RowSelection {
-        let scene = selection.scene().map(str::to_owned);
-        if let Some(((project, bundle), was)) = self.project.as_ref().zip(scene).zip(version) {
-            let since = project.nodes_since(&bundle, was);
-            if waits(project, &bundle, &since) {
-                selection.parts.clear();
-            }
-            selection.parts = followed(&since, &selection.parts);
-        }
-        selection
+    /// Leaves the things `gone` tells of out of what is selected.
+    pub(crate) fn unselect(&mut self, gone: impl Fn(&String) -> bool) {
+        self.selection.0.keys.retain(|key| !gone(key));
     }
 
-    /// The version of its scene the parts selected are of.
-    pub(crate) fn selected_in(&self) -> Option<SceneVersion> {
-        let (project, bundle) = (self.project.as_ref()?, self.selection.scene()?);
-        let of = project.scene_places.selection.as_ref();
-        let of = of.filter(|(of, _)| of == bundle);
-        of.map_or_else(|| project.files.scene_version(bundle), |(_, at)| Some(*at))
+    /// Selects the thing the selected parts are of, and none of them.
+    pub(crate) fn unselect_parts(&mut self) {
+        self.selection.0.parts.clear();
     }
 
-    fn follow_selection(&mut self, places: &mut ScenePlaces) {
+    /// Picks `piece` of the only part selected, all of it for none.
+    pub(crate) fn pick_piece(&mut self, piece: Option<PickedPiece>) {
+        self.selection.0.pick_piece(piece);
+    }
+
+    fn follow_selection(&mut self) {
         let Some((project, bundle)) = self.project.as_ref().zip(self.selection.scene()) else {
-            places.selection = None;
             return;
         };
-        let Some(now) = project.files.scene_version(bundle) else {
+        let versions = (self.selection.of()).zip(project.files.scene_version(bundle));
+        let Some((was, now)) = versions.filter(|(was, now)| was != now) else {
             return;
         };
-        let was = places.selection.take_if(|(of, _)| of == bundle);
-        let bundle = bundle.to_owned();
-        if let Some((_, was)) = was
-            && was != now
-        {
-            let since = project.nodes_since(&bundle, was);
-            if waits(project, &bundle, &since) {
-                places.selection = Some((bundle, was));
-                return;
-            }
-            self.selection.parts = followed(&since, &self.selection.parts);
+        let since = project.nodes_since(bundle, was);
+        if waits(project, bundle, &since) {
+            return;
         }
-        places.selection = Some((bundle, now));
+        let scene = (self.selection.piece()).and_then(|_| project.nodes_held(bundle));
+        let nodes = scene.as_ref().map(|scene| scene.nodes.as_slice());
+        let selected = &mut self.selection.0;
+        selected.followed(now, |part| follow(&since, part));
+        selected.follow_piece(|part| {
+            let node = node_at(nodes?, &path_of(part)?)?;
+            match node.as_module()? {
+                AreaModule::Place(place) => Some(&place.outlines),
+                _ => None,
+            }
+        });
+    }
+
+    /// Whether the rows kept of `bundle`'s scene are by where the files have its nodes: one that is still
+    /// to be told apart from what it was keeps them by where they were.
+    pub(crate) fn keeps_places_as_filed(&self, bundle: &str) -> bool {
+        self.project.as_ref().is_none_or(|project| {
+            let now = project.files.scene_version(bundle);
+            let kept = project.scene_places.kept.get(bundle);
+            kept.is_none_or(|kept| Some(kept.version) == now)
+        })
     }
 
     fn follow_kept(&mut self, places: &mut ScenePlaces) {
@@ -174,6 +218,111 @@ impl Editor {
         }
     }
 
+    /// Has the rows remembered of each scene from before the game opened stand where their nodes do now,
+    /// whatever was done to the scene meanwhile.
+    fn find_remembered(&mut self, places: &mut ScenePlaces) {
+        let Some((project, game)) = self.project.as_ref().zip(self.remembered()) else {
+            return;
+        };
+        let mut found = Vec::new();
+        for (bundle, told) in &game.scene_nodes {
+            let Some(now) = project.files.scene_version(bundle) else {
+                continue;
+            };
+            if places.kept.contains_key(bundle) {
+                continue;
+            }
+            match places.finding.remove(bundle) {
+                Some(Finding::UnderWay(task)) => match Handoff::AsDone.take(task) {
+                    Ok((version, Some(nodes))) => found.push((bundle.clone(), version, nodes)),
+                    Ok((version, None)) => {
+                        places
+                            .finding
+                            .insert(bundle.clone(), Finding::Missed(version));
+                    }
+                    Err(task) => {
+                        places
+                            .finding
+                            .insert(bundle.clone(), Finding::UnderWay(task));
+                    }
+                },
+                Some(Finding::Missed(version)) if version == now => {
+                    places
+                        .finding
+                        .insert(bundle.clone(), Finding::Missed(version));
+                }
+                _ => {
+                    let told = told.iter();
+                    let told = told.filter_map(|(row, told)| Some((path_of(row)?, told.clone())));
+                    if let Some(task) = project.find_nodes(bundle, told.collect()) {
+                        places
+                            .finding
+                            .insert(bundle.clone(), Finding::UnderWay(task));
+                    }
+                }
+            }
+        }
+        for (bundle, version, nodes) in found {
+            let told = self
+                .remembered()
+                .and_then(|game| game.scene_nodes.get(&bundle));
+            let told: BTreeSet<String> = told
+                .into_iter()
+                .flat_map(|told| told.keys().cloned())
+                .collect();
+            let follow = |row: &String| {
+                let pointer = row.split('#').next().unwrap_or_default();
+                if !told.contains(pointer) {
+                    return Some(row.clone());
+                }
+                follow_by(&|path| nodes.get(path).cloned(), row)
+            };
+            self.remember(|game| {
+                if let Some(rows) = game.scene_rows.get_mut(&bundle) {
+                    rows.hidden = rows.hidden.iter().filter_map(follow).collect();
+                }
+                if let Some(tree) = game.scene_trees.get_mut(&bundle) {
+                    tree.open = tree.open.iter().filter_map(follow).collect();
+                }
+            });
+            places.kept.insert(bundle, KeptPlaces::of(version));
+        }
+    }
+
+    /// Remembers what the node of each row hidden or open in the scenes is told by, so that it is found
+    /// again whatever is done to its scene while the game isn't open.
+    pub(crate) fn tell_kept_nodes(&mut self) {
+        let Some((project, game)) = self.project.as_ref().zip(self.remembered()) else {
+            return;
+        };
+        let bundles: BTreeSet<&String> = (game.scene_rows.keys())
+            .chain(game.scene_trees.keys())
+            .collect();
+        let mut told = BTreeMap::new();
+        for bundle in bundles {
+            let before = game.scene_nodes.get(bundle);
+            if !project.scene_places.kept.contains_key(bundle) {
+                told.extend(before.map(|before| (bundle.clone(), before.clone())));
+                continue;
+            }
+            let Some(scene) = project.nodes_held(bundle) else {
+                continue;
+            };
+            let hidden = game.scene_rows.get(bundle).map(|rows| &rows.hidden);
+            let open = game.scene_trees.get(bundle).map(|tree| &tree.open);
+            let rows = hidden.into_iter().chain(open).flatten();
+            let nodes = rows.filter_map(|row| {
+                let pointer = row.split('#').next()?;
+                let node = node_at(&scene.nodes, &path_of(pointer)?)?;
+                Some((pointer.to_owned(), NodeTold::of(node, &scene.scope)))
+            });
+            told.insert(bundle.clone(), nodes.collect::<BTreeMap<_, _>>());
+        }
+        if let Some(game) = self.remembered_mut() {
+            game.scene_nodes = told;
+        }
+    }
+
     /// Notes the version of every scene places are kept in and none of which is noted.
     fn keep_places(&self, places: &mut ScenePlaces) {
         let Some((project, game)) = self.project.as_ref().zip(self.remembered()) else {
@@ -182,16 +331,13 @@ impl Editor {
         let rows = game.scene_rows.keys().chain(game.scene_trees.keys());
         let open = self.tabs.pages().filter_map(EditorPage::scene);
         for bundle in rows.map(String::as_str).chain(open) {
-            if places.kept.contains_key(bundle) {
+            if places.kept.contains_key(bundle) || game.scene_nodes.contains_key(bundle) {
                 continue;
             }
             if let Some(version) = project.files.scene_version(bundle) {
-                let kept = KeptPlaces {
-                    version,
-                    hidden: Vec::new(),
-                    open: Vec::new(),
-                };
-                places.kept.insert(bundle.to_owned(), kept);
+                places
+                    .kept
+                    .insert(bundle.to_owned(), KeptPlaces::of(version));
             }
         }
     }
@@ -200,6 +346,12 @@ impl Editor {
     fn follow_rows(&mut self, bundle: &str, kept: &mut KeptPlaces, since: &NodesSince) {
         let Some((project, game)) = self.project.as_ref().zip(self.remembered()) else {
             return;
+        };
+        let view = self.views.area.views.get(&view_key(bundle));
+        let listed = view.and_then(|view| view.scene.kept.outline_of(kept.version));
+        let follow_row = |row: &str| match listed {
+            Some(listed) => listed.follow_row(row, |row| follow(since, row)),
+            None => follow(since, row),
         };
         let follow_all = |rows: Option<&BTreeSet<String>>, gone: &mut Vec<GoneRow>| {
             let mut now = BTreeSet::new();
@@ -213,7 +365,7 @@ impl Editor {
                 }
             }
             for row in rows.into_iter().flatten() {
-                match follow(since, row) {
+                match follow_row(row) {
                     Some(row) => drop(now.insert(row)),
                     None => gone.push(GoneRow {
                         row: row.clone(),
@@ -299,20 +451,19 @@ fn waits(project: &Project, bundle: &str, since: &NodesSince) -> bool {
     matches!(since, NodesSince::Unknown) && project.matches_nodes(bundle)
 }
 
-/// Where `rows` of the scene list stand now, without those that are gone.
-fn followed(since: &NodesSince, rows: &[String]) -> Vec<String> {
-    (rows.iter()).filter_map(|row| follow(since, row)).collect()
-}
-
 /// The row of the scene list `row` is now: a node by its pointer, or one of the rows told by a node's.
 /// The rows of the ground are of no node.
 fn follow(since: &NodesSince, row: &str) -> Option<String> {
+    follow_by(&|path| since.follow(path), row)
+}
+
+fn follow_by(now: &dyn Fn(&[usize]) -> Option<NodePath>, row: &str) -> Option<String> {
     let (pointer, told_by) = row.split_at(row.find('#').unwrap_or(row.len()));
     if pointer.is_empty() {
         return Some(row.to_owned());
     }
-    let now = pointer_of(&since.follow(&path_of(pointer)?)?);
-    Some(format!("{now}{told_by}"))
+    let stands = pointer_of(&now(&path_of(pointer)?)?);
+    Some(format!("{stands}{told_by}"))
 }
 
 /// Where the value at `place` of the scene file of `bundle` stands now.

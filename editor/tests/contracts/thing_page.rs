@@ -4,7 +4,7 @@
 use editor::app::Editor;
 use editor::forms;
 use editor::lists;
-use editor::project::{ContentEdit, RowSelection};
+use editor::project::ContentEdit;
 use editor::row_form;
 use editor::rows;
 use editor::schema::{self, SchemaKind, SchemaShapes};
@@ -569,7 +569,7 @@ fn what_cannot_be_belongs_to_the_value_it_was_typed_over() {
     let mut window = Window::tall();
     support::shown(editor, &area());
     let lift_of = |window: &mut Window, editor: &mut Editor, node: &str| {
-        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
+        editor.select_nodes(&area(), vec![node.to_owned()]);
         window.frame(editor, Vec::new());
         let fields = window.told(editor).thing.expect("its panel").fields;
         let at = format!("{node}/lift");

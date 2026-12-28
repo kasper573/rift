@@ -22,7 +22,6 @@ use ui::{controls, face, link, theme};
 use super::{AreaFrame, AreaSnapshot};
 use crate::app::Editor;
 use crate::names::title_of_file;
-use crate::project::RowSelection;
 use crate::views::sound::{self, SourcePick};
 
 /// What *Show* can paint over the picture.
@@ -360,10 +359,7 @@ fn sound_list(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow) {
     match picked {
         Some((SourcePick::Node(node), _)) => {
             if let Some(bundle) = editor.views.area.active.clone() {
-                let table = engine::core::content::table_of(&bundle)
-                    .unwrap_or_default()
-                    .to_owned();
-                editor.select(RowSelection::parts(&table, &bundle, vec![node]));
+                editor.select_nodes(&bundle, vec![node]);
             }
         }
         Some((SourcePick::File(path), press)) => {

@@ -612,7 +612,6 @@ pub(super) fn remove_piece(editor: &mut Editor, frame: &AreaSnapshot) -> bool {
         place.outlines.remove(piece);
         Some(format!("Delete a piece of {}", frame.label(module)))
     });
-    editor.selection = std::mem::take(&mut editor.selection).with_piece(None);
     true
 }
 

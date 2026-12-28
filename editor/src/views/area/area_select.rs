@@ -174,7 +174,7 @@ fn slot_count(editor: &Editor, bundle: &str) -> usize {
 pub fn open_slot(editor: &mut Editor, bundle: &str, slot: Option<usize>) {
     editor.views.area.ensure_view(bundle);
     if slot.is_some() {
-        editor.selection.parts.clear();
+        editor.unselect_parts();
     }
     editor.views.area.view_mut(&view_key(bundle)).pin = slot.map(PinHit::Slot);
 }

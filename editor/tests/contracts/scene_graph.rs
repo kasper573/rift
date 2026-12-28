@@ -5,6 +5,7 @@ use engine::core::math::Rng;
 use engine::core::units::MeterSize;
 
 use editor::app::Editor;
+use editor::busy::Progress;
 use editor::doc::SceneDoc;
 use editor::moves::{self, PathMove};
 use editor::project::RowSelection;
@@ -226,6 +227,132 @@ fn grouping_naming_and_deleting_groups_are_each_one_undo_step() {
     editor.undo();
     assert_eq!(names(&scene(&editor)), ["New group", "a", "b", "c"]);
     editor.undo();
+
+    let snapshot = support::shown(&mut editor, &area());
+    let (id, step) = scene_tree::group(&mut editor, &snapshot, &rows).expect("grouped");
+    let snapshot = support::shown(&mut editor, &area());
+    scene_tree::rename(&mut editor, &snapshot, "/1", "crate");
+    let snapshot = support::shown(&mut editor, &area());
+    scene_tree::rename_grouped(&mut editor, &snapshot, &id, "Storage", &step);
+    let steps = editor.project.as_ref().expect("a project").history.steps();
+    let labels: Vec<&str> = steps.iter().map(|step| step.label.as_str()).collect();
+    assert_eq!(
+        labels[labels.len() - 3..],
+        [&*step, "c renamed to crate", "New group renamed to Storage"],
+        "a name given once more was done since is a step of its own"
+    );
+}
+
+/// What is done to a row of the scene list is done to the node it lists, though the scene was written
+/// since the list was: the files have it elsewhere by then.
+#[test]
+fn an_act_on_a_row_listed_before_the_scene_was_written_again_takes_the_node_it_lists() {
+    type Done<'a> = &'a dyn Fn(&mut Editor, &AreaSnapshot);
+    let row = ["/1".to_owned()];
+    let acts: [(&str, Done, &[&str]); 4] = [
+        (
+            "deleted",
+            &|editor, listed| scene_tree::delete_rows(editor, listed, &row),
+            &["new", "a", "c"],
+        ),
+        (
+            "renamed",
+            &|editor, listed| scene_tree::rename(editor, listed, "/1", "barrel"),
+            &["new", "a", "barrel", "c"],
+        ),
+        (
+            "grouped",
+            &|editor, listed| drop(scene_tree::group(editor, listed, &row)),
+            &["new", "a", "New group", "b", "c"],
+        ),
+        (
+            "moved",
+            &|editor, listed| {
+                scene_tree::move_rows(editor, listed, &row, "", &DropAt::End).expect("it moves");
+            },
+            &["new", "a", "c", "b"],
+        ),
+    ];
+    for (act, done, left) in acts {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let mut editor = open(things_game(), &scratch);
+        let listed = support::shown(&mut editor, &area());
+        assert!(nodes::change_scene(&mut editor, &area(), |scene| {
+            let new = vec![support::thing("new")];
+            let mut tree = SceneTree::new(scene);
+            let made = tree.append(new);
+            tree.move_nodes(&made, "", &Landing::First);
+            Some("One laid before them".to_owned())
+        }));
+        done(&mut editor, &listed);
+        assert_eq!(names(&support::scene(&editor, &area())), left, "{act}");
+    }
+}
+
+/// A run of like things folded into one row stays open as its members come and go, whichever of them
+/// leads it.
+#[test]
+fn an_open_fold_stays_open_while_any_of_its_members_is_left() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let game = tufted().edit_scene(support::AREA, |scene| {
+        *scene = json!([
+            thing_json("first"),
+            tuft(1.0),
+            tuft(2.0),
+            tuft(3.0),
+            tuft(4.0)
+        ]);
+    });
+    let mut editor = open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
+    let mut listed = |editor: &mut Editor| {
+        support::settled(editor);
+        support::area_frames(&mut frames, editor, &area(), Vec::new());
+        support::area_frames(&mut frames, editor, &area(), Vec::new())
+    };
+    listed(&mut editor);
+    let snapshot = support::shown(&mut editor, &area());
+    let fold = source(&editor, &snapshot, "").children("")[1]
+        .name()
+        .into_owned();
+    let tree = &mut editor.views.area.view_mut(&view_key(&area())).scene.tree;
+    tree.set_open([fold], true);
+    listed(&mut editor);
+    let is_open = |editor: &Editor, fold: &str| {
+        let game = editor.remembered().expect("the game is open");
+        let tree = game.scene_trees.get(&area());
+        tree.is_some_and(|tree| tree.open.contains(fold))
+    };
+    let delete = |at: &'static str| {
+        move |editor: &mut Editor| {
+            let snapshot = support::shown(editor, &area());
+            scene_tree::delete_rows(editor, &snapshot, &[at.to_owned()]);
+        }
+    };
+    let undo = |editor: &mut Editor| editor.undo();
+    let lay_before = |editor: &mut Editor| {
+        assert!(nodes::change_scene(editor, &area(), |scene| {
+            let mut tree = SceneTree::new(scene);
+            let made = tree.duplicate(&["/4".to_owned()], Clone::clone);
+            tree.move_nodes(&made, "", &Landing::After("/0".to_owned()));
+            Some("A tuft laid before them".to_owned())
+        }));
+    };
+    let acts: [(&str, Act, &str); 4] = [
+        ("the first deleted", &delete("/1"), "Tuft × 3"),
+        ("that undone", &undo, "Tuft × 4"),
+        ("one laid before them", &lay_before, "Tuft × 5"),
+        ("another before the run deleted", &delete("/0"), "Tuft × 5"),
+    ];
+    for (act, does, told) in acts {
+        does(&mut editor);
+        let drawn = listed(&mut editor);
+        assert!(drawn.seen(told).is_some(), "{act}: {told}");
+        let snapshot = support::shown(&mut editor, &area());
+        let rows = children(&source(&editor, &snapshot, ""), "");
+        let fold = rows.iter().find(|row| row.contains("#fold"));
+        assert!(is_open(&editor, fold.expect("the fold")), "{act}");
+    }
 }
 
 #[test]
@@ -724,11 +851,18 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
         let tree = game.scene_trees.entry(area()).or_default();
         tree.open.extend(["/1", GROUND].map(str::to_owned));
     });
-    nodes::select(&mut editor, &area(), vec!["/4".to_owned()]);
+    editor.select_nodes(&area(), vec!["/4".to_owned()]);
     editor.poll_project();
 
     let all = (vec!["fence"], vec!["well", "fence"], vec!["Market", GROUND]);
     let without_fence = (vec![], vec!["well"], vec!["Market", GROUND]);
+    let unselected = (vec![], vec!["well", "fence"], vec!["Market", GROUND]);
+    let laid = (
+        vec!["barrel"],
+        vec!["well", "fence"],
+        vec!["Market", GROUND],
+    );
+    let ungrouped = (vec!["fence"], vec!["well", "fence"], vec![GROUND]);
     let without_market = (vec!["fence"], vec!["fence"], vec![GROUND]);
     let removes = |at: &'static str| {
         move |editor: &mut Editor| {
@@ -757,18 +891,60 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
         support::judged(editor);
         assert!(names(&support::scene(editor, &area())).contains(&"Quay".to_owned()));
     };
-    let from_disk = |change: fn(&mut Vec<Value>)| {
+    let written_beside = |change: fn(&mut Vec<Value>)| {
         let file = scratch.path().join("game").join(scene_file(&area()));
+        let bytes = std::fs::read(&file).expect("the scene");
+        let mut rows: Vec<Value> = serde_json::from_slice(&bytes).expect("rows");
+        change(&mut rows);
+        std::fs::write(&file, json!(rows).to_string()).expect("written");
+    };
+    let while_closed = |editor: &mut Editor| {
+        support::close(editor);
+        written_beside(|rows| {
+            rows.insert(0, thing_json("newer"));
+            rows.rotate_right(1);
+        });
+        *editor = support::start(&scratch);
+        support::settle(editor, Editor::poll_project);
+    };
+    let from_disk = |change: fn(&mut Vec<Value>)| {
         move |editor: &mut Editor| {
             support::written(editor);
-            let bytes = std::fs::read(&file).expect("the scene");
-            let mut rows: Vec<Value> = serde_json::from_slice(&bytes).expect("rows");
-            change(&mut rows);
-            std::fs::write(&file, json!(rows).to_string()).expect("written");
+            written_beside(change);
             let project = editor.project.as_mut().expect("a project");
             let taken = project.outside_changes(FolderChange::Files(vec![scene_file(&area())]));
             assert_eq!(taken, [scene_file(&area())]);
         }
+    };
+    // The disk's first change is matched only once an edit has been made of what it left.
+    let by_turns = |name: &'static str, selects: bool| {
+        move |editor: &mut Editor| {
+            let scene = support::scene(editor, &area());
+            let fence = scene.iter().position(|node| node.name() == Some("fence"));
+            let fence = format!("/{}", fence.expect("the fence"));
+            editor.select_nodes(&area(), vec![fence]);
+            editor.poll_project();
+            let mut laid = Vec::new();
+            support::written(editor);
+            support::settled(editor);
+            written_beside(|rows| rows.insert(0, thing_json("newest")));
+            let project = editor.project.as_mut().expect("a project");
+            let change = FolderChange::Files(vec![scene_file(&area())]);
+            let read = project.reading_disk(change).read(&Progress::default());
+            assert_eq!(project.take_outside(read), [scene_file(&area())]);
+            assert!(nodes::change_scene(editor, &area(), |scene| {
+                laid = SceneTree::new(scene).append(vec![support::thing(name)]);
+                Some(format!("{name} laid"))
+            }));
+            if selects {
+                editor.select_nodes(&area(), laid);
+            }
+            from_disk(|rows| rows.insert(0, thing_json("latest")))(editor);
+            support::settle(editor, Editor::poll_project);
+        }
+    };
+    let taken_apart = |editor: &mut Editor| {
+        scene_tree::ungroup(editor, &area(), &["/1".to_owned()]);
     };
     let undo = |editor: &mut Editor| editor.undo();
     let redo = |editor: &mut Editor| editor.redo();
@@ -776,7 +952,7 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
         let to = PathMove::new(area(), path("area", "harbour"));
         moves::apply(editor, &[to], "Move the area".to_owned()).expect("the area moves");
     };
-    let acts: [(&str, Act, &Names); 15] = [
+    let acts: [(&str, Act, &Names); 20] = [
         ("one before them deleted", &removes("/0"), &all),
         ("undone", &undo, &all),
         ("done again", &redo, &all),
@@ -787,6 +963,8 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
         ("that undone once more", &undo, &all),
         ("an open group deleted", &removes("/1"), &without_market),
         ("the group brought back", &undo, &all),
+        ("the group taken apart", &taken_apart, &ungrouped),
+        ("the group whole again", &undo, &all),
         ("what a load refuses taken back", &refused, &all),
         ("one deleted from another page", &elsewhere, &all),
         (
@@ -802,6 +980,21 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
         ),
         ("the area moved to another file", &moved, &all),
         ("the area moved back", &undo, &all),
+        (
+            "written while the game wasn't open",
+            &while_closed,
+            &unselected,
+        ),
+        (
+            "written elsewhere, here and there again before any is told",
+            &by_turns("crate", false),
+            &all,
+        ),
+        (
+            "what was laid between the two selected",
+            &by_turns("barrel", true),
+            &laid,
+        ),
     ];
     for (act, does, stay) in acts {
         does(&mut editor);
@@ -824,9 +1017,10 @@ fn owned((selected, hidden, open): &Names) -> Kept {
     [selected, hidden, open].map(|names| names.iter().map(|&name| name.to_owned()).collect())
 }
 
-/// The names of the nodes of the selected area that are selected, hidden and open.
+/// The names of the nodes of the selected area, or the only one, that are selected, hidden and open.
 fn kept_of(editor: &Editor) -> Kept {
-    let area = &editor.selection.keys[0];
+    let selected = editor.selection.keys.first().cloned();
+    let area = &selected.unwrap_or_else(area);
     let scene = support::scene(editor, area);
     let named = |rows: &mut dyn Iterator<Item = &String>| {
         rows.map(|row| {
@@ -961,11 +1155,18 @@ fn source_kept<'a>(
     kept: &mut SceneKept,
 ) -> SceneSource<'a> {
     let project = editor.project.as_ref().expect("a project");
-    SceneSource::new(project, snapshot, &editor.selection, filter, kept, false)
+    SceneSource::new(
+        project,
+        snapshot,
+        &editor.selection.parts,
+        filter,
+        kept,
+        false,
+    )
 }
 
 fn open(game: Game, scratch: &tempfile::TempDir) -> Editor {
     let mut editor = support::open(game, scratch);
-    editor.selection = RowSelection::row(AreaDef::TABLE, &area());
+    editor.select(RowSelection::row(AreaDef::TABLE, &area()));
     editor
 }

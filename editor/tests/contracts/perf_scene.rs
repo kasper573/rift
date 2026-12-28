@@ -7,8 +7,6 @@ use std::cell::Cell;
 
 use editor::app::Editor;
 use editor::project::RowSelection;
-use engine::core::content::ContentFile;
-use engine::systems::area::AreaDef;
 use serde_json::{Value, json};
 use testkit::{Game, Map, box_footprint, path};
 use ui::egui;
@@ -73,13 +71,13 @@ fn costs(per_group: usize) -> Costs {
             .unwrap_or_default()
     };
     let resting = still(&mut editor, &mut frame);
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![format!("/{GROUPS}")]);
+    editor.select_nodes(&area(), vec![format!("/{GROUPS}")]);
     let selected = (0..4)
         .map(|_| frame(&mut editor, vec![egui::Event::PointerMoved(rest)]))
         .skip(1)
         .max()
         .unwrap_or_default();
-    editor.selection = RowSelection::default();
+    editor.select(RowSelection::default());
     let resting_again = still(&mut editor, &mut frame);
     let hovering = (0..12)
         .map(|step| {

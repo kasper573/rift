@@ -4,12 +4,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use engine::core::content::{ContentFile, table_of};
+use engine::core::math::Pos;
+use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
 use engine::systems::area::group::GroupDef;
 
 use super::AreaCameraState;
 use super::files::{FileBytes, FileChange, FileStamp, hash};
 use super::scene_files::scene_file;
+use super::scene_versions::SceneVersion;
 use crate::doc::history::SceneStep;
 use crate::moves::PathMove;
 use crate::tabs::EditorPage;
@@ -215,7 +218,41 @@ pub struct RowSelection {
     pub keys: Vec<String>,
     pub parts: Vec<String>,
     /// The piece picked of the only part's outlines, none while all of it is.
-    piece: Option<usize>,
+    piece: Option<PickedPiece>,
+    /// The version of their scene the parts are told by where they stood in, where they are nodes.
+    of: Option<SceneVersion>,
+}
+
+/// One of the outlines of a place, told from the others by what it is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PickedPiece {
+    index: usize,
+    outline: Vec<Pos<Meters>>,
+    /// How many outlines the place had.
+    among: usize,
+}
+
+impl PickedPiece {
+    pub fn of(outlines: &[Vec<Pos<Meters>>], index: usize) -> Option<PickedPiece> {
+        Some(PickedPiece {
+            index,
+            outline: outlines.get(index)?.clone(),
+            among: outlines.len(),
+        })
+    }
+
+    /// The piece among the `outlines` its place has now, none where it is gone.
+    fn follow(&self, outlines: &[Vec<Pos<Meters>>]) -> Option<PickedPiece> {
+        let stands = outlines.get(self.index) == Some(&self.outline);
+        let moved = || outlines.iter().position(|outline| *outline == self.outline);
+        let reshaped = || (outlines.len() == self.among).then_some(self.index);
+        let index = if stands {
+            self.index
+        } else {
+            moved().or_else(reshaped)?
+        };
+        PickedPiece::of(outlines, index)
+    }
 }
 
 impl RowSelection {
@@ -231,23 +268,59 @@ impl RowSelection {
         RowSelection::rows(table, vec![key.to_owned()])
     }
 
+    /// Parts of the thing at `key` that are no nodes of a scene.
     pub fn parts(table: &str, key: &str, parts: Vec<String>) -> RowSelection {
         RowSelection {
-            table: table.to_owned(),
-            keys: vec![key.to_owned()],
             parts,
-            piece: None,
+            ..RowSelection::row(table, key)
         }
     }
 
-    /// The selection with the piece `piece` of its only part picked, all of it while none.
-    pub(crate) fn with_piece(self, piece: Option<usize>) -> RowSelection {
-        RowSelection { piece, ..self }
+    /// The nodes at `nodes` of the scene of `bundle` in its version `of`.
+    pub fn nodes(bundle: &str, nodes: Vec<String>, of: SceneVersion) -> RowSelection {
+        RowSelection {
+            parts: nodes,
+            of: Some(of),
+            ..RowSelection::row(table_of(bundle).unwrap_or_default(), bundle)
+        }
+    }
+
+    /// The version of their scene the nodes selected are told by where they stood in.
+    pub(crate) fn of(&self) -> Option<SceneVersion> {
+        self.of
+    }
+
+    /// The nodes where `follow` says they stand in the version `now` of their scene.
+    pub(crate) fn followed(
+        &mut self,
+        now: SceneVersion,
+        follow: impl Fn(&String) -> Option<String>,
+    ) {
+        self.parts = self.parts.iter().filter_map(follow).collect();
+        self.of = Some(now);
+    }
+
+    /// Picks `piece` of the only part, all of it while none.
+    pub(crate) fn pick_piece(&mut self, piece: Option<PickedPiece>) {
+        self.piece = piece;
+    }
+
+    /// Keeps the piece picked of the only part where that has it still, among what `outlines` gives.
+    pub(crate) fn follow_piece<'o>(
+        &mut self,
+        outlines: impl FnOnce(&str) -> Option<&'o [Vec<Pos<Meters>>]>,
+    ) {
+        let piece = self.piece.take();
+        self.piece = piece.and_then(|piece| match self.parts.as_slice() {
+            [part] => piece.follow(outlines(part)?),
+            _ => None,
+        });
     }
 
     /// The piece picked of the only part selected.
     pub(crate) fn piece(&self) -> Option<usize> {
-        self.piece.filter(|_| self.parts.len() == 1)
+        let piece = self.piece.as_ref().filter(|_| self.parts.len() == 1);
+        piece.map(|piece| piece.index)
     }
 
     /// The area or the saved group whose parts are selected.

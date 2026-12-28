@@ -122,7 +122,7 @@ pub fn begin(
     picture: Result<HeightPicture, HeightNote>,
     at: Option<Pos<Meters>>,
 ) {
-    editor.selection.parts.clear();
+    editor.unselect_parts();
     let view = editor.views.area.ensure_view(bundle);
     view.select_mode();
     view.leave();

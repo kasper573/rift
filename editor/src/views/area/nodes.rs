@@ -17,7 +17,7 @@ use crate::app::Editor;
 use crate::doc::ops::{Held, NodeMove, NodePath, follow_through};
 use crate::doc::{HeldNode, SceneEdit, node_at, path_of, pointer_of};
 use crate::names::title_of_file;
-use crate::project::{ContentEdit, Project, RowSelection};
+use crate::project::{ContentEdit, Project};
 
 /// An area or a saved group as the files hold it now, read as the game reads it: a scene graph on
 /// a stretch of ground.
@@ -522,11 +522,6 @@ pub fn change_scene(
     change: impl FnOnce(&mut SceneEdit) -> Option<String>,
 ) -> bool {
     scene_edit(editor, bundle, change).is_some_and(|edit| editor.apply(edit))
-}
-
-pub fn select(editor: &mut Editor, bundle: &str, pointers: Vec<String>) {
-    editor.selection =
-        RowSelection::parts(table_of(bundle).unwrap_or(AreaDef::TABLE), bundle, pointers);
 }
 
 /// Where the files hold `node` as they are.

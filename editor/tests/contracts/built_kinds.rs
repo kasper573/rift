@@ -364,7 +364,7 @@ fn what_a_placed_thing_is_of_is_made_from_its_card() {
         let mut window = Window::new(1600.0);
         window.frame(&mut editor, Vec::new());
         support::shown(&mut editor, &area());
-        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
+        editor.select_nodes(&area(), vec![node.to_owned()]);
         let drawn = window.frame(&mut editor, Vec::new());
         // The panel's head, the tag on the stage and the readout say the name too: the box
         // that picks it stands rightmost.
@@ -390,7 +390,7 @@ fn what_a_placed_thing_is_of_is_made_from_its_card() {
         assert_eq!(bytes_of(&mut editor), before, "{table}: one undo");
 
         // The next one to be laid is in no file yet that could name what is made.
-        editor.selection = RowSelection::default();
+        editor.select(RowSelection::default());
         let drawing = &mut editor.views.area.ensure_view(&area()).drawing;
         drawing.arm(Armed::Ready(ReadyCard::Scatter));
         window.frame(&mut editor, Vec::new());
@@ -446,7 +446,7 @@ fn whatever_is_added_to_a_placed_thing_is_taken_by_the_game() {
     {
         let opened = |editor: &mut Editor, window: &mut Window| {
             window.press(editor, Key::Escape, Modifiers::NONE);
-            editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.clone()]);
+            editor.select_nodes(&area(), vec![node.clone()]);
             let shut = window.frame(editor, Vec::new());
             let adds = shut.0.iter().filter(|(text, _)| text == "Add");
             let add = adds.map(|(_, at)| at.center()).nth(nth)?;

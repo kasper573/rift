@@ -27,7 +27,7 @@ pub struct ScenePanel {
     /// The rows the tree last showed selected, to tell a pick on the map from one in the tree.
     shown: Vec<String>,
     /// What the rows were last found from.
-    pub(super) kept: SceneKept,
+    pub(crate) kept: SceneKept,
     /// What another part of the view asked of the scene graph, done on its next frame.
     pub queued: Option<SceneAction>,
     /// A folder just made by grouping, with its step, so naming it joins that step.
@@ -99,7 +99,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
 /// The foot of the scene list: how much of it is hidden with the button that shows it again, and
 /// the button that groups what is marked.
 fn footer(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
-    let selected = scene_tree::selected_ids(snapshot, &editor.selection);
+    let selected = snapshot.selected_in_order(editor);
     let hidden = snapshot.flags.hidden;
     let mut action = None;
     ui.add_space(4.0);
@@ -127,7 +127,7 @@ fn footer(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnaps
 
 /// Groups what is selected in a view, with the caret in the new group's name.
 pub(super) fn group_selected(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot) {
-    let ids = scene_tree::selected_ids(snapshot, &editor.selection);
+    let ids = snapshot.selected_in_order(editor);
     if !ids.is_empty() {
         act(editor, view_key, snapshot, SceneAction::Group(ids));
     }
@@ -154,12 +154,11 @@ fn scene_graph(
 ) {
     let mut shown = scene_tree::tree_view(editor, &snapshot.bundle);
     let by_sky = super::sky_marks(editor, snapshot);
-    let selected = scene_tree::selected_ids(snapshot, &editor.selection);
+    let selected = snapshot.selected_in_order(editor);
     let Editor {
         project,
         views,
         clipboard,
-        selection,
         work,
         ..
     } = editor;
@@ -170,7 +169,7 @@ fn scene_graph(
     let mut source = SceneSource::new(
         project,
         snapshot,
-        selection,
+        &selected,
         &panel.filter,
         &mut panel.kept,
         clipboard.is_some(),
@@ -191,7 +190,8 @@ fn scene_graph(
         .max_rect(head)
         .layout(Layout::left_to_right(Align::Center));
     ui.new_child(heading).label(form::section_heading(&counted));
-    let mut open = shown.open.clone();
+    let mut open = source.open_now(&shown.open);
+    let led_otherwise = open != shown.open;
     let empty = snapshot.nodes().is_empty();
     let room = egui::vec2(
         ui.available_width(),
@@ -229,7 +229,10 @@ fn scene_graph(
     if let Some(nodes) = &picked {
         panel.shown = nodes.clone();
     }
-    if changed {
+    if (changed || led_otherwise)
+        && snapshot.is_of_files(editor)
+        && editor.keeps_places_as_filed(&snapshot.bundle)
+    {
         shown.open = open;
         editor.remember(|game| {
             game.scene_trees.insert(snapshot.bundle.clone(), shown);
@@ -239,7 +242,7 @@ fn scene_graph(
         empty_state(ui);
     }
     if let Some(nodes) = picked {
-        editor.selection = scene_tree::selection_of(snapshot, &nodes);
+        snapshot.select(editor, nodes);
     }
     if let Some(row) = response.activated.into_iter().next() {
         act(editor, view_key, snapshot, SceneAction::Open(row));
@@ -253,7 +256,9 @@ fn scene_graph(
     if let Some((id, typed)) = response.renamed {
         renamed(editor, view_key, snapshot, &id, &typed);
     }
-    if let Some(nodes) = toggled {
+    if let Some(nodes) = toggled
+        && let Some(nodes) = snapshot.all_in_files(editor, &nodes)
+    {
         scene_tree::toggle_hidden(editor, &snapshot.bundle, &nodes);
     }
     if let Some(action) = response.action {
@@ -357,8 +362,16 @@ pub(super) fn act(
                 editor.views.area.view_mut(view_key).scene.grouped = Some((id, step));
             }
         }
-        SceneAction::Ungroup(ids) => scene_tree::ungroup(editor, &snapshot.bundle, &ids),
-        SceneAction::Hide(ids) => scene_tree::toggle_hidden(editor, &snapshot.bundle, &ids),
+        SceneAction::Ungroup(ids) => {
+            if let Some(ids) = snapshot.all_in_files(editor, &ids) {
+                scene_tree::ungroup(editor, &snapshot.bundle, &ids);
+            }
+        }
+        SceneAction::Hide(ids) => {
+            if let Some(ids) = snapshot.all_in_files(editor, &ids) {
+                scene_tree::toggle_hidden(editor, &snapshot.bundle, &ids);
+            }
+        }
         SceneAction::Copy(ids) => scene_tree::copy_rows(editor, snapshot, &ids),
         SceneAction::Cut(ids) => {
             scene_tree::copy_rows(editor, snapshot, &ids);
@@ -367,7 +380,7 @@ pub(super) fn act(
         SceneAction::Paste => select::pick_up_copied(editor, view_key),
         SceneAction::Duplicate(ids) => scene_tree::duplicate_rows(editor, snapshot, &ids),
         SceneAction::SaveForReuse(ids) => {
-            editor.selection = scene_tree::selection_of(snapshot, &ids);
+            snapshot.select(editor, ids);
             if let Some(fresh) = AreaSnapshot::for_view(editor, view_key) {
                 super::run_action(editor, &fresh, super::AreaAction::SaveForReuse);
             }
@@ -463,7 +476,7 @@ fn go_to(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, ids: &[St
         editor.views.area.view_mut(view_key).camera.frame(covered);
     }
     if !ids.is_empty() {
-        editor.selection = scene_tree::selection_of(snapshot, ids);
+        snapshot.select(editor, ids.to_vec());
     }
 }
 
@@ -532,7 +545,7 @@ fn keys(
     // A letter typed while a name is being typed belongs to the name.
     let panel = &editor.views.area.view(view_key).scene;
     let typing = !panel.typed.is_empty() && input.time - panel.typed_at <= TYPING_PAUSE;
-    let selected = scene_tree::selected_ids(snapshot, &editor.selection);
+    let selected = snapshot.selected_in_order(editor);
     let fixed = !marked.rows.is_empty()
         && marked
             .rows
@@ -670,7 +683,7 @@ fn typeahead(
         .map(|(row, _)| row.clone());
     if let Some(found) = found {
         panel.tree.reveal(&found);
-        editor.selection = scene_tree::selection_of(snapshot, &[found]);
+        snapshot.select(editor, vec![found]);
     }
     ui.ctx().request_repaint();
 }

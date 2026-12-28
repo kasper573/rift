@@ -8,6 +8,7 @@ use std::sync::Arc;
 use engine::core::content::{ContentScope, with_content};
 use engine::systems::area::AreaModuleKind;
 use engine::systems::area::scene::SceneNode;
+use serde::{Deserialize, Serialize};
 
 use super::ops::NodePath;
 
@@ -57,6 +58,89 @@ impl NodesMatched {
             changed: self.changed_from.clone(),
             changed_from: self.changed.clone(),
         }
+    }
+}
+
+/// What tells a node from others while nothing holds the scene it is of.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NodeTold {
+    /// What its kind goes by in a scene file.
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// Told from all it states, and for a group from what it holds goes by.
+    states: String,
+}
+
+impl NodeTold {
+    /// What `node`, whose ids are among `scope`'s paths, is told by.
+    pub fn of(node: &SceneNode, scope: &ContentScope) -> NodeTold {
+        with_content(scope.clone(), || NodeTold::here(node)).0
+    }
+
+    /// Where those `told` tells of, each by where it stood, stand among `nodes`: where it stood if
+    /// the one there is told the same, else where the only one that is does, else where it stood if
+    /// the one there is of its kind and name.
+    pub(crate) fn find(
+        told: &BTreeMap<NodePath, NodeTold>,
+        (nodes, scope): (&[SceneNode], &ContentScope),
+    ) -> HashMap<NodePath, NodePath> {
+        let mut there: HashMap<NodePath, NodeTold> = HashMap::new();
+        let mut alike: HashMap<NodeTold, Vec<NodePath>> = HashMap::new();
+        with_content(scope.clone(), || {
+            each_node(nodes, &mut NodePath::new(), &mut |path, node| {
+                let node = NodeTold::here(node);
+                there.insert(path.to_vec(), node.clone());
+                alike.entry(node).or_default().push(path.to_vec());
+            });
+        });
+        let find = |(stood, node): (&NodePath, &NodeTold)| {
+            let there = there.get(stood);
+            let only = || match alike.get(node).map(Vec::as_slice) {
+                Some([only]) => Some(only),
+                _ => None,
+            };
+            let is_it = |there: &&NodeTold| there.kind == node.kind && there.name == node.name;
+            let stands = there.filter(|there| *there == node).map(|_| stood);
+            let now = stands
+                .or_else(only)
+                .or_else(|| there.filter(is_it).map(|_| stood))?;
+            Some((stood.clone(), now.clone()))
+        };
+        told.iter().filter_map(find).collect()
+    }
+
+    fn here(node: &SceneNode) -> NodeTold {
+        let mut hasher = blake3::Hasher::new();
+        match node {
+            SceneNode::Module(module) => {
+                serde_json::to_writer(&mut hasher, &**module)
+                    .expect("a module of a scene read writes");
+            }
+            SceneNode::Group(group) => {
+                let held = group.children.iter();
+                let held: Vec<_> = held.map(|held| (kind(held), held.name())).collect();
+                serde_json::to_writer(&mut hasher, &held).expect("kinds and names write");
+            }
+        }
+        NodeTold {
+            kind: kind(node).map_or("group", <&str>::from).to_owned(),
+            name: node.name().map(str::to_owned),
+            states: hasher.finalize().to_hex()[..16].to_owned(),
+        }
+    }
+}
+
+fn each_node(
+    nodes: &[SceneNode],
+    within: &mut NodePath,
+    each: &mut impl FnMut(&[usize], &SceneNode),
+) {
+    for (nth, node) in nodes.iter().enumerate() {
+        within.push(nth);
+        each(within, node);
+        each_node(node.children(), within, each);
+        within.pop();
     }
 }
 

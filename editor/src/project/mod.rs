@@ -32,6 +32,7 @@ use lent::LentModels;
 pub use pictured::{PicturedScene, SceneShown, ScenesShown};
 pub use scene_files::SceneChange;
 pub(crate) use scene_files::{file_pointer, keeps_area_scene, scene_file, scene_kept_in};
+pub(crate) use scene_versions::NodesFound;
 use scene_versions::SceneVersions;
 pub use scene_versions::{NodesLed, NodesSince, SceneVersion};
 pub(crate) use stated::StatedFile;
@@ -492,9 +493,6 @@ pub struct AppliedStep {
     pub changed: Vec<PagePlace>,
     /// Where each of them took what moved, in the order they were gone over.
     pub moves: Vec<Vec<PathMove>>,
-    /// The version of the scene the parts selected at the viewpoint stood in, where it isn't the one
-    /// the files hold.
-    pub(crate) selected_in: Option<SceneVersion>,
 }
 
 impl RefusedEdit {
@@ -546,7 +544,6 @@ impl AppliedStep {
             touched: scenes.chain(written).collect(),
             changed: Vec::new(),
             moves: Vec::new(),
-            selected_in: None,
         }
     }
 
@@ -1932,10 +1929,6 @@ impl Project {
     pub(crate) fn redo(&mut self) -> Option<AppliedStep> {
         let mut step = self.history.redo_step()?.clone();
         let mut applied = AppliedStep::redone(&step);
-        applied.selected_in = step
-            .selection
-            .scene()
-            .and_then(|bundle| self.files.scene_version(bundle));
         let changes = step.written();
         applied.changed = self.places_apart(&changes);
         let by_itself = self.judge_next(&step.label, Judged::of(step.leaves_out));

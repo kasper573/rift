@@ -636,7 +636,7 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
     let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
     let group = vec![format!("/{scene_before}")];
     editor.views.area.ensure_view(&area()).drawing.disarm();
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), group);
+    editor.select_nodes(&area(), group);
     support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     assert!(
@@ -659,7 +659,7 @@ fn a_life_given_an_outline_in_the_panel_lives_in_a_box_that_ends_at_the_grounds_
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     for press in ["One, here", "In this outline"] {
@@ -1088,7 +1088,7 @@ fn inside_a_building_a_click_picks_the_door_in_a_wall_and_the_room_on_its_floor(
     let inward = (building.at - door) / door.distance_to(building.at);
     let by_the_door = door + inward * 0.2;
 
-    nodes::select(&mut editor, &area(), vec![row]);
+    editor.select_nodes(&area(), vec![row]);
     let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
     let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     for events in support::click(panel.at("Go inside")) {
@@ -1177,7 +1177,7 @@ fn a_copy_tells_that_its_script_stands_alone() {
     support::shown(&mut editor, &area());
     let mut window = support::Window::tall();
     for (node, alone) in [("/0", true), ("/1", false)] {
-        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
+        editor.select_nodes(&area(), vec![node.to_owned()]);
         let at = window.frame(&mut editor, Vec::new()).at("wheel");
         let drawn = window.click_at(&mut editor, at, egui::PointerButton::Primary);
         let told = drawn.any(|text| text == "This script stands alone");
@@ -1205,7 +1205,7 @@ fn upstairs_in_a_building_the_pointer_is_over_the_floor_worked_on() {
         .expect("the house");
     assert_eq!(building.storeys.len(), 2, "it is laid with an upper storey");
 
-    nodes::select(&mut editor, &area(), vec![row]);
+    editor.select_nodes(&area(), vec![row]);
     let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
     let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     for events in support::click(panel.at("Go inside")) {
@@ -1538,7 +1538,7 @@ fn what_is_laid_goes_to_the_end_of_the_group_the_card_names_or_of_the_area() {
 fn a_group_just_saved_is_laid_and_picked_before_the_game_has_loaded_with_it() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = open(chapel(), &scratch);
-    nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let snapshot = support::shown(&mut editor, &area());
     save_for_reuse(&mut editor, &snapshot, "Pews").expect("the pews are saved");
     let loading = |editor: &Editor| editor.project.as_ref().is_some_and(Project::loading);
@@ -1581,7 +1581,7 @@ fn saving_a_group_for_reuse_leaves_one_copy_and_the_area_as_it_was() {
     let mut editor = open(chapel(), &scratch);
     let before = shown(support::content(&mut editor));
 
-    nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let snapshot = support::shown(&mut editor, &area());
     save_for_reuse(&mut editor, &snapshot, "Pews").expect("the pews are saved");
 
@@ -1731,7 +1731,7 @@ fn shown(content: &Content) -> Vec<String> {
 
 fn open(game: Game, scratch: &tempfile::TempDir) -> Editor {
     let mut editor = support::open(game, scratch);
-    editor.selection = RowSelection::row(AreaDef::TABLE, &area());
+    editor.select(RowSelection::row(AreaDef::TABLE, &area()));
     editor
 }
 
@@ -1910,7 +1910,7 @@ fn a_storey_taken_off_a_house_goes_with_what_stands_on_it() {
     let clear = told(&mut editor, Vec::new()).spots[0].expect("the ground shows");
     told(&mut editor, vec![egui::Event::PointerMoved(clear)]);
     let (row, _) = house_of(&editor).expect("the house");
-    nodes::select(&mut editor, &area(), vec![row]);
+    editor.select_nodes(&area(), vec![row]);
     let less = support::key(egui::Key::Minus, egui::Modifiers::NONE);
     told(&mut editor, less);
     assert_eq!(support::refused(&mut editor), None);
@@ -2082,7 +2082,7 @@ fn the_stage_stays_inside_its_house_as_the_scene_around_it_changes() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
-    nodes::select(&mut editor, &area(), vec!["/1".to_owned()]);
+    editor.select_nodes(&area(), vec!["/1".to_owned()]);
     let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     for events in support::click(panel.at("Go inside")) {
         support::area_frames(&mut frames, &mut editor, &area(), events);
@@ -2289,7 +2289,7 @@ fn a_corner_let_go_of_as_another_program_writes_the_scene_changes_its_own_fence_
         let scratch = tempfile::tempdir().expect("a scratch folder");
         let game = town().edit_scene(support::AREA, |scene| *scene = before.clone());
         let mut editor = support::open(game, &scratch);
-        nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
+        editor.select_nodes(&area(), vec!["/0".to_owned()]);
         let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
         let ends = vec![Pos::new(30.0, 20.0), Pos::new(34.0, 24.0)];
         let stage = support::stage_told(&mut frames, &mut editor, &area(), ends, Vec::new());

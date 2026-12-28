@@ -545,7 +545,7 @@ fn the_state_of_the_game_counts_things_and_leads_to_what_is_wrong_with_each() {
     support::settled(&mut editor);
     editor.tell_of_load();
     let area = editor.name_of(&support::area());
-    let goblin = RowSelection::parts("area", &support::area(), vec!["/2".to_owned()]);
+    let goblin = "/2".to_owned();
     for list in ["Show", "Warnings: 2"] {
         window.click(&mut editor, list);
         let told = window.told(&mut editor);
@@ -560,7 +560,11 @@ fn the_state_of_the_game_counts_things_and_leads_to_what_is_wrong_with_each() {
             Some(support::area()),
             "{list}"
         );
-        assert_eq!(editor.selection, goblin, "{list}: what stands wrong there");
+        assert_eq!(
+            editor.selection.parts,
+            [goblin.as_str()],
+            "{list}: what stands wrong there"
+        );
         let camera = &mut editor
             .views
             .area
@@ -572,7 +576,7 @@ fn the_state_of_the_game_counts_things_and_leads_to_what_is_wrong_with_each() {
             "{list}: near enough to see"
         );
         (camera.target, camera.distance) = (Pos::new(0.0, 0.0), Meters(100_000.0));
-        editor.selection = RowSelection::default();
+        editor.select(RowSelection::default());
     }
     editor.close_message();
     editor.undo();

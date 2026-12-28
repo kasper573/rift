@@ -99,7 +99,7 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
         .iter()
         .filter(|(text, _)| text == "The game's start");
     assert_eq!(named.count(), 2, "a pin clicked has the panel: {panel:?}");
-    nodes::select(&mut editor, &area(), things.clone());
+    editor.select_nodes(&area(), things.clone());
     support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     let named = panel
@@ -111,10 +111,10 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
         1,
         "what is selected in the scene takes the panel from the pin: {panel:?}"
     );
-    nodes::select(&mut editor, &area(), Vec::new());
+    editor.select_nodes(&area(), Vec::new());
 
     let handles = |frames: &mut Frames, editor: &mut Editor, selected: &[String]| -> Vec<String> {
-        nodes::select(editor, &area(), selected.to_vec());
+        editor.select_nodes(&area(), selected.to_vec());
         let stage = probed(frames, editor, Vec::new());
         stage
             .handles
@@ -145,7 +145,7 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
         "each thing selected bears its name: {of_things:?}"
     );
 
-    nodes::select(&mut editor, &area(), Vec::new());
+    editor.select_nodes(&area(), Vec::new());
     editor
         .views
         .area
@@ -306,7 +306,7 @@ fn the_words_of_a_narrow_stage_keep_to_their_room() {
     let by_the_side = shown
         .checked_sub(2)
         .expect("the stage shows the barrels of the row up to its side");
-    nodes::select(&mut editor, &area(), vec![format!("/{by_the_side}")]);
+    editor.select_nodes(&area(), vec![format!("/{by_the_side}")]);
     let pointed = vec![egui::Event::PointerMoved(over)];
     support::area_frames(&mut frames, &mut editor, &area(), pointed);
     let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
@@ -470,7 +470,7 @@ fn a_pin_under_a_handle_of_what_is_selected_is_the_one_dragged() {
         .hero(support::AREA, 10.0, 10.0);
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
-    nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let to = Pos::new(4.0, 6.0);
     let spots = vec![Pos::new(10.0, 10.0), to];
     let stage = support::come(&editor.work.clone(), "a pin on the stage", || {
@@ -502,7 +502,8 @@ fn a_pin_under_a_handle_of_what_is_selected_is_the_one_dragged() {
     assert_eq!(corners(&editor), stood, "the place keeps its shape");
 }
 
-/// A place of several pieces is taken away a piece at a time by its edge, and whole by its name.
+/// A place of several pieces is taken away a piece at a time by its edge, and whole by its name. The
+/// piece that is gone is picked no more, however it went: the key takes what is left then.
 #[test]
 fn delete_takes_the_piece_whose_edge_was_clicked_and_the_whole_place_by_its_name() {
     let boxed = |x: f64, y: f64, to_x: f64, to_y: f64| {
@@ -510,9 +511,11 @@ fn delete_takes_the_piece_whose_edge_was_clicked_and_the_whole_place_by_its_name
         json!(corners.map(|(x, y)| json!({ "x": x, "y": y })))
     };
     let (quay, pier) = (boxed(4.0, 6.0, 10.0, 14.0), boxed(10.0, 9.0, 15.0, 11.0));
-    for (by_its_edge, left) in [(true, vec![quay.clone()]), (false, Vec::new())] {
+    let shed = boxed(18.0, 20.0, 22.0, 24.0);
+    let left = vec![quay.clone(), shed.clone()];
+    for (by_its_edge, left) in [(true, left), (false, Vec::new())] {
         let place = json!([{
-            "type": "place", "name": "quay", "safe": true, "outlines": [quay, pier],
+            "type": "place", "name": "quay", "safe": true, "outlines": [pier, quay, shed],
         }]);
         let scratch = tempfile::tempdir().expect("a scratch folder");
         let game = field().edit_scene(support::AREA, |scene| *scene = place);
@@ -532,16 +535,31 @@ fn delete_takes_the_piece_whose_edge_was_clicked_and_the_whole_place_by_its_name
         }
         assert_eq!(editor.selection.parts, ["/0"], "by its edge: {by_its_edge}");
         let delete = support::key(egui::Key::Delete, egui::Modifiers::NONE);
-        support::area_frames(&mut frames, &mut editor, &area(), delete);
+        support::area_frames(&mut frames, &mut editor, &area(), delete.clone());
         assert_eq!(support::refused(&mut editor), None);
-        support::written(&mut editor);
         let file = scratch.path().join("game").join(area()).join("scene.json");
-        let scene = std::fs::read(file).expect("the scene is on disk");
-        let scene: Vec<Value> = serde_json::from_slice(&scene).expect("it reads");
-        let outlines = scene
-            .first()
-            .map_or(json!([]), |place| place["outlines"].clone());
-        assert_eq!(outlines, json!(left), "by its edge: {by_its_edge}");
+        let outlines = |editor: &mut Editor| {
+            support::written(editor);
+            let scene = std::fs::read(&file).expect("the scene is on disk");
+            let scene: Vec<Value> = serde_json::from_slice(&scene).expect("it reads");
+            let place = scene.first();
+            place.map_or(json!([]), |place| place["outlines"].clone())
+        };
+        assert_eq!(
+            outlines(&mut editor),
+            json!(left),
+            "by its edge: {by_its_edge}"
+        );
+
+        editor.undo();
+        editor.redo();
+        support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        support::area_frames(&mut frames, &mut editor, &area(), delete);
+        assert_eq!(
+            outlines(&mut editor),
+            json!([]),
+            "by its edge: {by_its_edge}"
+        );
     }
 }
 
@@ -576,7 +594,7 @@ fn a_click_takes_what_is_under_it_whenever_the_stage_is_worked_out() {
             let scratch = tempfile::tempdir().expect("a scratch folder");
             let mut editor = opened(&scratch);
             let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
-            nodes::select(&mut editor, &area(), vec!["/1".to_owned()]);
+            editor.select_nodes(&area(), vec!["/1".to_owned()]);
             let mut hold = Some(editor.work.hold(held));
             let draw = |frames: &mut Frames, editor: &mut Editor, events| {
                 support::frame_by_now(frames, editor, &area(), events)
@@ -673,7 +691,7 @@ fn an_outline_is_drawn_through_its_own_corners_and_moves_by_its_name() {
         Some(AreaModule::Life(life)) => life.outline.clone(),
         _ => panic!("the scene holds the one life"),
     };
-    nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let first = vec![Pos::new(6.0, 8.0)];
     let stage = support::stage_told(&mut frames, &mut editor, &area(), first, Vec::new());
     for events in support::click(stage.spots[0].expect("the corner shows")) {

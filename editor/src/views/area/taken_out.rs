@@ -56,7 +56,7 @@ pub(super) fn picked(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) 
     }
     if taken {
         // With the building still selected, the key pressed once more would take all of it.
-        editor.selection.parts.clear();
+        editor.unselect_parts();
         editor.views.area.view_mut(view_key).pick_inside(None);
     }
     true

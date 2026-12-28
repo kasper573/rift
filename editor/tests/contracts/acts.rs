@@ -5,7 +5,7 @@ use editor::app::Editor;
 use editor::deletion;
 use editor::lists;
 use editor::project::watch::FolderChange;
-use editor::project::{ContentEdit, Project, RowSelection};
+use editor::project::{ContentEdit, Project};
 use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::views::area::nodes;
@@ -509,7 +509,7 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
 
         let life = vec!["/0".to_owned()];
         editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
-        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), life);
+        editor.select_nodes(&area(), life);
         let mut window = Window::tall();
         support::shown(&mut editor, &area());
         support::settle(&mut editor, |editor| window.frame(editor, Vec::new()));

@@ -160,6 +160,30 @@ impl Outline {
         outline
     }
 
+    /// The row `row`, or where it is a fold led by another member now, that fold.
+    pub(crate) fn fold_now(&self, row: &str) -> String {
+        let led_by = row.strip_suffix(FOLD).filter(|_| {
+            let fold = SceneRow::named(row);
+            fold.is_some_and(|fold| !self.folds.contains_key(&fold))
+        });
+        let fold = led_by.and_then(|member| self.parents.get(&SceneRow::named(member)?));
+        let fold = fold.filter(|row| matches!(row, SceneRow::Fold { .. }));
+        fold.map_or_else(|| row.to_owned(), |fold| fold.name().into_owned())
+    }
+
+    /// Where `follow` has the row `row` go: a fold goes with the first of its members that is left.
+    pub(crate) fn follow_row(
+        &self,
+        row: &str,
+        follow: impl Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        follow(row).or_else(|| {
+            let fold = SceneRow::named(row)?;
+            let mut members = self.members(&fold)?;
+            members.find_map(|member| follow(&format!("{}{FOLD}", member.name())))
+        })
+    }
+
     /// The rows inside the row `folder`, none for a row that holds none.
     pub(crate) fn rows(&self, folder: &str) -> Option<Vec<SceneRow>> {
         let folder = SceneRow::named(folder);

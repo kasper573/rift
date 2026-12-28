@@ -75,7 +75,7 @@ use ui::theme;
 
 use bevy::math::{DVec3, Vec3Swizzles};
 use bevy::prelude::UVec2;
-use engine::core::content::{Content, ContentFile, FolderReader, table_of};
+use engine::core::content::{Content, ContentFile, FolderReader};
 use engine::core::ground::{GroundHeight, GroundReader, HousedIn};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::WorldRay;
@@ -112,6 +112,7 @@ use crate::app::Editor;
 use crate::doc::{DocModule, HeldNode, HeldPlace, HeldValue, NodeGrid, NodeId, SceneDoc, Unplaced};
 use crate::keymap::EditorKey;
 use crate::names::Naming;
+use crate::project::history::PickedPiece;
 use crate::project::{
     AreaCameraState, FilesStep, PicturedScene, Project, RowSelection, SceneShown, SceneVersion,
     ScenesShown,
@@ -1470,7 +1471,7 @@ impl AreaSnapshot {
             inside.picked = None;
             // With the building still selected, the delete key would take all of it.
             if editor.selection.parts == [building] {
-                editor.selection.parts.clear();
+                editor.unselect_parts();
             }
         }
         automatic::settle(editor, view_key, self);
@@ -1519,7 +1520,7 @@ impl AreaSnapshot {
     /// What is selected of the scene, by where this shows it, in the order it was.
     pub(crate) fn selected_in_order(&self, editor: &Editor) -> Vec<String> {
         let parts = selected_parts_of(editor, &self.bundle);
-        let Some(version) = editor.selected_in().filter(|_| !parts.is_empty()) else {
+        let Some(version) = editor.selection.of().filter(|_| !parts.is_empty()) else {
             return Vec::new();
         };
         if version == self.version {
@@ -1534,9 +1535,7 @@ impl AreaSnapshot {
 
     /// Selects `parts` of the scene, by where this shows them.
     pub(crate) fn select(&self, editor: &mut Editor, parts: Vec<String>) {
-        let table = table_of(&self.bundle).unwrap_or_default();
-        let selection = RowSelection::parts(table, &self.bundle, parts);
-        editor.select_as_of(selection, Some(self.version));
+        editor.select(RowSelection::nodes(&self.bundle, parts, self.version));
     }
 
     /// The building the view is inside of, by where this shows it.
@@ -1836,7 +1835,7 @@ impl AreaSnapshot {
 
     /// The piece of the place at `pointer` whose edge a pointer on `ground` is at, where it has
     /// several: the smaller of two that share the edge.
-    fn piece_at(&self, pointer: &str, ground: Pos<Meters>, scale: f32) -> Option<usize> {
+    fn piece_at(&self, pointer: &str, ground: Pos<Meters>, scale: f32) -> Option<PickedPiece> {
         let AreaModule::Place(place) = self.module(pointer)? else {
             return None;
         };
@@ -1848,8 +1847,8 @@ impl AreaSnapshot {
             let size = |outline: &[Pos<Meters>]| enclose::area_of(outline);
             (far(a).total_cmp(&far(b))).then(size(a).total_cmp(&size(b)))
         })
-        .map(|(piece, _)| piece)
         .filter(|_| place.outlines.len() > 1)
+        .and_then(|(piece, _)| PickedPiece::of(&place.outlines, piece))
     }
 
     /// What the selection `parts` takes on the map.

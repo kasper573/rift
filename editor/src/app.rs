@@ -61,6 +61,7 @@ use crate::project::{
 };
 use crate::row_form;
 use crate::rules;
+use crate::scene_places::Selected;
 use crate::scenes::{self, SceneStep, WindowMenu};
 use crate::schema::SchemaShapes;
 use crate::search::{self, SearchBox};
@@ -480,7 +481,7 @@ pub struct Editor {
     pub(crate) unseen_deletions: Vec<UnseenDeletion>,
     /// How many times loads have taken edits back.
     pub(crate) taken_back: u64,
-    pub selection: RowSelection,
+    pub selection: Selected,
     pub form: FormState,
     pub output: OutputLog,
     pub dialogs: Vec<ModalDialog>,
@@ -570,7 +571,7 @@ impl Editor {
             unseen_acts: None,
             unseen_deletions: Vec::new(),
             taken_back: 0,
-            selection: RowSelection::default(),
+            selection: Selected::default(),
             form: FormState::default(),
             output: OutputLog::default(),
             dialogs: Vec::new(),
@@ -705,7 +706,7 @@ impl Editor {
         self.watcher = Some(watcher);
         self.search = SearchBox::default();
         self.lists = ListPanel::default();
-        self.selection = RowSelection::default();
+        self.selection = Selected::default();
         self.form = FormState::default();
         self.views = EditorViews::default();
         self.start.failed = None;
@@ -747,6 +748,7 @@ impl Editor {
     }
 
     fn let_go(&mut self) {
+        self.tell_kept_nodes();
         self.save_settings();
         self.play.running = None;
         self.views.close();
@@ -821,7 +823,7 @@ impl Editor {
     pub(crate) fn viewpoint(&self) -> EditViewpoint {
         EditViewpoint {
             page: self.tabs.in_front().cloned(),
-            selection: self.selection.clone(),
+            selection: RowSelection::clone(&self.selection),
             camera: self.views.camera_state(),
         }
     }
@@ -832,10 +834,7 @@ impl Editor {
             return self.viewpoint();
         }
         let (page, selection) = match self.tabs.showing_scene(bundle) {
-            Some((page, selection, version)) => {
-                let now = self.selected_now(selection.clone(), version);
-                (Some(page.clone()), now)
-            }
+            Some((page, selection)) => (Some(page.clone()), selection.clone()),
             None => {
                 let files = self.project.as_ref().map(|project| &project.files);
                 let page = files.and_then(|files| EditorPage::of_file(files, bundle));
@@ -935,7 +934,7 @@ impl Editor {
         }
         self.close_gone_pages();
         self.show_where_made(&applied);
-        self.select_as_of(applied.viewpoint.selection, applied.selected_in);
+        self.select(applied.viewpoint.selection);
         self.views.restore_camera(applied.viewpoint.camera);
         self.show_in_front(applied.changed);
     }
@@ -992,10 +991,6 @@ impl Editor {
             }
             None => self.warn(travel.cannot),
         }
-    }
-
-    pub fn select(&mut self, selection: RowSelection) {
-        self.selection = selection;
     }
 
     pub(crate) fn open_media(&mut self, path: &str) {
@@ -1280,7 +1275,7 @@ impl Editor {
             && self.selection.parts.is_empty()
             && self.selection.keys == selected.keys
         {
-            self.select_as_of(selected.clone(), None);
+            self.select(selected.clone());
         }
         let project = self.project.as_ref();
         for moves in project.map_or_else(Vec::new, |project| refused.moves(project)) {

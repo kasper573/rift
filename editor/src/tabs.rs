@@ -22,7 +22,7 @@ use crate::app::Editor;
 use crate::icons::{self, KindIcon};
 use crate::lists::{self, EditorList};
 use crate::names::title_of_file;
-use crate::project::{ProjectFiles, RowSelection, SceneVersion};
+use crate::project::{ProjectFiles, RowSelection};
 use crate::rules;
 use crate::user::RememberedGame;
 
@@ -381,15 +381,12 @@ pub struct PageTab {
 struct PageStop {
     page: EditorPage,
     selection: RowSelection,
-    /// The version of their scene the parts selected are of, once the page was left.
-    selected_in: Option<SceneVersion>,
 }
 
 impl PageStop {
     fn at(page: EditorPage) -> PageStop {
         PageStop {
             selection: page.selection(),
-            selected_in: None,
             page,
         }
     }
@@ -448,15 +445,12 @@ impl PageTabs {
     }
 
     /// The page of the scene at `bundle` that a tab shows, or showed before the one it shows, with
-    /// what was selected on it last and the version of the scene that is of.
-    pub(crate) fn showing_scene(
-        &self,
-        bundle: &str,
-    ) -> Option<(&EditorPage, &RowSelection, Option<SceneVersion>)> {
+    /// what was selected on it last.
+    pub(crate) fn showing_scene(&self, bundle: &str) -> Option<(&EditorPage, &RowSelection)> {
         let shown = self.tabs.iter().map(|tab| &tab.shown);
         let left = self.tabs.iter().filter_map(|tab| tab.before.as_ref());
         let stop = (shown.chain(left)).find(|stop| stop.page.scene() == Some(bundle))?;
-        Some((&stop.page, &stop.selection, stop.selected_in))
+        Some((&stop.page, &stop.selection))
     }
 
     /// The page the tab in front showed before the one it shows, which that one was opened from.
@@ -664,10 +658,8 @@ impl Editor {
 
     /// Keeps what is selected on the page in front, for when its tab is in front again.
     fn leave_page(&mut self) {
-        let selected_in = self.selected_in();
         if let Some(tab) = self.tabs.tabs.get_mut(self.tabs.front) {
-            tab.shown.selection = self.selection.clone();
-            tab.shown.selected_in = selected_in;
+            tab.shown.selection = RowSelection::clone(&self.selection);
         }
     }
 
@@ -675,10 +667,8 @@ impl Editor {
     pub(crate) fn arrive(&mut self) {
         self.form.landing.leave();
         let front = self.tabs.tabs.get(self.tabs.front);
-        let (selection, selected_in) = front
-            .map(|tab| (tab.shown.selection.clone(), tab.shown.selected_in))
-            .unwrap_or_default();
-        self.select_as_of(selection, selected_in);
+        let selected = front.map(|tab| tab.shown.selection.clone());
+        self.select(selected.unwrap_or_default());
         lists::follow_page(self);
     }
 }

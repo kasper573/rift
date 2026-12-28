@@ -314,7 +314,7 @@ pub(super) fn delete(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) 
         && let WorkedBy::Node { node, .. } = &worked.by
         && let Some(node) = nodes::place_in_files(editor, node)
     {
-        nodes::select(editor, &frame.bundle, vec![node]);
+        editor.select_nodes(&frame.bundle, vec![node]);
     }
     true
 }

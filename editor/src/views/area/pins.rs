@@ -410,7 +410,7 @@ fn go_to_warp(editor: &mut Editor, file: &str, pointer: &str) {
     editor.open_row(&table, &key);
     if scene_kept_in(file).is_some() {
         let node = scene_graph::node_pointer(pointer);
-        nodes::select(editor, &key, vec![node]);
+        editor.select_nodes(&key, vec![node]);
     }
 }
 

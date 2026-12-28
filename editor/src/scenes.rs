@@ -337,7 +337,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             }
         }
         SceneStep::Part { table, key, nodes } => {
-            editor.select(RowSelection::parts(table, key, nodes.clone()));
+            select_parts(editor, table, key, nodes);
             editor.open_page(EditorPage::for_row(table, key));
         }
         SceneStep::Row { table, key } => {
@@ -448,7 +448,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         SceneStep::Screenshot(_) => {}
         SceneStep::Select(rows) => {
             if let Some((table, key)) = scene_in_front(editor) {
-                editor.select(RowSelection::parts(table, &key, rows.clone()));
+                select_parts(editor, table, &key, rows);
             }
         }
         SceneStep::Drag { rows, dx, dy } => {
@@ -534,5 +534,13 @@ fn body_step(editor: &mut Editor, step: &BodyStep) {
         }
         BodyStep::Item(item) => view.tried = Some(Tried::Item(item.clone())),
         BodyStep::Rider => view.tried = Some(Tried::Rider),
+    }
+}
+
+fn select_parts(editor: &mut Editor, table: &str, key: &str, parts: &[String]) {
+    if matches!(table, AreaDef::TABLE | GroupDef::TABLE) {
+        editor.select_nodes(key, parts.to_vec());
+    } else {
+        editor.select(RowSelection::parts(table, key, parts.to_vec()));
     }
 }

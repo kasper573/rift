@@ -27,7 +27,7 @@ pub use edit::{NodesChanged, SceneChanges, SceneEdit, node_at, path_of, pointer_
 pub use held::{HeldNode, HeldPlace, HeldValue, Unplaced};
 pub use ids::NodeId;
 pub use index::NodeGrid;
-pub use matched::NodesMatched;
+pub use matched::{NodeTold, NodesMatched};
 
 pub struct SceneDoc {
     bundle: SceneBundle,

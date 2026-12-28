@@ -760,7 +760,11 @@ fn group_card(
         Some(GroupAction::SaveForReuse) => {
             super::run_action(editor, snapshot, super::AreaAction::SaveForReuse);
         }
-        Some(GroupAction::Ungroup) => scene_tree::ungroup(editor, &bundle, &[pointer.to_owned()]),
+        Some(GroupAction::Ungroup) => {
+            if let Some(group) = snapshot.in_files(editor, pointer) {
+                scene_tree::ungroup(editor, &bundle, &[group]);
+            }
+        }
         None => {}
     }
 }
@@ -914,7 +918,7 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
     }
     if group {
         let ids = super::AreaSnapshot::for_view(editor, view_key)
-            .map(|snapshot| scene_tree::selected_ids(&snapshot, &editor.selection))
+            .map(|snapshot| snapshot.selected_in_order(editor))
             .unwrap_or_default();
         editor.views.area.view_mut(view_key).scene.queued =
             Some(scene_tree::SceneAction::Group(ids));

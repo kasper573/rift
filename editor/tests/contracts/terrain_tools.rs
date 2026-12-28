@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use editor::app::Editor;
-use editor::project::RowSelection;
 use editor::project::watch::FolderChange;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::views::area::brush::{
@@ -11,7 +10,6 @@ use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind};
 use editor::views::area::liquid::{Flood, OpenSides};
 use editor::views::area::{catalogue, contours, nodes, view_key};
-use engine::core::content::ContentFile;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, TileKey};
 use engine::core::math::Pos;
 use engine::core::units::{Degrees, Meters};
@@ -356,8 +354,7 @@ fn undoing_a_stroke_laid_out_of_sight_selects_what_was_selected_on_its_page() {
     let mut window = Window::new(1600.0);
     let stage = window.told(&mut editor).stage.expect("the stage is told");
     raise_from(&mut editor, &mut window, stage.rect.center());
-    let selected = |node: &str| RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
-    editor.selection = selected("/1");
+    editor.select_nodes(&area(), vec!["/1".to_owned()]);
 
     editor.open_page(EditorPage::Help);
     let removed = nodes::change_scene(&mut editor, &area(), |scene| {
@@ -379,8 +376,8 @@ fn undoing_a_stroke_laid_out_of_sight_selects_what_was_selected_on_its_page() {
         Some(EditorPage::Area { key: area() })
     );
     assert_eq!(
-        editor.selection,
-        selected("/0"),
+        editor.selection.parts,
+        ["/0"],
         "the stone selected is the first now"
     );
 }

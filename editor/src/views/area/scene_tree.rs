@@ -32,7 +32,7 @@ use crate::doc::SceneDoc;
 use crate::icons::{self, KindIcon};
 use crate::keymap::EditorKey;
 use crate::picker::Dragged;
-use crate::project::{ContentEdit, Project, RowSelection, scene_file};
+use crate::project::{ContentEdit, Project, SceneVersion, scene_file};
 use crate::scene_graph;
 use crate::tree::{self, DropAt, Eye, ToggleState, TreeDrop, TreeRow, TreeSource};
 use crate::widgets;
@@ -177,6 +177,14 @@ struct Gathered {
     hours: Option<String>,
 }
 
+impl SceneKept {
+    /// The rows of `version` of the scene, where that is the one listed last.
+    pub(crate) fn outline_of(&self, version: SceneVersion) -> Option<&Outline> {
+        let kept = self.outline.as_ref().filter(|kept| kept.of == version);
+        kept.map(|kept| &*kept.outline)
+    }
+}
+
 impl GatheredFrom {
     fn is_of(&self, source: &SceneSource) -> bool {
         let by_sky = self.by_sky.as_ref().map(Arc::as_ptr);
@@ -189,6 +197,7 @@ impl GatheredFrom {
 
 /// The rows of the scene `doc` reads, neighbours of one kind folded where `folds`.
 struct KeptOutline {
+    of: SceneVersion,
     doc: Arc<SceneDoc>,
     folds: bool,
     outline: Arc<Outline>,
@@ -208,6 +217,7 @@ impl KeptOutline {
             _ => Arc::new(Outline::of(snapshot.nodes(), reader, folds)),
         };
         KeptOutline {
+            of: snapshot.version,
             doc: doc.clone(),
             folds,
             outline,
@@ -236,7 +246,7 @@ impl<'a> SceneSource<'a> {
     pub fn new(
         project: &Project,
         snapshot: &'a AreaSnapshot,
-        selection: &RowSelection,
+        selected: &[String],
         filter: &str,
         kept: &mut SceneKept,
         can_paste: bool,
@@ -274,8 +284,8 @@ impl<'a> SceneSource<'a> {
             read_only: project.read_only.clone(),
             can_paste,
         };
-        for id in selected_ids(snapshot, selection) {
-            let mut parent = source.parent(&id);
+        for id in selected {
+            let mut parent = source.parent(id);
             while !parent.is_empty() {
                 let above = source.parent(&parent);
                 source.holding.insert(parent);
@@ -292,6 +302,11 @@ impl<'a> SceneSource<'a> {
             source.narrowed = Some(narrowed);
         }
         source
+    }
+
+    /// The rows of `open`, each fold by the member that leads it now, whichever it was opened by.
+    pub(super) fn open_now(&self, open: &BTreeSet<String>) -> BTreeSet<String> {
+        open.iter().map(|row| self.outline.fold_now(row)).collect()
     }
 
     /// The nodes the rows `ids` stand for, in the order given, each once.
@@ -1117,20 +1132,6 @@ impl TreeSource for SceneSource<'_> {
 pub(crate) const GROUND_STAYS: &str =
     "The ground isn't moved, renamed or deleted: paint it with its card";
 
-/// The rows the editor's selection names in the tree of `snapshot`.
-pub(crate) fn selected_ids(snapshot: &AreaSnapshot, selection: &RowSelection) -> Vec<String> {
-    match selection.keys.first() {
-        Some(key) if *key == snapshot.bundle => selection.parts.clone(),
-        _ => Vec::new(),
-    }
-}
-
-/// The selection the nodes `ids` of the scene of `snapshot` make.
-pub(crate) fn selection_of(snapshot: &AreaSnapshot, ids: &[String]) -> RowSelection {
-    let table = table_of(&snapshot.bundle).unwrap_or_default();
-    RowSelection::parts(table, &snapshot.bundle, ids.to_vec())
-}
-
 /// Problems the loader found in the scene, on the rows of the nodes they're in and on every
 /// folder above, which counts them; a copy also carries its saved group's own.
 fn problems(project: &Project, snapshot: &AreaSnapshot) -> HashMap<String, String> {
@@ -1200,8 +1201,12 @@ fn owning_bundle(file: &str) -> Option<String> {
     None
 }
 
-/// Hides the nodes `ids` of `bundle`'s scene, or shows them when all of them are hidden already.
+/// Hides the nodes `ids` of `bundle`'s scene, by where the files have them, or shows them when all of
+/// them are hidden already.
 pub fn toggle_hidden(editor: &mut Editor, bundle: &str, ids: &[String]) {
+    if !editor.keeps_places_as_filed(bundle) {
+        return;
+    }
     editor.remember(|game| {
         let rows = &mut game.scene_rows.entry(bundle.to_owned()).or_default().hidden;
         let all_hidden = ids.iter().all(|id| rows.contains(id));
@@ -1240,6 +1245,7 @@ pub fn group(
     ids: &[String],
 ) -> Option<(String, String)> {
     let bundle = snapshot.bundle.clone();
+    let ids = &snapshot.all_in_files(editor, ids)?;
     let mut made = None;
     let mut step = String::new();
     nodes::change_scene(editor, &bundle, |scene| {
@@ -1251,7 +1257,7 @@ pub fn group(
         Some(step.clone())
     });
     let folder = made?;
-    nodes::select(editor, &bundle, vec![folder.clone()]);
+    editor.select_nodes(&bundle, vec![folder.clone()]);
     Some((folder, step))
 }
 
@@ -1259,7 +1265,7 @@ fn group_step(count: usize, label: &str) -> String {
     format!("{} grouped into {label}", words::counted(count, "thing"))
 }
 
-/// Names the folder a grouping just made, folded into the grouping's own step.
+/// Names the folder a grouping made, folded into the grouping's own step where that is the last.
 pub fn rename_grouped(
     editor: &mut Editor,
     snapshot: &AreaSnapshot,
@@ -1267,9 +1273,19 @@ pub fn rename_grouped(
     typed: &str,
     step: &str,
 ) {
+    let last = editor.project.as_ref().and_then(|project| {
+        let nothing_undone = project.history.redo_step().is_none();
+        project.history.undo_step().filter(|_| nothing_undone)
+    });
+    if last.is_none_or(|last| last.label != step) {
+        rename(editor, snapshot, id, typed);
+        return;
+    }
     let typed = typed.trim();
     let bundle = snapshot.bundle.clone();
-    let pointer = id.to_owned();
+    let Some(pointer) = snapshot.in_files(editor, id) else {
+        return;
+    };
     let Some(mut edit) = nodes::scene_edit(editor, &bundle, |scene| {
         let (folder, index) = nodes::place_of(&pointer)?;
         let siblings = nodes::children_in(scene, folder)?;
@@ -1293,10 +1309,10 @@ pub fn rename_grouped(
     editor.apply(edit);
 }
 
-/// Takes the folders `ids` away, what each held taking its place, as one step.
+/// Takes the folders `ids` away, by where the files have them, what each held taking its place, as one
+/// step.
 pub fn ungroup(editor: &mut Editor, bundle: &str, ids: &[String]) {
     let pointers = ids.to_vec();
-    let mut remap = Remap::new();
     let Some(reader) = editor.reader() else {
         return;
     };
@@ -1311,19 +1327,9 @@ pub fn ungroup(editor: &mut Editor, bundle: &str, ids: &[String]) {
         if labels.is_empty() {
             return None;
         }
-        let ((), moved) = nodes::restructure(scene, |tree| tree.ungroup(&pointers));
-        remap = moved;
+        nodes::restructure(scene, |tree| tree.ungroup(&pointers));
         Some(format!("{} ungrouped", words::join_and(&labels)))
     });
-    let selected: Vec<String> = editor
-        .selection
-        .parts
-        .iter()
-        .filter_map(|part| nodes::remapped(&remap, part))
-        .collect();
-    if editor.selection.keys.first().map(String::as_str) == Some(bundle) {
-        editor.selection.parts = selected;
-    }
 }
 
 const NEW_GROUP: &str = "New group";
@@ -1343,6 +1349,24 @@ pub fn move_rows(
         DropAt::Before(id) => Landing::Before(id.clone()),
         DropAt::After(id) => Landing::After(id.clone()),
     };
+    let in_files = |id: &str| {
+        snapshot
+            .in_files(editor, id)
+            .ok_or("It isn't there any more")
+    };
+    let landing = match landing {
+        Landing::First | Landing::End => landing,
+        Landing::Before(id) => Landing::Before(in_files(&id)?),
+        Landing::After(id) => Landing::After(in_files(&id)?),
+    };
+    let folder_in_files = match folder {
+        "" => String::new(),
+        folder => in_files(folder)?,
+    };
+    let moved: Vec<String> = ids
+        .iter()
+        .map(|id| in_files(id))
+        .collect::<Result<_, _>>()?;
     let (reader, names) = (snapshot.reader.clone(), snapshot.names.clone());
     let into_label = match folder {
         "" => "the top level".to_owned(),
@@ -1357,15 +1381,16 @@ pub fn move_rows(
     let way = if stays { "within" } else { "into" };
     let mut landed = Vec::new();
     let applied = nodes::change_scene(editor, &snapshot.bundle, |scene| {
-        let what = shapes::nodes_label(scene, ids, reader.as_ref(), names.as_ref())?;
-        let (moved, _) = nodes::restructure(scene, |tree| tree.move_nodes(ids, folder, &landing));
-        landed = moved?;
+        let what = shapes::nodes_label(scene, &moved, reader.as_ref(), names.as_ref())?;
+        let move_nodes =
+            |tree: &mut nodes::SceneTree| tree.move_nodes(&moved, &folder_in_files, &landing);
+        landed = nodes::restructure(scene, move_nodes).0?;
         Some(format!("{what} moved {way} {into_label}"))
     });
     if !applied {
         return Err("Nothing moved".to_owned());
     }
-    editor.selection = selection_of(snapshot, &landed);
+    editor.select_nodes(&snapshot.bundle, landed);
     Ok(())
 }
 
@@ -1399,7 +1424,8 @@ pub fn copy_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String]) {
     let bundle = snapshot.bundle.clone();
     let read = nodes::bundle_of(editor, &bundle);
     let scene = read.as_ref().map_or(&[][..], nodes::SceneBundle::nodes);
-    let copied: Vec<SceneNode> = topmost(ids)
+    let ids = snapshot.all_in_files(editor, ids);
+    let copied: Vec<SceneNode> = topmost(&ids.unwrap_or_default())
         .iter()
         .filter_map(|pointer| nodes::node(scene, pointer).cloned())
         .collect();
@@ -1437,7 +1463,10 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
         return;
     }
     let bundle = snapshot.bundle.clone();
-    let pointers = topmost(ids);
+    let Some(ids) = snapshot.all_in_files(editor, ids) else {
+        return;
+    };
+    let pointers = topmost(&ids);
     let (reader, names) = (snapshot.reader.clone(), snapshot.names.clone());
     let mut taken: HashSet<String> = snapshot.object_names();
     let mut made = Vec::new();
@@ -1452,7 +1481,7 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
         Some(format!("{what} duplicated"))
     });
     if applied {
-        nodes::select(editor, &bundle, made);
+        editor.select_nodes(&bundle, made);
     }
 }
 
@@ -1482,7 +1511,10 @@ pub fn delete_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String])
         return;
     }
     let bundle = snapshot.bundle.clone();
-    let pointers = topmost(ids);
+    let Some(ids) = snapshot.all_in_files(editor, ids) else {
+        return;
+    };
+    let pointers = topmost(&ids);
     let (reader, names) = (snapshot.reader.clone(), snapshot.names.clone());
     let Some(edit) = nodes::scene_edit(editor, &bundle, |scene| {
         let mut modules = 0;
@@ -1512,7 +1544,7 @@ pub fn delete_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String])
         return;
     };
     if editor.apply(edit) {
-        editor.selection.parts.clear();
+        editor.unselect_parts();
     }
 }
 
@@ -1527,7 +1559,9 @@ pub(crate) fn reorder_rows(
         return;
     }
     let bundle = snapshot.bundle.clone();
-    let pointers = ids.to_vec();
+    let Some(pointers) = snapshot.all_in_files(editor, ids) else {
+        return;
+    };
     let mut remap = Remap::new();
     let (reader, names) = (snapshot.reader.clone(), snapshot.names.clone());
     let applied = nodes::change_scene(editor, &bundle, |scene| {
@@ -1550,7 +1584,7 @@ pub(crate) fn reorder_rows(
             .iter()
             .filter_map(|pointer| nodes::remapped(&remap, pointer))
             .collect();
-        nodes::select(editor, &bundle, parts);
+        editor.select_nodes(&bundle, parts);
     }
 }
 
@@ -1566,7 +1600,9 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
         return;
     }
     let bundle = snapshot.bundle.clone();
-    let pointer = id.to_owned();
+    let Some(pointer) = snapshot.in_files(editor, id) else {
+        return;
+    };
     let mut refused = None;
     let edit = nodes::scene_edit(editor, &bundle, |scene| {
         let (folder, index) = nodes::place_of(&pointer)?;

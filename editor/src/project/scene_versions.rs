@@ -1,8 +1,7 @@
 //! What led each scene from one version to another: what is known of a node by where it stood in one
 //! version of its scene is found by it in every other, however the scene came there.
 
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
 use engine::core::content::{ContentFile, ContentScope, FolderReader};
@@ -12,11 +11,11 @@ use engine::systems::area::AreaDef;
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::scene::SceneNode;
 
-use super::ProjectFiles;
 use super::files::FileStamp;
 use super::scene_files::scene_file;
+use super::{Project, ProjectFiles};
 use crate::doc::ops::NodePath;
-use crate::doc::{NodesChanged, NodesMatched};
+use crate::doc::{NodeTold, NodesChanged, NodesMatched};
 use crate::pools::{PooledWork, drop_in_background};
 
 /// A version of a scene: a scene taken back to what it was is of the version it was of.
@@ -77,6 +76,20 @@ impl NodesLed {
     }
 }
 
+impl Made {
+    fn by(of: SceneVersion, nodes: NodesLed) -> Made {
+        Made {
+            of,
+            nodes,
+            taken_back: OnceLock::new(),
+        }
+    }
+
+    fn taken_back(&self) -> &NodesLed {
+        self.taken_back.get_or_init(|| self.nodes.taken_back())
+    }
+}
+
 impl ProjectFiles {
     /// The version of the scene of `bundle` these files hold.
     pub fn scene_version(&self, bundle: &str) -> Option<SceneVersion> {
@@ -84,21 +97,18 @@ impl ProjectFiles {
     }
 }
 
-/// Every version edits led to, each by the one it was made of.
+/// Every version told of, whatever order they were told in: every two that something leads between are
+/// of one tree.
 #[derive(Default)]
 pub(super) struct SceneVersions {
-    origins: HashMap<SceneVersion, Origin>,
+    /// Each with what led to it, none for the one its tree began with.
+    made: HashMap<SceneVersion, Option<Made>>,
     /// The scenes something else than an edit of their nodes wrote, by their bundles, until every
     /// version of each is matched with the one before it.
     matching: HashMap<String, SceneMatching>,
 }
 
-struct Origin {
-    /// How many edits made it of one no edit led to.
-    depth: usize,
-    made: Option<Made>,
-}
-
+/// What led to a version from another.
 struct Made {
     of: SceneVersion,
     nodes: NodesLed,
@@ -115,7 +125,11 @@ struct SceneMatching {
     /// The last version that read, unless the job under way has it.
     last: Option<(SceneVersion, SceneFrom)>,
     under_way: Option<WorkTask<MatchEnded>>,
-    waiting: VecDeque<SceneSide>,
+    /// Those to be matched next, each with what it is matched from where an edit led there from the one
+    /// before.
+    waiting: VecDeque<(Option<SceneSide>, SceneSide)>,
+    /// The version last told of.
+    newest: SceneVersion,
 }
 
 enum SceneFrom {
@@ -124,9 +138,10 @@ enum SceneFrom {
     Read(SceneNodes),
 }
 
-struct SceneNodes {
-    nodes: Arc<Vec<SceneNode>>,
-    scope: ContentScope,
+/// The nodes of a scene, their ids among `scope`'s paths.
+pub(crate) struct SceneNodes {
+    pub nodes: Arc<Vec<SceneNode>>,
+    pub scope: ContentScope,
 }
 
 struct MatchEnded {
@@ -134,56 +149,99 @@ struct MatchEnded {
     led: Option<(SceneVersion, SceneVersion, NodesLed)>,
 }
 
+/// The nodes remembered of a scene, each by the place it is remembered at: where those it still has
+/// stand in the version they were looked for in, none where that doesn't read.
+pub(crate) type NodesFound = (SceneVersion, Option<HashMap<NodePath, NodePath>>);
+
 static MATCHING: PooledWork = PooledWork::behind("Matching a scene's nodes", WorkStep::Loading);
+
+impl Project {
+    /// The nodes of `bundle`'s scene, where something read it since it was last written.
+    pub(crate) fn nodes_held(&self, bundle: &str) -> Option<SceneNodes> {
+        held_nodes(&self.holding_reader(), bundle)
+    }
+
+    /// Finds, off the frame, those that `told` tells of among the nodes of `bundle`'s scene.
+    pub(crate) fn find_nodes(
+        &self,
+        bundle: &str,
+        told: BTreeMap<NodePath, NodeTold>,
+    ) -> Option<WorkTask<NodesFound>> {
+        let version = self.files.scene_version(bundle)?;
+        let (reader, bundle) = (self.holding_reader(), bundle.to_owned());
+        Some(MATCHING.work_out(&self.work, move |_| {
+            let found = read_nodes(&reader, &bundle)
+                .map(|scene| NodeTold::find(&told, (&scene.nodes, &scene.scope)));
+            (version, found)
+        }))
+    }
+}
 
 impl SceneVersions {
     /// Takes in that `nodes` were changed in a scene of the version `was`, which made it `now`. A
-    /// version known already is one the scene came back to.
+    /// version something leads to from `was` already is one the scene came back to.
     pub fn led(&mut self, was: SceneVersion, now: SceneVersion, nodes: NodesLed) {
-        let unmade = || Origin {
-            depth: 0,
-            made: None,
-        };
-        let depth = self.origins.entry(was).or_insert_with(unmade).depth + 1;
-        if let Entry::Vacant(unknown) = self.origins.entry(now) {
-            let made = Made {
-                of: was,
-                nodes,
-                taken_back: OnceLock::new(),
-            };
-            unknown.insert(Origin {
-                depth,
-                made: Some(made),
+        self.made.entry(was).or_default();
+        if self.made.contains_key(&now) && self.meeting(was, now).is_some() {
+            return;
+        }
+        // What was told to lead to `now` is told to lead from it, so that `was` can.
+        let mut next = Some((now, Made::by(was, nodes)));
+        while let Some((version, made)) = next.take() {
+            let before = self.made.insert(version, Some(made)).flatten();
+            next = before.map(|before| {
+                let back = before.taken_back().clone();
+                let taken_back = OnceLock::from(before.nodes);
+                let made = Made {
+                    of: version,
+                    nodes: back,
+                    taken_back,
+                };
+                (before.of, made)
             });
         }
     }
 
     pub fn between(&self, was: SceneVersion, now: SceneVersion) -> NodesSince {
-        let (mut from, mut to) = (was, now);
-        let (mut back, mut on) = (Vec::new(), Vec::new());
-        let depth =
-            |version: &SceneVersion| self.origins.get(version).map_or(0, |origin| origin.depth);
-        while from != to {
-            let goes_back = depth(&from) >= depth(&to);
-            let left = if goes_back { from } else { to };
-            let origin = self.origins.get(&left);
-            let Some(made) = origin.and_then(|origin| origin.made.as_ref()) else {
-                return NodesSince::Unknown;
-            };
-            if goes_back {
-                let taken_back = made.taken_back.get_or_init(|| made.nodes.taken_back());
-                back.push(taken_back.clone());
-                from = made.of;
-            } else {
-                on.push(made.nodes.clone());
-                to = made.of;
-            }
-        }
-        if back.is_empty() && on.is_empty() {
+        if was == now {
             return NodesSince::Same;
         }
-        back.extend(on.into_iter().rev());
-        NodesSince::Changed(back)
+        let Some([back, on]) = self.meeting(was, now) else {
+            return NodesSince::Unknown;
+        };
+        let back = back.into_iter().map(|made| made.taken_back().clone());
+        let on = on.into_iter().rev().map(|made| made.nodes.clone());
+        NodesSince::Changed(back.chain(on).collect())
+    }
+
+    /// What led to each of the two versions from the nearest that both come of, the last first. None
+    /// where they come of none.
+    fn meeting(&self, was: SceneVersion, now: SceneVersion) -> Option<[Vec<&Made>; 2]> {
+        let mut met = [was, now].map(|version| HashMap::from([(version, 0)]));
+        let mut next = [Some(was), Some(now)];
+        let mut led: [Vec<&Made>; 2] = [Vec::new(), Vec::new()];
+        if was == now {
+            return Some(led);
+        }
+        // Either is gone back from by turns, so that two near each other are found near, however much
+        // led to both.
+        while next.iter().any(Option::is_some) {
+            for (side, other) in [(0, 1), (1, 0)] {
+                let made = next[side].and_then(|version| self.made.get(&version)?.as_ref());
+                let Some(made) = made else {
+                    next[side] = None;
+                    continue;
+                };
+                led[side].push(made);
+                if let Some(&steps) = met[other].get(&made.of) {
+                    led[other].truncate(steps);
+                    return Some(led);
+                }
+                met[side].insert(made.of, led[side].len());
+                next[side] = Some(made.of);
+            }
+        }
+        None
     }
 
     /// Whether which nodes of the scene of `bundle` are which is still to be found.
@@ -196,11 +254,14 @@ impl SceneVersions {
     pub fn match_nodes(&mut self, work: &Work, bundle: &str, was: SceneSide, now: SceneSide) {
         let matching = self.matching.entry(bundle.to_owned());
         let matching = matching.or_insert_with(|| SceneMatching {
-            last: Some((was.version, SceneFrom::Held(was.reader))),
+            last: Some((was.version, SceneFrom::Held(was.reader.clone()))),
             under_way: None,
             waiting: VecDeque::new(),
+            newest: was.version,
         });
-        matching.waiting.push_back(now);
+        let edited = matching.newest != was.version;
+        matching.newest = now.version;
+        matching.waiting.push_back((edited.then_some(was), now));
         matching.go_on(work, bundle);
     }
 
@@ -247,9 +308,10 @@ impl SceneMatching {
         if self.under_way.is_some() || self.waiting.is_empty() {
             return;
         }
-        let Some((last, now)) = self.last.take().zip(self.waiting.pop_front()) else {
+        let Some((last, (edited, now))) = self.last.take().zip(self.waiting.pop_front()) else {
             return;
         };
+        let last = edited.map_or(last, |was| (was.version, SceneFrom::Held(was.reader)));
         let bundle = bundle.to_owned();
         self.under_way = Some(MATCHING.work_out(work, move |_| matched(&bundle, last, now)));
     }

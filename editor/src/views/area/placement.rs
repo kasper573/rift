@@ -303,7 +303,7 @@ fn stand_alone(editor: &mut Editor, frame: &AreaSnapshot, node: &HeldNode) {
         Some(format!("{name} stands alone"))
     });
     if applied {
-        nodes::select(editor, &bundle, vec![node]);
+        editor.select_nodes(&bundle, vec![node]);
     }
 }
 

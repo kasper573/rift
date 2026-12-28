@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use ui::egui;
 
 use editor::app::Editor;
-use editor::project::RowSelection;
 use editor::row_form;
 use editor::views::area::nodes;
 use editor::views::area::{inspect, view_key};
@@ -381,7 +380,7 @@ fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one
     let mut editor = support::open(game, &scratch);
     let bank = path("area", "bank");
     editor.views.area.ensure_view(&bank);
-    editor.selection = RowSelection::parts("area", &bank, vec!["/0".to_owned()]);
+    editor.select_nodes(&bank, vec!["/0".to_owned()]);
     let mut frames = Frames::new(egui::vec2(480.0, 2400.0));
     let mut panel = |editor: &mut Editor, events: Vec<egui::Event>| {
         support::settled(editor);

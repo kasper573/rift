@@ -1044,7 +1044,7 @@ fn an_edit_moves_a_mark_on_the_frame_its_stage_shows_it() {
     let mut x = 8.0;
     for is_selected in [false, true] {
         let selected = is_selected.then(|| node.clone());
-        nodes::select(&mut editor, &area(), selected.into_iter().collect());
+        editor.select_nodes(&area(), selected.into_iter().collect());
         support::settle(&mut editor, |editor| {
             support::area_frames(&mut frames, editor, &area(), Vec::new());
         });

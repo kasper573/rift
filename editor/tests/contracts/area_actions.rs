@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use bevy::ecs::world::World;
 use bevy::math::Vec3;
 use editor::app::Editor;
-use editor::project::RowSelection;
 use editor::shown::{ShownList, ShownListRow};
 use editor::tabs::{EditorPage, TabsClosed};
 use editor::views::area::area_places::{self, AreaWarp};
@@ -69,7 +68,7 @@ fn doors(editor: &Editor) -> Vec<(Option<String>, Vec<Ring>)> {
 }
 
 fn duplicate(editor: &mut Editor, rows: Vec<String>) {
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), rows);
+    editor.select_nodes(&area(), rows);
     let snapshot = support::shown(editor, &area());
     run_action(editor, &snapshot, AreaAction::Duplicate);
 }
@@ -212,7 +211,7 @@ fn the_door_back_lays_a_doors_missing_end_again_beside_where_it_arrives() {
     assert!(support::lay(&mut editor, &area(), &warp, leads, &here));
 
     let far = support::shown(&mut editor, &hall);
-    nodes::select(&mut editor, &hall, vec!["/0".to_owned()]);
+    editor.select_nodes(&hall, vec!["/0".to_owned()]);
     run_action(&mut editor, &far, AreaAction::Delete);
     support::files(&mut editor);
     assert!(
@@ -583,7 +582,7 @@ fn what_is_placed_does_stands_once_on_its_card() {
         ("/1", "When entered"),
         ("/2", "When round"),
     ] {
-        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
+        editor.select_nodes(&area(), vec![node.to_owned()]);
         let drawn = window.frame(&mut editor, Vec::new());
         let times = |text: &str| {
             let shown = drawn.0.iter().filter(|(shown, _)| shown.starts_with(text));
@@ -638,7 +637,7 @@ fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(game, &scratch);
     editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let mut window = support::Window::tall();
     support::shown(&mut editor, &area());
     let list = "/waves/rounds";
@@ -731,7 +730,7 @@ fn what_becomes_of_a_creature_once_it_is_gone_is_picked_and_its_time_typed_besid
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(game, &scratch);
     editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let mut window = support::Window::tall();
     support::shown(&mut editor, &area());
     let respawn = |editor: &mut Editor| scene_file(editor, &scratch)[0].get("respawn").cloned();

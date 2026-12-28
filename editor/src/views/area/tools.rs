@@ -755,7 +755,7 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
         } else if view.catalogue.browse_all {
             view.catalogue.browse_all = false;
         } else if !editor.selection.parts.is_empty() {
-            editor.selection.parts.clear();
+            editor.unselect_parts();
         } else {
             view.leave();
         }
