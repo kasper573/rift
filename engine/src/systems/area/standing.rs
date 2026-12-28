@@ -217,6 +217,13 @@ fn work_of(content: &Content, was: &Content, area: AreaId) -> AreaWork {
     work
 }
 
+/// How many nodes of the scene of `area` were looked into to tell them from those of the scene it was
+/// laid from before: all of them where there was none.
+pub fn nodes_looked_into(content: &Content, area: AreaId) -> usize {
+    let laid = standing(content, area).and_then(|standing| standing.laid.as_ref());
+    laid.map_or(0, |laid| laid.looked_into())
+}
+
 /// The kinds of part of `area` that would stand otherwise had all of it been made just now.
 pub fn stale(content: &Content, area: AreaId, off: &OffFrame) -> Vec<&'static str> {
     loaded(content, area).map_or_else(Vec::new, |area| area.parts.stale(off))

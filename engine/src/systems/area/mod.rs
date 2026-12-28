@@ -113,8 +113,8 @@ pub use snap::SnapSurfaces;
 pub use soundscape::{LaidSoundscape, SoundLoop, SoundingProp};
 pub use standing::{
     Area, AreaWork, Areas, LiquidLying, Obstacle, behind, is_behind, laid, load, loaded,
-    module_index, modules, npcs, objects, placed, residences, shared, stale, standing_again,
-    untold_since, work_since,
+    module_index, modules, nodes_looked_into, npcs, objects, placed, residences, shared, stale,
+    standing_again, untold_since, work_since,
 };
 use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing};
 pub use stood_things::{ActingProp, LitFrom, PropSource, StoodLight, StoodObject};

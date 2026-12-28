@@ -619,3 +619,53 @@ fn edit(game: &mut MemoryFolder, file: &str, change: impl FnOnce(&mut Value)) {
     change(&mut fields);
     *bytes = fields.to_string().into_bytes().into();
 }
+
+/// What an act is called, how many nodes it touches, and what it does to a scene.
+type ActOnScene = (&'static str, usize, fn(&mut Vec<SceneNode>));
+
+/// Whoever edits a scene hands it over with all it left alone the very same, and what follows looks into
+/// the nodes it changed and no others.
+#[test]
+fn an_act_on_a_scene_looks_into_the_nodes_it_touches_alone() {
+    let areas = standing(&with_ground().folder()).map(Worked::opened);
+    let acts: [ActOnScene; 3] = [
+        ("one moved, as it was and as it is", 2, |scene| {
+            let is_thing = |module: &area::AreaModule| matches!(module, area::AreaModule::Thing(_));
+            let mut nodes = scene.iter_mut();
+            let moved = nodes.find(|node| node.as_module().is_some_and(is_thing));
+            let moved = moved.and_then(SceneNode::as_module_mut).expect("a thing");
+            moved.land(|at| at + Offset::new(0.25, 0.0));
+        }),
+        ("the last taken out", 1, |scene| _ = scene.pop()),
+        ("the first standing once more", 1, |scene| {
+            scene.push(scene[0].clone());
+        }),
+    ];
+    for (act, touched, change) in acts {
+        let looked_into = areas.each_ref().map(|area| looked_into_after(area, change));
+        assert_eq!(looked_into, [touched; 3], "{act}");
+    }
+}
+
+/// How many nodes of the yard of `worked` were looked into to follow `change` made of its scene.
+fn looked_into_after(worked: &Worked, change: fn(&mut Vec<SceneNode>)) -> usize {
+    let yard = path("area", YARD);
+    let id = worked.content.by_path::<AreaDef>(&yard).expect("the yard");
+    let mut def = id.get(&worked.content).clone();
+    change(Arc::make_mut(&mut def.scene));
+    let file = scene_file(&yard);
+    let mut files = worked.files.clone();
+    let written = || area::scene::write_nodes(&def.scene);
+    let (written, _) = with_content(ContentScope::of(&worked.content), written);
+    let written = written.expect("a scene").to_string().into_bytes();
+    files.files.insert(file.clone(), written.into());
+    let reader = FolderReader::new(registry(), Arc::new(files));
+    let mut whole = reader.read_named::<AreaDef>(&yard).expect("it reads");
+    whole.read.row = Arc::new(def);
+    let followed = wait_for(|off| {
+        let changed = [file];
+        let followed = reader.following(&worked.content, &changed, vec![whole], |_| None, off);
+        area::standing_again(&followed.content, &[id], off)
+    });
+    area::nodes_looked_into(&followed, id)
+}

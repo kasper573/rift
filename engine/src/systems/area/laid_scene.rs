@@ -78,9 +78,9 @@ impl LaidScene {
             (content, Arc::new(onto)),
             off,
         );
-        let modules = nodes.pointed().flat_map(|(node, pointer)| {
-            let laid = laid_by(&laid, node).map_or(&[][..], |laid| &laid.modules);
-            group::placed_by(node, pointer.clone(), laid.iter().cloned())
+        let modules = nodes.in_order().flat_map(|(key, node)| {
+            let laid = laid_by(&laid, key).map_or(&[][..], |laid| &laid.modules);
+            group::placed_by(key, node.pointer.clone(), laid.iter().cloned())
         });
         LaidScene {
             modules: modules.collect(),
@@ -93,8 +93,8 @@ impl LaidScene {
     /// laid, and then what breaks a rule its node keeps alone.
     pub fn faults(&self) -> (Vec<FlattenError>, Vec<FlattenError>) {
         let (mut errors, mut refused) = (Vec::new(), Vec::new());
-        for (key, pointer) in self.nodes.pointed() {
-            let in_scene = |error: &FlattenError| error.in_scene(pointer);
+        for (key, node) in self.nodes.in_order() {
+            let in_scene = |error: &FlattenError| error.in_scene(&node.pointer);
             if let Some(laid) = laid_by(&self.laid, key) {
                 errors.extend(laid.errors.iter().map(in_scene));
                 refused.extend(laid.refused.iter().map(in_scene));
@@ -114,6 +114,11 @@ impl LaidScene {
     /// What laying it again cost each kind of what a node lays.
     pub fn work(&self) -> &BTreeMap<&'static str, KindWork> {
         self.laid.work()
+    }
+
+    /// How many nodes were looked into to tell them from those laid before.
+    pub fn looked_into(&self) -> usize {
+        self.nodes.looked_into()
     }
 
     /// Every group laid, at any depth.
