@@ -1,7 +1,7 @@
 use std::any::TypeId;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::AddAssign;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use imbl::OrdMap;
 use rayon::prelude::*;
@@ -9,16 +9,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::asking::{Asking, Seen};
-use super::index::{AskIndex, Asks, Mark};
-use super::kinds::Stands;
+use super::index::{AskIndex, Asks, Mark, Marked};
+use super::kinds::{Stands, StoodTo};
 use super::places::Places;
 use super::sums::{PartSums, Summed};
 use super::{
     LazyPart, PartKey, PartKinds, PartScene, PartTally, SceneField, ScenePart, SceneSetting, meet,
 };
+use crate::core::aged::{Aged, AgedHold, Kept};
+use crate::core::budget::Taken;
 use crate::core::content::{Content, ContentAsk};
 use crate::core::math::Rect;
-use crate::core::units::Meters;
+use crate::core::units::{Bytes, Meters};
 use crate::core::work::OffFrame;
 
 /// Where a node comes in the scene: what lies later lies over what lies before. The second number
@@ -96,6 +98,7 @@ pub struct PartSet<S: PartScene> {
     states: Vec<Arc<Stands>>,
     pub(super) sums: PartSums,
     work: BTreeMap<&'static str, KindWork>,
+    to: StoodTo,
 }
 
 struct StoodNode<S: PartScene> {
@@ -113,10 +116,33 @@ impl<S: PartScene> Clone for StoodNode<S> {
 }
 
 impl<S: PartScene> PartSet<S> {
-    /// The set as `edits` leave it, from what stood `before` them: with nothing before, the edits
-    /// are all of the scene. `content` is held for as long as the set is, so it holds no such set.
+    /// The set as `edits` leave it, from what stood `before` them: with nothing before, the edits are
+    /// all of the scene. `content` is held for as long as the set is, so it holds no such set.
     pub fn standing(
         kinds: &'static PartKinds<S>,
+        before: Option<&PartSet<S>>,
+        edits: NodeEdits<S>,
+        handed: (&Content, GivenToParts),
+        off: &OffFrame,
+    ) -> PartSet<S> {
+        PartSet::stood((kinds, StoodTo::BeSeen), before, edits, handed, off)
+    }
+
+    /// As [`PartSet::standing`], with the kinds that stand only where the scene is judged: what stood
+    /// `before` lends what it has of those, so one that was judged itself makes a judgement cost
+    /// what the edits reach.
+    pub fn judged(
+        kinds: &'static PartKinds<S>,
+        before: Option<&PartSet<S>>,
+        edits: NodeEdits<S>,
+        handed: (&Content, GivenToParts),
+        off: &OffFrame,
+    ) -> PartSet<S> {
+        PartSet::stood((kinds, StoodTo::BeJudged), before, edits, handed, off)
+    }
+
+    fn stood(
+        (kinds, to): (&'static PartKinds<S>, StoodTo),
         before: Option<&PartSet<S>>,
         edits: NodeEdits<S>,
         (content, given): (&Content, GivenToParts),
@@ -150,8 +176,8 @@ impl<S: PartScene> PartSet<S> {
             states: Vec::new(),
             marks: Vec::new(),
         };
-        for (turn, (name, kind)) in kinds.each().enumerate() {
-            let was = before.map(|before| before.states[turn].as_ref());
+        for (turn, (name, kind)) in kinds.each(to).enumerate() {
+            let was = before.and_then(|before| Some(before.states.get(turn)?.as_ref()));
             let after = kind.after(was, &changing, &mut sums);
             changing.states.push(after.state);
             changing.marks.push(after.mark);
@@ -166,6 +192,7 @@ impl<S: PartScene> PartSet<S> {
             states,
             sums,
             work,
+            to,
         }
     }
 
@@ -198,12 +225,27 @@ impl<S: PartScene> PartSet<S> {
 
     /// The part at a place, made now where nobody looked there since it last changed.
     pub fn at<C: LazyPart<S>>(&self, at: C::At, off: &OffFrame) -> Arc<C> {
-        self.lazy::<C>().at(at, self.seen(), (&self.content, off))
+        let made = self
+            .lazy::<C>()
+            .made_at(at, self.seen(), (&self.content, off));
+        made.part.clone()
     }
 
     /// The part at a place where it was made already, for a frame to draw what it has.
     pub fn at_hand<C: LazyPart<S>>(&self, at: C::At) -> Option<Arc<C>> {
         self.lazy::<C>().at_hand(at)
+    }
+
+    /// Has the parts at `places` at hand, made now where they aren't, for as long as what this hands
+    /// back lives, however little their pool keeps.
+    pub fn hold<C: LazyPart<S>>(&self, places: &[C::At], off: &OffFrame) -> AgedHold {
+        let lazy = self.lazy::<C>();
+        let hold = lazy.hold(places);
+        let by = (&self.content, off);
+        places
+            .par_iter()
+            .for_each(|&at| _ = lazy.made_at(at, self.seen(), by));
+        hold
     }
 
     /// Each value the parts tell of the whole scene, once and in order.
@@ -243,8 +285,8 @@ impl<S: PartScene> PartSet<S> {
                 .collect(),
         };
         let handed = (&self.content, self.given.clone());
-        let anew = PartSet::standing(self.kinds, None, edits, handed, off);
-        let kinds = self.kinds.each().zip(&self.states);
+        let anew = PartSet::stood((self.kinds, self.to), None, edits, handed, off);
+        let kinds = self.kinds.each(self.to).zip(&self.states);
         kinds
             .filter(|((_, kind), stands)| kind.is_stale(stands.as_ref(), &anew, off))
             .map(|((name, _), _)| name)
@@ -284,6 +326,7 @@ impl<S: PartScene> Clone for PartSet<S> {
             states: self.states.clone(),
             sums: self.sums.clone(),
             work: self.work.clone(),
+            to: self.to,
         }
     }
 }
@@ -371,7 +414,11 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
         for (kind, mark) in changing.marks.iter().enumerate() {
             again.extend(parts.asked.asked_of_own(kind, &mark.nodes));
         }
-        again.extend(changing.changed);
+        match was {
+            Some(_) => again.extend(changing.changed),
+            // The kind didn't stand, though what it is made of may have.
+            None => again.extend(changing.nodes.keys()),
+        }
         let again: Vec<(S::Key, &StoodNode<S>)> = (again.into_iter())
             .filter_map(|key| Some((key, changing.nodes.get(&key)?)))
             .collect();
@@ -520,60 +567,104 @@ struct Putting<'s, S: PartScene> {
     sums: &'s mut PartSums,
 }
 
-/// The parts of a kind that were looked at since they last changed.
-pub(super) struct LazyParts<S: PartScene, C: LazyPart<S>>(Mutex<LookedAt<S, C>>);
+/// The parts of a kind that were looked at since they last changed, as far as their pool keeps them.
+pub(super) struct LazyParts<S: PartScene, C: LazyPart<S>> {
+    kept: Arc<Aged<C::At, MadeAt<C>>>,
+    making: Mutex<Makings<C::At, C>>,
+}
 
-struct LookedAt<S: PartScene, C: LazyPart<S>> {
-    held: OrdMap<C::At, Arc<C>>,
-    asked: AskIndex<C::At>,
+/// The parts being made, each of which whoever else asks for it waits for.
+type Makings<At, C> = BTreeMap<At, Arc<OnceLock<Arc<MadeAt<C>>>>>;
+
+/// A part of a place, and all it asked for.
+pub(super) struct MadeAt<C> {
+    pub part: Arc<C>,
+    pub asks: Asks,
+    bytes: Taken,
+}
+
+impl<C: Send + Sync + 'static> Kept for MadeAt<C> {
+    fn bytes(&self) -> Bytes {
+        self.bytes.bytes()
+    }
 }
 
 impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
     pub fn after(was: Option<&LazyParts<S, C>>, changing: &Changing<S>) -> LazyParts<S, C> {
-        let mut looked_at = match was {
-            None => LookedAt {
-                held: OrdMap::new(),
-                asked: AskIndex::default(),
+        let kept = was.map_or_else(
+            || Aged::new(C::AGES),
+            |was| {
+                let mut marked = Marked::of((changing.content, changing.was), &changing.marks);
+                let stand = was.kept.every().into_iter();
+                let stand = stand.filter(|(_, made)| !marked.meet(&made.asks));
+                // Whatever is made of what was while this is told apart isn't among them.
+                let stand: HashSet<C::At> = stand.map(|(at, _)| at).collect();
+                was.kept.fork(|at| stand.contains(&at))
             },
-            Some(was) => {
-                let was = was.0.lock().unwrap_or_else(PoisonError::into_inner);
-                LookedAt {
-                    held: was.held.clone(),
-                    asked: was.asked.clone(),
-                }
-            }
-        };
-        let content = (changing.content, changing.was);
-        for at in (looked_at.asked).asked_for_change(content, &changing.marks) {
-            looked_at.asked.take(at);
-            looked_at.held.remove(&at);
+        );
+        LazyParts {
+            kept,
+            making: Mutex::default(),
         }
-        LazyParts(Mutex::new(looked_at))
     }
 
-    /// Every part looked at since it last changed.
-    pub fn looked_at(&self) -> Vec<(C::At, Arc<C>)> {
-        let looked_at = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = looked_at.held.iter();
-        held.map(|(at, part)| (*at, part.clone())).collect()
+    /// Every part at hand.
+    pub fn at_hands(&self) -> Vec<(C::At, Arc<C>)> {
+        let every = self.kept.every().into_iter();
+        every.map(|(at, made)| (at, made.part.clone())).collect()
     }
 
     fn at_hand(&self, at: C::At) -> Option<Arc<C>> {
-        let looked_at = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        looked_at.held.get(&at).cloned()
+        Some(self.kept.get(at)?.part.clone())
     }
 
-    fn at(&self, at: C::At, seen: Seen<S>, (content, off): (&Content, &OffFrame)) -> Arc<C> {
-        if let Some(held) = self.at_hand(at) {
-            return held;
+    fn hold(&self, places: &[C::At]) -> AgedHold {
+        self.kept.hold(places.iter().copied())
+    }
+
+    /// The part at a place, made now where it isn't at hand.
+    pub(super) fn made_at(
+        &self,
+        at: C::At,
+        seen: Seen<S>,
+        by: (&Content, &OffFrame),
+    ) -> Arc<MadeAt<C>> {
+        if let Some(made) = self.kept.get(at) {
+            return made;
         }
+        // A thread of a pool that waited could be the very one whose work the maker waits for.
+        if rayon::current_thread_index().is_some() {
+            return self.make(at, seen, by);
+        }
+        let making = self.making().entry(at).or_default().clone();
+        let made = making.get_or_init(|| {
+            let made = self.kept.get(at);
+            made.unwrap_or_else(|| self.make(at, seen, by))
+        });
+        self.making().remove(&at);
+        made.clone()
+    }
+
+    fn make(
+        &self,
+        at: C::At,
+        seen: Seen<S>,
+        (content, off): (&Content, &OffFrame),
+    ) -> Arc<MadeAt<C>> {
         let (content, record) = content.recorded();
         let asking = Asking::of(seen, None, &content, off);
-        let made = Arc::new(C::of(at, &asking));
+        let part = Arc::new(C::of(at, &asking));
         let (asks, _) = asking.told(&record);
-        let mut looked_at = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        looked_at.asked.put(at, asks);
-        looked_at.held.insert(at, made.clone());
+        let made = Arc::new(MadeAt {
+            bytes: C::AGES.take(Bytes(part.bytes().0 + asks.bytes().0)),
+            part,
+            asks,
+        });
+        self.kept.insert(at, made.clone());
         made
+    }
+
+    fn making(&self) -> MutexGuard<'_, Makings<C::At, C>> {
+        self.making.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

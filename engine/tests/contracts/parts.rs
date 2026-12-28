@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
+use engine::core::aged::{Ages, Kept};
+use engine::core::budget::{Held, Pool};
 use engine::core::content::{ContentBuilder, ContentFile, ContentId, FileNames, Table};
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::parts::{
     Asking, GivenToParts, KindWork, Laying, LazyPart, NodeEdits, PartKinds, PartScene, PartSet,
     PartTally, PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
 };
-use engine::core::units::Meters;
+use engine::core::units::{Bytes, Meters};
 use engine::core::work::wait_for;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -127,6 +129,12 @@ impl ScenePart<Garden> for Sight {
 #[derive(Debug, PartialEq)]
 struct Plot(usize);
 
+impl Kept for Plot {
+    fn bytes(&self) -> Bytes {
+        Bytes(size_of::<Plot>() as u64)
+    }
+}
+
 impl LazyPart<Garden> for Plot {
     type At = (i32, i32);
 
@@ -135,13 +143,57 @@ impl LazyPart<Garden> for Plot {
     }
 }
 
+static CORNERS: Pool = Pool::new("corners", Held::Memory);
+static CORNER_AGES: Ages = Ages::new(&CORNERS);
+
+const CORNER_BYTES: u64 = 100_000;
+
+/// How many lights fall on the plots around a corner of theirs, of which only a few are kept.
+#[derive(Debug, PartialEq)]
+struct Corner(usize);
+
+impl Kept for Corner {
+    fn bytes(&self) -> Bytes {
+        Bytes(CORNER_BYTES)
+    }
+}
+
+impl LazyPart<Garden> for Corner {
+    type At = (i32, i32);
+    const AGES: &'static Ages = &CORNER_AGES;
+
+    fn of((x, y): (i32, i32), asking: &Asking<Garden>) -> Corner {
+        let around = [(x - 1, y - 1), (x, y - 1), (x - 1, y), (x, y)];
+        let lights = around.map(|at| asking.at::<Plot>(at).0);
+        Corner(lights.iter().sum())
+    }
+}
+
+/// The most lights that may fall on the plot a lantern hangs over.
+const MOST_LIGHTS: usize = 2;
+
+/// What is wrong with a lantern: how many lights fall on its plot, where that is too many.
+#[derive(Debug, PartialEq)]
+struct Dazzles(usize);
+
+impl ScenePart<Garden> for Dazzles {
+    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden>) -> Vec<Dazzles> {
+        let Plot(lights) = *asking.at::<Plot>(cell_of(lantern.at));
+        Vec::from_iter((lights > MOST_LIGHTS).then_some(Dazzles(lights)))
+    }
+}
+
 static KINDS: LazyLock<PartKinds<Garden>> = LazyLock::new(|| {
+    CORNERS.bound(Bytes(CORNER_BYTES * 20));
     PartKinds::default()
         .part::<Glow>()
         .field::<Light>()
         .setting::<Dim>()
         .part::<Sight>()
         .lazy::<Plot>()
+        .lazy::<Corner>()
+        .judged()
+        .part::<Dazzles>()
 });
 
 const CELL: f64 = 8.0;
@@ -178,6 +230,13 @@ struct Tended {
     makes: [Arc<Make>; 3],
     dim: bool,
     stands: PartSet<Garden>,
+    judged: PartSet<Garden>,
+}
+
+#[derive(Clone, Copy)]
+enum StoodTo {
+    BeSeen,
+    BeJudged,
 }
 
 #[derive(Clone, Copy)]
@@ -192,21 +251,23 @@ enum Act {
 impl Tended {
     fn opened(lanterns: Hung, reaches: [f64; 3]) -> Tended {
         let makes = reaches.map(|reach| Arc::new(Make { reach }));
-        let stands = stood(None, all_of(&lanterns), &makes, false);
+        let [stands, judged] = [StoodTo::BeSeen, StoodTo::BeJudged]
+            .map(|to| stood(to, None, all_of(&lanterns), (&makes, false)));
         Tended {
             lanterns,
             makes,
             dim: false,
             stands,
+            judged,
         }
     }
 
-    fn opened_anew(&self) -> PartSet<Garden> {
-        stood(None, all_of(&self.lanterns), &self.makes, self.dim)
+    fn opened_anew(&self, to: StoodTo) -> PartSet<Garden> {
+        stood(to, None, all_of(&self.lanterns), (&self.makes, self.dim))
     }
 
     fn tend(&mut self, act: Act) {
-        let mut edits = NodeEdits::default();
+        let (mut gone, mut stand) = (Vec::new(), Vec::new());
         let hung = match act {
             Act::Hang(key, rank, lantern) => Some((key, rank, Arc::new(lantern))),
             Act::Reorder(key, rank) => Some((key, rank, self.lanterns[&key].1.clone())),
@@ -214,18 +275,24 @@ impl Tended {
         };
         if let Some((key, rank, lantern)) = hung {
             self.lanterns.insert(key, (rank, lantern.clone()));
-            edits.stand.push((key, rank, lantern));
+            stand.push((key, rank, lantern));
         }
         match act {
             Act::Hang(..) | Act::Reorder(..) => {}
             Act::TakeDown(key) => {
                 self.lanterns.remove(&key);
-                edits.gone.push(key);
+                gone.push(key);
             }
             Act::Remake(make, reach) => self.makes[make] = Arc::new(Make { reach }),
             Act::Dim(dim) => self.dim = dim,
         }
-        self.stands = stood(Some(&self.stands), edits, &self.makes, self.dim);
+        let edits = || NodeEdits {
+            gone: gone.clone(),
+            stand: stand.clone(),
+        };
+        let with = (&self.makes[..], self.dim);
+        self.judged = stood(StoodTo::BeJudged, Some(&self.judged), edits(), with);
+        self.stands = stood(StoodTo::BeSeen, Some(&self.stands), edits(), with);
     }
 }
 
@@ -240,10 +307,10 @@ fn all_of(lanterns: &Hung) -> NodeEdits<Garden> {
 }
 
 fn stood(
+    to: StoodTo,
     before: Option<&PartSet<Garden>>,
     edits: NodeEdits<Garden>,
-    makes: &[Arc<Make>],
-    dim: bool,
+    (makes, dim): (&[Arc<Make>], bool),
 ) -> PartSet<Garden> {
     let path = |nth: usize| format!("{nth}.make.json");
     let names = FileNames::of_paths((0..makes.len()).map(path));
@@ -254,7 +321,11 @@ fn stood(
     let mut content = ContentBuilder::default();
     let content = content.insert_table(table).build();
     let given = GivenToParts::default().with(Arc::new(dim));
-    wait_for(|off| PartSet::standing(&KINDS, before, edits, (&content, given), off))
+    let handed = (&content, given);
+    wait_for(|off| match to {
+        StoodTo::BeSeen => PartSet::standing(&KINDS, before, edits, handed, off),
+        StoodTo::BeJudged => PartSet::judged(&KINDS, before, edits, handed, off),
+    })
 }
 
 const SPREAD: f64 = 120.0;
@@ -297,7 +368,10 @@ fn told(stands: &PartSet<Garden>) -> impl PartialEq + std::fmt::Debug + use<> {
     let sights = stands.every::<Sight>().into_iter();
     let sights: Vec<String> = sights.map(|sight| format!("{sight:?}")).collect();
     let plots = cells(Rect::new(Pos::origin(), Size::new(SPREAD, SPREAD)));
-    let plots: Vec<usize> = wait_for(|off| plots.map(|at| stands.at::<Plot>(at, off).0).collect());
+    let plots: Vec<(usize, usize)> = wait_for(|off| {
+        let lights = |at| (stands.at::<Plot>(at, off).0, stands.at::<Corner>(at, off).0);
+        plots.map(lights).collect()
+    });
     let widths: Vec<u32> = stands.summed::<u32>().copied().collect();
     (
         glows,
@@ -308,9 +382,13 @@ fn told(stands: &PartSet<Garden>) -> impl PartialEq + std::fmt::Debug + use<> {
     )
 }
 
+fn broken(judged: &PartSet<Garden>) -> String {
+    format!("{:?}", judged.every::<Dazzles>())
+}
+
 /// What the last act on a garden had each kind do, whatever the garden holds beside it.
-fn done(garden: &Tended) -> Vec<(&'static str, KindWork)> {
-    let work = garden.stands.work().iter();
+fn done(stands: &PartSet<Garden>) -> Vec<(&'static str, KindWork)> {
+    let work = stands.work().iter();
     work.map(|(kind, work)| (*kind, KindWork { nodes: 0, ..*work }))
         .collect()
 }
@@ -344,12 +422,22 @@ fn parts_follow_every_edit_at_the_cost_of_the_edit() {
             let act = act(&mut rng, &garden, round);
             garden.tend(act);
             beside_more.tend(act);
-            assert_eq!(told(&garden.stands), told(&garden.opened_anew()));
+            let seen = garden.opened_anew(StoodTo::BeSeen);
+            assert_eq!(told(&garden.stands), told(&seen));
+            let judged = garden.opened_anew(StoodTo::BeJudged);
+            assert_eq!(told(&garden.judged), told(&judged));
+            assert_eq!(broken(&garden.judged), broken(&judged));
             if !matches!(act, Act::Dim(_)) {
-                assert_eq!(done(&garden), done(&beside_more));
+                assert_eq!(done(&garden.stands), done(&beside_more.stands));
+                assert_eq!(done(&garden.judged), done(&beside_more.judged));
             }
         }
-        assert_eq!(told(&beside_more.stands), told(&beside_more.opened_anew()));
+        let anew = beside_more.opened_anew(StoodTo::BeJudged);
+        assert_eq!(told(&beside_more.stands), told(&anew));
+        let with = (&beside_more.makes[..], beside_more.dim);
+        let seen = Some(&beside_more.stands);
+        let judged = stood(StoodTo::BeJudged, seen, NodeEdits::default(), with);
+        assert_eq!(broken(&judged), broken(&anew));
     }
 }
 
@@ -426,4 +514,29 @@ fn a_change_tells_what_went_and_what_came_since_any_standing() {
     assert_eq!(anew.came::<Glow>().len(), stands.len());
     let back = PartsChange::between(Some(now), now);
     assert!(back.went::<Glow>().is_empty() && back.came::<Glow>().is_empty());
+}
+
+/// However much is looked at since, what someone holds is at hand, and what nobody holds makes room.
+#[test]
+fn a_part_of_a_place_stays_at_hand_for_as_long_as_someone_holds_it() {
+    let mut rng = Rng::from_entropy();
+    let hung = (0..12).map(|key| {
+        (
+            key,
+            (SceneRank(u64::from(key), 0), Arc::new(lantern(&mut rng))),
+        )
+    });
+    let garden = Tended::opened(hung.collect(), [3.0, 6.0, 0.0]);
+    let (held, let_go) = (vec![(0, 0), (1, 0)], (2, 0));
+    let hold = wait_for(|off| {
+        garden.stands.at::<Corner>(let_go, off);
+        garden.stands.hold::<Corner>(&held, off)
+    });
+    told(&garden.stands);
+    let at_hand = |at| garden.stands.at_hand::<Corner>(at).is_some();
+    assert!(held.iter().all(|&at| at_hand(at)));
+    assert!(!at_hand(let_go));
+    drop(hold);
+    told(&garden.stands);
+    assert!(!held.iter().any(|&at| at_hand(at)));
 }

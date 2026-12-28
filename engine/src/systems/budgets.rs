@@ -8,6 +8,7 @@ use bevy_replication::SendBound;
 use crate::core::audio::playback::SOUND_CLIPS;
 use crate::core::budget::Budget;
 use crate::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
+use crate::core::parts::PARTS;
 use crate::core::render::video::{VideoPreferences, ViewDistance};
 use crate::core::render::world::gpu::arena::PROP_INSTANCES;
 use crate::core::render::world::gpu::impostor::IMPOSTORS;
@@ -23,6 +24,7 @@ pub static SERVER: Budget = Budget(&[
     (&GROUND_TILES, Bytes::mebibytes(48)),
     (&GROUND_BLOCKS, Bytes::mebibytes(48)),
     (&WALK_FIELDS, Bytes::mebibytes(96)),
+    (&PARTS, Bytes::mebibytes(32)),
 ]);
 
 /// How much a game server tells each client a send, however many things it sees: every change
@@ -62,6 +64,7 @@ static CLIENT_NEAR: Budget = Budget(&[
     (&GROUND_BLOCKS, Bytes::mebibytes(48)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(192)),
     (&WALK_FIELDS, Bytes::mebibytes(32)),
+    (&PARTS, Bytes::mebibytes(32)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
     (&IMPOSTORS, Bytes::mebibytes(144)),
     (&PROP_INSTANCES, Bytes::mebibytes(48)),
@@ -72,6 +75,7 @@ static CLIENT_MIDDLE: Budget = Budget(&[
     (&GROUND_BLOCKS, Bytes::mebibytes(64)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
     (&WALK_FIELDS, Bytes::mebibytes(32)),
+    (&PARTS, Bytes::mebibytes(32)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
     (&IMPOSTORS, Bytes::mebibytes(176)),
     (&PROP_INSTANCES, Bytes::mebibytes(96)),
@@ -82,6 +86,7 @@ static CLIENT_FAR: Budget = Budget(&[
     (&GROUND_BLOCKS, Bytes::mebibytes(64)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(320)),
     (&WALK_FIELDS, Bytes::mebibytes(32)),
+    (&PARTS, Bytes::mebibytes(32)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
     (&IMPOSTORS, Bytes::mebibytes(208)),
     (&PROP_INSTANCES, Bytes::mebibytes(160)),

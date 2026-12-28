@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use engine::core::budget::Budget;
 use engine::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
+use engine::core::parts::PARTS;
 use engine::core::render::world::gpu::arena::PROP_INSTANCES;
 use engine::core::render::world::gpu::impostor::IMPOSTORS;
 use engine::core::units::{Bytes, Meters};
@@ -426,6 +427,7 @@ static TOOLS: Budget = Budget(&[
     (&GROUND_BLOCKS, Bytes::mebibytes(256)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
     (&WALK_FIELDS, Bytes::mebibytes(256)),
+    (&PARTS, Bytes::mebibytes(256)),
     (&IMPOSTORS, Bytes::mebibytes(256)),
     (&PROP_INSTANCES, Bytes::mebibytes(160)),
 ]);

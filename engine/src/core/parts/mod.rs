@@ -17,6 +17,8 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
 
+use crate::core::aged::{Ages, Kept};
+use crate::core::budget::{Held, Pool};
 use crate::core::math::Rect;
 use crate::core::units::Meters;
 
@@ -81,13 +83,24 @@ pub trait SceneSetting<S: PartScene>: PartialEq + Send + Sync + Sized + 'static 
     fn of(laying: &Laying<S>) -> Self;
 }
 
-/// A part of a place rather than of a node, made when someone first looks there. No other part may
-/// ask for one.
-pub trait LazyPart<S: PartScene>: PartialEq + Send + Sync + Sized + 'static {
+/// A part of a place rather than of a node, made when someone first looks there.
+///
+/// There is no end to the places of an area, so what is kept of them is bounded by a pool: past it,
+/// those nobody looked at lately go, to be made again when someone looks there, but for any someone
+/// [holds](PartSet::hold).
+pub trait LazyPart<S: PartScene>: Kept + PartialEq + Sized {
     type At: SceneKey;
+
+    /// The pool it is kept under: one of its own for a kind that weighs much.
+    const AGES: &'static Ages = &PART_AGES;
 
     fn of(at: Self::At, asking: &Asking<S>) -> Self;
 }
+
+/// What is kept of the lazy parts of every scene of the process between them.
+pub static PARTS: Pool = Pool::new("parts looked at", Held::Memory);
+
+static PART_AGES: Ages = Ages::new(&PARTS);
 
 /// Whether the two share any ground, be it a point or an edge.
 fn meet(a: Rect<Meters>, b: Rect<Meters>) -> bool {

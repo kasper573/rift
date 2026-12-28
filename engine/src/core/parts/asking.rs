@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use super::change::places_apart;
 use super::index::{AskedThing, Asks, Mark};
 use super::kinds::{Field, Setting, Stands};
-use super::set::{GivenToParts, PartsOf};
-use super::{PartKey, PartKinds, PartScene, SceneField, ScenePart, SceneSetting, meet};
+use super::set::{GivenToParts, LazyParts, PartsOf};
+use super::{LazyPart, PartKey, PartKinds, PartScene, SceneField, ScenePart, SceneSetting, meet};
 use crate::core::content::{Content, ContentRecord};
 use crate::core::math::Rect;
 use crate::core::units::Meters;
@@ -65,6 +65,19 @@ impl<'a, S: PartScene> Asking<'a, S> {
         let (kind, setting) = self.seen.setting::<T>();
         self.note(|asks| _ = asks.things.insert(AskedThing::Setting(kind)));
         setting
+    }
+
+    /// A part of an earlier kind that is made when someone looks at its place. Whoever asks for one
+    /// rests on all it asked for itself.
+    pub fn at<C: LazyPart<S>>(&self, at: C::At) -> Arc<C> {
+        let name = std::any::type_name::<C>();
+        let (_, lazy) = self.seen.state::<LazyParts<S, C>>(TypeId::of::<C>(), name);
+        let made = lazy.made_at(at, self.seen, (self.content, self.off));
+        self.note(|asks| {
+            asks.things.extend(made.asks.things.iter().cloned());
+            asks.places.extend(&made.asks.places);
+        });
+        made.part.clone()
     }
 
     /// Parts are made off the frame alone, so what one reads may be worked out as it is read.

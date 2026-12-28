@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use bevy_platform::collections::HashMap;
 use bevy_platform::hash::FixedHasher;
 
-use crate::core::budget::Pool;
+use crate::core::budget::{Pool, Taken};
 use crate::core::units::Bytes;
 
 /// The ages of everything kept under one pool: every [`Aged`] cache under it ages with the rest.
@@ -66,6 +66,11 @@ impl Ages {
         let most = self.pool.most()?.0;
         let held = self.held.load(Ordering::Relaxed);
         Some(most.saturating_sub(held).max(most / LEAST_UNHELD))
+    }
+
+    /// Notes `bytes` as held by the pool until what this hands back is dropped.
+    pub fn take(&self, bytes: Bytes) -> Taken {
+        self.pool.hold(bytes.0)
     }
 
     fn hold(&self, bytes: Bytes) {
@@ -228,6 +233,20 @@ where
             }
         }
         self.count.fetch_add(taken, Ordering::Relaxed);
+    }
+
+    /// Everything kept, in no order.
+    pub fn every(&self) -> Vec<(K, Arc<V>)> {
+        let mut every = Vec::with_capacity(self.len());
+        for shard in &self.shards {
+            let kept = shard.kept.read().expect("an aged cache lock");
+            let held = kept.held.iter();
+            let held = held.filter_map(|(key, (_, value))| Some((*key, value.clone()?)));
+            let aging = kept.young.iter().chain(&kept.old);
+            every.extend(aging.map(|(key, value)| (*key, value.clone())));
+            every.extend(held);
+        }
+        every
     }
 
     pub fn contains(&self, key: K) -> bool {

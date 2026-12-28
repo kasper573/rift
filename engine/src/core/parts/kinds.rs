@@ -11,11 +11,18 @@ use crate::core::content::ContentAsk;
 use crate::core::work::OffFrame;
 
 /// The kinds of a scene in the order they are made. A kind may ask only for those before it.
-pub struct PartKinds<S: PartScene>(Vec<(TypeId, &'static str, Box<dyn Kind<S>>)>);
+pub struct PartKinds<S: PartScene> {
+    kinds: Vec<(TypeId, &'static str, Box<dyn Kind<S>>)>,
+    /// How many of them stand wherever the scene does.
+    standing: Option<usize>,
+}
 
 impl<S: PartScene> Default for PartKinds<S> {
     fn default() -> PartKinds<S> {
-        PartKinds(Vec::new())
+        PartKinds {
+            kinds: Vec::new(),
+            standing: None,
+        }
     }
 }
 
@@ -36,23 +43,46 @@ impl<S: PartScene> PartKinds<S> {
         self.with::<C>(OfLazy::<C>(PhantomData))
     }
 
+    /// Has the kinds listed after this stand only in a set that is [`PartSet::judged`], such as what
+    /// breaks a rule: standing the scene to be seen makes nothing of them.
+    pub fn judged(self) -> PartKinds<S> {
+        PartKinds {
+            standing: Some(self.kinds.len()),
+            ..self
+        }
+    }
+
     fn with<T: 'static>(mut self, kind: impl Kind<S> + 'static) -> PartKinds<S> {
         let name = std::any::type_name::<T>();
         assert!(
             self.turn_of(TypeId::of::<T>()).is_none(),
             "{name} is among the kinds twice"
         );
-        self.0.push((TypeId::of::<T>(), name, Box::new(kind)));
+        self.kinds.push((TypeId::of::<T>(), name, Box::new(kind)));
         self
     }
 
     pub(super) fn turn_of(&self, kind: TypeId) -> Option<usize> {
-        self.0.iter().position(|(of, ..)| *of == kind)
+        self.kinds.iter().position(|(of, ..)| *of == kind)
     }
 
-    pub(super) fn each(&self) -> impl Iterator<Item = (&'static str, &dyn Kind<S>)> {
-        self.0.iter().map(|(_, name, kind)| (*name, kind.as_ref()))
+    /// The kinds a scene stood `to` that has, in order.
+    pub(super) fn each(&self, to: StoodTo) -> impl Iterator<Item = (&'static str, &dyn Kind<S>)> {
+        let all = self.kinds.len();
+        let many = match to {
+            StoodTo::BeSeen => self.standing.unwrap_or(all),
+            StoodTo::BeJudged => all,
+        };
+        let kinds = self.kinds[..many].iter();
+        kinds.map(|(_, name, kind)| (*name, kind.as_ref()))
     }
+}
+
+/// What a scene is stood for, and with that how many of its kinds stand.
+#[derive(Clone, Copy)]
+pub(super) enum StoodTo {
+    BeSeen,
+    BeJudged,
 }
 
 /// What a kind has standing.
@@ -123,9 +153,9 @@ impl<S: PartScene, C: LazyPart<S>> Kind<S> for OfLazy<C> {
     }
 
     fn is_stale(&self, stands: &Stands, anew: &PartSet<S>, off: &OffFrame) -> bool {
-        let looked_at = standing::<LazyParts<S, C>>(stands).looked_at();
-        let mut looked_at = looked_at.into_iter();
-        looked_at.any(|(at, part)| *part != *anew.at::<C>(at, off))
+        let at_hand = standing::<LazyParts<S, C>>(stands).at_hands();
+        let mut at_hand = at_hand.into_iter();
+        at_hand.any(|(at, part)| *part != *anew.at::<C>(at, off))
     }
 }
 

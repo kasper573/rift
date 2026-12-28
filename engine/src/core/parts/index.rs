@@ -7,7 +7,7 @@ use super::places::Places;
 use super::{SceneKey, meet};
 use crate::core::content::{Content, ContentAsk};
 use crate::core::math::Rect;
-use crate::core::units::Meters;
+use crate::core::units::{Bytes, Meters};
 
 /// Everything a part asked for as it was made.
 #[derive(Clone, Default, PartialEq)]
@@ -24,6 +24,14 @@ pub(super) enum AskedThing {
     Setting(usize),
     /// What the same node brings of the kind of a turn.
     Own(usize),
+}
+
+impl Asks {
+    pub fn bytes(&self) -> Bytes {
+        let things = self.things.len() * size_of::<AskedThing>();
+        let places = self.places.len() * size_of::<(usize, Rect<Meters>)>();
+        Bytes((size_of::<Asks>() + things + places) as u64)
+    }
 }
 
 /// What changed of a kind.
@@ -43,6 +51,53 @@ impl<K> Default for Mark<K> {
             nodes: Vec::new(),
             setting: false,
         }
+    }
+}
+
+fn is_otherwise<K>(
+    thing: &AskedThing,
+    (content, was): (&Content, &Content),
+    marks: &[Mark<K>],
+) -> bool {
+    match thing {
+        AskedThing::Content(ask) => !content.answers_alike(was, ask),
+        AskedThing::Setting(kind) => marks[*kind].setting,
+        AskedThing::Own(_) => false,
+    }
+}
+
+/// What changed, to hold one after another's asks against: each thing is looked into once.
+pub(super) struct Marked<'a, K> {
+    content: (&'a Content, &'a Content),
+    marks: &'a [Mark<K>],
+    otherwise: BTreeMap<AskedThing, bool>,
+}
+
+impl<'a, K> Marked<'a, K> {
+    /// The content, and what it was before, with what changed of each kind.
+    pub fn of(content: (&'a Content, &'a Content), marks: &'a [Mark<K>]) -> Marked<'a, K> {
+        Marked {
+            content,
+            marks,
+            otherwise: BTreeMap::new(),
+        }
+    }
+
+    /// Whether anything of `asks` is otherwise.
+    pub fn meet(&mut self, asks: &Asks) -> bool {
+        let mut things = asks.things.iter();
+        let (content, marks) = (self.content, self.marks);
+        things.any(|thing| match self.otherwise.get(thing) {
+            Some(&known) => known,
+            None => {
+                let otherwise = is_otherwise(thing, content, marks);
+                self.otherwise.insert(thing.clone(), otherwise);
+                otherwise
+            }
+        }) || asks.places.iter().any(|&(kind, asked)| {
+            let mut places = marks[kind].places.iter();
+            places.any(|&changed| meet(asked, changed))
+        })
     }
 }
 
@@ -111,12 +166,7 @@ impl<K: SceneKey> AskIndex<K> {
     ) -> BTreeSet<K> {
         let mut askers = BTreeSet::new();
         for (thing, by) in &self.by_thing {
-            let changed = match thing {
-                AskedThing::Content(ask) => !content.answers_alike(was, ask),
-                AskedThing::Setting(kind) => marks[*kind].setting,
-                AskedThing::Own(_) => false,
-            };
-            if changed {
+            if is_otherwise(thing, (content, was), marks) {
                 askers.extend(by);
             }
         }
