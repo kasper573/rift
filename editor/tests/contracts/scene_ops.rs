@@ -4,13 +4,14 @@
 //! keeps a large scene's small edits by what they changed, not by the scene's whole file.
 
 use crate::support::{self, area, group, thing};
-use editor::doc::ops::{apply_all, follow_through};
-use editor::doc::{SceneEdit, node_at, path_of, pointer_of};
+use editor::doc::ops::{Held, SceneOp, apply_all, follow_through};
+use editor::doc::{DocModule, SceneEdit, node_at, path_of, pointer_of};
 use editor::views::area::nodes::{self, Landing, SceneTree};
+use editor::views::area::shapes;
 use engine::core::content::{ContentScope, with_content};
-use engine::core::math::Rng;
-use engine::systems::area::AreaModule;
+use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::systems::area::scene::{self, SceneNode, scene_file};
+use engine::systems::area::{AreaModule, AreaModuleKind};
 use serde_json::Value;
 
 #[test]
@@ -108,6 +109,80 @@ fn a_large_scene_keeps_a_thousand_small_edits_to_undo_and_its_file_follows_them(
     editor.redo();
     let project = support::settled(&mut editor);
     assert!(project.files.differs_from_disk(&file));
+}
+
+/// Changes one of which can't be made leave the scene as it was, whatever those before it took up.
+#[test]
+fn changes_that_cannot_all_be_made_leave_the_scene_as_it_was() {
+    let as_it_was = vec![thing("one"), group("held", vec![thing("two")])];
+    let mut scene = as_it_was.clone();
+    let held = Held(0);
+    let ops = vec![
+        SceneOp::Remove { at: vec![1, 0] },
+        SceneOp::Lift { at: vec![0], held },
+        SceneOp::Land {
+            at: vec![7, 0],
+            held,
+        },
+    ];
+    let missed = apply_all(&mut scene, ops).err().expect("it can't be made");
+    assert_eq!(missed.at, [7, 0]);
+    assert_eq!(written(&scene), written(&as_it_was));
+}
+
+/// What a scene tells of the things near a place is what lies there, by whichever edits it came
+/// to be as it is.
+#[test]
+fn a_scene_tells_what_lies_near_a_place_after_any_edits() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(support::large_game(), &scratch);
+    let seed = Rng::random_seed();
+    let mut rng = Rng::new(seed);
+    let things = AreaModuleKind::Thing;
+    let mut spot = |across: f32| {
+        let mut along = || f64::from(rng.rand_float() * across);
+        Pos::new(along(), along())
+    };
+    for round in 0..80 {
+        let snapshot = support::shown(&mut editor, &area());
+        let doc = &snapshot.doc;
+        for reach in [0.5, 6.0, 40.0] {
+            let at = spot(64.0);
+            let near = Rect::new(at, Size::zero()).inflate(reach, reach);
+            let lies = |module: &DocModule| {
+                let bounds = shapes::bounds(module.module, None).expect("a thing lies somewhere");
+                bounds.min().x <= near.max().x
+                    && near.min().x <= bounds.max().x
+                    && bounds.min().y <= near.max().y
+                    && near.min().y <= bounds.max().y
+            };
+            let told: Vec<&str> = doc.within(things, near).map(|it| it.pointer).collect();
+            let there: Vec<&str> = (doc.of_kind(things).filter(lies))
+                .map(|it| it.pointer)
+                .collect();
+            assert_eq!(told, there, "seed {seed}, round {round}: within {near:?}");
+
+            let far = |module: &AreaModule| match module {
+                AreaModule::Thing(thing) => Some(thing.at.distance_to(at)),
+                _ => None,
+            };
+            let nearest = doc.nearest(things, at, far).map(|(_, far)| far);
+            let least = doc.of_kind(things).filter_map(|it| far(it.module));
+            let least = least.min_by(f64::total_cmp);
+            assert_eq!(nearest, least, "seed {seed}, round {round}: nearest {at:?}");
+        }
+        let to = spot(90.0);
+        let edited = nodes::change_scene(&mut editor, &area(), |scene| {
+            let pointer = format!("/{}/children/{round}", round % support::LARGE_GROUPS);
+            if round % 20 == 19 {
+                SceneTree::new(scene).remove(&[pointer]);
+            } else {
+                scene.module_mut(&pointer)?.shift(to.x, to.y);
+            }
+            Some("Move one".to_owned())
+        });
+        assert!(edited, "round {round}");
+    }
 }
 
 const ROUNDS: usize = 40;

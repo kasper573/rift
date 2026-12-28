@@ -11,11 +11,12 @@ use bevy::math::DVec3;
 use engine::core::content::Content;
 use engine::core::ground::{GroundHeight, GroundReader};
 use engine::core::math::{Pos, Rect};
+use engine::core::spatial::SpatialIndex;
 use engine::core::units::{MeterPos, Meters};
 use engine::core::work::OffFrame;
 use engine::systems::actor::Hitbox;
 use engine::systems::area::prop::{PropDef, PropId};
-use engine::systems::area::{Area, AreaModule, Picture, Thing};
+use engine::systems::area::{Area, AreaModule, LaidModule, Picture, PlacedModule, Thing};
 use engine::systems::movement::Bodies;
 use engine::systems::npc::NpcDef;
 use rayon::prelude::*;
@@ -46,7 +47,47 @@ pub struct SceneMap {
     pub(super) follow_sky: NodeGrid<()>,
     /// Everyone and everything that may stand on it by itself.
     pub(super) cast: CastSpots,
+    /// The picture's floors, buildings and ways, by the ground each takes.
+    pub(super) on_ground: OnGround,
 }
+
+/// The floors, buildings and ways of a picture, those copies bring among them, found by the ground
+/// they take.
+pub(super) struct OnGround {
+    /// Each by its place among the picture's modules.
+    placed: Vec<(usize, Rect<Meters>)>,
+    index: SpatialIndex,
+}
+
+impl OnGround {
+    fn of(content: &Content, placed: &[PlacedModule]) -> OnGround {
+        let placed: Vec<(usize, Rect<Meters>)> = (placed.iter().enumerate())
+            .filter_map(|(at, placed)| {
+                let half = match &placed.module {
+                    LaidModule::Floor(_) | LaidModule::Building(_) => 0.0,
+                    LaidModule::Way(way) => way.width(content).0 / 2.0,
+                    _ => return None,
+                };
+                let bounds = shapes::laid_bounds(&placed.module)?;
+                Some((at, bounds.inflate(half, half)))
+            })
+            .collect();
+        let mut index = SpatialIndex::new(GROUND_CELL);
+        index.refile(placed.iter().map(|(_, bounds)| *bounds));
+        OnGround { placed, index }
+    }
+
+    /// The places of those near `reach`, in order: all that meet it, and maybe some beside it.
+    pub(super) fn near(&self, reach: Rect<Meters>) -> Vec<usize> {
+        let near = self.index.within(reach);
+        let mut near: Vec<usize> = near.map(|at| self.placed[at].0).collect();
+        near.sort_unstable();
+        near
+    }
+}
+
+/// The side of the cells what lies on the ground is filed under.
+const GROUND_CELL: Meters = Meters(32.0);
 
 /// How the map marks a module and the pointer finds it. Of the ground it stands on it holds nothing
 /// but the lines bent over it: how high the ground lies is read where a pick or the view comes to
@@ -158,6 +199,7 @@ impl SceneMap {
                 NodeGrid::new(marked.map(|(module, mark)| (module.id, mark.footing.bounds, ())))
             },
             cast: CastSpots::of(content, picture),
+            on_ground: OnGround::of(content, &picture.placed),
             marks: NodeGrid::new(
                 (marked.iter())
                     .map(|(module, mark)| (module.id, mark.footing.bounds, mark.clone())),
@@ -183,6 +225,7 @@ impl SceneMap {
             && ids(&self.outlined_unasked).eq(ids(&other.outlined_unasked))
             && ids(&self.follow_sky).eq(ids(&other.follow_sky))
             && self.cast.says_as(&other.cast)
+            && self.on_ground.placed == other.on_ground.placed
     }
 
     /// The scene mapped, whose nodes its ids are of.

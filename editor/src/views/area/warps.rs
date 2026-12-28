@@ -1,7 +1,7 @@
 //! Warps: a place that sends whoever enters it to a place in another area, with its other end
 //! there. [`WarpStep::script`] is the one place that knows how a warp says it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use super::draw::{DrawCx, DrawnChange, Gesture, Laid, Lays, Refused, box_outline};
@@ -12,7 +12,7 @@ use crate::forms::put_at;
 use crate::names::{Naming, title_of_file};
 use crate::project::{ContentEdit, IdPaths, Project};
 use crate::rows;
-use engine::core::content::{Content, ContentFile, ContentScope, Over, table_of};
+use engine::core::content::{Content, ContentFile, ContentScope, GameFact, Over, table_of};
 use engine::core::geometry::inside_outline;
 use engine::core::ground::{self, GroundSize};
 use engine::core::math::{Offset, Pos, Rect, Size};
@@ -24,7 +24,8 @@ use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::steps::{Destination, SendToStep, WhenEntered, Where};
 use engine::systems::area::{
-    self, AREA_RUNNER, Area, AreaDef, AreaModule, AreaPlace, ObjectShape, Place, Thing,
+    self, AREA_RUNNER, Area, AreaDef, AreaModule, AreaModuleKind, AreaPlace, ObjectShape, Place,
+    Thing,
 };
 use engine::systems::area_instance::steps::EnterInstanceStep;
 use engine::systems::interact::ThingUse;
@@ -451,7 +452,8 @@ pub(crate) fn is_warp(module: &AreaModule, paths: &impl IdPaths) -> bool {
 /// The warp round `at`: the group that holds its place, else the place itself, by where it is
 /// written, with what it is called.
 fn warp_at(cx: &DrawCx, at: Pos<Meters>) -> Option<(String, String)> {
-    let (pointer, place) = cx.modules().find_map(|(pointer, module)| match module {
+    let mut here = cx.round(AreaModuleKind::Place, at, Meters(0.0));
+    let (pointer, place) = here.find_map(|(pointer, module)| match module {
         AreaModule::Place(place)
             if is_warp(module, cx.reader)
                 && place
@@ -492,6 +494,19 @@ fn warp_at(cx: &DrawCx, at: Pos<Meters>) -> Option<(String, String)> {
 /// The prop that marks most of the game's warps, by its path: what stands, alone, in a group
 /// with a warp's place. The first by path where several mark as many.
 pub(crate) fn usual_mark(content: &Content) -> Option<String> {
+    content.fact::<UsualMark>().0
+}
+
+#[derive(Clone, PartialEq)]
+struct UsualMark(Option<String>);
+
+impl GameFact for UsualMark {
+    fn of(content: &Content) -> UsualMark {
+        UsualMark(most_marked_by(content))
+    }
+}
+
+fn most_marked_by(content: &Content) -> Option<String> {
     let mut marks: HashMap<&str, usize> = HashMap::new();
     for area in content.table::<AreaDef>().rows() {
         nodes::walk(&area.scene, &mut |_, node| {
@@ -712,11 +727,4 @@ fn warps_in(group: &SceneNode, frame: &AreaSnapshot) -> usize {
         SceneNode::Group(_) => false,
     };
     group.children().iter().filter(warp).count()
-}
-
-/// The names the objects of `placed` go by.
-pub(crate) fn object_names(placed: &[area::PlacedModule]) -> HashSet<String> {
-    area::objects(placed)
-        .filter_map(|(_, object)| object.name.clone())
-        .collect()
 }

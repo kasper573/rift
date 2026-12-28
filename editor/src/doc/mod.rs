@@ -10,13 +10,16 @@ pub mod history;
 mod ids;
 mod index;
 mod matched;
+mod near;
 pub mod ops;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use engine::core::content::{FolderReader, with_content};
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::par;
+use engine::core::units::Meters;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, AreaModuleKind, GroupId};
 
@@ -34,6 +37,9 @@ pub struct SceneDoc {
     index: Arc<DocIndex>,
     held: Arc<DocHeld>,
 }
+
+/// How far round a place the nearest of a kind is looked for first.
+const FIRST_LOOK: Meters = Meters(32.0);
 
 /// How a scene's nodes are known: shared by the documents of scenes whose nodes lie alike, whatever
 /// each of them is.
@@ -54,6 +60,8 @@ struct DocHeld {
     kinds: HashMap<AreaModuleKind, Vec<NodeId>>,
     /// How many copies of each saved group the scene holds.
     copies: HashMap<GroupId, usize>,
+    /// Where its modules lie, for those who ask what lies near a place.
+    near: near::NearBy,
     /// What tells what each module states from anything else it could, once sought.
     told: OnceLock<Vec<blake3::Hash>>,
 }
@@ -106,6 +114,10 @@ impl SceneDoc {
             };
         }
         (held.kinds, held.copies) = (self.held.kinds.clone(), self.held.copies.clone());
+        let ids: Vec<NodeId> = (nodes.changed.iter())
+            .filter_map(|path| self.id_at(path))
+            .collect();
+        held.near = self.held.near.but_for(&ids);
         for path in &nodes.changed {
             let Some(id) = self.id_at(path) else {
                 continue;
@@ -254,6 +266,38 @@ impl SceneDoc {
             .into_iter()
             .flatten()
             .filter_map(|&id| self.doc_module(id))
+    }
+
+    /// Every module of `kind` whose ground meets `reach`, in tree order: what lies there costs what
+    /// lies there, however much the scene holds.
+    pub fn within(
+        &self,
+        kind: AreaModuleKind,
+        reach: Rect<Meters>,
+    ) -> impl Iterator<Item = DocModule<'_>> + '_ {
+        let ids = self.held.near.within(self, kind, reach);
+        ids.into_iter().filter_map(|id| self.doc_module(id))
+    }
+
+    /// The module of `kind` nearest `at`, by how far off `far` says each lies, with how far that is.
+    pub fn nearest(
+        &self,
+        kind: AreaModuleKind,
+        at: Pos<Meters>,
+        far: impl Fn(&AreaModule) -> Option<f64>,
+    ) -> Option<(DocModule<'_>, f64)> {
+        let whole = self.held.near.extent(self, kind)?;
+        let mut reach = FIRST_LOOK.0;
+        loop {
+            let around = Rect::new(at, Size::zero()).inflate(reach, reach);
+            let nearest = (self.within(kind, around))
+                .filter_map(|module| Some((module, far(module.module)?)))
+                .min_by(|(_, one), (_, other)| one.total_cmp(other));
+            if nearest.is_some_and(|(_, far)| far <= reach) || near::holds(around, whole) {
+                return nearest;
+            }
+            reach *= 2.0;
+        }
     }
 
     /// Every module under `id`, however deep, in tree order: `id` itself when it is a module.
@@ -406,6 +450,7 @@ impl DocHeld {
             since,
             kinds: HashMap::new(),
             copies: HashMap::new(),
+            near: near::NearBy::default(),
             told: OnceLock::new(),
         }
     }

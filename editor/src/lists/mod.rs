@@ -288,14 +288,12 @@ impl EditorList {
         match self.holds {
             ListedThings::Kind(table) => {
                 let letters = match table {
-                    SfxDef::TABLE => index.letters().count(),
+                    SfxDef::TABLE => index.letters().len(),
                     _ => 0,
                 };
                 index.content.get(table).map_or(0, |paths| paths.len()) + letters
             }
-            ListedThings::Media(kind) => (index.media.iter())
-                .filter(|path| AssetKind::of(path) == Some(kind))
-                .count(),
+            ListedThings::Media(kind) => index.media_count(kind),
             ListedThings::Notes => index.notes.len() + index.other.len() + index.unknown.len(),
             ListedThings::Pages => PAGES.len(),
             ListedThings::Rules => rules::TABLES.len(),

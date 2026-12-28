@@ -414,6 +414,30 @@ fn a_vast_area_tells_of_the_ground_about_its_stage() {
     assert_eq!(said, "2 parts not joined", "the walled ground and the rest");
 }
 
+/// Every part of the ground no walk joins is told, however many there are.
+#[test]
+fn an_area_of_many_rooms_tells_every_part_that_isnt_joined() {
+    let (across, down) = (5, 4);
+    let wall = "#".repeat(across * 4);
+    let rooms = "...#".repeat(across);
+    let rows: Vec<&str> = (0..down * 4)
+        .map(|row| if row % 4 == 3 { &*wall } else { &*rooms })
+        .collect();
+    let game = support::game().area(support::AREA, &Map::of(&rows), json!([]));
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open_as_is(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    let view = editor.views.area.ensure_view(&area());
+    view.set_shown(ShowTick::Walk, true);
+    let said = support::come(&editor.work.clone(), "how the ground is joined", || {
+        let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        let mut texts = drawn.0.into_iter().map(|(text, _)| text);
+        texts.find(|text| text.contains("not joined"))
+    });
+    assert_eq!(said, format!("{} parts not joined", across * down));
+}
+
 #[test]
 fn the_key_of_the_search_has_what_is_typed_replace_the_words_it_held() {
     let scratch = tempfile::tempdir().expect("a scratch folder");

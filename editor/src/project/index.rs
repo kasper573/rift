@@ -4,7 +4,7 @@ use engine::core::babble::LETTERS;
 use engine::core::content::files::{self, FileType, GameFile};
 use engine::core::content::{AssetKind, table_of};
 use engine::systems::registry;
-use imbl::{OrdMap, OrdSet};
+use imbl::{HashMap, OrdMap, OrdSet};
 
 use super::files::bundle_of;
 
@@ -29,6 +29,13 @@ pub struct FolderIndex {
     pub children: OrdMap<String, OrdSet<String>>,
     /// How many files each folder holds at any depth, a bundle counting as one.
     pub counts: OrdMap<String, usize>,
+    /// How many media files of each kind there are.
+    media_counts: HashMap<AssetKind, usize>,
+    /// Every folder of letters: one that holds nothing but clips named by one letter, what a voice
+    /// speaks with.
+    letters: OrdSet<String>,
+    /// How many of what each folder holds directly are no such clip.
+    other_than_letters: OrdMap<String, usize>,
     /// How many entries each file, bundle and folder stands for: itself, every part of a bundle,
     /// everything a folder holds. A node is there while it stands for any.
     held: OrdMap<String, usize>,
@@ -62,17 +69,17 @@ impl FolderIndex {
 
     /// Whether `folder` holds nothing but clips named by one letter: what a voice speaks with.
     pub(crate) fn is_letters(&self, folder: &str) -> bool {
-        self.children.get(folder).is_some_and(|held| {
-            held.iter().all(|path| {
-                AssetKind::of(path) == Some(AssetKind::Audio) && letter_named(path).is_some()
-            })
-        })
+        self.letters.contains(folder)
     }
 
     /// Every folder of letters.
-    pub(crate) fn letters(&self) -> impl Iterator<Item = &str> {
-        let folders = self.children.keys().map(String::as_str);
-        folders.filter(|folder| self.is_letters(folder))
+    pub(crate) fn letters(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.letters.iter().map(String::as_str)
+    }
+
+    /// How many media files of `kind` there are.
+    pub(crate) fn media_count(&self, kind: AssetKind) -> usize {
+        self.media_counts.get(&kind).copied().unwrap_or(0)
     }
 
     /// Takes in `entry`, a file or a kept folder's entry, as one more of the files.
@@ -108,10 +115,15 @@ impl FolderIndex {
 
     fn appear(&mut self, node: &Node) {
         if !node.path.is_empty() {
+            let parent = files::parent_of(node.path);
             self.children
-                .entry(files::parent_of(node.path).to_owned())
+                .entry(parent.to_owned())
                 .or_default()
                 .insert(node.path.to_owned());
+            if !is_letter_clip(node.path) {
+                count_in(&mut self.other_than_letters, parent);
+            }
+            self.sort_letters(parent);
         }
         match node.kind {
             NodeKind::Folder => {
@@ -121,9 +133,12 @@ impl FolderIndex {
             }
             NodeKind::File { dir } => {
                 for folder in ancestors(node.path) {
-                    *self.counts.entry(folder.to_owned()).or_insert(0) += 1;
+                    count_in(&mut self.counts, folder);
                 }
                 if let Some(class) = class_of(node.path, dir) {
+                    if let (Class::Media, Some(kind)) = (class, AssetKind::of(node.path)) {
+                        *self.media_counts.entry(kind).or_insert(0) += 1;
+                    }
                     self.set_of(class).insert(node.path.to_owned());
                 }
             }
@@ -139,6 +154,10 @@ impl FolderIndex {
                     self.children.remove(parent);
                 }
             }
+            if !is_letter_clip(node.path) {
+                count_out(&mut self.other_than_letters, parent);
+            }
+            self.sort_letters(parent);
         }
         match node.kind {
             NodeKind::Folder => {
@@ -146,14 +165,14 @@ impl FolderIndex {
             }
             NodeKind::File { dir } => {
                 for folder in ancestors(node.path) {
-                    if let Some(count) = self.counts.get_mut(folder) {
-                        *count -= 1;
-                        if *count == 0 {
-                            self.counts.remove(folder);
-                        }
-                    }
+                    count_out(&mut self.counts, folder);
                 }
                 if let Some(class) = class_of(node.path, dir) {
+                    if let (Class::Media, Some(kind)) = (class, AssetKind::of(node.path))
+                        && let Some(count) = self.media_counts.get_mut(&kind)
+                    {
+                        *count -= 1;
+                    }
                     self.set_of(class).remove(node.path);
                     if let Class::Content(table) = class
                         && self.content.get(table).is_some_and(OrdSet::is_empty)
@@ -162,6 +181,15 @@ impl FolderIndex {
                     }
                 }
             }
+        }
+    }
+
+    /// Has `folder` among the folders of letters while it is one.
+    fn sort_letters(&mut self, folder: &str) {
+        if self.children.contains_key(folder) && !self.other_than_letters.contains_key(folder) {
+            self.letters.insert(folder.to_owned());
+        } else {
+            self.letters.remove(folder);
         }
     }
 
@@ -175,6 +203,23 @@ impl FolderIndex {
             Class::Unknown => &mut self.unknown,
         }
     }
+}
+
+fn count_in(counts: &mut OrdMap<String, usize>, path: &str) {
+    *counts.entry(path.to_owned()).or_insert(0) += 1;
+}
+
+fn count_out(counts: &mut OrdMap<String, usize>, path: &str) {
+    if let Some(count) = counts.get_mut(path) {
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(path);
+        }
+    }
+}
+
+fn is_letter_clip(path: &str) -> bool {
+    AssetKind::of(path) == Some(AssetKind::Audio) && letter_named(path).is_some()
 }
 
 /// The letter the file at `path` is named by, where one letter is all its name.

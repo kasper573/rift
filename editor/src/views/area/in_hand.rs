@@ -10,14 +10,14 @@ use engine::core::render::world::opacity::Opacity;
 use engine::core::render::{RenderOrigin, WorldPlace};
 use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scenery::{BuiltShown, ShowsBuilt, ShowsProp};
-use engine::systems::area::{AreaModule, InHand, SceneNode};
+use engine::systems::area::{AreaModule, InHand, LaidModule, PlacedModule, SceneNode};
 use engine::systems::build::{BuiltKey, BuiltPiece, BuiltShape};
 use ui::egui;
 
 use super::ahead::{Ahead, Shown};
 use super::draw::{self, DrawnChange, Held, MOST_GHOSTS, OFF_SCREEN};
-use super::nodes;
 use super::{AreaFrame, WrittenStroke};
+use super::{nodes, shapes};
 use crate::app::Editor;
 use crate::project::FilesStep;
 
@@ -34,7 +34,15 @@ pub(super) fn of<'a>(editor: &Editor, view_key: &str, frame: &'a AreaFrame) -> &
         if nodes.is_empty() {
             return InHand::default();
         }
-        (frame.area().at_hand()).in_hand(&frame.content, &frame.picture.placed, &nodes)
+        let area = frame.area().at_hand();
+        let laid = area.laid_in_hand(&frame.content, &nodes);
+        let walls = (laid.iter())
+            .filter(|placed| matches!(placed.module, LaidModule::Wall(_)))
+            .filter_map(|placed| shapes::laid_bounds(&placed.module));
+        let beside: Vec<&PlacedModule> = walls
+            .flat_map(|wall| frame.on_ground_within(wall))
+            .collect();
+        area.stands_in_hand(&frame.content, beside.iter().copied(), &laid)
     })
 }
 

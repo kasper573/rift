@@ -26,7 +26,7 @@ use super::nodes::{self, Landing, Remap};
 pub use super::scene_outline::SceneRow;
 use super::scene_outline::{GROUND, Outline, RowId, parent_id};
 use super::sky_marks::SkyMarks;
-use super::{AreaSnapshot, shapes, warps};
+use super::{AreaSnapshot, ObjectNames, shapes, warps};
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
 use crate::doc::{SceneDoc, path_of};
@@ -1539,7 +1539,7 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
     };
     let pointers = topmost(&ids);
     let (reader, names) = (snapshot.reader.clone(), snapshot.names.clone());
-    let mut taken: HashSet<String> = snapshot.object_names();
+    let mut taken = snapshot.object_names();
     let mut made = Vec::new();
     let applied = nodes::change_scene(editor, &bundle, |scene| {
         let what = shapes::nodes_label(scene, &pointers, reader.as_ref(), names.as_ref())?;
@@ -1557,7 +1557,7 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
 }
 
 /// Gives every thing inside `node` that has a name one no other thing of the bundle has.
-pub(super) fn rename_objects(node: &mut SceneNode, taken: &mut HashSet<String>) {
+pub(super) fn rename_objects(node: &mut SceneNode, taken: &mut ObjectNames) {
     match node {
         SceneNode::Group(group) => {
             for child in &mut group.children {
@@ -1568,9 +1568,7 @@ pub(super) fn rename_objects(node: &mut SceneNode, taken: &mut HashSet<String>) 
             if let AreaModule::Thing(thing) = Arc::make_mut(module)
                 && let Some(name) = &mut thing.name
             {
-                let fresh = crate::rows::free_name(name, taken);
-                taken.insert(fresh.clone());
-                *name = fresh;
+                *name = taken.take(name);
             }
         }
     }

@@ -32,7 +32,13 @@ fn name_kind(path: &str) -> &str {
 /// `name` as a name within a file, such as a node's or a variable's: `name` itself when none of
 /// `taken` has it, ignoring case, or else `name_2`, `name_3`, the first that is free.
 pub(crate) fn free_name(name: &str, taken: &HashSet<String>) -> String {
-    let is_taken = |candidate: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(candidate));
+    first_free(name, |candidate| {
+        taken.iter().any(|t| t.eq_ignore_ascii_case(candidate))
+    })
+}
+
+/// `name`, or else `name_2`, `name_3`, the first that isn't taken.
+pub(crate) fn first_free(name: &str, is_taken: impl Fn(&str) -> bool) -> String {
     if !is_taken(name) {
         return name.to_owned();
     }

@@ -13,8 +13,8 @@ use engine::systems::area::group::{GroupCopy, GroupDef, GroupId};
 use engine::systems::area::prop::{PropId, PropStance, Scatter};
 use engine::systems::area::scene::{self, SceneGroup, SceneNode};
 use engine::systems::area::{
-    AreaDef, AreaModule, AreaPlace, FogShafts, Life, LifeKind, LifeShare, PlaceFog, ShowsName,
-    Thing,
+    AreaDef, AreaModule, AreaModuleKind, AreaPlace, FogShafts, Life, LifeKind, LifeShare, PlaceFog,
+    ShowsName, Thing,
 };
 use engine::systems::build::{
     Building, BuildingId, BuildingOpening, BuildingPartition, BuildingStairs, Floor, FloorId,
@@ -232,7 +232,7 @@ fn thing(prop: Option<PropId>, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> L
     let at = first(gesture)?;
     let name = cx.name(kind);
     if gesture.take_away {
-        return nearest(cx, at, |module| match module {
+        return nearest(cx, AreaModuleKind::Thing, at, |module| match module {
             AreaModule::Thing(thing) if thing.prop == prop => Some(thing.at),
             _ => None,
         })
@@ -321,7 +321,7 @@ fn copy(group: GroupId, outlined: bool, kind: &Kind, gesture: &Gesture, cx: &Dra
     let at = first(gesture)?;
     let name = cx.name(kind);
     if gesture.take_away {
-        return nearest(cx, at, |module| match module {
+        return nearest(cx, AreaModuleKind::Group, at, |module| match module {
             AreaModule::Group(placed) if placed.based_on == group => Some(placed.at),
             _ => None,
         })
@@ -437,14 +437,8 @@ fn plain_group(card: &GroupCard, kind: &Kind, gesture: &Gesture, cx: &DrawCx) ->
     }
     let (held, grouped) = match card {
         GroupCard::Of { area, name } => {
-            let def = cx
-                .reader
-                .read_so_far::<AreaDef>(area)
-                .ok_or_else(|| Refused::because("The area this group lies in doesn't load"))?
-                .row;
-            let group = named_group(&def.scene, name)
-                .ok_or_else(|| Refused::because(format!("{name} is gone from its area")))?;
-            (group.children().to_vec(), Some(name.clone()))
+            let held = (cx.groups.of_area(cx.reader, area, name)).map_err(Refused::because)?;
+            (held.to_vec(), Some(name.clone()))
         }
         _ => (
             cx.copied
@@ -490,17 +484,6 @@ fn plain_group(card: &GroupCard, kind: &Kind, gesture: &Gesture, cx: &DrawCx) ->
     ))
 }
 
-/// The group named `name` among `nodes`, however deep.
-fn named_group<'a>(nodes: &'a [SceneNode], name: &str) -> Option<&'a SceneNode> {
-    let mut found = None;
-    nodes::walk(nodes, &mut |_, node| {
-        if found.is_none() && nodes::is_group(node) && node.name() == Some(name) {
-            found = Some(node);
-        }
-    });
-    found
-}
-
 /// The group of the scene laid as `name`, numbered or not, that holds something round `at`, by
 /// where it is written.
 fn group_at(cx: &DrawCx, at: Pos<Meters>, name: &str) -> Option<String> {
@@ -544,7 +527,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         _ => false,
     };
     if gesture.is_click() && gesture.take_away {
-        return nearest(cx, at, |module| match module {
+        return nearest(cx, AreaModuleKind::Life, at, |module| match module {
             AreaModule::Life(life) if lives(module) => life.at,
             _ => None,
         })
@@ -557,22 +540,23 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     }
     if gesture.adds || gesture.take_away {
         let piece = patch_of(gesture, cx)?;
-        let grounds: Vec<(&str, &Life)> = cx
-            .modules()
-            .filter(|(_, module)| lives(module))
-            .filter_map(|(pointer, module)| match module {
-                AreaModule::Life(life) if !life.outline.is_empty() => Some((pointer, life)),
-                _ => None,
-            })
-            .collect();
-        if grounds.is_empty() {
+        let is_ground = |module: &AreaModule| {
+            lives(module) && matches!(module, AreaModule::Life(life) if !life.outline.is_empty())
+        };
+        if !cx.any(AreaModuleKind::Life, is_ground) {
             return Err(Refused::because(if gesture.adds {
                 "Nothing to add to"
             } else {
                 "Nothing to take from"
             }));
         }
-        for (pointer, life) in grounds {
+        for (pointer, module) in cx.touching(AreaModuleKind::Life, &piece) {
+            let AreaModule::Life(life) = module else {
+                continue;
+            };
+            if !is_ground(module) {
+                continue;
+            }
             if gesture.adds {
                 let Some(outline) = enclose::joined(&life.outline, &piece) else {
                     continue;
@@ -622,7 +606,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             )));
         }
         if let LifeKind::Npc(npc) = &what
-            && cx.modules().any(|(_, module)| {
+            && cx.any(AreaModuleKind::Life, |module| {
                 matches!(module, AreaModule::Life(life)
                     if super::shapes::standing(life).is_some_and(|(lives, _)| lives == *npc))
             })
@@ -807,10 +791,11 @@ fn click_length(gesture: &Gesture, cx: &DrawCx, length: f64) -> Result<[Pos<Mete
 /// written, its points, and whether the gesture begins nearer its end than its beginning.
 fn touched_line<'a>(
     cx: &'a DrawCx,
+    kind: AreaModuleKind,
     at: Pos<Meters>,
     line: impl Fn(&AreaModule) -> Option<&Vec<Pos<Meters>>>,
 ) -> Option<(&'a str, &'a AreaModule, bool)> {
-    cx.modules()
+    cx.round(kind, at, Meters(NEAR))
         .filter_map(|(pointer, module)| {
             let points = line(module)?;
             let far = enclose::distance_to_line(points, at);
@@ -849,6 +834,7 @@ fn way(way: WayId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     if gesture.take_away {
         return cut_lines(
             cx,
+            AreaModuleKind::Way,
             gesture,
             &name,
             |module| match module {
@@ -870,11 +856,12 @@ fn way(way: WayId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     };
     if gesture.adds {
         let at = first(gesture)?;
-        let (pointer, module, at_end) = touched_line(cx, at, |module| match module {
-            AreaModule::Way(laid) if laid.way == way => Some(&laid.points),
-            _ => None,
-        })
-        .ok_or_else(|| Refused::because("Nothing to add to"))?;
+        let (pointer, module, at_end) =
+            touched_line(cx, AreaModuleKind::Way, at, |module| match module {
+                AreaModule::Way(laid) if laid.way == way => Some(&laid.points),
+                _ => None,
+            })
+            .ok_or_else(|| Refused::because("Nothing to add to"))?;
         let AreaModule::Way(stands) = module else {
             return Err(unloaded());
         };
@@ -922,6 +909,7 @@ fn wall(wall: WallId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     if gesture.take_away {
         return cut_lines(
             cx,
+            AreaModuleKind::Wall,
             gesture,
             &name,
             |module| match module {
@@ -937,11 +925,12 @@ fn wall(wall: WallId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     }
     if gesture.adds {
         let at = first(gesture)?;
-        let (pointer, module, at_end) = touched_line(cx, at, |module| match module {
-            AreaModule::Wall(run) if run.wall == wall => Some(&run.points),
-            _ => None,
-        })
-        .ok_or_else(|| Refused::because("Nothing to add to"))?;
+        let (pointer, module, at_end) =
+            touched_line(cx, AreaModuleKind::Wall, at, |module| match module {
+                AreaModule::Wall(run) if run.wall == wall => Some(&run.points),
+                _ => None,
+            })
+            .ok_or_else(|| Refused::because("Nothing to add to"))?;
         let AreaModule::Wall(stands) = module else {
             return Err(unloaded());
         };
@@ -1084,14 +1073,14 @@ fn floor(floor: FloorId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     if gesture.adds || gesture.take_away {
         let piece = box_of(kind, gesture, cx)?;
         let floors: Vec<(&str, &Floor)> = cx
-            .modules()
+            .touching(AreaModuleKind::Floor, &piece)
             .filter(|(_, module)| laid(module))
             .filter_map(|(pointer, module)| match module {
                 AreaModule::Floor(floor) => Some((pointer, floor)),
                 _ => None,
             })
             .collect();
-        if floors.is_empty() {
+        if floors.is_empty() && !cx.any(AreaModuleKind::Floor, laid) {
             return Err(Refused::because(if gesture.adds {
                 "Nothing to add to"
             } else {
@@ -1228,10 +1217,11 @@ fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let piece = box_of(kind, gesture, cx)?;
     let bounds = Rect::from_points(piece.iter().copied());
     let places = || {
-        cx.modules().filter_map(|(pointer, module)| match module {
-            AreaModule::Place(place) => Some((pointer, place)),
-            _ => None,
-        })
+        cx.touching(AreaModuleKind::Place, &piece)
+            .filter_map(|(pointer, module)| match module {
+                AreaModule::Place(place) => Some((pointer, place)),
+                _ => None,
+            })
     };
     let called = |place: &AreaPlace| place.name.clone().unwrap_or_else(|| name.clone());
     if gesture.adds {
@@ -1253,7 +1243,9 @@ fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         };
         let named = || {
             let pointer = cx.within.adds_to.as_deref()?;
-            let (pointer, place) = places().find(|(at, _)| *at == pointer)?;
+            let AreaModule::Place(place) = cx.module(pointer)? else {
+                return None;
+            };
             Some((pointer, place, None))
         };
         let (pointer, place, joined) = over
@@ -1336,9 +1328,13 @@ fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         ..set
     };
     let mut lays = Lays::one(DrawnChange::Add(AreaModule::Place(place)), says);
-    if laying == Laying::Place(PlaceCard::Name) && cx.modules().any(|(_, module)| {
-        matches!(module, AreaModule::Place(place) if place.name == lays_name(&lays))
-    }) {
+    let name = lays_name(&lays);
+    if laying == Laying::Place(PlaceCard::Name)
+        && cx.any(
+            AreaModuleKind::Place,
+            |module| matches!(module, AreaModule::Place(place) if place.name == name),
+        )
+    {
         lays = lays.noting("Another place has this name: both are one place to the game");
     }
     Ok(lays)
@@ -1412,7 +1408,7 @@ fn building(kind_id: BuildingId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) ->
     if gesture.adds {
         let piece = patch_of(gesture, cx)?;
         let (pointer, stands) = cx
-            .modules()
+            .touching(AreaModuleKind::Building, &piece)
             .find_map(|(pointer, module)| match module {
                 AreaModule::Building(building) if building.building == kind_id => {
                     let touches = enclose::outlines(building, Storey::GROUND)
@@ -1647,7 +1643,7 @@ fn house_box(gesture: &Gesture, cx: &DrawCx) -> (Pos<Meters>, Size<Meters>, Degr
 
 /// The turn that stands a box square to the way nearest `at`, within [`SQUARE_REACH`].
 fn way_square(cx: &DrawCx, at: Pos<Meters>) -> Option<Degrees> {
-    cx.modules()
+    cx.round(AreaModuleKind::Way, at, SQUARE_REACH)
         .filter_map(|(_, module)| match module {
             AreaModule::Way(way) => Some(way.points.windows(2)),
             _ => None,
@@ -1679,8 +1675,16 @@ fn flush_with(
     size: Size<Meters>,
 ) -> Offset<Meters> {
     let high: Offset<Meters> = Offset::new(low.x + size.width, low.y + size.height);
+    let corners = [
+        low,
+        Offset::new(high.x, low.y),
+        high,
+        Offset::new(low.x, high.y),
+    ];
+    let drawn = Rect::from_points(corners.map(|corner| origin + yaw.rotate(corner)));
+    let reach = drawn.inflate(FLUSH_REACH.0, FLUSH_REACH.0);
     let mut shift = [None::<f64>, None::<f64>];
-    for (_, module) in cx.modules() {
+    for (_, module) in cx.near(AreaModuleKind::Building, reach) {
         let AreaModule::Building(other) = module else {
             continue;
         };
@@ -1773,7 +1777,7 @@ fn steps(way: WayId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     let name = cx.name(kind);
     if gesture.take_away {
-        return nearest(cx, at, |module| match module {
+        return nearest(cx, AreaModuleKind::Way, at, |module| match module {
             AreaModule::Way(laid) if laid.way == way => laid.points.first().copied(),
             _ => None,
         })
@@ -1802,7 +1806,8 @@ fn steps(way: WayId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         return Err(Refused::because("Drag from their foot to their top"));
     }
     let above = Storey(from.0 + 1);
-    let floored = cx.modules().any(|(_, module)| match module {
+    let mut over_top = cx.round(AreaModuleKind::Floor, top, Meters(0.0));
+    let floored = over_top.any(|(_, module)| match module {
         AreaModule::Floor(floor) => {
             floor.storey == above && engine::core::geometry::inside_outline(&floor.outline, top)
         }
@@ -1854,7 +1859,11 @@ fn ladder(
     name: String,
 ) -> Laid {
     let mut walls: Vec<[Pos<Meters>; 2]> = Vec::new();
-    for (_, module) in cx.modules() {
+    let near = |kind| cx.round(kind, at, LADDER_REACH);
+    let walled = (near(AreaModuleKind::Wall))
+        .chain(near(AreaModuleKind::Floor))
+        .chain(near(AreaModuleKind::Building));
+    for (_, module) in walled {
         match module {
             AreaModule::Wall(run) => {
                 walls.extend(run.points.windows(2).map(|pair| [pair[0], pair[1]]))
@@ -1884,7 +1893,7 @@ fn ladder(
     let step = |from: Pos<Meters>, by: f64| Pos::new(from.x + away.x * by, from.y + away.y * by);
     let (foot, top) = (step(on, -LADDER_CLEAR.0), step(on, LADDER_CLEAR.0));
     let floored = cx
-        .modules()
+        .round(AreaModuleKind::Floor, top, Meters(0.0))
         .filter_map(|(_, module)| match module {
             AreaModule::Floor(floor)
                 if engine::core::geometry::inside_outline(&floor.outline, top) =>
@@ -1990,21 +1999,13 @@ fn faced(toward: Offset<Meters>) -> Degrees {
 /// The module nearest `at` among those `spot` gives a spot for, within [`NEAR`] of it.
 fn nearest(
     cx: &DrawCx,
+    kind: AreaModuleKind,
     at: Pos<Meters>,
     spot: impl Fn(&AreaModule) -> Option<Pos<Meters>>,
 ) -> Option<String> {
-    nearest_within(cx, at, NEAR, spot)
-}
-
-fn nearest_within(
-    cx: &DrawCx,
-    at: Pos<Meters>,
-    within: f64,
-    spot: impl Fn(&AreaModule) -> Option<Pos<Meters>>,
-) -> Option<String> {
-    cx.modules()
+    cx.round(kind, at, Meters(NEAR))
         .filter_map(|(pointer, module)| Some((pointer, spot(module)?.distance_to(at))))
-        .filter(|(_, far)| *far <= within)
+        .filter(|(_, far)| *far <= NEAR)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(pointer, _)| pointer.to_owned())
 }
@@ -2014,13 +2015,15 @@ fn nearest_within(
 /// left shorter than half a metre goes too.
 fn cut_lines(
     cx: &DrawCx,
+    kind: AreaModuleKind,
     gesture: &Gesture,
     name: &str,
     line: impl Fn(&AreaModule) -> Option<Vec<Pos<Meters>>>,
     set: impl Fn(&mut AreaModule, Vec<Pos<Meters>>),
 ) -> Laid {
     let mut changes = Vec::new();
-    for (pointer, module) in cx.modules() {
+    let reach = gesture.bounds().inflate(NEAR, NEAR);
+    for (pointer, module) in cx.near(kind, reach) {
         let Some(kept) = line(module).and_then(|points| stretch_off(&points, gesture)) else {
             continue;
         };

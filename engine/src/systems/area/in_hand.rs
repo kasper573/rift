@@ -22,17 +22,6 @@ pub struct InHand {
 }
 
 impl AreaReads<'_> {
-    /// What `nodes` would stand were they laid on the area as it lies, whose own modules are
-    /// `placed`. A wall opens for the ways of both.
-    pub fn in_hand(
-        self,
-        content: &Content,
-        placed: &[PlacedModule],
-        nodes: &[SceneNode],
-    ) -> InHand {
-        self.stands_in_hand(content, placed, &self.laid_in_hand(content, nodes))
-    }
-
     /// The modules `nodes` would lay on the area as it lies.
     pub fn laid_in_hand(self, content: &Content, nodes: &[SceneNode]) -> Vec<PlacedModule> {
         let bounds = self.area().size.bounds();
@@ -41,11 +30,12 @@ impl AreaReads<'_> {
         laid
     }
 
-    /// What `laid` would stand on the area as it lies, whose own modules are `placed`.
-    pub fn stands_in_hand(
+    /// What `laid` would stand on the area as it lies. A wall opens for the ways of `beside`, those
+    /// of the area's own modules that may cross it, and for those laid with it.
+    pub fn stands_in_hand<'a>(
         self,
         content: &Content,
-        placed: &[PlacedModule],
+        beside: impl Iterator<Item = &'a PlacedModule> + Clone,
         laid: &[PlacedModule],
     ) -> InHand {
         let area = self.area();
@@ -67,10 +57,11 @@ impl AreaReads<'_> {
                     held.props.extend(lengths);
                 }
                 LaidModule::Wall(run) => {
-                    let gaps: Vec<WallGap> = placed
-                        .iter()
-                        .chain(laid)
-                        .filter_map(|other| match &other.module {
+                    let gaps: Vec<WallGap> = beside
+                        .clone()
+                        .map(|other| &other.module)
+                        .chain(laid.iter().map(|other| &other.module))
+                        .filter_map(|module| match module {
                             LaidModule::Way(way) => Some(way.gaps_in(content, &run.points)),
                             _ => None,
                         })

@@ -71,7 +71,8 @@ impl SceneOp {
     pub fn apply(self, nodes: &mut Vec<SceneNode>, hand: &mut Hand) -> Result<SceneOp, OpMissed> {
         match self {
             SceneOp::Insert { at, node } => {
-                insert(nodes, &at, node)?;
+                let (siblings, index) = slot(nodes, &at)?;
+                siblings.insert(index, node);
                 Ok(SceneOp::Remove { at })
             }
             SceneOp::Remove { at } => {
@@ -84,8 +85,9 @@ impl SceneOp {
                 Ok(SceneOp::Land { at, held })
             }
             SceneOp::Land { at, held } => {
+                let (siblings, index) = slot(nodes, &at)?;
                 let node = hand.0.remove(&held).ok_or(OpMissed { at: at.clone() })?;
-                insert(nodes, &at, node)?;
+                siblings.insert(index, node);
                 Ok(SceneOp::Lift { at, held })
             }
             SceneOp::Replace { at, node } => match node_at_mut(nodes, &at) {
@@ -217,23 +219,24 @@ fn shifted_by_removal(path: &[usize], at: &[usize]) -> Option<NodePath> {
     Some(path)
 }
 
-fn insert(nodes: &mut Vec<SceneNode>, at: &[usize], node: SceneNode) -> Result<(), OpMissed> {
+/// Where a node is put to stand at `at`: among which siblings, and before which of them.
+fn slot<'a>(
+    nodes: &'a mut Vec<SceneNode>,
+    at: &[usize],
+) -> Result<(&'a mut Vec<SceneNode>, usize), OpMissed> {
     let missed = || OpMissed { at: at.to_vec() };
     let (&index, holder) = at.split_last().ok_or_else(missed)?;
     let siblings = siblings_at_mut(nodes, holder).ok_or_else(missed)?;
     if index > siblings.len() {
         return Err(missed());
     }
-    siblings.insert(index, node);
-    Ok(())
+    Ok((siblings, index))
 }
 
 fn take(nodes: &mut Vec<SceneNode>, at: &[usize]) -> Result<SceneNode, OpMissed> {
-    let missed = || OpMissed { at: at.to_vec() };
-    let (&index, holder) = at.split_last().ok_or_else(missed)?;
-    let siblings = siblings_at_mut(nodes, holder).ok_or_else(missed)?;
-    if index >= siblings.len() {
-        return Err(missed());
+    let (siblings, index) = slot(nodes, at)?;
+    if index == siblings.len() {
+        return Err(OpMissed { at: at.to_vec() });
     }
     Ok(siblings.remove(index))
 }

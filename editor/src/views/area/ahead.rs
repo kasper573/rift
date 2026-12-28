@@ -249,7 +249,7 @@ impl Stood {
             whole: is_ground_known
                 && come.len() == changed.come.len()
                 && laid.iter().chain(gone).all(shows),
-            stands: area.stands_in_hand(&self.content, &self.picture.placed, &laid),
+            stands: area.stands_in_hand(&self.content, self.picture.placed.iter(), &laid),
             stands_for: Arc::new(changed.gone.iter().map(|node| (*node).to_owned()).collect()),
             content: self.content.clone(),
             ground,

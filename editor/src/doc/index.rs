@@ -70,7 +70,7 @@ const CELL: Meters = Meters(32.0);
 const WIDEST: f64 = 16.0;
 
 /// Whether `a` and `b` share a point, edges included.
-fn meets(a: Rect<Meters>, b: Rect<Meters>) -> bool {
+pub(super) fn meets(a: Rect<Meters>, b: Rect<Meters>) -> bool {
     a.min().x <= b.max().x
         && b.min().x <= a.max().x
         && a.min().y <= b.max().y

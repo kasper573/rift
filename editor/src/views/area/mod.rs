@@ -23,6 +23,7 @@ mod grounds;
 pub mod handles;
 pub mod height_import;
 pub mod heights;
+mod held_groups;
 pub mod hour;
 mod in_hand;
 mod in_view;
@@ -67,7 +68,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use std::ops::{Deref, Range};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 use ui::egui;
 
@@ -96,6 +97,7 @@ use self::brush::{Brush, HeldStroke, PaintMask, Stroke};
 use self::camera::{AreaCanvas, OrbitCamera, StandingBox, WorkedFloor};
 use self::flags::SceneFlags;
 use self::handles::Fitting;
+use self::held_groups::HeldGroups;
 use self::hour::{DayPreview, ShownSky};
 use self::in_hand::{AskedAhead, AskedInHand};
 use self::kinds::{Armed, Kind};
@@ -1277,6 +1279,28 @@ pub struct SnapshotParts {
     picked: Arc<Mutex<Option<Arc<Picked>>>>,
     /// What each card asked about lays, by `reader`: finding it reads the card's file.
     kinds: Arc<Mutex<HashMap<Armed, Option<Kind>>>>,
+    /// What the groups asked about hold, by `reader`.
+    groups: HeldGroups,
+    /// The names things take in the bundle, in lower case, once one is asked for.
+    object_names: Arc<OnceLock<Arc<HashSet<String>>>>,
+}
+
+/// The names things take in a bundle, which tell a name that is free there.
+pub struct ObjectNames {
+    held: Arc<HashSet<String>>,
+    given: HashSet<String>,
+}
+
+impl ObjectNames {
+    /// `name`, or the first made of it that is free, which is taken from then on.
+    pub fn take(&mut self, name: &str) -> String {
+        let fresh = crate::rows::first_free(name, |name| {
+            let name = name.to_ascii_lowercase();
+            self.held.contains(&name) || self.given.contains(&name)
+        });
+        self.given.insert(fresh.to_ascii_lowercase());
+        fresh
+    }
 }
 
 /// What a selection takes on the map.
@@ -1598,6 +1622,7 @@ impl AreaSnapshot {
             picture: scene.picture.clone(),
             map: scene.map.clone(),
             picked: Arc::default(),
+            object_names: Arc::default(),
             ..self.parts.clone()
         }
     }
@@ -1735,6 +1760,11 @@ impl AreaSnapshot {
     pub(crate) fn covered_by(&self, pointer: &str) -> Option<Rect<Meters>> {
         let [_, back] = &*self.since_pictured;
         self.copy_bounds.get(&back.place(pointer)?).copied()
+    }
+
+    /// The node at `origin` of the scene its picture was made of.
+    fn pictured_node(&self, origin: &str) -> Option<HeldNode> {
+        Some(HeldNode::new(&self.bundle, origin, self.pictured_in?))
     }
 
     pub fn module_bounds(&self, pointer: &str) -> Option<Rect<Meters>> {
@@ -1974,18 +2004,35 @@ impl AreaSnapshot {
         Some((bounds, label))
     }
 
+    /// The floors, buildings and ways that lie on or near the ground of `reach`, those copies bring
+    /// among them, as the picture has them.
+    pub(super) fn on_ground_within(
+        &self,
+        reach: Rect<Meters>,
+    ) -> impl Iterator<Item = &PlacedModule> {
+        let near = self.map.on_ground.near(reach);
+        near.into_iter()
+            .filter_map(|at| self.picture.placed.get(at))
+    }
+
     /// The names things take in the bundle: its own, as the editor holds them, and those its
     /// copies bring.
-    pub(crate) fn object_names(&self) -> HashSet<String> {
-        let own = self
-            .doc
-            .of_kind(AreaModuleKind::Thing)
-            .filter_map(|module| match module.module {
-                AreaModule::Thing(thing) => thing.name.clone(),
-                _ => None,
+    pub(crate) fn object_names(&self) -> ObjectNames {
+        let held = self.object_names.get_or_init(|| {
+            let own = (self.doc.of_kind(AreaModuleKind::Thing)).filter_map(|module| {
+                match module.module {
+                    AreaModule::Thing(thing) => thing.name.as_deref(),
+                    _ => None,
+                }
             });
-        own.chain(warps::object_names(&self.picture.placed))
-            .collect()
+            let brought = area::objects(&self.picture.placed);
+            let brought = brought.filter_map(|(_, object)| object.name.as_deref());
+            Arc::new(own.chain(brought).map(str::to_ascii_lowercase).collect())
+        });
+        ObjectNames {
+            held: held.clone(),
+            given: HashSet::new(),
+        }
     }
 }
 
@@ -2075,6 +2122,8 @@ impl SnapshotParts {
             map: scene.map.clone(),
             picked: Arc::default(),
             kinds: Arc::default(),
+            groups: HeldGroups::default(),
+            object_names: Arc::default(),
         }
     }
 }

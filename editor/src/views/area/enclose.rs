@@ -5,8 +5,8 @@ use engine::core::geometry::inside_outline;
 use engine::core::ground::SAMPLES_PER_METER;
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Meters, Storey};
-use engine::systems::area::AreaModule;
 use engine::systems::area::prop::MAX_POLYGON_POINTS;
+use engine::systems::area::{AreaModule, AreaModuleKind};
 use engine::systems::build::{Building, Lattice};
 use geo::algorithm::buffer::{BufferStyle, LineCap, LineJoin};
 use geo::{
@@ -41,7 +41,7 @@ impl Enclosure {
 /// What encloses `at` on `storey`: the room it lies in, else the smallest floor of the storey
 /// or walled yard round it.
 pub fn around(cx: &DrawCx, at: Pos<Meters>, storey: Storey) -> Option<Enclosure> {
-    for (pointer, module) in cx.modules() {
+    for (pointer, module) in cx.round(AreaModuleKind::Building, at, Meters(0.0)) {
         let AreaModule::Building(building) = module else {
             continue;
         };
@@ -57,7 +57,9 @@ pub fn around(cx: &DrawCx, at: Pos<Meters>, storey: Storey) -> Option<Enclosure>
             }
         }
     }
-    cx.modules()
+    let here = |kind| cx.round(kind, at, Meters(0.0));
+    here(AreaModuleKind::Floor)
+        .chain(here(AreaModuleKind::Wall))
         .filter_map(|(_, module)| match module {
             AreaModule::Floor(floor) if floor.storey == storey => {
                 Some(Enclosure::Floor(floor.outline.clone()))
@@ -109,7 +111,8 @@ pub fn outlines(building: &Building, storey: Storey) -> Vec<Vec<Pos<Meters>>> {
 
 /// The building whose ground storey holds `at`, with where it is written.
 pub fn building_at(cx: &DrawCx, at: Pos<Meters>) -> Option<(String, Building)> {
-    cx.modules().find_map(|(pointer, module)| match module {
+    let mut here = cx.round(AreaModuleKind::Building, at, Meters(0.0));
+    here.find_map(|(pointer, module)| match module {
         AreaModule::Building(building)
             if outlines(building, Storey::GROUND)
                 .iter()
@@ -132,7 +135,7 @@ pub fn on_wall(
     storey: Storey,
 ) -> Option<(String, Building, Lattice)> {
     let mut nearest: Option<(f64, &str, &Building, Lattice)> = None;
-    for (pointer, module) in cx.modules() {
+    for (pointer, module) in cx.round(AreaModuleKind::Building, at, Meters(BY_THE_WALL)) {
         let AreaModule::Building(building) = module else {
             continue;
         };
@@ -168,12 +171,11 @@ pub fn on_wall(
 
 /// How far the nearest way of the scene lies from `at`, none in a scene without ways.
 pub fn nearest_way(cx: &DrawCx, at: Pos<Meters>) -> Option<f64> {
-    cx.modules()
-        .filter_map(|(_, module)| match module {
-            AreaModule::Way(way) => Some(distance_to_line(&way.points, at)),
-            _ => None,
-        })
-        .min_by(f64::total_cmp)
+    let nearest = (cx.scene).nearest(AreaModuleKind::Way, at, |module| match module {
+        AreaModule::Way(way) => Some(distance_to_line(&way.points, at)),
+        _ => None,
+    });
+    nearest.map(|(_, far)| far)
 }
 
 /// How far `at` lies from the line through `points`.

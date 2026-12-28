@@ -5,10 +5,10 @@ use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{Meters, Storey};
 use engine::systems::area::group::{GroupCopy, standing_alone};
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{AreaModule, LiquidLying};
+use engine::systems::area::{AreaModule, AreaModuleKind, LiquidLying};
 use engine::systems::build::Building;
-use engine::systems::way::Way;
-use geo::{Area, BooleanOps, Buffer, MultiPolygon};
+use engine::systems::way::{Way, WayDef};
+use geo::{Area, BooleanOps, BoundingRect, Buffer, MultiPolygon};
 
 use super::draw::{DrawCx, DrawnChange, Refused};
 use super::{enclose, nodes, shapes};
@@ -79,10 +79,21 @@ fn clear(building: &Building, pointer: Option<&str>, cx: &DrawCx) -> Result<(), 
             lying.depth.0
         )));
     }
-    let held = cx.modules().find(|(at, module)| {
+    let holds = |(at, module): &(&str, &AreaModule)| {
         Some(*at) != pointer
             && held_by(module, cx)
                 .is_some_and(|held| held.intersection(&taken).unsigned_area() > OVER)
+    };
+    let held = taken.bounding_rect().and_then(|taken| {
+        let taken = Rect::from_points([
+            Pos::new(taken.min().x, taken.min().y),
+            Pos::new(taken.max().x, taken.max().y),
+        ]);
+        let reach = widest_way(cx).0 / 2.0;
+        let near = |kind, reach: f64| cx.near(kind, taken.inflate(reach, reach));
+        (near(AreaModuleKind::Building, 0.0).find(&holds))
+            .or_else(|| near(AreaModuleKind::Floor, 0.0).find(&holds))
+            .or_else(|| near(AreaModuleKind::Way, reach).find(&holds))
     });
     match held {
         Some((_, module)) => {
@@ -118,6 +129,15 @@ fn held_by(module: &AreaModule, cx: &DrawCx) -> Option<MultiPolygon> {
         }
         _ => None,
     }
+}
+
+/// How wide the widest kind of way of the game is.
+fn widest_way(cx: &DrawCx) -> Meters {
+    let widths = cx.content.table::<WayDef>().rows().map(|way| way.width);
+    widths.fold(
+        Meters(0.0),
+        |widest, width| if width.0 > widest.0 { width } else { widest },
+    )
 }
 
 fn width_of(way: &Way, cx: &DrawCx) -> Option<Meters> {

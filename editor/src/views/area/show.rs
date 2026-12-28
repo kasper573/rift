@@ -83,9 +83,6 @@ impl WalkSurvey {
 /// How many points across and down the ground is asked at.
 const SURVEY_POINTS: usize = 96;
 
-/// The most parts a survey tells apart.
-const MOST_PARTS: usize = 12;
-
 /// The stretch of `area` surveyed for a view looking at `target`: all of it where a walk of the
 /// `longest` could cross it, else what lies about the view as far as one could lead. Whether
 /// ground farther apart joins is no matter to anyone walking, and to ask it of a vast land would
@@ -134,10 +131,7 @@ fn survey(area: &Area, stretch: Option<Rect<Meters>>, off: &OffFrame) -> WalkSur
                 .position(|(_, _, reach)| reach.holds(&walk, at));
             match held {
                 Some(part) => parts[part].0 += 1,
-                None if parts.len() < MOST_PARTS => {
-                    parts.push((1, at, walk.reach_around(at, whole)))
-                }
-                None => {}
+                None => parts.push((1, at, walk.reach_around(at, whole))),
             }
         }
     }

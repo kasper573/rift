@@ -400,29 +400,31 @@ fn steepness_field(ui: &mut Ui, steeper: &mut Option<Degrees>) {
 
 /// *Shift adds to*: the place a piece drawn apart from every other joins.
 fn adds_to_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
-    let places: Vec<(String, String)> = (snapshot.doc.modules())
-        .filter_map(|module| match module.module {
-            AreaModule::Place(place) => {
-                let name = snapshot.label(module.module);
-                let pieces = place.outlines.len();
-                let said = format!("{name} ({pieces} piece{})", ui::words::plural(pieces));
-                Some((module.pointer.to_owned(), said))
-            }
-            _ => None,
-        })
-        .collect();
+    let said = |module: &AreaModule| match module {
+        AreaModule::Place(place) => {
+            let (name, pieces) = (snapshot.label(module), place.outlines.len());
+            Some(format!(
+                "{name} ({pieces} piece{})",
+                ui::words::plural(pieces)
+            ))
+        }
+        _ => None,
+    };
     let set = &editor.views.area.view(view_key).drawing.set;
     let mut adds_to = (set.adds_to.as_ref()).and_then(|node| snapshot.place_of(editor, node));
     let before = adds_to.clone();
-    let chosen =
-        (before.as_ref()).and_then(|chosen| places.iter().find(|(pointer, _)| pointer == chosen));
+    let chosen = (before.as_deref())
+        .and_then(|chosen| said(snapshot.doc.module_at(chosen)?.module))
+        .unwrap_or_else(|| "the one the drag touches".to_owned());
     form::kv(ui, "Shift adds to", |ui| {
         controls::combo("adds-to")
-            .selected_text(chosen.map_or("the one the drag touches", |(_, said)| said.as_str()))
+            .selected_text(chosen)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut adds_to, None, "the one the drag touches");
-                for (pointer, said) in &places {
-                    ui.selectable_value(&mut adds_to, Some(pointer.clone()), said);
+                for place in snapshot.doc.of_kind(AreaModuleKind::Place) {
+                    if let Some(said) = said(place.module) {
+                        ui.selectable_value(&mut adds_to, Some(place.pointer.to_owned()), said);
+                    }
                 }
             });
     });
@@ -434,27 +436,22 @@ fn adds_to_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &supe
 
 /// *Goes into*: the group what is laid joins, the area itself with none.
 fn goes_into_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
-    let groups: Vec<(String, String)> = (snapshot.doc.groups())
-        .map(|(pointer, node)| {
-            let depth = pointer.matches("/children").count();
-            let name = snapshot.node_label(node);
-            (pointer.to_owned(), format!("{}{name}", "  ".repeat(depth)))
-        })
-        .collect();
     let area = snapshot.called(&snapshot.bundle);
     let view = editor.views.area.view(view_key);
     let within = LaysWithin::of(editor, snapshot, &view.drawing.set, view.inside_of());
     let into = within.map_or_else(|_| String::new(), |within| within.folder);
     let mut chosen = into.clone();
-    let said = (groups.iter().find(|(pointer, _)| *pointer == into))
-        .map_or(area.as_str(), |(_, name)| name.trim_start());
+    let said =
+        (snapshot.doc.at(&into)).map_or_else(|| area.clone(), |node| snapshot.node_label(node));
     form::kv(ui, "Goes into", |ui| {
         controls::combo("goes-into")
             .selected_text(said)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut chosen, String::new(), &area);
-                for (pointer, name) in &groups {
-                    ui.selectable_value(&mut chosen, pointer.clone(), name);
+                for (pointer, node) in snapshot.doc.groups() {
+                    let depth = pointer.matches("/children").count();
+                    let name = format!("{}{}", "  ".repeat(depth), snapshot.node_label(node));
+                    ui.selectable_value(&mut chosen, pointer.to_owned(), name);
                 }
             });
     });

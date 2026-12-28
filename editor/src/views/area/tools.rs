@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use engine::core::ground::LaysGroundwork;
 use engine::core::jobs::Handoff;
-use engine::core::math::{Offset, Pos, Rect};
+use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
 use engine::systems::area::{AreaModule, AreaModuleKind, FogBank, LaidModule};
 use engine::systems::liquid::LiquidId;
@@ -291,10 +291,11 @@ pub(super) fn brush_input(
     if (clicked || response.drag_started_by(egui::PointerButton::Primary))
         && let Some(ground) = frame.press_ground(ui)
     {
-        if let (StrokeKind::Sculpt(_), Some(holder)) = (what, ground_held(frame, ground)) {
-            editor.warn(held_said(frame, &holder));
+        if let (StrokeKind::Sculpt(_), Some(holder)) = (what, ground_held(editor, frame, ground)) {
+            editor.warn(holder);
             return;
         }
+        let view = editor.views.area.view_mut(view_key);
         let mut held = HeldStroke::new(what);
         held.dab(&view.brush, ground, seconds.max(1.0 / 60.0));
         if clicked {
@@ -632,8 +633,8 @@ pub(super) fn ring_said(
             };
             (Color32::from_rgb(r, g, b), says)
         }
-        Kind::Shape if let Some(holder) = at.and_then(|at| ground_held(frame, at)) => {
-            (ui::theme::DANGER, held_said(frame, &holder))
+        Kind::Shape if let Some(holder) = at.and_then(|at| ground_held(editor, frame, at)) => {
+            (ui::theme::DANGER, holder)
         }
         Kind::Shape => {
             let lowers = take_away || view.shape == SculptMode::Lower;
@@ -1123,27 +1124,25 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
     });
 }
 
-/// What holds the ground at `at` with groundwork of its own, so a brush shapes nothing there:
-/// the floor, way or building, by the path of its node in the scene.
-fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
+/// What a brush is told over the ground at `at` where something holds it with groundwork of its own,
+/// so a brush shapes nothing there.
+fn ground_held(editor: &Editor, frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
     let (content, ground) = (&frame.content, frame.area().heights.at_hand());
-    frame.picture.placed.iter().find_map(|placed| {
+    let mut near = frame.on_ground_within(Rect::new(at, Size::zero()));
+    let holder = near.find(|placed| {
         let work = match &placed.module {
             LaidModule::Floor(floor) => floor.groundwork(content, ground),
             LaidModule::Building(building) => building.groundwork(content, ground),
             LaidModule::Way(way) => way.groundwork(content, &way.dry(|_| 0.0)),
-            _ => return None,
+            _ => return false,
         };
-        work.iter()
-            .any(|work| work.holds(at))
-            .then(|| placed.origin.to_string())
-    })
-}
-
-/// What a brush is told over ground the module at `holder` holds.
-fn held_said(frame: &AreaFrame, holder: &str) -> String {
-    let name = frame
-        .module(holder)
-        .map_or_else(|| "Something".to_owned(), |module| frame.label(module));
-    format!("{name} holds this ground: move or reshape it to change the ground here")
+        work.iter().any(|work| work.holds(at))
+    })?;
+    let node = frame.pictured_node(&holder.origin);
+    let stands = node.and_then(|node| frame.place_of(editor, &node));
+    let module = stands.and_then(|stands| frame.module(&stands));
+    let name = module.map_or_else(|| "Something".to_owned(), |module| frame.label(module));
+    Some(format!(
+        "{name} holds this ground: move or reshape it to change the ground here"
+    ))
 }

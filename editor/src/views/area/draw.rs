@@ -4,7 +4,7 @@
 //! away, Shift adds to what stands, Alt goes off the snap, and the less and more keys set the
 //! card's amount.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
@@ -16,7 +16,7 @@ use engine::systems::area::group::{self, GroupCopy, GroupDef, GroupId};
 use engine::systems::area::life::{LifeKind, LifeShare};
 use engine::systems::area::prop::PropPlacement;
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{Area, AreaModule, AreaPlace, Life};
+use engine::systems::area::{Area, AreaModule, AreaModuleKind, AreaPlace, Life};
 use engine::systems::npc::NpcId;
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
@@ -24,11 +24,12 @@ use ui::theme;
 
 use super::brush::{DabNumber, HeldStroke};
 use super::copy_card::{self, NamedPart};
+use super::held_groups::HeldGroups;
 use super::kinds::{Armed, Drag, Kind};
 use super::nodes::{self, SceneModule};
 use super::pour::Pour;
 use super::warps::{WarpCard, WarpLooks, WarpPlan};
-use super::{AreaFrame, AreaSnapshot, enclose, lay, shapes};
+use super::{AreaFrame, AreaSnapshot, ObjectNames, enclose, lay, shapes};
 use crate::app::Editor;
 use crate::doc::{HeldNode, SceneDoc, Unplaced};
 use crate::keymap::EditorKey;
@@ -369,7 +370,8 @@ pub struct DrawCx<'a> {
     /// What was copied, for the card that lays it again.
     pub copied: Option<&'a [SceneNode]>,
     /// The names things of the scene go by, its copies' among them.
-    pub taken: &'a dyn Fn() -> HashSet<String>,
+    pub taken: &'a dyn Fn() -> ObjectNames,
+    pub groups: &'a HeldGroups,
 }
 
 impl<'a> DrawCx<'a> {
@@ -381,14 +383,41 @@ impl<'a> DrawCx<'a> {
     /// The saved group `id` names, as its file reads: a copy of it is laid before the game has
     /// loaded with one just saved.
     pub fn group(&self, id: GroupId) -> Option<Arc<GroupDef>> {
-        self.reader.read(self.reader.path_of(id)?).ok()
+        self.groups.saved(self.reader, id)
     }
 
-    /// Every module of the scene with the pointer it is written at.
-    pub fn modules(&self) -> impl Iterator<Item = (&str, &AreaModule)> {
-        self.scene
-            .modules()
-            .map(|module| (module.pointer, module.module))
+    /// The modules of `kind` whose ground meets `reach`, each with the pointer it is written at.
+    pub fn near(
+        &self,
+        kind: AreaModuleKind,
+        reach: Rect<Meters>,
+    ) -> impl Iterator<Item = (&str, &AreaModule)> {
+        (self.scene.within(kind, reach)).map(|module| (module.pointer, module.module))
+    }
+
+    /// The modules of `kind` within `far` of `at`, each with the pointer it is written at.
+    pub fn round(
+        &self,
+        kind: AreaModuleKind,
+        at: Pos<Meters>,
+        far: Meters,
+    ) -> impl Iterator<Item = (&str, &AreaModule)> {
+        self.near(kind, Rect::new(at, Size::zero()).inflate(far.0, far.0))
+    }
+
+    /// The modules of `kind` an outline may touch or lie over, each with the pointer it is written
+    /// at.
+    pub fn touching(
+        &self,
+        kind: AreaModuleKind,
+        outline: &[Pos<Meters>],
+    ) -> impl Iterator<Item = (&str, &AreaModule)> {
+        self.near(kind, Rect::from_points(outline.iter().copied()))
+    }
+
+    /// Whether the scene holds a module of `kind` that `is` holds of.
+    pub fn any(&self, kind: AreaModuleKind, is: impl Fn(&AreaModule) -> bool) -> bool {
+        self.scene.of_kind(kind).any(|module| is(module.module))
     }
 
     /// The module written at `pointer`.
@@ -676,7 +705,7 @@ fn made_on(
 pub(super) fn storey_under(frame: &AreaSnapshot, at: Pos<Meters>) -> Storey {
     frame
         .doc
-        .of_kind(engine::systems::area::AreaModuleKind::Floor)
+        .within(AreaModuleKind::Floor, Rect::new(at, Size::zero()))
         .filter_map(|module| match module.module {
             AreaModule::Floor(floor)
                 if engine::core::geometry::inside_outline(&floor.outline, at) =>
@@ -800,6 +829,7 @@ fn lay_now(
             within: &within,
             hollow: hollow.as_deref(),
             copied: laying.copied.as_deref(),
+            groups: &frame.groups,
             taken: &|| frame.object_names(),
         },
     );
@@ -859,6 +889,7 @@ pub(super) fn click_lays(
             within: &within,
             hollow: None,
             copied: view.drawing.copied(),
+            groups: &frame.groups,
             taken: &|| frame.object_names(),
         },
     )
@@ -1065,6 +1096,7 @@ fn would_lay_now(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<L
             within: &within,
             hollow: hollow.as_deref(),
             copied: view.drawing.copied(),
+            groups: &frame.groups,
             taken: &|| frame.object_names(),
         },
     ))
@@ -1295,12 +1327,11 @@ fn copy_parts(
     copy: &GroupCopy,
     changes: &[DrawnChange],
 ) -> Option<Vec<SceneModule>> {
-    let group = frame.reader.path_of(copy.based_on)?;
-    let mut def = Arc::unwrap_or_clone(frame.reader.read::<GroupDef>(group).ok()?);
+    let mut def = frame.groups.saved(&frame.reader, copy.based_on)?;
     for change in changes {
         if let DrawnChange::NamePart(named) = change
-            && let Some(name) =
-                nodes::node_mut(&mut def.children, &named.part).map(SceneNode::name_mut)
+            && let Some(name) = nodes::node_mut(&mut Arc::make_mut(&mut def).children, &named.part)
+                .map(SceneNode::name_mut)
         {
             *name = Some(named.name.clone());
         }

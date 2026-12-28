@@ -12,16 +12,18 @@ use editor::row_form;
 use editor::rows;
 use editor::tabs::EditorPage;
 use editor::views::area::kinds::{Armed, ReadyCard};
+use editor::views::area::nodes;
 use engine::core::content::{ContentFile, FieldsFile, default_file, fields_file};
+use engine::core::math::Pos;
 use engine::systems::area::AreaDef;
 use engine::systems::area::scene::scene_file;
 use serde_json::{Value, json};
 use testkit::{Game, Map, chain, path, told};
-use ui::egui::{Key, Modifiers, PointerButton};
+use ui::egui::{Event, Key, Modifiers, PointerButton, vec2};
 use ui::field::FieldState;
 
 use crate::page::{Page, file_of};
-use crate::support::{self, Window, area};
+use crate::support::{self, Drawn, Frames, Window, area};
 
 /// Each kind, the one of it that stands in the area, and one that could stand in its place.
 const KINDS: [(&str, &str, &str); 7] = [
@@ -985,4 +987,44 @@ fn a_new_thing_shows_while_the_game_is_read_and_one_that_lacks_something_says_wh
             "{table}: {drawn:?}"
         );
     }
+}
+
+/// The brush names what holds the ground under it, also between an edit and the picture made of it.
+#[test]
+fn a_brush_names_what_holds_the_ground_whatever_was_edited_since() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(street(), &scratch);
+    editor
+        .views
+        .area
+        .ensure_view(&area())
+        .drawing
+        .arm(Armed::Shape);
+    let mut frames = Frames::new(vec2(1400.0, 900.0));
+    let lane = Pos::new(8.0, 28.0);
+    let stage = support::stage_told(&mut frames, &mut editor, &area(), vec![lane], Vec::new());
+    let at = stage.spots[0].expect("the lane shows on the stage");
+    let over = || vec![Event::PointerMoved(at)];
+    let said = |drawn: Drawn| {
+        let mut texts = drawn.0.into_iter().map(|(text, _)| text);
+        texts.find(|text| text.contains("holds this ground"))
+    };
+    support::area_frames(&mut frames, &mut editor, &area(), over());
+    let before = said(support::area_frames(
+        &mut frames,
+        &mut editor,
+        &area(),
+        over(),
+    ));
+    assert!(before.is_some(), "the lane holds its ground");
+
+    let removed = nodes::change_scene(&mut editor, &area(), |scene| {
+        nodes::SceneTree::new(scene).remove(&["/0".to_owned()]);
+        Some("Take the plank away".to_owned())
+    });
+    assert!(removed, "{}", support::told(&editor));
+    let drawn = frames.run(over(), |ui| {
+        support::scene_beside_stage(&mut editor, ui, &area());
+    });
+    assert_eq!(said(drawn), before);
 }

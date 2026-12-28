@@ -4,7 +4,7 @@ use editor::app::Editor;
 use editor::lists::{self, EditorSection, LISTS, ListedThings};
 use editor::moves;
 use editor::project::watch::FolderChange;
-use editor::project::{ContentEdit, MovedOutside};
+use editor::project::{ContentEdit, EditViewpoint, MovedOutside};
 use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::thing_menu::ThingAction;
@@ -104,6 +104,31 @@ fn every_kind_of_a_game_stands_in_exactly_one_list_and_every_section_has_lists()
         let holding = LISTS.iter().filter(|list| list.holds(&index, path)).count();
         let settings = registry().default_of(path) == Some(SETTINGS);
         assert_eq!(holding, usize::from(!page && !settings), "{path}");
+    }
+    for made in [
+        None,
+        Some("letters/deep/a.wav"),
+        Some("letters/deep/notes.md"),
+    ] {
+        if let Some(made) = made {
+            let mut edit = ContentEdit::new("A file");
+            edit.write(made, b"held".as_slice().into());
+            let project = editor.project.as_mut().expect("a project");
+            let _ = project.apply(edit, EditViewpoint::default());
+        }
+        let index = support::files(&mut editor).index();
+        for list in LISTS.iter() {
+            let held = (index.children.values().flatten())
+                .filter(|path| list.holds(&index, path))
+                .count();
+            let counted = !matches!(
+                list.holds,
+                ListedThings::Pages | ListedThings::Rules | ListedThings::Defaults
+            );
+            if counted {
+                assert_eq!(list.count(&index), held, "{} with {made:?}", list.title);
+            }
+        }
     }
 
     let defaults = LISTS

@@ -391,7 +391,9 @@ fn scene_and_stage(editor: &mut Editor, ui: &mut egui::Ui, bundle: &str) {
     scene_beside_stage(editor, ui, bundle);
 }
 
-fn scene_beside_stage(editor: &mut Editor, ui: &mut egui::Ui, bundle: &str) {
+/// The view of `bundle` as far as it is worked out by now: its scene graph in the left panel, and
+/// the stage beside it.
+pub fn scene_beside_stage(editor: &mut Editor, ui: &mut egui::Ui, bundle: &str) {
     ui::panel::column(ui, "scene", ui::panel::Side::Left, |ui| {
         editor::views::area::left(editor, ui, bundle);
     });
