@@ -361,3 +361,40 @@ fn goes_on<T: GroundValue>(
         files = edited;
     }
 }
+
+/// Ground held within wider limits than the one it goes on from is made within its own, whatever
+/// the one before makes after, though that one goes on from yet another meanwhile.
+#[test]
+fn ground_within_wider_limits_takes_nothing_made_within_the_narrower_ones_later() {
+    let narrow = Relief {
+        detail: 500,
+        roughness: 300,
+        ..HEIGHTS
+    };
+    let wide = Relief {
+        highest: Meters(HEIGHTS.highest.0 + 50.0),
+        ..narrow
+    };
+    let made = |relief: Relief| {
+        let mut heights = Heightfield::flat(WIDE, relief);
+        heights.put_level(heights.top(), |_, _| {
+            Some(GroundHeight::of(HEIGHTS.highest))
+        });
+        heights
+    };
+    let read = |ground: &Heightfield| ground.block_kept(0, (100, 100), 64, 64);
+    let (before, other) = (made(narrow), made(narrow));
+    let widened = before.with_relief(wide);
+    let kept = before.kept_from(&other, |_| true);
+    before.take_in(&kept.expect("the two say the same"));
+    let within_narrow = read(&before);
+    let anew = read(&made(wide));
+    assert!(
+        within_narrow != anew,
+        "the narrower limits hold nothing here"
+    );
+    assert!(
+        read(&widened) == anew,
+        "ground within wider limits reads what was made within the narrower ones"
+    );
+}

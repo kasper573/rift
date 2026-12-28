@@ -2847,7 +2847,7 @@ fn tells_beside<T: GroundValue>(
 #[test]
 fn ground_worked_out_by_an_earlier_relief_is_not_read_back_for_another() {
     let derived = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("derived");
-    engine::core::derived::install(derived.clone(), engine::core::units::Bytes(1 << 30));
+    engine::core::derived::install(derived, engine::core::units::Bytes(1 << 30));
     let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
     let highest = |roughness: u16| {
         let game = Game::new()
@@ -2884,13 +2884,9 @@ fn ground_worked_out_by_an_earlier_relief_is_not_read_back_for_another() {
         let round = (60..150).map(|x| read.height_at(Pos::new(f64::from(x) + 0.5, 90.5)).0);
         round.fold(f64::MIN, f64::max)
     };
-    let kept = || walkdir::WalkDir::new(&derived).into_iter().count();
-    let before = kept();
     let smooth = highest(0);
-    let given_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while kept() == before && std::time::Instant::now() < given_up {
-        std::thread::yield_now();
-    }
+    let store = engine::core::derived::store().expect("a store is installed");
+    store.wait_for_written();
     assert!(
         highest(ROUGH) > smooth,
         "the rougher ground lies as the smooth did"

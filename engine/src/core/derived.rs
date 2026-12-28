@@ -22,7 +22,14 @@ pub struct DerivedStore {
     folder: PathBuf,
     most: Bytes,
     held: AtomicU64,
-    behind: SyncSender<Entry>,
+    behind: SyncSender<Behind>,
+}
+
+/// What is done behind whoever asked for it, one after another.
+enum Behind {
+    Write(Entry),
+    /// Drops it, which tells who waits on it that all before it is done.
+    Tell(SyncSender<()>),
 }
 
 /// An entry still to be made of what it holds, and kept.
@@ -45,7 +52,7 @@ pub fn install(folder: PathBuf, most: Bytes) {
         return;
     }
     let held = folder_size(&folder);
-    let (behind, entries) = std::sync::mpsc::sync_channel::<Entry>(MOST_BEHIND);
+    let (behind, asked) = std::sync::mpsc::sync_channel::<Behind>(MOST_BEHIND);
     let installed = STORE.set(DerivedStore {
         folder,
         most,
@@ -55,9 +62,14 @@ pub fn install(folder: PathBuf, most: Bytes) {
     if installed.is_ok() {
         work::service(move || {
             work::give_way();
-            for (key, bytes) in entries {
-                if let Some(store) = store() {
-                    store.write(&key, &bytes());
+            for asked in asked {
+                match asked {
+                    Behind::Write((key, bytes)) => {
+                        if let Some(store) = store() {
+                            store.write(&key, &bytes());
+                        }
+                    }
+                    Behind::Tell(waiting) => drop(waiting),
                 }
             }
         });
@@ -124,10 +136,22 @@ impl DerivedStore {
     /// Keeps what `bytes` makes under `key`, made and written behind whoever worked it out, who has
     /// it at hand: one that a program ends before is worked out again.
     pub fn write_behind(&self, key: DerivedKey, bytes: impl FnOnce() -> Vec<u8> + Send + 'static) {
-        if let Err(refused) = self.behind.try_send((key, Box::new(bytes))) {
-            let (TrySendError::Full((key, bytes)) | TrySendError::Disconnected((key, bytes))) =
-                refused;
+        let entry = Behind::Write((key, Box::new(bytes)));
+        if let Err(
+            TrySendError::Full(Behind::Write((key, bytes)))
+            | TrySendError::Disconnected(Behind::Write((key, bytes))),
+        ) = self.behind.try_send(entry)
+        {
             self.write(&key, &bytes());
+        }
+    }
+
+    /// Waits until all that was asked to be written behind by now is written.
+    pub fn wait_for_written(&self) {
+        let (waiting, told) = std::sync::mpsc::sync_channel(0);
+        if self.behind.send(Behind::Tell(waiting)).is_ok() {
+            // Nothing is ever sent: it ends as the other side is dropped.
+            let _ = told.recv();
         }
     }
 

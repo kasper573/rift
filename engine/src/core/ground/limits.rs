@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use super::Relief;
 use super::values::Value;
@@ -132,11 +132,19 @@ impl<T: Value> PatchHeights<T> {
 /// it other limits would have come out otherwise, told without making any of it again. It outlasts
 /// the values themselves, as what was made of them does. Grounds that go on from each other share
 /// it, since they hold each other's values, so it may tell of heights that no longer stand.
-pub(super) struct MadeHeights<T>(RwLock<Arc<Shared<T>>>);
+pub(super) struct MadeHeights<T>(Arc<Shared<T>>);
 
-struct Shared<T> {
-    patches: Mutex<HashMap<LevelPatch, PatchHeights<T>>>,
-    watches: Mutex<Vec<Weak<Watch<T>>>>,
+struct Shared<T>(Mutex<Noted<T>>);
+
+enum Noted<T> {
+    Here(Heights<T>),
+    /// All of it, with what is noted from now on, by every ground that shares it.
+    With(Arc<Shared<T>>),
+}
+
+struct Heights<T> {
+    patches: HashMap<LevelPatch, PatchHeights<T>>,
+    watches: Vec<Weak<Watch<T>>>,
 }
 
 /// What was made of heights that come out otherwise within other limits, since it was asked for.
@@ -191,10 +199,37 @@ impl<T> Default for Watching<T> {
 
 impl<T> Default for MadeHeights<T> {
     fn default() -> MadeHeights<T> {
-        MadeHeights(RwLock::new(Arc::new(Shared {
-            patches: Mutex::default(),
-            watches: Mutex::default(),
-        })))
+        MadeHeights(Arc::new(Shared(Mutex::new(Noted::Here(Heights {
+            patches: HashMap::new(),
+            watches: Vec::new(),
+        })))))
+    }
+}
+
+/// Does `act` on the heights noted in `shared`, wherever they are by now.
+fn on_noted<T, R>(shared: &Arc<Shared<T>>, act: impl FnOnce(&mut Heights<T>) -> R) -> R {
+    let mut at = shared.clone();
+    loop {
+        let with = match &mut *lock(&at.0) {
+            Noted::Here(heights) => return act(heights),
+            Noted::With(with) => with.clone(),
+        };
+        at = with;
+    }
+}
+
+/// Where the heights noted in `shared` are by now.
+fn noted_at<T>(shared: &Arc<Shared<T>>) -> Arc<Shared<T>> {
+    let mut at = shared.clone();
+    loop {
+        let with = match &*lock(&at.0) {
+            Noted::Here(_) => None,
+            Noted::With(with) => Some(with.clone()),
+        };
+        match with {
+            Some(with) => at = with,
+            None => return at,
+        }
     }
 }
 
@@ -240,16 +275,15 @@ impl<T: Value> MadeHeights<T> {
                 values = rest;
             }
         }
-        // Held while it is noted, so it is noted in what other grounds go on from.
-        let shared = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        let mut patches = lock(&shared.patches);
-        for (&patch, heights) in &made {
-            widen(&mut patches, patch, heights);
-        }
-        // Under the same lock as those who begin to watch, who miss nothing between.
-        for watch in lock(&shared.watches).iter().filter_map(Weak::upgrade) {
-            watch.tell(&made);
-        }
+        // At once with telling it, so those who begin to watch miss nothing between.
+        on_noted(&self.0, |noted| {
+            for (&patch, heights) in &made {
+                widen(&mut noted.patches, patch, heights);
+            }
+            for watch in noted.watches.iter().filter_map(Weak::upgrade) {
+                watch.tell(&made);
+            }
+        });
     }
 
     /// What comes out otherwise by `relieved`, and what tells of that noted from now on.
@@ -257,37 +291,57 @@ impl<T: Value> MadeHeights<T> {
         if !relieved.any() {
             return (Vec::new(), Watching::default());
         }
-        let shared = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        let patches = lock(&shared.patches);
-        let beyond = (patches.iter())
-            .filter_map(|(&patch, heights)| heights.beyond(patch, relieved))
-            .collect();
         let watch = Arc::new(Watch {
             relieved: *relieved,
             grown: AtomicUsize::new(0),
             found: Mutex::default(),
         });
-        let mut watches = lock(&shared.watches);
-        watches.retain(|watch| watch.strong_count() > 0);
-        watches.push(Arc::downgrade(&watch));
-        drop(patches);
+        let beyond = on_noted(&self.0, |noted| {
+            noted.watches.retain(|watch| watch.strong_count() > 0);
+            noted.watches.push(Arc::downgrade(&watch));
+            (noted.patches.iter())
+                .filter_map(|(&patch, heights)| heights.beyond(patch, relieved))
+                .collect()
+        });
         (beyond, Watching(Some(watch)))
     }
 
-    /// Goes on from `was`, whose values its ground takes over.
+    /// Goes on from `was`, whose values its ground takes over: what either noted, and notes from
+    /// now on, is told to those who watch the other too.
     pub(super) fn go_on_from(&self, was: &MadeHeights<T>) {
-        let was = (was.0.read().unwrap_or_else(PoisonError::into_inner)).clone();
-        let mut now = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        if Arc::ptr_eq(&now, &was) {
+        loop {
+            let (from, into) = (noted_at(&self.0), noted_at(&was.0));
+            if Arc::ptr_eq(&from, &into) {
+                return;
+            }
+            // In one order whichever goes on from the other, so two that do at once never wait on
+            // each other.
+            let (mut own, mut others);
+            if Arc::as_ptr(&from) < Arc::as_ptr(&into) {
+                own = lock(&from.0);
+                others = lock(&into.0);
+            } else {
+                others = lock(&into.0);
+                own = lock(&from.0);
+            }
+            // Either may have gone on from another since it was looked for.
+            let (Noted::Here(mine), Noted::Here(theirs)) = (&mut *own, &mut *others) else {
+                continue;
+            };
+            for watch in mine.watches.iter().filter_map(Weak::upgrade) {
+                watch.tell(&theirs.patches);
+            }
+            for watch in theirs.watches.iter().filter_map(Weak::upgrade) {
+                watch.tell(&mine.patches);
+            }
+            for (&patch, heights) in &mine.patches {
+                widen(&mut theirs.patches, patch, heights);
+            }
+            theirs.watches.append(&mut mine.watches);
+            drop(others);
+            *own = Noted::With(into);
             return;
         }
-        let own = std::mem::take(&mut *lock(&now.patches));
-        let mut patches = lock(&was.patches);
-        for (patch, heights) in &own {
-            widen(&mut patches, *patch, heights);
-        }
-        drop(patches);
-        *now = was;
     }
 }
 
