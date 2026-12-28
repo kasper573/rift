@@ -18,6 +18,7 @@ use engine::core::units::{Celsius, Meters};
 use engine::core::work::wait_for;
 use engine::systems::area::scene::{SceneNode, scene_file};
 use engine::systems::area::{self, AreaDef, AreaId, AreaWork};
+use engine::systems::movement::Bodies;
 use engine::systems::registry;
 use rayon::prelude::*;
 use serde_json::{Value, json};
@@ -115,7 +116,7 @@ fn with_ground() -> Game {
 }
 
 /// Whether everything in the area of `game` rests on what `edit` is of, so that it touches more where
-/// more stands: the area as a whole, or one of the files `under` every thing of a type that stands there,
+/// more stands: the area as a whole, how far its ground runs among it, or one of the files `under` every thing of a type that stands there,
 /// which one that names what is called something else is written anew by.
 fn touches_all(edit: &Edit, game: &MemoryFolder, under: &BTreeSet<String>) -> bool {
     let names = |file: &String, thing: &str| {
@@ -126,7 +127,9 @@ fn touches_all(edit: &Edit, game: &MemoryFolder, under: &BTreeSet<String>) -> bo
         Edit::Rename(thing) if under.iter().any(|file| names(file, thing)) => true,
         Edit::Change(file, at) | Edit::TakeOut(file, at) | Edit::PutFirst(file, at) => {
             // Every height of an area's ground is read by the relief it says.
-            under.contains(file) || at.starts_with("/relief")
+            under.contains(file)
+                || *file == fields_file(&path("area", YARD)) && at.starts_with("/size")
+                || at.starts_with("/relief")
         }
         Edit::Delete(thing) | Edit::Copy(thing) | Edit::Rename(thing) => {
             *thing == path("area", YARD) || under.contains(thing)
@@ -183,7 +186,9 @@ fn grown_in(
         let [Some(few), Some(many)] = made else {
             continue;
         };
-        if few.0 == many.0 {
+        // Every climb of an area is laid for the bodies that go up it.
+        let bodies = |content: &Content| Bodies::of(content).map(|bodies| bodies.radius);
+        if few.0 == many.0 && bodies(&stand[0].1) == bodies(&few.2) {
             grown.extend(more_in(&many.3, &few.3).map(|(kind, few, many)| {
                 let cost = |work: KindWork| (work.made, work.found, work.changed);
                 (
@@ -220,11 +225,14 @@ fn followed(content: &Content, was: &MemoryFolder, now: &MemoryFolder) -> (Conte
 /// `game` with its area `times` as wide, and each node of its scene standing in every part of it, or in
 /// the first two where no more can. Those beyond the first rest on things of their own, alike but called
 /// otherwise: so however many stand they are of as many kinds, and an edit of a thing touches as much.
+/// Those that find no room in the least of the sizes stand well clear of the ground it holds: an edit at
+/// its edge reaches a little past it, where only a larger area has any ground.
 fn standing(game: &MemoryFolder, times: u32) -> MemoryFolder {
     let content = loaded(game, None).expect("the game loads");
     let yard = path("area", YARD);
     let id = content.by_path::<AreaDef>(&yard).expect("the yard");
     let across = id.get(&content).size.width;
+    let part_of = |time: u32| time + u32::from(time >= TIMES[0]);
     let nodes = &id.get(&content).scene;
     let written = |node: &SceneNode| {
         let written = with_content(ContentScope::of(&content), || serde_json::to_value(node));
@@ -232,14 +240,14 @@ fn standing(game: &MemoryFolder, times: u32) -> MemoryFolder {
     };
     let (mut large, others) = with_others(game, nodes.iter().map(written));
     edit(&mut large, &fields_file(&yard), |fields| {
-        fields["size"]["width"] = json!(across * times);
+        fields["size"]["width"] = json!(across * (part_of(times - 1) + 1));
     });
     let mut stands = BTreeSet::new();
     for time in 1..times {
         for (at, node) in nodes.iter().enumerate() {
             let mut node = node.clone();
             if let Some(module) = node.as_module_mut() {
-                let beside = Offset::new(f64::from(across * time), 0.0);
+                let beside = Offset::new(f64::from(across * part_of(time)), 0.0);
                 module.land(|at| at + beside);
             }
             let mut fields = resting_on(&written(&node), &others);

@@ -282,7 +282,7 @@ impl Acts {
         let coated = prop.filter(|_| vfx().any(|vfx| vfx.coats()));
         Acts {
             stands: area.snap_surfaces().stand(ground, placed),
-            housed: reads::housing(&area.stood_on, ground.0, (placed.at, placed.rise)),
+            housed: reads::housing(area.stood_on(), ground.0, (placed.at, placed.rise)),
             extent: info.map_or(
                 SiteExtent {
                     footprint: Vec2::ONE,

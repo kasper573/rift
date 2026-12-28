@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
+use super::grounds::{PlayedHeights, PlayedLiquid};
 use super::laid_scene::AreaModules;
-use super::stood_things::{StoodUpon, own_module};
+use super::stood_things::own_module;
 use super::{Area, Flattened, LaidFog, LaidModule, LaidSoundscape, SafeGround};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{Asking, ScenePart};
@@ -65,7 +66,8 @@ impl ScenePart<AreaModules> for LaidOver {
         let over = match &own_module(asking).module {
             LaidModule::Fog(bank) => {
                 // How a bank lies is worked out once it is seen, over the ground asked for here.
-                asking.field::<StoodUpon>(bank.over.bounds());
+                asking.field::<PlayedHeights>(bank.over.bounds());
+                asking.field::<PlayedLiquid>(bank.over.bounds());
                 LaidOver::Fog(bank.clone().laid())
             }
             LaidModule::Heard(heard) => LaidOver::Heard(heard.clone()),

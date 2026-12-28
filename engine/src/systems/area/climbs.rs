@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use super::sky::SkyOver;
+use super::stood_things::spot;
 use super::storey::{AreaClimb, AreaClimbKind};
 use super::walk::WalkLayer;
 use super::{Area, AreaWalk};
@@ -80,10 +81,20 @@ impl Area {
         }
     }
 
+    /// The climbs over any of `within`: those of a kind first, then the ways through the doors that
+    /// stand open only under a condition of the sky.
+    fn climbs_near(&self, within: Rect<Meters>) -> Vec<&AreaClimb> {
+        let near = self.parts.near::<AreaClimb>(within).into_iter();
+        let mut near: Vec<&AreaClimb> = near.map(|(_, climb)| climb).collect();
+        near.sort_by_key(|climb| matches!(climb.kind, AreaClimbKind::Door(_)));
+        near
+    }
+
     /// The climb a body standing at `at` is going up or down: one whose line it stands on,
     /// between its ends, on the storey a body there is on.
-    pub fn climb_at(&self, at: StoreyPos) -> Option<(usize, &AreaClimb)> {
-        self.storeys.climbs.iter().enumerate().find(|(_, climb)| {
+    pub fn climb_at(&self, at: StoreyPos) -> Option<&AreaClimb> {
+        let near = self.climbs_near(spot(at.pos));
+        near.into_iter().find(|climb| {
             let line = &climb.line;
             climb.bounds.contains(at.pos)
                 && line.storey_at(at.pos) == at.storey
@@ -97,14 +108,13 @@ impl Area {
     /// what it goes up or down, and does nothing else on, until it steps off.
     pub fn climbed_at(&self, at: StoreyPos) -> Option<&AreaClimb> {
         self.climb_at(at)
-            .map(|(_, climb)| climb)
             .filter(|climb| !climb.walked() && climb.line.rising_at(at.pos))
     }
 
     /// The climb whose rise a body standing at `at` is on, between the floors it leads from
     /// and to.
     pub fn rise_under(&self, at: StoreyPos) -> Option<&AreaClimb> {
-        self.storeys.climbs.iter().find(|climb| {
+        self.climbs_near(spot(at.pos)).into_iter().find(|climb| {
             climb.bounds.contains(at.pos)
                 && climb.line.foot.storey == at.storey
                 && climb.line.rise_at(at.pos).is_some()
@@ -114,19 +124,21 @@ impl Area {
     /// What going straight from `at` to `to` is, when that is a step along a climb: both on
     /// the line of one, `at` on the storey a body there is on.
     pub fn climb_step(&self, at: StoreyPos, to: Pos<Meters>) -> Option<ClimbStep<'_>> {
-        self.storeys.climbs.iter().find_map(|climb| {
-            let line = &climb.line;
-            let along = climb.bounds.contains(at.pos)
-                && climb.bounds.contains(to)
-                && line.storey_at(at.pos) == at.storey
-                && line.share_at(at.pos).is_some()
-                && line.share_at(to).is_some();
-            along.then(|| ClimbStep {
-                climb,
-                pace: climb.pace_at(at.pos),
-                ahead: climb.level_ahead(at.pos, to),
+        self.climbs_near(spot(at.pos))
+            .into_iter()
+            .find_map(|climb| {
+                let line = &climb.line;
+                let along = climb.bounds.contains(at.pos)
+                    && climb.bounds.contains(to)
+                    && line.storey_at(at.pos) == at.storey
+                    && line.share_at(at.pos).is_some()
+                    && line.share_at(to).is_some();
+                along.then(|| ClimbStep {
+                    climb,
+                    pace: climb.pace_at(at.pos),
+                    ahead: climb.level_ahead(at.pos, to),
+                })
             })
-        })
     }
 
     /// A walk from `from` to `to`: over the field of each storey it leads over and along the
@@ -134,7 +146,7 @@ impl Area {
     /// there.
     pub fn way(&self, goer: Goer, from: StoreyPos, to: StoreyPos) -> Option<FoundWay> {
         let direct = || self.walk_on(from.storey, goer.wild).route(from.pos, to.pos);
-        if self.storeys.climbs.is_empty() {
+        if !self.parts.any::<AreaClimb>() {
             return (from.storey == to.storey)
                 .then(direct)?
                 .map(FoundWay::afield);
@@ -166,7 +178,9 @@ impl Area {
     ) -> FoundWay {
         let walk = self.walk_on(from.storey, goer.wild);
         let mut best = (length_of(from.pos, &direct), FoundWay::afield(direct));
-        let across = self.storeys.climbs.iter().filter(|climb| {
+        // A climb that begins farther off than the walk is long shortens nothing.
+        let within = spot(from.pos).inflate(best.0, best.0);
+        let across = self.climbs_near(within).into_iter().filter(|climb| {
             goer.takes(climb)
                 && climb.line.foot.storey == from.storey
                 && climb.line.top.storey == from.storey
@@ -233,6 +247,8 @@ fn length_of(from: Pos<Meters>, corners: &[Pos<Meters>]) -> f64 {
 struct ClimbSearch<'a> {
     area: &'a Area,
     goer: Goer<'a>,
+    /// The climbs near enough where the way sets out to lead it anywhere, and those its ends lie on.
+    climbs: Vec<&'a AreaClimb>,
     nodes: Vec<Node>,
     settled: Vec<Option<Settled>>,
     /// The places a walk leads between, a number each for those of one stretch of a storey's
@@ -247,7 +263,7 @@ struct ClimbSearch<'a> {
 #[derive(Clone, Copy)]
 struct Node {
     at: StoreyPos,
-    /// The climb it is an end of, by its place among the area's, and whether it is its top.
+    /// The climb it is an end of, by its place among the search's, and whether it is its top.
     end_of: Option<(usize, bool)>,
     /// The climb it lies part way along, for the two ends of the way.
     along: Option<usize>,
@@ -299,10 +315,17 @@ impl Ord for Open {
 
 impl<'a> ClimbSearch<'a> {
     fn of(area: &'a Area, goer: Goer<'a>, from: StoreyPos, to: StoreyPos) -> ClimbSearch<'a> {
-        let part_way = |at: StoreyPos| {
-            area.climb_at(at)
-                .filter(|_| !area.walk_on(at.storey, goer.wild).walkable(at.pos))
-                .map(|(index, _)| index)
+        let reach = area.walk_cap.0;
+        let mut climbs = area.climbs_near(spot(from.pos).inflate(reach, reach));
+        let mut part_way = |at: StoreyPos| {
+            let climb = area
+                .climb_at(at)
+                .filter(|_| !area.walk_on(at.storey, goer.wild).walkable(at.pos))?;
+            let known = climbs.iter().position(|known| std::ptr::eq(*known, climb));
+            Some(known.unwrap_or_else(|| {
+                climbs.push(climb);
+                climbs.len() - 1
+            }))
         };
         let (leaves, arrives) = (part_way(from), part_way(to));
         let mut nodes = vec![
@@ -317,7 +340,7 @@ impl<'a> ClimbSearch<'a> {
                 along: leaves,
             },
         ];
-        for (index, climb) in area.storeys.climbs.iter().enumerate() {
+        for (index, climb) in climbs.iter().enumerate() {
             // A body part way along a climb leaves it by its ends, whoever it is.
             let taken = goer.takes(climb) || leaves == Some(index);
             let near = |end: Pos<Meters>| end.distance(from.pos) <= area.walk_cap;
@@ -335,6 +358,7 @@ impl<'a> ClimbSearch<'a> {
         ClimbSearch {
             area,
             goer,
+            climbs,
             settled: vec![None; nodes.len()],
             stretch: vec![None; nodes.len()],
             stretches: 0,
@@ -370,7 +394,6 @@ impl<'a> ClimbSearch<'a> {
     /// leads from.
     fn lead_on(&mut self, node: usize, cost: f64) {
         let here = self.nodes[node];
-        let climbs = &self.area.storeys.climbs;
         let mut along = Vec::new();
         for (other, there) in self.nodes.iter().enumerate() {
             if self.settled[other].is_some() {
@@ -390,7 +413,10 @@ impl<'a> ClimbSearch<'a> {
                 (_, Some(climb), _, Some(lies)) if climb == lies => climb,
                 _ => continue,
             };
-            along.push((other, climbs[climb].cost_between(here.at.pos, there.at.pos)));
+            along.push((
+                other,
+                self.climbs[climb].cost_between(here.at.pos, there.at.pos),
+            ));
         }
         for (other, climbed) in along {
             self.open(

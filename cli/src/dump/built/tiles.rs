@@ -15,7 +15,7 @@ use engine::core::work::{OffFrame, wait_for};
 use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::storey::ReachEnd;
-use engine::systems::area::{Area, AreaReads, AreaWalk, PropId};
+use engine::systems::area::{Area, AreaBuilding, AreaClimb, AreaReads, AreaWalk, PropId};
 use engine::systems::mount;
 use engine::systems::movement::field::WalkChunkAt;
 use rayon::prelude::*;
@@ -446,13 +446,13 @@ fn sight_shut(on: AreaReads, rect: Rect<Meters>) -> Shares {
 
 /// How many storeys what is built over `rect` has, the ground's among them.
 fn raised(area: &Area, rect: Rect<Meters>) -> u8 {
-    let buildings = (area.storeys.buildings.iter())
-        .filter(|building| building.bounds.intersects(&rect))
-        .map(|building| building.storeys.len() as u8);
-    let climbs = (area.storeys.climbs.iter())
-        .filter(|climb| climb.bounds.intersects(&rect))
-        .map(|climb| climb.line.foot.storey.0.max(climb.line.top.storey.0) + 1);
-    let floors = area.stood_on.floors_within(rect);
+    let buildings = (area.parts.near::<AreaBuilding>(rect).into_iter())
+        .filter(|(_, building)| building.bounds.intersects(&rect))
+        .map(|(_, building)| building.storeys.len() as u8);
+    let climbs = (area.parts.near::<AreaClimb>(rect).into_iter())
+        .filter(|(_, climb)| climb.bounds.intersects(&rect))
+        .map(|(_, climb)| climb.line.foot.storey.0.max(climb.line.top.storey.0) + 1);
+    let floors = area.stood_on().floors_within(rect);
     let floors = floors.map(|floor| floor.storey.0 + 1);
     buildings.chain(climbs).chain(floors).max().unwrap_or(1)
 }

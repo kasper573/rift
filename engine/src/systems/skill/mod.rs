@@ -1473,7 +1473,7 @@ fn lands_on(world: &World, user: Entity, footprint: &PlacedShape, listed: &Liste
     let (Some(from), Some(area)) = (reach::end(world, user), area::of(world, user)) else {
         return false;
     };
-    if area.storeys.is_empty() {
+    if area.nothing_over_ground() {
         return true;
     }
     let laid = StoreyPos::new(footprint.at, from.at.storey);

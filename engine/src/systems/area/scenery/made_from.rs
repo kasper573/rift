@@ -14,7 +14,7 @@ use crate::core::content::{
     Content, ContentFile, ContentId, ContentScope, FileHash, FileHashes, ImageRef,
 };
 use crate::core::ground::{
-    Heightfield, LiquidMap, LiquidSurface, MadeTerrains, PaintMap, StoodOn, WarmthMap,
+    Heightfield, LiquidMap, LiquidSurface, MadeTerrains, PaintMap, WarmthMap,
 };
 use crate::core::math::Size;
 use crate::core::units::Meters;
@@ -43,7 +43,6 @@ pub(super) struct SceneryParts<'a> {
     pub weather: &'a WeatherDef,
     pub prop_kinds: BTreeSet<PropId>,
     pub built: Vec<&'a Arc<BuiltShape>>,
-    pub stood_on: &'a StoodOn,
 }
 
 impl<'a> SceneryParts<'a> {
@@ -66,17 +65,9 @@ impl<'a> SceneryParts<'a> {
             weather,
             air: _,
             regions: _,
-            automatic: _,
             underfoot: _,
             wading: _,
             afoot: _,
-            stood_on,
-            deck_steps: _,
-            storeys: _,
-            deck_rails: _,
-            laid_blocks: _,
-            laid_block_index: _,
-            laid_faults: _,
             liquids_act: _,
             fields: _,
             walk_cap: _,
@@ -99,7 +90,6 @@ impl<'a> SceneryParts<'a> {
             weather,
             prop_kinds: area.prop_kinds(),
             built: area.built_shapes().collect(),
-            stood_on,
         }
     }
 }

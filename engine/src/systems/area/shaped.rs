@@ -84,7 +84,8 @@ pub(super) struct UnderLaid {
 }
 
 /// The ground an area is built on: what its config and parts say before any module stands on it.
-pub(in crate::systems) struct Ground {
+#[derive(Clone)]
+pub(super) struct Ground {
     pub(super) size: GroundSize,
     pub(super) steepest_walk: Degrees,
     pub(super) terrains: Vec<TerrainId>,

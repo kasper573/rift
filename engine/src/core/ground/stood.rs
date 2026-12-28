@@ -49,6 +49,11 @@ impl Deck {
         Meters(base + slope.dot(DVec2::new(at.x, at.y)))
     }
 
+    /// The ground it lies over.
+    pub fn covers(&self) -> Rect<Meters> {
+        Rect::from_points(self.outline.iter().copied())
+    }
+
     /// How far along the ray from `origin` it comes down onto the deck, between `from` and `to`
     /// along it.
     fn met_along(&self, origin: DVec3, direction: DVec3, (from, to): (f64, f64)) -> Option<f64> {
@@ -97,9 +102,19 @@ pub struct UpperFloor {
 }
 
 impl UpperFloor {
+    /// The ground its outline lies over.
+    pub fn covers(&self) -> Rect<Meters> {
+        Rect::from_points(self.outline.iter().copied())
+    }
+
+    /// Whether `at` lies inside its outline, over a well of its or not.
+    pub fn lies_round(&self, at: Pos<Meters>) -> bool {
+        self.covers().contains(at) && inside_outline(&self.outline, at)
+    }
+
     /// Whether the floor lies at `at`: inside its outline and over none of its wells.
     pub fn holds(&self, at: Pos<Meters>) -> bool {
-        inside_outline(&self.outline, at) && !self.wells.iter().any(|well| inside_outline(well, at))
+        self.lies_round(at) && !self.wells.iter().any(|well| inside_outline(well, at))
     }
 
     /// How far along the ray from `origin` it comes down onto the floor, between `from` and
@@ -134,6 +149,12 @@ pub struct ClimbLine {
 }
 
 impl ClimbLine {
+    /// The ground a body on it stands over.
+    pub fn covers(&self) -> Rect<Meters> {
+        let reach = self.half_width.0 + ON_A_CLIMB;
+        Rect::from_points([self.foot.at, self.top.at]).inflate(reach, reach)
+    }
+
     /// How far the climb runs over the ground.
     pub fn run(&self) -> Meters {
         self.foot.at.distance(self.top.at)
@@ -245,48 +266,55 @@ impl ClimbLine {
 /// How far off the line of a climb a body going up it may stand.
 const ON_A_CLIMB: f64 = 0.01;
 
+/// What is laid over a ground for bodies to stand on, found by the ground it covers: each asked for
+/// where it is wanted, in the order it is laid, and some a little outside that may come with it.
+pub trait OverGround: Send + Sync {
+    fn decks(&self, within: Rect<Meters>) -> Vec<&Deck>;
+
+    /// The floors of the storeys above the ground.
+    fn floors(&self, within: Rect<Meters>) -> Vec<&UpperFloor>;
+
+    fn climbs(&self, within: Rect<Meters>) -> Vec<&ClimbLine>;
+}
+
+/// The decks laid over a ground, and nothing over its storey.
+struct Decks(Vec<Deck>);
+
+impl OverGround for Decks {
+    fn decks(&self, _: Rect<Meters>) -> Vec<&Deck> {
+        self.0.iter().collect()
+    }
+
+    fn floors(&self, _: Rect<Meters>) -> Vec<&UpperFloor> {
+        Vec::new()
+    }
+
+    fn climbs(&self, _: Rect<Meters>) -> Vec<&ClimbLine> {
+        Vec::new()
+    }
+}
+
 /// What stands over a ground for bodies to stand on.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone)]
 pub struct StoodOn {
-    decks: Arc<[(Rect<Meters>, Deck)]>,
+    laid: Arc<dyn OverGround>,
     liquids: Option<WalkedLiquids>,
-    floors: Arc<[(Rect<Meters>, UpperFloor)]>,
-    climbs: Arc<[(Rect<Meters>, ClimbLine)]>,
+}
+
+impl Default for StoodOn {
+    fn default() -> StoodOn {
+        StoodOn::of(Vec::new(), None)
+    }
 }
 
 impl StoodOn {
     pub fn of(decks: Vec<Deck>, liquids: Option<WalkedLiquids>) -> StoodOn {
-        StoodOn {
-            decks: decks
-                .into_iter()
-                .map(|deck| (Rect::from_points(deck.outline.iter().copied()), deck))
-                .collect(),
-            liquids,
-            floors: Arc::default(),
-            climbs: Arc::default(),
-        }
+        StoodOn::over(Arc::new(Decks(decks)), liquids)
     }
 
-    /// The same, with `floors` laid over the ground on the storeys above it and `climbs`
-    /// leading between the storeys.
-    pub fn with_storeys(self, floors: Vec<UpperFloor>, climbs: Vec<ClimbLine>) -> StoodOn {
-        StoodOn {
-            floors: floors
-                .into_iter()
-                .map(|floor| (Rect::from_points(floor.outline.iter().copied()), floor))
-                .collect(),
-            climbs: climbs
-                .into_iter()
-                .map(|climb| {
-                    let reach = climb.half_width.0 + ON_A_CLIMB;
-                    (
-                        Rect::from_points([climb.foot.at, climb.top.at]).inflate(reach, reach),
-                        climb,
-                    )
-                })
-                .collect(),
-            ..self
-        }
+    /// What `laid` lays over the ground, beside the liquids walked on as ground is.
+    pub fn over(laid: Arc<dyn OverGround>, liquids: Option<WalkedLiquids>) -> StoodOn {
+        StoodOn { laid, liquids }
     }
 
     /// How high what a body on `storey` stands on at `at` lies: the rise of a climb that leads
@@ -301,76 +329,38 @@ impl StoodOn {
         at: Pos<Meters>,
         storey: Storey,
     ) -> Meters {
-        let climbed = self
-            .climbs
-            .iter()
-            .filter(|(bounds, climb)| {
-                (climb.foot.storey == storey || climb.top.storey == storey) && bounds.contains(at)
-            })
-            .find_map(|(_, climb)| climb.rise_at(at));
+        let climbed = (self.laid.climbs(spot(at)).into_iter())
+            .filter(|climb| climb.foot.storey == storey || climb.top.storey == storey)
+            .filter(|climb| climb.covers().contains(at))
+            .find_map(|climb| climb.rise_at(at));
         if let Some(height) = climbed {
             return height;
         }
         if storey.is_ground() {
             return self.stood_at(heights, surface, at);
         }
-        self.floors
-            .iter()
-            .filter(|(bounds, floor)| {
-                floor.storey <= storey && bounds.contains(at) && inside_outline(&floor.outline, at)
-            })
-            .max_by_key(|(_, floor)| floor.storey)
-            .map_or_else(
-                || self.stood_at(heights, surface, at),
-                |(_, floor)| floor.height,
-            )
+        (self.laid.floors(spot(at)).into_iter())
+            .filter(|floor| floor.storey <= storey && floor.lies_round(at))
+            .max_by_key(|floor| floor.storey)
+            .map_or_else(|| self.stood_at(heights, surface, at), |floor| floor.height)
     }
 
-    /// The floor of `storey` lying at `at`, with its place among the floors.
-    pub fn floor_at(&self, at: Pos<Meters>, storey: Storey) -> Option<(usize, &UpperFloor)> {
-        self.floors
-            .iter()
-            .enumerate()
-            .find(|(_, (bounds, floor))| {
-                floor.storey == storey && bounds.contains(at) && floor.holds(at)
-            })
-            .map(|(index, (_, floor))| (index, floor))
+    /// The floor of `storey` lying at `at`.
+    pub fn floor_at(&self, at: Pos<Meters>, storey: Storey) -> Option<&UpperFloor> {
+        let mut floors = self.laid.floors(spot(at)).into_iter();
+        floors.find(|floor| floor.storey == storey && floor.holds(at))
     }
 
     /// The floor of `storey` whose outline `at` lies in, over a well of its or not.
     pub fn floor_round(&self, at: Pos<Meters>, storey: Storey) -> Option<&UpperFloor> {
-        self.floors
-            .iter()
-            .find(|(bounds, floor)| {
-                floor.storey == storey && bounds.contains(at) && inside_outline(&floor.outline, at)
-            })
-            .map(|(_, floor)| floor)
+        let mut floors = self.laid.floors(spot(at)).into_iter();
+        floors.find(|floor| floor.storey == storey && floor.lies_round(at))
     }
 
     /// Every floor of the storeys above the ground reaching into `rect`.
     pub fn floors_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = &UpperFloor> {
-        self.floors
-            .iter()
-            .filter(move |(bounds, _)| bounds.intersects(&rect))
-            .map(|(_, floor)| floor)
-    }
-
-    /// Every floor of the storeys above the ground reaching into `rect`, with its place among
-    /// the floors.
-    pub fn floors_among(&self, rect: Rect<Meters>) -> impl Iterator<Item = (usize, &UpperFloor)> {
-        self.floors
-            .iter()
-            .enumerate()
-            .filter(move |(_, (bounds, _))| bounds.intersects(&rect))
-            .map(|(index, (_, floor))| (index, floor))
-    }
-
-    pub fn floors(&self) -> impl Iterator<Item = &UpperFloor> {
-        self.floors.iter().map(|(_, floor)| floor)
-    }
-
-    pub fn climbs(&self) -> impl Iterator<Item = &ClimbLine> {
-        self.climbs.iter().map(|(_, climb)| climb)
+        let floors = self.laid.floors(rect).into_iter();
+        floors.filter(move |floor| floor.covers().intersects(&rect))
     }
 
     /// How far along the ray from `origin` it first comes down onto a floor of a storey above
@@ -383,13 +373,13 @@ impl StoodOn {
         span: (f64, f64),
         shown: impl Fn(&UpperFloor) -> bool,
     ) -> Option<(f64, Storey)> {
-        self.floors
-            .iter()
-            .filter(|(_, floor)| shown(floor))
-            .filter_map(|(_, floor)| {
-                Some((floor.met_along(origin, direction, span)?, floor.storey))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
+        (self
+            .laid
+            .floors(under_ray(origin, direction, span))
+            .into_iter())
+        .filter(|floor| shown(floor))
+        .filter_map(|floor| Some((floor.met_along(origin, direction, span)?, floor.storey)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     /// How high what a body stands on at `at` lies: a deck where one lies there, else the
@@ -401,7 +391,7 @@ impl StoodOn {
         at: Pos<Meters>,
     ) -> Meters {
         match self.deck_at(at) {
-            Some((_, deck)) => deck.height_at(at),
+            Some(deck) => deck.height_at(at),
             None => self.under_decks(heights, surface, at),
         }
     }
@@ -416,57 +406,23 @@ impl StoodOn {
         WalkedLiquids::stood_at(self.liquids.as_ref(), heights, surface, at)
     }
 
-    /// The deck lying at `at` with its place among the decks: of those that overlap, the
-    /// highest.
-    pub fn deck_at(&self, at: Pos<Meters>) -> Option<(usize, &Deck)> {
-        self.decks
-            .iter()
-            .enumerate()
-            .filter(|(_, (bounds, deck))| bounds.contains(at) && inside_outline(&deck.outline, at))
-            .map(|(index, (_, deck))| (index, deck))
-            .max_by(|(_, a), (_, b)| a.height_at(at).0.total_cmp(&b.height_at(at).0))
+    /// The deck lying at `at`: of those that overlap, the highest.
+    pub fn deck_at(&self, at: Pos<Meters>) -> Option<&Deck> {
+        (self.laid.decks(spot(at)).into_iter())
+            .filter(|deck| deck.covers().contains(at) && inside_outline(&deck.outline, at))
+            .max_by(|a, b| a.height_at(at).0.total_cmp(&b.height_at(at).0))
     }
 
-    /// Every deck reaching into `rect`, with its place among the decks.
-    pub fn decks_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = (usize, &Deck)> {
-        self.decks
-            .iter()
-            .enumerate()
-            .filter(move |(_, (bounds, _))| bounds.intersects(&rect))
-            .map(|(index, (_, deck))| (index, deck))
-    }
-
-    /// The ground under every deck, floor and climb laid here and not in `before`, or there and not
-    /// here.
-    pub fn changes_from(&self, before: &StoodOn) -> Vec<Rect<Meters>> {
-        fn gone<T: PartialEq>(
-            from: &[(Rect<Meters>, T)],
-            to: &[(Rect<Meters>, T)],
-        ) -> Vec<Rect<Meters>> {
-            (from.iter())
-                .filter(|laid| !to.contains(laid))
-                .map(|(bounds, _)| *bounds)
-                .collect()
-        }
-        let mut changed = gone(&self.decks, &before.decks);
-        changed.extend(gone(&before.decks, &self.decks));
-        changed.extend(gone(&self.floors, &before.floors));
-        changed.extend(gone(&before.floors, &self.floors));
-        changed.extend(gone(&self.climbs, &before.climbs));
-        changed.extend(gone(&before.climbs, &self.climbs));
-        changed
+    /// Every deck reaching into `rect`.
+    pub fn decks_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = &Deck> {
+        let decks = self.laid.decks(rect).into_iter();
+        decks.filter(move |deck| deck.covers().intersects(&rect))
     }
 
     /// Every climb reaching into `rect`.
     pub fn climbs_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = &ClimbLine> {
-        self.climbs
-            .iter()
-            .filter(move |(bounds, _)| bounds.intersects(&rect))
-            .map(|(_, climb)| climb)
-    }
-
-    pub fn decks(&self) -> impl Iterator<Item = &Deck> {
-        self.decks.iter().map(|(_, deck)| deck)
+        let climbs = self.laid.climbs(rect).into_iter();
+        climbs.filter(move |climb| climb.covers().intersects(&rect))
     }
 
     /// Whether a liquid walked on as ground is lies anywhere.
@@ -477,9 +433,21 @@ impl StoodOn {
     /// How far along the ray from `origin` it first comes down onto a deck, between `from` and
     /// `to` along it.
     pub fn deck_under(&self, origin: DVec3, direction: DVec3, span: (f64, f64)) -> Option<f64> {
-        self.decks
-            .iter()
-            .filter_map(|(_, deck)| deck.met_along(origin, direction, span))
-            .min_by(f64::total_cmp)
+        (self
+            .laid
+            .decks(under_ray(origin, direction, span))
+            .into_iter())
+        .filter_map(|deck| deck.met_along(origin, direction, span))
+        .min_by(f64::total_cmp)
     }
+}
+
+fn spot(at: Pos<Meters>) -> Rect<Meters> {
+    Rect::from_points([at])
+}
+
+/// The ground under the ray from `origin`, between `from` and `to` along it.
+fn under_ray(origin: DVec3, direction: DVec3, (from, to): (f64, f64)) -> Rect<Meters> {
+    let ends = [from, to].map(|along| origin + direction * along);
+    Rect::from_points(ends.map(|end| Pos::new(end.x, end.z)))
 }

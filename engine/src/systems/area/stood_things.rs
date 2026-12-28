@@ -2,79 +2,24 @@
 //! there, and what of that shines, blocks, holds up and is cut.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::carve::{Carved, Gate};
+use super::grounds::{AskedGround, PlayedHeights, PlayedLiquid};
 use super::group::Flattened;
 use super::grown::StrewnProp;
 use super::laid_scene::{AreaModules, ModuleKey};
+use super::laid_things::{FootedModule, HouseFoot, StoodUpon, StoodWork, own_foot};
 use super::prop::PropLight;
-use super::recheck::covered;
 use super::snap::{RestedOn, SnapSurfaces, rests_within};
-use super::standing::{Obstacle, from_foot, on_storey};
-use super::{
-    Area, LaidModule, PointLightDef, PropPlacement, PropStance, Strewn, reads, scenery, tile_alike,
-};
+use super::standing::{Obstacle, on_storey};
+use super::{Area, LaidModule, PointLightDef, PropPlacement, PropStance, Strewn, reads};
 use crate::core::carve::Opening;
-use crate::core::content::FileHashes;
-use crate::core::ground::{GroundGrid, GroundValue, Heightfield, LiquidSurface, StoodOn};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{Asking, Laying, PartKey, PartTally, SceneField, ScenePart, SceneSetting};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Meters, Storey};
-use crate::systems::build::{BuiltPiece, DoorLeaf, LaidFault, LaidProp, StoodBuilding};
-
-/// The ground an area's things stand on, as it is worked out before any of them, and the decks over
-/// it.
-#[derive(Clone)]
-pub(super) struct StoodUpon {
-    pub hashes: Arc<FileHashes>,
-    /// As the files hold it.
-    pub files: Heightfield,
-    /// With the floors laid on it worked in, which a building stands on.
-    pub floored: Heightfield,
-    pub heights: Heightfield,
-    pub liquid: LiquidSurface,
-    pub decks: StoodOn,
-}
-
-impl SceneField<AreaModules> for StoodUpon {
-    fn after(_: Option<&StoodUpon>, laying: &Laying<AreaModules>) -> StoodUpon {
-        laying.given::<StoodUpon>().clone()
-    }
-
-    fn apart(&self, was: &StoodUpon) -> Vec<Rect<Meters>> {
-        let mut apart = self.reads_apart(was, |of| &of.files);
-        apart.extend(self.reads_apart(was, |of| &of.floored));
-        apart.extend(self.reads_apart(was, |of| &of.heights));
-        apart.extend(self.reads_apart(was, |of| &of.liquid));
-        apart.extend(self.decks.changes_from(&was.decks));
-        apart
-    }
-}
-
-impl StoodUpon {
-    fn reads_apart<T: GroundValue>(
-        &self,
-        was: &StoodUpon,
-        ground: impl Fn(&StoodUpon) -> &GroundGrid<T>,
-    ) -> Vec<Rect<Meters>> {
-        reads_apart((&was.hashes, &self.hashes), (ground(was), ground(self)))
-    }
-}
-
-/// The ground whoever reads the second of two grids reads otherwise than the first, each read from the
-/// files of its own hashes.
-pub(super) fn reads_apart<T: GroundValue>(
-    (was_files, files): (&FileHashes, &FileHashes),
-    (was, now): (&GroundGrid<T>, &GroundGrid<T>),
-) -> Vec<Rect<Meters>> {
-    let apart = now.apart_from(was, |key| {
-        tile_alike(was, now, key, (&was_files.0, &files.0))
-    });
-    apart.into_iter().map(scenery::as_wide_as_read).collect()
-}
+use crate::systems::build::{BuiltPiece, DoorLeaf, LaidFault, LaidUpon, LaidWork, StoodBuilding};
 
 /// A module standing at its height: over the ground its copy's foot is on, and on the floor it
 /// names.
@@ -98,23 +43,34 @@ impl PartialEq for ModuleAtHeight {
     }
 }
 
+impl ModuleAtHeight {
+    /// `laid` as it `stands`.
+    pub fn of(laid: &Arc<Flattened>, stands: Arc<Flattened>) -> ModuleAtHeight {
+        ModuleAtHeight {
+            laid: laid.clone(),
+            stands,
+        }
+    }
+}
+
 impl ScenePart<AreaModules> for StoodModule {
     fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodModule> {
-        let mut stands = Flattened::clone(module);
-        if let Some(foot) = module.foot {
-            let under = asking.field::<StoodUpon>(spot(foot));
-            from_foot(under.files.whole(asking.off()), &mut stands);
-        }
-        let on = module.stands.and(module.module.anchor());
-        let fault = on.and_then(|at| {
-            let upon = asking.field::<StoodUpon>(spot(at));
-            on_storey(upon.heights.whole(asking.off()), &upon.decks, &mut stands)
-        });
-        let module = ModuleAtHeight {
-            laid: module.clone(),
-            stands: Arc::new(stands),
+        let footed = asking.own::<FootedModule>().first();
+        let FootedModule(footed) = footed.expect("every module has its height");
+        let Some(at) = module.stands.and(module.module.anchor()) else {
+            return vec![StoodModule {
+                module: footed.clone(),
+                fault: None,
+            }];
         };
-        vec![StoodModule { module, fault }]
+        let mut stands = Flattened::clone(&footed.stands);
+        let heights = asking.field::<PlayedHeights>(spot(at));
+        let upon = &asking.field::<StoodUpon>(spot(at)).on;
+        let fault = on_storey(heights.whole(asking.off()), upon, &mut stands);
+        vec![StoodModule {
+            module: ModuleAtHeight::of(module, Arc::new(stands)),
+            fault,
+        }]
     }
 }
 
@@ -130,7 +86,7 @@ fn height_of(module: &LaidModule) -> Option<Meters> {
     }
 }
 
-fn spot(at: Pos<Meters>) -> Rect<Meters> {
+pub(super) fn spot(at: Pos<Meters>) -> Rect<Meters> {
     Rect::new(at, Size::zero())
 }
 
@@ -157,7 +113,7 @@ impl ScenePart<AreaModules> for IsBuilding {
 
 /// The area's buildings in the scene's order, which each goes by where a view lifts one off.
 #[derive(PartialEq)]
-pub(super) struct BuildingOrder(Vec<ModuleKey>);
+pub(super) struct BuildingOrder(pub Vec<ModuleKey>);
 
 impl SceneSetting<AreaModules> for BuildingOrder {
     fn of(laying: &Laying<AreaModules>) -> BuildingOrder {
@@ -168,72 +124,28 @@ impl SceneSetting<AreaModules> for BuildingOrder {
 
 /// A building as it stands on its ground.
 #[derive(PartialEq)]
-pub(super) struct StoodHouse {
-    /// Its place among the area's buildings.
-    pub number: u32,
-    pub foot: Meters,
-    pub stood: StoodBuilding,
-}
+pub(super) struct StoodHouse(pub StoodBuilding);
 
 impl ScenePart<AreaModules> for StoodHouse {
     fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodHouse> {
         let LaidModule::Building(building) = &own_module(asking).module else {
             return Vec::new();
         };
-        let order = &asking.setting::<BuildingOrder>().0;
-        let number = order.iter().position(|key| Some(*key) == asking.node());
-        let number = number.expect("a building is one of the area's") as u32;
-        let upon = asking.field::<StoodUpon>(building.bounds());
-        let foot = building.foot(upon.floored.whole(asking.off()));
-        let heights = upon.heights.whole(asking.off());
-        let under = |at| match upon.decks.deck_at(at) {
-            Some((_, deck)) => deck.height_at(at),
-            None => heights.height_at(at),
+        let HouseFoot { number, foot } = own_foot(asking);
+        let upon = AskedGround::of(asking);
+        let under = |at| match upon.stood(at).deck_at(at) {
+            Some(deck) => deck.height_at(at),
+            None => upon.heights(at).height_at(at),
         };
         let stood = building.stand(asking.content(), foot, number, under);
-        vec![StoodHouse {
-            number,
-            foot,
-            stood,
-        }]
-    }
-}
-
-/// What the walls, the ways, the floors and the climbs of a scene stand, build and clear, by the
-/// module that does, as it is worked out before any of the parts.
-#[derive(Clone)]
-pub(super) struct StoodWorks(pub Arc<HashMap<ModuleKey, StoodWork>>);
-
-#[derive(PartialEq)]
-pub(super) struct StoodWork {
-    /// The ground its module lies on.
-    pub ground: Rect<Meters>,
-    pub props: Vec<LaidProp>,
-    pub pieces: Vec<BuiltPiece>,
-    /// The ground a way, a climb or the flights of a building take, by its outlines.
-    pub cleared: Vec<Vec<Pos<Meters>>>,
-}
-
-impl SceneField<AreaModules> for StoodWorks {
-    fn after(_: Option<&StoodWorks>, laying: &Laying<AreaModules>) -> StoodWorks {
-        laying.given::<StoodWorks>().clone()
-    }
-
-    fn apart(&self, was: &StoodWorks) -> Vec<Rect<Meters>> {
-        let only_in = |these: &StoodWorks, those: &StoodWorks| -> Vec<Rect<Meters>> {
-            let these = these.0.iter();
-            let apart = these.filter(|(module, work)| those.0.get(module) != Some(*work));
-            apart.map(|(_, work)| work.ground).collect()
-        };
-        [only_in(self, was), only_in(was, self)].concat()
+        vec![StoodHouse(stood)]
     }
 }
 
 /// What the module of the parts lays by itself, where it is one that lays.
-pub(super) fn own_work<'a>(asking: &Asking<'a, AreaModules>) -> Option<&'a StoodWork> {
-    let ground = covered(asking.content(), &own_module(asking).module)?;
-    let works = &asking.field::<StoodWorks>(ground).0;
-    works.get(&asking.node()?)
+fn own_work<'a>(asking: &Asking<'a, AreaModules>) -> Option<&'a LaidWork> {
+    let work = asking.own::<StoodWork>().first();
+    work.map(|stood| &stood.work)
 }
 
 /// A piece built where it stands, of a building or of what the scene lays.
@@ -245,7 +157,7 @@ impl ScenePart<AreaModules> for StoodPiece {
         let pieces = match &own_module(asking).module {
             LaidModule::Building(_) => {
                 let house = asking.own::<StoodHouse>().first();
-                house.map(|house| &house.stood.pieces)
+                house.map(|house| &house.0.pieces)
             }
             LaidModule::Floor(_)
             | LaidModule::Wall(_)
@@ -422,9 +334,10 @@ impl PropSource {
         light: Option<&PropLight>,
     ) -> PropSource {
         let housed = set_in.unwrap_or_else(|| {
-            let upon = asking.field::<StoodUpon>(spot(placed.at));
-            let heights = upon.heights.whole(asking.off());
-            reads::housing(&upon.decks, heights, (placed.at, placed.rise))
+            let upon = &asking.field::<StoodUpon>(spot(placed.at)).on;
+            let heights = asking.field::<PlayedHeights>(spot(placed.at));
+            let heights = heights.whole(asking.off());
+            reads::housing(upon, heights, (placed.at, placed.rise))
         });
         PropSource {
             over: Some(ground_under(asking, &placed)),
@@ -466,7 +379,7 @@ impl ScenePart<AreaModules> for PropSource {
             }
             LaidModule::Building(_) => {
                 let house = asking.own::<StoodHouse>().first();
-                let house = &house.expect("a building stands").stood;
+                let house = &house.expect("a building stands").0;
                 let openings = house.openings.iter().map(|opening| {
                     let passes = &opening.passes;
                     let when = passes.bodies_when();
@@ -611,16 +524,17 @@ impl ScenePart<AreaModules> for StoodLight {
         }
         let carried = |placed: &PropPlacement, light: &Option<PropLight>, from| {
             let light = light.as_ref()?;
-            let upon = asking.field::<StoodUpon>(spot(placed.at));
-            let heights = upon.heights.whole(asking.off());
+            let heights = asking.field::<PlayedHeights>(spot(placed.at));
+            let heights = heights.whole(asking.off());
             let over = match placed.prop.get(asking.content()).stands {
                 PropStance::Afloat => {
-                    let liquid = upon.liquid.whole(asking.off());
-                    liquid.depth_at(heights, placed.at)
+                    let liquid = asking.field::<PlayedLiquid>(spot(placed.at));
+                    liquid.whole(asking.off()).depth_at(heights, placed.at)
                 }
                 PropStance::Ground | PropStance::Snap => {
-                    let deck = upon.decks.deck_at(placed.at);
-                    deck.map_or(Meters(0.0), |(_, deck)| {
+                    let upon = &asking.field::<StoodUpon>(spot(placed.at)).on;
+                    let deck = upon.deck_at(placed.at);
+                    deck.map_or(Meters(0.0), |deck| {
                         deck.height_at(placed.at) - heights.height_at(placed.at)
                     })
                 }
@@ -658,7 +572,7 @@ impl ScenePart<AreaModules> for RestedOn {
 
 impl SceneField<AreaModules> for SnapSurfaces {
     fn after(before: Option<&SnapSurfaces>, laying: &Laying<AreaModules>) -> SnapSurfaces {
-        let decks = laying.field::<StoodUpon>().decks.clone();
+        let decks = laying.field::<StoodUpon>().on.clone();
         SnapSurfaces::of(laying.content(), before, laying.held::<RestedOn>(), decks)
     }
 
@@ -726,13 +640,17 @@ impl ScenePart<AreaModules> for CutSource {
                     },
                     |stood| {
                         let within = rests_within(content, stood);
-                        let upon = asking.field::<StoodUpon>(within);
+                        let heights = asking.field::<PlayedHeights>(within);
+                        let liquid = asking.field::<PlayedLiquid>(within);
+                        asking.field::<StoodUpon>(within);
                         let snaps = asking.field::<SnapSurfaces>(within);
                         for under in snaps.floors_stand_at(within) {
+                            asking.field::<PlayedHeights>(spot(under));
+                            asking.field::<PlayedLiquid>(spot(under));
                             asking.field::<StoodUpon>(spot(under));
                         }
                         let off = asking.off();
-                        let ground = (upon.heights.whole(off), upon.liquid.whole(off));
+                        let ground = (heights.whole(off), liquid.whole(off));
                         snaps.stand(ground, stood).foot
                     },
                 );

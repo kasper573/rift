@@ -8,12 +8,13 @@ use bevy_ecs::world::World;
 use bevy_math::{Vec3, Vec3Swizzles};
 
 use super::area_def::REGION_READS;
+use super::laid_things::StoodDeck;
 use super::sky::SkyOver;
 use super::standing::{Area, LiquidLying};
 use super::stood_things::StoodPiece;
 use super::{
-    ClimateRegion, PropId, PropPlacement, ReachEnd, RegionClimate, SnapSurfaces, WeatherRegion,
-    rain, walk,
+    AreaClimb, ClimateRegion, PropId, PropPlacement, ReachEnd, RegionClimate, SnapSurfaces,
+    WeatherRegion, rain, walk,
 };
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
@@ -25,7 +26,7 @@ use crate::core::units::{
     CellPos, Celsius, Degrees, GridDims, GroundCell, MeterSize, Meters, Storey, StoreyPos,
 };
 use crate::core::work::{NoFrames, OffFrame};
-use crate::systems::build::{BuiltPiece, BuiltShape};
+use crate::systems::build::{BuiltPiece, BuiltShape, LaidUpon};
 use crate::systems::liquid::Footing;
 
 /// An area read a point at a time, through the door to its ground its reader took:
@@ -110,6 +111,20 @@ impl Area {
     }
 }
 
+impl LaidUpon for AreaReads<'_> {
+    fn heights(&self, _: Pos<Meters>) -> HeightReads<'_> {
+        self.heights
+    }
+
+    fn liquid(&self, _: Pos<Meters>) -> LiquidReads<'_> {
+        self.liquid
+    }
+
+    fn stood(&self, _: Pos<Meters>) -> &StoodOn {
+        self.area.stood_on()
+    }
+}
+
 impl<'a> AreaReads<'a> {
     /// `area` read as `world` may read it: whole where it has no frames to hold up, at hand where
     /// it draws them. For what a server and a client both work out.
@@ -141,7 +156,7 @@ impl<'a> AreaReads<'a> {
     pub fn immersed(self, content: &Content, at: Pos<Meters>) -> Option<LiquidLying> {
         self.lying_at(at)
             .filter(|lying| lying.liquid.get(content).footing() != Footing::Solid)
-            .filter(|_| self.area.stood_on.deck_at(at).is_none())
+            .filter(|_| self.area.stood_on().deck_at(at).is_none())
     }
 
     /// The liquid a body on foot standing at `at` stands in: none over the ground's storey,
@@ -156,14 +171,14 @@ impl<'a> AreaReads<'a> {
     /// The storey a prop placed in the area stands on: that of the highest floor over the
     /// ground lying where it stands that its foot stands no lower than, the ground's without.
     pub fn storey_of(self, placed: &PropPlacement) -> Storey {
-        floor_under(&self.area.stood_on, self.heights, (placed.at, placed.rise))
+        floor_under(self.area.stood_on(), self.heights, (placed.at, placed.rise))
             .map_or(Storey::GROUND, |floor| floor.storey)
     }
 
     /// How high what a body stands on at `at` lies: the ground, a deck laid over it, or the
     /// surface of a liquid walked on as ground is where one lies over it.
     pub fn stood_at(self, at: Pos<Meters>) -> Meters {
-        self.area.stood_on.stood_at(self.heights, self.liquid, at)
+        self.area.stood_on().stood_at(self.heights, self.liquid, at)
     }
 
     /// The share of its pace a body on foot standing at `at` keeps: all of it on a floor or a
@@ -171,7 +186,7 @@ impl<'a> AreaReads<'a> {
     /// the walk's along the climb to tell.
     pub fn pace_at(self, content: &Content, at: impl Into<StoreyPos>) -> f32 {
         let at = at.into();
-        if !at.storey.is_ground() || self.area.stood_on.deck_at(at.pos).is_some() {
+        if !at.storey.is_ground() || self.area.stood_on().deck_at(at.pos).is_some() {
             return 1.0;
         }
         self.immersed_on(content, at)
@@ -294,14 +309,14 @@ impl<'a> AreaReads<'a> {
 
     /// The part of a building what lies `over` the ground at `at` is in, by the floor under it.
     pub fn housing_at(self, at: Pos<Meters>, over: Meters) -> Housed {
-        housing(&self.area.stood_on, self.heights, (at, over))
+        housing(self.area.stood_on(), self.heights, (at, over))
     }
 
     /// How high what a body on `storey` stands on at `at` lies: the ground, a deck or a liquid
     /// walked on for the ground's storey, a floor for one above, and a climb for a body on one.
     pub fn height_at(self, at: Pos<Meters>, storey: Storey) -> Meters {
         self.area
-            .stood_on
+            .stood_on()
             .height_on(self.heights, self.liquid, at, storey)
     }
 
@@ -336,7 +351,7 @@ impl<'a> AreaReads<'a> {
     pub fn apart(self, a: StoreyPos, b: StoreyPos) -> Meters {
         let over = a.pos.distance_to(b.pos);
         let level = a.storey == b.storey
-            && (self.area.storeys.climbs.is_empty()
+            && (!self.area.parts.any::<AreaClimb>()
                 || (self.area.rise_under(a).is_none() && self.area.rise_under(b).is_none()));
         if level {
             return Meters(over);
@@ -355,7 +370,7 @@ impl<'a> AreaReads<'a> {
     /// Whether the line between what stands at `from` and what stands at `to` is clear of
     /// everything built, under the sky of `sky`.
     pub fn sees(self, from: ReachEnd, to: ReachEnd, sky: SkyOver) -> bool {
-        if self.area.storeys.shuts_no_line() {
+        if self.area.shuts_no_line() {
             return true;
         }
         let end = |end: ReachEnd| {
@@ -375,13 +390,9 @@ impl<'a> AreaReads<'a> {
             return self.area.floor_footstep(at, storey).copied();
         }
         let cell = self.area.size.grid().cell_under(at)?;
-        let underfoot = || {
-            self.area
-                .underfoot_of(self.area.laid().dominant(cell))
-                .footstep
-        };
-        if let Some((deck, _)) = self.area.stood_on.deck_at(at) {
-            return Some(self.area.deck_steps[deck].unwrap_or_else(underfoot));
+        let underfoot = || self.area.underfoot_of(self.area.laid().dominant(cell));
+        if let Some(StoodDeck { footstep, .. }) = self.area.deck_laid_at(at) {
+            return Some(footstep.unwrap_or_else(underfoot));
         }
         let lying = usize::from(self.heights.beside(&self.area.liquid_map).at(at));
         let wading = (self.area.wading.get(lying))
@@ -433,7 +444,7 @@ fn floor_under<'a>(
     round.peek()?;
     let under = stood
         .deck_at(at)
-        .map_or_else(|| heights.height_at(at), |(_, deck)| deck.height_at(at));
+        .map_or_else(|| heights.height_at(at), |deck| deck.height_at(at));
     let foot = under.0 + over.0;
     round
         .filter(|floor| floor.height.0 <= foot + STANDS_WITHIN)

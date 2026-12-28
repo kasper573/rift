@@ -25,7 +25,7 @@ use engine::systems::area::scenery::IndoorLight;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::stages::RAIN;
 use engine::systems::area::vfx::Delivery;
-use engine::systems::area::{self, Area, AreaDef, Place, PropSource, ReachEnd};
+use engine::systems::area::{self, Area, AreaClimb, AreaDef, Place, PropSource, ReachEnd};
 use engine::systems::build::BuildingDef;
 use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::input::claims::{self, ClickClaim};
@@ -132,10 +132,10 @@ fn a_body_goes_from_storey_to_storey_by_the_climbs_between_them() {
     );
     let ground_walk = town.walk();
     let ladder_foot = town
-        .storeys
-        .climbs
-        .iter()
-        .map(|climb| climb.line.foot)
+        .parts
+        .every::<AreaClimb>()
+        .into_iter()
+        .map(|(_, climb)| climb.line.foot)
         .find(|foot| (30.0..40.0).contains(&foot.at.x))
         .expect("the ladder over the rock")
         .at;
@@ -258,7 +258,7 @@ fn a_balcony_is_walked_onto_through_a_door_upstairs_and_railed_where_it_drops() 
     };
     let in_the_door = Pos::new(12.75, 12.8);
     assert!(
-        town.stood_on
+        town.stood_on()
             .floor_round(in_the_door, UP)
             .is_some_and(|floor| floor.under.is_some()),
         "the doorway's feet stand on the floor inside the house"
@@ -266,7 +266,7 @@ fn a_balcony_is_walked_onto_through_a_door_upstairs_and_railed_where_it_drops() 
     let girth = Meters(0.35);
     assert_eq!(
         [on_the_balcony.pos, in_the_door, UPSTAIRS].map(|at| from_the_lane.shows_on(
-            &town.stood_on,
+            town.stood_on(),
             at,
             UP,
             girth
@@ -337,9 +337,10 @@ fn nothing_strewn_stands_in_the_way_of_a_climb() {
     let strewn = town.strewn_within(Rect::new(HOUSE, Size::new(8.0, 5.0)));
     let strewn: Vec<_> = strewn.map(|(_, placed)| placed.at).collect();
     let flight = town
-        .storeys
-        .climbs
-        .iter()
+        .parts
+        .every::<AreaClimb>()
+        .into_iter()
+        .map(|(_, climb)| climb)
         .find(|climb| climb.line.top.storey == UP && climb.line.foot.at.x < TOWER.x)
         .expect("the house's flight")
         .line;
@@ -724,7 +725,7 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
     let ground = GroundHeights {
         heights: town.heights.clone(),
         liquid: town.liquid.clone(),
-        stood: town.stood_on.clone(),
+        stood: town.stood_on().clone(),
         bounds: town.size.bounds(),
     };
     // What a viewer pointing straight down at a place points at.
@@ -1018,7 +1019,7 @@ fn a_move_by_a_skill_lands_where_its_mover_could_walk_within_its_reach() {
     sim.world.insert_resource(GroundHeights {
         heights: town.heights.clone(),
         liquid: town.liquid.clone(),
-        stood: town.stood_on.clone(),
+        stood: town.stood_on().clone(),
         bounds: town.size.bounds(),
     });
     sim.world.insert_resource(RenderOrigin::CORNER);

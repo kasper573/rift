@@ -604,7 +604,7 @@ fn ripple(world: &mut World, rippled: &mut Option<Arc<Area>>, request: &Request)
         Arc::new(GroundHeights {
             heights: area.heights.clone(),
             liquid: area.liquid.clone(),
-            stood: area.stood_on.clone(),
+            stood: area.stood_on().clone(),
             bounds: area.heights.size().bounds(),
         })
     });
@@ -1472,7 +1472,7 @@ fn ground_of(area: &Area) -> DrawnOver {
     DrawnOver(Arc::new(GroundHeights {
         heights: area.heights.clone(),
         liquid: area.liquid.clone(),
-        stood: area.stood_on.clone(),
+        stood: area.stood_on().clone(),
         bounds: area.heights.size().bounds(),
     }))
 }

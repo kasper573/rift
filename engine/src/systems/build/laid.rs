@@ -14,11 +14,11 @@ use super::stood::{BuiltKey, BuiltMass, BuiltPiece, BuiltShape};
 use super::{Along, StandsAlong, WallCrest};
 use crate::core::carve::Opening;
 use crate::core::content::{Content, ContentScope, with_content};
-use crate::core::ground::{Deck, HeightReads, LiquidReads, StoodOn, TileKey};
+use crate::core::ground::{Deck, HeightReads, LiquidReads, StoodOn, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos};
 use crate::core::render::origin::COARSEST_STEP;
 use crate::core::render::world::gpu::arena::Housed;
-use crate::core::units::{Degrees, Meters};
+use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::area::automatic::LaidAutomatic;
 use crate::systems::area::material::MaterialId;
 use crate::systems::area::prop::PropPlacement;
@@ -27,27 +27,46 @@ use crate::systems::area::prop::PropPlacement;
 #[derive(Clone, Copy)]
 pub struct LaidOn<'a> {
     pub content: &'a Content,
-    pub heights: HeightReads<'a>,
-    pub liquid: LiquidReads<'a>,
-    pub stood: &'a StoodOn,
+    pub upon: &'a dyn LaidUpon,
     /// How steep a slope of the ground still walks.
     pub max_slope: Degrees,
+}
+
+/// A ground things are laid on and what is stood on over it, each told for reading at a place.
+pub trait LaidUpon: Sync {
+    fn heights(&self, at: Pos<Meters>) -> HeightReads<'_>;
+
+    fn liquid(&self, at: Pos<Meters>) -> LiquidReads<'_>;
+
+    fn stood(&self, at: Pos<Meters>) -> &StoodOn;
 }
 
 impl LaidOn<'_> {
     /// How high the ground lies at `at`.
     pub fn ground(&self, at: Pos<Meters>) -> f64 {
-        self.heights.height_at(at).0
+        self.upon.heights(at).height_at(at).0
     }
 
     /// How high what a body stands on at `at` lies.
     pub fn stood(&self, at: Pos<Meters>) -> f64 {
-        self.stood.stood_at(self.heights, self.liquid, at).0
+        let (heights, liquid) = (self.upon.heights(at), self.upon.liquid(at));
+        self.upon.stood(at).stood_at(heights, liquid, at).0
+    }
+
+    /// The highest deck lying at `at`.
+    pub fn deck_at(&self, at: Pos<Meters>) -> Option<&Deck> {
+        self.upon.stood(at).deck_at(at)
+    }
+
+    /// The floor of `storey` lying at `at`.
+    pub fn floor_at(&self, at: Pos<Meters>, storey: Storey) -> Option<&UpperFloor> {
+        self.upon.stood(at).floor_at(at, storey)
     }
 
     /// How deep the liquid stands over the ground at `at`: nothing where the ground lies dry.
     pub fn depth(&self, at: Pos<Meters>) -> f64 {
-        self.liquid.depth_at(self.heights, at).0.max(0.0)
+        let liquid = self.upon.liquid(at);
+        liquid.depth_at(self.upon.heights(at), at).0.max(0.0)
     }
 
     /// The highest a body steps up or down between two places it stands: as high as the
@@ -58,8 +77,8 @@ impl LaidOn<'_> {
 
     /// How high what a prop standing at `at` stands on lies: a deck laid there, or the ground.
     pub fn under(&self, at: Pos<Meters>) -> f64 {
-        match self.stood.deck_at(at) {
-            Some((_, deck)) => deck.height_at(at).0,
+        match self.deck_at(at) {
+            Some(deck) => deck.height_at(at).0,
             None => self.ground(at),
         }
     }
@@ -71,7 +90,7 @@ impl LaidOn<'_> {
 }
 
 /// What laying a scene's modules on an area's ground builds and stands there.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct LaidWork {
     /// What the engine builds, where it stands.
     pub pieces: Vec<BuiltPiece>,
@@ -88,7 +107,7 @@ pub struct LaidWork {
 /// ground of its footprint unless it is a piece of a wall, which keeps bodies off as the wall's
 /// kind says. One worked out along its module, a piece of a fence or its gate, can be
 /// left out where a skip of the module says.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct LaidProp {
     pub placed: PropPlacement,
     pub cut: Option<Opening>,

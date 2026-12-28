@@ -5,32 +5,27 @@
 use std::sync::{Arc, PoisonError};
 
 use super::cleared::{GrownOn, StrewClearing};
+use super::grounds::{GroundGiven, Lying};
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::scenery::expand::SceneryChunk;
 use super::stand::{GrownProp, Stands};
-use super::stood_things::{PropSource, own_module, reads_apart};
-use super::{Area, Flattened, LaidModule, PropPlacement, TerrainId, automatic, scenery};
+use super::stood_things::{PropSource, own_module};
+use super::{Area, Flattened, LaidModule, PropPlacement, automatic, scenery};
 use crate::core::aged::Kept;
-use crate::core::content::FileHashes;
-use crate::core::ground::{
-    Heightfield, LaidGround, LiquidSurface, MadeTerrains, PaintMap, WarmthMap,
-};
+use crate::core::ground::{AirWarmth, GroundHeight, LaidGround, LiquidLevel, MadeTerrains};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{Asking, Laying, LazyPart, PartKey, SceneField, ScenePart, SceneSetting};
 use crate::core::units::{Bytes, MeterSize, Meters};
 use crate::core::work::OffFrame;
 
 /// The ground an area's terrains grow on, as it is played.
-#[derive(Clone)]
 pub(super) struct GrownUpon {
-    pub hashes: Arc<FileHashes>,
-    pub size: Size<Meters>,
-    pub terrains: Vec<TerrainId>,
-    pub paint: PaintMap,
-    pub heights: Heightfield,
-    pub liquid: LiquidSurface,
-    pub warmth: WarmthMap,
-    pub made: MadeTerrains,
+    size: Size<Meters>,
+    paint: Lying<u8>,
+    heights: Lying<GroundHeight>,
+    liquid: Lying<LiquidLevel>,
+    warmth: Lying<AirWarmth>,
+    made: MadeTerrains,
     /// The places it leaves out the prop it grows nearest each.
     pub skips: Vec<Pos<Meters>>,
 }
@@ -121,25 +116,39 @@ impl GrownUpon {
 
 impl SceneField<AreaModules> for GrownUpon {
     fn after(_: Option<&GrownUpon>, laying: &Laying<AreaModules>) -> GrownUpon {
-        laying.given::<GrownUpon>().clone()
+        let given = laying.given::<GroundGiven>();
+        let ground = &given.ground;
+        GrownUpon {
+            size: ground.size.meters(),
+            paint: Lying::of(&ground.paint, given),
+            heights: Lying::of(&ground.heights, given),
+            liquid: Lying::of(&ground.liquid, given),
+            warmth: Lying::of(&ground.warmth, given),
+            made: ground.made_terrains.clone(),
+            skips: ground.left_out.clone(),
+        }
     }
 
     fn apart(&self, was: &GrownUpon) -> Vec<Rect<Meters>> {
         if self.size != was.size || self.made != was.made {
             return vec![self.size.bounds(), was.size.bounds()];
         }
-        let files = (&*was.hashes, &*self.hashes);
-        let mut apart = reads_apart(files, (&was.paint, &self.paint));
-        apart.extend(reads_apart(files, (&was.heights, &self.heights)));
-        apart.extend(reads_apart(files, (&was.liquid, &self.liquid)));
-        apart.extend(reads_apart(files, (&was.warmth, &self.warmth)));
-        apart
+        [
+            self.paint.apart(&was.paint),
+            self.heights.apart(&was.heights),
+            self.liquid.apart(&was.liquid),
+            self.warmth.apart(&was.warmth),
+        ]
+        .concat()
     }
 }
 
 impl SceneSetting<AreaModules> for Stands {
     fn of(laying: &Laying<AreaModules>) -> Stands {
-        Stands::of(laying.content(), &laying.given::<GrownUpon>().terrains)
+        Stands::of(
+            laying.content(),
+            &laying.given::<GroundGiven>().ground.terrains,
+        )
     }
 }
 

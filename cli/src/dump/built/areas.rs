@@ -23,7 +23,8 @@ use engine::systems::area::storey::AreaClimbKind;
 use engine::systems::area::{
     self, ActingProp, Area, AreaBuilding, AreaClimb, AreaDef, AreaId, Flattened, LaidModule,
     LaidSoundscape, ObjectDef, ObjectShape, PointLightDef, PropPlacement, PropSource, Resident,
-    SnapSurfaces, SoundingProp, StoodLight, StoodObject, StrewnProp,
+    SnapSurfaces, SoundingProp, StoodDeck, StoodFloor, StoodLight, StoodObject, StoodWork,
+    StrewnProp,
 };
 use engine::systems::population::LivedGround;
 use engine::systems::region::Regions;
@@ -514,14 +515,20 @@ impl Laid {
             ),
             pieces: named(pieces_of(content, area))?,
             automatic: named(
-                area.automatic
-                    .iter()
+                area.parts
+                    .every::<StoodWork>()
+                    .into_iter()
+                    .flat_map(|(by, stood)| {
+                        let module = (area.place_of(by.node))
+                            .expect("what a module brings stands among its area's");
+                        stood.work.automatic.iter().map(move |laid| (module, laid))
+                    })
                     .map(|(module, laid)| {
                         Ok((
                             place(laid.middle()),
                             Automatic {
                                 piece: json_of(&laid.piece)?,
-                                laid_by: written_at(content, id, *module),
+                                laid_by: written_at(content, id, module),
                                 line: points(&laid.line),
                                 prop: laid.prop.as_ref().map(|prop| called(content, prop)),
                             },
@@ -529,31 +536,43 @@ impl Laid {
                     })
                     .collect::<io::Result<Vec<_>>>()?,
             )?,
-            decks: named(area.stood_on.decks().map(|deck| {
-                let deck_at = place(middle_of(&deck.outline));
-                (deck_at, deck.into())
-            }))?,
-            floors: named(area.stood_on.floors().map(|floor| {
-                let floor_at = place(middle_of(&floor.outline));
-                let under = floor
-                    .under
-                    .and_then(|under| building_of(content, area, under));
-                (
-                    floor_at,
-                    Floor {
-                        storey: floor.storey,
-                        outline: points(&floor.outline),
-                        height: floor.height.into(),
-                        wells: floor.wells.iter().map(points).collect(),
-                        under,
-                    },
-                )
-            }))?,
+            decks: named(
+                area.parts
+                    .every::<StoodDeck>()
+                    .into_iter()
+                    .map(|(_, laid)| {
+                        let deck = &laid.deck;
+                        let deck_at = place(middle_of(&deck.outline));
+                        (deck_at, deck.into())
+                    }),
+            )?,
+            floors: named(
+                area.parts
+                    .every::<StoodFloor>()
+                    .into_iter()
+                    .map(|(_, stood)| {
+                        let floor = &stood.floor;
+                        let floor_at = place(middle_of(&floor.outline));
+                        let under = floor
+                            .under
+                            .and_then(|under| building_of(content, area, under));
+                        (
+                            floor_at,
+                            Floor {
+                                storey: floor.storey,
+                                outline: points(&floor.outline),
+                                height: floor.height.into(),
+                                wells: floor.wells.iter().map(points).collect(),
+                                under,
+                            },
+                        )
+                    }),
+            )?,
             buildings: named(
-                area.storeys
-                    .buildings
-                    .iter()
-                    .map(|building| {
+                area.parts
+                    .every::<AreaBuilding>()
+                    .into_iter()
+                    .map(|(_, building)| {
                         Ok((
                             building_called(content, building),
                             Building::of(content, building)?,
@@ -562,10 +581,10 @@ impl Laid {
                     .collect::<io::Result<Vec<_>>>()?,
             )?,
             climbs: named(
-                area.storeys
-                    .climbs
-                    .iter()
-                    .map(|climb| Ok((place(climb.line.foot.at), Climb::of(content, climb)?)))
+                area.parts
+                    .every::<AreaClimb>()
+                    .into_iter()
+                    .map(|(_, climb)| Ok((place(climb.line.foot.at), Climb::of(content, climb)?)))
                     .collect::<io::Result<Vec<_>>>()?,
             )?,
             lights: named(
@@ -1156,8 +1175,10 @@ fn stood(content: &Content, id: AreaId, area: &Area) -> io::Result<Vec<Pos<Meter
         _ => None,
     });
     let lights = area.parts.every::<StoodLight>().into_iter();
-    let decks = area.stood_on.decks().map(|deck| &deck.outline);
-    let laid = decks.chain(area.stood_on.floors().map(|floor| &floor.outline));
+    let decks = area.parts.every::<StoodDeck>().into_iter();
+    let floors = area.parts.every::<StoodFloor>().into_iter();
+    let laid = (decks.map(|(_, laid)| &laid.deck.outline))
+        .chain(floors.map(|(_, stood)| &stood.floor.outline));
     Ok(standing_props(content, id, area)?
         .iter()
         .map(|(prop, _)| prop.at)

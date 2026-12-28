@@ -61,6 +61,7 @@ use super::cleared::StrewClearing;
 use super::grown::StrewnProp;
 use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
 use super::laid_scene::{AreaModules, ModuleKey};
+use super::laid_things::StoodUpon;
 use super::lighting::Grade;
 use super::material::MaterialDef;
 use super::prop::{PropDef, PropId, PropLight};
@@ -789,7 +790,6 @@ impl Restand {
             liquid,
             liquid_map,
             warmth,
-            stood_on,
             // What they are otherwise is told among what the two are made from.
             liquids: _,
             light: _,
@@ -838,7 +838,7 @@ impl Restand {
             || stands.kinds().any(|prop| props.contains(&prop));
         let grown = grows_otherwise.then(|| size.bounds());
         let resting = Resting::of(content, area);
-        let decks = stood_on.changes_from(before.stood_on);
+        let decks = change.apart::<StoodUpon>();
         let floors = change.apart::<SnapSurfaces>();
         let mut touched = sourced;
         touched.extend(change.places::<StoodPiece>());

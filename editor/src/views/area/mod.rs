@@ -2034,12 +2034,14 @@ impl AreaSnapshot {
 
     /// The building at `pointer` as it stands, with its place among the area's.
     pub(crate) fn stood(&self, pointer: &str) -> Option<(u32, &AreaBuilding)> {
-        (0u32..)
-            .map_while(|index| Some((index, self.picture.area.building(index)?)))
-            .find(|(_, stood)| {
-                let placed = self.picture.placed.get(stood.module as usize);
-                placed.is_some_and(|placed| placed.origin == pointer)
-            })
+        let Picture { area, placed } = &*self.picture;
+        let index = placed.iter().position(|placed| {
+            placed.origin == pointer && matches!(placed.module, LaidModule::Building(_))
+        })?;
+        let stood = area
+            .parts
+            .brought::<AreaBuilding>(area.key_of(index as u32)?);
+        stood.first().map(|building| (building.number, building))
     }
 
     pub fn module_bounds(&self, pointer: &str) -> Option<Rect<Meters>> {

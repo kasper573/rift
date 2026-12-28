@@ -575,7 +575,7 @@ impl Sight<'_> {
     fn berths_beyond(&self, finder: &Wayfinder, at: StoreyPos, reach: Meters) -> Vec<StoreyPos> {
         let Some((area, _)) = finder
             .climbed()
-            .filter(|(area, _)| !area.storeys.climbs.is_empty())
+            .filter(|(area, _)| area.parts.any::<AreaClimb>())
         else {
             return Vec::new();
         };
@@ -584,7 +584,7 @@ impl Sight<'_> {
         }
         let field = finder.field(self.origin.storey);
         match area.climb_at(self.origin) {
-            Some((_, climb)) if !field.walkable(self.origin.pos) => {
+            Some(climb) if !field.walkable(self.origin.pos) => {
                 along(climb, self.origin, reach, self.bodies)
                     .filter(|&point| self.reaches(point, reach))
                     .collect()

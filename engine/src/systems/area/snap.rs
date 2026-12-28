@@ -42,14 +42,12 @@ impl SnapSurfaces {
             snapping,
             afloat,
             floors,
-            decks,
+            // Told by the area, whose they are.
+            decks: _,
         } = self;
         let afloat = pieces_of(afloat.iter().map(|prop| (prop, ())));
         let floors: Vec<&RestedOn> = floors.every().into_iter().map(|(_, floor)| floor).collect();
-        format!(
-            "{:?} {afloat:?} {floors:?} {decks:?}",
-            pieces_of(&**snapping)
-        )
+        format!("{:?} {afloat:?} {floors:?}", pieces_of(&**snapping))
     }
 
     /// What snapping props rest on among `floors` and `decks`. Which props snap and which stand
@@ -160,7 +158,7 @@ impl SnapSurfaces {
         spacing: Meters,
     ) -> WorldPlace {
         let under = match self.decks.deck_at(placed.at) {
-            Some((_, deck)) => deck.height_at(placed.at),
+            Some(deck) => deck.height_at(placed.at),
             None => heights.height_at_spacing(placed.at, spacing),
         };
         let base = if self.afloat.contains(&placed.prop) {
@@ -233,7 +231,7 @@ impl SnapSurfaces {
     /// How high what a prop standing at `at` stands on lies: a deck laid there, or the ground.
     fn under(&self, heights: HeightReads<'_>, at: Pos<Meters>) -> Meters {
         match self.decks.deck_at(at) {
-            Some((_, deck)) => deck.height_at(at),
+            Some(deck) => deck.height_at(at),
             None => heights.height_at(at),
         }
     }

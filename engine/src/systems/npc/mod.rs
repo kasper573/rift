@@ -699,8 +699,8 @@ impl Planner for ApproachWatchers {
                         .is_some_and(|near| near.0.iter().any(|was| was.who == who))
                 };
                 let at = watcher.looks.at.pos;
-                let built =
-                    Some(area::load(content, watcher.area)).filter(|area| !area.storeys.is_empty());
+                let built = Some(area::load(content, watcher.area))
+                    .filter(|area| !area.nothing_over_ground());
                 // Whoever comes near is noticed along a clear line, a storey's height counted.
                 let near = |listed: &Listed| match built {
                     Some(area) => {

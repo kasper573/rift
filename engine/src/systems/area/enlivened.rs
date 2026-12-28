@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
+use super::grounds::PlayedHeights;
 use super::laid_scene::{AreaModules, ModuleKey};
-use super::stood_things::{StoodUpon, own_module};
+use super::stood_things::own_module;
 use super::{Area, Flattened, LaidModule};
 use crate::core::chunk::Chunk;
 use crate::core::math::{Pos, Rect, Size};
@@ -72,6 +73,11 @@ impl Area {
         Some(place.ok()? as u32)
     }
 
+    /// What the `module`th of the area's placed modules goes by.
+    pub fn key_of(&self, module: u32) -> Option<ModuleKey> {
+        self.modules.get(module as usize).copied()
+    }
+
     /// The path of the node in the area's scene that is `module` or brings it.
     pub fn origin_of(&self, module: ModuleKey) -> Option<&str> {
         let origin = self.origins.get(self.place_of(module)? as usize)?;
@@ -87,8 +93,7 @@ impl Area {
     }
 
     fn enlivened_by(&self, module: u32) -> Option<&Enlivens> {
-        let module = self.modules.get(module as usize)?;
-        self.parts.brought::<Enlivens>(*module).first()
+        self.parts.brought::<Enlivens>(self.key_of(module)?).first()
     }
 
     fn enlivening<'a, T>(
@@ -172,6 +177,6 @@ pub(super) struct SpannedGround(Rect<Meters>);
 
 impl SceneSetting<AreaModules> for SpannedGround {
     fn of(laying: &Laying<AreaModules>) -> SpannedGround {
-        SpannedGround(laying.field::<StoodUpon>().heights.size().bounds())
+        SpannedGround(laying.field::<PlayedHeights>().size().bounds())
     }
 }

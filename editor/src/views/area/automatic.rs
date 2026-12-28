@@ -11,7 +11,7 @@ use engine::systems::area::prop::PropPlacement;
 use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::thing::Thing;
-use engine::systems::area::{AreaModule, AreaModuleKind};
+use engine::systems::area::{AreaModule, AreaModuleKind, StoodWork};
 use ui::egui::{self, Color32, Pos2, Stroke, Ui};
 use ui::{controls, theme};
 
@@ -110,9 +110,10 @@ pub(super) fn prop_under(frame: &AreaFrame, node: &str, screen: Pos2) -> Option<
     };
     let laid = match frame.module(node)? {
         AreaModule::Wall(_) | AreaModule::Way(_) => {
-            let mut near = (frame.area().automatic.iter())
-                .filter(|(module, _)| *module as usize == index)
-                .filter_map(|(_, laid)| Some((off(laid)?, laid)))
+            let area = frame.area();
+            let works = area.parts.brought::<StoodWork>(area.key_of(index as u32)?);
+            let mut near = (works.iter().flat_map(|stood| &stood.work.automatic))
+                .filter_map(|laid| Some((off(laid)?, laid)))
                 .filter(|(off, _)| *off <= PICK_REACH);
             let (off, laid) = near.next()?;
             (off <= 0.0 && near.next().is_none()).then(|| laid.clone())
@@ -331,13 +332,23 @@ fn off_by(points: &[Pos2], screen: Pos2) -> f32 {
 /// scene's modules laid, the props its strewn patches strew, and those the ground grows.
 pub fn worked_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
     let area = frame.area();
-    let mut found: Vec<Worked> = (area.automatic.iter())
-        .filter(|(_, laid)| laid.line.iter().any(|at| rect.contains(*at)))
-        .map(|(module, laid)| Worked {
+    let mut found = Vec::new();
+    for (by, stood) in area.parts.near::<StoodWork>(rect) {
+        let automatic = stood.work.automatic.iter();
+        let mut within = automatic
+            .filter(|laid| laid.line.iter().any(|at| rect.contains(*at)))
+            .peekable();
+        if within.peek().is_none() {
+            continue;
+        }
+        let Some(module) = area.place_of(by.node) else {
+            continue;
+        };
+        found.extend(within.map(|laid| Worked {
             laid: laid.clone(),
-            by: WorkedBy::Module(*module as usize),
-        })
-        .collect();
+            by: WorkedBy::Module(module as usize),
+        }));
+    }
     // A prop is told from the next only from near. A reach over more ground than a chunk of
     // scenery is a view that shows none of them apart, and making all it covers would never end
     // on ground as wide as a world.

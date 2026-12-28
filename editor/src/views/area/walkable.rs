@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{CellPos, Degrees, GroundCell, Meters};
-use engine::systems::area::{Area, WalkReach};
+use engine::systems::area::{Area, AreaClimb, WalkReach};
 use engine::systems::movement::field::{CELL, WalkChunkAt};
 
 use super::camera::AreaCanvas;
@@ -153,10 +153,10 @@ fn climbs_join(area: &Area, chunks: &[WalkChunkAt]) -> Vec<Rect<Meters>> {
     };
     let walk = area.walk();
     let reaches: Vec<WalkReach> = area
-        .storeys
-        .climbs
-        .iter()
-        .map(|climb| [climb.line.foot, climb.line.top])
+        .parts
+        .near::<AreaClimb>(window)
+        .into_iter()
+        .map(|(_, climb)| [climb.line.foot, climb.line.top])
         .filter(|[foot, top]| {
             foot.storey.is_ground()
                 && top.storey.is_ground()

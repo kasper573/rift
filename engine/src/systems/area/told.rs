@@ -1,17 +1,22 @@
 //! What an area is once it stands, told piece by piece.
 
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 
 use super::enlivened::Enlivens;
 use super::group::Flattened;
+use super::laid_things::{BlockedGround, RailedDeck, StoodDeck, StoodFloor, StoodWork};
 use super::scenery::expand::SceneryChunk;
 use super::soundscape::SoundingProp;
 use super::stood_things::{ActingProp, PropSource, StoodLight, StoodObject, TakenGround};
-use super::{Area, AreaDef, Areas, UnderLaid, standing};
+use super::storey::{AreaBuilding, AreaClimb, SightWall};
+use super::{Area, AreaDef, AreaModules, Areas, UnderLaid, standing};
 use crate::core::content::{BuiltOfRows, Content};
 use crate::core::math::{Pos, Rect};
+use crate::core::parts::ScenePart;
 use crate::core::units::{MeterSize, Meters};
 use crate::core::work::wait_for;
+use crate::systems::build::LaidFault;
 
 /// How many stretches of an area are read along each of its sides.
 const READ_ALONG: u32 = 12;
@@ -76,20 +81,10 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         weather,
         air,
         regions,
-        automatic,
         underfoot,
         wading,
         afoot,
-        stood_on,
-        deck_steps,
-        storeys,
-        // Worked out of `stood_on` once something asks.
-        deck_rails: _,
-        laid_blocks,
-        laid_faults,
         liquids_act,
-        // Where each of `laid_blocks` is found.
-        laid_block_index: _,
         // Told by where they let a body walk.
         fields: _,
         walk_cap,
@@ -181,7 +176,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         .map(|(by, acting)| (area.place_of(by.node), &acting.0))
         .collect();
     let built: Vec<_> = area.pieces().collect();
-    let steps = (underfoot, wading, deck_steps);
+    let steps = (underfoot, wading);
     // The area holds them by their ids, which each load hands out as it reads.
     let mut props: Vec<_> = area
         .prop_kinds()
@@ -215,19 +210,30 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         ("strewn", format!("{strewn:?}")),
         ("built", format!("{built:?}")),
         ("lights", format!("{lights:?}")),
-        ("automatic", format!("{automatic:?}")),
         ("sounding", format!("{sounding:?}")),
         ("acting", format!("{acting:?}")),
-        ("stood on", format!("{stood_on:?}")),
-        ("storeys", format!("{storeys:?}")),
-        ("blocks", format!("{laid_blocks:?}")),
-        ("faults", format!("{laid_faults:?}")),
+        ("decks", each::<StoodDeck>(area)),
+        ("deck rails", each::<RailedDeck>(area)),
+        ("floors", each::<StoodFloor>(area)),
+        ("climbs", each::<AreaClimb>(area)),
+        ("buildings", each::<AreaBuilding>(area)),
+        ("walls", each::<SightWall>(area)),
+        ("blocks", each::<BlockedGround>(area)),
+        ("works", each::<StoodWork>(area)),
+        ("faults", each::<LaidFault>(area)),
         (
             "footprints",
             format!("{footprints:?} {:?}", area.strewn_reach()),
         ),
         ("enlivened", format!("{enlivened:?}")),
     ]
+}
+
+/// Every part of a kind, each with the place of its module among the placed.
+fn each<P: ScenePart<AreaModules> + Debug>(area: &Area) -> String {
+    let parts = area.parts.every::<P>().into_iter();
+    let parts = parts.map(|(key, part)| (area.place_of(key.node), part));
+    format!("{:?}", parts.collect::<Vec<_>>())
 }
 
 fn written(value: &(impl serde::Serialize + ?Sized)) -> String {

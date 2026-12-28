@@ -4,8 +4,8 @@ use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::units::{GroundCell, MeterSize, Meters};
 use engine::core::work::wait_for;
-use engine::systems::area::automatic::AutomaticPiece;
-use engine::systems::area::{self, Area, AreaDef, PropSource, SnapSurfaces};
+use engine::systems::area::automatic::{AutomaticPiece, LaidAutomatic};
+use engine::systems::area::{self, Area, AreaDef, PropSource, SnapSurfaces, StoodWork};
 use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, POND, TURF, box_footprint, box_glb, path};
 
@@ -497,7 +497,7 @@ fn what_is_left_out_of_a_module_is_the_piece_it_worked_out_nearest_there() {
         ])
     };
     let worked = |content: &Content, module: u32, piece: AutomaticPiece| -> Vec<Pos<Meters>> {
-        (standing(content).automatic.iter())
+        (worked_out(standing(content)).into_iter())
             .filter(|(by, laid)| *by == module && laid.piece == piece)
             .map(|(_, laid)| laid.middle())
             .collect()
@@ -551,7 +551,7 @@ fn what_is_left_out_of_a_module_is_the_piece_it_worked_out_nearest_there() {
         "nothing stands along the terrace's edge where its wall is left out: {high}"
     );
     assert!(
-        (left.automatic.iter()).all(|(_, laid)| laid.piece == AutomaticPiece::Prop),
+        (worked_out(left).iter()).all(|(_, laid)| laid.piece == AutomaticPiece::Prop),
         "and what is left out is no longer told as worked out"
     );
     let foot = Pos::new(34.0, 16.0);
@@ -599,6 +599,16 @@ fn a_floor_under_liquid_and_a_way_something_closes_are_flaws_the_game_loads_with
         [""; 0],
         "a floor over the liquid's level lies dry"
     );
+}
+
+/// Each piece the modules of `area` worked out by themselves, with the module that laid it.
+fn worked_out(area: &Area) -> Vec<(u32, &LaidAutomatic)> {
+    let works = area.parts.every::<StoodWork>().into_iter();
+    let laid = works.flat_map(|(by, stood)| {
+        let module = area.place_of(by.node).expect("a module laid it");
+        stood.work.automatic.iter().map(move |laid| (module, laid))
+    });
+    laid.collect()
 }
 
 fn standing(content: &Content) -> &Area {

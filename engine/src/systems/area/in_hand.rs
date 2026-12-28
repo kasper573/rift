@@ -49,9 +49,7 @@ impl AreaReads<'_> {
         let area = self.area();
         let on = LaidOn {
             content,
-            heights: self.heights,
-            liquid: self.liquid,
-            stood: &area.stood_on,
+            upon: &self,
             max_slope: area.max_slope,
         };
         let mut held = InHand::default();

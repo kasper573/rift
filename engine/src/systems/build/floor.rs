@@ -202,13 +202,10 @@ impl Floor {
                 // room a balcony is laid against) by one over it.
                 let outside = at - inward(way) * MEETS_WITHIN;
                 let met = if self.storey.is_ground() {
-                    on.stood
-                        .deck_at(outside)
-                        .map(|(_, deck)| deck.height_at(at).0)
+                    on.deck_at(outside).map(|deck| deck.height_at(at).0)
                 } else {
-                    on.stood
-                        .floor_at(outside, self.storey)
-                        .map(|(_, floor)| floor.height.0)
+                    let floor = on.floor_at(outside, self.storey);
+                    floor.map(|floor| floor.height.0)
                 }
                 .filter(|met| (met - height).abs() <= on.step());
                 let lies = met.map_or_else(|| on.stood(at - inward(way) * beside), |_| height);

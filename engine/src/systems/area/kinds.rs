@@ -6,30 +6,63 @@ use std::sync::LazyLock;
 use super::SafeGround;
 use super::cleared::{ClearedGround, StrewClearing};
 use super::enlivened::{Enlivens, SpannedGround};
+use super::grounds::{
+    FileHeights, FlooredHeights, GoingBodies, GoneOver, PlayedHeights, PlayedLiquid,
+    PlayedLiquidMap, WalkedPaint,
+};
 use super::grown::{GrownChunk, GrownUpon, StrewnProp};
 use super::laid_over::LaidOver;
 use super::laid_scene::AreaModules;
+use super::laid_things::{
+    BlockedGround, ClimbLaid, FloorsLaid, FootedModule, HouseFoot, LaidFloor, RailedDeck,
+    RunningWay, StoodDeck, StoodFloor, StoodUpon, StoodWork, WayLaid,
+};
 use super::snap::{RestedOn, SnapSurfaces};
 use super::soundscape::SoundingProp;
 use super::stand::Stands;
 use super::stood_things::{
     ActingProp, BuildingOrder, CutSource, IsBuilding, PropSource, StoodGate, StoodHouse,
-    StoodLight, StoodModule, StoodObject, StoodPiece, StoodUpon, StoodWorks, TakenGround,
+    StoodLight, StoodModule, StoodObject, StoodPiece, TakenGround,
 };
+use super::storey::{AreaBuilding, AreaClimb, SightWall};
 use crate::core::parts::PartKinds;
+use crate::systems::build::LaidFault;
 
 pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
     PartKinds::default()
+        .field::<FileHeights>()
+        .field::<FlooredHeights>()
+        .field::<PlayedHeights>()
+        .field::<PlayedLiquid>()
+        .field::<PlayedLiquidMap>()
+        .field::<WalkedPaint>()
+        .setting::<GoneOver>()
+        .setting::<GoingBodies>()
+        .part::<FootedModule>()
+        .part::<IsBuilding>()
+        .setting::<BuildingOrder>()
+        .part::<HouseFoot>()
+        .part::<RunningWay>()
+        .part::<WayLaid>()
+        .part::<StoodDeck>()
+        .part::<LaidFloor>()
+        .field::<FloorsLaid>()
+        .part::<ClimbLaid>()
+        .part::<StoodFloor>()
         .field::<StoodUpon>()
-        .field::<StoodWorks>()
         .part::<StoodModule>()
         .setting::<SpannedGround>()
         .part::<Enlivens>()
         .part::<SafeGround>()
         .part::<LaidOver>()
-        .part::<IsBuilding>()
-        .setting::<BuildingOrder>()
         .part::<StoodHouse>()
+        .part::<StoodWork>()
+        .part::<SightWall>()
+        .part::<BlockedGround>()
+        .part::<AreaBuilding>()
+        .part::<AreaClimb>()
+        .part::<LaidFault>()
+        .part::<RailedDeck>()
         .part::<StoodPiece>()
         .part::<PropSource>()
         .part::<StoodObject>()

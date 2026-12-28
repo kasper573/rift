@@ -3766,14 +3766,18 @@ impl GroundGrid<u8> {
         self.sources()
             .into_par_iter()
             .filter(|key| among(*key))
-            .filter_map(|key| self.base(key).ok().flatten())
-            .map(|tile| {
-                let said: Vec<u8> = (tile.values().into_iter())
-                    .filter(|&value| value != u8::UNSAID)
-                    .collect();
-                PaintNames::of(&said)
-            })
+            .map(|key| self.names_said_by(key))
             .reduce(PaintNames::default, PaintNames::with)
+    }
+
+    /// The indices a file or edit names in the tile at `key`, read where it isn't in memory.
+    pub fn names_said_by(&self, key: TileKey) -> PaintNames {
+        let Ok(Some(tile)) = self.base(key) else {
+            return PaintNames::default();
+        };
+        let said = tile.values().into_iter();
+        let said: Vec<u8> = said.filter(|&value| value != u8::UNSAID).collect();
+        PaintNames::of(&said)
     }
 
     /// The indices the finest tile at `at` names, as it is read now: all it holds where it is in

@@ -22,7 +22,8 @@ use engine::core::units::{GroundCell, MeterPos, MeterSize, Meters};
 use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::{
-    Area, AreaModule, AreaModuleKind, Pictured, PropPlacement, PropSource, StoodObject, Thing,
+    Area, AreaClimb, AreaModule, AreaModuleKind, Pictured, PropPlacement, PropSource, StoodObject,
+    Thing,
 };
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
@@ -141,7 +142,7 @@ pub(super) fn overlay_walk(
         ));
     }
     let link = EStroke::new(2.0, ink::wash(theme::ACCENT, 0.85));
-    for climb in &area.storeys.climbs {
+    for (_, climb) in area.parts.every::<AreaClimb>() {
         if !canvas.sees(climb.bounds) {
             continue;
         }

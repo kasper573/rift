@@ -66,5 +66,5 @@ pub(super) fn lids_over(
         .flat_map(|piece| piece.masses(content))
         .filter(|mass| mass.ground().intersects(&stretch))
         .collect();
-    GroundLids::of(models, masses, area.stood_on.clone())
+    GroundLids::of(models, masses, area.stood_on().clone())
 }

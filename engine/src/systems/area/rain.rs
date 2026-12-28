@@ -656,7 +656,7 @@ impl Shelters {
     /// Raises each cell of `tops`, the shelter laid from `corner`, to the top of what is built
     /// over its middle.
     fn lay_built(&self, tops: &mut [f32], corner: Pos<Meters>) {
-        if self.area.storeys.is_empty() {
+        if self.area.nothing_over_ground() {
             return;
         }
         for (cell, top) in tops.iter_mut().enumerate() {

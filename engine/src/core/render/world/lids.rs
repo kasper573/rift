@@ -206,9 +206,7 @@ impl GroundLids {
             masses: (self.filed_masses.within(stretch))
                 .map(|index| &self.masses[index])
                 .collect(),
-            decks: (self.stood_on.decks_within(stretch))
-                .map(|(_, deck)| deck)
-                .collect(),
+            decks: self.stood_on.decks_within(stretch).collect(),
             climbs: self.stood_on.climbs_within(stretch).collect(),
         }
     }

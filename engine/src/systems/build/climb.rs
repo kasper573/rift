@@ -99,14 +99,15 @@ impl Climb {
         }
     }
 
-    /// The climb as bodies go up it, each of its ends as high as `stood` tells what is stood
+    /// The climb as `bodies` go up it, each of its ends as high as `stood` tells what is stood
     /// on lies there on its storey.
     pub fn laid(
         &self,
         content: &Content,
+        bodies: Bodies,
         stood: impl Fn(Pos<Meters>, Storey) -> Meters,
     ) -> LaidClimb {
-        let lead = lead(content);
+        let lead = lead_of(bodies.radius);
         let run = self.foot.distance_to(self.top);
         let way = (self.top - self.foot) / run.max(f64::EPSILON);
         let end = |at: Pos<Meters>, storey: Storey| ClimbEnd {

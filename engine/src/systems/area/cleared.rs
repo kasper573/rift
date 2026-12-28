@@ -5,9 +5,10 @@ use std::sync::Arc;
 use super::automatic::SKIP_REACH;
 use super::grown::GrownUpon;
 use super::laid_scene::AreaModules;
+use super::laid_things::{ClimbLaid, StoodDeck, WayLaid};
 use super::prop::{Footprint, Wades, outlines_meet};
 use super::stand::Stands;
-use super::stood_things::{StoodObject, own_module, own_work};
+use super::stood_things::{StoodObject, own_module};
 use super::{Area, Flattened, LaidModule, PropPlacement, scenery};
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{HeightReads, LiquidReads};
@@ -145,13 +146,15 @@ impl ScenePart<AreaModules> for ClearedGround {
                 let stood = asking.own::<StoodObject>().iter();
                 stood.flat_map(|object| footprint(&object.placed)).collect()
             }
-            LaidModule::Floor(floor) => {
-                let deck = floor.deck(content);
-                deck.map(|(deck, _)| deck.outline).into_iter().collect()
+            LaidModule::Floor(_) => decked(asking).collect(),
+            LaidModule::Way(_) => {
+                let dry = asking.own::<WayLaid>().iter();
+                let dry = dry.flat_map(|laid| laid.dry.iter().cloned());
+                dry.chain(decked(asking)).collect()
             }
-            LaidModule::Building(_) | LaidModule::Way(_) | LaidModule::Climb(_) => {
-                let work = own_work(asking);
-                work.map(|work| work.cleared.clone()).unwrap_or_default()
+            LaidModule::Building(_) | LaidModule::Climb(_) => {
+                let climbs = asking.own::<ClimbLaid>().iter();
+                climbs.map(|climb| climb.laid.line.taken()).collect()
             }
             _ => Vec::new(),
         };
@@ -161,4 +164,10 @@ impl ScenePart<AreaModules> for ClearedGround {
     fn covers(&self) -> Option<Rect<Meters>> {
         Some(Rect::from_points(self.0.iter().copied()))
     }
+}
+
+/// The outlines of the decks the module of the parts lays.
+fn decked<'a>(asking: &Asking<'a, AreaModules>) -> impl Iterator<Item = Vec<Pos<Meters>>> + 'a {
+    let decks = asking.own::<StoodDeck>().iter();
+    decks.map(|laid| laid.deck.outline.clone())
 }

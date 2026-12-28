@@ -206,6 +206,11 @@ impl<S: PartScene> PartSet<S> {
         self.parts::<P>().every()
     }
 
+    /// Whether the scene brings anything of the kind.
+    pub fn any<P: ScenePart<S>>(&self) -> bool {
+        !self.parts::<P>().held.is_empty()
+    }
+
     pub fn part<P: ScenePart<S>>(&self, key: PartKey<S::Key>) -> Option<&P> {
         self.brought::<P>(key.node).get(key.nth as usize)
     }

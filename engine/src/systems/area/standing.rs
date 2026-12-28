@@ -1,18 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use rayon::prelude::*;
 
 use super::area_def::AreaDef;
-use super::automatic::LaidAutomatic;
 use super::grown::StrewnProp;
 use super::laid_scene::{self, AreaModules, LaidScene, ModuleKey};
+use super::laid_things::{StoodDeck, StoodUpon};
 use super::shaped::{AreaBefore, Ground, UnderLaid, read_side_by_side};
 use super::sources::{build_area, region_defs};
-use super::stood_things::{PropSource, StoodModule, TakenGround};
+use super::stood_things::{PropSource, StoodModule, TakenGround, spot};
 use super::{
     AreaId, AreaLight, AreaWalk, Flattened, LaidModule, ObjectDef, Place, PropPlacement, TerrainId,
-    WalkLayer, WalksHeld, WeatherDef, said, storey, walk,
+    WalkLayer, WalksHeld, WeatherDef, said, walk,
 };
 use crate::core::aged::AgedHold;
 use crate::core::audio::playback::SfxId;
@@ -24,7 +24,6 @@ use crate::core::ground::{
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::parts::{KindWork, NodeEdits, PartKey, PartSet};
-use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, GROUND_ORIGIN, MeterSize, Meters, Storey};
 use crate::core::work::OffFrame;
 use crate::systems::area::scenery::expand::SceneryChunk;
@@ -366,31 +365,12 @@ pub struct Area {
     pub air: Option<Air>,
     /// The parts of it its makers named, as a tree.
     pub regions: Arc<Regions>,
-    /// Each piece the area's modules worked out by themselves and laid, with the module that
-    /// laid it, by its place among the placed modules.
-    pub automatic: Vec<(u32, LaidAutomatic)>,
-    pub(super) underfoot: Vec<walk::Underfoot>,
+    /// What a step on each of `terrains` sounds like.
+    pub(super) underfoot: Vec<SfxId>,
     /// What a step in each of `liquids` sounds like.
     pub(super) wading: Vec<SfxId>,
     /// What each of `liquids` is to whoever goes on it.
     pub(super) afoot: Vec<LiquidAfoot>,
-    /// What stands over its ground for bodies to stand on: the decks its scene lays, and the
-    /// liquids walked on as ground is.
-    pub stood_on: StoodOn,
-    /// What a step on each deck of `stood_on` sounds like, where the deck says, by its place
-    /// among them.
-    pub(super) deck_steps: Vec<Option<SfxId>>,
-    /// What it holds over its ground: its buildings, the climbs between its storeys, and what
-    /// blocks on the storeys above.
-    pub storeys: storey::Storeys,
-    /// The stretches of each deck's edge no body crosses, worked out when first asked for.
-    pub(super) deck_rails: Vec<OnceLock<Vec<[Pos<Meters>; 2]>>>,
-    /// The outlines of the ground its scene's walls stand on, which no body on foot stands
-    /// within, and where each is found among them.
-    pub(super) laid_blocks: Vec<Vec<Pos<Meters>>>,
-    pub(super) laid_block_index: SpatialIndex,
-    /// What its scene could not lay, each with the place among its modules of what lays it.
-    pub(super) laid_faults: Vec<(usize, LaidFault)>,
     pub(super) liquids_act: bool,
     pub(super) fields: walk::WalkFields,
     /// How long a walk the game lets one be, at the most.
@@ -428,20 +408,21 @@ impl Area {
         }
     }
 
-    /// The outlines within `rect` of the ground the walls of its scene stand on.
-    pub(super) fn blocks_within(
-        &self,
-        rect: Rect<Meters>,
-    ) -> impl Iterator<Item = &Vec<Pos<Meters>>> {
-        self.laid_block_index
-            .within(rect)
-            .map(|index| &self.laid_blocks[index])
+    /// What stands over its ground for bodies to stand on: the decks, the floors and the climbs its
+    /// scene lays, and the liquids walked on as ground is.
+    pub fn stood_on(&self) -> &StoodOn {
+        &self.parts.field::<StoodUpon>().on
     }
 
-    /// The stretches of the edge of the deck at `deck` among those stood on that no body
-    /// crosses.
-    pub(super) fn rails_of(&self, deck: usize, off: &OffFrame) -> &[[Pos<Meters>; 2]] {
-        self.deck_rails[deck].get_or_init(|| walk::rails(self.whole(off), deck))
+    /// The highest deck lying at `at`.
+    pub(super) fn deck_laid_at(&self, at: Pos<Meters>) -> Option<&StoodDeck> {
+        let over = self.parts.near::<StoodDeck>(spot(at)).into_iter();
+        over.map(|(_, laid)| laid)
+            .filter(|laid| inside_outline(&laid.deck.outline, at))
+            .max_by(|a, b| {
+                let height = |laid: &StoodDeck| laid.deck.height_at(at).0;
+                height(a).total_cmp(&height(b))
+            })
     }
 
     /// Whether any liquid of the area does anything to whoever stands in it: gives a status
@@ -453,13 +434,11 @@ impl Area {
     /// What the liquid the area's map names `index` is to whoever goes on it: one nobody goes on
     /// where the map names none of the area's.
     pub(super) fn afoot_in(&self, index: u8) -> LiquidAfoot {
-        self.afoot
-            .get(usize::from(index))
-            .copied()
-            .unwrap_or(LiquidAfoot {
-                footing: Footing::Barred,
-                floats: false,
-            })
+        let known = self.afoot.get(usize::from(index)).copied();
+        known.unwrap_or(LiquidAfoot {
+            footing: Footing::Barred,
+            floats: false,
+        })
     }
 
     /// Where everyone walks on the area's ground.
@@ -640,9 +619,10 @@ impl Area {
         )
     }
 
-    /// What the terrain painted with `index` is underfoot; past the area's terrains, its last.
-    pub(super) fn underfoot_of(&self, index: u8) -> &walk::Underfoot {
-        &self.underfoot[usize::from(index).min(self.underfoot.len() - 1)]
+    /// What a step on the terrain painted with `index` sounds like; past the area's terrains, its
+    /// last.
+    pub(super) fn underfoot_of(&self, index: u8) -> SfxId {
+        self.underfoot[usize::from(index).min(self.underfoot.len() - 1)]
     }
 }
 
@@ -745,7 +725,7 @@ pub(super) fn on_storey(
     placed: &mut Flattened,
 ) -> Option<LaidFault> {
     let (stands, at) = (placed.stands?, placed.module.anchor()?);
-    let deck = stood.deck_at(at).map(|(_, deck)| deck.height_at(at));
+    let deck = stood.deck_at(at).map(|deck| deck.height_at(at));
     let over = if stands.storey.is_ground() {
         stands.lift
     } else {

@@ -163,7 +163,7 @@ fn show_area(world: &mut World) {
     world.insert_resource(GroundHeights {
         heights: area.heights.clone(),
         liquid: area.liquid.clone(),
-        stood: area.stood_on.clone(),
+        stood: area.stood_on().clone(),
         bounds: area.size.bounds(),
     });
     world.insert_resource(ShownLiquids::of(&content, &area));

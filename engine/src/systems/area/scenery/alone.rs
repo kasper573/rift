@@ -165,7 +165,7 @@ impl LightStands {
     pub(super) fn of(area: &Area, heights: HeightReads<'_>, light: &PointLightDef) -> LightStands {
         LightStands {
             ground: heights.height_at(light.at),
-            housed: reads::housing(&area.stood_on, heights, (light.at, light.height)),
+            housed: reads::housing(area.stood_on(), heights, (light.at, light.height)),
             light: light.clone(),
         }
     }

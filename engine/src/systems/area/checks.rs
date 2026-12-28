@@ -10,6 +10,7 @@ use crate::core::content::{Content, ContentProblem, Loading, RowCheck, fields_fi
 use crate::core::ground::{GroundSize, MAX_TERRAINS, TileKey};
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::{MeterSize, Meters};
+use crate::systems::build::LaidFault;
 use crate::systems::liquid::MAX_LIQUIDS;
 use crate::systems::npc::NpcId;
 use crate::systems::population::LivesIn;
@@ -237,9 +238,10 @@ pub(super) fn check_laid(
             format!("at most {MAX_LIQUIDS}, those they freeze into among them"),
         );
     }
-    for (index, fault) in &area.laid_faults {
+    for (key, fault) in area.parts.every::<LaidFault>() {
+        let index = area.place_of(key.node).expect("what lays it is placed");
         check.error(
-            module_pointer(&modules[*index], fault.field),
+            module_pointer(&modules[index as usize], fault.field),
             fault.rule,
             &fault.found,
             fault.expected.clone(),

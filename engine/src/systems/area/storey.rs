@@ -6,14 +6,15 @@
 use bevy::math::DVec2;
 
 use super::Area;
+use super::laid_things::StoodFloor;
 use super::sky::{SkyCondition, SkyOver};
+use super::stood_things::BuildingOrder;
 use crate::core::audio::playback::{Hush, HushedRooms, SfxId};
 use crate::core::content::Content;
 use crate::core::geometry::{TurnedBox, inside_outline};
-use crate::core::ground::{ClimbLine, StoodOn, TileKey, UpperFloor};
+use crate::core::ground::{ClimbLine, TileKey, UpperFloor};
 use crate::core::math::{Pos, Rect};
 use crate::core::render::SeenInside;
-use crate::core::spatial::SpatialIndex;
 use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::build::laid::LaidLine;
@@ -51,17 +52,17 @@ pub enum AreaClimbKind {
 }
 
 impl AreaClimb {
-    fn of(laid: &LaidClimb) -> AreaClimb {
+    pub(super) fn going_up(laid: &LaidClimb) -> AreaClimb {
         AreaClimb {
             line: laid.line,
             kind: AreaClimbKind::Made(laid.climbed.clone()),
-            bounds: bounds_of(&laid.line),
+            bounds: laid.line.covers(),
         }
     }
 
-    fn through(door: TimedDoor) -> AreaClimb {
+    pub(super) fn through(door: TimedDoor) -> AreaClimb {
         AreaClimb {
-            bounds: bounds_of(&door.line),
+            bounds: door.line.covers(),
             line: door.line,
             kind: AreaClimbKind::Door(door.when),
         }
@@ -134,10 +135,6 @@ impl AreaClimb {
     }
 }
 
-fn bounds_of(line: &ClimbLine) -> Rect<Meters> {
-    Rect::from_points([line.foot.at, line.top.at]).inflate(line.half_width.0, line.half_width.0)
-}
-
 /// The least a body goes along a climb at one pace: what it oversteps where the rise begins by,
 /// rather than creep up on it.
 const SHORTEST_STRETCH: f64 = 1e-4;
@@ -145,8 +142,8 @@ const SHORTEST_STRETCH: f64 = 1e-4;
 /// A building of an area as what is asked of it while the game plays meets it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AreaBuilding {
-    /// Its place among the area's placed modules.
-    pub module: u32,
+    /// Its place among the area's buildings.
+    pub number: u32,
     pub building: BuildingId,
     pub at: Pos<Meters>,
     pub yaw: Degrees,
@@ -159,11 +156,10 @@ pub struct AreaBuilding {
 }
 
 impl AreaBuilding {
-    /// The `building` placed at `module` among its area's modules, its ground floor lying
-    /// `foot` high.
-    pub(super) fn of(
+    /// `building`, the `number`th of its area's, its ground floor lying `foot` high.
+    pub(super) fn standing(
         content: &Content,
-        (module, building): (u32, &LaidBuilding),
+        (number, building): (u32, &LaidBuilding),
         foot: Meters,
     ) -> AreaBuilding {
         let storeys = building.sight(content, foot);
@@ -177,7 +173,7 @@ impl AreaBuilding {
             |(low, high), corner| (low.min(corner), high.max(corner)),
         );
         AreaBuilding {
-            module,
+            number,
             building: building.building,
             at: building.at,
             yaw: building.yaw,
@@ -233,118 +229,6 @@ pub struct SightWall {
     pub tops: [f64; 2],
 }
 
-/// What an area holds over its ground.
-#[derive(Debug, Default)]
-pub struct Storeys {
-    pub buildings: Vec<AreaBuilding>,
-    building_index: Option<SpatialIndex>,
-    /// Its climbs, those of a kind first, then the ways through its doors that stand open only
-    /// under a condition of the sky.
-    pub climbs: Vec<AreaClimb>,
-    /// What a step on each floor over the ground sounds like, by the floor's place among them.
-    footsteps: Vec<Option<SfxId>>,
-    /// The stretches of each floor's edge no other floor of its storey lies beside, which
-    /// nobody walks off, by the floor's place among them.
-    rails: Vec<Vec<[Pos<Meters>; 2]>>,
-    /// The outlines no body of a storey over the ground stands within: its walls, the wells
-    /// in its floors and the steps that rise from it.
-    blocks: Vec<(Storey, Vec<Pos<Meters>>)>,
-    block_index: Option<SpatialIndex>,
-    walls: Vec<SightWall>,
-    wall_index: Option<SpatialIndex>,
-}
-
-/// What an area's scene lays over its ground, gathered as the area is built.
-#[derive(Default)]
-pub(super) struct StoreysLaid {
-    pub buildings: Vec<AreaBuilding>,
-    pub doors: Vec<TimedDoor>,
-    pub footsteps: Vec<Option<SfxId>>,
-    pub blocks: Vec<(Storey, Vec<Pos<Meters>>)>,
-    pub walls: Vec<SightWall>,
-}
-
-impl Storeys {
-    /// The storeys `laid` makes over what `stood` tells is stood on, whose climbs are `climbs`
-    /// in the order of its lines.
-    pub(super) fn of(stood: &StoodOn, climbs: &[LaidClimb], laid: StoreysLaid) -> Storeys {
-        let index = |rects: Vec<Rect<Meters>>| {
-            (!rects.is_empty()).then(|| {
-                let mut index = SpatialIndex::new(INDEX_CELL);
-                index.refile(rects);
-                index
-            })
-        };
-        let floors: Vec<&UpperFloor> = stood.floors().collect();
-        Storeys {
-            building_index: index(laid.buildings.iter().map(|held| held.bounds).collect()),
-            buildings: laid.buildings,
-            climbs: climbs
-                .iter()
-                .map(AreaClimb::of)
-                .chain(laid.doors.into_iter().map(AreaClimb::through))
-                .collect(),
-            footsteps: laid.footsteps,
-            rails: (0..floors.len())
-                .map(|floor| open_edges(&floors, floor))
-                .collect(),
-            block_index: index(
-                laid.blocks
-                    .iter()
-                    .map(|(_, outline)| Rect::from_points(outline.iter().copied()))
-                    .collect(),
-            ),
-            blocks: laid.blocks,
-            wall_index: index(
-                laid.walls
-                    .iter()
-                    .map(|wall| Rect::from_points(wall.ends))
-                    .collect(),
-            ),
-            walls: laid.walls,
-        }
-    }
-
-    /// Whether the area holds nothing over its ground: no building, no floor, no climb and no
-    /// wall that shuts a line of reach. Every reach in it is then over the ground alone.
-    pub fn is_empty(&self) -> bool {
-        self.shuts_no_line() && self.climbs.is_empty()
-    }
-
-    /// Whether nothing the area holds stands in any line of reach: no building, no floor over
-    /// the ground and no wall that stops everything.
-    pub(super) fn shuts_no_line(&self) -> bool {
-        self.buildings.is_empty() && self.walls.is_empty() && self.footsteps.is_empty()
-    }
-
-    /// The outlines within `rect` no body of `storey` stands within.
-    pub(super) fn blocks_within(
-        &self,
-        storey: Storey,
-        rect: Rect<Meters>,
-    ) -> impl Iterator<Item = &Vec<Pos<Meters>>> {
-        self.block_index
-            .iter()
-            .flat_map(move |index| index.within(rect))
-            .map(|index| &self.blocks[index])
-            .filter(move |(on, _)| *on == storey)
-            .map(|(_, outline)| outline)
-    }
-
-    /// The stretches of the edge of the floor at `floor` among those over the ground that
-    /// nobody walks off.
-    pub(super) fn rails_of(&self, floor: usize) -> &[[Pos<Meters>; 2]] {
-        &self.rails[floor]
-    }
-
-    fn buildings_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = (u32, &AreaBuilding)> {
-        self.building_index
-            .iter()
-            .flat_map(move |index| index.within(rect))
-            .map(|index| (index as u32, &self.buildings[index]))
-    }
-}
-
 /// The stretches of the wall `run` stands on `on`, open along each of `gaps`, as a line of
 /// reach meets them: none of a wall that stops less than everything.
 pub(super) fn sight_walls(on: &LaidOn, run: &WallRun, gaps: &[WallGap]) -> Vec<SightWall> {
@@ -388,14 +272,24 @@ pub(super) fn sight_walls(on: &LaidOn, run: &WallRun, gaps: &[WallGap]) -> Vec<S
         .collect()
 }
 
-/// How wide the cells are that what stands over an area's ground is filed under.
-const INDEX_CELL: Meters = Meters(16.0);
-
 impl Area {
+    /// Whether the area holds nothing over its ground: no building, no floor, no climb and no
+    /// wall that shuts a line of reach. Every reach in it is then over the ground alone.
+    pub fn nothing_over_ground(&self) -> bool {
+        self.shuts_no_line() && !self.parts.any::<AreaClimb>()
+    }
+
+    /// Whether nothing the area holds stands in any line of reach: no building, no floor over
+    /// the ground and no wall that stops everything.
+    pub(super) fn shuts_no_line(&self) -> bool {
+        let parts = &self.parts;
+        !(parts.any::<AreaBuilding>() || parts.any::<SightWall>() || parts.any::<StoodFloor>())
+    }
+
     /// Whether anything of `storey` lies at `at` to stand on: the ground's storey lies
     /// everywhere, one above it only where one of its floors does.
     pub fn floored(&self, at: Pos<Meters>, storey: Storey) -> bool {
-        storey.is_ground() || self.stood_on.floor_round(at, storey).is_some()
+        storey.is_ground() || self.stood_on().floor_round(at, storey).is_some()
     }
 
     /// The highest a body steps up or down between two places it stands: as high as the
@@ -406,14 +300,14 @@ impl Area {
 
     /// The building whose rooms of `storey` hold `at`, with its place among the area's.
     pub fn building_at(&self, at: Pos<Meters>, storey: Storey) -> Option<(u32, &AreaBuilding)> {
-        self.storeys
-            .buildings_within(Rect::from_points([at]))
-            .find(|(_, building)| {
-                building
-                    .storeys
-                    .get(storey.index())
-                    .is_some_and(|held| held.rooms.iter().any(|room| inside_outline(room, at)))
-            })
+        let over = self.parts.near::<AreaBuilding>(Rect::from_points([at]));
+        let holds = |building: &AreaBuilding| {
+            let held = building.storeys.get(storey.index());
+            held.is_some_and(|held| held.rooms.iter().any(|room| inside_outline(room, at)))
+        };
+        over.into_iter()
+            .map(|(_, building)| (building.number, building))
+            .find(|(_, building)| holds(building))
     }
 
     /// The building whoever stands at `at` stands inside, as far as their picture shows it:
@@ -447,7 +341,9 @@ impl Area {
 
     /// The `index`th of the area's buildings.
     pub fn building(&self, index: u32) -> Option<&AreaBuilding> {
-        self.storeys.buildings.get(index as usize)
+        let order = self.parts.setting::<BuildingOrder>();
+        let key = order.0.get(index as usize)?;
+        self.parts.brought::<AreaBuilding>(*key).first()
     }
 
     /// Whether something built lies over the ground at `at`: the storeys or the roof of a
@@ -460,14 +356,14 @@ impl Area {
     /// building whose rooms lie there, or the highest floor laid over the ground. None under
     /// the open sky.
     pub fn built_over(&self, at: Pos<Meters>) -> Option<Meters> {
-        if self.storeys.is_empty() {
+        if self.nothing_over_ground() {
             return None;
         }
         let roofed = self
             .building_at(at, Storey::GROUND)
             .and_then(|(_, building)| building.storeys.last().map(|top| top.high));
         let floored = self
-            .stood_on
+            .stood_on()
             .floors_within(Rect::from_points([at]))
             .filter(|floor| floor.holds(at))
             .map(|floor| floor.height);
@@ -488,18 +384,16 @@ impl Area {
         to: (Pos<Meters>, Meters),
         sky: SkyOver,
     ) -> bool {
-        if self.storeys.shuts_no_line() {
+        if self.shuts_no_line() {
             return true;
         }
         let (from, to) = ((from.0, from.1.0), (to.0, to.1.0));
         let over = Rect::from_points([from.0, to.0]);
         let at = |share: f64| from.0.lerp(to.0, share);
-        let built = self
-            .storeys
-            .buildings_within(over)
-            .any(|(_, building)| building.blocks(from, to, sky));
+        let buildings = self.parts.near::<AreaBuilding>(over);
+        let built = (buildings.iter()).any(|(_, building)| building.blocks(from, to, sky));
         let floored = || {
-            self.stood_on
+            self.stood_on()
                 .floors_within(over)
                 .filter(|floor| floor.under.is_none())
                 .any(|floor| {
@@ -508,28 +402,24 @@ impl Area {
                 })
         };
         let walled = || {
-            self.storeys
-                .wall_index
-                .iter()
-                .flat_map(|index| index.within(over))
-                .map(|index| self.storeys.walls[index])
-                .any(|wall| {
-                    met((from.0, to.0), (wall.ends[0], wall.ends[1])).is_some_and(
-                        |(along, across)| {
-                            let line = from.1 + (to.1 - from.1) * along;
-                            let top = wall.tops[0] + (wall.tops[1] - wall.tops[0]) * across;
-                            line < top
-                        },
-                    )
+            let walls = self.parts.near::<SightWall>(over);
+            walls.into_iter().any(|(_, wall)| {
+                met((from.0, to.0), (wall.ends[0], wall.ends[1])).is_some_and(|(along, across)| {
+                    let line = from.1 + (to.1 - from.1) * along;
+                    let top = wall.tops[0] + (wall.tops[1] - wall.tops[0]) * across;
+                    line < top
                 })
+            })
         };
         !(built || floored() || walled())
     }
 
     /// What a step on the floor of `storey` at `at` sounds like, where one lies there and says.
     pub(super) fn floor_footstep(&self, at: Pos<Meters>, storey: Storey) -> Option<&SfxId> {
-        let (floor, _) = self.stood_on.floor_at(at, storey)?;
-        self.storeys.footsteps.get(floor)?.as_ref()
+        let laid = self.parts.near::<StoodFloor>(Rect::from_points([at]));
+        let mut laid = laid.into_iter().map(|(_, stood)| stood);
+        let under = laid.find(|stood| stood.floor.storey == storey && stood.floor.holds(at));
+        under?.footstep.as_ref()
     }
 }
 
@@ -567,10 +457,8 @@ fn met(a: (Pos<Meters>, Pos<Meters>), b: (Pos<Meters>, Pos<Meters>)) -> Option<(
     ((0.0..=1.0).contains(&on_a) && (0.0..=1.0).contains(&on_b)).then_some((on_a, on_b))
 }
 
-/// The stretches of the edge of the floor at `floor` among `floors` that no other floor of
-/// its storey lies beside.
-fn open_edges(floors: &[&UpperFloor], floor: usize) -> Vec<[Pos<Meters>; 2]> {
-    let held = floors[floor];
+/// The stretches of the edge of the floor `held` that none of `others` of its storey lies beside.
+pub(super) fn open_edges(others: &[&UpperFloor], held: &UpperFloor) -> Vec<[Pos<Meters>; 2]> {
     let count = held.outline.len();
     let mut open = Vec::new();
     for at in 0..count {
@@ -581,11 +469,10 @@ fn open_edges(floors: &[&UpperFloor], floor: usize) -> Vec<[Pos<Meters>; 2]> {
         }
         let way = (to - from) / length;
         let on_line = |point: Pos<Meters>| (point - from).cross(way).abs() <= ON_AN_EDGE;
-        let mut beside: Vec<(f64, f64)> = floors
+        let mut beside: Vec<(f64, f64)> = others
             .iter()
-            .enumerate()
-            .filter(|(other, lying)| *other != floor && lying.storey == held.storey)
-            .flat_map(|(_, lying)| {
+            .filter(|lying| lying.storey == held.storey)
+            .flat_map(|lying| {
                 let corners = lying.outline.len();
                 (0..corners).filter_map(move |edge| {
                     let (a, b) = (lying.outline[edge], lying.outline[(edge + 1) % corners]);

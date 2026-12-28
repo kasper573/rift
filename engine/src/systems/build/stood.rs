@@ -37,6 +37,7 @@ use crate::systems::area::sixteenth;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::terrain::TerrainId;
 use crate::systems::build::mesh::BuiltModel;
+use crate::systems::movement::Bodies;
 
 /// A building of an area with all it is made of at hand: what its file leaves to its kind or to
 /// the storey below said out.
@@ -500,11 +501,11 @@ impl LaidBuilding {
             .collect()
     }
 
-    /// The flights of its storeys as bodies go up them, the building's ground floor lying
+    /// The flights of its storeys as `bodies` go up them, the building's ground floor lying
     /// `foot` high: each from where one stands at its foot to where one stands at its top.
-    pub fn climbs(&self, content: &Content, foot: Meters) -> Vec<LaidClimb> {
+    pub fn climbs(&self, content: &Content, bodies: Bodies, foot: Meters) -> Vec<LaidClimb> {
         let plan = BuildingPlan::of(content, self);
-        let lead = climb::lead(content);
+        let lead = climb::lead_of(bodies.radius);
         (0..self.storeys.len())
             .flat_map(|storey| {
                 let (low, high) = (plan.level(storey), plan.level(storey + 1));
@@ -593,9 +594,9 @@ impl LaidBuilding {
     /// Its doors that stand open only under a condition of the sky, the building's ground floor
     /// lying `foot` high: each as the way a body goes through it, from where one stands clear of
     /// its wall outside the room it is set in to where one stands clear of it inside.
-    pub fn timed_doors(&self, content: &Content, foot: Meters) -> Vec<TimedDoor> {
+    pub fn timed_doors(&self, content: &Content, bodies: Bodies, foot: Meters) -> Vec<TimedDoor> {
         let plan = BuildingPlan::of(content, self);
-        let lead = climb::lead(content);
+        let lead = climb::lead_of(bodies.radius);
         (0..self.storeys.len())
             .flat_map(|storey| {
                 let height = Meters(foot.0 + plan.level(storey));

@@ -23,6 +23,7 @@ pub struct WaySection {
 }
 
 /// What a way lays for bodies to stand on over the ground: a deck over liquid, or its steps.
+#[derive(PartialEq)]
 pub struct WayDeck {
     pub deck: Deck,
     pub footstep: Option<SfxId>,
