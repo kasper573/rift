@@ -161,8 +161,8 @@ pub struct ClipmapShortfall {
 
 impl GroundClipmap {
     /// Holds the ground `laid`, with `liquid` and `liquids`, in windows `side` samples across:
-    /// laid anew for a ground of another size, laid by other made terrains or held in other
-    /// windows, else read again wherever it `changed`.
+    /// laid anew for a ground of another size or held in other windows, else read again wherever it
+    /// `changed`.
     pub fn lay(
         &mut self,
         laid: LaidGround,
@@ -181,7 +181,7 @@ impl GroundClipmap {
         };
         let layout = ClipmapLayout::of(laid.heights.size(), side);
         match &mut self.laid {
-            Some(laid) if laid.layout == layout && laid.ground.made == ground.made => {
+            Some(laid) if laid.layout == layout => {
                 laid.ground = ground;
                 for (level, state) in (0..).zip(&mut laid.levels) {
                     for rect in changed {

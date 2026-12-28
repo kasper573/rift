@@ -60,6 +60,86 @@ fn a_scenery_takes_in_what_its_area_is_made_of_edited() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A scenery takes in what its area is painted with as an edit leaves it: a terrain the area had
+/// none of, with all that grows on it, laid under a way and gone again, another taking its number
+/// or not, and what lays terrains by the lie of the land. Nothing else stands anew.
+#[test]
+fn a_scenery_takes_in_the_terrains_that_come_to_its_area_and_go() {
+    let covered = |game: Game, name: &str, color: [u8; 4]| {
+        let props = json!({
+            "props": [{ "prop": path("prop", "pebble") }], "per_square_meter": 0.5,
+            "size": [0.2, 0.4], "tint": [color, color],
+        });
+        game.row(
+            "terrain",
+            name,
+            json!({
+                "color": color,
+                "footstep": path("sound", testkit::STEP),
+                "litter": {
+                    "drawn_by": drawn_by("meadow"), "seed": color[0], "sheet": true,
+                    "layers": [props, blades(0.4)],
+                },
+                "stands": [{
+                    "props": [{ "prop": path("prop", "tuft") }],
+                    "per_square_meter": 0.05, "size": [0.8, 1.2],
+                }],
+            }),
+        )
+    };
+    let game = || {
+        let game = covered(made(), "heather", [120, 60, 110, 255]);
+        let game = covered(game, "clover", [40, 130, 60, 255]);
+        let bed = |terrain| json!({ "width": 2.0, "terrain": path("terrain", terrain) });
+        game.row("way", "ride", bed("heather"))
+            .row("way", "green", bed("clover"))
+    };
+    let laid = |ways: &[&str]| {
+        game().edit_scene("field", |scene| {
+            let scene = scene.as_array_mut().expect("a scene");
+            scene.extend(ways.iter().map(|way| {
+                let x = if *way == "ride" { 70.0 } else { 80.0 };
+                json!({
+                    "type": "way", "way": path("way", way),
+                    "points": [{ "x": x, "y": 5.0 }, { "x": x, "y": 14.0 }],
+                })
+            }));
+        })
+    };
+    let thawed = laid(&[]).edit("area", "field", |area| {
+        area["air"] = json!({ "warmth": 12.0, "lapse": 6.5 });
+        area["made"] = json!({
+            "rules": [{ "terrain": path("terrain", testkit::ROCK), "warmth": [0.0, 60.0] }],
+        });
+    });
+    let mut edited = Edited::of(laid(&[]));
+    let steps = [
+        ("one comes", laid(&["ride"]), true),
+        ("another comes", laid(&["ride", "green"]), true),
+        ("the first goes", laid(&["green"]), true),
+        (
+            "it comes back before the other",
+            laid(&["ride", "green"]),
+            true,
+        ),
+        ("both go", laid(&[]), true),
+        ("the land lays one", thawed, false),
+        ("the land lays none", laid(&[]), false),
+    ];
+    let mut wrong = Vec::new();
+    for (case, game, shown) in steps {
+        let taken = (edited.take(game.folder())).unwrap_or_else(|why| panic!("{case}: {why}"));
+        if taken.restood != Restood::Stood {
+            wrong.push(format!("{case}: {:?}", taken.restood));
+        }
+        if shown && !taken.changed {
+            wrong.push(format!("{case}: nothing shows it"));
+        }
+        wrong.extend(taken.wrong(case));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Its shaders and what is new to the game a scenery takes in as it does every value: each made,
 /// and gone again as one the game refuses is.
 #[test]
@@ -479,9 +559,8 @@ const LEFT: &[(&str, &str)] = &[
 
 /// The fields a scenery may stand anew for: what only that takes in.
 const ANEW: &[(&str, &str)] = &[
-    // The leaf a model is parted by, and how many kinds of blades grow.
+    // The leaf a model is parted by.
     ("prop", "/opening"),
-    ("terrain", "/litter"),
 ];
 
 /// Whether two games say a field otherwise that a scenery may stand anew for.
@@ -755,7 +834,7 @@ impl Edited {
             .and_then(Content::held)
             .map_err(|report| report.to_string())?;
         if loaded.stands_in() {
-            return Err("something of it is still to be stated".to_owned());
+            return Err(format!("{:?} is still to be stated", loaded.stood_in()));
         }
         let was = std::mem::replace(&mut self.files, files);
         let named: BTreeSet<&String> = (was.files.keys()).chain(self.files.files.keys()).collect();
@@ -1143,6 +1222,14 @@ fn drawn_by(shader: &str) -> Value {
     })
 }
 
+/// The piece of a cover that grows blades `high` high.
+fn blades(high: f64) -> Value {
+    json!({
+        "blade": { "width": 0.05, "height": high }, "per_square_meter": 0.25,
+        "size": [0.8, 1.2],
+    })
+}
+
 /// Rain falling on `shells`.
 fn falling(shells: [f64; 2]) -> Value {
     json!({
@@ -1456,12 +1543,6 @@ fn everything_said() -> Vec<Says> {
         json!({
             "props": [{ "prop": path("prop", prop) }],
             "per_square_meter": many, "size": [0.2, 0.4],
-        })
-    };
-    let blades = |high: f64| {
-        json!({
-            "blade": { "width": 0.05, "height": high }, "per_square_meter": 0.25,
-            "size": [0.8, 1.2],
         })
     };
     let others = [

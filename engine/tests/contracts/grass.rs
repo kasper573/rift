@@ -12,7 +12,8 @@ use engine::core::ground::{
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::WorldPlace;
 use engine::core::render::world::gpu::grass::{
-    Blade, BladeShape, GrassCell, GrassGround, GrassKernel, GrassPiece, GrowingCell, SownCell,
+    Blade, BladeShape, GrassCell, GrassGround, GrassKernel, GrassPiece, GrassPieceKey, GrowingCell,
+    SownCell,
 };
 use engine::core::render::world::lids::{GroundLids, StoodMass, StoodModel};
 use engine::core::units::{GROUND_ORIGIN, Meters};
@@ -324,7 +325,10 @@ fn tree(bark: f32, leaves: f32) -> ModelTop {
 
 fn piece(seed: u64) -> GrassPiece {
     GrassPiece {
-        terrain: GRASS,
+        key: GrassPieceKey {
+            terrain: GRASS,
+            nth: 0,
+        },
         piece: 2,
         seed,
         per_square_meter: PER_SQUARE_METER,

@@ -163,6 +163,19 @@ impl Stands {
         &self.grown
     }
 
+    /// Whether these grow on the first `terrains` of the area's what `before` grew on them.
+    pub fn alike_on(&self, terrains: usize, before: &Stands) -> bool {
+        fn on(stands: &Stands, terrains: usize) -> &[GrownStand] {
+            let past = stands.grown.partition_point(|grown| grown.slot < terrains);
+            &stands.grown[..past]
+        }
+        let grown = on(self, terrains);
+        let mut kinds = grown.iter().flat_map(|grown| &grown.stand.props);
+        grown == on(before, terrains)
+            && kinds
+                .all(|kind| self.footprints.get(&kind.prop) == before.footprints.get(&kind.prop))
+    }
+
     /// Every prop a stand grows, once each.
     pub fn kinds(&self) -> impl Iterator<Item = PropId> + '_ {
         self.footprints.keys().copied()

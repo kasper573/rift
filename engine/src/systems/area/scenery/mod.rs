@@ -569,8 +569,7 @@ impl Aside {
 /// worked out next: however fast they follow one another, the scenery goes on after them. A ground
 /// laid over the area's stays until another is laid. What is made of a thing beyond the area that
 /// says otherwise now is made again of it. Anew, changing nothing, when the two differ in what only
-/// standing anew takes in: the ground's size, what paints all of it by its lie, or which props,
-/// materials or models there are.
+/// standing anew takes in: the ground's size, or which props, materials or models there are.
 pub fn restand(
     world: &mut World,
     scenery: &mut Scenery,
@@ -705,27 +704,6 @@ impl Earlier {
     }
 }
 
-/// Whether a scenery that stands an area painted with the terrains `was` can take in those of
-/// `now`, each list with the content it is of: where the paint names the ones both have by the
-/// same numbers, and nothing grows on any that only one has.
-fn takes_in_terrains(was: (&Content, &[TerrainId]), now: (&Content, &[TerrainId])) -> bool {
-    let both = was.1.len().min(now.1.len());
-    let bare = |(content, terrains): (&Content, &[TerrainId])| {
-        let mut beyond = terrains[both..].iter();
-        beyond.all(|terrain| terrain.get(content).litter.is_none())
-    };
-    same_terrains((was.0, &was.1[..both]), (now.0, &now.1[..both])) && bare(was) && bare(now)
-}
-
-/// Whether two lists of terrains, each with the content it is of, name the same files.
-fn same_terrains(
-    (was, before): (&Content, &[TerrainId]),
-    (content, now): (&Content, &[TerrainId]),
-) -> bool {
-    let files = before.iter().map(|terrain| terrain.path(was));
-    files.eq(now.iter().map(|terrain| terrain.path(content)))
-}
-
 /// What a scenery keeps of what it stood to stand another area: the ground as it keeps what it
 /// worked out of what reads the same, where the ground changed, and which prop sources changed.
 struct Restand {
@@ -781,11 +759,8 @@ impl Restand {
             prop_kinds: _,
         } = now;
         let alike = size == before.size
-            && warmth == before.warmth
-            && made_terrains == before.made_terrains
             && same_paths::<PropDef>(was, content)
-            && same_paths::<MaterialDef>(was, content)
-            && takes_in_terrains((was, before.terrains), (content, terrains));
+            && same_paths::<MaterialDef>(was, content);
         if !alike {
             return None;
         }
@@ -807,12 +782,16 @@ impl Restand {
         let (liquid_map, filled) = liquid_map.keeping(&stood.liquid_map, |key| {
             tile_alike(&stood.liquid_map, liquid_map, key, hashes)
         });
+        let laid_otherwise = warmth != before.warmth || made_terrains != before.made_terrains;
+        let relaid = laid_otherwise.then(|| size.bounds());
         let changed = [raised, painted, flooded, filled].into_iter().flatten();
-        let changed = changed.map(as_wide_as_read).collect();
+        let changed = changed.chain(relaid).map(as_wide_as_read).collect();
         let props = &otherwise.props;
         let (moved, sourced) = sources_moved(before.sources, sources, props);
-        let grows_otherwise =
-            before.stands != stands || stands.kinds().any(|prop| props.contains(&prop));
+        // What grows on a terrain only one of the two has grows where the paint says otherwise.
+        let both = before.terrains.len().min(terrains.len());
+        let grows_otherwise = !stands.alike_on(both, before.stands)
+            || stands.kinds().any(|prop| props.contains(&prop));
         let grown = grows_otherwise.then(|| size.bounds());
         let resting = Resting::of(content, area);
         let decks = stood_on.changes_from(before.stood_on);
@@ -920,7 +899,7 @@ impl Restand {
                     liquid_map,
                     liquids: &area.liquids,
                 };
-                lay_changed_ground(world, streaming, ground, &changed);
+                lay_changed_ground(world, streaming, (area, ground), &changed);
                 area.grown_lately.clone()
             }
         };
@@ -1475,6 +1454,7 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
     streaming.shortfalls = shortfalls;
     streaming.whole = !shortfalls.total().any() && !streaming.instances.outdated();
     if streaming.whole {
+        drop_past_looks(world, streaming);
         streaming.stood_at = frames_drawn(world);
     }
     let shown = !shortfalls.total().seen();
@@ -2743,8 +2723,27 @@ fn lay_terrains(
     let past = was.1.iter().skip(terrains.len());
     let past = past.filter_map(|terrain| content.by_path(terrain.path(was.0)));
     let looks: Vec<TerrainId> = terrains.iter().copied().chain(past).collect();
+    paint_looks(world, streaming, content, looks);
+}
+
+/// Lets go of the looks past those of the area's terrains, once none of the ground is drawn in
+/// them.
+fn drop_past_looks(world: &mut World, streaming: &mut Streaming) {
+    if streaming.laid_over.is_none() && streaming.terrains.len() > streaming.area.terrains.len() {
+        let (content, looks) = (streaming.content.clone(), streaming.area.terrains.clone());
+        paint_looks(world, streaming, &content, looks);
+    }
+}
+
+/// Draws the ground in `looks`, read from `content`, by their numbers in the paint.
+fn paint_looks(
+    world: &mut World,
+    streaming: &mut Streaming,
+    content: &Content,
+    looks: Vec<TerrainId>,
+) {
     let layers = terrain_layers(content, &looks);
-    if terrain_layers(was.0, was.1) != layers {
+    if terrain_layers(&streaming.content, &streaming.terrains) != layers {
         terrain::repaint(world, streaming.terrain, &layers);
     }
     streaming.terrains = looks;
@@ -2759,6 +2758,8 @@ fn lay_covers(
     area: &Area,
     slots: &HashSet<usize>,
 ) {
+    let both = streaming.area.terrains.len().min(area.terrains.len());
+    let otherwise = slots.iter().any(|slot| *slot < both);
     let covers = streaming.covers.following(world, content, area, slots);
     if let Some(mut draw) = world.get_mut::<GroundDraw>(streaming.terrain) {
         let liquids = (draw.sheets.iter())
@@ -2766,7 +2767,7 @@ fn lay_covers(
             .cloned();
         draw.sheets = covers.sheets().into_iter().chain(liquids).collect();
     }
-    streaming.instances.copies_changed(covers.copies());
+    (streaming.instances).copies_changed(covers.copies(), otherwise);
     let terrain = streaming.terrain;
     streaming.grass.follow(world, terrain, covers.grass());
     streaming.covers = covers;
@@ -2817,7 +2818,8 @@ fn lay_streamed_ground(
         liquids: &streaming.liquids,
     };
     let changed = ground_changed(was, ground);
-    lay_changed_ground(world, streaming, ground, &changed);
+    let area = streaming.area.clone();
+    lay_changed_ground(world, streaming, (&area, ground), &changed);
     if !changed.is_empty() {
         let raised = streaming.resting.on_ground(&streaming.area, &changed);
         raise_alone(streaming, &raised);
@@ -2842,11 +2844,12 @@ pub(in crate::systems::area) fn as_wide_as_read(rect: Rect<Meters>) -> Rect<Mete
     rect.inflate(EDGE_REACH.0, EDGE_REACH.0)
 }
 
-/// Lays `ground` as the ground `streaming` stands on, `changed` where it reads otherwise.
+/// Lays `ground`, shaped of `area`'s, as the ground `streaming` stands on, `changed` where it reads
+/// otherwise.
 fn lay_changed_ground(
     world: &mut World,
     streaming: &mut Streaming,
-    ground: ShapedGround,
+    (area, ground): (&Area, ShapedGround),
     changed: &[Rect<Meters>],
 ) {
     streaming.heights = ground.heights.clone();
@@ -2862,9 +2865,7 @@ fn lay_changed_ground(
     streaming.grown = Arc::new(grown);
     if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
         clipmap.lay(
-            streaming
-                .area
-                .laid_on(ground.heights, ground.paint, ground.liquid),
+            area.laid_on(ground.heights, ground.paint, ground.liquid),
             ground.liquid,
             ground.liquid_map,
             WINDOW_SAMPLES,

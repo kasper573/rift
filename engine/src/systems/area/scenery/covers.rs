@@ -15,7 +15,7 @@ use crate::core::ground::ClumpField;
 use crate::core::math::Pos;
 use crate::core::render::world::cover::{self, CoverMaterial, StrewnPiece};
 use crate::core::render::world::gpu::draw::{GroundSheet, SheetOver};
-use crate::core::render::world::gpu::grass::{BladeShape, GrassPiece};
+use crate::core::render::world::gpu::grass::{BladeShape, GrassPiece, GrassPieceKey, GrassPieces};
 use crate::core::units::{MeterSize, Meters, Radians, Seconds};
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::render::{self as vfx_render, Run, SiteFrame};
@@ -86,11 +86,9 @@ impl Covers {
     }
 
     /// The pieces of the covers that grow blades.
-    pub(super) fn grass(&self) -> Arc<[GrassPiece]> {
-        self.layers
-            .iter()
-            .flat_map(|layer| layer.grass.iter().cloned())
-            .collect()
+    pub(super) fn grass(&self) -> Arc<GrassPieces> {
+        let pieces = self.layers.iter().flat_map(|layer| &layer.grass);
+        Arc::new(pieces.map(|piece| (piece.key, piece.clone())).collect())
     }
 
     /// The pieces of the covers that strew copies of a prop, in the order the scenery's arena
@@ -218,7 +216,10 @@ fn cover_layers(
                 PieceShape::Blade(Blade { width, height }) => {
                     if let Ok(terrain) = u8::try_from(slot) {
                         grass.push(GrassPiece {
-                            terrain,
+                            key: GrassPieceKey {
+                                terrain,
+                                nth: grass.len() as u32,
+                            },
                             piece: spread.piece,
                             seed: litter.seed,
                             per_square_meter: spread.per_square_meter,

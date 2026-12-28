@@ -177,7 +177,7 @@ pub(super) struct MadeOtherwise {
     pub props: HashSet<PropId>,
     /// The materials that look otherwise.
     pub materials: HashSet<MaterialId>,
-    /// The terrains whose covers grow otherwise, by their place among the area's.
+    /// The terrains whose covers grow otherwise, come or go, by their place among the area's.
     pub covers: HashSet<usize>,
     pub liquids: bool,
     pub dome: bool,
@@ -188,8 +188,7 @@ pub(super) struct MadeOtherwise {
 impl MadeOtherwise {
     /// What `now`'s area is made from otherwise than `was`'s, whose props, materials and terrains
     /// go by the same ids, and what a scenery of `was` holds of it: none where a model is another,
-    /// or the blades that grow are of more or fewer kinds, which only a scenery stood anew takes
-    /// in.
+    /// which only a scenery stood anew takes in.
     pub(super) fn between(
         was: (&Content, &SceneryParts),
         now: (&Content, &SceneryParts),
@@ -208,12 +207,6 @@ impl MadeOtherwise {
         stood.retain(|prop| told.was.row(*prop).is_some() && told.now.row(*prop).is_some());
         let grown = &strewn(was.0, before.terrains) & &strewn(now.0, area.terrains);
         if (stood.iter().chain(&grown)).any(|prop| !told.same_model(*prop)) {
-            return None;
-        }
-        let blades = |content: &Content, terrains: &[TerrainId]| -> usize {
-            litters(content, terrains).map(blades_of).sum()
-        };
-        if blades(was.0, before.terrains) != blades(now.0, area.terrains) {
             return None;
         }
         // Each area's shapes are of the kinds its own content has.
@@ -238,10 +231,8 @@ impl MadeOtherwise {
                 dressed.any(|material| materials.contains(material)) || !told.same_row(*prop, *prop)
             })
             .collect();
-        let slots = before.terrains.iter().zip(area.terrains).enumerate();
-        let covers = slots
-            .filter(|(_, (was, now))| !told.same_cover(**was, **now))
-            .map(|(slot, _)| slot)
+        let covers = (0..before.terrains.len().max(area.terrains.len()))
+            .filter(|slot| !told.same_cover(before.terrains.get(*slot), area.terrains.get(*slot)))
             .collect();
         let ((was_rain, was_snow), (rain, snow)) = (falling(before.weather), falling(area.weather));
         Some(MadeOtherwise {
@@ -317,13 +308,6 @@ fn strewn_by(litter: &Litter) -> impl Iterator<Item = PropId> {
         PieceShape::Prop(prop) => Some(prop),
         PieceShape::Blade(_) => None,
     })
-}
-
-/// How many kinds of blades `litter` grows.
-fn blades_of(litter: &Litter) -> usize {
-    (litter.pieces().iter())
-        .filter(|piece| matches!(piece.shape, PieceShape::Blade(_)))
-        .count()
 }
 
 /// Two contents told apart, the later made of the files the earlier was made of after some of
@@ -437,13 +421,19 @@ impl Told<'_> {
             )
     }
 
-    /// Whether what grows close to the ground of the two terrains is one cover.
-    fn same_cover(&self, was: TerrainId, now: TerrainId) -> bool {
-        let (before, after) = (was.get(self.was.content), now.get(self.now.content));
-        let (Some(before), Some(after)) = (&before.litter, &after.litter) else {
-            return before.litter.is_none() && after.litter.is_none();
-        };
-        self.same_row(was, now) && self.same_drawing(Some(&before.drawn_by), Some(&after.drawn_by))
+    /// Whether what grows close to the ground of the two terrains is one cover: no terrain grows
+    /// none.
+    fn same_cover(&self, was: Option<&TerrainId>, now: Option<&TerrainId>) -> bool {
+        let was = was.and_then(|was| Some((*was, was.get(self.was.content).litter.as_ref()?)));
+        let now = now.and_then(|now| Some((*now, now.get(self.now.content).litter.as_ref()?)));
+        match (was, now) {
+            (Some((was, before)), Some((now, after))) => {
+                self.same_row(was, now)
+                    && self.same_drawing(Some(&before.drawn_by), Some(&after.drawn_by))
+            }
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     fn same_liquids(&self, was: &[LiquidId], now: &[LiquidId]) -> bool {

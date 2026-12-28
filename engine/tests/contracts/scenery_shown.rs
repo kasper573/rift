@@ -43,7 +43,7 @@ use engine::core::render::world::gpu::clipmap::{
 };
 use engine::core::render::world::gpu::draw::{GroundDraw, SheetOver};
 use engine::core::render::world::gpu::grass::{
-    GrassCell, GrassChange, GrassChanges, GrassPiece, SownCell,
+    GrassCell, GrassChange, GrassChanges, GrassPiece, GrassPieceKey, GrassPieces, SownCell,
 };
 use engine::core::render::world::haze::{Haze, HazeSky};
 use engine::core::render::world::lights::Shine;
@@ -118,8 +118,8 @@ struct Chunk {
 
 #[derive(Default)]
 struct Grass {
-    pieces: Arc<[GrassPiece]>,
-    cells: HashMap<(u32, GrassCell), Arc<SownCell>>,
+    pieces: Arc<GrassPieces>,
+    cells: HashMap<(GrassPieceKey, GrassCell), Arc<SownCell>>,
 }
 
 impl HandedOver {
@@ -359,9 +359,8 @@ impl Grass {
     fn take(&mut self, change: GrassChange) {
         match change {
             GrassChange::Pieces(pieces) => {
-                if pieces.len() != self.pieces.len() {
-                    self.cells.clear();
-                }
+                self.cells
+                    .retain(|(piece, _), _| pieces.contains_key(piece));
                 self.pieces = pieces;
             }
             GrassChange::Grown { piece, sown, .. } => {
@@ -376,9 +375,9 @@ impl Grass {
     }
 
     fn tell(&self, world: &World, told: &mut Vec<String>) {
-        for (place, piece) in self.pieces.iter().enumerate() {
+        for piece in self.pieces.values() {
             let GrassPiece {
-                terrain,
+                key,
                 piece,
                 seed,
                 per_square_meter,
@@ -388,14 +387,14 @@ impl Grass {
                 material,
             } = piece;
             told.push(format!(
-                "blades {place}: {terrain} {piece} {seed} {per_square_meter} {size:?} {color:?} \
+                "blades {key:?}: {piece} {seed} {per_square_meter} {size:?} {color:?} \
                  {shape:?} in {}",
                 cover_material(world, material)
             ));
         }
         for ((piece, cell), sown) in &self.cells {
             let sown = (sown.blades, hashed(&format!("{sown:?}")));
-            told.push(format!("blades {piece} over {cell:?}: {sown:x?}"));
+            told.push(format!("blades {piece:?} over {cell:?}: {sown:x?}"));
         }
     }
 }

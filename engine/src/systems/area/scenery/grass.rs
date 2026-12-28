@@ -17,8 +17,8 @@ use super::{SOWING_GRASS, Shortfall, Streaming, distance_to, ground_loaded};
 use crate::core::math::{Rect, Size};
 use crate::core::render::video::{GrassQuality, VideoPreferences};
 use crate::core::render::world::gpu::grass::{
-    GRASS_CELL_PIXELS, GrassArena, GrassCell, GrassChange, GrassChanges, GrassGround, GrassPiece,
-    SownCell,
+    GRASS_CELL_PIXELS, GrassArena, GrassCell, GrassChange, GrassChanges, GrassGround,
+    GrassPieceKey, GrassPieces, SownCell,
 };
 use crate::core::render::world::gpu::upload;
 use crate::core::units::Meters;
@@ -29,17 +29,19 @@ use crate::core::work::off_frame;
 /// them, the cells being sown and those sown waiting for room in a frame's budget, the cells grown
 /// or sown for ground since changed, and how thickly they were last told to stand.
 pub(super) struct Grass {
-    pieces: Arc<[GrassPiece]>,
+    pieces: Arc<GrassPieces>,
     arena: GrassArena,
-    sowing: HashMap<(u32, GrassCell), WorkTask<SownCell>>,
-    sown: HashMap<(u32, GrassCell), SownCell>,
-    stale: HashSet<(u32, GrassCell)>,
+    sowing: HashMap<(GrassPieceKey, GrassCell), WorkTask<SownCell>>,
+    sown: HashMap<(GrassPieceKey, GrassCell), SownCell>,
+    stale: HashSet<(GrassPieceKey, GrassCell)>,
+    /// The pieces that came to a ground standing without them, until all they grow over it has.
+    came: HashSet<GrassPieceKey>,
     density: Option<f32>,
 }
 
 impl Grass {
     /// The grass of `pieces`, growing on the terrain `terrain`.
-    pub(super) fn new(world: &mut World, terrain: Entity, pieces: Arc<[GrassPiece]>) -> Grass {
+    pub(super) fn new(world: &mut World, terrain: Entity, pieces: Arc<GrassPieces>) -> Grass {
         if !pieces.is_empty()
             && let Some(mut changes) = world.get_resource_mut::<GrassChanges>()
         {
@@ -53,21 +55,28 @@ impl Grass {
             sowing: HashMap::default(),
             sown: HashMap::default(),
             stale: HashSet::default(),
+            came: HashSet::default(),
             density: None,
         }
     }
 
-    /// Grows `pieces` in place of as many it grew on the terrain `terrain`: the blades of those that
-    /// are others grow anew, standing as they grew until they have.
-    pub(super) fn follow(&mut self, world: &mut World, terrain: Entity, pieces: Arc<[GrassPiece]>) {
-        let others: Vec<bool> = (self.pieces.iter().zip(pieces.iter()))
-            .map(|(was, now)| was != now)
-            .collect();
-        self.pieces = pieces.clone();
+    /// Grows `pieces` in place of those it grew on the terrain `terrain`: the blades of one that is
+    /// another now grow anew, standing as they grew until they have, and those of one no longer
+    /// among them are gone.
+    pub(super) fn follow(&mut self, world: &mut World, terrain: Entity, pieces: Arc<GrassPieces>) {
+        let before = std::mem::replace(&mut self.pieces, pieces.clone());
+        self.arena.keep(&pieces);
+        self.sowing
+            .retain(|(piece, _), _| pieces.contains_key(piece));
+        self.sown.retain(|(piece, _), _| pieces.contains_key(piece));
+        self.stale.retain(|(piece, _)| pieces.contains_key(piece));
+        self.came.retain(|piece| pieces.contains_key(piece));
+        self.came
+            .extend(pieces.keys().filter(|piece| !before.contains_key(*piece)));
+        self.outdate(|(piece, _)| before.get(&piece) != pieces.get(&piece));
         if let Some(mut changes) = world.get_resource_mut::<GrassChanges>() {
             changes.0.push((terrain, GrassChange::Pieces(pieces)));
         }
-        self.outdate(|(piece, _)| others.get(piece as usize).copied().unwrap_or_default());
     }
 
     /// Grows anew the blades on the stretches of ground in `changed`, sculpted or painted anew, or
@@ -81,7 +90,7 @@ impl Grass {
     }
 
     /// Has every cell `outdated` tells of that is grown or begun grow anew.
-    fn outdate(&mut self, outdated: impl Fn((u32, GrassCell)) -> bool) {
+    fn outdate(&mut self, outdated: impl Fn((GrassPieceKey, GrassCell)) -> bool) {
         let begun = (self.arena.grown())
             .chain(self.sowing.keys().copied())
             .chain(self.sown.keys().copied());
@@ -89,7 +98,7 @@ impl Grass {
     }
 
     /// Takes in the cells sown since, and lets go of those `kept` leaves out.
-    fn take_in(&mut self, kept: &HashSet<(u32, GrassCell)>) {
+    fn take_in(&mut self, kept: &HashSet<(GrassPieceKey, GrassCell)>) {
         self.sown.retain(|at, _| kept.contains(at));
         let sown = &mut self.sown;
         self.sowing
@@ -128,10 +137,10 @@ pub(super) fn grow(world: &mut World, streaming: &mut Streaming, seen: &Seen) ->
     let grass = &mut streaming.grass;
     if !grass.stale.is_empty() {
         // What grew before a change, and is not to grow again, is cut.
-        let grows: HashSet<(u32, GrassCell)> = wanted.iter().copied().collect();
+        let grows: HashSet<(GrassPieceKey, GrassCell)> = wanted.iter().copied().collect();
         kept.retain(|at| grows.contains(at) || !grass.stale.contains(at));
     }
-    let gone: Vec<(u32, GrassCell)> = grass
+    let gone: Vec<(GrassPieceKey, GrassCell)> = grass
         .arena
         .grown()
         .filter(|grown| !kept.contains(grown))
@@ -142,13 +151,14 @@ pub(super) fn grow(world: &mut World, streaming: &mut Streaming, seen: &Seen) ->
     grass.take_in(&kept);
     grass.stale.retain(|at| kept.contains(at));
     let mut shortfall = Shortfall::default();
+    let mut coming = HashSet::default();
     let mut shared = None;
     for at in wanted {
         let grass = &mut streaming.grass;
         if let Some(sown) = grass.sown.remove(&at) {
             if upload::spend(world, sown.bytes()) {
-                let (piece, _) = at;
-                changes.extend(grass.arena.grow(&grass.pieces, piece, Arc::new(sown)));
+                let piece = &grass.pieces[&at.0];
+                changes.extend(grass.arena.grow(piece, Arc::new(sown)));
             } else {
                 grass.sown.insert(at, sown);
             }
@@ -161,6 +171,9 @@ pub(super) fn grow(world: &mut World, streaming: &mut Streaming, seen: &Seen) ->
         }
         if held {
             shortfall.stale += 1;
+        } else if grass.came.contains(&piece) {
+            shortfall.stale += 1;
+            coming.insert(piece);
         } else {
             shortfall.missing += 1;
         }
@@ -173,6 +186,7 @@ pub(super) fn grow(world: &mut World, streaming: &mut Streaming, seen: &Seen) ->
             streaming.grass.sowing.insert(at, task);
         }
     }
+    streaming.grass.came = coming;
     if let Some(mut held) = world.get_resource_mut::<GrassChanges>() {
         held.0
             .extend(changes.into_iter().map(|change| (terrain, change)));
@@ -190,8 +204,8 @@ pub(super) fn drop_grass(world: &mut World, terrain: Entity) {
 /// The cells of every piece a sight takes in, nearest first, and those it keeps standing where they
 /// are grown.
 struct Wanted {
-    wanted: Vec<(u32, GrassCell)>,
-    kept: HashSet<(u32, GrassCell)>,
+    wanted: Vec<(GrassPieceKey, GrassCell)>,
+    kept: HashSet<(GrassPieceKey, GrassCell)>,
 }
 
 /// The cells of every piece `seen` takes in at `quality`: within the share of as far as the view
@@ -204,13 +218,17 @@ fn wanted_cells(streaming: &Streaming, seen: &Seen, quality: GrassQuality) -> Wa
         rows.div_ceil(GRASS_CELL_PIXELS),
     );
     let lens = seen.lens();
-    let ranges: Vec<Meters> = streaming
+    let ranges: Vec<(GrassPieceKey, Meters)> = streaming
         .grass
         .pieces
         .iter()
-        .map(|piece| Meters(lens.shown_within(piece.extent()).0 * f64::from(quality.range())))
+        .map(|(key, piece)| {
+            let shown = lens.shown_within(piece.extent());
+            (*key, Meters(shown.0 * f64::from(quality.range())))
+        })
         .collect();
-    let farthest = ranges.iter().map(|range| range.0).fold(0.0, f64::max) * KEEP_SHARE;
+    let farthest = (ranges.iter()).fold(0.0f64, |farthest, (_, range)| farthest.max(range.0));
+    let farthest = farthest * KEEP_SHARE;
     let reach = seen.reach.0.min(farthest);
     let at = seen.at();
     let around = Rect::new(at, Size::zero()).inflate(reach, reach);
@@ -224,8 +242,7 @@ fn wanted_cells(streaming: &Streaming, seen: &Seen, quality: GrassQuality) -> Wa
         }
         let (low, high) = super::held_heights(at_hand, bounds);
         let from_eye = seen.over(bounds, low, high);
-        for (piece, range) in ranges.iter().enumerate() {
-            let piece = piece as u32;
+        for &(piece, range) in &ranges {
             if from_eye <= range.0 * KEEP_SHARE {
                 kept.insert((piece, cell));
             }
@@ -249,7 +266,7 @@ const SOWING_AT_ONCE: usize = 256;
 fn sowing(
     streaming: &Streaming,
     ground: &SharedGround,
-    (piece, cell): (u32, GrassCell),
+    (piece, cell): (GrassPieceKey, GrassCell),
 ) -> impl Future<Output = SownCell> + Send + 'static {
     let (content, area) = (streaming.content.clone(), streaming.area.clone());
     let filed = area.sources_by_chunk.clone();
@@ -258,6 +275,6 @@ fn sowing(
     off_frame(move |off| {
         let lids = lids_over((&content, &area), &filed, &ground, cell.bounds(), off);
         let laid = GrassGround::of(cell, ground.laid(&area), off);
-        SownCell::of(laid, &pieces[piece as usize], &lids)
+        SownCell::of(laid, &pieces[&piece], &lids)
     })
 }

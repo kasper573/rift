@@ -477,8 +477,9 @@ impl Instances {
     }
 
     /// Strews `copies` in place of the pieces strewn, what those strewed standing until what
-    /// replaces it does.
-    pub(super) fn copies_changed(&mut self, copies: Vec<CopyPiece>) {
+    /// replaces it does: on all the ground where any that stay strew `otherwise`, else where the
+    /// ground comes to be painted for those that come and go.
+    pub(super) fn copies_changed(&mut self, copies: Vec<CopyPiece>, otherwise: bool) {
         let lots = &self.dressing.lots;
         self.copies = Arc::new(CopyRows::following(&self.copies, copies, |row| {
             lots.contains_key(&Drawn::Copy(row))
@@ -487,7 +488,9 @@ impl Instances {
         let props = |lot: &Lot| matches!(lot, Lot::Node(_));
         self.expanding.retain(|_, (lot, _)| props(lot));
         self.expanded.retain(|(_, lot, _)| props(lot));
-        self.retouch(|lot| !props(lot));
+        if otherwise {
+            self.retouch(|lot| !props(lot));
+        }
     }
 
     /// A number that changes each time the props standing in the arena do.

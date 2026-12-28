@@ -9,6 +9,7 @@
 //! make up for those dropped, as strewn copies are, and the player's grass setting thins them all.
 
 use std::any::TypeId;
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 use std::ops::Range;
 use std::sync::Arc;
@@ -116,13 +117,23 @@ pub struct BladeShape {
     pub height: f32,
 }
 
-/// A cover's piece that grows blades, as the GPU grows it: where `terrain`, the terrain's place
-/// among the area's, paints, `per_square_meter` blades a square metre, each `shape` at a size
-/// between `size`'s and a colour between `color`'s, scattered by `seed`, drawn in the cover's
-/// `material` as its `piece`th piece.
+/// Which piece of which cover grows blades: the `nth` of those that do of the cover of the terrain
+/// at `terrain` among the area's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GrassPieceKey {
+    pub terrain: u8,
+    pub nth: u32,
+}
+
+/// The pieces a terrain's covers grow blades of.
+pub type GrassPieces = BTreeMap<GrassPieceKey, GrassPiece>;
+
+/// A cover's piece that grows blades, as the GPU grows it: where its terrain paints,
+/// `per_square_meter` blades a square metre, each `shape` at a size between `size`'s and a colour
+/// between `color`'s, scattered by `seed`, drawn in the cover's `material` as its `piece`th piece.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrassPiece {
-    pub terrain: u8,
+    pub key: GrassPieceKey,
     pub piece: u32,
     pub seed: u64,
     pub per_square_meter: f32,
@@ -150,7 +161,7 @@ impl GrassPiece {
     /// of which terrain's cover it is.
     pub fn salt(&self) -> u32 {
         let folded = (self.seed ^ (self.seed >> 32)) as u32;
-        pcg(pcg(folded ^ self.piece) ^ u32::from(self.terrain))
+        pcg(pcg(folded ^ self.piece) ^ u32::from(self.key.terrain))
     }
 }
 
@@ -316,7 +327,7 @@ impl SownCell {
             rows.push(blades);
             for column in 0..GRASS_CELL_PIXELS {
                 let at = (row * GRASS_CELL_PIXELS + column) as usize;
-                if ground.paint[at] != piece.terrain {
+                if ground.paint[at] != piece.key.terrain {
                     continue;
                 }
                 let stream = grass_stream(salt, first_column + column, first_row + row);
@@ -447,58 +458,61 @@ impl Blade {
 /// blades lie in its piece's slab, none for a cell that grows none.
 #[derive(Default)]
 pub struct GrassArena {
-    spaces: Vec<SlabSpace>,
-    cells: HashMap<(u32, GrassCell), Option<SlabBlock>>,
+    spaces: BTreeMap<GrassPieceKey, SlabSpace>,
+    cells: HashMap<(GrassPieceKey, GrassCell), Option<SlabBlock>>,
 }
 
 impl GrassArena {
-    /// Grows the blades of `pieces[piece]` as `sown`: what the render world must take in.
-    pub fn grow(
-        &mut self,
-        pieces: &[GrassPiece],
-        piece: u32,
-        sown: Arc<SownCell>,
-    ) -> Option<GrassChange> {
-        let held = pieces.get(piece as usize)?;
-        self.spaces
-            .resize_with(pieces.len(), || SlabSpace::new(Blade::BYTES));
-        let key = (piece, sown.ground.cell);
-        if let Some(Some(block)) = self.cells.remove(&key) {
-            self.spaces[piece as usize].free(block);
-        }
+    /// Grows the blades of `piece` as `sown`: what the render world must take in.
+    pub fn grow(&mut self, piece: &GrassPiece, sown: Arc<SownCell>) -> Option<GrassChange> {
+        let space = (self.spaces.entry(piece.key)).or_insert_with(|| SlabSpace::new(Blade::BYTES));
+        let key = (piece.key, sown.ground.cell);
+        let stood = self.cells.remove(&key).flatten();
+        let cut = stood.map(|block| {
+            space.free(block);
+            let (piece, cell) = key;
+            GrassChange::Cut { piece, cell }
+        });
         if sown.blades == 0 {
             self.cells.insert(key, None);
-            return None;
+            return cut;
         }
-        let space = &mut self.spaces[piece as usize];
         let block = space.alloc(u64::from(sown.blades) * Blade::BYTES);
         let first = (space.range(block)?.start / Blade::BYTES) as u32;
         self.cells.insert(key, Some(block));
         Some(GrassChange::Grown {
-            piece,
+            piece: piece.key,
             first,
             capacity: space.capacity(),
-            bounds: blade_bounds(&sown.ground, held),
+            bounds: blade_bounds(&sown.ground, piece),
             sown,
         })
     }
 
     /// Lets go of the blades of `piece` over `cell`.
-    pub fn cut(&mut self, piece: u32, cell: GrassCell) -> Option<GrassChange> {
+    pub fn cut(&mut self, piece: GrassPieceKey, cell: GrassCell) -> Option<GrassChange> {
         let block = self.cells.remove(&(piece, cell))?;
-        if let Some(block) = block {
-            self.spaces[piece as usize].free(block);
+        if let (Some(block), Some(space)) = (block, self.spaces.get_mut(&piece)) {
+            space.free(block);
         }
         Some(GrassChange::Cut { piece, cell })
     }
 
+    /// Lets go of all that is grown of every piece but `pieces`, as the render world does once it
+    /// takes in that these are the ones that grow.
+    pub fn keep(&mut self, pieces: &GrassPieces) {
+        self.spaces.retain(|piece, _| pieces.contains_key(piece));
+        self.cells
+            .retain(|(piece, _), _| pieces.contains_key(piece));
+    }
+
     /// Whether the blades of `piece` over `cell` are grown.
-    pub fn holds(&self, piece: u32, cell: GrassCell) -> bool {
+    pub fn holds(&self, piece: GrassPieceKey, cell: GrassCell) -> bool {
         self.cells.contains_key(&(piece, cell))
     }
 
     /// Every piece's cells grown.
-    pub fn grown(&self) -> impl Iterator<Item = (u32, GrassCell)> + '_ {
+    pub fn grown(&self) -> impl Iterator<Item = (GrassPieceKey, GrassCell)> + '_ {
         self.cells.keys().copied()
     }
 
@@ -507,7 +521,7 @@ impl GrassArena {
         self.cells
             .iter()
             .filter_map(|((piece, _), block)| {
-                let range = self.spaces[*piece as usize].range((*block)?)?;
+                let range = self.spaces.get(piece)?.range((*block)?)?;
                 Some((range.end - range.start) / Blade::BYTES)
             })
             .sum()
@@ -518,17 +532,17 @@ impl GrassArena {
 /// over a cell, a cell's let go, how thickly the player has them stand, or all of it gone.
 #[derive(Clone)]
 pub enum GrassChange {
-    /// What was grown of each piece stands where there are as many of them as before.
-    Pieces(Arc<[GrassPiece]>),
+    /// What was grown of each piece still among them stands.
+    Pieces(Arc<GrassPieces>),
     Grown {
-        piece: u32,
+        piece: GrassPieceKey,
         sown: Arc<SownCell>,
         first: u32,
         capacity: u64,
         bounds: Aabb,
     },
     Cut {
-        piece: u32,
+        piece: GrassPieceKey,
         cell: GrassCell,
     },
     Thinned(f32),
@@ -574,9 +588,9 @@ pub struct GrassArenas(pub HashMap<Entity, GpuGrass>);
 /// A terrain's grass on the GPU: its pieces, each one's slab of blades, the cells whose blades the
 /// slabs hold, the cells waiting for the kernel, and how thickly blades stand.
 pub struct GpuGrass {
-    pieces: Arc<[GrassPiece]>,
-    slabs: Vec<Slab>,
-    cells: HashMap<(u32, GrassCell), GpuGrassCell>,
+    pieces: Arc<GrassPieces>,
+    slabs: BTreeMap<GrassPieceKey, Slab>,
+    cells: HashMap<(GrassPieceKey, GrassCell), GpuGrassCell>,
     growing: Vec<Growing>,
     density: f32,
     /// The places among the anchors no cell holds, and how many places there are.
@@ -587,8 +601,8 @@ pub struct GpuGrass {
 impl Default for GpuGrass {
     fn default() -> GpuGrass {
         GpuGrass {
-            pieces: Arc::new([]),
-            slabs: Vec::new(),
+            pieces: Arc::default(),
+            slabs: BTreeMap::new(),
             cells: HashMap::default(),
             growing: Vec::new(),
             density: 1.0,
@@ -642,7 +656,7 @@ fn corner_offset(cell: GrassCell, origin: Pos<Meters>) -> Vec3 {
 /// blades go in the slab, which must hold `capacity` bytes, and its corner's place among the
 /// anchors.
 struct Growing {
-    piece: u32,
+    piece: GrassPieceKey,
     sown: Arc<SownCell>,
     first: u32,
     anchor: u32,
@@ -666,14 +680,17 @@ fn extract_grass(mut main: ResMut<MainWorld>, mut arenas: ResMut<GrassArenas>) {
         let grass = arenas.0.entry(terrain).or_default();
         match change {
             GrassChange::Pieces(pieces) => {
-                if grass.slabs.len() != pieces.len() {
-                    *grass = GpuGrass {
-                        slabs: (0..pieces.len())
-                            .map(|_| Slab::new("grass blades", BufferUsages::STORAGE, &SLABS))
-                            .collect(),
-                        density: grass.density,
-                        ..default()
-                    };
+                grass.slabs.retain(|piece, _| pieces.contains_key(piece));
+                for piece in pieces.keys() {
+                    grass.slabs.entry(*piece).or_insert_with(|| {
+                        Slab::new("grass blades", BufferUsages::STORAGE, &SLABS)
+                    });
+                }
+                let gone = |(piece, _): &(GrassPieceKey, GrassCell), _: &mut GpuGrassCell| {
+                    !pieces.contains_key(piece)
+                };
+                for (_, cell) in grass.cells.extract_if(gone) {
+                    grass.free_anchors.push(cell.anchor);
                 }
                 grass.pieces = pieces;
             }
@@ -731,7 +748,7 @@ struct GrassPipeline {
 /// A cell's blades as a view draws them: on its material's pipeline, with its piece's bindings.
 struct BladeDraw {
     pipeline: CachedRenderPipelineId,
-    piece: u32,
+    piece: GrassPieceKey,
     blades: Range<u32>,
 }
 
@@ -858,7 +875,7 @@ impl GrassKernel {
             size_low: piece.size.0,
             size_high: piece.size.1,
             salt: piece.salt(),
-            terrain: u32::from(piece.terrain),
+            terrain: u32::from(piece.key.terrain),
             samples_per_metre: SAMPLES_PER_METER,
         });
         uniform.write_buffer(device, queue);
@@ -999,22 +1016,23 @@ fn grow_grass(
             continue;
         }
         let growing = std::mem::take(&mut grass.growing);
-        for (index, piece) in grass.pieces.iter().enumerate() {
-            let index = index as u32;
+        for (key, piece) in grass.pieces.iter() {
             let cells: Vec<&Growing> = growing
                 .iter()
-                .filter(|growing| growing.piece == index)
+                .filter(|growing| growing.piece == *key)
                 .filter(|growing| {
                     grass
                         .cells
-                        .get(&(index, growing.sown.ground.cell))
+                        .get(&(*key, growing.sown.ground.cell))
                         .is_some_and(|cell| cell.blades.start == growing.first)
                 })
                 .collect();
             let Some(capacity) = cells.iter().map(|growing| growing.capacity).max() else {
                 continue;
             };
-            let slab = &mut grass.slabs[index as usize];
+            let Some(slab) = grass.slabs.get_mut(key) else {
+                continue;
+            };
             slab.fit(&device, &queue, capacity);
             let Some(blades) = slab.buffer() else {
                 continue;
@@ -1051,13 +1069,13 @@ struct BladeLook {
 struct GrassBindings {
     /// Where each cell's anchor lies from the views' origin.
     anchors: Option<KeptBuffer>,
-    pieces: Vec<PieceBinding>,
+    pieces: BTreeMap<GrassPieceKey, PieceBinding>,
 }
 
 impl GrassBindings {
     /// The bind group of the piece at `piece` and how it is drawn, once it can be.
-    fn drawn(&self, piece: u32) -> Option<(&BindGroup, &BoundBlades)> {
-        let binding = self.pieces.get(piece as usize)?;
+    fn drawn(&self, piece: GrassPieceKey) -> Option<(&BindGroup, &BoundBlades)> {
+        let binding = self.pieces.get(&piece)?;
         Some((binding.blades.as_ref()?.group(), binding.bound.as_ref()?))
     }
 }
@@ -1113,15 +1131,9 @@ fn bind_grass(
             &grass.anchor_bytes(origin.at()),
         );
         let anchors = bindings.anchors.insert(anchors).buffer();
-        bindings
-            .pieces
-            .resize_with(grass.pieces.len(), PieceBinding::default);
-        for ((piece, slab), binding) in grass
-            .pieces
-            .iter()
-            .zip(&grass.slabs)
-            .zip(&mut bindings.pieces)
-        {
+        (bindings.pieces).retain(|piece, _| grass.pieces.contains_key(piece));
+        for (key, piece) in grass.pieces.iter() {
+            let binding = bindings.pieces.entry(*key).or_default();
             let look = BladeLook {
                 color_from: piece.color.0.to_vec4(),
                 color_to: piece.color.1.to_vec4(),
@@ -1134,7 +1146,8 @@ fn bind_grass(
             };
             kept::hold_uniform(&mut binding.look, look, &device, &queue);
             binding.bound = None;
-            let (Some(slab), Some(look)) = (slab.buffer(), binding.look.binding()) else {
+            let slab = grass.slabs.get(key).and_then(Slab::buffer);
+            let (Some(slab), Some(look)) = (slab, binding.look.binding()) else {
                 continue;
             };
             binding.blades = Some(KeptBindGroup::kept_or_made(
