@@ -60,6 +60,24 @@ impl NodesSince {
             NodesSince::Changed(_) => Some(pointer_of(&self.follow(&path_of(pointer)?)?)),
         }
     }
+
+    /// What was done in all, where nothing but edits of the nodes led there.
+    pub fn edited(self) -> Option<Arc<NodesChanged>> {
+        let led = match self {
+            NodesSince::Same => Vec::new(),
+            NodesSince::Changed(led) => led,
+            NodesSince::Unknown => return None,
+        };
+        let edits = led.into_iter().map(|led| match led {
+            NodesLed::Edited(nodes) => Some(nodes),
+            NodesLed::Matched(_) => None,
+        });
+        let edits: Vec<Arc<NodesChanged>> = edits.collect::<Option<_>>()?;
+        let joined = edits
+            .into_iter()
+            .reduce(|led, later| Arc::new(led.then(&later)));
+        Some(joined.unwrap_or_default())
+    }
 }
 
 impl NodesLed {

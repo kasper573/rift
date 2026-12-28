@@ -1,100 +1,82 @@
 //! Where the modules of a scene lie, each kind filed once something asks what of it lies near a
-//! place. An edit that moves no node leaves what is filed as it is and tells which nodes to look at
-//! by themselves, so asking after an edit goes over what changed and not over the scene.
+//! place, and what is filed kept by the edit: only what one changed is filed anew.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use engine::core::math::Rect;
+use engine::core::parts::Places;
 use engine::core::units::Meters;
 use engine::systems::area::{AreaModule, AreaModuleKind};
+use imbl::OrdMap;
 
-use super::index::meets;
-use super::{NodeGrid, NodeId, SceneDoc};
+use super::{ModulesLed, NodeId, SceneDoc};
 use crate::views::area::shapes;
 
-/// How many nodes changed since the scene was filed are looked at by themselves before it is filed
-/// anew.
-const MOST_CHANGED: usize = 64;
-
 #[derive(Default)]
-pub(super) struct NearBy {
-    filed: Mutex<HashMap<AreaModuleKind, Arc<Filed>>>,
-    /// The nodes changed since they were filed.
-    changed: Vec<NodeId>,
-}
+pub(super) struct NearBy(Mutex<HashMap<AreaModuleKind, Filed>>);
 
+#[derive(Clone, Default)]
 struct Filed {
-    grid: NodeGrid<()>,
-    extent: Option<Rect<Meters>>,
+    places: Places<NodeId>,
+    grounds: OrdMap<NodeId, Rect<Meters>>,
 }
 
 impl NearBy {
-    /// Where the modules lie of a scene whose nodes at `ids` alone changed from this one's.
-    pub fn but_for(&self, ids: &[NodeId]) -> NearBy {
-        let mut changed = self.changed.clone();
-        changed.extend(ids);
-        changed.sort_unstable();
-        changed.dedup();
-        let filed = self.filed.lock().unwrap_or_else(PoisonError::into_inner);
-        if filed.is_empty() || changed.len() > MOST_CHANGED {
-            return NearBy::default();
+    /// Where the modules lie of `doc`, which `led` came to from the scene these are of.
+    pub fn led(&self, led: &ModulesLed, doc: &SceneDoc) -> NearBy {
+        let mut filed = (self.0.lock().unwrap_or_else(PoisonError::into_inner)).clone();
+        for (kind, filed) in &mut filed {
+            for &id in led.gone.iter().chain(&led.stand) {
+                filed.take(id);
+            }
+            for &id in &led.stand {
+                if let Some(module) = doc.module(id).filter(|module| module.kind() == *kind) {
+                    filed.put(id, module);
+                }
+            }
         }
-        NearBy {
-            filed: Mutex::new(filed.clone()),
-            changed,
-        }
+        NearBy(Mutex::new(filed))
     }
 
     /// The modules of `kind` of `doc`, whose places these are, that meet `reach`, in tree order.
     pub fn within(&self, doc: &SceneDoc, kind: AreaModuleKind, reach: Rect<Meters>) -> Vec<NodeId> {
-        let filed = self.filed(doc, kind);
-        let mut near: Vec<NodeId> = (filed.grid.within(reach))
-            .map(|(id, ..)| *id)
-            .filter(|id| self.changed.binary_search(id).is_err())
-            .collect();
-        let changed = self.changed_of(doc, kind);
-        near.extend(
-            changed
-                .filter(|(_, bounds)| meets(*bounds, reach))
-                .map(|(id, _)| id),
-        );
-        near.sort_unstable();
-        near
-    }
-
-    /// The box round all the modules of `kind` of `doc`: none where it holds none.
-    pub fn extent(&self, doc: &SceneDoc, kind: AreaModuleKind) -> Option<Rect<Meters>> {
-        let filed = self.filed(doc, kind).extent;
-        let changed = self.changed_of(doc, kind).map(|(_, bounds)| bounds);
-        box_round(filed.into_iter().chain(changed))
-    }
-
-    /// The changed nodes of `doc` that are modules of `kind`, with the ground each takes.
-    fn changed_of<'a>(
-        &'a self,
-        doc: &'a SceneDoc,
-        kind: AreaModuleKind,
-    ) -> impl Iterator<Item = (NodeId, Rect<Meters>)> + 'a {
-        self.changed.iter().filter_map(move |&id| {
-            let module = doc.module(id).filter(|module| module.kind() == kind)?;
-            Some((id, ground_of(module)?))
+        self.of_kind(doc, kind, |filed| {
+            let near = filed.places.within(reach).into_iter();
+            let near = near.filter(|id| filed.grounds.get(id).is_some_and(|at| meets(*at, reach)));
+            doc.in_order(near)
         })
     }
 
-    fn filed(&self, doc: &SceneDoc, kind: AreaModuleKind) -> Arc<Filed> {
-        let mut filed = self.filed.lock().unwrap_or_else(PoisonError::into_inner);
-        let of_kind = filed.entry(kind).or_insert_with(|| {
-            let placed: Vec<(NodeId, Rect<Meters>, ())> = (doc.of_kind(kind))
-                .filter_map(|module| Some((module.id, ground_of(module.module)?, ())))
-                .collect();
-            let bounds = placed.iter().map(|(_, bounds, ())| *bounds);
-            Arc::new(Filed {
-                extent: box_round(bounds),
-                grid: NodeGrid::new(placed),
-            })
-        });
-        of_kind.clone()
+    /// How many modules of `kind` of `doc` lie anywhere.
+    pub fn count(&self, doc: &SceneDoc, kind: AreaModuleKind) -> usize {
+        self.of_kind(doc, kind, |filed| filed.grounds.len())
+    }
+
+    fn of_kind<R>(&self, doc: &SceneDoc, kind: AreaModuleKind, ask: impl FnOnce(&Filed) -> R) -> R {
+        let mut filed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        ask(filed.entry(kind).or_insert_with(|| {
+            let mut filed = Filed::default();
+            for module in doc.of_kind(kind) {
+                filed.put(module.id, module.module);
+            }
+            filed
+        }))
+    }
+}
+
+impl Filed {
+    fn put(&mut self, id: NodeId, module: &AreaModule) {
+        if let Some(ground) = ground_of(module) {
+            self.places.put(id, ground);
+            self.grounds.insert(id, ground);
+        }
+    }
+
+    fn take(&mut self, id: NodeId) {
+        if let Some(ground) = self.grounds.remove(&id) {
+            self.places.take(id, ground);
+        }
     }
 }
 
@@ -109,12 +91,10 @@ fn ground_of(module: &AreaModule) -> Option<Rect<Meters>> {
     Some(bounds.inflate(half, half))
 }
 
-/// Whether all of `inner`, however thin, lies in `outer`.
-pub(super) fn holds(outer: Rect<Meters>, inner: Rect<Meters>) -> bool {
-    box_round([outer, inner].into_iter()) == Some(outer)
-}
-
-/// The box round `held`, those of no width or no height too.
-fn box_round(held: impl Iterator<Item = Rect<Meters>>) -> Option<Rect<Meters>> {
-    held.reduce(|one, other| Rect::from_points([one.min(), one.max(), other.min(), other.max()]))
+/// Whether `a` and `b` share a point, edges included.
+fn meets(a: Rect<Meters>, b: Rect<Meters>) -> bool {
+    a.min().x <= b.max().x
+        && b.min().x <= a.max().x
+        && a.min().y <= b.max().y
+        && b.min().y <= a.max().y
 }

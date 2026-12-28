@@ -2,7 +2,7 @@ use imbl::ordmap::DiffItem;
 
 use super::set::{Brought, PartsOf, numbered};
 use super::sums::{Summed, told_since};
-use super::{PartKey, PartScene, PartSet, SceneField, ScenePart, SceneSetting};
+use super::{NodeEdits, PartKey, PartScene, PartSet, SceneField, ScenePart, SceneSetting};
 use crate::core::math::Rect;
 use crate::core::units::Meters;
 
@@ -37,6 +37,12 @@ impl<'a, S: PartScene> PartsChange<'a, S> {
     /// The parts that stand now and didn't, or stood otherwise.
     pub fn came<P: ScenePart<S>>(self) -> KeyedParts<'a, S, P> {
         self.parts_apart().1
+    }
+
+    /// What leads from the nodes of the one to those of the other, for a set of other parts made of
+    /// the same nodes.
+    pub fn nodes<T: PartScene<Key = S::Key, Node = S::Node>>(self) -> NodeEdits<T> {
+        self.now.nodes_since(self.was)
     }
 
     /// The ground the parts of a kind that went covered, and that which those that came cover.

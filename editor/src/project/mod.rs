@@ -2149,8 +2149,8 @@ impl Project {
         self.followed.as_ref().map(ProjectFiles::step)
     }
 
-    /// What the job that last brought the areas in sight to an edit had each kind of their parts make
-    /// again, and the step of the files it brought them to, which may take in several edits.
+    /// What the job that last brought the areas in sight to an edit had each kind of their parts and of
+    /// their scenes' maps make again, and the step of the files it brought them to, which may take in several edits.
     pub fn area_work(&self) -> Option<(FilesStep, &AreaWork)> {
         self.area_work.as_ref().map(|(step, work)| (*step, work))
     }

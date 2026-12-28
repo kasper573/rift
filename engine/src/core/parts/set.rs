@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{AddAssign, RangeBounds};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockWriteGuard};
 
+use imbl::ordmap::DiffItem;
 use imbl::{OrdMap, OrdSet};
 use rayon::prelude::*;
 use schemars::JsonSchema;
@@ -97,6 +98,12 @@ impl<S: PartScene> Clone for StoodNode<S> {
             rank: self.rank,
             node: self.node.clone(),
         }
+    }
+}
+
+impl<S: PartScene> PartialEq for StoodNode<S> {
+    fn eq(&self, other: &StoodNode<S>) -> bool {
+        self.rank == other.rank && Arc::ptr_eq(&self.node, &other.node)
     }
 }
 
@@ -290,6 +297,26 @@ impl<S: PartScene> PartSet<S> {
         nodes.sort_unstable_by_key(|(key, stood)| (stood.rank, **key));
         let nodes = nodes.into_iter();
         nodes.map(|(key, stood)| (*key, &stood.node)).collect()
+    }
+
+    pub(super) fn nodes_since<T>(&self, was: Option<&PartSet<S>>) -> NodeEdits<T>
+    where
+        T: PartScene<Key = S::Key, Node = S::Node>,
+    {
+        let mut edits = NodeEdits::default();
+        let none = OrdMap::new();
+        for item in was.map_or(&none, |was| &was.nodes).diff(&self.nodes) {
+            match item {
+                DiffItem::Remove(key, _) => edits.gone.push(*key),
+                DiffItem::Add(key, now)
+                | DiffItem::Update {
+                    new: (key, now), ..
+                } => {
+                    edits.stand.push((*key, now.rank, now.node.clone()));
+                }
+            }
+        }
+        edits
     }
 
     /// The kinds that would stand otherwise had every part been made just now: none, for as long as

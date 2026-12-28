@@ -10,7 +10,7 @@ use engine::core::script::condition::{self, CompiledCondition};
 use engine::core::script::{Expr, Formula};
 use engine::core::units::{HourOfDay, Seconds};
 use engine::systems::GameSettings;
-use engine::systems::area::prop::PropId;
+use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::sky::Sky;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::sky::SkyNow;
@@ -359,6 +359,30 @@ impl ShownSky {
 
     fn there_when(&self, shown: &Expr) -> String {
         format!("there when {}", describe(&self.content, shown))
+    }
+}
+
+/// Whether a sky may make anything of `module`, its ids those of `content`, whichever sky that is.
+pub(super) fn may_follow_sky(content: &Content, module: &AreaModule) -> bool {
+    match module {
+        AreaModule::Life(life) if let Some((npc, _)) = shapes::standing(life) => {
+            let npc = content.table::<NpcDef>().get(npc);
+            life.when.is_some() || npc.is_some_and(|npc| !npc.away.is_empty())
+        }
+        AreaModule::Life(life) => life.shares().any(|(_, share)| share.when.is_some()),
+        AreaModule::Thing(thing) => {
+            let prop = || content.table::<PropDef>().get(thing.prop?);
+            thing.when.is_some() || prop().is_some_and(|prop| prop.model.is_none())
+        }
+        AreaModule::Place(place) => {
+            let fog = place.fog.as_ref().and_then(|fog| fog.when.as_ref());
+            fog.is_some() || place.sounds.iter().any(|sound| sound.when.is_some())
+        }
+        AreaModule::Building(building) => {
+            let mut openings = building.storeys.iter().flat_map(|storey| &storey.openings);
+            openings.any(|opening| opening.when.is_some())
+        }
+        _ => false,
     }
 }
 

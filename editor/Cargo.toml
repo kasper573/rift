@@ -44,6 +44,7 @@ walkdir.workspace = true
 geo = { version = "0.33", default-features = false }
 tempfile.workspace = true
 imbl.workspace = true
+smallvec.workspace = true
 quick_cache = "0.7"
 jwalk = "0.9"
 clap.workspace = true

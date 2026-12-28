@@ -11,6 +11,7 @@ use std::sync::Arc;
 use engine::core::content::FolderReader;
 use engine::core::geometry::inside_outline;
 use engine::core::math::{Pos, Rect, Size};
+use engine::core::parts::Places;
 use engine::core::units::{Meters, Storey};
 use engine::systems::area::prop::PropId;
 use engine::systems::area::scene::{SceneGroup, SceneNode};
@@ -21,7 +22,7 @@ use ui::tree::RowKey;
 
 use super::{enclose, nodes, warps};
 use crate::doc::ops::{NodeMove, NodePath};
-use crate::doc::{NodeGrid, NodesChanged, SceneDoc, node_at, pointer_of};
+use crate::doc::{NodesChanged, SceneDoc, node_at, pointer_of};
 
 /// The row of the group of the ground, last in the list.
 pub(crate) const GROUND: &str = "#ground";
@@ -387,13 +388,13 @@ impl Outline {
             .enumerate()
             .filter_map(|(index, node)| Some((index, storeys_of(node)?)))
             .collect();
-        let filed = NodeGrid::new(buildings.iter().flat_map(|(building, storeys)| {
-            let storeys = storeys.iter().enumerate();
-            storeys.map(|(storey, rooms)| {
+        let mut filed = Places::default();
+        for (nth, (_, storeys)) in buildings.iter().enumerate() {
+            for (storey, rooms) in storeys.iter().enumerate() {
                 let corners = rooms.iter().flatten().copied();
-                ((*building, storey), Rect::from_points(corners), rooms)
-            })
-        }));
+                filed.put((nth, storey), Rect::from_points(corners));
+            }
+        }
         let homes: Vec<Option<(usize, usize)>> = nodes
             .iter()
             .map(|node| {
@@ -402,12 +403,13 @@ impl Outline {
                 }
                 let (points, storey) = standing(node, paths)?;
                 let first = Rect::new(*points.first()?, Size::new(0.0, 0.0));
-                let holding = filed.within(first).filter(|((_, of), _, rooms)| {
+                let holding = filed.within(first).into_iter().find(|&(nth, of)| {
+                    let rooms = &buildings[nth].1[of];
                     let holds =
                         |at: &Pos<Meters>| rooms.iter().any(|room| inside_outline(room, *at));
-                    *of == storey.index() && points.iter().all(holds)
+                    of == storey.index() && points.iter().all(holds)
                 });
-                holding.map(|(home, _, _)| *home).min()
+                holding.map(|(nth, storey)| (buildings[nth].0, storey))
             })
             .collect();
         let alike: Vec<Option<Alike>> = nodes.iter().map(Alike::of).collect();

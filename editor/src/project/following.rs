@@ -384,9 +384,11 @@ impl Bringing {
             files: &files,
             behind: held.as_ref().map_or(&in_hand, |held| &held.behind),
         };
+        let pictured = PicturedScenes::of(&staged, of, scenes, off);
+        area_work.extend(pictured.work());
         GameBrought {
             named,
-            pictured: PicturedScenes::of(&staged, of, scenes, off),
+            pictured,
             game: held.map(|held| (held, staged)),
             area_work,
         }

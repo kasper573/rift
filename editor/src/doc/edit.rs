@@ -125,6 +125,15 @@ impl NodesChanged {
         NodesChanged { moves, changed }
     }
 
+    /// These changes and `later`, made after them, as one.
+    pub(crate) fn then(&self, later: &NodesChanged) -> NodesChanged {
+        let stand = (self.changed.iter()).filter_map(|at| later.follow(at));
+        NodesChanged {
+            changed: stand.chain(later.changed.iter().cloned()).collect(),
+            moves: self.moves.iter().chain(&later.moves).cloned().collect(),
+        }
+    }
+
     /// Where the node standing at `path` before the edit stands after it, none once it took it away.
     pub fn follow(&self, path: &[usize]) -> Option<NodePath> {
         follow_through(&self.moves, path)

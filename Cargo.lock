@@ -3544,6 +3544,7 @@ dependencies = [
  "serde",
  "serde_json",
  "service",
+ "smallvec",
  "strip-ansi-escapes",
  "strsim",
  "strum",

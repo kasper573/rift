@@ -15,7 +15,7 @@ use engine::systems::area::{self, AreaDef, AreaId, AreaModule};
 use ui::egui::{self, Color32, Stroke};
 use ui::theme;
 
-use super::placement::copy_bounds;
+use super::placement;
 use super::{AreaFrame, area_fields, draw, heights, nodes, shapes, view_key};
 use crate::app::Editor;
 use crate::doc::{SceneChanges, SceneEdit};
@@ -76,7 +76,11 @@ pub fn cut_off(editor: &Editor, bundle: &str, size: GroundSize) -> Vec<String> {
         let scene = nodes::bundle_of(editor, bundle)?;
         let area = content.by_path::<AreaDef>(bundle)?;
         let copies = if editor.project.as_ref()?.holds(bundle) {
-            copy_bounds(area::laid(&content, area))
+            let laid = area::laid(&content, area).chunk_by(|a, b| a.origin == b.origin);
+            let covers = laid.filter_map(|laid| {
+                Some((laid.first()?.origin.to_string(), placement::covered(laid)?))
+            });
+            covers.collect()
         } else {
             covered(scene.nodes(), &content, area, &reader)
         };
@@ -168,7 +172,7 @@ fn covered(
         let laid = stands
             .at_hand()
             .laid_in_hand(content, std::slice::from_ref(&copy));
-        copy_bounds(&laid).into_values().next()
+        placement::covered(&laid)
     };
     let mut covered = HashMap::new();
     nodes::walk(scene, &mut |pointer, node| {

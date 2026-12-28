@@ -295,19 +295,19 @@ pub(crate) fn draw_footprint(
 
 /// What a module is marked with where it shows large enough: its lines on the ground, and the bulb
 /// of one that is only a light, by how high it is over where it stands.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct MarkShape {
     pub lines: Vec<ShapeLine>,
     pub bulb: Option<(Pos<Meters>, Meters)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct ShapeLine {
     pub points: Vec<Pos<Meters>>,
     pub kind: LineKind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum LineKind {
     Open,
     /// Back to its start.

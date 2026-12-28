@@ -10,9 +10,8 @@ use std::sync::Arc;
 
 use bevy::math::{DVec3, Vec3};
 use bevy::tasks::futures::check_ready;
-use engine::core::content::{Content, ContentFile, ContentId};
-use engine::core::math::{Pos, Rect, Size};
-use engine::core::render::camera::{Lens, View};
+use engine::core::content::{ContentFile, ContentId};
+use engine::core::render::camera::View;
 use engine::core::render::{RenderOrigin, WorldPlace, facing_rotation};
 use engine::core::units::{Degrees, Meters, Storey, StoreyPos};
 use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
@@ -21,7 +20,7 @@ use engine::systems::actor::stance;
 use engine::systems::actor::{Action, ActorModel, Hitbox, Motion, Pose};
 use engine::systems::area::prop::{PropId, PropPlacement};
 use engine::systems::area::sky::Sky;
-use engine::systems::area::{Area, LaidModule, Picture};
+use engine::systems::area::{Area, LaidModule};
 use engine::systems::npc::{NpcId, absence};
 use engine::systems::population::{Population, Spawns};
 use engine::systems::spawner::Stocked;
@@ -31,85 +30,6 @@ use super::life::{self, PreviewPlace};
 use super::viewport::{Ghost, StageClip, StandingActor};
 use super::{AreaFrame, draw, shown_sky};
 use crate::app::Editor;
-use crate::doc::NodeGrid;
-
-/// Everyone and everything the scene of a picture may stand by itself, under whatever sky, by the
-/// ground it may stand on, those of a size together: a view tells one from the farther off the
-/// larger it is. Told from the scene and the content alone, so finding them reads no ground.
-pub(super) struct CastSpots(Vec<(Meters, NodeGrid<Extent, u32>)>);
-
-/// How far across what stands on a spot is at the most.
-#[derive(PartialEq)]
-struct Extent(Meters);
-
-impl CastSpots {
-    pub fn of(content: &Content, picture: &Picture) -> CastSpots {
-        let mut by_size: BTreeMap<i32, Vec<(u32, Rect<Meters>, Extent)>> = BTreeMap::new();
-        for (module, placed) in (0..).zip(&*picture.placed) {
-            let stocked = || {
-                let is_own = placed.chain.is_empty();
-                is_own.then(|| picture.area.stocked(module)).flatten()
-            };
-            let point = |at| Rect::new(at, Size::zero());
-            let (ground, extent) = match &placed.module {
-                LaidModule::Resident(resident) => {
-                    let signs = resident.npc.get(content).away.iter().enumerate();
-                    let signs = signs.filter_map(|(span, _)| {
-                        let span = absence::AbsenceSpanAt(span as u32);
-                        across(content, absence::sign_of(content, resident.npc, span)?)
-                    });
-                    let widest = signs.fold(tall(content, resident.npc), wider);
-                    (point(resident.at), widest)
-                }
-                LaidModule::Object(object) => {
-                    let look = object.look.and_then(|look| across(content, look));
-                    let Some(extent) = look else { continue };
-                    let extent = Meters(extent.0 * f64::from(object.scale));
-                    (point(object.shape.center()), extent)
-                }
-                _ => {
-                    let Some(stocked) = stocked() else { continue };
-                    let shares = stocked.spawner.shares();
-                    let extents = shares.filter_map(|share| match share.what {
-                        Spawns::Npc { npc } => Some(tall(content, npc)),
-                        Spawns::Resource { resource } => across(content, resource),
-                    });
-                    (stocked.ground.bounds, extents.fold(Meters(0.0), wider))
-                }
-            };
-            let size = extent.0.max(f64::MIN_POSITIVE).log2().ceil() as i32;
-            let alike = by_size.entry(size).or_default();
-            alike.push((module, ground, Extent(extent)));
-        }
-        let grids = by_size.into_values().map(|alike| {
-            let extents = alike.iter().map(|(_, _, extent)| extent.0);
-            (extents.fold(Meters(0.0), wider), NodeGrid::new(alike))
-        });
-        CastSpots(grids.collect())
-    }
-
-    pub fn says_as(&self, other: &CastSpots) -> bool {
-        let alike = |(a, b): (&NodeGrid<_, _>, &NodeGrid<_, _>)| a.iter().eq(b.iter());
-        let grids = self.0.iter().zip(&other.0);
-        self.0.len() == other.0.len() && grids.map(|((_, a), (_, b))| (a, b)).all(alike)
-    }
-
-    /// Those that show to an eye over `eye` through `lens`, wherever it looks, each with how far off
-    /// it does, in the order the picture lists them.
-    fn shown(&self, eye: Pos<Meters>, lens: Lens) -> Vec<(u32, f64)> {
-        let mut shown: Vec<(u32, f64)> = (self.0.iter())
-            .flat_map(|(widest, spots)| {
-                let reach = lens.shown_within(*widest).0;
-                spots.within(Rect::new(eye, Size::zero()).inflate(reach, reach))
-            })
-            .map(|(module, ground, extent)| (*module, *ground, lens.shown_within(extent.0).0))
-            .filter(|(_, ground, reach)| away(*ground, eye) <= *reach)
-            .map(|(module, _, reach)| (module, reach))
-            .collect();
-        shown.sort_unstable_by_key(|(module, _)| *module);
-        shown
-    }
-}
 
 /// Everyone who stands in the view of `frame` by itself and is in sight, and every model that does.
 pub(super) fn standing_in(
@@ -315,7 +235,8 @@ impl Cast {
         let eye = told_for.origin.ground_pos(told_for.view.eye());
         let mut near = Vec::new();
         let (mut stocking, mut unplaced) = (HashSet::new(), Vec::new());
-        for (module, reach) in frame.map.cast.shown(eye, told_for.view.lens()) {
+        let shown = (frame.map.cast).shown(&picture.area, eye, told_for.view.lens());
+        for (module, reach) in shown {
             let placed = &picture.placed[module as usize];
             let Some(stocked) = picture.area.stocked(module) else {
                 let stands = match sky.standing(&frame.reader, &placed.module) {
@@ -558,13 +479,6 @@ fn stand_previewed(frame: &AreaFrame, place: &PreviewPlace) -> CastMade {
     }
 }
 
-/// How far `at` lies from `ground`, nothing inside it.
-fn away(ground: Rect<Meters>, at: Pos<Meters>) -> f64 {
-    let (least, most) = (ground.min(), ground.max());
-    let outside = |at: f64, least: f64, most: f64| (least - at).max(at - most).max(0.0);
-    outside(at.x, least.x, most.x).hypot(outside(at.y, least.y, most.y))
-}
-
 /// Whether a body `extent` across with its middle at `middle` shows in `view`, from as far off as
 /// anything else of the scene that size is drawn.
 fn in_sight(view: &View, middle: Vec3, extent: Meters) -> bool {
@@ -581,21 +495,4 @@ fn in_sight(view: &View, middle: Vec3, extent: Meters) -> bool {
 /// What the content the frame is of knows `id` of its picture as.
 fn now<Row: ContentFile>(frame: &AreaFrame, id: ContentId<Row>) -> Option<ContentId<Row>> {
     frame.content.by_path::<Row>(frame.reader.path_of(id)?)
-}
-
-/// How far across the body of `npc` is at the most.
-fn tall(content: &Content, npc: NpcId) -> Meters {
-    let Hitbox(body) = npc.get(content).appearance(content).hitbox(content);
-    Meters(body.height.0.max(body.radius.0 * 2.0))
-}
-
-/// How far across the model of `prop` is at the most: none of a prop without one.
-fn across(content: &Content, prop: PropId) -> Option<Meters> {
-    let model = prop.get(content).model.as_ref()?;
-    let bounds = content.model(&model.path())?.bounds;
-    Some(Meters(f64::from((bounds.max - bounds.min).max_element())))
-}
-
-fn wider(a: Meters, b: Meters) -> Meters {
-    Meters(a.0.max(b.0))
 }

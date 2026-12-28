@@ -6,19 +6,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use engine::core::content::{Content, ContentFile, table_of};
-use engine::core::math::Rect;
-use engine::core::units::Meters;
 use engine::core::work::OffFrame;
 use engine::systems::area::group::GroupDef;
-use engine::systems::area::{self, Area, AreaDef, Kept, Picture, Pictured};
+use engine::systems::area::{self, AreaDef, AreaWork, Kept, Picture, Pictured};
 use rayon::prelude::*;
 
 use super::scene_files::scene_file;
 use super::{Project, ProjectFiles, SceneVersion};
+use crate::doc::NodesChanged;
 use crate::pools::drop_in_background;
 use crate::views::area::nodes::{SceneBundle, StagedGroup};
-use crate::views::area::placement::copy_bounds;
-use crate::views::area::scene_map::{SceneMap, SceneStood};
+use crate::views::area::scene_map::{MapBefore, SceneMap, SceneStood};
 
 /// The scenes the views show, by the bundle of each.
 pub type ScenesShown = BTreeMap<String, SceneShown>;
@@ -36,8 +34,10 @@ pub struct SceneShown {
 pub(super) struct SceneToPicture {
     pub bundle: String,
     hidden: BTreeSet<String>,
-    /// The scene as it was pictured last.
+    /// The scene as it was pictured last, and what edits of its nodes made of it since, where they are
+    /// all that did.
     before: Option<Arc<PicturedScene>>,
+    changed: Option<Arc<NodesChanged>>,
 }
 
 /// The scene of a bundle as the views show it.
@@ -46,8 +46,6 @@ pub struct PicturedScene {
     /// The version of the scene it shows, where it is known.
     pub version: Option<SceneVersion>,
     pub picture: Arc<Picture>,
-    /// What each copy of a saved group covers on the ground, by its node's pointer.
-    pub copy_bounds: Arc<HashMap<String, Rect<Meters>>>,
     pub map: Arc<SceneMap>,
 }
 
@@ -96,10 +94,16 @@ impl Project {
         scenes: impl Iterator<Item = (&'s String, &'s SceneShown)>,
     ) -> Vec<SceneToPicture> {
         scenes
-            .map(|(bundle, shown)| SceneToPicture {
-                bundle: bundle.clone(),
-                hidden: shown.hidden.clone(),
-                before: self.pictured(bundle).cloned(),
+            .map(|(bundle, shown)| {
+                let before = self.pictured(bundle);
+                let was = before.and_then(|before| before.version);
+                let led = was.zip(self.files.scene_version(bundle));
+                SceneToPicture {
+                    bundle: bundle.clone(),
+                    hidden: shown.hidden.clone(),
+                    changed: led.and_then(|(was, now)| self.nodes_between(was, now).edited()),
+                    before: before.cloned(),
+                }
             })
             .collect()
     }
@@ -133,18 +137,30 @@ impl PicturedScenes {
                 bundle,
                 hidden,
                 before,
+                changed,
             } = scene;
             let before = before.as_deref();
-            let version = if of.behind.contains(&scene_file(&bundle)) {
-                before.and_then(|before| before.version)
+            let (version, changed) = if of.behind.contains(&scene_file(&bundle)) {
+                (before.and_then(|before| before.version), None)
             } else {
-                of.files.scene_version(&bundle)
+                (of.files.scene_version(&bundle), changed.as_ref())
             };
+            let before = before.map(|before| (before, changed));
             let scene = PicturedScene::of(content, (&bundle, version), &hidden, before, off);
             let scene = scene.map(Arc::new);
             (bundle, KeptPicture { hidden, scene })
         });
         PicturedScenes(pictured.collect())
+    }
+
+    /// What mapping each of them cost, by what a map holds.
+    pub fn work(&self) -> AreaWork {
+        let mut work = AreaWork::new();
+        let scenes = self.0.values().filter_map(|kept| kept.scene.as_ref());
+        for (kind, again) in scenes.flat_map(|scene| scene.map.work()) {
+            *work.entry(kind).or_default() += again;
+        }
+        work
     }
 
     pub fn bundles(&self) -> impl Iterator<Item = &str> {
@@ -164,7 +180,7 @@ impl PicturedScene {
         content: &Content,
         (bundle, version): (&str, Option<SceneVersion>),
         hidden: &BTreeSet<String>,
-        before: Option<&PicturedScene>,
+        before: Option<(&PicturedScene, Option<&Arc<NodesChanged>>)>,
         off: &OffFrame,
     ) -> Option<PicturedScene> {
         let (pictured, scene) = match table_of(bundle)? {
@@ -188,35 +204,36 @@ impl PicturedScene {
             Kept::Only(&keep)
         };
         let picture = area::picture(content, pictured, kept, off)?;
-        let before = before.map(|before| (&*before.picture.area, &before.map));
+        let before = before.map(|(before, changed)| MapBefore {
+            area: &before.picture.area,
+            map: &before.map,
+            changed,
+        });
         let scene = (pictured, scene, version);
         let shown = PicturedScene::shown(content, scene, picture, hidden, before, off);
         Some(shown)
     }
 
     /// `scene` of `content` in its version, its ids those of the content, as `picture` shows it without the rows
-    /// `hidden`; mapped going on from the map `before` of the area it was of.
+    /// `hidden`; mapped going on from the map `before`.
     pub(crate) fn shown(
         content: &Content,
         (pictured, scene, version): (Pictured, SceneBundle, Option<SceneVersion>),
         picture: Picture,
         hidden: &BTreeSet<String>,
-        before: Option<(&Area, &Arc<SceneMap>)>,
+        before: Option<MapBefore>,
         off: &OffFrame,
     ) -> PicturedScene {
-        let copy_bounds = copy_bounds(&picture.placed);
         let stood = SceneStood {
             content,
             bundle: scene,
             picture: &picture,
-            copy_bounds: &copy_bounds,
             hidden,
         };
         PicturedScene {
             pictured,
             version,
             map: SceneMap::of(stood, before, off),
-            copy_bounds: Arc::new(copy_bounds),
             picture: Arc::new(picture),
         }
     }

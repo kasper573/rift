@@ -30,7 +30,7 @@ use super::scene_map::{Bent, Footing, SceneMap};
 use super::sky_marks::SkyMarks;
 use super::{AreaFrame, Picked, draw, handles, shapes};
 use crate::app::Editor;
-use crate::doc::{DocModule, HeldNode, NodeId, SceneDoc};
+use crate::doc::{DocModule, HeldNode, SceneDoc};
 use crate::forms;
 use crate::pools::drop_in_background;
 use crate::project::IdPaths;
@@ -520,18 +520,21 @@ impl Asked {
             .filter_map(|pointer| doc.module_at(pointer))
             .collect();
         if let Some(row) = &self.row {
-            let seen = frame.told_in_sight(&frame.map.marks);
+            let within = frame.map.within(frame.drawn_ground());
+            let seen = frame.told_in_sight(within.map(|(id, mark)| (id, mark.footing.bounds)));
             let seen = seen.into_iter().filter_map(|id| frame.here(id));
             hovered.extend(seen.filter(|module| holds(row, module.pointer)));
         }
-        in_tree_order(hovered)
+        in_tree_order(doc, hovered)
     }
 }
 
-fn in_tree_order(mut modules: Vec<DocModule>) -> Vec<DocModule> {
-    modules.sort_by_key(|module| module.id);
-    modules.dedup_by_key(|module| module.id);
-    modules
+fn in_tree_order<'a>(doc: &'a SceneDoc, modules: Vec<DocModule<'a>>) -> Vec<DocModule<'a>> {
+    let mut ids = doc.in_order(modules.into_iter().map(|module| module.id));
+    ids.dedup();
+    (ids.into_iter())
+        .filter_map(|id| doc.doc_module(id))
+        .collect()
 }
 
 /// Marks laid once and drawn again as they lie on every frame, until what they are laid for is
@@ -806,13 +809,13 @@ static OUTLINING: WorkKind = WorkKind::new("Outlining modules", WorkStep::Drawin
 /// Outlines each module that is away under the sky the view is shown under where it will be,
 /// so it can still be found, picked and moved.
 fn lay_away(laid: &MarksLaid, frame: &AreaFrame, marks: &SkyMarks) {
-    let following = frame.map.follow_sky.within(frame.drawn_ground());
-    for (id, ..) in following {
-        let Some((module, mark)) = frame.here(*id).zip(frame.map.mark(*id)) else {
+    let following = frame.map.following_sky(frame.drawn_ground());
+    for id in following {
+        let Some((module, mark)) = frame.here(id).zip(frame.map.mark(id)) else {
             continue;
         };
         let is_away = || (marks.following(module.pointer)).is_some_and(|following| following.away);
-        if !mark.shown || !is_away() {
+        if !frame.map.shows(id) || !is_away() {
             continue;
         }
         let room = mark.footing.bounds.inflate(0.4, 0.4);
@@ -891,10 +894,7 @@ pub(super) fn overlay_modules(
 /// Marks every module the map shows though nothing asks for it, as the picture has it.
 fn lay_unasked(laid: &mut MarksLaid, frame: &AreaFrame) {
     let (map, canvas) = (&frame.map, &frame.canvas);
-    let within = map.drawn_unasked.within(frame.drawn_ground());
-    let mut seen: Vec<NodeId> = within.map(|(id, ..)| *id).collect();
-    seen.sort_unstable();
-    for id in seen {
+    for id in map.drawn_unasked(frame.drawn_ground()) {
         let Some((module, mark)) = map.doc().module(id).zip(map.mark(id)) else {
             continue;
         };
@@ -918,7 +918,7 @@ fn lay_held(laid: &mut MarksLaid, frame: &AreaFrame, asked: &Asked) {
     let canvas = &frame.canvas;
     let mut modules = asked.hovered(frame);
     modules.extend(asked.selected(&frame.doc));
-    for node in in_tree_order(modules) {
+    for node in in_tree_order(&frame.doc, modules) {
         let Some(footing) = frame.footing(node).filter(|_| frame.shown(node)) else {
             continue;
         };
@@ -949,7 +949,7 @@ fn lay_held(laid: &mut MarksLaid, frame: &AreaFrame, asked: &Asked) {
         let color = washed(module, held.selected);
         let is_marked = || {
             let mark = frame.mark_of(node);
-            shown_unasked(module) && mark.is_some_and(|mark| mark.shown)
+            shown_unasked(module) && mark.is_some() && frame.shown(node)
         };
         if !on_ground && (held.selected || !is_marked()) {
             let width = if held.selected { 2.0 } else { 1.0 };
@@ -1022,7 +1022,8 @@ fn scene_outlines(frame: &AreaFrame, asked: &Asked) -> PickedOutlines {
         .map(|outlined| Arc::as_ptr(&outlined.footing))
         .collect();
     let map = &frame.map;
-    for id in frame.told_in_sight(&map.outlined_unasked) {
+    let outlined = map.outlined_unasked(frame.drawn_ground());
+    for id in frame.told_in_sight(outlined) {
         let Some((module, mark)) = map.doc().module(id).zip(map.mark(id)) else {
             continue;
         };

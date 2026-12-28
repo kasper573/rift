@@ -32,6 +32,7 @@ pub mod kinds;
 pub mod lay;
 pub mod life;
 pub mod liquid;
+mod mapped;
 pub mod menu;
 pub mod nodes;
 pub mod over;
@@ -106,12 +107,12 @@ use self::overlays::{
     overlay_soundscape_reach, overlay_walk,
 };
 use self::render_sync::StagePick;
-use self::scene_map::{Footing, Mark, SceneMap};
+use self::scene_map::{Footing, MapBefore, Mark, SceneMap};
 use self::show::ShowTick;
 use self::sky_marks::SkyMarks;
 use self::viewport::{Ghost, PicturedOf, Request, StrokeTerrain, Viewports};
 use crate::app::Editor;
-use crate::doc::{DocModule, HeldNode, HeldPlace, HeldValue, NodeGrid, NodeId, SceneDoc, Unplaced};
+use crate::doc::{DocModule, HeldNode, HeldPlace, HeldValue, NodeId, SceneDoc, Unplaced};
 use crate::keymap::EditorKey;
 use crate::names::Naming;
 use crate::project::history::PickedPiece;
@@ -935,13 +936,14 @@ fn shown_stage(
             looked_at - Offset::new(half, half),
             Size::new(2.0 * half, 2.0 * half),
         );
-        let shown: Vec<(NodeId, egui::Pos2)> = (frame.map.marks.within(around))
-            .filter(|(_, _, mark)| mark.selectable && mark.shown)
-            .filter_map(|(id, bounds, _)| {
-                let module = frame.here(*id)?;
+        let shown: Vec<(NodeId, egui::Pos2)> = (frame.map.within(around))
+            .filter(|(id, mark)| mark.selectable && frame.map.shows(*id))
+            .filter_map(|(id, mark)| {
+                let bounds = mark.footing.bounds;
+                let module = frame.here(id)?;
                 let (at, _) = frame
                     .canvas
-                    .glance_from(middle_of(&mut ground, *bounds), *bounds)?;
+                    .glance_from(middle_of(&mut ground, bounds), bounds)?;
                 let pressable = rect.contains(at) && !pins.iter().any(|(pin, _)| pin.contains(at));
                 pressable.then_some((module.id, at))
             })
@@ -1272,7 +1274,6 @@ pub struct SnapshotParts {
     flagged: SceneRows,
     /// The names players read, by the path of the file that carries each.
     pub names: Arc<HashMap<String, String>>,
-    pub copy_bounds: Arc<HashMap<String, Rect<Meters>>>,
     /// The map of the scene as the picture shows it, which an edit reaches with the picture.
     pub(crate) map: Arc<SceneMap>,
     /// What the selection asked about last takes.
@@ -1618,7 +1619,6 @@ impl AreaSnapshot {
         SnapshotParts {
             made: brush::next_revision(),
             pictured_in: scene.version,
-            copy_bounds: scene.copy_bounds.clone(),
             picture: scene.picture.clone(),
             map: scene.map.clone(),
             picked: Arc::default(),
@@ -1638,7 +1638,11 @@ impl AreaSnapshot {
             ),
             picture,
             &self.flagged.hidden,
-            Some((self.area(), &self.map)),
+            Some(MapBefore {
+                area: self.area(),
+                map: &self.map,
+                changed: None,
+            }),
             off,
         )
     }
@@ -1756,12 +1760,6 @@ impl AreaSnapshot {
         placed.map(|placed| &self.picture.placed[placed as usize])
     }
 
-    /// What the copy of a saved group at `pointer` covers on the ground, as the picture shows it.
-    pub(crate) fn covered_by(&self, pointer: &str) -> Option<Rect<Meters>> {
-        let [_, back] = &*self.since_pictured;
-        self.copy_bounds.get(&back.place(pointer)?).copied()
-    }
-
     /// The node at `origin` of the scene its picture was made of.
     fn pictured_node(&self, origin: &str) -> Option<HeldNode> {
         Some(HeldNode::new(&self.bundle, origin, self.pictured_in?))
@@ -1769,6 +1767,11 @@ impl AreaSnapshot {
 
     pub fn module_bounds(&self, pointer: &str) -> Option<Rect<Meters>> {
         self.bounds_of(self.doc.module_at(pointer)?)
+    }
+
+    /// What the copy of a saved group at `pointer` covers on the ground, as the picture shows it.
+    pub(crate) fn covered_by(&self, pointer: &str) -> Option<Rect<Meters>> {
+        placement::covered(self.placed_by(pointer))
     }
 
     /// Where `module`, one of the bundle's own, takes room on the map.
@@ -1802,8 +1805,8 @@ impl AreaSnapshot {
 
     /// Every module of the bundle that takes room on the map within `reach`, in no order.
     pub(crate) fn placed_within(&self, reach: Rect<Meters>) -> impl Iterator<Item = DocModule<'_>> {
-        let within = self.map.marks.within(reach);
-        within.filter_map(|(id, ..)| self.here(*id))
+        let within = self.map.within(reach);
+        within.filter_map(|(id, _)| self.here(id))
     }
 
     /// Whether the map lets the pointer at the module: not hidden.
@@ -1842,7 +1845,7 @@ impl AreaSnapshot {
     fn entered(&self, ray: WorldRay) -> Option<String> {
         let bounds = self.size().bounds();
         let relief = self.area().heights.relief();
-        let ceiling = relief.highest + self.map.tallest;
+        let ceiling = relief.highest + self.map.tallest();
         let (from, to) = slab_span(
             ray,
             DVec3::new(bounds.min_x(), relief.lowest.0, bounds.min_y()),
@@ -1865,20 +1868,20 @@ impl AreaSnapshot {
             // A body is told from the ray's start no finer than the ground under it is drawn
             // from there, so a pick along a far ray makes no ground the view doesn't show.
             let spacing = Meters(end / PICK_FINENESS);
-            for (id, bounds, mark) in self.map.marks.within(reach) {
-                if !mark.selectable || !mark.shown || mark.stands.0 <= 0.0 {
+            for (id, mark) in self.map.within(reach) {
+                if !mark.selectable || mark.stands.0 <= 0.0 || !self.map.shows(id) {
                     continue;
                 }
                 let body = StandingBox::on(
                     |at| heights.height_at_spacing(at, spacing),
-                    *bounds,
+                    mark.footing.bounds,
                     mark.stands.0,
                 );
                 let Some(entered) = body.entered_by(ray) else {
                     continue;
                 };
                 if best.is_none_or(|(nearest, _)| entered < nearest)
-                    && let Some(module) = self.here(*id)
+                    && let Some(module) = self.here(id)
                 {
                     best = Some((entered, module.pointer));
                 }
@@ -1894,9 +1897,9 @@ impl AreaSnapshot {
     /// The smallest module the map shows under `ground`: a place only from within `reach` of its
     /// edge, so what stands in it and the ground it covers stay in the pointer's reach.
     fn smallest_at(&self, ground: Pos<Meters>, reach: Meters) -> Option<String> {
-        (self.map.marks.at(ground))
-            .filter(|(_, _, mark)| mark.selectable && mark.shown)
-            .filter_map(|(id, bounds, _)| Some((self.here(*id)?, bounds)))
+        (self.map.at(ground))
+            .filter(|(id, mark)| mark.selectable && self.map.shows(*id))
+            .filter_map(|(id, mark)| Some((self.here(id)?, mark.footing.bounds)))
             .filter(|(module, _)| match module.module {
                 AreaModule::Place(place) => (place.outlines.iter())
                     .any(|outline| lay::from_edge(outline, ground) <= reach.0),
@@ -2010,9 +2013,9 @@ impl AreaSnapshot {
         &self,
         reach: Rect<Meters>,
     ) -> impl Iterator<Item = &PlacedModule> {
-        let near = self.map.on_ground.near(reach);
+        let near = self.map.on_ground.near(&self.picture.area, reach);
         near.into_iter()
-            .filter_map(|at| self.picture.placed.get(at))
+            .filter_map(|at| self.picture.placed.get(at as usize))
     }
 
     /// The names things take in the bundle: its own, as the editor holds them, and those its
@@ -2118,7 +2121,6 @@ impl SnapshotParts {
             reader,
             flags,
             names: editor.shown_names(),
-            copy_bounds: scene.copy_bounds.clone(),
             map: scene.map.clone(),
             picked: Arc::default(),
             kinds: Arc::default(),
@@ -2172,13 +2174,13 @@ impl AreaFrame<'_> {
             .unwrap_or_else(|| Rect::new(map.min(), Size::new(0.0, 0.0)))
     }
 
-    /// Every module among `filed`, some of those mapped, within the ground the viewport draws, near
-    /// enough the eye for the room it takes to be told, in the order of their ids.
-    fn told_in_sight<T>(&self, filed: &NodeGrid<T>) -> Vec<NodeId> {
+    /// Those of `mapped`, modules mapped on the ground the viewport draws with the room each takes, near
+    /// enough the eye for that to be told, in the order they are given.
+    fn told_in_sight(&self, mapped: impl Iterator<Item = (NodeId, Rect<Meters>)>) -> Vec<NodeId> {
         let view = self.canvas.view();
         let (told, lens, eye) = (self.canvas.origin(), view.lens(), view.eye());
-        let mut seen: Vec<NodeId> = (filed.within(self.drawn_ground()))
-            .filter(|(_, bounds, _)| {
+        let seen = mapped
+            .filter(|(_, bounds)| {
                 let across = Meters(bounds.size.width.max(bounds.size.height));
                 let reach = lens.shown_within(across).0;
                 let middle = bounds.center();
@@ -2191,10 +2193,8 @@ impl AreaFrame<'_> {
                 let stands = DVec3::new(middle.x, self.canvas.height_at(middle).0, middle.y);
                 f64::from(told.render_point(stands).distance(eye)) <= reach
             })
-            .map(|(id, ..)| *id)
-            .collect();
-        seen.sort_unstable();
-        seen
+            .map(|(id, _)| id);
+        seen.collect()
     }
 
     /// The ground the canvas shows things standing on: what it may show, as far as the viewport

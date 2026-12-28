@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use ui::egui;
 use ui::words;
@@ -20,21 +20,16 @@ use crate::findings::in_names;
 use crate::names::title_of_file;
 use crate::project::{ContentEdit, Project, SceneVersion};
 
-/// What each copy of a scene covers on the map, by its node's pointer: the modules it brings, placed.
-pub(crate) fn copy_bounds(placed: &[PlacedModule]) -> HashMap<String, Rect<Meters>> {
-    let mut out: HashMap<String, Rect<Meters>> = HashMap::new();
-    for placed in placed {
-        if placed.chain.is_empty() {
-            continue;
-        }
-        let Some(bounds) = shapes::laid_bounds(&placed.module) else {
-            continue;
-        };
-        out.entry(placed.origin.to_string())
-            .and_modify(|known| *known = known.union(&bounds))
-            .or_insert(bounds);
-    }
-    out
+/// What a copy of a saved group covers on the map, by the modules `brought` with it: none where none
+/// of them takes room.
+pub(crate) fn covered<'a>(
+    brought: impl IntoIterator<Item = &'a PlacedModule>,
+) -> Option<Rect<Meters>> {
+    let brought = brought
+        .into_iter()
+        .filter(|placed| !placed.chain.is_empty());
+    let bounds = brought.filter_map(|placed| shapes::laid_bounds(&placed.module));
+    bounds.reduce(|covered, bounds| covered.union(&bounds))
 }
 
 /// How many copies of a saved group stand in each area that has any, those inside other saved

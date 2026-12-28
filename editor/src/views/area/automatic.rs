@@ -16,7 +16,7 @@ use ui::egui::{self, Color32, Pos2, Stroke, Ui};
 use ui::{controls, theme};
 
 use super::draw::{self, DrawnChange};
-use super::{AreaFrame, AreaSnapshot, nodes, scene_map};
+use super::{AreaFrame, AreaSnapshot, mapped, nodes};
 use crate::app::Editor;
 use crate::doc::HeldNode;
 
@@ -165,7 +165,7 @@ pub(super) fn prop_under(frame: &AreaFrame, node: &str, screen: Pos2) -> Option<
     let index = frame.placed_at(node).next()? as usize;
     let off = |laid: &LaidAutomatic| {
         let placed = laid.prop.as_ref()?;
-        let height = scene_map::model_height(&frame.content, placed.prop);
+        let height = mapped::model_height(&frame.content, placed.prop);
         let height = height.unwrap_or(Meters(0.0));
         let top = Meters(placed.rise.0 + height.0 * f64::from(placed.scale));
         let stands = [placed.rise, top].map(|up| frame.canvas.lifted(placed.at, up));
@@ -210,7 +210,7 @@ fn strewn_near(
     let scatter = place.scatter.as_ref()?;
     let ground = frame.canvas.to_ground(screen)?;
     let tallest = (scatter.props.iter())
-        .filter_map(|prop| scene_map::model_height(&frame.content, *prop))
+        .filter_map(|prop| mapped::model_height(&frame.content, *prop))
         .map(|height| height.0)
         .fold(0.0, f64::max);
     let ring = f64::from(PROP_RING / frame.canvas.scale().max(f32::EPSILON));
