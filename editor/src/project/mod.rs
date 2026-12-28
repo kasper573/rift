@@ -3023,8 +3023,7 @@ impl PreparedEdit {
 }
 
 /// The most bytes of content a check decodes on the frame: an edit whose check decodes more is taken
-/// at once, and the load after it vouches for it. That much takes a check a millisecond, measured on a
-/// scene, and an act taken back may make two; four times as much took over three.
+/// at once, and the load after it vouches for it.
 const CHECKED_ON_THE_FRAME: usize = 64 << 10;
 
 /// Whether checking `touched` of `files` decodes no more than `budget` bytes of content: what it
