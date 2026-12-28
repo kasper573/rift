@@ -50,6 +50,9 @@ pub struct GroundGrid<T: Value> {
     relief: Relief,
     stored: Arc<Stored<T>>,
     edits: Arc<Edits<T>>,
+    /// Why the file under an edit didn't read as the edit began, so that what else it holds is not
+    /// known: the edit is never written over it.
+    unread: Arc<BTreeMap<TileKey, ContentProblem>>,
     /// Every tile a finer tile of a file or an edit lies under.
     over_said: Arc<HashSet<TileKey>>,
     /// Whole tiles as they finally read, for those who draw the ground a tile at a time.
@@ -189,6 +192,7 @@ impl<T: Value> Clone for GroundGrid<T> {
             relief: self.relief,
             stored: self.stored.clone(),
             edits: self.edits.clone(),
+            unread: self.unread.clone(),
             over_said: self.over_said.clone(),
             cache: self.cache.clone(),
             said: self.said.clone(),
@@ -435,11 +439,13 @@ impl GroundGrid<u8> {
                 }
             }
         }
-        let edits = Arc::make_mut(&mut self.edits);
         let mut keys = Vec::new();
         for (key, (tile, changed)) in written {
             if changed {
-                edits.insert(key, Arc::new(tile));
+                if let Err(problem) = self.base(key) {
+                    Arc::make_mut(&mut self.unread).insert(key, problem);
+                }
+                Arc::make_mut(&mut self.edits).insert(key, Arc::new(tile));
                 keys.push(key);
             }
         }
@@ -463,10 +469,7 @@ impl GroundGrid<u8> {
         let (key, x, y) = self.locate(level, column, row);
         let (tile, _) = written.entry(key).or_insert_with(|| {
             let begun = self.base(key).unwrap_or_else(|problem| {
-                warn!(
-                    "ground tile {} doesn't load, and is set anew: {problem}",
-                    key.name()
-                );
+                warn!("ground tile {} doesn't load: {problem}", key.name());
                 None
             });
             let tile = begun.map_or_else(|| Tile::filled(u8::UNSAID), |tile| (*tile).clone());
@@ -499,6 +502,7 @@ impl<T: Value> GroundGrid<T> {
             relief,
             stored: Arc::new(OrdMap::new()),
             edits: Arc::new(OrdMap::new()),
+            unread: Arc::default(),
             over_said: Arc::new(HashSet::new()),
             cache: Cache::new(&DRAWN, size.top()),
             said: Cache::new(&SAID, size.top()),
@@ -1447,6 +1451,9 @@ impl<T: Value> GroundGrid<T> {
     /// an edit is made into one only once that is asked for, and a file is read here, so one that
     /// doesn't read is told before anything is written.
     pub fn tile_to_write(&self, key: TileKey) -> Result<Option<TileEncode>, ContentProblem> {
+        if let Some(problem) = self.unread.get(&key) {
+            return Err(problem.clone());
+        }
         if let Some(tile) = self.edits.get(&key).cloned() {
             let ground = self.clone();
             return Ok(Some(Box::new(move || {
@@ -3442,15 +3449,9 @@ impl<T: Value> GroundGrid<T> {
         let reach = |last: u32| (last + (1 << level) - 1) >> level;
         let (reach_column, reach_row) = (reach(last_column), reach(last_row));
         let write = |key: TileKey| {
-            let begun = match self.own_of(key) {
-                Ok(begun) => begun,
-                Err(problem) => {
-                    warn!(
-                        "ground tile {} doesn't load, and is set anew: {problem}",
-                        key.name()
-                    );
-                    None
-                }
+            let (begun, unread) = match self.own_of(key) {
+                Ok(begun) => (begun, None),
+                Err(problem) => (None, Some(problem)),
             };
             let finer = level > 0 && self.says_under(key);
             let origin = (key.column << TILE_SHIFT, key.row << TILE_SHIFT);
@@ -3496,12 +3497,12 @@ impl<T: Value> GroundGrid<T> {
                     (tile, set)
                 }
             };
-            (key, tile, set)
+            (key, tile, set, unread)
         };
         let few = within.is_some_and(|(first, last)| {
             (last.0 - first.0 + 1) as usize * ((last.1 - first.1 + 1) as usize) < SHARED_OUT
         });
-        let written: Vec<(TileKey, Tile<T>, SaidInTile<T>)> = if few {
+        let written: Vec<TileWritten<T>> = if few {
             keys.into_iter().map(write).collect()
         } else {
             keys.into_par_iter().map(write).collect()
@@ -3509,7 +3510,10 @@ impl<T: Value> GroundGrid<T> {
         let top = self.top();
         let edits = Arc::make_mut(&mut self.edits);
         let mut written_keys = Vec::with_capacity(written.len());
-        for (key, tile, set) in written {
+        for (key, tile, set, unread) in written {
+            if let Some(problem) = unread {
+                Arc::make_mut(&mut self.unread).insert(key, problem);
+            }
             edits.insert(key, Arc::new(tile));
             written_keys.push(key);
             // Only what no finer tile says was set, so what the tile says with those is set alike.
@@ -3688,10 +3692,7 @@ impl<T: Value> GroundGrid<T> {
                     Ok(Some(base)) => (*base).clone(),
                     Ok(None) => Tile::filled(T::UNSAID),
                     Err(problem) => {
-                        warn!(
-                            "ground tile {} doesn't load, and is set anew: {problem}",
-                            key.name()
-                        );
+                        Arc::make_mut(&mut self.unread).insert(key, problem);
                         Tile::filled(T::UNSAID)
                     }
                 };
@@ -4019,6 +4020,9 @@ pub type HeldTiles = Vec<Arc<dyn Any + Send + Sync>>;
 /// Values a tile comes to say, each at its `(column, row)` within the tile.
 type SaidInTile<T> = Vec<(u32, u32, T)>;
 
+/// A tile written, the values it came to say, and why the file it was begun over doesn't read.
+type TileWritten<T> = (TileKey, Tile<T>, SaidInTile<T>, Option<ContentProblem>);
+
 /// The tiles decoded from files, by their type, file and its version, while any ground holds them.
 static DECODED: LazyLock<Mutex<HashMap<DecodedKey, Weak<dyn Any + Send + Sync>>>> =
     LazyLock::new(Mutex::default);
@@ -4090,6 +4094,7 @@ impl<T: Value> WeakGround<T> {
             relief: self.relief,
             stored: self.stored.upgrade()?,
             edits: self.edits.upgrade()?,
+            unread: Arc::default(),
             over_said: self.over_said.upgrade()?,
             cache: self.cache.upgrade()?,
             said: self.said.upgrade()?,

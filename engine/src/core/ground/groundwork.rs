@@ -363,7 +363,7 @@ impl<'a> TilePoints<'a> {
 /// One piece of groundwork readied to shape tiles.
 enum Work {
     Level(Levelled),
-    Grade(Graded),
+    Grade(Arc<Graded>),
     Bed(Arc<Channel>),
 }
 
@@ -386,14 +386,14 @@ impl Work {
                 width,
                 shoulder,
                 steepest,
-            } => Work::Grade(Graded {
+            } => Work::Grade(Arc::new(Graded {
                 line: Line::of(path.iter().map(|at| DVec2::new(at.x, at.y))),
                 half: width.0 / 2.0,
                 shoulder: shoulder.0.clamp(0.0, GROUNDWORK_REACH.0),
                 rises: rise_of(*steepest),
                 files: files.clone(),
                 profile: OnceLock::new(),
-            }),
+            })),
             Groundwork::Bed {
                 path,
                 bank,

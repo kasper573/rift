@@ -1459,9 +1459,10 @@ fn a_file_that_goes_while_the_game_loads_is_told_of() {
 }
 
 /// A tile of the ground that no longer reads once its area is loaded is told as the area is written
-/// over ground of another size: never taken for one the area keeps no more.
+/// over ground of another size, or with some of that tile painted: never taken for one the area keeps
+/// no more, nor written with the rest of what it held gone.
 #[test]
-fn a_tile_that_no_longer_reads_is_told_as_its_area_is_resized() {
+fn a_tile_that_no_longer_reads_is_told_as_its_ground_is_written() {
     let of_side = |side: u32| GroundSize {
         width: side,
         height: side,
@@ -1491,8 +1492,27 @@ fn a_tile_that_no_longer_reads_is_told_as_its_area_is_resized() {
     .unwrap_or_else(|report| panic!("{report}"));
     let reader = FolderReader::new(game.registry(), folder.clone());
     let moor = content.by_path::<AreaDef>(&path("area", "moor"));
-    let resized = moor.expect("the moor").get(&content).resized(of_side(48));
+    let moor = moor.expect("the moor").get(&content);
+    let resized = moor.resized(of_side(48));
     folder.left.store(0, Relaxed);
+    type Paint = fn(&mut PaintMap);
+    let painted = |paint: Paint| {
+        let mut painted = moor.clone();
+        paint(&mut painted.paint);
+        painted.ground_files_changed(moor, &path("area", "moor"))
+    };
+    let strokes: [(&str, Paint); 2] = [
+        ("a block", |paint| {
+            paint.put_block(0, (0, 0), 4, 4, |_, _| Some(2))
+        }),
+        ("a point", |paint| paint.set(0, 0, 2)),
+    ];
+    for (stroke, paint) in strokes {
+        match painted(paint) {
+            Ok(_) => panic!("{stroke} is written over all the tile held"),
+            Err(error) => assert!(error.to_string().contains(&tile), "{stroke}: {error}"),
+        }
+    }
     match reader.write(&path("area", "moor"), &resized) {
         Ok(written) => panic!("written, less {:?}", written.removed),
         Err(error) => assert!(error.to_string().contains(&tile), "{error}"),
