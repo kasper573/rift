@@ -326,7 +326,8 @@ impl Cast {
                 continue;
             };
             let pointer = &*placed.origin;
-            if frame.flags.hidden(pointer) {
+            let now = frame.since_pictured(pointer);
+            if now.is_some_and(|now| frame.flags.hidden(&now)) {
                 continue;
             }
             stocking.insert(pointer);

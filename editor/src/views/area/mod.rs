@@ -65,7 +65,7 @@ pub use reuse::SaveForReuseDialog;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -104,7 +104,7 @@ use self::overlays::{
     overlay_soundscape_reach, overlay_walk,
 };
 use self::render_sync::StagePick;
-use self::scene_map::{Footing, SceneMap};
+use self::scene_map::{Footing, Mark, SceneMap};
 use self::show::ShowTick;
 use self::sky_marks::SkyMarks;
 use self::viewport::{Ghost, PicturedOf, Request, StrokeTerrain, Viewports};
@@ -114,8 +114,8 @@ use crate::keymap::EditorKey;
 use crate::names::Naming;
 use crate::project::history::PickedPiece;
 use crate::project::{
-    AreaCameraState, FilesStep, PicturedScene, Project, RowSelection, SceneShown, SceneVersion,
-    ScenesShown,
+    AreaCameraState, FilesStep, NodesSince, PicturedScene, Project, RowSelection, SceneShown,
+    SceneVersion, ScenesShown,
 };
 use crate::shown;
 use crate::tabs::EditorPage;
@@ -1259,6 +1259,8 @@ pub struct SnapshotParts {
     pub picture: Arc<Picture>,
     /// The version of its scene the picture shows, where it is known.
     pictured_in: Option<SceneVersion>,
+    /// What leads from the scene the picture shows to this one, and back.
+    since_pictured: Arc<[NodesSince; 2]>,
     /// The bundle's scene as its files read now, its ids those of `reader`, with its version.
     pub doc: Arc<SceneDoc>,
     version: SceneVersion,
@@ -1702,17 +1704,37 @@ impl AreaSnapshot {
         self.names.called(path)
     }
 
+    /// Where this has the node the scene pictured has at `pointer`.
+    pub(crate) fn since_pictured(&self, pointer: &str) -> Option<String> {
+        let [since, _] = &*self.since_pictured;
+        since.place(pointer)
+    }
+
+    /// The places among the modules of the picture of those that are or are brought by the node at
+    /// `pointer`, which the scene it shows may have elsewhere.
+    pub(crate) fn placed_at(&self, pointer: &str) -> Range<u32> {
+        let [_, back] = &*self.since_pictured;
+        let pictured = back.place(pointer);
+        pictured.map_or(0..0, |pointer| self.area().placed_by(&pointer))
+    }
+
     /// The building at `pointer` as it stands.
     pub(crate) fn stood(&self, pointer: &str) -> Option<&AreaBuilding> {
         let area = self.area();
-        let mut placed = area.placed_by(pointer);
-        placed.find_map(|placed| area.building(area.key_of(placed)?.into()))
+        self.placed_at(pointer)
+            .find_map(|placed| area.building(area.key_of(placed)?.into()))
     }
 
     /// The modules of the picture that are or are brought by the node at `pointer`.
     fn placed_by(&self, pointer: &str) -> impl Iterator<Item = &PlacedModule> {
-        let placed = self.area().placed_by(pointer);
+        let placed = self.placed_at(pointer);
         placed.map(|placed| &self.picture.placed[placed as usize])
+    }
+
+    /// What the copy of a saved group at `pointer` covers on the ground, as the picture shows it.
+    pub(crate) fn covered_by(&self, pointer: &str) -> Option<Rect<Meters>> {
+        let [_, back] = &*self.since_pictured;
+        self.copy_bounds.get(&back.place(pointer)?).copied()
     }
 
     pub fn module_bounds(&self, pointer: &str) -> Option<Rect<Meters>> {
@@ -1722,7 +1744,7 @@ impl AreaSnapshot {
     /// Where `module`, one of the bundle's own, takes room on the map.
     pub(crate) fn bounds_of(&self, module: DocModule) -> Option<Rect<Meters>> {
         let placed = match module.module {
-            AreaModule::Group(_) => self.copy_bounds.get(module.pointer).copied(),
+            AreaModule::Group(_) => self.covered_by(module.pointer),
             _ => None,
         };
         shapes::bounds(module.module, placed)
@@ -1732,7 +1754,7 @@ impl AreaSnapshot {
     /// holds it, or worked out for one that is another than the picture shows.
     fn footing(&self, module: DocModule) -> Option<Arc<Footing>> {
         let bounds = self.bounds_of(module)?;
-        let mapped = self.map.mark_of(&self.doc, module);
+        let mapped = self.mark_of(module);
         let footing = mapped
             .map(|mark| mark.footing.clone())
             .filter(|footing| footing.bounds == bounds);
@@ -1854,11 +1876,19 @@ impl AreaSnapshot {
             .map(|(module, _)| module.pointer.to_owned())
     }
 
-    /// The module of the scene mapped that is known there as `id`, where it is in this one still: a
-    /// scene edited since it was pictured keeps its nodes in other places.
+    /// The mark of `module` of the scene, where it is the very module that was mapped.
+    fn mark_of(&self, module: DocModule) -> Option<&Mark> {
+        let [_, back] = &*self.since_pictured;
+        let mapped = self.map.doc().module_at(&back.place(module.pointer)?)?;
+        std::ptr::eq(mapped.module, module.module)
+            .then(|| self.map.mark(mapped.id))
+            .flatten()
+    }
+
+    /// The module of the scene mapped that is known there as `id`, where it lies in this one as it did.
     fn here(&self, id: NodeId) -> Option<DocModule<'_>> {
         let mapped = self.map.doc();
-        let now = self.doc.doc_module(self.doc.counterpart(mapped, id)?)?;
+        let now = (self.doc).module_at(&self.since_pictured(mapped.pointer(id)?)?)?;
         let was = mapped.module(id)?;
         let is_there = std::ptr::eq(was, now.module)
             || (was.kind() == now.module.kind()
@@ -2019,9 +2049,20 @@ impl SnapshotParts {
             Some(drawn) => drawn.flags.clone(),
             None => Arc::new(SceneFlags::of(doc.nodes(), &flagged.hidden)),
         };
+        let since_pictured = [
+            (scene.version, Some(version)),
+            (Some(version), scene.version),
+        ];
+        let since_pictured = since_pictured.map(|(was, now)| {
+            let led = editor.project.as_ref().zip(was.zip(now));
+            led.map_or(NodesSince::Unknown, |(project, (was, now))| {
+                project.nodes_between(was, now)
+            })
+        });
         SnapshotParts {
             made: brush::next_revision(),
             flagged,
+            since_pictured: Arc::new(since_pictured),
             pictured: scene.pictured,
             pictured_in: scene.version,
             picture: scene.picture.clone(),

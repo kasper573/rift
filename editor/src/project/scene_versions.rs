@@ -15,7 +15,7 @@ use super::files::FileStamp;
 use super::scene_files::scene_file;
 use super::{Project, ProjectFiles};
 use crate::doc::ops::NodePath;
-use crate::doc::{NodeTold, NodesChanged, NodesMatched};
+use crate::doc::{NodeTold, NodesChanged, NodesMatched, path_of, pointer_of};
 use crate::pools::{PooledWork, drop_in_background};
 
 /// A version of a scene: a scene taken back to what it was is of the version it was of.
@@ -49,6 +49,16 @@ impl NodesSince {
         };
         led.iter()
             .try_fold(path.to_vec(), |path, led| led.follow(&path))
+    }
+
+    /// Where the node that stood at `pointer` stands after it: none where it is gone, or where that isn't
+    /// told yet.
+    pub fn place(&self, pointer: &str) -> Option<String> {
+        match self {
+            NodesSince::Same => Some(pointer.to_owned()),
+            NodesSince::Unknown => None,
+            NodesSince::Changed(_) => Some(pointer_of(&self.follow(&path_of(pointer)?)?)),
+        }
     }
 }
 

@@ -1206,12 +1206,12 @@ fn module_inspector(
                     .and_then(|id| Some((id, engine::systems::area::loaded(content, id)?)))
                     .map(|(id, built)| (engine::systems::area::placed(content, id), built))
             });
-            fog_extras(
-                ui,
-                &cx.project.work,
-                built.map(|(id, built)| (id, &**built)),
-                node,
-            );
+            let version = cx.project.files.scene_version(bundle);
+            let there = version.zip(cx.project.scene_in_hand(bundle));
+            let there =
+                there.and_then(|(now, there)| cx.project.nodes_between(now, there).place(node));
+            let built = built.map(|(placed, built)| (placed, &**built));
+            fog_extras(ui, &cx.project.work, built, there.as_deref());
         }
     };
     if framed {
@@ -1567,10 +1567,16 @@ fn side_names(outline: &[engine::core::math::Pos<Meters>]) -> Vec<String> {
         .collect()
 }
 
-/// What the fields of the fog of the place at `node` leave unsaid: how high its top stands over the
-/// ground it lies on in the area as it is built, and how many banks the picture draws of those the area lays.
-fn fog_extras(ui: &mut Ui, work: &Work, built: Option<(&[PlacedModule], &Area)>, node: &str) {
-    let laid = built.and_then(|(placed, built)| {
+/// What the fields of the fog of a place leave unsaid: how high its top stands over the ground it lies
+/// on in the area as it is `built`, which has the place at `node`, and how many banks the
+/// picture draws of those the area lays.
+fn fog_extras(
+    ui: &mut Ui,
+    work: &Work,
+    built: Option<(&[PlacedModule], &Area)>,
+    node: Option<&str>,
+) {
+    let laid = built.zip(node).and_then(|((placed, built), node)| {
         let bank = placed.iter().find_map(|placed| match &placed.module {
             LaidModule::Fog(bank) if *placed.origin == *node => Some(bank),
             _ => None,

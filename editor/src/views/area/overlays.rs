@@ -924,7 +924,7 @@ fn lay_held(laid: &mut MarksLaid, frame: &AreaFrame, asked: &Asked) {
         }
         let color = washed(module, held.selected);
         let is_marked = || {
-            let mark = frame.map.mark_of(&frame.doc, node);
+            let mark = frame.mark_of(node);
             shown_unasked(module) && mark.is_some_and(|mark| mark.shown)
         };
         if !on_ground && (held.selected || !is_marked()) {

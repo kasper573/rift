@@ -144,15 +144,6 @@ impl SceneDoc {
         Arc::ptr_eq(&self.index, &other.index)
     }
 
-    /// The node here that lies where `id` does in `other`.
-    pub fn counterpart(&self, other: &SceneDoc, id: NodeId) -> Option<NodeId> {
-        if self.bundle.same_scene(&other.bundle) {
-            let generation = self.index.generation;
-            return Some(NodeId { generation, ..id });
-        }
-        self.id(other.pointer(id)?)
-    }
-
     /// The nodes changed since the scene read as `was` does, where an edit of that left this one.
     pub fn since(&self, was: &SceneDoc) -> Option<&NodesChanged> {
         let (from, nodes) = self.held.since.as_ref()?;

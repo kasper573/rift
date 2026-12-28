@@ -72,7 +72,8 @@ pub fn cut_off(editor: &Editor, bundle: &str, size: GroundSize) -> Vec<String> {
         } else {
             covered(scene.nodes(), &content, area, &reader)
         };
-        Some(outside(size, scene.nodes(), &copies, (&content, &reader)))
+        let copies = |copy: &str| copies.get(copy).copied();
+        Some(outside(size, scene.nodes(), copies, (&content, &reader)))
     };
     found().unwrap_or_default()
 }
@@ -101,7 +102,7 @@ pub(super) fn draw_cut(
         6.0,
     ));
     let read = (&frame.content, frame.reader.as_ref());
-    let count = outside(size, frame.nodes(), &frame.copy_bounds, read).len();
+    let count = outside(size, frame.nodes(), |copy| frame.covered_by(copy), read).len();
     let things = if count == 1 { "thing" } else { "things" };
     let words = format!("Cuts off {count} {things}");
     (frame.labels).chip(frame.canvas.to_screen(corner), words, Color32::WHITE);
@@ -149,11 +150,12 @@ fn covered(
         .collect()
 }
 
-/// Which nodes of `scene` don't lie wholly on ground of `size`, its copies covering `copies`.
+/// Which nodes of `scene` don't lie wholly on ground of `size`, a copy in it covering what `copies`
+/// gives.
 fn outside(
     size: GroundSize,
     scene: &[SceneNode],
-    copies: &HashMap<String, Rect<Meters>>,
+    copies: impl Fn(&str) -> Option<Rect<Meters>>,
     (content, reader): (&Content, &FolderReader),
 ) -> Vec<String> {
     let ground = size.bounds();
@@ -161,7 +163,7 @@ fn outside(
         .into_iter()
         .filter(|SceneModule { pointer, module }| {
             let bounds = footprint(content, reader, module)
-                .or_else(|| shapes::bounds(module, copies.get(pointer).copied()));
+                .or_else(|| shapes::bounds(module, copies(pointer)));
             bounds.is_some_and(|bounds| !holds(ground, bounds))
         })
         .map(|module| module.pointer)

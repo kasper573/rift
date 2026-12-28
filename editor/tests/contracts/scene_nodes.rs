@@ -2060,6 +2060,52 @@ fn a_prop_of_a_fence_or_a_scatter_is_left_out_and_put_back() {
     }
 }
 
+/// What a scatter strews is made things of its own before the picture has caught up with what was done
+/// to the scene last: those it strews, though the picture has another where it lies now.
+#[test]
+fn a_scatter_is_made_the_things_it_strews_while_the_picture_catches_up() {
+    let corners = [(20.0, 20.0), (30.0, 20.0), (30.0, 30.0), (20.0, 30.0)];
+    let outline: Vec<Value> = (corners.iter())
+        .map(|(x, y)| json!({ "x": x, "y": y }))
+        .collect();
+    let strewn = |prop: &str| {
+        json!({
+            "type": "place",
+            "outlines": [outline],
+            "scatter": { "props": [path("prop", prop)], "per_square_meter": 0.2 },
+        })
+    };
+    let game = town()
+        .prop("rail", box_footprint(0.5, 0.5))
+        .edit_scene(support::AREA, |scene| {
+            *scene = json!([strewn("barrel"), strewn("rail")]);
+        });
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    support::shown(&mut editor, &area());
+    let removed = nodes::change_scene(&mut editor, &area(), |scene| {
+        nodes::restructure(scene, |tree| tree.remove(&["/0".to_owned()]));
+        Some("barrels taken away".to_owned())
+    });
+    assert!(removed, "{}", support::told(&editor));
+    let shown = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area shows");
+    run_action(
+        &mut editor,
+        &shown,
+        AreaAction::MakeSeparate("/0".to_owned()),
+    );
+    let project = support::settled(&mut editor);
+    let content = project.content.clone().expect("it loads");
+    let laid = nodes::modules(&support::scene(&editor, &area()));
+    let props: BTreeSet<&str> = (laid.iter())
+        .filter_map(|laid| match &laid.module {
+            AreaModule::Thing(thing) => Some(thing.prop?.path(&content)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(props, BTreeSet::from([path("prop", "rail").as_str()]));
+}
+
 /// The stage stays inside its house and on the room picked there, whatever else of the scene goes,
 /// comes back or goes again.
 #[test]

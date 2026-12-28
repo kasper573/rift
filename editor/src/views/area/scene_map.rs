@@ -194,14 +194,6 @@ impl SceneMap {
     pub(super) fn mark(&self, id: NodeId) -> Option<&Mark> {
         self.marks.get(id).map(|(_, _, mark)| mark)
     }
-
-    /// The mark of `module` of `doc`, where it is the very module that was mapped.
-    pub(super) fn mark_of(&self, doc: &SceneDoc, module: DocModule) -> Option<&Mark> {
-        let id = self.doc.counterpart(doc, module.id)?;
-        std::ptr::eq(self.doc.module(id)?, module.module)
-            .then(|| self.mark(id))
-            .flatten()
-    }
 }
 
 /// What a map before holds that the next may go on holding.

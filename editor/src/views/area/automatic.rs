@@ -162,7 +162,7 @@ pub(super) fn under(frame: &AreaFrame, screen: Pos2) -> Option<Worked> {
 /// be told apart the line itself is what a click takes, and of those strewn over a place the
 /// nearest.
 pub(super) fn prop_under(frame: &AreaFrame, node: &str, screen: Pos2) -> Option<Worked> {
-    let index = frame.area().placed_by(node).next()? as usize;
+    let index = frame.placed_at(node).next()? as usize;
     let off = |laid: &LaidAutomatic| {
         let placed = laid.prop.as_ref()?;
         let height = scene_map::model_height(&frame.content, placed.prop);
@@ -322,7 +322,7 @@ pub(super) fn delete(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) 
 /// Turns the scatter at `node` into the things it strews, each a placed thing of its own in a
 /// group of the scatter's name, as one step.
 pub(super) fn make_separate(editor: &mut Editor, frame: &AreaSnapshot, node: &str) -> bool {
-    let Some(index) = frame.area().placed_by(node).next() else {
+    let Some(index) = frame.placed_at(node).next() else {
         return false;
     };
     let Some(bounds) = frame.module_bounds(node) else {
