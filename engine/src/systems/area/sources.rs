@@ -5,25 +5,31 @@ use rayon::prelude::*;
 
 use super::automatic::{AutomaticPiece, LaidAutomatic};
 use super::carve::Carvings;
-use super::prop::PropLight;
+use super::kinds::KINDS;
+use super::laid_scene::{AreaModules, ModuleKey};
 use super::shaped::Ground;
-use super::standing::{Area, LiquidAfoot, objects};
-use super::{
-    Flattened, LaidFog, LaidModule, PointLightDef, PropId, PropPlacement, PropStance, SafeGround,
-    SnapSurfaces, StrewClearing, automatic, laid, prop, reads, scenery, storey, walk,
+use super::standing::{Area, Areas, LiquidAfoot, SceneToStand, Stood};
+use super::stood_things::{
+    CutSource, Source, StoodHouse, StoodLight, StoodModule, StoodObject, StoodUpon, StoodWorks,
 };
-use crate::core::carve::Opening;
+use super::{
+    Flattened, LaidFog, LaidModule, PointLightDef, PropId, PropPlacement, SafeGround, SnapSurfaces,
+    StrewClearing, automatic, laid, prop, scenery, storey, walk,
+};
 use crate::core::chunk::Chunk;
 use crate::core::content::Content;
 use crate::core::ground::{LaidGround, TILE_SIDE};
 use crate::core::math::{Pos, Rect, Size};
+use crate::core::parts::{GivenToParts, PartSet};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{MeterSize, Meters, Storey};
 use crate::core::work::OffFrame;
 use crate::systems::GameSettings;
 use crate::systems::area::stand::Stands;
-use crate::systems::build::{BuiltPiece, BuiltPieces, DoorLeaf, LaidOn, LaidProp, LaidWork};
+use crate::systems::build::{
+    BuiltPiece, BuiltPieces, DoorLeaf, LaidFault, LaidOn, LaidProp, LaidWork,
+};
 use crate::systems::movement::Bodies;
 use crate::systems::population::ThickPopulation;
 use crate::systems::region::{RegionDef, Regions};
@@ -73,17 +79,59 @@ pub(super) fn region_defs(modules: &[Flattened]) -> Vec<&RegionDef> {
         .collect()
 }
 
-/// The area a ground and its flattened modules make: where it walks, flies, is safe and sounds,
-/// what stands and shines on it. With it, the problems of too much standing or shining there.
+/// The area `scene` makes on `ground`: where it walks, flies, is safe and sounds, what stands and
+/// shines on it, `was` its parts as it stood before.
 pub(super) fn build_area(
     content: &Content,
     ground: &Ground,
     bodies: Bodies,
-    modules: &[Flattened],
-    (mut decks, regions): (laid::LaidDecks, Arc<Regions>),
+    scene: SceneToStand,
+    (was, regions): (Option<&PartSet<AreaModules>>, Arc<Regions>),
     off: &OffFrame,
-) -> Area {
+) -> Stood {
+    let SceneToStand {
+        modules,
+        keys,
+        edits,
+    } = scene;
+    let mut decks = laid::LaidDecks::of(content, ground, &modules, off);
     let (heights, liquid) = (ground.heights.whole(off), ground.liquid.whole(off));
+    let on = LaidOn {
+        content,
+        heights,
+        liquid,
+        stood: &decks.stood,
+        max_slope: ground.steepest_walk,
+    };
+    let (mut works, laid_automatic) = works_of(&on, &modules, &decks);
+    let stood_works = works.iter_mut().map(|(index, work)| {
+        let props = std::mem::take(&mut work.props);
+        (keys[*index], props)
+    });
+    let kept = content.without_built::<Areas>();
+    let given = GivenToParts::default()
+        .with(Arc::new(StoodWorks(stood_works.collect())))
+        .with(Arc::new(StoodUpon {
+            content: kept.clone(),
+            files: (ground.under.as_ref())
+                .map_or(&ground.heights, |under| &under.files)
+                .clone(),
+            floored: ground.built_on().clone(),
+            heights: ground.heights.clone(),
+            liquid: ground.liquid.clone(),
+            decks: decks.stood.clone(),
+        }));
+    let parts = PartSet::standing(&KINDS, was, edits, (&kept, given), off);
+    let stands = parts.every::<StoodModule>();
+    let faults = stands.iter().enumerate();
+    let faults = faults.filter_map(|(index, (_, stood))| Some((index, stood.fault.clone()?)));
+    let faults: Vec<(usize, LaidFault)> = faults.collect();
+    let modules: Vec<Flattened> = (modules.into_iter().zip(stands))
+        .map(|(laid, (_, stood))| Flattened {
+            module: stood.stands.module.clone(),
+            ..laid
+        })
+        .collect();
     let mut modules_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
     let mut spawners: Vec<(u32, Stocked)> = Vec::new();
     let mut populations: Vec<ThickPopulation> = Vec::new();
@@ -129,18 +177,11 @@ pub(super) fn build_area(
             _ => None,
         })
         .collect();
-    let stood: Vec<PropPlacement> = objects(modules)
-        .filter_map(|(_, object)| object.standing())
+    let stood: Vec<PropPlacement> = (parts.every::<StoodObject>().into_iter())
+        .map(|(_, object)| object.placed.clone())
         .collect();
     let stands = Stands::of(content, &ground.terrains);
-    let on = LaidOn {
-        content,
-        heights,
-        liquid,
-        stood: &decks.stood,
-        max_slope: ground.steepest_walk,
-    };
-    let ways = laid::LaidWays::of(content, modules);
+    let ways = laid::LaidWays::of(content, &modules);
     let cleared: Vec<Vec<Pos<Meters>>> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
@@ -171,22 +212,22 @@ pub(super) fn build_area(
         cleared,
     );
     strew_clearing.leave_out(grown_left_out(ground, &stands, &strew_clearing));
-    let mut prop_sources: Vec<LaidModule> = Vec::new();
-    let mut prop_origins: Vec<String> = Vec::new();
-    // The module that brings each prop source, by its place among the placed modules.
-    let mut brought_by: Vec<u32> = Vec::new();
-    let mut lights: Vec<PointLightDef> = Vec::new();
-    let mut lit_by: Vec<u32> = Vec::new();
-    let mut built: Vec<(u32, BuiltPiece)> = Vec::new();
-    // The storey of its building each prop set in a wall is of, by its place among the sources.
-    let mut set_in_walls: HashMap<usize, Housed> = HashMap::default();
+    let places: HashMap<ModuleKey, u32> = keys.iter().copied().zip(0..).collect();
+    let sources = parts.every::<Source>();
+    // Where the sources of each module start, by its place among the placed modules.
+    let mut sources_from: HashMap<u32, u32> = HashMap::with_capacity(sources.len());
+    let mut brought_by: Vec<u32> = Vec::with_capacity(sources.len());
     let mut door_leaves: HashMap<u32, DoorLeaf> = HashMap::default();
+    for (nth, (key, source)) in (0u32..).zip(&sources) {
+        let by = places[&key.node];
+        sources_from.entry(by).or_insert(nth);
+        brought_by.push(by);
+        door_leaves.extend(source.door.clone().map(|door| (nth, door)));
+    }
+    let origin_of = |by: &u32| modules[*by as usize].origin.clone();
+    let mut built: Vec<(u32, BuiltPiece)> = Vec::new();
     let mut laid_blocks: Vec<Vec<Pos<Meters>>> = Vec::new();
     let mut laid_faults = std::mem::take(&mut decks.faults);
-    let mut laid_automatic: Vec<(u32, LaidAutomatic)> = Vec::new();
-    // The props cut to fit where they are laid, each by its place among the prop sources.
-    let mut cut_to_fit: Vec<(u32, PropId, Opening)> = Vec::new();
-    let mut groundless: HashSet<u32> = HashSet::new();
     let mut over_ground = storey::StoreysLaid {
         footsteps: std::mem::take(&mut decks.floor_steps),
         ..Default::default()
@@ -205,61 +246,12 @@ pub(super) fn build_area(
             .blocks
             .extend(wells.map(|well| (floor.storey, well)));
     }
-    let nth_ways: Vec<usize> = modules
-        .iter()
-        .scan(0, |ways, placed| {
-            let nth = *ways;
-            *ways += usize::from(matches!(placed.module, LaidModule::Way(_)));
-            Some(nth)
-        })
-        .collect();
-    // Laid side by side, as each reads the ground it lies on and works out what of it nothing
-    // read before.
-    let works: Vec<Option<LaidWork>> = modules
-        .par_iter()
-        .enumerate()
-        .map(|(index, placed)| {
-            laid::lay(
-                &on,
-                (index, &placed.module),
-                (&ways, &decks, nth_ways[index]),
-            )
-        })
-        .collect();
-    for ((index, placed), work) in modules.iter().enumerate().zip(works) {
-        if let Some(mut work) = work {
-            let (worked_out, mut props): (Vec<LaidProp>, Vec<LaidProp>) =
-                work.props.into_iter().partition(|laid| laid.worked_out);
-            let worked_out = automatic::left_out(
-                placed.module.left_out(),
-                AutomaticPiece::Prop,
-                worked_out,
-                |laid| laid.placed.at,
-            );
-            let laid_by = index as u32;
-            laid_automatic.extend(
-                (worked_out.iter())
-                    .map(|laid| (laid_by, LaidAutomatic::prop(laid.placed.clone())))
-                    .chain(work.automatic.drain(..).map(|laid| (laid_by, laid))),
-            );
-            props.extend(worked_out);
-            work.props = props;
-            let source = prop_sources.len() as u32;
-            prop_sources.push(placed.module.clone());
-            prop_origins.push(placed.origin.clone());
-            brought_by.push(index as u32);
+    let mut works = works.into_iter().peekable();
+    for (index, placed) in modules.iter().enumerate() {
+        let work = works.next_if(|(of, _)| *of == index);
+        if let Some((_, work)) = work {
+            let source = sources_from[&(index as u32)];
             built.extend(work.pieces.into_iter().map(|piece| (source, piece)));
-            for laid in work.props {
-                if let Some(cut) = laid.cut {
-                    cut_to_fit.push((prop_sources.len() as u32, laid.placed.prop, cut));
-                }
-                if !laid.takes_ground {
-                    groundless.insert(prop_sources.len() as u32);
-                }
-                prop_sources.push(LaidModule::Prop(laid.placed));
-                prop_origins.push(placed.origin.clone());
-                brought_by.push(index as u32);
-            }
             match &placed.module {
                 LaidModule::Floor(floor) if !floor.storey.is_ground() => over_ground
                     .blocks
@@ -273,158 +265,57 @@ pub(super) fn build_area(
                     .extend(storey::sight_walls(&on, run, &ways.gaps_in(&run.points)));
             }
         }
-        match &placed.module {
-            LaidModule::Prop(_) | LaidModule::Strewn(_) => {
-                prop_sources.push(placed.module.clone());
-                prop_origins.push(placed.origin.clone());
-                brought_by.push(index as u32);
-            }
-            LaidModule::Building(building) => {
-                let source = prop_sources.len() as u32;
-                prop_sources.push(placed.module.clone());
-                prop_origins.push(placed.origin.clone());
-                brought_by.push(index as u32);
-                let foot = building.foot(ground.built_on().whole(off));
-                let nth = over_ground.buildings.len() as u32;
-                let stood = building.stand(content, foot, nth, |at| Meters(on.under(at)));
-                laid_blocks.extend(building.blocks(content, 0));
-                for above in 1..building.storeys.len() {
-                    let blocks = building.blocks(content, above).into_iter();
-                    over_ground
-                        .blocks
-                        .extend(blocks.map(|block| (Storey(above as u8), block)));
-                }
-                over_ground.buildings.push(storey::AreaBuilding::of(
-                    content,
-                    (index as u32, building),
-                    foot,
-                ));
+        let house = parts.brought::<StoodHouse>(keys[index]).first();
+        if let (LaidModule::Building(building), Some(house)) = (&placed.module, house) {
+            laid_blocks.extend(building.blocks(content, 0));
+            for above in 1..building.storeys.len() {
+                let blocks = building.blocks(content, above).into_iter();
                 over_ground
-                    .doors
-                    .extend(building.timed_doors(content, foot));
-                built.extend(stood.pieces.into_iter().map(|piece| (source, piece)));
-                for opening in stood.openings {
-                    if opening.passes.bodies() || opening.passes.bodies_when().is_some() {
-                        door_leaves.insert(
-                            prop_sources.len() as u32,
-                            DoorLeaf {
-                                storey: Storey(opening.housed.storey()),
-                                when: opening.passes.bodies_when().cloned(),
-                            },
-                        );
-                    }
-                    set_in_walls.insert(prop_sources.len(), opening.housed);
-                    prop_sources.push(LaidModule::Prop(opening.placed));
-                    prop_origins.push(placed.origin.clone());
-                    brought_by.push(index as u32);
-                }
-                for (housed, length) in stood.lengths {
-                    set_in_walls.insert(prop_sources.len(), housed);
-                    prop_sources.push(LaidModule::Prop(length));
-                    prop_origins.push(placed.origin.clone());
-                    brought_by.push(index as u32);
-                }
+                    .blocks
+                    .extend(blocks.map(|block| (Storey(above as u8), block)));
             }
-            LaidModule::Light(light) => {
-                lights.push(light.clone());
-                lit_by.push(index as u32);
-            }
-            _ => {}
-        }
-    }
-    let mut sounding: Vec<PropPlacement> = Vec::new();
-    let mut carry = |placed: &PropPlacement, light: Option<&PropLight>, by: u32| {
-        let kind = placed.prop.get(content);
-        if let Some(light) = light {
-            let over = match kind.stands {
-                PropStance::Afloat => liquid.depth_at(heights, placed.at),
-                PropStance::Ground | PropStance::Snap => decks
+            let of = (index as u32, building);
+            over_ground
+                .buildings
+                .push(storey::AreaBuilding::of(content, of, house.foot));
+            over_ground
+                .doors
+                .extend(building.timed_doors(content, house.foot));
+            let source = sources_from[&(index as u32)];
+            built.extend(
+                house
                     .stood
-                    .deck_at(placed.at)
-                    .map_or(Meters(0.0), |(_, deck)| {
-                        deck.height_at(placed.at) - heights.height_at(placed.at)
-                    }),
-            };
-            lights.push(light.carried(placed, Meters(over.0 + placed.rise.0)));
-            lit_by.push(by);
-        }
-        if kind.sound.is_some() {
-            sounding.push(placed.clone());
-        }
-    };
-    for (module, &by) in prop_sources.iter().zip(&brought_by) {
-        let LaidModule::Prop(placed) = module else {
-            continue;
-        };
-        let brought = &modules[by as usize];
-        let light = match &brought.module {
-            LaidModule::Prop(_) => brought.light.as_ref(),
-            _ => placed.prop.get(content).light.as_ref(),
-        };
-        carry(placed, light, by);
-    }
-    // One there only for some shines and sounds for them alone, where their client shows it.
-    for (index, object) in objects(modules) {
-        if let Some(placed) = object.standing() {
-            carry(&placed, modules[index as usize].light.as_ref(), index);
+                    .pieces
+                    .iter()
+                    .map(|piece| (source, piece.clone())),
+            );
         }
     }
-    let sourced_props: Vec<(u32, &PropPlacement)> = prop_sources
-        .iter()
-        .enumerate()
-        .filter_map(|(source, module)| match module {
-            LaidModule::Prop(prop) => Some((source as u32, prop)),
-            _ => None,
-        })
+    let mut shining = parts.every::<StoodLight>();
+    shining.sort_by_key(|(_, light)| light.from);
+    let lit_by: Vec<u32> = (shining.iter()).map(|(key, _)| places[&key.node]).collect();
+    let lights: Vec<PointLightDef> = (shining.iter()).map(|(_, lit)| lit.light.clone()).collect();
+    let sounding: Vec<PropPlacement> = (sources.iter())
+        .filter_map(|(_, source)| source.placed())
+        .chain(&stood)
+        .filter(|placed| placed.prop.get(content).sound.is_some())
+        .cloned()
         .collect();
-    let snap_surfaces = SnapSurfaces::of(
-        content,
-        sourced_props
-            .iter()
-            .map(|(_, placed)| *placed)
-            .chain(&stood),
-        decks.stood.clone(),
-    );
-    let mut carvings = Carvings::of(content, sourced_props.iter().copied(), |placed| {
-        snap_surfaces.stand((heights, liquid), placed).foot
-    });
-    for (source, prop, cut) in cut_to_fit {
-        carvings.cut(source, prop, cut);
-    }
-    let footprints = walk::footprints(
-        content,
-        sourced_props
-            .iter()
-            .filter(|(source, _)| !groundless.contains(source))
-            .map(|(source, placed)| (Some(*source), *placed))
-            .chain(stood.iter().map(|placed| (None, placed))),
-        &carvings,
-    );
-    let mut footprint_index = SpatialIndex::new(prop::FOOTPRINT_CELL);
-    footprint_index.refile(
-        footprints
-            .iter()
-            .map(|obstacle| Rect::from_points(obstacle.outline.iter().copied())),
-    );
+    let carved = parts.every::<CutSource>();
+    let carvings = Carvings::of(carved.iter().map(|(key, cut)| {
+        let nth = sources_from[&places[&key.node]] + cut.nth as u32;
+        let placed = sources[nth as usize].1.placed();
+        (nth, placed.expect("a wall cut is a prop").prop, &cut.carved)
+    }));
     let mut laid_block_index = SpatialIndex::new(prop::FOOTPRINT_CELL);
     laid_block_index.refile(
         laid_blocks
             .iter()
             .map(|outline| Rect::from_points(outline.iter().copied())),
     );
-    let prop_housing: Arc<[Housed]> = prop_sources
-        .iter()
-        .enumerate()
-        .map(
-            |(source, module)| match (set_in_walls.get(&source), module) {
-                (Some(housed), _) => *housed,
-                (None, LaidModule::Prop(placed)) => {
-                    reads::housing(&decks.stood, heights, (placed.at, placed.rise))
-                }
-                (None, _) => Housed::NOWHERE,
-            },
-        )
-        .collect();
+    let prop_housing: Arc<[Housed]> = sources.iter().map(|(_, source)| source.housed).collect();
+    let prop_sources: Vec<LaidModule> = sources.iter().map(|(_, source)| source.module()).collect();
+    let prop_origins: Vec<String> = brought_by.iter().map(origin_of).collect();
     let acts = |prop: PropId| {
         let def = prop.get(content);
         !def.effects.is_empty() || def.ripples.is_some()
@@ -448,9 +339,7 @@ pub(super) fn build_area(
             acting.into_iter().map(|placed| (placed, origin.clone()))
         })
         .unzip();
-    let light_origins = (lit_by.iter())
-        .map(|by| modules[*by as usize].origin.clone())
-        .collect();
+    let light_origins = lit_by.iter().map(origin_of).collect();
     let strewn_reach = prop_sources
         .iter()
         .filter_map(|module| match module {
@@ -482,7 +371,8 @@ pub(super) fn build_area(
         strew_clearing.clone(),
         ground.size.meters().bounds(),
     ));
-    Area {
+    let snap_surfaces = parts.field::<SnapSurfaces>().clone();
+    let area = Area {
         warps: Vec::new(),
         size: ground.size.meters(),
         max_slope: ground.steepest_walk,
@@ -536,8 +426,6 @@ pub(super) fn build_area(
             !liquid.gives.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
         }),
         carvings: Arc::new(carvings),
-        footprints,
-        footprint_index,
         strewn_reach: Meters(strewn_reach),
         stood,
         stands,
@@ -560,7 +448,7 @@ pub(super) fn build_area(
         door_leaves: Arc::new(door_leaves),
         acting,
         acting_origins,
-        fields: walk::WalkFields::empty(walk::draughts(content, modules)),
+        fields: walk::WalkFields::empty(walk::draughts(content, &modules)),
         // A game whose settings didn't load is only told what is wrong with it.
         walk_cap: content
             .try_built::<GameSettings>()
@@ -569,5 +457,63 @@ pub(super) fn build_area(
         spawners,
         spawner_index,
         populations,
+        parts,
+    };
+    Stood {
+        area,
+        placed: modules,
+        faults,
     }
+}
+
+/// What the works of a scene lay, each with its module's place among the scene's modules.
+type Works = Vec<(usize, LaidWork)>;
+
+/// What every one of `modules` that lays something by itself lays on the ground of `on`, without the
+/// pieces it says to leave out, and each piece it worked out, with its module's place.
+fn works_of(
+    on: &LaidOn,
+    modules: &[Flattened],
+    decks: &laid::LaidDecks,
+) -> (Works, Vec<(u32, LaidAutomatic)>) {
+    let ways = laid::LaidWays::of(on.content, modules);
+    let nth_ways: Vec<usize> = modules
+        .iter()
+        .scan(0, |ways, placed| {
+            let nth = *ways;
+            *ways += usize::from(matches!(placed.module, LaidModule::Way(_)));
+            Some(nth)
+        })
+        .collect();
+    // Laid side by side, as each reads the ground it lies on and works out what of it nothing
+    // read before.
+    let laid = modules.par_iter().enumerate();
+    let mut works: Works = laid
+        .filter_map(|(index, placed)| {
+            let of = (&ways, decks, nth_ways[index]);
+            Some((index, laid::lay(on, (index, &placed.module), of)?))
+        })
+        .collect();
+    let mut automatic = Vec::new();
+    for (index, work) in &mut works {
+        let props = std::mem::take(&mut work.props);
+        let (worked_out, mut props): (Vec<LaidProp>, Vec<LaidProp>) =
+            props.into_iter().partition(|laid| laid.worked_out);
+        let worked_out = automatic::left_out(
+            modules[*index].module.left_out(),
+            AutomaticPiece::Prop,
+            worked_out,
+            |laid| laid.placed.at,
+        );
+        let of_props = (worked_out.iter()).map(|laid| LaidAutomatic::prop(laid.placed.clone()));
+        let by = *index as u32;
+        automatic.extend(
+            of_props
+                .chain(work.automatic.drain(..))
+                .map(|laid| (by, laid)),
+        );
+        props.extend(worked_out);
+        work.props = props;
+    }
+    (works, automatic)
 }

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::group::Flattened;
 use super::scenery::expand::SceneryChunk;
+use super::stood_things::TakenGround;
 use super::{Area, AreaDef, Areas, UnderLaid, standing};
 use crate::core::content::{BuiltOfRows, Content, pieces_of};
 use crate::core::math::{Pos, Rect};
@@ -113,10 +114,8 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         laid_faults,
         liquids_act,
         carvings,
-        footprints,
-        // Where each of `laid_blocks`, `footprints` and `spawners` is found.
+        // Where each of `laid_blocks` and `spawners` is found.
         laid_block_index: _,
-        footprint_index: _,
         spawner_index: _,
         strewn_reach,
         // Told by where they let a body walk.
@@ -126,6 +125,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         spawners,
         populations,
         warps,
+        parts,
     } = area;
     let bounds: Rect<Meters> = size.bounds();
     let spots: Vec<Pos<Meters>> = (0..READ_ALONG)
@@ -169,6 +169,9 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
     });
     let grown: Vec<_> = SceneryChunk::all(bounds)
         .map(|chunk| area.grown_in(chunk).to_vec())
+        .collect();
+    let footprints: Vec<_> = (parts.every::<TakenGround>().iter())
+        .map(|(_, taken)| &taken.0)
         .collect();
     let modules: BTreeMap<_, _> = modules_by_chunk.iter().collect();
     let steps = (underfoot, wading, deck_steps);

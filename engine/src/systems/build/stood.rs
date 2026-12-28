@@ -861,8 +861,22 @@ pub struct StoodBuilding {
     pub lengths: Vec<(Housed, PropPlacement)>,
 }
 
+impl StoodBuilding {
+    /// Whether `other` is built alike, on the same spot.
+    pub fn stands_as(&self, other: &StoodBuilding) -> bool {
+        let pieces = self.pieces.iter().zip(&other.pieces);
+        self.pieces.len() == other.pieces.len()
+            && pieces
+                .clone()
+                .all(|(piece, other)| piece.stands_as(other) && piece.housed == other.housed)
+            && self.openings == other.openings
+            && self.lengths == other.lengths
+    }
+}
+
 /// A prop set in a building's wall where it stands, with the storey whose wall it is set in and
 /// what passes through it.
+#[derive(PartialEq)]
 pub struct StoodOpening {
     pub housed: Housed,
     pub placed: PropPlacement,

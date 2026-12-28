@@ -116,7 +116,7 @@ impl LaidProp {
 }
 
 /// What is wrong with something laid: the field of its module at fault, and what the rule is.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LaidFault {
     pub field: &'static str,
     pub rule: &'static str,

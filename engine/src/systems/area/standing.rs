@@ -7,12 +7,14 @@ use super::area_def::AreaDef;
 use super::automatic::LaidAutomatic;
 use super::budget::BudgetCounts;
 use super::carve::Carvings;
+use super::laid_scene::{self, AreaModules, LaidScene, ModuleKey};
 use super::shaped::{AreaBefore, Ground, UnderLaid, read_side_by_side};
 use super::sources::{build_area, region_defs};
+use super::stood_things::TakenGround;
 use super::{
     AreaId, AreaLight, AreaWalk, Flattened, LaidFog, LaidModule, LaidSoundscape, ObjectDef, Place,
     PointLightDef, PropId, PropPlacement, SafeGround, SnapSurfaces, StrewClearing, TerrainId,
-    WalkLayer, WalksHeld, WeatherDef, group, scenery, storey, walk, warp,
+    WalkLayer, WalksHeld, WeatherDef, scenery, storey, walk, warp,
 };
 use crate::core::aged::AgedHold;
 use crate::core::audio::playback::SfxId;
@@ -24,6 +26,7 @@ use crate::core::ground::{
     PaintMap, RainMap, SAMPLES_PER_METER, StoodOn, UpperFloor, WarmthMap,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
+use crate::core::parts::{NodeEdits, PartSet};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::script::Scripts;
 use crate::core::spatial::SpatialIndex;
@@ -61,99 +64,116 @@ impl Areas {
     }
 }
 
-/// An area as it last stood, and what it is yet to stand as where the content has come to say
-/// otherwise since.
+/// An area as the content lays it, and as it last stood.
 #[derive(Default)]
 pub(super) struct AreaStanding {
+    pub(super) laid: Option<Arc<LaidScene>>,
     pub(super) stood: Option<Arc<StandingArea>>,
-    pub(super) behind: Option<AreaBehind>,
-}
-
-/// An area the content says otherwise of than it stands.
-pub(super) struct AreaBehind {
-    /// The modules of its scene as the content lays them, before they stand on its ground.
-    pub(super) flattened: Vec<Flattened>,
-    /// The content it last stood in, none where it never did.
-    pub(super) stood_in: Option<Content>,
 }
 
 /// What an area's scene lays, standing on its ground, and the area it makes: none of one that
 /// can't be built.
-#[derive(Default)]
 pub(super) struct StandingArea {
+    pub(super) laid: Arc<LaidScene>,
     pub(super) placed: Vec<Flattened>,
     pub(super) area: Option<Arc<Area>>,
 }
 
 impl AreaStanding {
-    pub(super) fn of(stands: StandingArea) -> Arc<AreaStanding> {
-        Arc::new(AreaStanding {
-            stood: Some(Arc::new(stands)),
-            behind: None,
-        })
-    }
-
-    /// The area the content comes to lay as `flattened`, where `last` is how it stood in `was`.
+    /// The area as `content` comes to lay it by `def`, where it may have stood as `last`.
     pub(super) fn after(
-        was: &Content,
         last: Option<&AreaStanding>,
-        flattened: Vec<Flattened>,
+        (content, def): (&Content, &AreaDef),
+        off: &OffFrame,
     ) -> AreaStanding {
-        let stood = last.and_then(|last| last.stood.clone());
-        let stood_in = last.and_then(|last| last.last_stood(was));
+        let was = last.and_then(|last| last.laid.as_deref());
         AreaStanding {
-            behind: Some(AreaBehind {
-                flattened,
-                stood_in: stood_in.map(|(content, _)| content.clone()),
-            }),
-            stood,
+            laid: Some(Arc::new(LaidScene::of(content, def, was, off))),
+            stood: last.and_then(|last| last.stood.clone()),
         }
     }
 
-    /// How the area last stood and the content it stood in, where this is how it stands in
-    /// `content`.
-    pub(super) fn last_stood<'a>(
-        &'a self,
-        content: &'a Content,
-    ) -> Option<(&'a Content, &'a StandingArea)> {
-        let stood_in = match &self.behind {
-            Some(behind) => behind.stood_in.as_ref()?,
-            None => content,
-        };
-        Some((stood_in, self.stood.as_ref()?))
+    /// The area standing just as it is laid.
+    pub(super) fn of(stands: StandingArea) -> AreaStanding {
+        AreaStanding {
+            laid: Some(stands.laid.clone()),
+            stood: Some(Arc::new(stands)),
+        }
+    }
+
+    /// How the content lays the area where it doesn't stand so yet.
+    pub(super) fn behind(&self) -> Option<&Arc<LaidScene>> {
+        let stood = self.stood.as_ref().map(|stood| &stood.laid);
+        let laid = self.laid.as_ref()?;
+        stood
+            .is_none_or(|stood| !Arc::ptr_eq(stood, laid))
+            .then_some(laid)
     }
 
     /// The area at `id` standing as `content` says, worked out from how it last stood.
-    pub(super) fn again(
-        &self,
-        content: &Content,
-        id: AreaId,
-        off: &OffFrame,
-    ) -> Option<Arc<AreaStanding>> {
-        let behind = self.behind.as_ref()?;
-        let before = self
-            .last_stood(content)
-            .and_then(|(earlier, last)| AreaBefore::of(earlier, id.path(content), last));
-        let stood = (content.table::<AreaDef>().get(id)).and_then(|def| {
-            stand_on_ground(content, def, behind.flattened.clone(), before.as_ref(), off)
+    fn again(&self, content: &Content, id: AreaId, off: &OffFrame) -> Option<AreaStanding> {
+        let laid = self.behind()?;
+        let last = self.stood.as_deref();
+        let before = last.and_then(|last| AreaBefore::of(id.path(content), last));
+        let def = content.table::<AreaDef>().get(id);
+        let stood = def.and_then(|def| {
+            let scene = SceneToStand::of(laid, before.as_ref().and(last));
+            stand_on_ground(content, def, scene, before.as_ref(), off)
         });
-        let stands = match stood {
-            Some((mut area, placed)) => {
+        let (placed, area) = match stood {
+            Some(Stood {
+                mut area, placed, ..
+            }) => {
                 if let Some(scripts) = content.try_built::<Scripts>() {
                     area.warps = warp::warps_of(scripts, id, &placed);
                 }
-                StandingArea {
-                    placed,
-                    area: Some(Arc::new(area)),
-                }
+                (placed, Some(Arc::new(area)))
             }
-            None => StandingArea {
-                placed: behind.flattened.clone(),
-                area: None,
-            },
+            None => (laid.modules.clone(), None),
         };
-        Some(AreaStanding::of(stands))
+        Some(AreaStanding::of(StandingArea {
+            laid: laid.clone(),
+            placed,
+            area,
+        }))
     }
+}
+
+/// The modules of a scene about to stand.
+pub(super) struct SceneToStand {
+    pub(super) modules: Vec<Flattened>,
+    /// What each of them goes by.
+    pub(super) keys: Vec<ModuleKey>,
+    /// What leads to them from those that stood before.
+    pub(super) edits: NodeEdits<AreaModules>,
+}
+
+impl SceneToStand {
+    pub(super) fn of(laid: &LaidScene, before: Option<&StandingArea>) -> SceneToStand {
+        SceneToStand {
+            modules: laid.modules.clone(),
+            keys: laid.keys.clone(),
+            edits: laid.edits_since(before.map(|before| &*before.laid)),
+        }
+    }
+
+    /// `modules` as a scene that stands once, to be looked at.
+    pub(super) fn once(modules: Vec<Flattened>) -> SceneToStand {
+        let edits = laid_scene::all_laid(&modules);
+        SceneToStand {
+            keys: edits.stand.iter().map(|(key, ..)| *key).collect(),
+            modules,
+            edits,
+        }
+    }
+}
+
+/// An area that stands, the modules it stands of, and what each asks for that isn't there, by its
+/// place among them.
+pub(super) struct Stood {
+    pub(super) area: Area,
+    pub(super) placed: Vec<Flattened>,
+    pub(super) faults: Vec<(usize, LaidFault)>,
 }
 
 pub(super) fn standing(content: &Content, area: AreaId) -> Option<&Arc<AreaStanding>> {
@@ -169,20 +189,20 @@ pub fn behind(content: &Content) -> impl Iterator<Item = AreaId> {
 /// `content` with those of `areas` that are behind standing as it says.
 pub fn standing_again(content: &Content, areas: &[AreaId], off: &OffFrame) -> Content {
     let again = |&id: &AreaId| Some((id, standing(content, id)?.again(content, id, off)?));
-    let stood: Vec<(AreaId, Arc<AreaStanding>)> = areas.par_iter().filter_map(again).collect();
+    let stood: Vec<(AreaId, AreaStanding)> = areas.par_iter().filter_map(again).collect();
     if stood.is_empty() {
         return content.clone();
     }
     let mut areas = content.built::<Areas>().clone();
     for (id, standing) in stood {
-        areas.0[id.index()] = standing;
+        areas.0[id.index()] = Arc::new(standing);
     }
     content.with_built(areas)
 }
 
 /// Whether `area` is yet to stand as `content` has it.
 pub fn is_behind(content: &Content, area: AreaId) -> bool {
-    standing(content, area).is_some_and(|standing| standing.behind.is_some())
+    standing(content, area).is_some_and(|standing| standing.behind().is_some())
 }
 
 /// The modules of the scene of `area` as `content` lays them, whether or not they stand so yet: what
@@ -191,8 +211,8 @@ pub fn laid(content: &Content, area: AreaId) -> &[Flattened] {
     let Some(standing) = standing(content, area) else {
         return &[];
     };
-    match &standing.behind {
-        Some(behind) => &behind.flattened,
+    match standing.behind() {
+        Some(laid) => &laid.modules,
         None => placed(content, area),
     }
 }
@@ -268,7 +288,7 @@ pub(super) fn warping_among<'m>(
 
 /// A part of a prop's footprint where it stands, with the placement it came from: its model's
 /// top then says how high it stands over any spot of it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Obstacle {
     pub outline: Vec<Pos<Meters>>,
     pub placed: PropPlacement,
@@ -412,10 +432,6 @@ pub struct Area {
     pub(super) liquids_act: bool,
     /// The walls the gates set into them cut, in their models and on the ground.
     pub carvings: Arc<Carvings>,
-    /// The footprints of the props placed one by one and of those its objects stand as.
-    pub(super) footprints: Vec<Obstacle>,
-    /// The footprints by the ground they cover, so a tile's mesh takes in only those reaching it.
-    pub(super) footprint_index: SpatialIndex,
     /// The farthest a scattered prop's footprint reaches from where it stands.
     pub(super) strewn_reach: Meters,
     pub(super) fields: walk::WalkFields,
@@ -433,6 +449,8 @@ pub struct Area {
     pub(super) populations: Vec<ThickPopulation>,
     /// Its warps, as its scripts say once the game has loaded.
     pub warps: Vec<warp::WarpObject>,
+    /// All of it that is worked out a module at a time.
+    pub parts: PartSet<AreaModules>,
 }
 
 impl Area {
@@ -639,9 +657,8 @@ impl Area {
                         placed: placed.clone(),
                     })
             });
-        self.footprint_index
-            .within(rect)
-            .map(|footprint| self.footprints[footprint].clone())
+        (self.parts.near::<TakenGround>(rect).into_iter())
+            .map(|(_, taken)| taken.0.clone())
             .chain(scattered)
             .collect()
     }
@@ -816,131 +833,121 @@ pub fn shared(content: &Content, area: AreaId) -> &Arc<Area> {
     loaded(content, area).unwrap_or_else(|| panic!("area {} failed to load", area.path(content)))
 }
 
-/// The modules the scene of `def` lays with the nodes `keep` keeps, each dressed as it stands.
-pub(super) fn flattened_scene(
-    content: &Content,
-    def: &AreaDef,
-    keep: &dyn Fn(&[&str]) -> bool,
-) -> Vec<Flattened> {
-    let terrains = def.terrains.in_order();
-    let onto = def.flattened_onto(&terrains);
-    let mut flattening = group::flatten_kept(content, &def.scene, onto, keep, &mut Vec::new());
-    flattening.dress(content, def.light.sun.map(|sun| sun.azimuth));
-    flattening.modules
-}
-
-/// The area `modules`, flattened from the scene of `def`, make on its ground, and the modules as
-/// they stand there.
+/// The area `scene`, laid from that of `def`, makes on its ground.
 pub(super) fn stand_on_ground(
     content: &Content,
     def: &AreaDef,
-    mut modules: Vec<Flattened>,
+    mut scene: SceneToStand,
     before: Option<&AreaBefore>,
     off: &OffFrame,
-) -> Option<(Area, Vec<Flattened>)> {
-    stand_from_ground(def.heights.whole(off), &mut modules);
-    let laid = modules.iter().map(|placed| &placed.module);
+) -> Option<Stood> {
+    stand_from_ground(def.heights.whole(off), &mut scene.modules);
+    let laid = scene.modules.iter().map(|placed| &placed.module);
     let ground = def.ground(content, laid, before, off);
-    stand(content, &ground, modules, before, off)
+    stand(content, &ground, scene, before, off)
 }
 
-/// The area `modules` make on `ground`, and the modules as they stand on it, where the area may
-/// have stood `before`.
+/// The area `scene` makes on `ground`, where the area may have stood `before`.
 pub(super) fn stand(
     content: &Content,
     ground: &Ground,
-    mut modules: Vec<Flattened>,
+    scene: SceneToStand,
     before: Option<&AreaBefore>,
     off: &OffFrame,
-) -> Option<(Area, Vec<Flattened>)> {
-    let decks = super::laid::LaidDecks::of(content, ground, &modules, off);
-    stand_on_storeys(ground, &decks.stood, &mut modules, off);
-    let defs = region_defs(&modules);
+) -> Option<Stood> {
+    let defs = region_defs(&scene.modules);
     let regions = (before.and_then(|before| before.regions(&defs)))
         .unwrap_or_else(|| Arc::new(Regions::of(&defs).0));
+    stand_in_regions(content, ground, scene, regions, before, off)
+}
+
+/// As [`stand`], the scene's regions being `regions`.
+pub(super) fn stand_in_regions(
+    content: &Content,
+    ground: &Ground,
+    scene: SceneToStand,
+    regions: Arc<Regions>,
+    before: Option<&AreaBefore>,
+    off: &OffFrame,
+) -> Option<Stood> {
     let bodies = Bodies::of(content)?;
-    let area = build_area(content, ground, bodies, &modules, (decks, regions), off);
+    let was = before.map(|before| &before.area.parts);
+    let stood = build_area(content, ground, bodies, scene, (was, regions), off);
     if let Some(before) = before {
-        before.lends_grown(content, &area);
+        before.lends_grown(content, &stood.area);
     }
-    Some((area, modules))
+    Some(stood)
 }
 
 /// Lays what copies of saved groups bring at the heights their files give, which count from the
 /// ground of `heights` under the foot of the copy.
 pub(super) fn stand_from_ground(heights: HeightReads<'_>, modules: &mut [Flattened]) {
     for placed in modules {
-        let Some(foot) = placed.foot else {
-            continue;
-        };
-        let under = || heights.height_at(foot);
-        match &mut placed.module {
-            LaidModule::Floor(floor) => floor.height = floor.height + under(),
-            LaidModule::Building(building) => {
-                building.base = building.base.map(|base| base + under());
-            }
-            _ => {}
-        }
+        from_foot(heights, placed);
     }
 }
 
-/// Stands each thing of `modules` that names a floor over the ground on that floor, telling of
-/// each that names one no floor lies on where it stands.
-pub(super) fn stand_on_storeys(
-    ground: &Ground,
-    stood: &StoodOn,
-    modules: &mut [Flattened],
-    off: &OffFrame,
-) -> Vec<(usize, LaidFault)> {
-    let heights = ground.heights.whole(off);
-    let mut faults = Vec::new();
-    for (index, placed) in modules.iter_mut().enumerate() {
-        let (Some(stands), Some(at)) = (placed.stands, placed.module.anchor()) else {
-            continue;
-        };
-        let deck = stood.deck_at(at).map(|(_, deck)| deck.height_at(at));
-        let over = if stands.storey.is_ground() {
-            stands.lift
-        } else {
-            let lying: Vec<&UpperFloor> = stood
-                .floors_within(Rect::from_points([at]))
-                .filter(|floor| inside_outline(&floor.outline, at))
-                .collect();
-            let Some(floor) = lying.iter().find(|floor| floor.storey == stands.storey) else {
-                let mut storeys: Vec<String> = std::iter::once(Storey::GROUND)
-                    .chain(lying.iter().map(|floor| floor.storey))
-                    .map(|storey| storey.number().to_string())
-                    .collect();
-                storeys.dedup();
-                let has = match storeys.split_last() {
-                    Some((last, rest)) if !rest.is_empty() => {
-                        format!("{} and {last}", rest.join(", "))
-                    }
-                    _ => storeys.concat(),
-                };
-                faults.push((
-                    index,
-                    LaidFault {
-                        field: "/storey",
-                        rule: "no such floor",
-                        found: format!("no storey {} there", stands.storey.number()),
-                        expected: format!("a storey that lies there: {has}"),
-                    },
-                ));
-                continue;
-            };
-            let under = deck.unwrap_or_else(|| heights.height_at(at));
-            Meters(floor.height.0 + stands.lift.0 - under.0)
-        };
-        match &mut placed.module {
-            LaidModule::Prop(prop) => prop.rise = over,
-            LaidModule::Object(object) => object.rise = over,
-            LaidModule::Light(light) => {
-                let raised = deck.map_or(0.0, |deck| deck.0 - heights.height_at(at).0);
-                light.height = Meters(light.height.0 + over.0 - stands.lift.0 + raised);
-            }
-            _ => {}
+/// As [`stand_from_ground`], of `placed` alone.
+pub(super) fn from_foot(heights: HeightReads<'_>, placed: &mut Flattened) {
+    let Some(foot) = placed.foot else {
+        return;
+    };
+    let under = || heights.height_at(foot);
+    match &mut placed.module {
+        LaidModule::Floor(floor) => floor.height = floor.height + under(),
+        LaidModule::Building(building) => {
+            building.base = building.base.map(|base| base + under());
         }
+        _ => {}
     }
-    faults
+}
+
+/// Stands `placed` on the floor it names, if it names one, over the ground of `heights`: what is
+/// wrong where no such floor lies there.
+pub(super) fn on_storey(
+    heights: HeightReads<'_>,
+    stood: &StoodOn,
+    placed: &mut Flattened,
+) -> Option<LaidFault> {
+    let (stands, at) = (placed.stands?, placed.module.anchor()?);
+    let deck = stood.deck_at(at).map(|(_, deck)| deck.height_at(at));
+    let over = if stands.storey.is_ground() {
+        stands.lift
+    } else {
+        let lying: Vec<&UpperFloor> = stood
+            .floors_within(Rect::from_points([at]))
+            .filter(|floor| inside_outline(&floor.outline, at))
+            .collect();
+        let Some(floor) = lying.iter().find(|floor| floor.storey == stands.storey) else {
+            let mut storeys: Vec<String> = std::iter::once(Storey::GROUND)
+                .chain(lying.iter().map(|floor| floor.storey))
+                .map(|storey| storey.number().to_string())
+                .collect();
+            storeys.dedup();
+            let has = match storeys.split_last() {
+                Some((last, rest)) if !rest.is_empty() => {
+                    format!("{} and {last}", rest.join(", "))
+                }
+                _ => storeys.concat(),
+            };
+            return Some(LaidFault {
+                field: "/storey",
+                rule: "no such floor",
+                found: format!("no storey {} there", stands.storey.number()),
+                expected: format!("a storey that lies there: {has}"),
+            });
+        };
+        let under = deck.unwrap_or_else(|| heights.height_at(at));
+        Meters(floor.height.0 + stands.lift.0 - under.0)
+    };
+    match &mut placed.module {
+        LaidModule::Prop(prop) => prop.rise = over,
+        LaidModule::Object(object) => object.rise = over,
+        LaidModule::Light(light) => {
+            let raised = deck.map_or(0.0, |deck| deck.0 - heights.height_at(at).0);
+            light.height = Meters(light.height.0 + over.0 - stands.lift.0 + raised);
+        }
+        _ => {}
+    }
+    None
 }

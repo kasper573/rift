@@ -10,30 +10,35 @@ use super::checks::{
     check_terrains, module_pointer,
 };
 use super::group::{FlattenAt, FlattenError, SceneOf};
+use super::laid_scene::LaidScene;
 use super::recheck::{AreasRechecked, Rechecked};
 use super::scene::scene_file;
 use super::shaped::AreaBefore;
 use super::skies::{check_modules, follow_things};
-use super::sources::{build_area, region_defs};
+use super::sources::region_defs;
 use super::standing::{
-    AreaBehind, AreaStanding, Areas, StandingArea, flattened_scene, loaded, placed,
-    stand_from_ground, stand_on_storeys, standing,
+    AreaStanding, Areas, SceneToStand, StandingArea, Stood, loaded, placed, stand_from_ground,
+    stand_in_regions, standing,
 };
-use super::{AreaId, Flattened, GroupDef, GroupId, LaidModule, group, laid, warp};
+use super::{AreaId, Flattened, GroupDef, GroupId, LaidModule, group, warp};
 use crate::core::content::{Content, ContentProblem, Loading, RowCheck, fields_file};
 use crate::core::ground::{TILE_SIDE, TileAt};
 use crate::core::math::Pos;
 use crate::core::script::Scripts;
 use crate::core::work::{OffFrame, wait_for};
 use crate::systems::area::sky::SkyTable;
-use crate::systems::movement::Bodies;
 use crate::systems::npc::NpcDef;
 use crate::systems::region;
 use crate::systems::region::{RegionDef, RegionFault, Regions};
 
 pub(super) fn flatten_all(loading: &mut Loading) {
+    wait_for(|off| flatten_all_off(loading, off));
+}
+
+fn flatten_all_off(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
-    let mut placed: Vec<Vec<Flattened>> = content.table::<AreaDef>().by_id(|_| Vec::new());
+    let unstood = content.without_built::<Areas>();
+    let mut areas: Vec<Arc<AreaStanding>> = content.table::<AreaDef>().by_id(|_| Arc::default());
     // What is wrong in a group's file is told there once, however many copies there are of it.
     let mut told: BTreeSet<(String, String)> = BTreeSet::new();
     let mut tell = |loading: &mut Loading, (file, pointer): (String, String), problem| {
@@ -64,14 +69,14 @@ pub(super) fn flatten_all(loading: &mut Loading) {
             loading.fail(id);
             continue;
         }
-        let mut errors = Vec::new();
-        let terrains = def.terrains.in_order();
-        let onto = def.flattened_onto(&terrains);
-        let mut flattening = group::flatten(&content, &def.scene, onto, &mut errors);
-        let noon = def.light.sun.map(|sun| sun.azimuth);
-        flattening.dress(&content, noon);
+        let was = loading.earlier().and_then(|earlier| {
+            let was = earlier.by_path::<AreaDef>(id.path(&content))?;
+            standing(earlier, was)?.laid.as_deref()
+        });
+        let scene = LaidScene::of(&unstood, def, was, off);
+        let (mut errors, refused) = scene.faults();
         let mut parts: HashMap<Option<TileAt>, usize> = HashMap::new();
-        for placed in &flattening.modules {
+        for placed in &scene.modules {
             let tile = placed.module.anchor().map(|at| def.size.tile_at(at));
             *parts.entry(tile).or_insert(0) += 1;
         }
@@ -94,41 +99,39 @@ pub(super) fn flatten_all(loading: &mut Loading) {
                 ),
             });
         }
-        let lays_a_failed_group = (flattening.groups.iter()).any(|group| !loaded.contains(group));
+        let lays_a_failed_group = scene.groups().any(|group| !loaded.contains(&group));
         if !errors.is_empty() || lays_a_failed_group {
             loading.fail(id);
         }
-        for error in errors.into_iter().chain(flattening.refused) {
+        for error in errors.into_iter().chain(refused) {
             tell(
                 loading,
                 error.at.site(&content, SceneOf::Area(id)),
                 error.problem,
             );
         }
-        placed[id.index()] = flattening.modules;
-    }
-    let standing = placed.into_iter().map(|flattened| {
-        Arc::new(AreaStanding {
+        areas[id.index()] = Arc::new(AreaStanding {
+            laid: Some(Arc::new(scene)),
             stood: None,
-            behind: Some(AreaBehind {
-                flattened,
-                stood_in: None,
-            }),
-        })
-    });
-    loading.built(Areas(standing.collect()));
+        });
+    }
+    loading.built(Areas(areas));
 }
 
 /// Lays the scene of every area that may differ as it is to stand, the others standing as they do.
 pub(super) fn stand_again(loading: &mut Loading) {
+    wait_for(|off| lay_again(loading, off));
+}
+
+fn lay_again(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
+    let unstood = content.without_built::<Areas>();
     let differing: HashSet<AreaId> = loading
         .rows_past::<AreaDef, NpcDef>(&content)
         .into_iter()
         .map(|(id, _)| id)
         .collect();
     let stood = &content.built::<Areas>().0;
-    let was = loading.followed().unwrap_or(&content);
     let areas = content.table::<AreaDef>();
     let rows: Vec<(AreaId, &AreaDef)> = areas.iter().collect();
     let laid_anew = |(id, def): (AreaId, &AreaDef)| {
@@ -136,9 +139,8 @@ pub(super) fn stand_again(loading: &mut Loading) {
         if last.is_some() && !differing.contains(&id) {
             return None;
         }
-        let flattened = flattened_scene(&content, def, &|_| true);
-        let last = last.map(Arc::as_ref);
-        Some((id, Arc::new(AreaStanding::after(was, last, flattened))))
+        let laid = AreaStanding::after(last.map(Arc::as_ref), (&unstood, def), off);
+        Some((id, Arc::new(laid)))
     };
     let laid: HashMap<AreaId, Arc<AreaStanding>> =
         rows.into_par_iter().filter_map(laid_anew).collect();
@@ -155,58 +157,58 @@ fn build_all_off(loading: &mut Loading, off: &OffFrame) {
     let earlier = loading.earlier().cloned();
     // An area that can't be built still places what its scene lays, which the rules about what
     // an area holds judge it by.
-    let mut areas: Vec<StandingArea> = content.table::<AreaDef>().by_id(|id| StandingArea {
-        placed: laid(&content, id).to_vec(),
-        area: None,
-    });
+    let mut areas: Vec<Arc<AreaStanding>> = content.built::<Areas>().0.clone();
     let mut rechecked: Vec<Rechecked> = areas.iter().map(|_| Rechecked::Whole).collect();
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
-    let bodies = Bodies::of(&content);
     let mut sky = SkyTable::default();
     for (id, def) in loading.rows::<AreaDef>(&content) {
-        let mut modules = std::mem::take(&mut areas[id.index()].placed);
-        stand_from_ground(def.heights.whole(off), &mut modules);
-        let laid = check_modules(&content, SceneOf::Area(id), &modules, &mut sky);
-        for (file, error) in laid {
+        let path = id.path(&content);
+        let Some(laid) = areas[id.index()].laid.clone() else {
+            continue;
+        };
+        let last = earlier.as_ref().and_then(|earlier| {
+            let was = standing(earlier, earlier.by_path::<AreaDef>(path)?)?;
+            was.stood.as_deref()
+        });
+        let before = last.and_then(|last| AreaBefore::of(path, last));
+        let mut scene = SceneToStand::of(&laid, before.as_ref().and(last));
+        stand_from_ground(def.heights.whole(off), &mut scene.modules);
+        let modules = &scene.modules;
+        let found = check_modules(&content, SceneOf::Area(id), modules, &mut sky);
+        for (file, error) in found {
             if reported.insert((file.clone(), error.pointer.clone())) {
                 loading.json_error(&file, &error.pointer, error.problem);
             }
         }
-        let defs = region_defs(&modules);
+        let defs = region_defs(modules);
         let regions = match regions_passed_earlier(loading, &content, id, &defs) {
             Some(regions) => regions,
             None => {
                 let (regions, faults) = Regions::of(&defs);
-                report_region_faults(&content, id, &modules, faults, loading);
+                report_region_faults(&content, id, modules, faults, loading);
                 Arc::new(regions)
             }
         };
-        let Some(bodies) = bodies else {
-            areas[id.index()].placed = self::laid(&content, id).to_vec();
+        let lies = modules.iter().map(|placed| &placed.module);
+        let ground = def.ground(&content, lies, before.as_ref(), off);
+        let mut check = RowCheck::default();
+        check_bounds(&content, ground.size, modules, &mut check);
+        let stood = stand_in_regions(&content, &ground, scene, regions, before.as_ref(), off);
+        let Some(Stood {
+            mut area,
+            placed: modules,
+            faults,
+        }) = stood
+        else {
             continue;
         };
-        let before = earlier.as_ref().and_then(|earlier| {
-            let path = id.path(&content);
-            let was = standing(earlier, earlier.by_path::<AreaDef>(path)?)?;
-            let (stood_in, stood) = was.last_stood(earlier)?;
-            AreaBefore::of(stood_in, path, stood)
-        });
-        let laid = modules.iter().map(|placed| &placed.module);
-        let ground = def.ground(&content, laid, before.as_ref(), off);
-        let mut check = RowCheck::default();
-        check_bounds(&content, ground.size, &modules, &mut check);
-        let decks = laid::LaidDecks::of(&content, &ground, &modules, off);
-        for (index, fault) in stand_on_storeys(&ground, &decks.stood, &mut modules, off) {
+        for (index, fault) in faults {
             check.error(
                 module_pointer(&modules[index], fault.field),
                 fault.rule,
                 fault.found,
                 fault.expected,
             );
-        }
-        let mut area = build_area(&content, &ground, bodies, &modules, (decks, regions), off);
-        if let Some(before) = &before {
-            before.lends_grown(&content, &area);
         }
         if let Some(scripts) = content.try_built::<Scripts>() {
             area.warps = warp::warps_of(scripts, id, &modules);
@@ -236,10 +238,11 @@ fn build_all_off(loading: &mut Loading, off: &OffFrame) {
         for error in check.into_errors() {
             loading.json_error(&scene, &error.pointer, error.problem);
         }
-        areas[id.index()] = StandingArea {
+        areas[id.index()] = Arc::new(AreaStanding::of(StandingArea {
+            laid,
             placed: modules,
             area: Some(Arc::new(area)),
-        };
+        }));
     }
     for (id, _) in loading.rows::<GroupDef>(&content) {
         let alone = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut Vec::new());
@@ -251,7 +254,16 @@ fn build_all_off(loading: &mut Loading, off: &OffFrame) {
         }
     }
     follow_things(loading, &content, &mut sky);
-    loading.built(Areas(areas.into_iter().map(AreaStanding::of).collect()));
+    for area in &mut areas {
+        if let Some(laid) = area.behind() {
+            *area = Arc::new(AreaStanding::of(StandingArea {
+                laid: laid.clone(),
+                placed: laid.modules.clone(),
+                area: None,
+            }));
+        }
+    }
+    loading.built(Areas(areas));
     loading.found(AreasRechecked(rechecked));
     loading.built(sky);
 }

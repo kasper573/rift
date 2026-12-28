@@ -22,7 +22,7 @@ use crate::core::content::{
     with_content,
 };
 use crate::core::math::{Pos, Rect};
-use crate::core::units::{Degrees, Meters, Seconds};
+use crate::core::units::{Degrees, Meters};
 use crate::systems::GameSettings;
 
 pub type GroupId = ContentId<GroupDef>;
@@ -170,6 +170,15 @@ impl Flattened {
         }
     }
 
+    /// This module of a node flattened by itself, as one of the scene that holds the node at `path`.
+    pub(super) fn in_scene(&self, path: &str) -> Flattened {
+        Flattened {
+            origin: path.to_owned(),
+            said_at: self.said_at.as_ref().map(|at| at.in_scene(path)),
+            ..self.clone()
+        }
+    }
+
     /// The module as it is written, ids as the paths they name in `content`, the content it was
     /// flattened in. Written once: a load holds a module to its rules again by how it was written
     /// in the load before.
@@ -296,6 +305,14 @@ impl FlattenAt {
         }
     }
 
+    /// A place told from a node on, as one of the scene that holds the node at `path`.
+    pub(super) fn in_scene(&self, path: &str) -> FlattenAt {
+        match self {
+            FlattenAt::Scene(pointer) => FlattenAt::Scene(format!("{path}{pointer}")),
+            FlattenAt::Group(..) => self.clone(),
+        }
+    }
+
     fn within(&self, field: &str) -> FlattenAt {
         match self {
             FlattenAt::Scene(pointer) => FlattenAt::Scene(format!("{pointer}{field}")),
@@ -359,25 +376,22 @@ pub fn flatten_kept(
         .map(|(pointer, module)| laid_alone(module, pointer, onto.terrains))
         .collect();
     for ((pointer, module), check) in found.into_iter().zip(checks) {
-        let at = FlattenAt::Scene(pointer.clone());
-        match &**module {
-            AreaModule::Group(copy) => laid.expand(
-                copy,
-                &Copied {
-                    origin: pointer,
-                    chain: Vec::new(),
-                    at,
-                    own: vec![],
-                    foot: copy.at,
-                    keep,
-                },
-            ),
-            module => {
-                let brought = Flattened::blank(pointer, Vec::new());
-                laid.lay(module.clone(), brought, at, check);
-            }
-        }
+        laid.node(module, pointer, check, keep);
     }
+    laid.flattening
+}
+
+/// What one module node lays by itself, every pointer told from the node on: the node's own is
+/// empty.
+pub(super) fn flatten_node(
+    content: &Content,
+    module: &AreaModule,
+    onto: FlattenedOnto,
+    errors: &mut Vec<FlattenError>,
+) -> Flattening {
+    let mut laid = Laid::new(content, onto, errors);
+    let check = laid_alone(module, "", onto.terrains);
+    laid.node(module, String::new(), check, &|_| true);
     laid.flattening
 }
 
@@ -543,8 +557,6 @@ struct Copied<'a> {
 struct Laid<'a> {
     content: &'a Content,
     onto: FlattenedOnto<'a>,
-    /// How long after they fell the game has what lives somewhere back.
-    respawn: Option<Seconds>,
     flattening: Flattening,
     errors: &'a mut Vec<FlattenError>,
 }
@@ -565,9 +577,37 @@ impl<'a> Laid<'a> {
         Laid {
             content,
             onto,
-            respawn: (content.try_built::<GameSettings>()).map(|settings| settings.respawn),
             flattening: Flattening::default(),
             errors,
+        }
+    }
+
+    /// Lays the module node of the scene at `pointer`, with what `check` found of the rules it
+    /// keeps alone.
+    fn node(
+        &mut self,
+        module: &AreaModule,
+        pointer: String,
+        check: RowCheck,
+        keep: &dyn Fn(&[&str]) -> bool,
+    ) {
+        let at = FlattenAt::Scene(pointer.clone());
+        match module {
+            AreaModule::Group(copy) => self.expand(
+                copy,
+                &Copied {
+                    origin: pointer,
+                    chain: Vec::new(),
+                    at,
+                    own: vec![],
+                    foot: copy.at,
+                    keep,
+                },
+            ),
+            module => {
+                let brought = Flattened::blank(pointer, Vec::new());
+                self.lay(module.clone(), brought, at, check);
+            }
         }
     }
 
@@ -601,7 +641,10 @@ impl<'a> Laid<'a> {
                 }
             }
             AreaModule::Life(life) => {
-                let laid = life.lowered(content, pointer, self.respawn, &mut check);
+                let settings = content.try_built::<GameSettings>();
+                // How long after they fell the game has what lives somewhere back.
+                let respawn = settings.map(|settings| settings.respawn);
+                let laid = life.lowered(content, pointer, respawn, &mut check);
                 laid.into_iter().for_each(one);
             }
             AreaModule::Place(place) => {

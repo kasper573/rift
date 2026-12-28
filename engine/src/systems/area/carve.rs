@@ -1,7 +1,7 @@
 //! Where the props that carve stand in the walls that take them: each wall a gate stands in is cut
 //! to the gate's outline round it, in its model and on the ground one walks over.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy::math::{DVec2, DVec3, Vec3Swizzles};
@@ -10,7 +10,7 @@ use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
 use crate::core::carve::Opening;
 use crate::core::content::Content;
 use crate::core::content::gltf::MeshBounds;
-use crate::core::math::{Offset, Pos};
+use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::{Degrees, MeterPos, Meters};
 use crate::systems::area::prop::{PropId, PropPlacement};
 
@@ -19,15 +19,17 @@ use crate::systems::area::prop::{PropId, PropPlacement};
 /// model is cut by, which walls cut alike share.
 #[derive(Clone, Debug, Default)]
 pub struct Carvings {
-    by_source: BTreeMap<u32, Carved>,
+    /// Which of the cuts each is drawn as.
+    by_source: BTreeMap<u32, usize>,
     pub cuts: Vec<CutModel>,
 }
 
-/// A placed wall cut by the gates standing in it: which of the area's cuts its model is drawn
-/// as, and the ground each gate opens through it, as placed.
-#[derive(Clone, Debug)]
-struct Carved {
-    cut: usize,
+/// A placed wall cut by the gates standing in it, and by what fits it where it is laid: the
+/// openings its model is cut by, in its own space, and the ground each gate opens through it, as
+/// placed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Carved {
+    openings: Vec<Opening>,
     traces: Vec<Vec<Pos<Meters>>>,
 }
 
@@ -39,119 +41,73 @@ pub struct CutModel {
 }
 
 impl Carvings {
-    /// Where the props of `placed` that carve stand in those that are carvable, each placed prop
-    /// with its place among the area's prop sources, standing with its foot at `foot`.
-    pub fn of<'a>(
-        content: &Content,
-        placed: impl Iterator<Item = (u32, &'a PropPlacement)>,
-        foot: impl Fn(&PropPlacement) -> Meters,
-    ) -> Carvings {
-        let placed: Vec<(u32, &PropPlacement)> = placed.collect();
-        let mut outlines: HashMap<PropId, Option<Arc<Gate>>> = HashMap::new();
-        let gates: Vec<(&PropPlacement, Frame, Arc<Gate>)> = placed
-            .iter()
-            .filter_map(|(_, gate)| {
-                let outline = outlines
-                    .entry(gate.prop)
-                    .or_insert_with(|| Gate::of(content, gate.prop).map(Arc::new));
-                Some((*gate, Frame::flat(gate), outline.clone()?))
-            })
-            .collect();
+    /// The walls of `carved`, each with its place among the area's prop sources.
+    pub(super) fn of<'a>(carved: impl Iterator<Item = (u32, PropId, &'a Carved)>) -> Carvings {
         let mut carvings = Carvings::default();
-        if gates.is_empty() {
-            return carvings;
-        }
-        // A prop's height moves none of it across, and standing one is far dearer than looking
-        // from above, so only the walls and gates that meet seen from above are stood.
-        let mut stood_gates: HashMap<usize, Frame> = HashMap::new();
-        for (source, wall) in &placed {
-            let def = wall.prop.get(content);
-            if !def.carvable {
-                continue;
-            }
-            let Some(bounds) = def.info(content).map(|info| info.bounds) else {
-                continue;
-            };
-            let across = Frame::flat(wall);
-            let near: Vec<usize> = (0..gates.len())
-                .filter(|&at| {
-                    let (_, flat, gate) = &gates[at];
-                    gate.meets_across(flat, &across, &bounds)
-                })
-                .collect();
-            if near.is_empty() {
-                continue;
-            }
-            let frame = Frame::of(wall, foot(wall));
-            let standing: Vec<(Opening, Vec<Pos<Meters>>)> = near
-                .into_iter()
-                .filter_map(|at| {
-                    let (placed, _, gate) = &gates[at];
-                    let stood = stood_gates
-                        .entry(at)
-                        .or_insert_with(|| Frame::of(placed, foot(placed)));
-                    gate.within(stood, &frame, &bounds)
-                })
-                .collect();
-            if standing.is_empty() {
-                continue;
-            }
-            let (openings, traces): (Vec<Opening>, Vec<Vec<Pos<Meters>>>) =
-                standing.into_iter().unzip();
-            let model = CutModel {
-                prop: wall.prop,
-                openings: openings.into(),
-            };
-            let cut = match carvings.cuts.iter().position(|cut| *cut == model) {
-                Some(cut) => cut,
-                None => {
-                    carvings.cuts.push(model);
-                    carvings.cuts.len() - 1
-                }
-            };
-            carvings.by_source.insert(*source, Carved { cut, traces });
+        for (source, prop, carved) in carved {
+            let alike = |cut: &CutModel| cut.prop == prop && *cut.openings == *carved.openings;
+            let cut = carvings.cuts.iter().position(alike);
+            let cut = cut.unwrap_or_else(|| {
+                carvings.cuts.push(CutModel {
+                    prop,
+                    openings: carved.openings.clone().into(),
+                });
+                carvings.cuts.len() - 1
+            });
+            carvings.by_source.insert(source, cut);
         }
         carvings
     }
 
-    /// Cuts the model of `prop`, standing as the prop source `source`, by `opening` besides
-    /// whatever gates stand in it.
-    pub fn cut(&mut self, source: u32, prop: PropId, opening: Opening) {
-        let (mut openings, traces) = match self.by_source.get(&source) {
-            Some(carved) => (
-                self.cuts[carved.cut].openings.to_vec(),
-                carved.traces.clone(),
-            ),
-            None => (Vec::new(), Vec::new()),
-        };
-        openings.push(opening);
-        let model = CutModel {
-            prop,
-            openings: openings.into(),
-        };
-        let cut = match self.cuts.iter().position(|cut| *cut == model) {
-            Some(cut) => cut,
-            None => {
-                self.cuts.push(model);
-                self.cuts.len() - 1
-            }
-        };
-        self.by_source.insert(source, Carved { cut, traces });
-    }
-
     /// Which of the cuts the prop source `source` is drawn as, when a gate stands in it.
     pub fn cut_of(&self, source: u32) -> Option<usize> {
-        self.by_source.get(&source).map(|carved| carved.cut)
+        self.by_source.get(&source).copied()
+    }
+}
+
+impl Carved {
+    /// How the gates that reach into `wall` cut it: `near` gives those over a stretch of ground, and
+    /// `foot` how high a prop's foot stands. None for a prop no gate cuts.
+    pub fn of<'a>(
+        content: &Content,
+        wall: &PropPlacement,
+        near: impl FnOnce(Rect<Meters>) -> Vec<(&'a PropPlacement, &'a Gate)>,
+        foot: impl Fn(&PropPlacement) -> Meters,
+    ) -> Option<Carved> {
+        let def = wall.prop.get(content);
+        if !def.carvable {
+            return None;
+        }
+        let bounds = def.info(content)?.bounds;
+        let across = Frame::flat(wall);
+        // A prop's height moves none of it across, and standing one is far dearer than looking
+        // from above, so only the walls and gates that meet seen from above are stood.
+        let reach = across.reach_of(&bounds);
+        let within = Rect::new(wall.at, Size::zero()).inflate(reach, reach);
+        let mut near = near(within);
+        near.retain(|(gate, cuts)| cuts.meets_across(&Frame::flat(gate), &across, &bounds));
+        if near.is_empty() {
+            return None;
+        }
+        let frame = Frame::of(wall, foot(wall));
+        let standing = near
+            .into_iter()
+            .filter_map(|(gate, cuts)| cuts.within(&Frame::of(gate, foot(gate)), &frame, &bounds));
+        let (openings, traces): (Vec<_>, Vec<_>) = standing.unzip();
+        (!openings.is_empty()).then_some(Carved { openings, traces })
     }
 
-    /// The `outlines` of the ground the prop source `source` takes, less the ground the gates
-    /// standing in it open through it.
-    pub fn opened(&self, source: u32, outlines: Vec<Vec<Pos<Meters>>>) -> Vec<Vec<Pos<Meters>>> {
-        let Some(carved) = self.by_source.get(&source) else {
-            return outlines;
-        };
+    /// The wall cut by `opening` too.
+    pub fn cut_by(mut self, opening: Opening) -> Carved {
+        self.openings.push(opening);
+        self
+    }
+
+    /// The `outlines` of the ground the wall takes, less the ground the gates standing in it open
+    /// through it.
+    pub fn opened(&self, outlines: Vec<Vec<Pos<Meters>>>) -> Vec<Vec<Pos<Meters>>> {
         let taken = MultiPolygon::new(outlines.iter().map(|outline| polygon(outline)).collect());
-        let opened = MultiPolygon::new(carved.traces.iter().map(|trace| polygon(trace)).collect());
+        let opened = MultiPolygon::new(self.traces.iter().map(|trace| polygon(trace)).collect());
         taken
             .difference(&opened)
             .into_iter()
@@ -171,8 +127,8 @@ impl Carvings {
 
 /// A gate's outline seen along the way one passes through it, across and up its model, and how
 /// deep and wide its model runs.
-#[derive(Debug)]
-struct Gate {
+#[derive(Debug, PartialEq)]
+pub(super) struct Gate {
     outline: Vec<DVec2>,
     through: DVec3,
     across: DVec3,
@@ -182,7 +138,7 @@ struct Gate {
 }
 
 impl Gate {
-    fn of(content: &Content, prop: PropId) -> Option<Gate> {
+    pub fn of(content: &Content, prop: PropId) -> Option<Gate> {
         let carving = &prop.get(content).opening.as_ref()?.cut;
         let (through, across) = (carving.through.way(), carving.through.across());
         let reaches =
@@ -196,11 +152,16 @@ impl Gate {
         })
     }
 
+    /// How far from where `placed` stands the gate it is reaches at most.
+    pub fn reaches(&self, placed: &PropPlacement) -> Meters {
+        Meters(self.wide * Frame::flat(placed).scale)
+    }
+
     /// Whether the gate at `gate` reaches into the wall at `wall`, whose model fills `bounds`, seen
     /// from above: as it would standing at any height.
     fn meets_across(&self, gate: &Frame, wall: &Frame, bounds: &MeshBounds) -> bool {
         let (min, max) = (bounds.min.as_dvec3(), bounds.max.as_dvec3());
-        let wall_wide = min.abs().max(max.abs()).xz().length() * wall.scale;
+        let wall_wide = wall.reach_of(bounds);
         // Nearly every gate of an area is far from any one wall, which is told far sooner than
         // whether two near each other meet.
         if gate.at.distance(wall.at).0 > self.wide * gate.scale + wall_wide {
@@ -299,6 +260,12 @@ impl Frame {
     /// How `placed` stands seen from above, at no height in particular.
     fn flat(placed: &PropPlacement) -> Frame {
         Frame::of(placed, Meters(0.0))
+    }
+
+    /// How far from where it stands a model filling `bounds` reaches at most, seen from above.
+    fn reach_of(&self, bounds: &MeshBounds) -> f64 {
+        let (min, max) = (bounds.min.as_dvec3(), bounds.max.as_dvec3());
+        min.abs().max(max.abs()).xz().length() * self.scale
     }
 
     fn of(placed: &PropPlacement, foot: Meters) -> Frame {

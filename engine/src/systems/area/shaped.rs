@@ -235,17 +235,15 @@ pub(super) struct AreaBefore<'a> {
 }
 
 impl<'a> AreaBefore<'a> {
-    /// The area at `path` as it `stood` in `content`: none where it couldn't be built.
-    pub(super) fn of(
-        content: &'a Content,
-        path: &str,
-        stood: &'a StandingArea,
-    ) -> Option<AreaBefore<'a>> {
+    /// The area at `path` as it `stood`: none where it couldn't be built.
+    pub(super) fn of(path: &str, stood: &'a StandingArea) -> Option<AreaBefore<'a>> {
+        let area = stood.area.as_ref()?;
+        let content = area.parts.content();
         Some(AreaBefore {
             content,
             def: content.by_path::<AreaDef>(path)?.get(content),
             modules: &stood.placed,
-            area: stood.area.as_ref()?,
+            area,
         })
     }
 

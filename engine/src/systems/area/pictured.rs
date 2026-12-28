@@ -5,7 +5,7 @@ use super::group::FlattenedOnto;
 use super::practice::{PRACTICE_SIZE, PracticeGround};
 use super::shaped::Ground;
 use super::standing::{
-    Area, SHORE_RISE, flattened_scene, is_behind, loaded, placed, stand_from_ground,
+    Area, SHORE_RISE, SceneToStand, Stood, is_behind, loaded, placed, stand_from_ground,
     stand_on_ground,
 };
 use super::{
@@ -401,8 +401,12 @@ pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept, off: &OffFrame) 
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,
     };
-    let modules = flattened_scene(content, def, keep);
-    let (area, placed) = stand_on_ground(content, def, modules, None, off)?;
+    let terrains = def.terrains.in_order();
+    let onto = def.flattened_onto(&terrains);
+    let mut flattening = group::flatten_kept(content, &def.scene, onto, keep, &mut Vec::new());
+    flattening.dress(content, def.light.sun.map(|sun| sun.azimuth));
+    let scene = SceneToStand::once(flattening.modules);
+    let Stood { area, placed, .. } = stand_on_ground(content, def, scene, None, off)?;
     Some(Picture {
         area: Arc::new(area),
         placed,
@@ -418,7 +422,8 @@ pub(super) fn stood_on(
 ) -> Option<Picture> {
     flattening.dress(content, ground.light.sun.map(|sun| sun.azimuth));
     stand_from_ground(ground.heights.whole(off), &mut flattening.modules);
-    let (area, placed) = stand(content, &ground, flattening.modules, None, off)?;
+    let scene = SceneToStand::once(flattening.modules);
+    let Stood { area, placed, .. } = stand(content, &ground, scene, None, off)?;
     Some(Picture {
         area: Arc::new(area),
         placed,

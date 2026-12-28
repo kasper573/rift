@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use schemars::JsonSchema;
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use bevy::math::{DVec2, DVec3};
 
 use crate::core::carve::{self, CarveAxis};
+use crate::core::content::gltf::ModelTop;
 use crate::core::content::gltf::{self, GltfInfo, MeshBounds, Triangle};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{
@@ -475,6 +477,12 @@ impl PropDef {
             && self.sound.is_none()
             && self.effects.is_empty()
             && self.ripples.is_none()
+    }
+
+    /// Its model seen from above, for one that snaps to what lies under it.
+    pub(super) fn snapping(&self, content: &Content) -> Option<Arc<ModelTop>> {
+        let info = (self.stands == PropStance::Snap).then(|| self.info(content))?;
+        Some(info?.top.clone())
     }
 
     /// What its model holds: none for one that is only a light or a sound.

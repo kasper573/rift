@@ -112,7 +112,12 @@ pub fn with_practice_ground(content: &Content, off: &OffFrame) -> Content {
     };
     let (content, id) = content.with_row("/practice/ground.area", def);
     let areas = content.built::<Areas>();
-    let areas = areas.with(id, AreaStanding::after(&content, None, Vec::new()));
+    let laid = AreaStanding::after(
+        None,
+        (&content.without_built::<Areas>(), id.get(&content)),
+        off,
+    );
+    let areas = areas.with(id, laid);
     let content = content
         .with_built(areas)
         .with_built(PracticeGround { area: id, tiles });

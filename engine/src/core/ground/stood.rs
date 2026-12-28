@@ -436,7 +436,8 @@ impl StoodOn {
             .map(|(index, (_, deck))| (index, deck))
     }
 
-    /// The ground under every deck and climb laid here and not in `before`, or there and not here.
+    /// The ground under every deck, floor and climb laid here and not in `before`, or there and not
+    /// here.
     pub fn changes_from(&self, before: &StoodOn) -> Vec<Rect<Meters>> {
         fn gone<T: PartialEq>(
             from: &[(Rect<Meters>, T)],
@@ -449,6 +450,8 @@ impl StoodOn {
         }
         let mut changed = gone(&self.decks, &before.decks);
         changed.extend(gone(&before.decks, &self.decks));
+        changed.extend(gone(&self.floors, &before.floors));
+        changed.extend(gone(&before.floors, &self.floors));
         changed.extend(gone(&self.climbs, &before.climbs));
         changed.extend(gone(&before.climbs, &self.climbs));
         changed

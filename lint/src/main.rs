@@ -372,6 +372,8 @@ const WAITERS: &[Waiter] = &[
     waiter("editor", PROJECT, "write_out", Some(0)),
     waiter("editor", PROJECT, "outside_changes", Some(1)),
     // What of an area is worked out over its ground whole, for its load and for whoever first asks.
+    waiter("engine", "systems/area/loading.rs", "flatten_all", Some(1)),
+    waiter("engine", "systems/area/loading.rs", "stand_again", Some(1)),
     waiter("engine", "systems/area/loading.rs", "build_all", Some(1)),
     waiter("engine", "systems/area/walk.rs", "chunk", None),
     waiter("engine", "systems/area/prop.rs", "depth_at", None),

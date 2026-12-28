@@ -122,8 +122,6 @@ impl<'a> SceneryParts<'a> {
             laid_faults: _,
             liquids_act: _,
             carvings,
-            footprints: _,
-            footprint_index: _,
             strewn_reach: _,
             fields: _,
             walk_cap: _,
@@ -132,6 +130,7 @@ impl<'a> SceneryParts<'a> {
             spawner_index: _,
             populations: _,
             warps: _,
+            parts: _,
         } = area;
         SceneryParts {
             size: *size,
