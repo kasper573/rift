@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use engine::core::content::table_of;
 use engine::core::math::{Pos, Rect};
 use engine::core::units::{Meters, Storey};
@@ -21,8 +23,9 @@ use crate::project::RowSelection;
 
 /// The modules of the scene of `bundle` the selection moves, in tree order: those selected and
 /// what selected folders hold.
-pub(super) fn selected_nodes(editor: &Editor, frame: &AreaSnapshot) -> Vec<String> {
-    frame.selected_modules(&super::selected_parts(editor, &frame.bundle))
+pub(super) fn selected_nodes(editor: &Editor, frame: &AreaSnapshot) -> Arc<[String]> {
+    let parts = super::selected_parts(editor, &frame.bundle);
+    frame.picked(&parts).modules.clone()
 }
 
 pub(super) fn select_input(
@@ -144,7 +147,7 @@ pub(super) fn select_input(
             }
             // A click on the copy that is selected already picks the part of it under the
             // pointer, so the first click takes the whole copy and the next one a part.
-            Some(node) if plain && selected_nodes(editor, frame) == [node.clone()] => {
+            Some(node) if plain && *selected_nodes(editor, frame) == [node.clone()] => {
                 let picked = placement::part_at(frame, &node, ground);
                 editor.views.area.view_mut(view_key).copy_part =
                     picked.filter(|picked| part.as_ref() != Some(picked));
@@ -288,7 +291,9 @@ fn start_select_drag(editor: &mut Editor, view_key: &str, frame: &AreaFrame, pre
         return;
     }
     let in_folder_box = frame
-        .folder_box(&super::selected_parts(editor, &frame.bundle))
+        .picked(&super::selected_parts(editor, &frame.bundle))
+        .folder
+        .as_ref()
         .is_some_and(|(bounds, _)| bounds.contains(ground));
     let hit = match hit {
         None if in_folder_box => {
@@ -450,7 +455,7 @@ pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy
     }
     let (reader, names) = (frame.reader.clone(), frame.names.clone());
     nodes::change_scene(editor, &frame.bundle, |scene| {
-        for node in &moved {
+        for node in &*moved {
             scene.module_mut(node)?.shift(dx, dy);
         }
         let what = shapes::nodes_label(scene, &moved, reader.as_ref(), names.as_ref())?;

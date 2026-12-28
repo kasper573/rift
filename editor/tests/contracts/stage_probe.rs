@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use editor::app::Editor;
 use editor::shown::{self, ShownStage};
 use editor::views::area::draw::{DrawShape, Gesture};
@@ -8,6 +10,7 @@ use engine::core::ground::{GroundSize, Heightfield};
 use engine::core::math::Pos;
 use engine::core::render::camera::facing_rotation;
 use engine::core::units::{Degrees, HourOfDay, Meters};
+use engine::core::work::WorkStep;
 use engine::systems::area::{AreaModule, AreaModuleKind};
 use serde_json::{Value, json};
 use strum::VariantArray;
@@ -537,6 +540,73 @@ fn delete_takes_the_piece_whose_edge_was_clicked_and_the_whole_place_by_its_name
             .first()
             .map_or(json!([]), |place| place["outlines"].clone());
         assert_eq!(outlines, json!(left), "by its edge: {by_its_edge}");
+    }
+}
+
+/// A click on a stage takes what is under it, whenever what is worked out beside the frames is done:
+/// before the button goes down, while it is, or after it was let go. Until there is a stage, a click
+/// where it will be changes nothing.
+#[test]
+fn a_click_takes_what_is_under_it_whenever_the_stage_is_worked_out() {
+    let boxed = |x: f64, y: f64, to_x: f64, to_y: f64| {
+        let corners = [(x, y), (to_x, y), (to_x, to_y), (x, to_y)];
+        json!([corners.map(|(x, y)| json!({ "x": x, "y": y }))])
+    };
+    let scene = json!([
+        { "type": "place", "name": "quay", "safe": true, "outlines": boxed(4.0, 6.0, 10.0, 14.0) },
+        { "type": "place", "name": "pier", "safe": true, "outlines": boxed(18.0, 20.0, 22.0, 24.0) },
+    ]);
+    let opened = |scratch: &tempfile::TempDir| {
+        let game = field().edit_scene(support::AREA, |stood| *stood = scene.clone());
+        support::open(game, scratch)
+    };
+    let on_the_quay = {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+        let edge = vec![Pos::new(7.0, 14.0)];
+        let mut editor = opened(&scratch);
+        let stage = support::stage_told(&mut frames, &mut editor, &area(), edge, Vec::new());
+        stage.spots[0].expect("the quay shows")
+    };
+    for held in [WorkStep::Standing, WorkStep::Refining] {
+        for worked_out_by in 0..4 {
+            let case = format!("{held:?} worked out before frame {worked_out_by} of the click");
+            let scratch = tempfile::tempdir().expect("a scratch folder");
+            let mut editor = opened(&scratch);
+            let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+            nodes::select(&mut editor, &area(), vec!["/1".to_owned()]);
+            let mut hold = Some(editor.work.hold(held));
+            let draw = |frames: &mut Frames, editor: &mut Editor, events| {
+                support::frame_by_now(frames, editor, &area(), events)
+            };
+            let mut there = draw(&mut frames, &mut editor, Vec::new());
+            if held == WorkStep::Refining {
+                there = support::come(&editor.work.clone(), "a stage", || {
+                    draw(&mut frames, &mut editor, Vec::new()).then_some(true)
+                });
+            }
+            let mut pressed_on_it = false;
+            let events = support::click(on_the_quay);
+            for (at, events) in events.into_iter().chain([Vec::new()]).enumerate() {
+                if at == worked_out_by {
+                    hold = None;
+                    support::rested(&editor.work);
+                }
+                if at == 1 {
+                    pressed_on_it = there;
+                }
+                there = draw(&mut frames, &mut editor, events);
+            }
+            assert!(hold.is_none(), "the work was let go");
+            let taken = if pressed_on_it { "/0" } else { "/1" };
+            assert_eq!(editor.selection.parts, [taken], "{case}");
+            support::pictured(&mut editor, &area());
+            frames.pass(Duration::from_secs(1));
+            for events in support::click(on_the_quay) {
+                draw(&mut frames, &mut editor, events);
+            }
+            assert_eq!(editor.selection.parts, ["/0"], "{case}, clicked after");
+        }
     }
 }
 

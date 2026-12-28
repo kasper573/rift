@@ -97,7 +97,22 @@ impl WorkKind {
 /// An app's work under way, counted by kind. Cloned, it counts into the same tallies, so work
 /// handed on keeps counting where it began.
 #[derive(Resource, Clone, Default)]
-pub struct Work(Arc<Mutex<Vec<Tally>>>);
+pub struct Work(Arc<Mutex<Vec<Tally>>>, Arc<Mutex<Option<HeldBack>>>);
+
+/// The step whose work waits before it begins, and what ends once nothing holds it back any more.
+type HeldBack = (WorkStep, async_channel::Receiver<()>);
+
+/// Holds back the work handed on through a [`Work`] for as long as it lives.
+pub struct WorkHold {
+    held: Arc<Mutex<Option<HeldBack>>>,
+    _let_go: async_channel::Sender<()>,
+}
+
+impl Drop for WorkHold {
+    fn drop(&mut self) {
+        *lock(&self.held) = None;
+    }
+}
 
 struct Tally {
     kind: &'static WorkKind,
@@ -108,6 +123,18 @@ struct Tally {
 }
 
 impl Work {
+    /// Holds back every piece of work of `step` handed to the pools from now on, under way all the
+    /// same, until what this gives is dropped: how a test has work end when it says, however fast the
+    /// machine.
+    pub fn hold(&self, step: WorkStep) -> WorkHold {
+        let (let_go, held) = async_channel::bounded(1);
+        *lock(&self.1) = Some((step, held));
+        WorkHold {
+            held: Arc::clone(&self.1),
+            _let_go: let_go,
+        }
+    }
+
     /// Tells that `count` things of `kind` are under way this frame, as a state its owner sees
     /// rather than a task it handed out.
     pub fn report(&self, kind: &'static WorkKind, count: u32) {
@@ -308,8 +335,13 @@ impl Work {
         let guard = self.begin(kind);
         let made = Arc::new(Mutex::new(None));
         let kept = Arc::clone(&made);
+        let held = lock(&self.1).clone();
+        let held = held.filter(|(step, _)| *step == kind.step);
         let task = pool.spawn(async move {
             let _guard = guard;
+            if let Some((_, held)) = held {
+                let _ = held.recv().await;
+            }
             let came_to = work.await;
             *lock(&kept) = Some(Ok(came_to));
         });

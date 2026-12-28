@@ -122,20 +122,17 @@ fn selected(
     beside: f32,
 ) {
     let parts = super::selected_parts(editor, &snapshot.bundle);
-    let picked = snapshot.selected_modules(&parts);
-    let [pointer] = picked.as_slice() else {
-        if picked.len() > 1 {
-            let bounds = (picked.iter())
-                .filter_map(|pointer| snapshot.module_bounds(pointer))
-                .reduce(|a, b| a.union(&b));
-            let across = bounds.map_or_else(String::new, |bounds| {
+    let picked = snapshot.picked(&parts);
+    let [pointer] = &*picked.modules else {
+        if picked.modules.len() > 1 {
+            let across = picked.covers.map_or_else(String::new, |bounds| {
                 format!(
                     " · {} × {} m",
                     forms::metres(bounds.size.width),
                     forms::metres(bounds.size.height)
                 )
             });
-            ui.label(theme::muted(format!("{} things{across}", picked.len())).size(12.0));
+            ui.label(theme::muted(format!("{} things{across}", picked.modules.len())).size(12.0));
         }
         return;
     };

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use bevy::math::Vec3;
+use bevy::math::{DVec3, Vec3};
 use editor::app::Editor;
 use editor::deletion;
 use editor::project::{ContentEdit, json_bytes};
@@ -50,8 +50,8 @@ use engine::systems::status::StatusEffectDef;
 use engine::systems::way::WayDef;
 use serde_json::{Value, json};
 use testkit::{
-    BARREL, GRAVEL, STEP, TURF, box_footprint, chain, held_otherwise, one_of_each, path, told,
-    village, yard,
+    BARREL, GRAVEL, STEP, TURF, YARD, box_footprint, chain, held_otherwise, one_of_each, path,
+    told, village, yard,
 };
 use ui::egui::{self, epaint::Vertex};
 
@@ -999,6 +999,77 @@ fn a_scene_shown_otherwise_for_a_moment_is_pictured_as_it_is_shown_after() {
     }));
     begin(&mut editor);
     assert_eq!(barrels(&mut editor), there, "the page is open again");
+}
+
+/// What marks a thing on the stage of an area changes on the very frame the stage shows it changed:
+/// no mark stands where nothing it marks is shown. What is selected is marked where an edit puts it
+/// besides, from the frame after the edit on.
+#[test]
+fn an_edit_moves_a_mark_on_the_frame_its_stage_shows_it() {
+    let den = |x: f64| -> Vec<Pos<Meters>> {
+        let corners = [(x, 40.0), (x + 6.0, 40.0), (x + 6.0, 46.0), (x, 46.0)];
+        corners.map(|(x, y)| Pos::new(x, y)).to_vec()
+    };
+    let game = village().edit_scene(YARD, |scene| {
+        let outline: Vec<Value> = (den(8.0).iter())
+            .map(|at| json!({ "x": at.x, "y": at.y }))
+            .collect();
+        let pack = json!({
+            "type": "life", "who": [{ "what": path("npc", "boar") }], "count": 2, "outline": outline,
+        });
+        scene.as_array_mut().expect("nodes").push(pack);
+    });
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let node = format!("/{}", support::scene(&editor, &area()).len() - 1);
+    let pictured = |asked: &Request| {
+        let mut dens = asked
+            .picture
+            .placed
+            .iter()
+            .filter_map(|placed| match &placed.module {
+                LaidModule::Population(lives) => lives.within.bounds(),
+                _ => None,
+            });
+        dens.next().expect("the pack lives in the picture")
+    };
+    let marked = |asked: &Request| -> Vec<(bool, Rect<Meters>)> {
+        let lines = asked.outlines[0].runs.iter();
+        let ground = |at: &DVec3| Pos::new(at.x, at.z);
+        lines
+            .map(|line| (line.bold, Rect::from_points(line.points.iter().map(ground))))
+            .collect()
+    };
+    let mut x = 8.0;
+    for is_selected in [false, true] {
+        let selected = is_selected.then(|| node.clone());
+        nodes::select(&mut editor, &area(), selected.into_iter().collect());
+        support::settle(&mut editor, |editor| {
+            support::area_frames(&mut frames, editor, &area(), Vec::new());
+        });
+        let was = Rect::from_points(den(x));
+        assert_eq!(marked(asked(&editor)), [(is_selected, was)]);
+
+        x += 20.0;
+        change_module(&mut editor, &node, |module| match module {
+            AreaModule::Life(life) => life.outline = den(x),
+            other => panic!("the pack is a life: {:?}", other.kind()),
+        });
+        let is = Rect::from_points(den(x));
+        support::come(&editor.work.clone(), "the picture of the edit", || {
+            editor.follow_files();
+            support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+            let asked = asked(&editor);
+            let shows = pictured(asked);
+            let mut marks = vec![(is_selected && shows == is, shows)];
+            if is_selected && shows != is {
+                marks.insert(0, (true, is));
+            }
+            assert_eq!(marked(asked), marks, "the stage shows it at {shows:?}");
+            (shows == is).then_some(())
+        });
+    }
 }
 
 /// An edit is drawn before the areas it reaches have stood again with it, but for the one in sight.

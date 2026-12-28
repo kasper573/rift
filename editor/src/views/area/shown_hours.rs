@@ -54,6 +54,9 @@ fn found(
     snapshot: &AreaSnapshot,
     following: &SkyMarks,
 ) -> HashMap<String, String> {
+    if following.is_empty() {
+        return HashMap::new();
+    }
     let content: &Content = &snapshot.content;
     let times = content
         .try_built::<GameSettings>()

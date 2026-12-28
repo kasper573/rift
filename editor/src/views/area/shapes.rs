@@ -19,6 +19,7 @@ use engine::systems::npc::NpcId;
 use engine::systems::way::Way;
 use ui::egui;
 use ui::egui::Stroke as EStroke;
+use ui::egui::emath::GuiRounding as _;
 use ui::words;
 
 use crate::doc::SceneEdit;
@@ -247,19 +248,27 @@ pub(crate) fn shows_shape(across: f32) -> bool {
 pub(crate) struct Dots(HashSet<(i32, i32, [u8; 4])>);
 
 impl Dots {
-    pub(crate) fn add(&mut self, painter: &egui::Painter, at: egui::Pos2, color: egui::Color32) {
+    /// Puts a dot at `at` in `mesh`, on the pixels of a screen of `pixels_per_point`.
+    pub(crate) fn add(
+        &mut self,
+        mesh: &mut egui::Mesh,
+        at: egui::Pos2,
+        color: egui::Color32,
+        pixels_per_point: f32,
+    ) {
         let spot = (
             (at.x / DOT_PIXELS).floor() as i32,
             (at.y / DOT_PIXELS).floor() as i32,
             color.to_array(),
         );
         if self.0.insert(spot) {
-            painter.rect_filled(
-                egui::Rect::from_center_size(at, egui::Vec2::splat(DOT_PIXELS)),
-                0.0,
-                color,
-            );
+            let dot = egui::Rect::from_center_size(at, egui::Vec2::splat(DOT_PIXELS));
+            mesh.add_colored_rect(dot.round_to_pixels(pixels_per_point), color);
         }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
     }
 }
 

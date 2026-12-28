@@ -204,6 +204,21 @@ impl TypedFiles {
         drop_in_background(replaced);
     }
 
+    /// Has the reads of `files` that were made of `scenes` be those the content in hand holds, where
+    /// it holds them: what a view reads of its scene is then what its picture is of.
+    pub(super) fn pictured<'s>(&self, files: &ProjectFiles, scenes: impl Iterator<Item = &'s str>) {
+        let replaced = self.with(files, |typed| {
+            let reads = scenes.filter_map(|path| {
+                let key = (typed.reader.row_type(path)?, path.to_owned());
+                let names = typed.read.get(&key)?.names.clone();
+                let kept = typed.read_loaded(files, key.0, path)?;
+                typed.read.insert(key, Kept { names, ..kept })
+            });
+            reads.collect::<Vec<_>>()
+        });
+        drop_in_background(replaced);
+    }
+
     /// Keeps `rows`, each as `files` hold its files, as the reads of those, with what it names
     /// where that is known.
     pub(super) fn keep(
@@ -358,6 +373,12 @@ pub trait IdPaths {
 impl IdPaths for FolderReader {
     fn path_of<Row: ContentFile>(&self, id: ContentId<Row>) -> Option<&str> {
         FolderReader::path_of(self, id)
+    }
+}
+
+impl<Ids: IdPaths> IdPaths for Arc<Ids> {
+    fn path_of<Row: ContentFile>(&self, id: ContentId<Row>) -> Option<&str> {
+        (**self).path_of(id)
     }
 }
 

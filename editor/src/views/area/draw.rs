@@ -32,7 +32,7 @@ use super::{AreaFrame, AreaSnapshot, enclose, lay, shapes};
 use crate::app::Editor;
 use crate::doc::SceneDoc;
 use crate::keymap::EditorKey;
-use crate::project::{ContentEdit, Project};
+use crate::project::{ContentEdit, IdPaths, Project};
 use crate::views::snap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,14 +349,14 @@ impl<'a> DrawCx<'a> {
     }
 }
 
-/// The file `id` names among the files `reader` reads, as the game `content` loaded it: none
+/// The file `id` names among the files of `ids`, as the game `content` loaded it: none
 /// when it didn't load. The two number their files apart while the game is read again.
 pub fn loaded<'a, Row: ContentFile>(
     content: &'a Content,
-    reader: &FolderReader,
+    ids: &impl IdPaths,
     id: ContentId<Row>,
 ) -> Option<&'a Row> {
-    let path = reader.path_of(id)?;
+    let path = ids.path_of(id)?;
     content.table::<Row>().get(content.by_path::<Row>(path)?)
 }
 

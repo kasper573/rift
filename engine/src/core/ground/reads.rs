@@ -90,6 +90,7 @@ impl<'g, T: Value> GroundReads<'g, T> {
             ground: self,
             held: None,
             blocks: self.ground.blocks_at(0),
+            makes_do: false,
         }
     }
 }
@@ -272,15 +273,22 @@ pub struct GroundReader<'a, T: Value> {
     held: Option<(BlockKey, Arc<Block<T>>)>,
     /// How many blocks the finest level is across and down.
     blocks: (u32, u32),
+    makes_do: bool,
 }
 
 impl<T: Value> GroundReader<'_, T> {
+    /// Whether any value it read so far is one of a level above, memory having no finer: what is
+    /// worked out from its reads is to be worked out again once the ground is at hand.
+    pub fn makes_do(&self) -> bool {
+        self.makes_do
+    }
+
     pub fn index(&mut self, column: u32, row: u32) -> T {
         let (column, row) = self.ground.ground.clamp(column, row);
         let (key, x, y) = BlockKey::holding::<T>(0, (column, row), self.blocks);
         match self.block(key) {
             Some(block) => block.at(x, y),
-            None => self.ground.value_above(0, column, row),
+            None => self.above(0, column, row),
         }
     }
 
@@ -290,8 +298,16 @@ impl<T: Value> GroundReader<'_, T> {
         let (key, x, y) = BlockKey::holding::<T>(level, (column, row), blocks);
         match self.block(key) {
             Some(block) => block.at(x, y),
-            None => self.ground.value_above(level, column, row),
+            None => self.above(level, column, row),
         }
+    }
+
+    fn above(&mut self, level: u8, column: u32, row: u32) -> T {
+        let is_told = (self.ground.ground)
+            .value_in_memory(level, column, row)
+            .is_some();
+        self.makes_do |= !is_told;
+        self.ground.value_above(level, column, row)
     }
 
     /// The block at `key`: none where a ground read at hand hasn't got it.

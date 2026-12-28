@@ -16,8 +16,7 @@ use ui::egui::{self, Color32, Pos2, Stroke, Ui};
 use ui::{controls, theme};
 
 use super::draw::{self, DrawnChange};
-use super::nodes;
-use super::{AreaFrame, AreaSnapshot};
+use super::{AreaFrame, AreaSnapshot, nodes, scene_map};
 use crate::app::Editor;
 
 /// A piece a module or the ground worked out, found on the stage, and what did.
@@ -103,8 +102,9 @@ pub(super) fn prop_under(frame: &AreaFrame, node: &str, screen: Pos2) -> Option<
     let index = (frame.picture.placed.iter()).position(|placed| placed.origin == node)?;
     let off = |laid: &LaidAutomatic| {
         let placed = laid.prop.as_ref()?;
-        let height = super::model_height(&frame.content, placed.prop).unwrap_or(0.0);
-        let top = Meters(placed.rise.0 + height * f64::from(placed.scale));
+        let height = scene_map::model_height(&frame.content, placed.prop);
+        let height = height.unwrap_or(Meters(0.0));
+        let top = Meters(placed.rise.0 + height.0 * f64::from(placed.scale));
         let stands = [placed.rise, top].map(|up| frame.canvas.lifted(placed.at, up));
         Some((off_by(&stands, screen) - PROP_RING).max(0.0))
     };
@@ -146,7 +146,8 @@ fn strewn_near(
     let scatter = place.scatter.as_ref()?;
     let ground = frame.canvas.to_ground(screen)?;
     let tallest = (scatter.props.iter())
-        .filter_map(|prop| super::model_height(&frame.content, *prop))
+        .filter_map(|prop| scene_map::model_height(&frame.content, *prop))
+        .map(|height| height.0)
         .fold(0.0, f64::max);
     let ring = f64::from(PROP_RING / frame.canvas.scale().max(f32::EPSILON));
     let leans = 1.0 / f64::from(frame.canvas.camera.pitch.0).tan();

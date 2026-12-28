@@ -7,31 +7,33 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 use ui::egui;
 use ui::ink;
 use ui::theme;
 
 use bevy::math::DVec3;
 use bevy::tasks::futures::check_ready;
-use engine::core::content::{Content, FolderReader};
+use engine::core::content::Content;
 use engine::core::math::{Offset, Pos, Rect};
-use engine::core::units::{GroundCell, MeterPos, MeterSize, Meters};
-use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
-use engine::systems::area::prop::{PropDef, PropId};
+use engine::core::units::{GroundCell, MeterSize, Meters};
+use engine::core::work::{Work, WorkKind, WorkStep, WorkTask, off_frame};
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::{
     Area, AreaClimb, AreaModule, AreaModuleKind, Pictured, PropPlacement, PropSource, StoodObject,
-    Thing,
 };
-use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
+use ui::egui::epaint::{Mesh, Tessellator};
+use ui::egui::{Color32, Id, LayerId, Order, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
 use super::camera::{AreaCanvas, WorkedFloor};
-use super::{AreaFrame, AreaSnapshot, draw, handles, selected_parts, shapes};
+use super::scene_map::{Footing, SceneMap};
+use super::{AreaFrame, Picked, SkyMarks, draw, handles, selected_parts, shapes};
 use crate::app::Editor;
-use crate::doc::{DocModule, NodeId};
+use crate::doc::{DocModule, NodeId, SceneDoc};
 use crate::forms;
+use crate::pools::drop_in_background;
+use crate::project::IdPaths;
 
 const LABEL_GAP: f32 = 2.0;
 const LABEL_SHIFTS: u32 = 3;
@@ -289,7 +291,7 @@ fn draw_contour(
 /// keep clear of.
 pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
     let color = ink::wash(module_color(AreaModuleKind::Thing), 0.6);
-    let mut dots = shapes::Dots::default();
+    let (mut dots, mut dotted) = (shapes::Dots::default(), Mesh::default());
     let area = frame.area();
     let size = area.ground_size();
     let seen = (frame.canvas).seen_tiles(size, |_, across| across < STREWN_TILE_PIXELS);
@@ -324,7 +326,7 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
             continue;
         }
         if !shapes::shows_shape(across) {
-            dots.add(painter, at, color);
+            dots.add(&mut dotted, at, color, frame.pixels_per_point);
             continue;
         }
         shapes::draw_footprint(
@@ -337,6 +339,7 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
             EStroke::new(1.0, color),
         );
     }
+    painter.add(dotted);
 }
 
 /// How many pixels across a tile of the finest ground shows at the least for the props scattered
@@ -361,105 +364,6 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
     }
 }
 
-/// Where a module lies on the ground, worked out once for a snapshot: its rectangle and the
-/// rectangle a glance at it measures (a prop's footprint). How high the ground lies under them a
-/// frame reads off the ground its canvas has at hand.
-pub struct Footing {
-    bounds: Rect<Meters>,
-    glanced: Rect<Meters>,
-    /// The ways round it on the ground: those it was drawn with, else that round its rectangle.
-    outlines: Vec<Vec<Pos<Meters>>>,
-    /// The outlines bent over the terrain, once they are drawn.
-    bent: OnceLock<Arc<[Arc<[DVec3]>]>>,
-}
-
-impl Footing {
-    pub(super) fn of(
-        content: &Content,
-        reader: &FolderReader,
-        module: &AreaModule,
-        bounds: Rect<Meters>,
-    ) -> Footing {
-        let glanced = match module {
-            AreaModule::Thing(thing) => thing
-                .prop
-                .and_then(|prop| draw::loaded(content, reader, prop))
-                .and_then(|def| def.footprint.bounds(thing.at, thing.turn, thing.scale))
-                .unwrap_or(bounds),
-            _ => bounds,
-        };
-        let drawn: &[Vec<Pos<Meters>>] = match module {
-            AreaModule::Life(life) => std::slice::from_ref(&life.outline),
-            AreaModule::Place(place) => &place.outlines,
-            _ => &[],
-        };
-        let mut outlines: Vec<_> = (drawn.iter())
-            .filter(|outline| !outline.is_empty())
-            .cloned()
-            .collect();
-        if outlines.is_empty() {
-            outlines.push(engine::core::geometry::corners(bounds).to_vec());
-        }
-        Footing {
-            bounds,
-            glanced,
-            outlines,
-            bent: OnceLock::new(),
-        }
-    }
-
-    /// The middle of what a glance measures, on the ground `canvas` has at hand.
-    fn middle(&self, canvas: &AreaCanvas) -> DVec3 {
-        let at = self.glanced.center();
-        DVec3::new(at.x, canvas.height_at(at).0, at.y)
-    }
-
-    /// The corners of the rectangle, on the ground `canvas` has at hand.
-    fn corners(&self, canvas: &AreaCanvas) -> [DVec3; 4] {
-        engine::core::geometry::corners(self.bounds)
-            .map(|at| DVec3::new(at.x, canvas.height_at(at).0, at.y))
-    }
-
-    /// The ways round it on the ground, each closed back to its start and its sides bent over the
-    /// terrain in pieces no longer than `BENT_STEP`.
-    fn bent(&self, area: &Area, off: &OffFrame) -> Arc<[Arc<[DVec3]>]> {
-        self.bent
-            .get_or_init(|| {
-                let mut ground = area.heights.whole(off).reader();
-                (self.outlines.iter())
-                    .map(|corners| {
-                        let mut round: Vec<DVec3> = (0..corners.len())
-                            .flat_map(|side| {
-                                let (from, to) =
-                                    (corners[side], corners[(side + 1) % corners.len()]);
-                                let pieces = (from.distance(to).0 / BENT_STEP.0)
-                                    .ceil()
-                                    .clamp(1.0, MOST_PIECES)
-                                    as usize;
-                                (0..pieces)
-                                    .map(move |piece| from.lerp(to, piece as f64 / pieces as f64))
-                            })
-                            .map(|at| DVec3::new(at.x, ground.height_at(at).0, at.y))
-                            .collect();
-                        round.extend(round.first().copied());
-                        round.into()
-                    })
-                    .collect()
-            })
-            .clone()
-    }
-
-    /// The box on the screen around the rectangle.
-    fn screen_box(&self, canvas: &AreaCanvas) -> ERect {
-        ERect::from_points(&self.corners(canvas).map(|corner| canvas.point_at(corner)))
-    }
-}
-
-/// How long the pieces of a module's outline are at most, and how many a side takes at most: the
-/// outline bends with the terrain as far as a view shows the bends.
-const BENT_STEP: Meters = Meters(4.0);
-const MOST_PIECES: f64 = 32.0;
-
 /// A set of outlines the viewport draws in its picture, numbered so it lays them again only when
 /// they change: around what stands of the modules at `standing`, wherever the picture shows it, in
 /// `color`, and along the ground as the lines `runs`.
@@ -471,106 +375,353 @@ pub struct OutlineSet {
     pub runs: Arc<[GroundLine]>,
 }
 
-/// The outlines the view draws, each set kept with what it was laid for: the scene's as
-/// the view holds it, and the modules hovered on the map or in the scene tree where the scene's
-/// leave them out, kept apart so hovering lays only its own.
+/// What the view draws of its scene's modules, each part kept until what it was laid for is another:
+/// the outlines the viewport draws in its picture, the scene's as the view holds it and those of the
+/// modules hovered where the scene's leave them out, kept apart so hovering lays only its own; and
+/// the marks drawn over the picture, of every module the map marks unasked, of those the sky shown
+/// takes away and of those the view holds.
 #[derive(Default)]
 pub struct Outlines {
+    seen_from: Option<Arc<Sight>>,
     scene: LaidSet,
     hovered: LaidSet,
+    unasked: LaidMarks<Same<Sight>>,
+    away: LaidMarks<(Same<Sight>, Same<SkyMarks>)>,
+    held: LaidMarks<(Same<Sight>, Asked)>,
 }
 
 impl Outlines {
     /// Both sets, the scene's first.
     pub fn sets(&self) -> [OutlineSet; 2] {
-        [&self.scene, &self.hovered].map(|laid| {
-            laid.shown
-                .as_ref()
-                .map(|(_, lines)| lines.clone())
-                .unwrap_or_default()
-        })
+        [&self.scene, &self.hovered].map(|laid| laid.set.clone())
+    }
+
+    /// Takes in that the view sees `now`: the same sight for as long as it does. What it saw before
+    /// may be the last to hold a whole area, which no frame lets go of.
+    fn sees(&mut self, now: Sight) -> (Arc<Sight>, Option<Arc<Sight>>) {
+        if let Some(seen) = self.seen_from.as_ref().filter(|seen| ***seen == now) {
+            return (seen.clone(), None);
+        }
+        let now = Arc::new(now);
+        (now.clone(), self.seen_from.replace(now))
     }
 }
 
-/// A set of outlines as last laid, for what it was laid for, and the one being laid on the
-/// view's task threads: each line is bent over the ground, which a frame never waits for.
+/// What the map shows and from where: marks laid for it lie where the same sight shows them.
+struct Sight {
+    map: Arc<SceneMap>,
+    canvas: AreaCanvas,
+    /// The ground the canvas shows things standing on.
+    ground: Rect<Meters>,
+    clip: ERect,
+    pixels_per_point: f32,
+}
+
+impl PartialEq for Sight {
+    fn eq(&self, other: &Sight) -> bool {
+        Arc::ptr_eq(&self.map, &other.map)
+            && self.canvas == other.canvas
+            && self.ground == other.ground
+            && self.clip == other.clip
+            && self.pixels_per_point == other.pixels_per_point
+    }
+}
+
+impl Sight {
+    fn of(painter: &egui::Painter, frame: &AreaFrame) -> Sight {
+        Sight {
+            map: frame.map.clone(),
+            canvas: frame.canvas.clone(),
+            ground: frame.drawn_ground(),
+            clip: painter.clip_rect(),
+            pixels_per_point: frame.pixels_per_point,
+        }
+    }
+}
+
+/// A value that is another only where it is held apart.
+struct Same<T>(Arc<T>);
+
+impl<T> PartialEq for Same<T> {
+    fn eq(&self, other: &Same<T>) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> Clone for Same<T> {
+    fn clone(&self) -> Same<T> {
+        Same(self.0.clone())
+    }
+}
+
+/// Which modules of the scene the view asks for: those selected, and the one hovered on the map and
+/// the row of the scene tree hovered.
+#[derive(Clone, PartialEq)]
+struct Asked {
+    /// Which making of the snapshot they are of.
+    made: u64,
+    picked: Same<Picked>,
+    pointed: Option<String>,
+    row: Option<String>,
+}
+
+impl Asked {
+    fn held(&self, module: DocModule) -> Held {
+        let pointer = module.pointer;
+        Held {
+            selected: self.picked.0.ids.contains(&module.id),
+            hovered: self.pointed.as_deref() == Some(pointer)
+                || (self.row.as_deref()).is_some_and(|row| holds(row, pointer)),
+            part: self.picked.0.parts.contains(pointer),
+        }
+    }
+
+    /// The modules selected, in tree order.
+    fn selected<'a>(&'a self, doc: &'a SceneDoc) -> impl Iterator<Item = DocModule<'a>> {
+        (self.picked.0.modules.iter()).filter_map(|pointer| doc.module_at(pointer))
+    }
+
+    /// The modules hovered on the map or under the scene tree's row, "" the whole scene: of a row's,
+    /// those in sight, as the rest show nothing of being hovered.
+    fn hovered<'a>(&self, frame: &'a AreaFrame) -> Vec<DocModule<'a>> {
+        let doc = &frame.doc;
+        let mut hovered: Vec<DocModule> = (self.pointed.iter())
+            .filter_map(|pointer| doc.module_at(pointer))
+            .collect();
+        if let Some(row) = &self.row {
+            let seen = frame.told_in_sight(&frame.map.marks);
+            let seen = seen.into_iter().filter_map(|id| frame.here(id));
+            hovered.extend(seen.filter(|module| holds(row, module.pointer)));
+        }
+        in_tree_order(hovered)
+    }
+}
+
+fn in_tree_order(mut modules: Vec<DocModule>) -> Vec<DocModule> {
+    modules.sort_by_key(|module| module.id);
+    modules.dedup_by_key(|module| module.id);
+    modules
+}
+
+/// Marks laid once and drawn again as they lie on every frame, until what they are laid for is
+/// another or the ground they lie on comes to hand to its finest.
+struct LaidMarks<For> {
+    laid_for: Option<For>,
+    settled: bool,
+    mesh: Arc<Mesh>,
+    dots: shapes::Dots,
+    labels: Vec<AreaLabel>,
+}
+
+impl<For> Default for LaidMarks<For> {
+    fn default() -> LaidMarks<For> {
+        LaidMarks {
+            laid_for: None,
+            settled: false,
+            mesh: Arc::default(),
+            dots: shapes::Dots::default(),
+            labels: Vec::new(),
+        }
+    }
+}
+
+impl<For: PartialEq> LaidMarks<For> {
+    fn show(
+        &mut self,
+        painter: &egui::Painter,
+        frame: &AreaFrame,
+        laid_for: For,
+        lay: impl FnOnce(&mut MarksLaid),
+    ) {
+        if !self.settled || self.laid_for.as_ref() != Some(&laid_for) {
+            self.settled = frame
+                .canvas
+                .settled(|| self.lay(painter, frame.pixels_per_point, lay));
+            self.laid_for = Some(laid_for);
+        }
+        if !self.mesh.is_empty() {
+            painter.add(self.mesh.clone());
+        }
+        frame.labels.again(&self.labels);
+    }
+
+    fn lay(
+        &mut self,
+        painter: &egui::Painter,
+        pixels_per_point: f32,
+        lay: impl FnOnce(&mut MarksLaid),
+    ) {
+        if Arc::get_mut(&mut self.mesh).is_none() {
+            self.mesh = Arc::default();
+        }
+        let mesh = Arc::get_mut(&mut self.mesh).expect("a mesh just made is held once");
+        // `Mesh::clear` lets go of the room the vertices took.
+        mesh.vertices.clear();
+        mesh.indices.clear();
+        self.dots.clear();
+        let layer = LayerId::new(Order::Background, Id::new("marks being laid"));
+        let mut laid = MarksLaid {
+            painter: painter.clone().with_layer_id(layer),
+            mesh,
+            dots: &mut self.dots,
+            labels: AreaLabels::default(),
+            pixels_per_point,
+        };
+        lay(&mut laid);
+        self.labels = laid.labels.labels.take();
+        let ctx = painter.ctx();
+        let drawn = ctx.graphics_mut(|layers| std::mem::take(layers.entry(layer)));
+        let mut tessellator = Tessellator::new(
+            pixels_per_point,
+            ctx.tessellation_options(|options| *options),
+            [1, 1],
+            Vec::new(),
+        );
+        tessellator.set_clip_rect(painter.clip_rect());
+        for shape in drawn.all_entries() {
+            tessellator.tessellate_shape(shape.shape.clone(), mesh);
+        }
+    }
+}
+
+/// Marks being laid: shapes through the painter, and dots.
+struct MarksLaid<'a> {
+    painter: egui::Painter,
+    mesh: &'a mut Mesh,
+    dots: &'a mut shapes::Dots,
+    labels: AreaLabels,
+    pixels_per_point: f32,
+}
+
+impl MarksLaid<'_> {
+    /// Marks `module` by its shape, or by a dot where it shows too small for one.
+    fn mark(
+        &mut self,
+        canvas: &AreaCanvas,
+        module: &AreaModule,
+        footing: &Footing,
+        (at, across): (Pos2, f32),
+        stroke: EStroke,
+    ) {
+        if shapes::shows_shape(across) {
+            draw_shape(&self.painter, canvas, module, footing, stroke);
+        } else {
+            (self.dots).add(self.mesh, at, stroke.color, self.pixels_per_point);
+        }
+    }
+}
+
+/// A set of outlines as last laid, for what it was laid for. A line shows from the first frame on:
+/// bent over the ground as the map brings it, or over what of the ground is at hand until a job
+/// beside the frames has bent it.
 #[derive(Default)]
 struct LaidSet {
-    shown: Option<(u64, OutlineSet)>,
-    laying: Option<(u64, WorkTask<OutlineSet>)>,
+    laid_for: Option<(Same<Sight>, Asked)>,
+    /// Whether what is in sight was told by the ground as it lies to its finest.
+    settled: bool,
+    picked: PickedOutlines,
+    set: OutlineSet,
+    /// Whether a line of it is yet to be bent over the ground as it is.
+    waits: bool,
+    bending: Option<WorkTask<()>>,
 }
 
 impl LaidSet {
-    /// Takes the set being laid once it is, and lays the set `key` names when it is neither shown
-    /// nor being laid: one laid for an earlier key is shown first, so the outlines keep up with a
-    /// view that changes every frame.
-    fn lay(&mut self, work: &Work, key: u64, picked: impl FnOnce() -> PickedOutlines) {
-        if let Some((laid_for, laying)) = self.laying.as_mut()
-            && let Some(set) = check_ready(laying)
-        {
-            self.shown = Some((*laid_for, set));
-            self.laying = None;
+    fn lay(
+        &mut self,
+        work: &Work,
+        frame: &AreaFrame,
+        laid_for: (Same<Sight>, Asked),
+        pick: impl FnOnce() -> PickedOutlines,
+    ) {
+        let area = &frame.picture.area;
+        let bent = self.bending.as_mut().and_then(check_ready).is_some();
+        if bent {
+            self.bending = None;
         }
-        let shown = self.shown.as_ref().is_some_and(|(shown, _)| *shown == key);
-        if !shown && self.laying.is_none() {
-            self.laying = Some((key, picked().lay(work)));
+        let mut changed = bent;
+        if !self.settled || self.laid_for.as_ref() != Some(&laid_for) {
+            self.settled = frame.canvas.settled(|| {
+                let picked = pick();
+                changed |= picked != self.picked;
+                self.picked = picked;
+            });
+            self.laid_for = Some(laid_for);
+        }
+        if changed {
+            (self.set, self.waits) = self.picked.laid(area);
+        }
+        if self.waits && self.bending.is_none() {
+            self.bending = Some(self.picked.bend(work, area.clone()));
         }
     }
 }
 
-/// The modules a set outlines, picked on the frame from what the view holds of them, to be bent
-/// over the ground beside it.
+/// The modules a set outlines, as the view holds them.
+#[derive(Default, PartialEq)]
 struct PickedOutlines {
-    mapped: Arc<super::Mapped>,
-    area: Arc<Area>,
-    /// The floor worked on, and its building.
-    floor: Option<(WorkedFloor, Option<NodeId>)>,
+    /// The floor worked on, which the lines over it are lifted onto.
+    floor: Option<WorkedFloor>,
     standing: HashSet<String>,
     color: Color32,
-    outlined: Vec<(NodeId, Color32, bool)>,
+    outlined: Vec<Outlined>,
+}
+
+struct Outlined {
+    footing: Arc<Footing>,
+    color: Color32,
+    bold: bool,
+}
+
+impl PartialEq for Outlined {
+    fn eq(&self, other: &Outlined) -> bool {
+        Arc::ptr_eq(&self.footing, &other.footing)
+            && self.color == other.color
+            && self.bold == other.bold
+    }
 }
 
 impl PickedOutlines {
-    fn lay(self, work: &Work) -> WorkTask<OutlineSet> {
-        static REVISION: AtomicU64 = AtomicU64::new(0);
-        let laid = off_frame(move |off| {
-            let runs: Vec<GroundLine> = self
-                .outlined
-                .iter()
-                .filter_map(|&(id, color, bold)| {
-                    let footing = self.mapped.footings.get(id, || None)?.as_ref()?;
-                    Some((id, color, bold, footing.bent(&self.area, off)))
-                })
-                .flat_map(|(id, color, bold, outlines)| {
-                    let lines: Vec<GroundLine> = (outlines.iter())
-                        .map(|points| GroundLine {
-                            points: self.on_floor(id, points),
-                            color,
-                            bold,
-                        })
-                        .collect();
-                    lines
-                })
-                .collect();
-            OutlineSet {
-                revision: REVISION.fetch_add(1, Ordering::Relaxed),
-                standing: Arc::new(self.standing),
-                color: self.color,
-                runs: runs.into(),
-            }
-        });
-        work.spawn(&OUTLINING, laid)
+    /// The set of their lines over `area`, and whether any is yet to be bent over its ground as it is.
+    fn laid(&self, area: &Area) -> (OutlineSet, bool) {
+        static REVISION: AtomicU64 = AtomicU64::new(1);
+        let mut runs = Vec::new();
+        for outlined in &self.outlined {
+            let lines = outlined.footing.lines(area);
+            runs.extend(lines.iter().map(|points| GroundLine {
+                points: self.on_floor(points),
+                color: outlined.color,
+                bold: outlined.bold,
+            }));
+        }
+        let set = OutlineSet {
+            revision: REVISION.fetch_add(1, Ordering::Relaxed),
+            standing: Arc::new(self.standing.clone()),
+            color: self.color,
+            runs: runs.into(),
+        };
+        let waits = (self.outlined.iter()).any(|outlined| !outlined.footing.is_bent());
+        (set, waits)
     }
 
-    /// `points` of the module `id`, those over the floor worked on lifted onto it.
-    fn on_floor(&self, id: NodeId, points: &Arc<[DVec3]>) -> Arc<[DVec3]> {
-        let Some((floor, building)) = &self.floor else {
+    fn bend(&self, work: &Work, area: Arc<Area>) -> WorkTask<()> {
+        let unbent: Vec<Arc<Footing>> = (self.outlined.iter())
+            .map(|outlined| &outlined.footing)
+            .filter(|footing| !footing.is_bent())
+            .cloned()
+            .collect();
+        let bent = off_frame(move |off| unbent.iter().for_each(|footing| footing.bend(&area, off)));
+        work.spawn(&OUTLINING, bent)
+    }
+
+    /// `points`, those over the floor worked on lifted onto it.
+    fn on_floor(&self, points: &Arc<[DVec3]>) -> Arc<[DVec3]> {
+        let Some(floor) = &self.floor else {
             return points.clone();
         };
-        let whole = *building == Some(id);
         (points.iter())
             .map(|&at| {
-                if whole || floor.holds(Pos::new(at.x, at.z)) {
+                if floor.holds(Pos::new(at.x, at.z)) {
                     at.with_y(floor.height.0)
                 } else {
                     at
@@ -595,37 +746,25 @@ struct Held {
     part: bool,
 }
 
-impl Held {
-    fn asked(&self) -> bool {
-        self.selected || self.hovered || self.part
-    }
-}
+static OUTLINING: WorkKind = WorkKind::new("Outlining modules", WorkStep::Drawing);
 
 /// Outlines each module that is away under the sky the view is shown under where it will be,
 /// so it can still be found, picked and moved.
-static OUTLINING: WorkKind = WorkKind::new("Outlining modules", WorkStep::Drawing);
-
-pub(super) fn overlay_away(painter: &egui::Painter, frame: &AreaFrame, marks: &super::SkyMarks) {
-    for (pointer, following) in marks {
-        if !following.away {
-            continue;
-        }
-        let Some(node) = frame
-            .doc
-            .module_at(pointer)
-            .filter(|node| frame.shown(*node))
-        else {
+fn lay_away(laid: &MarksLaid, frame: &AreaFrame, marks: &SkyMarks) {
+    let map = &frame.map;
+    for (pointer, _) in marks.iter().filter(|(_, following)| following.away) {
+        let mark = (frame.doc.module_at(pointer))
+            .and_then(|node| map.doc().counterpart(&frame.doc, node.id))
+            .and_then(|id| map.mark(id));
+        let Some(mark) = mark.filter(|mark| mark.shown) else {
             continue;
         };
-        let Some(footing) = frame.footing(node) else {
-            continue;
-        };
-        let room = footing.bounds.inflate(0.4, 0.4);
+        let room = mark.footing.bounds.inflate(0.4, 0.4);
         if !frame.canvas.sees(room) {
             continue;
         }
         ui::paint::dashed_line(
-            painter,
+            &laid.painter,
             &frame.canvas.outline(room),
             EStroke::new(1.0, theme::MUTED),
             4.0,
@@ -644,11 +783,11 @@ pub(super) fn overlay_modules(
     frame: &AreaFrame,
 ) {
     let canvas = &frame.canvas;
-    let parts: HashSet<String> = selected_parts(editor, &frame.bundle);
-    let selected: HashSet<String> = frame.selected_modules(&parts).into_iter().collect();
+    let picked = frame.picked(&selected_parts(editor, &frame.bundle));
+    let marks = super::sky_marks(editor, frame);
     let view = editor.views.area.view(view_key);
     let row = view.hovered_row().map(str::to_owned);
-    if let Some((bounds, label)) = frame.folder_box(&parts) {
+    if let Some((bounds, label)) = &picked.folder {
         ui::paint::dashed_line(
             painter,
             &canvas.outline(bounds.inflate(0.2, 0.2)),
@@ -656,10 +795,10 @@ pub(super) fn overlay_modules(
             6.0,
             4.0,
         );
-        if row.as_ref().is_some_and(|row| parts.contains(row)) {
+        if row.as_ref().is_some_and(|row| picked.parts.contains(row)) {
             frame.labels.chip(
-                canvas.rect(bounds).min + Vec2::new(0.0, -4.0),
-                label,
+                canvas.rect(*bounds).min + Vec2::new(0.0, -4.0),
+                label.as_str(),
                 theme::ACCENT,
             );
         }
@@ -669,148 +808,109 @@ pub(super) fn overlay_modules(
     } else {
         frame.hit_pointer()
     };
-    let held = |pointer: &str| Held {
-        selected: !selected.is_empty() && selected.contains(pointer),
-        hovered: pointed.as_deref() == Some(pointer)
-            || row.as_deref().is_some_and(|row| holds(row, pointer)),
-        part: !parts.is_empty() && parts.contains(pointer),
+    let asked = Asked {
+        made: frame.made,
+        picked: Same(picked),
+        pointed,
+        row,
     };
-    let held_still = |pointer: &str| Held {
-        hovered: false,
-        ..held(pointer)
-    };
-    let wash = |module: &AreaModule, selected: bool| {
-        ink::wash(color_of(module), if selected { 1.0 } else { 0.67 })
-    };
-    let in_sight = frame.told_in_sight();
-    let seen: HashSet<NodeId> = in_sight.iter().map(|module| module.id).collect();
-    let key = |hovered: Option<(&Option<String>, &Option<String>)>| {
-        let mut hasher = std::hash::DefaultHasher::new();
-        let mut asked: Vec<&String> = selected.iter().chain(&parts).collect();
-        asked.sort_unstable();
-        let seen: Vec<NodeId> = in_sight.iter().map(|module| module.id).collect();
-        let floor = canvas.floor().map(|floor| floor.height.0.to_bits());
-        (frame.made, floor, hovered, asked, seen).hash(&mut hasher);
-        hasher.finish()
-    };
-    let (scene_key, hovered_key) = (key(None), key(Some((&pointed, &row))));
     let work = editor.work.clone();
-    let view = editor.views.area.view_mut(view_key);
-    view.outlines.scene.lay(&work, scene_key, || {
-        let asked = selected
-            .iter()
-            .chain(&parts)
-            .filter_map(|pointer| frame.doc.module_at(pointer));
-        let mut outlined: Vec<DocModule> = in_sight.iter().copied().chain(asked).collect();
-        outlined.sort_by_key(|module| module.id);
-        outlined.dedup_by_key(|module| module.id);
-        pick_outlines(
-            frame,
-            outlined.into_iter(),
-            &|pointer| Some(held_still(pointer)),
-            &wash,
-            module_color(AreaModuleKind::Thing),
-        )
+    let outlines = &mut editor.views.area.view_mut(view_key).outlines;
+    let (sight, before) = outlines.sees(Sight::of(painter, frame));
+    let sight = Same(sight);
+    let laid_for = (sight.clone(), asked.clone());
+    (outlines.scene).lay(&work, frame, laid_for.clone(), || {
+        scene_outlines(frame, &asked)
     });
-    view.outlines.hovered.lay(&work, hovered_key, || {
-        let only_hovered = |pointer: &str| {
-            let held = held(pointer);
-            (held.hovered && !held_still(pointer).asked()).then_some(held)
+    (outlines.hovered).lay(&work, frame, laid_for.clone(), || {
+        hovered_outlines(frame, &asked)
+    });
+    (outlines.unasked).show(painter, frame, sight.clone(), |laid| {
+        lay_unasked(laid, frame)
+    });
+    (outlines.away).show(painter, frame, (sight, Same(marks.clone())), |laid| {
+        lay_away(laid, frame, &marks);
+    });
+    (outlines.held).show(painter, frame, laid_for, |laid| {
+        lay_held(laid, frame, &asked)
+    });
+    if let Some(before) = before.filter(|before| {
+        !Arc::ptr_eq(&before.map, &frame.map) || !Arc::ptr_eq(before.canvas.area(), canvas.area())
+    }) {
+        drop_in_background(before);
+    }
+}
+
+/// Marks every module the map shows though nothing asks for it, as the picture has it.
+fn lay_unasked(laid: &mut MarksLaid, frame: &AreaFrame) {
+    let (map, canvas) = (&frame.map, &frame.canvas);
+    let within = map.drawn_unasked.within(frame.drawn_ground());
+    let mut seen: Vec<NodeId> = within.map(|(id, ..)| *id).collect();
+    seen.sort_unstable();
+    for id in seen {
+        let Some((module, mark)) = map.doc().module(id).zip(map.mark(id)) else {
+            continue;
         };
-        let hovered = hovered_modules(frame, pointed.as_deref(), row.as_deref(), &seen);
-        pick_outlines(
-            frame,
-            hovered.into_iter(),
-            &only_hovered,
-            &wash,
-            HOVERED_OUTLINE,
-        )
-    });
-    let mut dots = shapes::Dots::default();
-    let mut kinds: HashMap<PropId, Option<&PropDef>> = HashMap::new();
-    let asked = hovered_modules(frame, pointed.as_deref(), row.as_deref(), &seen)
-        .into_iter()
-        .chain(
-            selected
-                .iter()
-                .chain(&parts)
-                .filter_map(|pointer| frame.doc.module_at(pointer)),
-        );
-    let drawn = frame.drawn_ground();
-    let mut seen: Vec<DocModule> = frame.drawn_unasked_within(drawn).chain(asked).collect();
-    seen.sort_by_key(|module| module.id);
-    seen.dedup_by_key(|module| module.id);
-    for node in seen {
+        let Some(glance) = mark.footing.glance(canvas) else {
+            continue;
+        };
+        let stroke = EStroke::new(1.0, washed(module, false));
+        laid.mark(canvas, module, &mark.footing, glance, stroke);
+    }
+}
+
+/// Marks every module the view asks for as it holds it, one that the picture doesn't show yet among
+/// them, and names those hovered.
+fn lay_held(laid: &mut MarksLaid, frame: &AreaFrame, asked: &Asked) {
+    let canvas = &frame.canvas;
+    let mut modules = asked.hovered(frame);
+    modules.extend(asked.selected(&frame.doc));
+    for node in in_tree_order(modules) {
         let Some(footing) = frame.footing(node).filter(|_| frame.shown(node)) else {
             continue;
         };
         let module = node.module;
-        let held = held(node.pointer);
-        let on_ground = outlined_on_ground(frame, module);
+        let held = asked.held(node);
+        let on_ground = outlined_on_ground(&frame.content, &frame.reader, module);
         if on_ground && !held.hovered && !held.part {
             continue;
         }
-        if !on_ground && !held.asked() && !shown_unasked(module) {
-            continue;
-        }
-        let Some((at, across)) = canvas.glance_from(footing.middle(canvas), footing.glanced) else {
+        let Some(glance) = footing.glance(canvas) else {
             continue;
         };
-        if !canvas.shows(at, across) {
-            continue;
-        }
-        let bounds = footing.bounds;
-        let color = wash(module, held.selected);
-        let width = if held.selected { 2.0 } else { 1.0 };
-        if !loads(frame, module) {
+        if !loads(&frame.content, &frame.reader, module) {
             ui::paint::dashed_line(
-                painter,
-                &canvas.outline(bounds),
+                &laid.painter,
+                &canvas.outline(footing.bounds),
                 EStroke::new(1.5, theme::DANGER),
                 5.0,
                 3.0,
             );
-            frame.labels.chip(
+            laid.labels.chip(
                 footing.screen_box(canvas).min + Vec2::new(0.0, -4.0),
                 format!("{} doesn't load", frame.label(module)),
                 theme::DANGER,
             );
             continue;
         }
-        if !on_ground {
-            if shapes::shows_shape(across) {
-                let kind = match module {
-                    AreaModule::Thing(Thing {
-                        prop: Some(prop), ..
-                    }) => *kinds
-                        .entry(*prop)
-                        .or_insert_with(|| draw::loaded(&frame.content, &frame.reader, *prop)),
-                    _ => None,
-                };
-                draw_shape(
-                    painter,
-                    canvas,
-                    module,
-                    bounds,
-                    kind,
-                    EStroke::new(width, color),
-                );
-            } else {
-                dots.add(painter, at, color);
-                if !held.asked() {
-                    continue;
-                }
-            }
+        let color = washed(module, held.selected);
+        let is_marked = || {
+            let mark = frame.map.mark_of(&frame.doc, node);
+            shown_unasked(module) && mark.is_some_and(|mark| mark.shown)
+        };
+        if !on_ground && (held.selected || !is_marked()) {
+            let width = if held.selected { 2.0 } else { 1.0 };
+            laid.mark(canvas, module, &footing, glance, EStroke::new(width, color));
         }
         // What is selected bears its name over its box already.
-        let tagged = held.selected && handles::tags(selected.len());
+        let tagged = held.selected && handles::tags(asked.picked.0.modules.len());
         if held.hovered && !tagged {
             let anchor = footing.screen_box(canvas).min + Vec2::new(0.0, -4.0);
             let label = || frame.label(module);
-            if pointed.as_deref() == Some(node.pointer) {
-                frame.labels.chip(anchor, label(), color);
+            if asked.pointed.as_deref() == Some(node.pointer) {
+                laid.labels.chip(anchor, label(), color);
             } else {
-                frame.labels.aside(anchor, label, color);
+                laid.labels.aside(anchor, label, color);
             }
         }
     }
@@ -824,23 +924,21 @@ fn holds(row: &str, pointer: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// Whether the map draws `module` though nothing asks for it: one it doesn't outline on the
-/// ground, of a kind that shows unasked.
-pub(super) fn drawn_unasked(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
-    !outlined_on_ground(snapshot, module) && shown_unasked(module)
-}
-
 /// Whether a module shows on the map when nothing asks for it: a place with a scatter or a
 /// copy of a saved group, which can tile a whole area, only when selected or hovered.
-fn shown_unasked(module: &AreaModule) -> bool {
+pub(super) fn shown_unasked(module: &AreaModule) -> bool {
     !scatters(module) && !matches!(module, AreaModule::Group(_))
 }
 
 /// Whether a module is outlined on the ground, as lines the viewport draws: every module with an
 /// outline of its own or shaped as the rectangle it takes, rather than as a point, a circle or a footprint.
-fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
+pub(super) fn outlined_on_ground(
+    content: &Content,
+    ids: &impl IdPaths,
+    module: &AreaModule,
+) -> bool {
     match module {
-        AreaModule::Group(_) => loads(snapshot, module),
+        AreaModule::Group(_) => loads(content, ids, module),
         AreaModule::Life(life) => !life.outline.is_empty(),
         AreaModule::Place(place) => place.scatter.is_some() || place.fog.is_some(),
         AreaModule::Thing(_)
@@ -852,82 +950,86 @@ fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
 }
 
 /// Whether a module loads: a copy of a saved group whose group does; every other module.
-fn loads(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
+fn loads(content: &Content, ids: &impl IdPaths, module: &AreaModule) -> bool {
     match module {
-        AreaModule::Group(placement) => snapshot
-            .reader
-            .path_of(placement.based_on)
-            .is_some_and(|path| snapshot.has_group(path)),
+        AreaModule::Group(placement) => draw::loaded(content, ids, placement.based_on).is_some(),
         _ => true,
     }
 }
 
-/// The modules hovered on the map, at `pointed`, or under the scene tree's row `row`, "" the
-/// whole scene: of a row's, those `seen`, as the rest show nothing of being hovered.
-fn hovered_modules<'a>(
-    frame: &'a AreaFrame,
-    pointed: Option<&str>,
-    row: Option<&str>,
-    seen: &HashSet<NodeId>,
-) -> Vec<DocModule<'a>> {
-    let doc = &frame.doc;
-    let mut hovered: Vec<DocModule> = pointed
-        .and_then(|pointer| doc.module_at(pointer))
-        .into_iter()
-        .collect();
-    let seen = |module: &DocModule| seen.contains(&module.id);
-    match row {
-        Some("") => hovered.extend(doc.modules().filter(seen)),
-        Some(row) => hovered.extend(
-            (doc.id(row).into_iter())
-                .flat_map(|id| doc.modules_under(id))
-                .filter(seen),
-        ),
-        None => {}
+/// The outlines of the scene as the view holds it: of every module in sight the map outlines
+/// unasked, as the picture has it, and of what is selected.
+fn scene_outlines(frame: &AreaFrame, asked: &Asked) -> PickedOutlines {
+    let mut picked = PickedOutlines::on(frame, module_color(AreaModuleKind::Thing));
+    let selected: Vec<DocModule> = asked.selected(&frame.doc).collect();
+    for &node in &selected {
+        picked.add(frame, node, true);
     }
-    hovered.sort_by_key(|module| module.id);
-    hovered.dedup_by_key(|module| module.id);
-    hovered
+    let bold: HashSet<*const Footing> = (picked.outlined.iter())
+        .map(|outlined| Arc::as_ptr(&outlined.footing))
+        .collect();
+    let map = &frame.map;
+    for id in frame.told_in_sight(&map.outlined_unasked) {
+        let Some((module, mark)) = map.doc().module(id).zip(map.mark(id)) else {
+            continue;
+        };
+        if !bold.contains(&Arc::as_ptr(&mark.footing)) {
+            picked.outlined.push(Outlined {
+                footing: mark.footing.clone(),
+                color: washed(module, false),
+                bold: false,
+            });
+        }
+    }
+    picked
 }
 
-/// The outlines, in `color`, of every module among `modules` that `held` says how the view holds:
-/// what stands of those that stand props, and on the ground those that show as a line there.
-fn pick_outlines<'a>(
-    frame: &'a AreaFrame,
-    modules: impl Iterator<Item = DocModule<'a>>,
-    held: &dyn Fn(&str) -> Option<Held>,
-    wash: &dyn Fn(&AreaModule, bool) -> Color32,
-    color: Color32,
-) -> PickedOutlines {
-    let mut standing = HashSet::new();
-    let outlined: Vec<(NodeId, Color32, bool)> = modules
-        .filter_map(|node| {
-            if !frame.shown(node) {
-                return None;
-            }
-            let module = node.module;
-            let held = held(node.pointer)?;
-            if held.asked() && stands_props(module) {
-                standing.insert(node.pointer.to_owned());
-            }
-            if !outlined_on_ground(frame, module) || !(held.asked() || shown_unasked(module)) {
-                return None;
-            }
-            frame.footing(node)?;
-            Some((node.id, wash(module, held.selected), held.selected))
-        })
-        .collect();
-    PickedOutlines {
-        mapped: frame.mapped.clone(),
-        area: frame.picture.area.clone(),
-        floor: frame.canvas.floor().map(|floor| {
-            let building = frame.doc.module_at(&floor.building);
-            (floor.clone(), building.map(|building| building.id))
-        }),
-        standing,
-        color,
-        outlined,
+/// The outlines of what is hovered and not selected.
+fn hovered_outlines(frame: &AreaFrame, asked: &Asked) -> PickedOutlines {
+    let mut picked = PickedOutlines::on(frame, HOVERED_OUTLINE);
+    for node in asked.hovered(frame) {
+        if !asked.held(node).selected {
+            picked.add(frame, node, false);
+        }
     }
+    picked
+}
+
+impl PickedOutlines {
+    fn on(frame: &AreaFrame, color: Color32) -> PickedOutlines {
+        PickedOutlines {
+            floor: frame.canvas.floor().cloned(),
+            standing: HashSet::new(),
+            color,
+            outlined: Vec::new(),
+        }
+    }
+
+    /// Takes in `node`, which the view asks for: what stands of it where it stands props, and on the
+    /// ground where it shows as a line there.
+    fn add(&mut self, frame: &AreaFrame, node: DocModule, bold: bool) {
+        if !frame.shown(node) {
+            return;
+        }
+        let module = node.module;
+        if stands_props(module) {
+            self.standing.insert(node.pointer.to_owned());
+        }
+        if outlined_on_ground(&frame.content, &frame.reader, module)
+            && let Some(footing) = frame.footing(node)
+        {
+            self.outlined.push(Outlined {
+                footing,
+                color: washed(module, bold),
+                bold,
+            });
+        }
+    }
+}
+
+/// The colour `module` is marked in, stronger where it is `selected`.
+fn washed(module: &AreaModule, selected: bool) -> Color32 {
+    ink::wash(color_of(module), if selected { 1.0 } else { 0.67 })
 }
 
 /// Whether a module stands props the picture shows: a thing, a place with a scatter, or a copy of a
@@ -945,12 +1047,11 @@ fn draw_shape(
     painter: &egui::Painter,
     canvas: &AreaCanvas,
     module: &AreaModule,
-    bounds: Rect<Meters>,
-    kind: Option<&PropDef>,
+    footing: &Footing,
     stroke: EStroke,
 ) {
     match module {
-        AreaModule::Thing(thing) => match kind {
+        AreaModule::Thing(thing) => match footing.prop.as_deref() {
             Some(def) if def.model.is_some() => shapes::draw_footprint(
                 painter,
                 canvas,
@@ -996,7 +1097,7 @@ fn draw_shape(
             painter.add(egui::Shape::line(canvas.polyline(&[at, heading]), stroke));
         }
         _ => {
-            let center = bounds.center();
+            let center = footing.bounds.center();
             painter.add(egui::Shape::closed_line(
                 canvas.circle(Pos::new(center.x, center.y), 0.35),
                 stroke,
@@ -1043,6 +1144,7 @@ pub struct AreaLabels {
     spots: RefCell<HashSet<(i32, i32)>>,
 }
 
+#[derive(Clone)]
 struct AreaLabel {
     bottom_left: Pos2,
     text: String,
@@ -1079,6 +1181,17 @@ impl AreaLabels {
         );
         if self.spots.borrow_mut().insert(spot) {
             self.push(bottom_left, text(), color, false, None);
+        }
+    }
+
+    /// Asks for `labels` once more, as they were asked for on a frame before.
+    fn again(&self, labels: &[AreaLabel]) {
+        for label in labels {
+            if label.needed {
+                self.labels.borrow_mut().push(label.clone());
+            } else {
+                self.aside(label.bottom_left, || label.text.clone(), label.color);
+            }
         }
     }
 

@@ -7,7 +7,6 @@ use std::cell::Cell;
 
 use editor::app::Editor;
 use editor::project::RowSelection;
-use editor::views::area::AreaSnapshot;
 use engine::core::content::ContentFile;
 use engine::systems::area::AreaDef;
 use serde_json::{Value, json};
@@ -65,10 +64,6 @@ fn costs(per_group: usize) -> Costs {
     };
     let rest = egui::pos2(1590.0, 890.0);
     support::shown(&mut editor, &area());
-    support::come(&editor.work.clone(), "the scene mapped", || {
-        frame(&mut editor, vec![egui::Event::PointerMoved(rest)]);
-        AreaSnapshot::for_bundle(&mut editor, &area()).filter(|scene| scene.mapped())
-    });
     let still = |editor: &mut Editor,
                  frame: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> usize| {
         (0..4)

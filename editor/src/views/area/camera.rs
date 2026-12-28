@@ -3,6 +3,7 @@
 //! projects.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
@@ -286,6 +287,20 @@ pub struct AreaCanvas {
     area: Arc<Area>,
     /// The floor worked on, where the stage is inside of a building.
     floor: Option<WorkedFloor>,
+    /// Whether any height it read since [`AreaCanvas::settled`] last asked is coarser than the
+    /// ground is.
+    makes_do: Arc<AtomicBool>,
+}
+
+/// Whether both show every point of the ground at the same place of the screen.
+impl PartialEq for AreaCanvas {
+    fn eq(&self, other: &AreaCanvas) -> bool {
+        self.screen == other.screen
+            && self.camera == other.camera
+            && self.transform == other.transform
+            && self.floor == other.floor
+            && Arc::ptr_eq(&self.area, &other.area)
+    }
 }
 
 /// A floor over the ground that is worked on inside of a building: over the ground the building
@@ -363,6 +378,7 @@ impl AreaCanvas {
             view,
             area,
             floor: None,
+            makes_do: Arc::default(),
         }
     }
 
@@ -379,8 +395,26 @@ impl AreaCanvas {
     /// How high what lies on the ground at `at` lies: on the floor worked on, else on the ground
     /// read at hand.
     pub fn height_at(&self, at: Pos<Meters>) -> Meters {
-        self.floor_at(at)
-            .unwrap_or_else(|| self.ground().height_at(at))
+        self.floor_at(at).unwrap_or_else(|| {
+            let mut ground = self.ground().reader();
+            let height = ground.height_at(at);
+            self.note(&ground);
+            height
+        })
+    }
+
+    /// Whether `draw` read all the ground it draws on as it lies to its finest, rather than coarser
+    /// where that isn't at hand yet.
+    pub(super) fn settled(&self, draw: impl FnOnce()) -> bool {
+        self.makes_do.store(false, Ordering::Relaxed);
+        draw();
+        !self.makes_do.load(Ordering::Relaxed)
+    }
+
+    fn note(&self, ground: &GroundReader<'_, GroundHeight>) {
+        if ground.makes_do() {
+            self.makes_do.store(true, Ordering::Relaxed);
+        }
     }
 
     fn floor_at(&self, at: Pos<Meters>) -> Option<Meters> {
@@ -605,6 +639,7 @@ impl AreaCanvas {
             self.bend(&mut ground, (pair[0], from), (pair[1], to), &mut out);
             from = to;
         }
+        self.note(&ground);
         out
     }
 

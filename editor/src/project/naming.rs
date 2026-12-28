@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, PoisonError};
 
 use engine::core::content::{Content, FolderReader, WholeRow, fields_file};
+use engine::systems;
 
 use super::files::{FileStamp, FilesStep};
 use super::scene_files::{self, SceneChange, keeps_area_scene, scene_file};
@@ -22,15 +23,14 @@ pub(super) struct NamedFiles {
     pub usages: Arc<ContentUsages>,
 }
 
-/// A change done to a scene, which versions of its file it leads from and to, and the steps the files
-/// were at before and after it.
+/// A change done to a scene, which version of its file it leads from, the step the files were at
+/// before it, and the files after it, which the bundle it leaves is of.
 #[derive(Clone)]
 pub(super) struct SceneDone {
     change: Arc<SceneChange>,
     from: Option<FileStamp>,
-    to: Option<FileStamp>,
     was: FilesStep,
-    step: FilesStep,
+    files: ProjectFiles,
 }
 
 impl NamedFiles {
@@ -48,8 +48,8 @@ impl NamedFiles {
             let stamp = files.stamp_of(&file);
             let told = changes
                 .iter()
-                .try_fold(usages.as_ref().clone(), |named, change| {
-                    named.after_scene(reader, change, stamp)
+                .try_fold(usages.as_ref().clone(), |named, done| {
+                    named.after_scene(reader, &done.change, stamp)
                 });
             if let Some(told) = told {
                 scenes.insert(file);
@@ -123,9 +123,8 @@ impl Project {
             }
             self.scenes_done.push(SceneDone {
                 from: were.stamp_of(&file),
-                to: self.files.stamp_of(&file),
                 was: were.step(),
-                step: self.files.step(),
+                files: self.files.clone(),
                 change: Arc::new(change),
             });
         }
@@ -138,7 +137,7 @@ impl Project {
             .scenes_done
             .iter()
             .rfind(|done| done.change.bundle == bundle)?;
-        let is_all = last.was == was && last.step == self.files.step();
+        let is_all = last.was == was && last.files.step() == self.files.step();
         is_all.then(|| last.change.changes.nodes())
     }
 
@@ -149,7 +148,7 @@ impl Project {
         let mut later: HashSet<String> = HashSet::new();
         let done = std::mem::take(&mut self.scenes_done).into_iter().rev();
         self.scenes_done = done
-            .filter(|done| later.insert(done.change.bundle.clone()) || done.step > step)
+            .filter(|done| later.insert(done.change.bundle.clone()) || done.files.step() > step)
             .collect();
         self.scenes_done.reverse();
         let replaced = (
@@ -161,28 +160,39 @@ impl Project {
 }
 
 /// The rows of the areas that only the changes `done` lead to from what `content` holds, the game of
-/// the files `were` but for those left `behind`, to how `files` hold them: each as the last of them
-/// left it, with what it names, as `named` tells of its scene.
+/// the files `were` but for those left `behind`, to how `files`, which `reader` reads, hold them: each
+/// as the last of them left it, with what it names, as `named` tells of its scene.
 pub(super) fn scene_rows(
+    reader: &FolderReader,
     (content, behind): (&Content, &BTreeSet<String>),
     (were, files): (&ProjectFiles, &ProjectFiles),
     done: &[SceneDone],
     named: &ContentUsages,
 ) -> Vec<WholeRow> {
+    let changed = files.changed_since(were);
+    let naming: Vec<&String> = (changed.iter())
+        .filter(|file| systems::registry().names_content(file))
+        .collect();
+    let reads = |bundle: &String, file: &String| reader.read_from(file).contains(bundle);
     let rows = led_there(done, were, files).into_iter();
     let rows = rows.filter_map(|(file, changes)| {
         let last = *changes.last()?;
-        let rest = fields_file(&last.bundle);
-        let is_behind = behind.contains(&file) || behind.contains(&rest);
-        if is_behind || files.stamp_of(&rest) != were.stamp_of(&rest) {
+        let bundle = &last.change.bundle;
+        if behind.contains(&file) || behind.contains(&fields_file(bundle)) {
             return None;
         }
-        let mut names = content.row_names(&last.bundle)?;
-        for change in changes {
-            names = Arc::new(scene_files::scene_names(&names, change, named)?);
+        // The last change left the rest of the bundle as it stood by then.
+        let since = files.changed_since(&last.files);
+        let names_otherwise = |other: &&String| **other != file && reads(bundle, other);
+        if naming.iter().any(names_otherwise) || since.iter().any(|other| reads(bundle, other)) {
+            return None;
+        }
+        let mut names = content.row_names(bundle)?;
+        for done in changes {
+            names = Arc::new(scene_files::scene_names(&names, &done.change, named)?);
         }
         Some(WholeRow {
-            read: scene_files::scene_read(last),
+            read: scene_files::scene_read(&last.change),
             names,
         })
     });
@@ -195,22 +205,19 @@ fn led_there<'d>(
     done: &'d [SceneDone],
     were: &ProjectFiles,
     files: &ProjectFiles,
-) -> BTreeMap<String, Vec<&'d SceneChange>> {
-    let mut led: BTreeMap<String, (Option<FileStamp>, Vec<&SceneChange>)> = BTreeMap::new();
-    let since = done.iter().filter(|done| done.step > were.step());
-    for SceneDone {
-        change, from, to, ..
-    } in since
-    {
-        let file = scene_file(&change.bundle);
+) -> BTreeMap<String, Vec<&'d SceneDone>> {
+    let mut led: BTreeMap<String, (Option<FileStamp>, Vec<&SceneDone>)> = BTreeMap::new();
+    let since = (done.iter()).filter(|done| done.files.step() > were.step());
+    for done in since {
+        let file = scene_file(&done.change.bundle);
         if !keeps_area_scene(&file) {
             continue;
         }
         let stood = were.stamp_of(&file);
-        let (stands, changes) = led.entry(file).or_insert_with(|| (stood, Vec::new()));
-        if *stands == *from {
-            changes.push(change);
-            *stands = *to;
+        let (stands, changes) = (led.entry(file.clone())).or_insert_with(|| (stood, Vec::new()));
+        if *stands == done.from {
+            *stands = done.files.stamp_of(&file);
+            changes.push(done);
         }
     }
     let there = led

@@ -55,6 +55,12 @@ impl<T> NodeGrid<T> {
             .filter(move |(_, bounds, _)| bounds.contains(at))
     }
 
+    /// What is filed of `id`, the nodes given in the order of their ids.
+    pub fn get(&self, id: NodeId) -> Option<&(NodeId, Rect<Meters>, T)> {
+        let at = self.placed.binary_search_by_key(&id, |(id, ..)| *id).ok()?;
+        self.placed.get(at)
+    }
+
     /// Every node, in the order they were given.
     pub fn iter(&self) -> impl Iterator<Item = &(NodeId, Rect<Meters>, T)> + '_ {
         self.placed.iter()

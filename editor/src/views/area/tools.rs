@@ -472,8 +472,8 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
             if let Some(ground) = frame.drag_ground() {
                 let alt = painter.ctx().input(|i| EditorKey::Unsnapped.held(i));
                 let (dx, dy) = snapped_delta(*from, ground, alt);
-                for node in selected_nodes(editor, frame) {
-                    if let Some(bounds) = frame.module_bounds(&node) {
+                for node in &*selected_nodes(editor, frame) {
+                    if let Some(bounds) = frame.module_bounds(node) {
                         let moved = bounds.translate(Offset::new(dx, dy));
                         painter.add(egui::Shape::closed_line(
                             canvas.outline(moved),
@@ -496,7 +496,7 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
 /// round the pointer, and its level top as the outline of each bank lifted to it.
 fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     let selected = selected_nodes(editor, frame);
-    let [node] = selected.as_slice() else {
+    let [node] = &*selected else {
         return;
     };
     let area = frame.area();
@@ -714,7 +714,7 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
         return;
     }
     if pressed(EditorKey::Confirm)
-        && let [node] = selected_nodes(editor, frame).as_slice()
+        && let [node] = &*selected_nodes(editor, frame)
     {
         super::select::open(editor, view_key, frame, node, None);
     }
@@ -1060,7 +1060,7 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
     }
     let (reader, names) = (frame.reader.clone(), frame.names.clone());
     nodes::change_scene(editor, &frame.bundle, |scene| {
-        for node in &turned {
+        for node in &*turned {
             match scene.module_mut(node)? {
                 AreaModule::Thing(thing) => thing.turn = by(thing.turn),
                 AreaModule::Group(copy) => copy.turn = by(copy.turn),

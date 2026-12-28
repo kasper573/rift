@@ -818,12 +818,19 @@ fn what_is_pressed_right_as_a_stroke_ends_is_done_as_if_it_had_landed() {
         let project = editor.project.as_ref().expect("a project");
         project.history.applied()
     };
-    let ground = |editor: &Editor| {
-        let area = terrain(editor);
+    let ground = |area: &AreaDef| {
         let (columns, rows) = area.heights.samples();
         let samples = (0..rows).flat_map(move |row| (0..columns).map(move |column| (column, row)));
         let height = |(column, row)| area.heights.whole(testkit::off()).sample(column, row);
         samples.map(height).collect::<Vec<_>>()
+    };
+    let shown = |editor: &Editor| {
+        let content = editor.project.as_ref().and_then(|project| project.staged());
+        let content = content.expect("the game loads");
+        let id = content
+            .by_path::<AreaDef>(&area())
+            .expect("it holds the area");
+        ground(id.get(&content))
     };
     let laid = |editor: &mut Editor, window: &mut Window| {
         support::come(&editor.work.clone(), "the strokes laid", || {
@@ -843,7 +850,7 @@ fn what_is_pressed_right_as_a_stroke_ends_is_done_as_if_it_had_landed() {
     arm(&mut editor);
     click(&mut editor, &mut window, middle);
     laid(&mut editor, &mut window);
-    let first = ground(&editor);
+    let first = ground(&terrain(&editor));
     let before = steps(&editor);
     assert_eq!(before, 1, "a click shapes the ground");
 
@@ -868,8 +875,12 @@ fn what_is_pressed_right_as_a_stroke_ends_is_done_as_if_it_had_landed() {
             "undone {after} frames after its end"
         );
         assert!(
-            ground(&editor) == first,
+            ground(&terrain(&editor)) == first,
             "the ground as before it, {after} frames after its end"
+        );
+        assert!(
+            shown(&editor) == first,
+            "the stage over the ground as before it, {after} frames after its end"
         );
     }
     for after in 0..8 {

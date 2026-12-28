@@ -257,14 +257,10 @@ fn a_selected_group_moves_what_it_holds_that_is_shown() {
     scene_tree::toggle_hidden(&mut editor, &area(), &second);
     let snapshot = support::shown(&mut editor, &area());
 
-    let moved = snapshot.selected_modules(&HashSet::from(["/0".to_owned()]));
+    let moved = snapshot.picked(&HashSet::from(["/0".to_owned()]));
 
-    assert_eq!(moved, ["/0/children/0"]);
-    assert!(
-        snapshot
-            .folder_box(&HashSet::from(["/0".to_owned()]))
-            .is_some_and(|(_, label)| label == "Pews")
-    );
+    assert_eq!(*moved.modules, ["/0/children/0"]);
+    assert!((moved.folder.as_ref()).is_some_and(|(_, label)| label == "Pews"));
 }
 
 #[test]

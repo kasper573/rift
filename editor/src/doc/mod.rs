@@ -4,7 +4,6 @@
 //! tree order and by kind. The views read the scene through it, so a frame asks of the nodes it
 //! shows rather than walking the scene, and nothing copies the scene to look at it.
 
-mod derived;
 mod edit;
 pub mod history;
 mod ids;
@@ -22,7 +21,6 @@ use engine::systems::area::{AreaModule, AreaModuleKind, GroupId};
 use crate::views::area::nodes::SceneBundle;
 use rayon::prelude::*;
 
-pub use derived::Derived;
 pub use edit::{NodesChanged, SceneChanges, SceneEdit, node_at, path_of, pointer_of};
 pub use ids::NodeId;
 pub use index::NodeGrid;
@@ -140,6 +138,15 @@ impl SceneDoc {
     /// Whether every node of `other` lies where it does here, and is known by the same id.
     pub fn lies_as(&self, other: &SceneDoc) -> bool {
         Arc::ptr_eq(&self.index, &other.index)
+    }
+
+    /// The node here that lies where `id` does in `other`.
+    pub fn counterpart(&self, other: &SceneDoc, id: NodeId) -> Option<NodeId> {
+        if self.bundle.same_scene(&other.bundle) {
+            let generation = self.index.generation;
+            return Some(NodeId { generation, ..id });
+        }
+        self.id(other.pointer(id)?)
     }
 
     /// The nodes changed since the scene read as `was` does, where an edit of that left this one.

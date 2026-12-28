@@ -11,7 +11,7 @@ use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{MeterSize, Meters};
 use engine::core::work::{WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::actor::ActorModel;
-use engine::systems::area::{self, Area, AreaDef, Picture, Pictured};
+use engine::systems::area::{self, Area, AreaDef, Pictured};
 use engine::systems::player;
 use ui::egui::{self, Align, Color32, Layout, TextureHandle, TextureOptions, Ui, Vec2};
 use ui::glyph::Mark;
@@ -28,6 +28,7 @@ use super::viewport::StandingActor;
 use super::{AreaFrame, AreaSnapshot, SnapshotParts, area_fields, tools};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
+use crate::project::PicturedScene;
 
 /// How far a level typed may lie from ground level.
 const FARTHEST_LEVEL: f64 = 100_000.0;
@@ -85,7 +86,7 @@ struct Preview {
     review: HeightReview,
     /// The ground that changes.
     ground: Option<Rect<Meters>>,
-    picture: Option<Arc<Picture>>,
+    scene: Option<PicturedScene>,
     /// The view of the area standing on it, once shown.
     parts: Option<SnapshotParts>,
 }
@@ -205,7 +206,7 @@ pub(super) fn advance(editor: &mut Editor, ctx: &egui::Context, view_key: &str) 
     import.lie_about(camera.target);
     if let Some(preview) = import.working.as_mut().and_then(check_ready) {
         import.working = None;
-        let size = |preview: &Preview| preview.picture.as_ref().map(|laid| laid.area.size);
+        let size = |preview: &Preview| preview.scene.as_ref().map(|laid| laid.picture.area.size);
         let stood = (import.preview.as_ref()).map_or(Some(base.area().size), size);
         let stands = size(&preview);
         if let Some(size) = stands.filter(|_| stands != stood) {
@@ -232,29 +233,25 @@ pub(super) fn advance(editor: &mut Editor, ctx: &egui::Context, view_key: &str) 
     {
         return;
     }
-    let (content, reader, flags) = (
-        base.content.clone(),
-        base.reader.clone(),
-        base.flags.clone(),
-    );
     import.working = Some(work.spawn(
         &LAYING,
         off_frame(move |off| {
             let LaidFor {
                 picture, settings, ..
             } = &laid_for;
+            let (content, reader) = (&base.content, &base.reader);
             let laid = (content.table::<AreaDef>().get(id))
                 .and_then(|area| heights::laid(area, picture, settings))
                 .and_then(|area| {
-                    let keep = |path: &[&str]| flags.keep(path);
-                    area::picture_of(&content, &area, area::Kept::Only(&keep), off)
+                    let keep = |path: &[&str]| base.flags.keep(path);
+                    area::picture_of(content, &area, area::Kept::Only(&keep), off)
                 });
             let stood = laid.as_ref().map(|laid| laid.area.whole(off));
-            let review = HeightReview::of(&read, (&content, &reader), picture, settings, stood);
+            let review = HeightReview::of(&read, (content, reader), picture, settings, stood);
             Preview {
                 review,
                 ground: heights::ground_of(&read, picture, settings),
-                picture: laid.map(Arc::new),
+                scene: laid.map(|laid| base.pictured_as(laid, off)),
                 parts: None,
                 laid_for,
             }
@@ -286,8 +283,8 @@ impl HeightImport {
     /// What the view of `base` shows while the ground is laid on it: none until it is worked out.
     pub(super) fn stands(&mut self, base: &AreaSnapshot) -> Option<SnapshotParts> {
         let preview = self.preview.as_mut()?;
-        let picture = preview.picture.clone()?;
-        let parts = (preview.parts).get_or_insert_with(|| base.standing_on(picture));
+        let scene = preview.scene.as_ref()?;
+        let parts = (preview.parts).get_or_insert_with(|| base.standing_in(scene));
         Some(parts.clone())
     }
 }

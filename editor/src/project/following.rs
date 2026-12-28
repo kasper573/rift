@@ -16,7 +16,7 @@ use engine::systems::area::{self, AreaDef, AreaId, AreaWork};
 
 use super::files::content_holding;
 use super::naming::{NamedFiles, SceneDone, scene_rows};
-use super::pictured::{PicturedScenes, SceneShown, ScenesToPicture};
+use super::pictured::{PicturedScenes, SceneToPicture};
 use super::{Project, ProjectFiles, SPARE};
 use crate::pools::{PooledWork, drop_in_background};
 
@@ -55,7 +55,7 @@ struct Bringing {
     scenes_done: Vec<SceneDone>,
     /// None where no load made a game yet.
     from: Option<BroughtFrom>,
-    scenes: ScenesToPicture,
+    scenes: Vec<SceneToPicture>,
 }
 
 enum BroughtFrom {
@@ -128,9 +128,9 @@ impl Project {
         let from = self.brought_from();
         let scenes = match &from {
             None => Vec::new(),
-            Some(BroughtFrom::InHand(_)) => to_picture(self.unpictured_in_sight()),
+            Some(BroughtFrom::InHand(_)) => self.to_picture(self.unpictured_in_sight()),
             Some(BroughtFrom::Before(_)) => {
-                to_picture(self.scenes_shown.iter().filter(|(_, shown)| shown.in_sight))
+                self.to_picture(self.scenes_shown.iter().filter(|(_, shown)| shown.in_sight))
             }
         };
         let named = self.named_files();
@@ -223,6 +223,7 @@ impl Project {
         }
         if behind.is_empty() && !content.stands_in() {
             self.typed.loaded(&self.files, &files, content.clone());
+            self.typed.pictured(&self.files, pictured.bundles());
         }
         self.area_work = Some((files.step(), area_work));
         let replaced = (
@@ -266,7 +267,7 @@ impl Project {
             return;
         };
         let areas: Vec<AreaId> = area::behind(&content).collect();
-        let scenes = to_picture(self.unpictured());
+        let scenes = self.to_picture(self.unpictured());
         if areas.is_empty() && scenes.is_empty() {
             return;
         }
@@ -333,12 +334,18 @@ impl Bringing {
                 let was = before.held.content.clone();
                 let held = &before.held;
                 let game = (&held.content, &held.behind);
-                let rows = scene_rows(game, (&held.files, &files), &scenes_done, &named.usages);
+                let rows = scene_rows(
+                    &reader,
+                    game,
+                    (&held.files, &files),
+                    &scenes_done,
+                    &named.usages,
+                );
                 before.read.extend(rows);
                 let mut held = before.followed(&reader, files, off);
                 let in_sight = scenes.iter();
                 let in_sight =
-                    in_sight.filter_map(|(bundle, _)| held.content.by_path::<AreaDef>(bundle));
+                    in_sight.filter_map(|scene| held.content.by_path::<AreaDef>(&scene.bundle));
                 let in_sight: Vec<AreaId> = in_sight.collect();
                 held.content = area::standing_again(&held.content, &in_sight, off);
                 area_work = area::work_since(&held.content, &was, &in_sight);
@@ -392,10 +399,4 @@ impl GameBefore {
             behind,
         }
     }
-}
-
-fn to_picture<'s>(scenes: impl Iterator<Item = (&'s String, &'s SceneShown)>) -> ScenesToPicture {
-    scenes
-        .map(|(bundle, shown)| (bundle.clone(), shown.hidden.clone()))
-        .collect()
 }

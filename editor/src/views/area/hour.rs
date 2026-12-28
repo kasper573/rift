@@ -29,6 +29,7 @@ use ui::{controls, menu, theme};
 use super::{draw, shapes};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
+use crate::project::IdPaths;
 
 /// The hour every area view is shown at, and whether the day plays on from it.
 #[derive(Default)]
@@ -205,18 +206,18 @@ impl ShownSky {
         !away && self.share(share.when.as_ref()) > 0.0
     }
 
-    /// What the sky makes of `module`, its ids among `reader`'s; none when it follows no sky.
-    pub fn following(&self, reader: &FolderReader, module: &AreaModule) -> Option<SkyFollowing> {
+    /// What the sky makes of `module`, its ids among those of `ids`; none when it follows no sky.
+    pub fn following(&self, ids: &impl IdPaths, module: &AreaModule) -> Option<SkyFollowing> {
         match module {
             AreaModule::Life(life) if let Some((npc, _)) = shapes::standing(life) => {
                 let shown = life.when.as_ref();
                 let shown = shown.and_then(|when| self.asked(when));
-                self.resident(reader, npc, shown.as_ref())
+                self.resident(ids, npc, shown.as_ref())
             }
             AreaModule::Thing(thing) if let Some(when) = &thing.when => {
                 self.object(&self.asked(when)?)
             }
-            AreaModule::Thing(thing) => self.light(reader, thing),
+            AreaModule::Thing(thing) => self.light(ids, thing),
             AreaModule::Life(life) => self.whens(
                 life.shares().filter_map(|(_, share)| share.when.as_ref()),
                 false,
@@ -249,11 +250,11 @@ impl ShownSky {
     /// What the sky makes of `npc`, who stands somewhere for whom `shown` holds.
     fn resident(
         &self,
-        reader: &FolderReader,
+        ids: &impl IdPaths,
         npc: NpcId,
         shown: Option<&Expr>,
     ) -> Option<SkyFollowing> {
-        let npc = reader
+        let npc = ids
             .path_of(npc)
             .and_then(|npc| self.content.by_path::<NpcDef>(npc));
         let def = npc.map(|npc| npc.get(&self.content));
@@ -284,8 +285,8 @@ impl ShownSky {
     }
 
     /// What the sky makes of a thing whose prop is only a light: away while it is out.
-    fn light(&self, reader: &FolderReader, thing: &Thing) -> Option<SkyFollowing> {
-        let prop = draw::loaded(&self.content, reader, thing.prop?)?;
+    fn light(&self, ids: &impl IdPaths, thing: &Thing) -> Option<SkyFollowing> {
+        let prop = draw::loaded(&self.content, ids, thing.prop?)?;
         if prop.model.is_some() {
             return None;
         }

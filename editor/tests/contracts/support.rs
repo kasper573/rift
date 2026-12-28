@@ -277,7 +277,7 @@ pub fn settle<T>(editor: &mut Editor, mut draw: impl FnMut(&mut Editor) -> T) ->
 }
 
 /// Where `work` stands once all of it that is under way has ended.
-fn rested(work: &Work) -> WorkAtRest {
+pub fn rested(work: &Work) -> WorkAtRest {
     loop {
         if let Some(rested) = work.at_rest() {
             return rested;
@@ -347,6 +347,19 @@ pub fn area_frames(
     frames.run(events, |ui| scene_and_stage(editor, ui, bundle))
 }
 
+/// Draws the view of `bundle` with `events` as far as it is worked out by now, saying whether its
+/// stage was there to be pressed on in the frame after.
+pub fn frame_by_now(
+    frames: &mut Frames,
+    editor: &mut Editor,
+    bundle: &str,
+    events: Vec<egui::Event>,
+) -> bool {
+    editor.follow_files();
+    frames.run(events, |ui| scene_beside_stage(editor, ui, bundle));
+    AreaSnapshot::for_bundle(editor, bundle).is_some()
+}
+
 /// Draws the view of `bundle` with `events` as a probe asks about it and has it place `spots` of
 /// the ground, and once more, since the stage tells of a gesture what the frame before worked
 /// out: what the stage told last.
@@ -374,6 +387,10 @@ pub fn stage_told(
 /// scene graph in the left panel, and the stage beside it.
 fn scene_and_stage(editor: &mut Editor, ui: &mut egui::Ui, bundle: &str) {
     pictured(editor, bundle);
+    scene_beside_stage(editor, ui, bundle);
+}
+
+fn scene_beside_stage(editor: &mut Editor, ui: &mut egui::Ui, bundle: &str) {
     ui::panel::column(ui, "scene", ui::panel::Side::Left, |ui| {
         editor::views::area::left(editor, ui, bundle);
     });
@@ -441,7 +458,7 @@ pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
         "the scene as its files hold it",
         || {
             pictured(editor, bundle);
-            AreaSnapshot::for_bundle(editor, bundle).filter(|shown| !shown.behind && shown.mapped())
+            AreaSnapshot::for_bundle(editor, bundle).filter(|shown| !shown.behind)
         },
     );
     let now = editor.project.as_ref().map(|project| project.files.step());

@@ -10,12 +10,14 @@ use engine::core::math::Rect;
 use engine::core::units::Meters;
 use engine::core::work::OffFrame;
 use engine::systems::area::group::GroupDef;
-use engine::systems::area::{self, AreaDef, Kept, Picture, Pictured};
+use engine::systems::area::{self, Area, AreaDef, Kept, Picture, Pictured};
 use rayon::prelude::*;
 
 use super::Project;
 use crate::pools::drop_in_background;
+use crate::views::area::nodes::{SceneBundle, StagedGroup};
 use crate::views::area::placement::copy_bounds;
+use crate::views::area::scene_map::{SceneMap, SceneStood};
 
 /// The scenes the views show, by the bundle of each.
 pub type ScenesShown = BTreeMap<String, SceneShown>;
@@ -29,8 +31,13 @@ pub struct SceneShown {
     pub in_sight: bool,
 }
 
-/// Scenes to be pictured, by the bundle of each, with the rows hidden in it.
-pub(super) type ScenesToPicture = Vec<(String, BTreeSet<String>)>;
+/// A scene to be pictured, by its bundle, with the rows hidden in it.
+pub(super) struct SceneToPicture {
+    pub bundle: String,
+    hidden: BTreeSet<String>,
+    /// The scene as it was pictured last.
+    before: Option<Arc<PicturedScene>>,
+}
 
 /// The scene of a bundle as the views show it.
 pub struct PicturedScene {
@@ -38,6 +45,7 @@ pub struct PicturedScene {
     pub picture: Arc<Picture>,
     /// What each copy of a saved group covers on the ground, by its node's pointer.
     pub copy_bounds: Arc<HashMap<String, Rect<Meters>>>,
+    pub map: Arc<SceneMap>,
 }
 
 /// The scenes pictured of one game, by the bundle of each.
@@ -68,6 +76,20 @@ impl Project {
         self.scenes_shown = scenes;
     }
 
+    /// `scenes` as they are to be pictured.
+    pub(super) fn to_picture<'s>(
+        &self,
+        scenes: impl Iterator<Item = (&'s String, &'s SceneShown)>,
+    ) -> Vec<SceneToPicture> {
+        scenes
+            .map(|(bundle, shown)| SceneToPicture {
+                bundle: bundle.clone(),
+                hidden: shown.hidden.clone(),
+                before: self.pictured(bundle).cloned(),
+            })
+            .collect()
+    }
+
     /// The scenes in sight that aren't pictured of the content in hand as they are shown.
     pub(super) fn unpictured_in_sight(&self) -> impl Iterator<Item = (&String, &SceneShown)> {
         self.unpictured().filter(|(_, shown)| shown.in_sight)
@@ -86,12 +108,22 @@ impl PicturedScenes {
     }
 
     /// The pictures of `scenes` in `content`.
-    pub fn of(content: &Content, scenes: ScenesToPicture, off: &OffFrame) -> PicturedScenes {
-        let pictured = scenes.into_par_iter().map(|(bundle, hidden)| {
-            let scene = PicturedScene::of(content, &bundle, &hidden, off).map(Arc::new);
+    pub fn of(content: &Content, scenes: Vec<SceneToPicture>, off: &OffFrame) -> PicturedScenes {
+        let pictured = scenes.into_par_iter().map(|scene| {
+            let SceneToPicture {
+                bundle,
+                hidden,
+                before,
+            } = scene;
+            let before = before.as_deref();
+            let scene = PicturedScene::of(content, &bundle, &hidden, before, off).map(Arc::new);
             (bundle, KeptPicture { hidden, scene })
         });
         PicturedScenes(pictured.collect())
+    }
+
+    pub fn bundles(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
     }
 
     /// Takes in `others`, pictured of the same game, and lets go of those not among `shown`.
@@ -107,11 +139,21 @@ impl PicturedScene {
         content: &Content,
         bundle: &str,
         hidden: &BTreeSet<String>,
+        before: Option<&PicturedScene>,
         off: &OffFrame,
     ) -> Option<PicturedScene> {
-        let pictured = match table_of(bundle)? {
-            AreaDef::TABLE => Pictured::Area(content.by_path::<AreaDef>(bundle)?),
-            GroupDef::TABLE => Pictured::Group(content.by_path::<GroupDef>(bundle)?),
+        let (pictured, scene) = match table_of(bundle)? {
+            AreaDef::TABLE => {
+                let area = content.by_path::<AreaDef>(bundle)?;
+                let def = content.table().shared(area)?;
+                (Pictured::Area(area), SceneBundle::Area(def.clone()))
+            }
+            GroupDef::TABLE => {
+                let group = content.by_path::<GroupDef>(bundle)?;
+                let def = content.table().shared(group)?;
+                let staged = StagedGroup::of(def.clone());
+                (Pictured::Group(group), SceneBundle::Group(staged))
+            }
             _ => return None,
         };
         let keep = |path: &[&str]| path.first().is_none_or(|node| !lies_in(hidden, node));
@@ -121,11 +163,35 @@ impl PicturedScene {
             Kept::Only(&keep)
         };
         let picture = area::picture(content, pictured, kept, off)?;
-        Some(PicturedScene {
+        let before = before.map(|before| (&*before.picture.area, &before.map));
+        let shown = PicturedScene::shown(content, (pictured, scene), picture, hidden, before, off);
+        Some(shown)
+    }
+
+    /// `scene` of `content`, its ids those of the content, as `picture` shows it without the rows
+    /// `hidden`; mapped going on from the map `before` of the area it was of.
+    pub(crate) fn shown(
+        content: &Content,
+        (pictured, scene): (Pictured, SceneBundle),
+        picture: Picture,
+        hidden: &BTreeSet<String>,
+        before: Option<(&Area, &Arc<SceneMap>)>,
+        off: &OffFrame,
+    ) -> PicturedScene {
+        let copy_bounds = copy_bounds(&picture.placed);
+        let stood = SceneStood {
+            content,
+            bundle: scene,
+            picture: &picture,
+            copy_bounds: &copy_bounds,
+            hidden,
+        };
+        PicturedScene {
             pictured,
-            copy_bounds: Arc::new(copy_bounds(&picture.placed)),
+            map: SceneMap::of(stood, before, off),
+            copy_bounds: Arc::new(copy_bounds),
             picture: Arc::new(picture),
-        })
+        }
     }
 }
 

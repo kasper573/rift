@@ -150,6 +150,20 @@ impl SceneBundle {
         }
     }
 
+    /// `other`, holding what this does where the two are of the same read of their files.
+    pub fn shared_by(&self, other: SceneBundle) -> SceneBundle {
+        if self.same(&other) {
+            self.clone()
+        } else {
+            other
+        }
+    }
+
+    /// Whether `other` is this bundle with the very nodes this one holds.
+    pub fn holds(&self, other: &SceneBundle) -> bool {
+        self.same(other) && std::ptr::eq(self.nodes(), other.nodes())
+    }
+
     /// Whether `other` holds this very scene, as a bundle whose ground alone was edited does.
     pub fn same_scene(&self, other: &SceneBundle) -> bool {
         match (self, other) {

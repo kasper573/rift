@@ -90,9 +90,11 @@ fn is_steps(frame: &AreaFrame, module: &AreaModule) -> bool {
 
 /// The module selected alone in the area, with where it is written.
 fn alone(editor: &Editor, frame: &AreaFrame) -> Option<(String, AreaModule)> {
-    let [node] = selected_nodes(editor, frame).try_into().ok()?;
-    let module = frame.module(&node)?.clone();
-    Some((node, module))
+    let selected = selected_nodes(editor, frame);
+    let [node] = &*selected else {
+        return None;
+    };
+    Some((node.clone(), frame.module(node)?.clone()))
 }
 
 /// The middle of the side of `outline` from its `side`th corner, and the way out of the
@@ -361,13 +363,13 @@ fn name_tags(editor: &Editor, frame: &AreaFrame) -> Vec<(String, String, Pos2)> 
     if !tags(selected.len()) {
         return Vec::new();
     }
-    (selected.into_iter())
+    (selected.iter())
         .filter_map(|node| {
-            let name = frame.node_label(frame.scene_node(&node)?);
-            let bounds = frame.module_bounds(&node)?;
+            let name = frame.node_label(frame.scene_node(node)?);
+            let bounds = frame.module_bounds(node)?;
             let top =
                 (frame.canvas.outline(bounds).into_iter()).min_by(|a, b| a.y.total_cmp(&b.y))?;
-            Some((node, name, top + egui::vec2(0.0, -14.0)))
+            Some((node.clone(), name, top + egui::vec2(0.0, -14.0)))
         })
         .collect()
 }
