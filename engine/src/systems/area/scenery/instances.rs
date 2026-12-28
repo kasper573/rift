@@ -1152,7 +1152,6 @@ fn stand_lots(
     let now = streaming.sight.map(|sight| {
         let mut now = Seen::of(sight, streaming.heights.at_hand());
         now.reach = sight.reach;
-        now.whole = sight.reach;
         let horizon = tree_reach(sight.horizon, largest, sight.lens).unwrap_or(sight.reach);
         (now, horizon.0)
     });

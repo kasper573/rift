@@ -10,6 +10,7 @@ use std::f64::consts::{PI, TAU};
 use bevy::math::DVec3;
 use bevy::platform::collections::HashSet;
 
+use super::tree::SceneryNode;
 use super::{AreaPart, distance_to};
 use crate::core::ground::HeightReads;
 use crate::core::math::{Pos, Rect, Size};
@@ -67,6 +68,11 @@ impl Eyes {
             highest: Meters(lift.0 + wide * highest.sin()),
             bearings: Bearings::Any,
         }
+    }
+
+    /// The nearest any of them stands to the ground looked at.
+    fn off(&self) -> Meters {
+        Meters(self.nearest.0.hypot(self.lowest.0.max(0.0)))
     }
 
     /// An eye standing at `eye`, in the world's own metres, over the ground at `at`, `ground`
@@ -166,7 +172,7 @@ impl Sight {
 
     /// Whether what stands by itself at `at` for this sight stands on.
     pub(super) fn keeps(&self, at: Pos<Meters>) -> bool {
-        at.distance_to(self.at) <= self.reach.0 * KEEP_SHARE
+        at.distance_to(self.at) < self.reach.0 * KEEP_SHARE
     }
 }
 
@@ -188,11 +194,9 @@ pub(super) const AHEAD: f64 = PLAN_CELL.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Seen {
     pub sight: Sight,
-    /// How far around the cell's middle the scenery stands, out to the far side of the cell.
-    pub reach: Meters,
     /// How far around the cell's middle everything stands, whatever the eye's distance: out to
     /// the far side of the cell and a cell ahead, none for a sight that stands nothing whole.
-    pub whole: Meters,
+    pub reach: Meters,
     /// How far off the sight the far field stands, where the sight has a horizon.
     pub horizon: Option<Meters>,
     /// How far an eye may stand along the ground off the ground looked at.
@@ -206,22 +210,23 @@ pub(super) struct Seen {
 impl Seen {
     pub(super) fn of(sight: Sight, heights: HeightReads<'_>) -> Seen {
         let at = sight.at;
-        let middle = heights.height_at(at).0;
+        let eyes = sight.eyes;
+        let spacing = SceneryNode::spacing_seen(eyes.off());
+        let height_at = |at: Pos<Meters>| heights.height_at_spacing(at, spacing);
+        let middle = height_at(at).0;
         let half = PLAN_CELL.0 / 2.0;
         let steps = 4;
         let rise = (0..=steps)
             .flat_map(|row| (0..=steps).map(move |column| (column, row)))
             .map(|(column, row)| {
                 let off = |step: i32| -half + PLAN_CELL.0 * step as f64 / steps as f64;
-                let ground = heights.height_at(Pos::new(at.x + off(column), at.y + off(row)));
+                let ground = height_at(Pos::new(at.x + off(column), at.y + off(row)));
                 (ground.0 - middle).abs()
             })
             .fold(0.0, f64::max);
-        let eyes = sight.eyes;
         Seen {
             sight,
-            reach: Meters(sight.reach.0 + OFF_MIDDLE + AHEAD),
-            whole: if sight.reach.0 > 0.0 {
+            reach: if sight.reach.0 > 0.0 {
                 Meters(sight.reach.0 + OFF_MIDDLE + AHEAD)
             } else {
                 Meters(0.0)
@@ -249,16 +254,15 @@ impl Seen {
     /// splits: [`LEAD`](super::tree::LEAD), or a share of how far off the ground the eyes stand
     /// where that is more, since a view moves across the ground the faster the farther off it is.
     pub(super) fn lead(&self) -> Meters {
-        let eyes = self.sight.eyes;
-        let off = eyes.nearest.0.hypot(eyes.lowest.0);
-        Meters(super::tree::LEAD.0.max(off * super::tree::LEAD_SHARE))
+        let off = self.sight.eyes.off();
+        Meters(super::tree::LEAD.0.max(off.0 * super::tree::LEAD_SHARE))
     }
 
     /// How far the ground looked at may move with this plan still standing all a view there
     /// asks for: within what it stands whole, or within its lead where it stands nothing whole.
     pub(super) fn holds_within(&self) -> Meters {
-        if self.whole.0 > 0.0 {
-            self.whole
+        if self.reach.0 > 0.0 {
+            self.reach
         } else {
             self.lead()
         }
@@ -418,10 +422,10 @@ impl NearPlan {
     fn of(seen: &Seen, things: impl Iterator<Item = (AreaPart, Pos<Meters>)>) -> NearPlan {
         let mut kept: Vec<(AreaPart, f64)> = things
             .map(|(part, at)| (part, at.distance_to(seen.at())))
-            .filter(|(_, apart)| *apart <= seen.kept().0)
+            .filter(|(_, apart)| *apart < seen.kept().0)
             .collect();
         kept.sort_by(|(_, a), (_, b)| a.total_cmp(b));
-        let near = kept.iter().filter(|(_, apart)| *apart <= seen.reach.0);
+        let near = kept.iter().filter(|(_, apart)| *apart < seen.reach.0);
         NearPlan {
             near: near.map(|(part, _)| *part).collect(),
             kept: kept.iter().map(|(part, _)| *part).collect(),

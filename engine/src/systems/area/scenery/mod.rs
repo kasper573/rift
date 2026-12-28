@@ -1775,7 +1775,7 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let Some(sight) = streaming.sight.map(Sight::widened) else {
         return;
     };
-    let begins = |at: Pos<Meters>| at.distance_to(sight.at) <= sight.reach.0;
+    let begins = |at: Pos<Meters>| at.distance_to(sight.at) < sight.reach.0;
     let area = streaming.area.clone();
     let aside = streaming.aside.among(&area);
     let kept = sight.kept();

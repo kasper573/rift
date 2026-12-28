@@ -15,7 +15,7 @@ use bevy::shader::{Shader, ShaderLoader};
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::content::Content;
 use engine::core::ground::{self, Heightfield, PaintMap};
-use engine::core::math::Pos;
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::camera::{self, Lens};
 use engine::core::render::video::{PropDetail, ShadowQuality, VideoPreferences};
 use engine::core::render::world::cover::CoverMaterial;
@@ -1011,6 +1011,66 @@ fn the_ground_a_view_draws_follows_the_view_however_large_its_area_and_far_out_t
         (small_step, large_step),
         (strip, strip),
         "a step onto the next piece reads the pieces that come into the finest window"
+    );
+}
+
+/// A stroke over a lamp works out the ground right under it, as finely as it is walked on, where the
+/// view stands the lamp, and none of it where the view is too far off to stand anything by itself.
+#[test]
+fn a_stroke_seen_from_afar_works_out_no_ground_nothing_there_stands_on() {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let size = ground::GroundSize {
+        width: 4096,
+        height: 4096,
+    };
+    let lamp_at = Pos::new(2048.0, 2048.0);
+    let game = Game::new()
+        .prop_of(
+            "lamp",
+            box_glb(Vec3::splat(0.5), "stone", [0.5, 0.5, 0.5, 1.0]),
+            json!({
+                "footprint": [],
+                "light": { "color": [255, 200, 90], "brightness": 2.0, "radius": 5.0, "height": 1.0 },
+            }),
+        )
+        .area_of_size(
+            "field",
+            size,
+            &Map::open(4, 4),
+            json!([{ "type": "thing", "prop": path("prop", "lamp"), "at": lamp_at }]),
+        )
+        .hero("field", 1.0, 1.0);
+    let (mut app, area) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    let mut stroked_from = |sight: Sight, height: f64| {
+        scenery::view_from(app.world_mut(), stood, sight);
+        settle(&mut app, |app| !scenery::standing(app.world_mut()));
+        let mut heights = area.heights.clone();
+        let from = ((lamp_at.x - 1.0) * f64::from(ground::SAMPLES_PER_METER)) as u32;
+        heights.set_samples((from, from), 8, 8, |_, _| Some(Meters(height)));
+        let ground = ShapedGround {
+            heights: &heights,
+            ..ShapedGround::of(&area)
+        };
+        scenery::lay_ground(app.world_mut(), stood, ground);
+        settle(&mut app, |app| !scenery::standing(app.world_mut()));
+        let mut lights = app.world_mut().query::<&PointLight>();
+        (
+            lights.iter(app.world()).count(),
+            heights.is_warm(Rect::new(lamp_at, Size::zero())),
+        )
+    };
+    let near = stroked_from(overhead(lamp_at, Meters(64.0), 10.0), 1.0);
+    let afar = Sight {
+        lens: Lens::new(720.0, Degrees(45.0)),
+        ..overhead(lamp_at, Meters(0.0), 100_000.0)
+    };
+    let far = stroked_from(afar, 2.0);
+    assert_eq!(
+        [near, far],
+        [(1, true), (0, false)],
+        "the lamps standing and whether the ground under them is worked out, near and far"
     );
 }
 

@@ -13,7 +13,7 @@ use bevy::platform::collections::HashMap;
 use super::distance_to;
 use super::expand::{self, ChunkSpan, SceneryChunk};
 use super::plan::Seen;
-use crate::core::ground::{HeightReads, LaidGround, TileKey};
+use crate::core::ground::{FINEST_STEP, HeightReads, LaidGround, TileKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::PartKey;
 use crate::core::render::camera::Lens;
@@ -156,6 +156,19 @@ impl SceneryNode {
     /// its `level`.
     pub fn reading(level: u8) -> u8 {
         (level.saturating_add(1)).clamp(FINEST_GROUND_UP_TO, Self::TOP)
+    }
+
+    /// How far apart the samples of the ground lie that a view reads `distance` off its eyes: as
+    /// the widest node it stands there reads them.
+    pub fn spacing_seen(distance: Meters) -> Meters {
+        let stands = |level: &u8| Self::side(*level) <= SPLIT_SHARE * distance.0;
+        let level = (0..=Self::TOP).rev().find(stands).unwrap_or(0);
+        let node = SceneryNode {
+            level,
+            column: 0,
+            row: 0,
+        };
+        node.ground_spacing().unwrap_or(FINEST_STEP)
     }
 
     /// The level of the ground the node's props stand on and grow by: the finest up to level
@@ -850,7 +863,7 @@ fn urgency(
     lead: Meters,
 ) -> f64 {
     let bounds = node.bounds(ground);
-    if distance_to(bounds, seen.at()) < seen.whole.0 {
+    if distance_to(bounds, seen.at()) < seen.reach.0 {
         return f64::INFINITY;
     }
     let (low, high) = super::held_heights(heights, bounds);
