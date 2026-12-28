@@ -5,7 +5,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::group::LaidBy;
 use super::prop::MAX_POLYGON_POINTS;
 use super::sky::SkyCondition;
 use super::terrain::TerrainDef;
@@ -431,13 +430,13 @@ impl Life {
             || (self.lives_on.iter()).any(|ground| matches!(ground, LifeGround::Liquid(_)))
     }
 
-    /// Holds the life at `pointer`, laid `by` its area where that is known, to its rules.
-    pub(super) fn check(&self, pointer: &str, by: Option<&dyn LaidBy>, cx: &mut RowCheck) {
+    /// Holds the life at `pointer` to its rules.
+    pub(super) fn check(&self, pointer: &str, cx: &mut RowCheck) {
         if let Some(name) = &self.name {
             cx.text(format!("{pointer}/name"), name, 1, 40);
         }
         self.check_where(pointer, cx);
-        self.check_ground(pointer, by, cx);
+        self.check_ground(pointer, cx);
         if let ComesBack::After(respawn) = self.respawn {
             cx.at_least(format!("{pointer}/respawn"), respawn.0, 0.0, "seconds");
         }
@@ -588,32 +587,16 @@ impl Life {
         }
     }
 
-    fn check_ground(&self, pointer: &str, by: Option<&dyn LaidBy>, cx: &mut RowCheck) {
+    fn check_ground(&self, pointer: &str, cx: &mut RowCheck) {
         let at = format!("{pointer}/lives_on");
-        let lived: Vec<TerrainId> = (self.lives_on.iter())
-            .filter_map(|ground| match ground {
-                LifeGround::Terrain(terrain) => Some(*terrain),
-                LifeGround::Liquid(_) => None,
-            })
-            .collect();
-        let mixed = !lived.is_empty() && lived.len() != self.lives_on.len();
+        let is_terrain = |ground: &LifeGround| matches!(ground, LifeGround::Terrain(_));
+        let mixed = self.lives_on.iter().any(is_terrain) && !self.lives_on.iter().all(is_terrain);
         if mixed || self.on_water && !self.lives_on.is_empty() {
             cx.error(
                 &at,
                 "lives on ground and water",
                 "both",
                 "Ground or water, not both.",
-            );
-        }
-        if !lived.is_empty()
-            && let Some(terrains) = by.and_then(LaidBy::terrains)
-            && !lived.iter().any(|terrain| terrains.contains(terrain))
-        {
-            cx.error(
-                &at,
-                "lives on terrains the area doesn't paint",
-                format!("{} terrains", lived.len()),
-                "This area paints none of these.",
             );
         }
         if self.afloat() {

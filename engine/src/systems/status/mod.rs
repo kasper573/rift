@@ -676,7 +676,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
                 .standing(Stands::AsSubject)
                 .lasting_from::<Activated>(),
         )
-        .binder(|loading, content, bind| bind.behave_table::<StatusEffectDef>(loading, content))
+        .binder(|loading, content, bind, _| bind.behave_table::<StatusEffectDef>(loading, content))
         .event::<aspect::Activated>("activated")
         .event::<aspect::Deactivated>("deactivated")
         .event::<aspect::Interval>("interval")

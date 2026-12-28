@@ -4,11 +4,12 @@ use std::sync::{Arc, Mutex};
 use rayon::prelude::*;
 
 use super::area_def::AreaDef;
+use super::broken::JudgedArea;
 use super::grown::StrewnProp;
 use super::laid_scene::{self, AreaModules, LaidScene, ModuleKey};
 use super::laid_things::{StoodDeck, StoodUpon};
 use super::shaped::{AreaBefore, Ground, UnderLaid, read_side_by_side};
-use super::sources::{build_area, region_defs};
+use super::sources::build_area;
 use super::stood_things::{PropSource, StoodModule, TakenGround, spot};
 use super::{
     AreaId, AreaLight, AreaWalk, Flattened, LaidModule, ObjectDef, Place, PropPlacement, TerrainId,
@@ -656,30 +657,16 @@ pub(super) fn stand_on_ground(
     stand_from_ground(def.heights.whole(off), &mut scene.modules);
     let laid = scene.modules.iter().map(|placed| &placed.module);
     let ground = def.ground(content, laid, before, off);
-    stand(content, &ground, scene, before, off)
+    stand(content, &ground, scene, (before, None), off)
 }
 
-/// The area `scene` makes on `ground`, where the area may have stood `before`.
+/// The area `scene` makes on `ground`, where the area may have stood `before`, and what breaks its
+/// rules where it is `judged`.
 pub(super) fn stand(
     content: &Content,
     ground: &Ground,
     scene: SceneToStand,
-    before: Option<&AreaBefore>,
-    off: &OffFrame,
-) -> Option<Stood> {
-    let defs = region_defs(&scene.modules);
-    let regions = (before.and_then(|before| before.regions(&defs)))
-        .unwrap_or_else(|| Arc::new(Regions::of(&defs).0));
-    stand_in_regions(content, ground, scene, regions, before, off)
-}
-
-/// As [`stand`], the scene's regions being `regions`.
-pub(super) fn stand_in_regions(
-    content: &Content,
-    ground: &Ground,
-    scene: SceneToStand,
-    regions: Arc<Regions>,
-    before: Option<&AreaBefore>,
+    (before, judged): (Option<&AreaBefore>, Option<JudgedArea>),
     off: &OffFrame,
 ) -> Option<Stood> {
     let bodies = Bodies::of(content)?;
@@ -689,7 +676,7 @@ pub(super) fn stand_in_regions(
         ground,
         bodies,
         scene,
-        (was, regions),
+        (was, judged),
         off,
     ))
 }

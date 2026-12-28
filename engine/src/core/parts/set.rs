@@ -1,7 +1,7 @@
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::AddAssign;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
 use imbl::OrdMap;
 use rayon::prelude::*;
@@ -19,7 +19,7 @@ use super::{
 use crate::core::aged::{Aged, AgedHold, Kept};
 use crate::core::budget::Taken;
 use crate::core::content::{Content, ContentAsk};
-use crate::core::math::Rect;
+use crate::core::math::{Pos, Rect};
 use crate::core::units::{Bytes, Meters};
 use crate::core::work::OffFrame;
 
@@ -226,6 +226,15 @@ impl<S: PartScene> PartSet<S> {
 
     pub fn setting<T: SceneSetting<S>>(&self) -> &T {
         self.seen().setting::<T>().1
+    }
+
+    /// As [`PartSet::setting`], of one that stands only where the scene is judged: none where it isn't.
+    pub fn setting_judged<T: SceneSetting<S>>(&self) -> Option<&T> {
+        self.is_judged().then(|| self.setting())
+    }
+
+    fn is_judged(&self) -> bool {
+        matches!(self.to, StoodTo::BeJudged)
     }
 
     /// The part at a place, made now where nobody looked there since it last changed.
@@ -576,6 +585,9 @@ struct Putting<'s, S: PartScene> {
 pub(super) struct LazyParts<S: PartScene, C: LazyPart<S>> {
     kept: Arc<Aged<C::At, MadeAt<C>>>,
     making: Mutex<Makings<C::At, C>>,
+    /// What each part asked for that the parts of a node rest on, for as long as it stands: also
+    /// where the pool has let go of the part itself.
+    rested_on: RwLock<AskIndex<C::At>>,
 }
 
 /// The parts being made, each of which whoever else asks for it waits for.
@@ -595,22 +607,50 @@ impl<C: Send + Sync + 'static> Kept for MadeAt<C> {
 }
 
 impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
-    pub fn after(was: Option<&LazyParts<S, C>>, changing: &Changing<S>) -> LazyParts<S, C> {
-        let kept = was.map_or_else(
-            || Aged::new(C::AGES),
-            |was| {
-                let mut marked = Marked::of((changing.content, changing.was), &changing.marks);
-                let stand = was.kept.every().into_iter();
-                let stand = stand.filter(|(_, made)| !marked.meet(&made.asks));
-                // Whatever is made of what was while this is told apart isn't among them.
-                let stand: HashSet<C::At> = stand.map(|(at, _)| at).collect();
-                was.kept.fork(|at| stand.contains(&at))
-            },
-        );
-        LazyParts {
-            kept,
-            making: Mutex::default(),
+    /// The parts that still stand, and the middle of every other that something rests on.
+    pub fn after(
+        was: Option<&LazyParts<S, C>>,
+        changing: &Changing<S>,
+    ) -> (LazyParts<S, C>, Vec<Pos<Meters>>) {
+        let Some(was) = was else {
+            let none = LazyParts {
+                kept: Aged::new(C::AGES),
+                making: Mutex::default(),
+                rested_on: RwLock::default(),
+            };
+            return (none, Vec::new());
+        };
+        let content = (changing.content, changing.was);
+        let mut marked = Marked::of(content, &changing.marks);
+        let stand = was.kept.every().into_iter();
+        let stand = stand.filter(|(_, made)| !marked.meet(&made.asks));
+        // Whatever is made of what was while this is told apart isn't among them.
+        let stand: HashSet<C::At> = stand.map(|(at, _)| at).collect();
+        let rested_on = was.rested_on.read();
+        let mut rested_on = rested_on.unwrap_or_else(PoisonError::into_inner).clone();
+        let otherwise = rested_on.asked_for_change(content, &changing.marks);
+        for &at in &otherwise {
+            rested_on.take(at);
         }
+        let parts = LazyParts {
+            kept: was.kept.fork(|at| stand.contains(&at)),
+            making: Mutex::default(),
+            rested_on: RwLock::new(rested_on),
+        };
+        (parts, otherwise.into_iter().map(C::middle).collect())
+    }
+
+    /// Notes that parts of a node rest on the one at `at`, which asked for `asks`.
+    pub fn rest_on(&self, at: C::At, asks: &Asks) {
+        let rested_on = self.rested_on.read();
+        let known = rested_on.unwrap_or_else(PoisonError::into_inner);
+        if known.holds(at) {
+            return;
+        }
+        drop(known);
+        let rested_on = self.rested_on.write();
+        let mut rested_on = rested_on.unwrap_or_else(PoisonError::into_inner);
+        rested_on.put(at, asks.clone());
     }
 
     /// Every part at hand.

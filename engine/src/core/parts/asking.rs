@@ -8,7 +8,7 @@ use super::kinds::{Field, Setting, Stands};
 use super::set::{GivenToParts, LazyParts, PartsOf};
 use super::{LazyPart, PartKey, PartKinds, PartScene, SceneField, ScenePart, SceneSetting, meet};
 use crate::core::content::{Content, ContentRecord};
-use crate::core::math::Rect;
+use crate::core::math::{Rect, Size};
 use crate::core::units::Meters;
 use crate::core::work::OffFrame;
 
@@ -67,16 +67,22 @@ impl<'a, S: PartScene> Asking<'a, S> {
         setting
     }
 
-    /// A part of an earlier kind that is made when someone looks at its place. Whoever asks for one
-    /// rests on all it asked for itself.
+    /// A part of an earlier kind that is made when someone looks at its place.
     pub fn at<C: LazyPart<S>>(&self, at: C::At) -> Arc<C> {
         let name = std::any::type_name::<C>();
-        let (_, lazy) = self.seen.state::<LazyParts<S, C>>(TypeId::of::<C>(), name);
+        let (kind, lazy) = self.seen.state::<LazyParts<S, C>>(TypeId::of::<C>(), name);
         let made = lazy.made_at(at, self.seen, (self.content, self.off));
-        self.note(|asks| {
-            asks.things.extend(made.asks.things.iter().cloned());
-            asks.places.extend(&made.asks.places);
-        });
+        if self.node.is_some() {
+            lazy.rest_on(at, &made.asks);
+            let middle = Rect::new(C::middle(at), Size::zero());
+            self.note(|asks| asks.places.push((kind, middle)));
+        } else {
+            // Its pool may let go of either part at any time, so each answers for all it rests on.
+            self.note(|asks| {
+                asks.things.extend(made.asks.things.iter().cloned());
+                asks.places.extend(&made.asks.places);
+            });
+        }
         made.part.clone()
     }
 
@@ -109,6 +115,8 @@ impl<'a, S: PartScene> Asking<'a, S> {
             .unwrap_or_else(PoisonError::into_inner);
         let of_content = record.take().into_iter().map(AskedThing::Content);
         asks.things.extend(of_content);
+        asks.places
+            .sort_unstable_by(|a, b| in_order(a).cmp(&in_order(b)));
         asks.places.dedup();
         (asks, self.found.into_inner())
     }
@@ -116,6 +124,11 @@ impl<'a, S: PartScene> Asking<'a, S> {
     fn note(&self, ask: impl FnOnce(&mut Asks)) {
         ask(&mut self.asks.lock().unwrap_or_else(PoisonError::into_inner));
     }
+}
+
+fn in_order((kind, asked): &(usize, Rect<Meters>)) -> impl Ord {
+    let (min, max) = (asked.min(), asked.max());
+    (*kind, [min.x, min.y, max.x, max.y].map(f64::to_bits))
 }
 
 /// All a field or a setting may read as it is worked out.

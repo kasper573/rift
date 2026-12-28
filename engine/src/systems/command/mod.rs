@@ -30,6 +30,7 @@ use crate::core::script::{
 use crate::core::text::LineText;
 use crate::core::time::WallClock;
 use crate::core::units::Seconds;
+use crate::core::work::OffFrame;
 use crate::systems::GameSettings;
 use crate::systems::account::{AccountIdentity, RoleWord};
 use crate::systems::actor::query;
@@ -443,7 +444,7 @@ impl EffectDef for ListCommands {
 
 /// Lowers what every command does and what it requires of whoever sends it: a command is
 /// compiled as it is sent, with what was typed after it.
-fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
+fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, _: &OffFrame) {
     for (command, def) in loading.rows::<TerminalCommandDef>(content) {
         let path = command.path(content);
         let mut inputs = BTreeMap::new();

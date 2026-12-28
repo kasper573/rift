@@ -24,7 +24,7 @@ pub struct ContentProblem {
 }
 
 /// What a problem keeps from happening. A game is held to be without any of them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Weight {
     /// The game doesn't load, and no edit may bring it.
     #[default]

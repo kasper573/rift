@@ -5,7 +5,7 @@
 use bevy::prelude::{Dir3, Ray3d, Vec3};
 use std::sync::Arc;
 
-use engine::core::content::{Content, LoadPurpose, load_again, version};
+use engine::core::content::{Content, LoadPurpose, load_again};
 use engine::core::ground::{
     GroundHeight, GroundHeld, GroundSize, Heightfield, SAMPLES_PER_METER, TILE_PIXELS,
 };
@@ -274,10 +274,10 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
         let again = load_again(
             edited.registry(),
             Arc::new(edited.folder()),
-            version::build(),
             "the edited game did not load",
             LoadPurpose::Check,
             Some(earlier),
+            testkit::off(),
         )
         .unwrap_or_else(|report| panic!("{report}"));
         (walked(&again), walked(&game(true).load()))

@@ -14,16 +14,15 @@ use engine::core::content::{
 };
 use engine::core::math::Rng;
 use engine::core::script::Scripts;
-use engine::core::work::wait_for;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::model::ActorModel;
 use engine::systems::actor::pieces::Pieces;
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self, AreaDef, TerrainDef};
 use engine::systems::emote::EmoteRow;
+use engine::systems::liquid::LiquidDef;
 use engine::systems::{load_making, registry};
-use rayon::prelude::*;
 use serde_json::{Value, json};
-use testkit::{all_standing, drawn_seed, held_otherwise, one_of_each, path, png};
+use testkit::{all_standing, at_once, drawn_seed, during, held_otherwise, one_of_each, path, png};
 
 /// Edits of every type are made one upon another, among edits of any other: of the values, the lines
 /// and the places in a list its files hold, and of whole things, taken out, copied or called
@@ -47,14 +46,16 @@ fn content_that_follows_its_files_holds_what_a_load_of_them_does() {
         .chain([SETTINGS])
         .collect();
     let seeds = [KNOWN_SEED, drawn_seed()].into_iter();
-    let walks: Vec<(u64, usize)> = seeds
-        .flat_map(|seed| (0..tables.len()).map(move |at| (seed, at)))
-        .collect();
-    let walks = walks.into_par_iter().map(|(seed, at)| {
-        let rng = Rng::for_world(seed, at as u64);
-        walk((&opened, files.clone()), (tables[at], &edits), rng)
+    let walks = seeds.flat_map(|seed| {
+        (0..)
+            .zip(&tables)
+            .map(move |(at, table)| (seed, at, *table))
     });
-    let wrong: Vec<String> = walks.flatten().collect();
+    let walks = at_once(walks.collect(), |&(seed, at, table)| {
+        let rng = Rng::for_world(seed, at);
+        walk((&opened, files.clone()), (table, &edits), rng)
+    });
+    let wrong: Vec<String> = walks.into_iter().flatten().collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
@@ -71,7 +72,7 @@ fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
     *rules = lists.to_string().into_bytes().into();
     let reader = FolderReader::new(registry(), Arc::new(now));
     let changed = [RULES_FILE.to_owned()];
-    let followed = wait_for(|off| reader.following(&before, &changed, Vec::new(), |_| None, off));
+    let followed = reader.following(&before, &changed, Vec::new(), |_| None, testkit::off());
     let after = all_standing(&followed.content);
 
     let named = |content: &Content| {
@@ -189,6 +190,34 @@ fn what_stands_as_it_did_wears_what_it_did_whatever_others_gain() {
     assert_eq!(worn(&content), worn(&before));
 }
 
+/// Whatever is taken out of the game, a thing or a file of one, all is as it was once that is taken back:
+/// what named it, and whatever couldn't stand without it. Where a load has something stand in for that, the
+/// game is held as that load has it until then, as an editor holds it.
+#[test]
+fn a_deletion_taken_back_leaves_the_game_as_it_was() {
+    let files = one_of_each().folder();
+    let opened = loaded(&files, None).expect("the game loads");
+    let edits = edits_of(&files).into_iter();
+    let deletions = edits.filter(|edit| matches!(edit, Edit::Delete(_)));
+    let wrong = at_once(deletions.collect(), |edit| {
+        let gone = edit.ways(&files).swap_remove(0);
+        let without = match loaded(&gone, Some(&InHand::opened(&opened))) {
+            Ok(load) if load.stands_in() => load,
+            _ => followed(&opened, (&files, &gone), false).content,
+        };
+        let back = followed(&without, (&gone, &files), true);
+        let left = back.left.iter();
+        let left = left.map(|thing| format!("{thing} stands as it did"));
+        let told = held_otherwise(&opened, &back.content)
+            .into_iter()
+            .chain(left);
+        told.map(|what| format!("{edit:?}: {what}"))
+            .collect::<Vec<_>>()
+    });
+    let wrong: Vec<String> = wrong.into_iter().flatten().collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// How many edits of each type a load takes.
 const EDITS: usize = 3;
 
@@ -221,12 +250,17 @@ fn walk(
             }
         };
         let ways = edit.ways(&files).into_iter();
-        let made = ways.map(|way| (judged(&way, &in_hand, edit, &mut wrong), way));
+        let made = ways.map(|way| {
+            let load = during(edit, || judged(&way, &in_hand, edit, &mut wrong));
+            (load, way)
+        });
         let mut made: Vec<_> = made.collect();
         let Some(taken_at) = made.iter().position(|(load, _)| load.is_ok()) else {
             if let Some((_, refused)) = made.last() {
-                let followed = followed(&in_hand.held, (&files, refused), false);
-                followed.content.told(registry());
+                during(edit, || {
+                    let followed = followed(&in_hand.held, (&files, refused), false);
+                    followed.content.told(registry());
+                });
             }
             continue;
         };
@@ -236,7 +270,8 @@ fn walk(
         taken += usize::from(!any);
         in_hand = follow((in_hand, &files), (load, &now), (edit, false), &mut wrong);
         if rng.rand_range(0..4) == 0 {
-            let load = judged(&files, &in_hand, edit, &mut wrong).expect("it loaded before");
+            let load = during(edit, || judged(&files, &in_hand, edit, &mut wrong));
+            let load = load.expect("it loaded before");
             in_hand = follow((in_hand, &now), (load, &files), (edit, true), &mut wrong);
         } else {
             files = now;
@@ -255,7 +290,7 @@ fn follow(
     wrong: &mut Vec<String>,
 ) -> InHand {
     let edit = format!("{edit:?}{}", if taken_back { " taken back" } else { "" });
-    let followed = followed(&in_hand.held, (was, files), taken_back);
+    let followed = during(&edit, || followed(&in_hand.held, (was, files), taken_back));
     // What stands in for a thing that lacks a value, and whether it still lacks it, can rest on what a
     // load alone holds the game to: whoever follows the files takes it from the load.
     if load.stands_in() || followed.content.stands_in() {
@@ -265,7 +300,7 @@ fn follow(
         .left
         .iter()
         .map(|thing| format!("{edit}: {thing} stands as it did"));
-    let differs = held_otherwise(&load, &followed.content);
+    let differs = during(&edit, || held_otherwise(&load, &followed.content));
     let differs: Vec<String> = left
         .chain(differs.iter().map(|what| format!("{edit}: {what}")))
         .collect();
@@ -297,7 +332,7 @@ fn followed(
         reader.check(&changed).read
     };
     let Followed { content, left } =
-        wait_for(|off| reader.following(content, &changed, read, |_| None, off));
+        reader.following(content, &changed, read, |_| None, testkit::off());
     Followed {
         content: all_standing(&content),
         left,
@@ -431,6 +466,7 @@ pub fn loaded(files: &MemoryFolder, in_hand: Option<&InHand>) -> Result<Content,
         LoadPurpose::Check,
         before,
         |_| None,
+        testkit::off(),
     )
     .map_err(|report| report.to_string())
 }
@@ -450,6 +486,9 @@ pub enum Edit {
     Repaint(String),
     /// A tile of an area's ground, one of its values made another it holds, as a stroke lays one.
     Stroke(String),
+    /// A tile of an area's ground, one of its values made a number the area has nothing listed under, with
+    /// what is listed there from then on.
+    ListAnother(String),
 }
 
 pub fn edits_of(folder: &MemoryFolder) -> Vec<Edit> {
@@ -470,6 +509,9 @@ pub fn edits_of(folder: &MemoryFolder) -> Vec<Edit> {
         }
         if AreaDef::STREAMED.iter().any(|part| is_part(part, file)) {
             edits.push(Edit::Stroke(file.clone()));
+        }
+        if listed_by(file).is_some() {
+            edits.push(Edit::ListAnother(file.clone()));
         }
         let thing = thing_of(file);
         if thing
@@ -552,7 +594,7 @@ impl Edit {
                 table_of(&thing_of(thing).unwrap_or(thing.clone())).map(str::to_owned)
             }
             Edit::Repaint(_) => None,
-            Edit::Stroke(_) => Some(AreaDef::TABLE.to_owned()),
+            Edit::Stroke(_) | Edit::ListAnother(_) => Some(AreaDef::TABLE.to_owned()),
         }
     }
 
@@ -634,20 +676,56 @@ impl Edit {
                 }))
             }
             Edit::Stroke(file) => {
-                let stroked = folder.files.get(file).and_then(|tile| stroked(tile));
+                let tile = folder.files.get(file);
+                let stroked = tile.and_then(|tile| stroked(tile, None));
                 Vec::from_iter(stroked.map(|tile| {
                     made(&|files| {
                         files.insert(file.clone(), tile.clone().into());
                     })
                 }))
             }
+            Edit::ListAnother(file) => {
+                let edited = another_listed(folder, file);
+                Vec::from_iter(edited.map(|edited| made(&|files| files.extend(edited.clone()))))
+            }
         }
     }
 }
 
-/// `tile` with the first of its inner values that differs from the one before it made that one: its
-/// edge stays, which meets the tiles beside it.
-fn stroked(tile: &[u8]) -> Option<Vec<u8>> {
+/// The list the numbers in `file`, a tile of an area's ground, are of, and the type of what it lists.
+fn listed_by(file: &str) -> Option<(&'static str, &'static str)> {
+    if is_part(&area::PAINT, file) {
+        Some(("terrains", TerrainDef::TABLE))
+    } else if is_part(&area::LIQUID_MAP, file) {
+        Some(("liquids", LiquidDef::TABLE))
+    } else {
+        None
+    }
+}
+
+/// `file`, a tile of an area's ground, with one of its values made a number the area has nothing listed
+/// under, and the area's own with what goes by it listed.
+fn another_listed(folder: &MemoryFolder, file: &str) -> Option<[(String, Arc<[u8]>); 2]> {
+    let (list, table) = listed_by(file)?;
+    let area = fields_file(&thing_of(file)?);
+    let mut fields: Value = serde_json::from_slice(folder.files.get(&area)?).ok()?;
+    let listed = fields.get(list).and_then(Value::as_object).cloned();
+    let listed = listed.unwrap_or_default();
+    let mut things = (folder.files.keys())
+        .filter(|file| table_of(file) == Some(table) && default_file(table) != **file);
+    let another = things.find(|thing| listed.values().all(|listed| listed != thing.as_str()))?;
+    let number = (0..u8::MAX).find(|number| !listed.contains_key(&number.to_string()))?;
+    fields[list][number.to_string()] = json!(another);
+    let tile = stroked(folder.files.get(file)?, Some(number))?;
+    Some([
+        (area, fields.to_string().into_bytes().into()),
+        (file.to_owned(), tile.into()),
+    ])
+}
+
+/// `tile` with the first of its inner values made `number`, or the first that differs from the one before
+/// it made that one: its edge stays, which meets the tiles beside it.
+fn stroked(tile: &[u8], number: Option<u8>) -> Option<Vec<u8>> {
     let mut reader = png::Decoder::new(io::Cursor::new(tile)).read_info().ok()?;
     let mut values = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut values).ok()?;
@@ -655,8 +733,13 @@ fn stroked(tile: &[u8]) -> Option<Vec<u8>> {
     let (wide, high) = (info.width as usize, info.height as usize);
     let inner = (1..high - 1).flat_map(|row| (2..wide - 1).map(move |column| row * wide + column));
     let mut inner = inner.map(|at| at * size);
-    let at = inner.find(|&at| values[at..at + size] != values[at - size..at])?;
-    values.copy_within(at - size..at, at);
+    if let Some(number) = number {
+        let at = inner.next()?;
+        values[at..at + size].fill(number);
+    } else {
+        let at = inner.find(|&at| values[at..at + size] != values[at - size..at])?;
+        values.copy_within(at - size..at, at);
+    }
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, info.width, info.height);
     encoder.set_color(info.color_type);

@@ -1,9 +1,15 @@
 //! The kinds of part an area is made of, in the order they are made: one may ask only for those
-//! before it. What a feature works out of an area's modules is a kind of its own here.
+//! before it. What a feature works out of an area's modules is a kind of its own here, and what it
+//! holds them to is one among those an area is judged by.
 
 use std::sync::LazyLock;
 
 use super::SafeGround;
+use super::broken::{
+    Breaks, IsListed, Judged, ListedTerrains, LivesHere, LivesOnPaint, LivesOnce, LivesTwice,
+    MadeRight, OnItsGround, RegionsApart, StoodWarps, Thorough, WarpsApart, WrittenClimb,
+};
+use super::budget::{BlocksOver, OnBlock, WithinBudget};
 use super::cleared::{ClearedGround, StrewClearing};
 use super::enlivened::{Enlivens, SpannedGround};
 use super::grounds::{
@@ -17,6 +23,7 @@ use super::laid_things::{
     BlockedGround, ClimbLaid, FloorsLaid, FootedModule, HouseFoot, LaidFloor, RailedDeck,
     RunningWay, StoodDeck, StoodFloor, StoodUpon, StoodWork, WayLaid,
 };
+use super::regions::{NamedRegion, StoodRegions};
 use super::snap::{RestedOn, SnapSurfaces};
 use super::soundscape::SoundingProp;
 use super::stand::Stands;
@@ -25,6 +32,7 @@ use super::stood_things::{
     StoodLight, StoodModule, StoodObject, StoodPiece, TakenGround,
 };
 use super::storey::{AreaBuilding, AreaClimb, SightWall};
+use super::tiles_said::{GroundBreaks, TilesSaid};
 use crate::core::parts::PartKinds;
 use crate::systems::build::LaidFault;
 
@@ -80,4 +88,26 @@ pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
         .part::<ActingProp>()
         .part::<TakenGround>()
         .lazy::<GrownChunk>()
+        .part::<NamedRegion>()
+        .field::<StoodRegions>()
+        .judged()
+        .setting::<Judged>()
+        .setting::<Thorough>()
+        .field::<TilesSaid>()
+        .setting::<GroundBreaks>()
+        .part::<LivesHere>()
+        .setting::<LivesTwice>()
+        .part::<WrittenClimb>()
+        .part::<Breaks<MadeRight>>()
+        .part::<Breaks<RegionsApart>>()
+        .part::<Breaks<OnItsGround>>()
+        .part::<Breaks<LivesOnce>>()
+        .setting::<ListedTerrains>()
+        .lazy::<IsListed>()
+        .part::<Breaks<LivesOnPaint>>()
+        .field::<StoodWarps>()
+        .part::<Breaks<WarpsApart>>()
+        .part::<OnBlock>()
+        .field::<BlocksOver>()
+        .part::<Breaks<WithinBudget>>()
 });

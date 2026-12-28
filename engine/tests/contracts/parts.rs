@@ -138,6 +138,10 @@ impl Kept for Plot {
 impl LazyPart<Garden> for Plot {
     type At = (i32, i32);
 
+    fn middle(at: (i32, i32)) -> Pos<Meters> {
+        cell_rect(at).center()
+    }
+
     fn of(at: (i32, i32), asking: &Asking<Garden>) -> Plot {
         Plot(asking.near::<Glow>(cell_rect(at)).len())
     }
@@ -162,6 +166,10 @@ impl LazyPart<Garden> for Corner {
     type At = (i32, i32);
     const AGES: &'static Ages = &CORNER_AGES;
 
+    fn middle(at: (i32, i32)) -> Pos<Meters> {
+        cell_rect(at).center()
+    }
+
     fn of((x, y): (i32, i32), asking: &Asking<Garden>) -> Corner {
         let around = [(x - 1, y - 1), (x, y - 1), (x - 1, y), (x, y)];
         let lights = around.map(|at| asking.at::<Plot>(at).0);
@@ -169,16 +177,17 @@ impl LazyPart<Garden> for Corner {
     }
 }
 
-/// The most lights that may fall on the plot a lantern hangs over.
-const MOST_LIGHTS: usize = 2;
+/// The most lights that may fall on the plots around the corner of a lantern's own.
+const MOST_LIGHTS: usize = 6;
 
-/// What is wrong with a lantern: how many lights fall on its plot, where that is too many.
+/// What is wrong with a lantern: how many lights fall around it, where that is too many. It rests on
+/// parts their pool lets go of.
 #[derive(Debug, PartialEq)]
 struct Dazzles(usize);
 
 impl ScenePart<Garden> for Dazzles {
     fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden>) -> Vec<Dazzles> {
-        let Plot(lights) = *asking.at::<Plot>(cell_of(lantern.at));
+        let Corner(lights) = *asking.at::<Corner>(cell_of(lantern.at));
         Vec::from_iter((lights > MOST_LIGHTS).then_some(Dazzles(lights)))
     }
 }
@@ -322,10 +331,10 @@ fn stood(
     let content = content.insert_table(table).build();
     let given = GivenToParts::default().with(Arc::new(dim));
     let handed = (&content, given);
-    wait_for(|off| match to {
-        StoodTo::BeSeen => PartSet::standing(&KINDS, before, edits, handed, off),
-        StoodTo::BeJudged => PartSet::judged(&KINDS, before, edits, handed, off),
-    })
+    match to {
+        StoodTo::BeSeen => PartSet::standing(&KINDS, before, edits, handed, testkit::off()),
+        StoodTo::BeJudged => PartSet::judged(&KINDS, before, edits, handed, testkit::off()),
+    }
 }
 
 const SPREAD: f64 = 120.0;

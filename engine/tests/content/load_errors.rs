@@ -1430,7 +1430,14 @@ fn a_file_that_goes_while_the_game_loads_is_told_of() {
                 left: AtomicUsize::new(reads),
                 missed: AtomicBool::new(false),
             });
-            let load = || load_content(folder.clone(), "it did not load", LoadPurpose::Check);
+            let load = || {
+                load_content(
+                    folder.clone(),
+                    "it did not load",
+                    LoadPurpose::Check,
+                    testkit::off(),
+                )
+            };
             let loaded = catch_unwind(AssertUnwindSafe(load));
             let came_to = match loaded {
                 Ok(_) if !folder.missed.load(Relaxed) => return None,

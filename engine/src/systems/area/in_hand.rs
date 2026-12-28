@@ -1,7 +1,7 @@
 //! What things not laid on an area yet would stand there, by the code that stands them once they
 //! are: what a view shows of what is about to be laid.
 
-use super::group::{self, FlattenedOnto};
+use super::group;
 use super::{AreaReads, Flattened, LaidModule, PropPlacement, SceneNode, stand_from_ground};
 use crate::core::content::Content;
 use crate::core::units::{MeterSize, Meters};
@@ -30,11 +30,8 @@ impl AreaReads<'_> {
 
     /// The modules `nodes` would lay on the area as it lies.
     pub fn laid_in_hand(self, content: &Content, nodes: &[SceneNode]) -> Vec<Flattened> {
-        let onto = FlattenedOnto {
-            bounds: self.area().size.bounds(),
-            terrains: None,
-        };
-        let mut laid = group::flatten(content, nodes, onto, &mut Vec::new()).modules;
+        let bounds = self.area().size.bounds();
+        let mut laid = group::flatten(content, nodes, bounds, &mut Vec::new()).modules;
         stand_from_ground(self.heights, &mut laid);
         laid
     }

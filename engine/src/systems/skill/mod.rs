@@ -1711,7 +1711,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
                 .standing(Stands::AsSubject)
                 .lasting_from::<Activated>(),
         )
-        .binder(|loading, content, bind| bind.behave_table::<SkillDef>(loading, content));
+        .binder(|loading, content, bind, _| bind.behave_table::<SkillDef>(loading, content));
     using::scripting(vocabulary);
     reset::scripting(vocabulary);
 }

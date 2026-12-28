@@ -54,6 +54,7 @@ use super::table::{
 use super::text::{ThingRef, references_in};
 use super::version::ContentVersion;
 use crate::core::timeline;
+use crate::core::work::OffFrame;
 
 // The steps a load runs its hooks at, in order. From `Files` on, a step sees only the files that
 // loaded whole along with every file they name, down to the last: a file that didn't, and every
@@ -89,8 +90,10 @@ struct Hook {
     step: LoadStep,
     name: &'static str,
     does: HookDoes,
-    run: Box<dyn Fn(&mut Loading) + Send + Sync>,
+    run: RunHook,
 }
+
+type RunHook = Box<dyn Fn(&mut Loading, &OffFrame) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HookDoes {
@@ -99,16 +102,34 @@ enum HookDoes {
 }
 
 impl Hook {
-    fn of<F>(step: LoadStep, does: HookDoes, run: F) -> Hook
-    where
-        F: Fn(&mut Loading) + Send + Sync + 'static,
-    {
+    fn of<F: LoadHook<T>, T: 'static>(step: LoadStep, does: HookDoes, run: F) -> Hook {
         Hook {
             step,
             name: std::any::type_name::<F>(),
             does,
-            run: Box::new(run),
+            run: Box::new(move |loading, off| run.run(loading, off)),
         }
+    }
+}
+
+/// What a load runs at a step, by what it `Takes`: the load, and beside it, where what it works
+/// out is too heavy for any frame, the [`OffFrame`] every load is given.
+pub trait LoadHook<Takes>: Send + Sync + 'static {
+    fn run(&self, loading: &mut Loading, off: &OffFrame);
+}
+
+impl<F: Fn(&mut Loading) + Send + Sync + 'static> LoadHook<fn(&mut Loading)> for F {
+    fn run(&self, loading: &mut Loading, _: &OffFrame) {
+        self(loading);
+    }
+}
+
+impl<F> LoadHook<fn(&mut Loading, &OffFrame)> for F
+where
+    F: Fn(&mut Loading, &OffFrame) + Send + Sync + 'static,
+{
+    fn run(&self, loading: &mut Loading, off: &OffFrame) {
+        self(loading, off);
     }
 }
 
@@ -424,10 +445,11 @@ impl ContentRegistry {
 
     /// Has `judge` hold every folder that loads to its rules at `step`: it says what is wrong and
     /// builds nothing.
-    pub fn judges<F>(&mut self, step: LoadStep, judge: F) -> &mut ContentRegistry
-    where
-        F: Fn(&mut Loading) + Send + Sync + 'static,
-    {
+    pub fn judges<F: LoadHook<T>, T: 'static>(
+        &mut self,
+        step: LoadStep,
+        judge: F,
+    ) -> &mut ContentRegistry {
         self.hooks.push(Hook::of(step, HookDoes::Judge, judge));
         self
     }
@@ -435,24 +457,25 @@ impl ContentRegistry {
     /// Has `build` build what the content's rows come to at `step`, as a folder loads and again as
     /// content follows its files ([`FolderReader::following`]), where [`Loading::any_differ`] and
     /// [`Loading::rows`] tell which rows it has to be built of again.
-    pub fn builds<F>(&mut self, step: LoadStep, build: F) -> &mut ContentRegistry
-    where
-        F: Fn(&mut Loading) + Send + Sync + Clone + 'static,
-    {
+    pub fn builds<F: LoadHook<T> + Clone, T: 'static>(
+        &mut self,
+        step: LoadStep,
+        build: F,
+    ) -> &mut ContentRegistry {
         self.builds_apart(step, build.clone(), build)
     }
 
     /// [`ContentRegistry::builds`], where a load, which judges what it builds of, goes about it
     /// otherwise than content that `follows` its files.
-    pub fn builds_apart<L, F>(
+    pub fn builds_apart<L, F, T: 'static, U: 'static>(
         &mut self,
         step: LoadStep,
         loads: L,
         follows: F,
     ) -> &mut ContentRegistry
     where
-        L: Fn(&mut Loading) + Send + Sync + 'static,
-        F: Fn(&mut Loading) + Send + Sync + 'static,
+        L: LoadHook<T>,
+        F: LoadHook<U>,
     {
         self.hooks.push(Hook::of(step, HookDoes::Build, loads));
         let after = self.followers.partition_point(|hook| hook.step <= step);
@@ -1188,11 +1211,11 @@ pub enum LoadPurpose {
 pub fn load(
     registry: &ContentRegistry,
     folder: Arc<dyn ContentFolder>,
-    build: &str,
     outcome: &str,
     purpose: LoadPurpose,
+    off: &OffFrame,
 ) -> Result<Content, LoadReport> {
-    load_again(registry, folder, build, outcome, purpose, None)
+    load_again(registry, folder, outcome, purpose, None, off)
 }
 
 /// Loads the game in `folder` as [`load`] does, where `earlier` is the content an earlier load of
@@ -1201,28 +1224,20 @@ pub fn load(
 pub fn load_again(
     registry: &ContentRegistry,
     folder: Arc<dyn ContentFolder>,
-    build: &str,
     outcome: &str,
     purpose: LoadPurpose,
     earlier: Option<Content>,
+    off: &OffFrame,
 ) -> Result<Content, LoadReport> {
-    let told = Told { build, outcome };
     load_folder(
         registry,
         folder,
-        told,
-        purpose,
+        outcome,
+        (purpose, Stance::Held),
         (earlier, None),
-        Stance::Held,
+        off,
     )
     .map_err(|kept| kept.report)
-}
-
-/// What a load's report says of who made it and what became of the game.
-#[derive(Clone, Copy)]
-pub(super) struct Told<'t> {
-    pub build: &'t str,
-    pub outcome: &'t str,
 }
 
 /// How a load takes a game that isn't finished.
@@ -1252,27 +1267,28 @@ pub(super) struct KeptFrom {
 pub(super) fn load_folder(
     registry: &ContentRegistry,
     folder: Arc<dyn ContentFolder>,
-    told: Told,
-    purpose: LoadPurpose,
-    (earlier, ids): (Option<Content>, Option<&ContentScope>),
-    stance: Stance,
+    outcome: &str,
+    held_to: (LoadPurpose, Stance),
+    before: (Option<Content>, Option<&ContentScope>),
+    off: &OffFrame,
 ) -> Result<Content, Box<KeptFrom>> {
     std::thread::scope(|beside| {
         // Hashing every shape takes a while and needs nothing of the folder, whose rows are held
         // to the version only once they are read.
         beside.spawn(|| registry.version());
-        load_rows(registry, folder, told, purpose, (earlier, ids), stance)
+        load_rows(registry, folder, outcome, held_to, before, off)
     })
 }
 
 fn load_rows(
     registry: &ContentRegistry,
     folder: Arc<dyn ContentFolder>,
-    Told { build, outcome }: Told,
-    purpose: LoadPurpose,
+    outcome: &str,
+    (purpose, stance): (LoadPurpose, Stance),
     (earlier, ids): (Option<Content>, Option<&ContentScope>),
-    stance: Stance,
+    off: &OffFrame,
 ) -> Result<Content, Box<KeptFrom>> {
+    let build = super::version::build();
     let seen = Arc::new(SeenFolder::of(folder.clone()));
     let paths = folder.paths_version();
     let (listing, errors) = timeline::time("load: list files", || {
@@ -1328,22 +1344,22 @@ fn load_rows(
     loading.check_settings(registry);
     let version = registry.version();
     loading.check_version(registry, &version);
-    loading.run_step(registry, LoadStep::Rows);
+    loading.run_step(registry, LoadStep::Rows, off);
     if !loading.gapped.is_empty() {
         let errors = std::mem::take(&mut loading.errors);
         return Err(kept_from(loading, distinct(errors)));
     }
     loading.set_aside(registry);
     timeline::time("load: hash files", || loading.hash_files());
-    loading.run_step(registry, LoadStep::Files);
-    loading.run_step(registry, LoadStep::Expand);
-    loading.run_step(registry, LoadStep::Assemble);
-    loading.run_step(registry, LoadStep::Across);
+    loading.run_step(registry, LoadStep::Files, off);
+    loading.run_step(registry, LoadStep::Expand, off);
+    loading.run_step(registry, LoadStep::Assemble, off);
+    loading.run_step(registry, LoadStep::Across, off);
     if loading.has_settings(registry) {
-        loading.run_step(registry, LoadStep::Settings);
+        loading.run_step(registry, LoadStep::Settings, off);
     }
     if loading.failed.is_empty() {
-        loading.run_step(registry, LoadStep::Whole);
+        loading.run_step(registry, LoadStep::Whole, off);
     }
     if !loading.unfinished.is_empty() {
         loading.gapped = std::mem::take(&mut loading.unfinished);
@@ -1357,7 +1373,7 @@ fn load_rows(
     loading.found(version.clone());
     loading.found(LoadedFrom(folder.clone()));
     if loading.errors.is_empty() {
-        loading.run_step(registry, LoadStep::Compile);
+        loading.run_step(registry, LoadStep::Compile, off);
     }
     if loading.errors.is_empty() {
         let mut warnings = std::mem::take(&mut loading.warnings);
@@ -1488,12 +1504,6 @@ impl Content {
             None => Ok(self),
         }
     }
-
-    /// This content as one a thorough load made, for content loaded to play that a thorough load
-    /// of the very files it was loaded from has passed since.
-    pub fn passed_thorough(&self) -> Content {
-        self.with_built(PassedThorough)
-    }
 }
 
 pub(super) fn check_files(
@@ -1582,6 +1592,7 @@ pub(super) fn follow_files(
     changed: &[String],
     read: Vec<WholeRow>,
     spare: SpareDefault,
+    off: &OffFrame,
 ) -> Followed {
     let registry = reader.registry;
     let of_files = |files: &mut dyn Iterator<Item = &String>| -> BTreeSet<String> {
@@ -1639,7 +1650,7 @@ pub(super) fn follow_files(
             standing.is_some_and(|standing: &StandingIn| standing.is_left_out(thing))
         };
         things.retain(|thing| !left.contains(thing) && !left_out(thing));
-        let unfit = match following.taking_in(&things) {
+        let unfit = match following.taking_in(&things, off) {
             Ok(content) => {
                 standing_in.extend(standing.iter().flat_map(StandingIn::things));
                 standing_in.extend(left.intersection(stood_in).cloned());
@@ -1784,7 +1795,7 @@ impl Following<'_> {
 
     /// The content with `things` as their files hold them, whose files are among those that
     /// changed; or why some of them can't be taken in.
-    fn taking_in(&self, things: &BTreeSet<String>) -> Result<Content, Box<Unfit>> {
+    fn taking_in(&self, things: &BTreeSet<String>, off: &OffFrame) -> Result<Content, Box<Unfit>> {
         let (registry, scope) = (self.reader.registry, self.reader.scope());
         let folder = &self.reader.folder;
         let Some(was) = self.content.try_built::<RowsRead>() else {
@@ -1913,7 +1924,7 @@ impl Following<'_> {
             part_of.is_some_and(|(_, bundle)| self.read.contains_key(bundle))
         });
         for hook in &registry.followers {
-            loading.run_hook("follow", hook);
+            loading.run_hook("follow", hook, off);
         }
         let content = loading.content();
         let unfit = self.told_by(&mut loading, things);
@@ -3403,16 +3414,16 @@ impl Loading {
     }
 
     /// Runs the hooks of `step`, each noted on the program's timeline by the step and its name.
-    fn run_step(&mut self, registry: &ContentRegistry, step: LoadStep) {
+    fn run_step(&mut self, registry: &ContentRegistry, step: LoadStep, off: &OffFrame) {
         for hook in registry.hooks.iter().filter(|hook| hook.step == step) {
-            self.run_hook("load", hook);
+            self.run_hook("load", hook, off);
         }
     }
 
-    fn run_hook(&mut self, doing: &str, hook: &Hook) {
+    fn run_hook(&mut self, doing: &str, hook: &Hook, off: &OffFrame) {
         let began = Instant::now();
         self.running = Some(hook.does);
-        (hook.run)(self);
+        (hook.run)(self, off);
         self.running = None;
         let lasted = began.elapsed();
         let Hook { step, name, .. } = hook;

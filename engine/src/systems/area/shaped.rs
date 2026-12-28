@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use rayon::prelude::*;
 
 use super::area_def::AreaDef;
-use super::sources::region_defs;
 use super::standing::{Area, StandingArea, UPRIGHT};
-use super::{AreaLight, Flattened, LaidModule, TerrainId, Weather, WeatherDef, laid};
+use super::{AreaLight, LaidModule, TerrainId, Weather, WeatherDef, laid};
 use crate::core::content::{Content, ContentProblem, FileHash, FileHashes};
 use crate::core::ground::{
     Air, GroundGrid, GroundSize, GroundValue, Groundwork, Groundworks, Heightfield, KeptGround,
@@ -17,7 +15,6 @@ use crate::core::math::Pos;
 use crate::core::units::{Degrees, Meters};
 use crate::core::work::OffFrame;
 use crate::systems::liquid::LiquidId;
-use crate::systems::region::{RegionDef, Regions};
 
 /// An area's ground as it is played: its heights, which of `terrains` is painted where, the
 /// surface of its liquid, and which of `liquids` lies where, with what its scene lays worked in.
@@ -224,11 +221,10 @@ pub(super) fn read_side_by_side(reads: &[&(dyn Fn() -> Result<(), ContentProblem
     }
 }
 
-/// An area as the load before made it, with the modules its scene placed then.
+/// An area as the load before made it.
 pub(super) struct AreaBefore<'a> {
     pub(super) content: &'a Content,
     pub(super) def: &'a AreaDef,
-    pub(super) modules: &'a [Flattened],
     pub(super) area: &'a Area,
 }
 
@@ -240,7 +236,6 @@ impl<'a> AreaBefore<'a> {
         Some(AreaBefore {
             content,
             def: content.by_path::<AreaDef>(path)?.get(content),
-            modules: &stood.placed,
             area,
         })
     }
@@ -266,11 +261,6 @@ impl<'a> AreaBefore<'a> {
     ) {
         let of = |content: &'b Content| &content.built::<FileHashes>().0;
         (of(self.content), of(content))
-    }
-
-    /// Its regions, where they are written as `defs` are.
-    pub(super) fn regions(&self, defs: &[&RegionDef]) -> Option<Arc<Regions>> {
-        (region_defs(self.modules) == defs).then(|| self.area.regions.clone())
     }
 }
 

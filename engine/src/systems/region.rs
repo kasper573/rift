@@ -357,6 +357,13 @@ pub struct RegionFault {
     pub problem: ContentProblem,
 }
 
+impl RegionDef {
+    /// The box round all its borders.
+    pub fn bounds(&self) -> Rect<Meters> {
+        bounds(&self.borders)
+    }
+}
+
 impl Regions {
     /// The tree of `defs`, and whatever about them breaks its rules. A region that breaks one is
     /// left out, and so are the regions within it.

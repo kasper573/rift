@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::object::Entered;
 use super::transition::Crossing;
-use super::{AreaTag, ObjectShape, Warps};
+use super::{AreaTag, IsInstanced, ObjectShape, Warps};
 use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, Vocabulary};
@@ -78,7 +78,7 @@ impl EffectDef for Warp {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let to = cx.place(&self.to)?;
-        if to.area.get(cx.content).private.is_some() {
+        if to.area.fact::<IsInstanced>(cx.content).0 {
             return Err(ScriptFault::new(
                 "warps into an instance",
                 "an enter_instance effect, the only way into an instanced area",

@@ -22,6 +22,7 @@ use crate::core::script::behaviour::behaving;
 use crate::core::script::{Behaving, Bind, Facts, OwnerRow, ScriptSite, Vocabulary, owner_label};
 use crate::core::units::{Degrees, Meters, Seconds};
 use crate::core::vfx::VfxPlay;
+use crate::core::work::OffFrame;
 use crate::systems::area::automatic::{SKIP_REACH, nearest_pieces};
 use crate::systems::area::cleared::{GrownOn, StrewClearing};
 use crate::systems::area::lighting::{self, PointLightDef};
@@ -1291,7 +1292,7 @@ pub(super) fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary.binder(bind);
 }
 
-fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
+fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, _: &OffFrame) {
     for (id, def) in loading.rows::<PropDef>(content) {
         let row = def.owner_row(id);
         let behaving = Behaving {

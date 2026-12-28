@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use engine::core::content::{Content, ContentRegistry, FilesystemFolder, version, write};
+use engine::core::content::{Content, ContentRegistry, FilesystemFolder, write};
 use serde_json::json;
 use testkit::Game;
 use walkdir::WalkDir;
@@ -73,9 +73,9 @@ fn load(registry: &ContentRegistry, folder: &Path) -> Content {
     engine::core::content::load(
         registry,
         Arc::new(FilesystemFolder(folder.to_path_buf())),
-        version::build(),
         "the written folder did not load",
         engine::core::content::LoadPurpose::Check,
+        testkit::off(),
     )
     .unwrap_or_else(|report| panic!("{report}"))
 }

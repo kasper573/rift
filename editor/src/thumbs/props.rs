@@ -24,7 +24,7 @@ use engine::core::render::camera::{self as world_camera};
 use engine::core::render::world::sky::{self, Sky};
 use engine::core::render::world::{RenderProgress, lights};
 use engine::core::units::{Degrees, Meters};
-use engine::systems::area::group::{self, FlattenedOnto};
+use engine::systems::area::group;
 use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::scenery::{BuiltShown, ShowsBuilt, ShowsProp};
@@ -218,13 +218,10 @@ fn posed(content: &Content, of: &Pictured) -> Vec<Posed> {
 
 /// The props and the buildings `card` lays, each as it stands on flat ground.
 fn stood(content: &Content, card: &Armed) -> Vec<Posed> {
-    let onto = FlattenedOnto {
-        bounds: engine::core::math::Rect::zero(),
-        terrains: None,
-    };
+    let bounds = engine::core::math::Rect::zero();
     let mut pieces: Vec<BuiltPiece> = Vec::new();
     let mut placed: Vec<PropPlacement> = Vec::new();
-    for laid in group::flatten(content, &laid_by(content, card), onto, &mut Vec::new()).modules {
+    for laid in group::flatten(content, &laid_by(content, card), bounds, &mut Vec::new()).modules {
         match laid.module {
             LaidModule::Prop(prop) => placed.push(prop),
             LaidModule::Object(object) => placed.extend(object.look.map(|prop| PropPlacement {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use engine::core::content::{
     Content, FolderReader, LoadError, LoadPurpose, LoadReport, MadeBefore, load, load_around,
-    load_making, version,
+    load_making,
 };
 use engine::core::script::RoutineDef;
 use engine::systems::GameSettings;
@@ -139,21 +139,21 @@ fn a_game_is_read_without_a_thing_something_is_wrong_with_to_be_mended() {
     let refused = load_making(
         guarded.registry(),
         Arc::new(guarded.folder()),
-        version::build(),
         "the game did not load",
         LoadPurpose::Check,
         MadeBefore::default(),
         |_| None,
+        testkit::off(),
     );
     assert!(refused.is_err(), "it is told what is wrong with it");
 
     let around = load_around(
         guarded.registry(),
         Arc::new(guarded.folder()),
-        version::build(),
         "the game did not load",
         LoadPurpose::Check,
         |_| None,
+        testkit::off(),
     )
     .unwrap_or_else(|report| panic!("{report}"));
     let routine = around.by_path::<RoutineDef>(&path("routine", "broken"));
@@ -171,10 +171,10 @@ fn a_game_is_read_without_a_thing_something_is_wrong_with_to_be_mended() {
     let around = load_around(
         signed.registry(),
         Arc::new(signed.folder()),
-        version::build(),
         "the game did not load",
         LoadPurpose::Check,
         |_| None,
+        testkit::off(),
     )
     .unwrap_or_else(|report| panic!("{report}"));
     assert!(
@@ -212,9 +212,9 @@ fn what_no_player_comes_to_is_still_to_be_made_in_a_game_worked_on() {
     let held = load(
         game.registry(),
         Arc::new(game.folder()),
-        version::build(),
         "the server did not start",
         LoadPurpose::Play,
+        testkit::off(),
     );
     let held = held.err().expect("nothing plays it");
     assert_eq!(rules(&held.errors), unreached, "{held}");
@@ -289,9 +289,9 @@ fn a_game_that_lacks_a_value_is_not_played() {
             load(
                 game.registry(),
                 Arc::new(game.folder()),
-                version::build(),
                 "the server did not start",
                 purpose,
+                testkit::off(),
             )
         };
         assert!(whole(&game).is_ok());
@@ -311,7 +311,6 @@ fn made(game: &Game, earlier: Option<Content>) -> Content {
     load_making(
         game.registry(),
         Arc::new(game.folder()),
-        version::build(),
         "the game did not load",
         LoadPurpose::Check,
         MadeBefore {
@@ -320,6 +319,7 @@ fn made(game: &Game, earlier: Option<Content>) -> Content {
             ids: None,
         },
         |_| None,
+        testkit::off(),
     )
     .unwrap_or_else(|report| panic!("{report}"))
 }

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use engine::core::content::{Content, ContentScope, FilesystemFolder, with_content};
 use engine::core::net::auth::Credentials;
 use engine::core::update;
+use engine::core::work::wait_for;
 use engine::systems::area::character_select::CharacterPlaceIndex;
 use engine::systems::launch::{
     self, AuthMode, CLIENT_ENV_PREFIX, ProbeDriver, SERVER_ENV_PREFIX, ServerConfig,
@@ -403,12 +404,10 @@ fn snapshot_path() -> PathBuf {
 }
 
 fn game_content() -> Content {
-    load_content(
-        Arc::new(FilesystemFolder(game())),
-        "smoke",
-        engine::core::content::LoadPurpose::Play,
-    )
-    .unwrap_or_else(|report| panic!("the game loads: {report}"))
+    let folder = Arc::new(FilesystemFolder(game()));
+    let purpose = engine::core::content::LoadPurpose::Play;
+    wait_for(|off| load_content(folder, "smoke", purpose, off))
+        .unwrap_or_else(|report| panic!("the game loads: {report}"))
 }
 
 /// The game a new project starts from: a whole game, as a player sees one.

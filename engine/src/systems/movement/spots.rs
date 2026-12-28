@@ -4,7 +4,7 @@ use bevy_ecs::world::DeferredWorld;
 use bevy_platform::collections::HashMap;
 
 use crate::core::chunk::Chunk;
-use crate::core::content::Content;
+use crate::core::content::{Content, GameFact};
 use crate::core::math::Pos;
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Storey};
@@ -26,6 +26,22 @@ impl Bodies {
     /// The bodies of `content`'s game: the hitbox of the body its first class has, when the
     /// settings, the class and the body all loaded.
     pub fn of(content: &Content) -> Option<Bodies> {
+        content.fact()
+    }
+
+    /// How far apart two bodies stand when they just touch.
+    pub fn spacing(self) -> Meters {
+        Meters(2.0 * self.radius.0)
+    }
+
+    /// Whether bodies resting at `a` and `b` would overlap; two just touching do not.
+    pub fn overlap(self, a: Pos<Meters>, b: Pos<Meters>) -> bool {
+        a.distance(b) < Meters(self.spacing().0 - TOUCH)
+    }
+}
+
+impl GameFact for Option<Bodies> {
+    fn of(content: &Content) -> Option<Bodies> {
         let class = *content
             .try_built::<GameSettings>()?
             .player
@@ -37,16 +53,6 @@ impl Bodies {
         Some(Bodies {
             radius: Meters(hitbox.radius.0 * f64::from(size.0)),
         })
-    }
-
-    /// How far apart two bodies stand when they just touch.
-    pub fn spacing(self) -> Meters {
-        Meters(2.0 * self.radius.0)
-    }
-
-    /// Whether bodies resting at `a` and `b` would overlap; two just touching do not.
-    pub fn overlap(self, a: Pos<Meters>, b: Pos<Meters>) -> bool {
-        a.distance(b) < Meters(self.spacing().0 - TOUCH)
     }
 }
 

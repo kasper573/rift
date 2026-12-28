@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use super::area_def::AreaDef;
-use super::group::FlattenedOnto;
 use super::practice::{PRACTICE_SIZE, PracticeGround};
 use super::shaped::Ground;
 use super::standing::{
@@ -246,10 +245,6 @@ pub fn picture(
         });
     }
     let mut errors = Vec::new();
-    let stage = |size: GroundSize| FlattenedOnto {
-        bounds: size.bounds(),
-        terrains: None,
-    };
     let keep: &dyn Fn(&[&str]) -> bool = match kept {
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,
@@ -286,7 +281,7 @@ pub fn picture(
             ground.weather = id.get(content).clone();
             (
                 ground,
-                group::flatten_kept(content, &[], stage(PRACTICE_SIZE), keep, &mut errors),
+                group::flatten_kept(content, &[], PRACTICE_SIZE.bounds(), keep, &mut errors),
             )
         }
         Pictured::Liquid(liquid) => {
@@ -327,7 +322,7 @@ pub fn picture(
             }
             (
                 ground,
-                group::flatten_kept(content, &[], stage(size), keep, &mut errors),
+                group::flatten_kept(content, &[], size.bounds(), keep, &mut errors),
             )
         }
         Pictured::Terrain(terrain, air) => {
@@ -346,7 +341,7 @@ pub fn picture(
             };
             (
                 ground,
-                group::flatten_kept(content, &[], stage(TERRAIN_STAGE), keep, &mut errors),
+                group::flatten_kept(content, &[], TERRAIN_STAGE.bounds(), keep, &mut errors),
             )
         }
         Pictured::Built(kind) => {
@@ -367,8 +362,8 @@ pub fn picture(
                 ..Ground::flat(BUILT_STAGE, practice?.tiles.to_vec())
             };
             let sample = [scene::SceneNode::module(sample_of(content, kind))];
-            let onto = stage(BUILT_STAGE);
-            let flattening = group::flatten_kept(content, &sample, onto, keep, &mut errors);
+            let bounds = BUILT_STAGE.bounds();
+            let flattening = group::flatten_kept(content, &sample, bounds, keep, &mut errors);
             let laid = flattening.modules.iter().map(|placed| &placed.module);
             (ground.with_laid(content, laid, None, off), flattening)
         }
@@ -380,8 +375,8 @@ pub fn picture(
             let standing = Thing::of(id, PRACTICE_SIZE.bounds().center());
             let placed = standing.placed();
             let nodes = [scene::SceneNode::module(AreaModule::Thing(standing))];
-            let onto = stage(PRACTICE_SIZE);
-            let mut flattening = group::flatten_kept(content, &nodes, onto, keep, &mut errors);
+            let bounds = PRACTICE_SIZE.bounds();
+            let mut flattening = group::flatten_kept(content, &nodes, bounds, keep, &mut errors);
             // What a prop is used for shows in play alone: its picture is of how it stands.
             for flattened in &mut flattening.modules {
                 if let (LaidModule::Object(_), Some(placed)) = (&flattened.module, &placed) {
@@ -401,9 +396,8 @@ pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept, off: &OffFrame) 
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,
     };
-    let terrains = def.terrains.in_order();
-    let onto = def.flattened_onto(&terrains);
-    let mut flattening = group::flatten_kept(content, &def.scene, onto, keep, &mut Vec::new());
+    let bounds = def.size.bounds();
+    let mut flattening = group::flatten_kept(content, &def.scene, bounds, keep, &mut Vec::new());
     flattening.dress(content, || def.light.sun.map(|sun| sun.azimuth));
     let scene = SceneToStand::once(flattening.modules);
     let Stood { area, placed, .. } = stand_on_ground(content, def, scene, None, off)?;
@@ -423,7 +417,7 @@ pub(super) fn stood_on(
     flattening.dress(content, || ground.light.sun.map(|sun| sun.azimuth));
     stand_from_ground(ground.heights.whole(off), &mut flattening.modules);
     let scene = SceneToStand::once(flattening.modules);
-    let Stood { area, placed, .. } = stand(content, &ground, scene, None, off)?;
+    let Stood { area, placed, .. } = stand(content, &ground, scene, (None, None), off)?;
     Some(Picture {
         area: Arc::new(area),
         placed,

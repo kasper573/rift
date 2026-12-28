@@ -1222,11 +1222,10 @@ impl Project {
                 self.report = None;
                 self.take_found(&loaded);
                 self.keep_rows(&loaded);
-                if self.flaws.is_empty() && self.gaps.is_empty() {
-                    self.loaded = self.loaded.as_ref().map(Content::passed_thorough);
-                }
+                // The next load holds to the rules what an edit reaches of what this one held to them.
+                let opened = self.loaded.replace(loaded.content.clone());
                 self.generation += 1;
-                drop_in_background(loaded);
+                drop_in_background((opened, loaded));
             }
             Ok(loaded) => {
                 if judged {
@@ -2633,12 +2632,12 @@ impl Loaded {
         last: Option<(&ContentUsages, &Arc<UnusedContent>)>,
         (before, clips): (MadeBefore, &HeldClips),
         read: Read,
-        _: &OffFrame,
+        off: &OffFrame,
     ) -> Result<Loaded, LoadReport> {
         let began = Instant::now();
         let reader = FolderReader::new(systems::registry(), Arc::new(files.clone()));
         let (loaded, (usages, usages_took)) = rayon::join(
-            || load_for(files, purpose, before, read),
+            || load_for(files, purpose, before, read, off),
             || {
                 let started = Instant::now();
                 (
@@ -3021,9 +3020,9 @@ pub(crate) struct PlayableCheck(ProjectFiles);
 
 impl PlayableCheck {
     /// The game as a server loads it to be played, or what keeps it from being.
-    pub(crate) fn run(self) -> Result<Content, LoadReport> {
+    pub(crate) fn run(self, off: &OffFrame) -> Result<Content, LoadReport> {
         let folder = Arc::new(self.0);
-        systems::load_content(folder, "it can't be played yet", LoadPurpose::Play)
+        systems::load_content(folder, "it can't be played yet", LoadPurpose::Play, off)
     }
 }
 
@@ -3174,9 +3173,9 @@ fn broken_off(files: &ProjectFiles, broke: Box<dyn Any + Send>) -> LoadReport {
     )
 }
 
-pub fn load(files: &ProjectFiles) -> Result<(Content, Duration), LoadReport> {
+pub fn load(files: &ProjectFiles, off: &OffFrame) -> Result<(Content, Duration), LoadReport> {
     let before = MadeBefore::default();
-    load_for(files, LoadPurpose::Check, before, Read::Whole)
+    load_for(files, LoadPurpose::Check, before, Read::Whole, off)
 }
 
 /// The files loaded for `purpose`, and how long it took.
@@ -3185,12 +3184,13 @@ fn load_for(
     purpose: LoadPurpose,
     before: MadeBefore,
     read: Read,
+    off: &OffFrame,
 ) -> Result<(Content, Duration), LoadReport> {
     let started = Instant::now();
     let folder = Arc::new(files.clone());
     let loaded = match read {
-        Read::Whole => systems::load_making(folder, NOT_LOADED, purpose, before, SPARE),
-        Read::AroundFaults => systems::load_around(folder, NOT_LOADED, purpose, SPARE),
+        Read::Whole => systems::load_making(folder, NOT_LOADED, purpose, before, SPARE, off),
+        Read::AroundFaults => systems::load_around(folder, NOT_LOADED, purpose, SPARE, off),
     };
     loaded.map(|content| (content, started.elapsed()))
 }

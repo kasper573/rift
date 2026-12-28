@@ -8,7 +8,6 @@ use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 
 use super::checks::{FLOODED, LIVED_LOOKS, module_pointer};
-use super::group::FlattenedOnto;
 use super::pictured::Picture;
 use super::reached::{describe_point, walk_reach};
 use super::recheck::Rechecked;
@@ -21,7 +20,7 @@ use super::{
 };
 use crate::core::content::{
     AssetKind, Bundle, Content, ContentFile, ContentProblem, ErrorPlace, FileShape, FileWriter,
-    GameText, NameForms, NamedContent, PartSpec, Parts, RowCheck, SchemaMark, serial,
+    GameText, NameForms, NamedContent, PartSpec, Parts, RowCheck, RowFact, SchemaMark, serial,
 };
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{
@@ -305,6 +304,18 @@ impl Bundle for AreaDef {
     }
 }
 
+/// Whether an area is only ever entered as an instance.
+#[derive(PartialEq)]
+pub struct IsInstanced(pub bool);
+
+impl RowFact for IsInstanced {
+    type Row = AreaDef;
+
+    fn of(area: &AreaDef) -> IsInstanced {
+        IsInstanced(area.private.is_some())
+    }
+}
+
 impl AreaDef {
     /// The files of the area at `bundle` its ground keeps that differ from `before`'s: each tile
     /// of its heights, paint, liquid, liquid map, rain or warmth whose values changed.
@@ -352,7 +363,6 @@ impl AreaDef {
         let before = AreaBefore {
             content,
             def: was,
-            modules: &picture.placed,
             area: &picture.area,
         };
         let ground = self.ground(content, modules, Some(&before), off);
@@ -401,14 +411,6 @@ impl AreaDef {
             detail: self.made.detail,
             roughness: self.made.roughness,
             ..self.relief.relief()
-        }
-    }
-
-    /// The ground its scene is flattened for.
-    pub fn flattened_onto<'a>(&self, terrains: &'a [TerrainId]) -> FlattenedOnto<'a> {
-        FlattenedOnto {
-            bounds: self.size.bounds(),
-            terrains: Some(terrains),
         }
     }
 

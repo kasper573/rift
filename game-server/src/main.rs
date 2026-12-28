@@ -26,6 +26,7 @@ use engine::core::time::{
 };
 use engine::core::timeline;
 use engine::core::units::HourOfDay;
+use engine::core::work::wait_for;
 use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::area::{AreaDef, AreaId, character_select, transition};
 use engine::systems::area_instance::AreaInstanceWorld;
@@ -85,11 +86,9 @@ fn main() {
     });
 
     let content = timeline::time("content loaded", || {
-        load_content(
-            Arc::new(FilesystemFolder(config.content_dir.clone())),
-            "the server did not start",
-            LoadPurpose::Play,
-        )
+        let folder = Arc::new(FilesystemFolder(config.content_dir.clone()));
+        let purpose = LoadPurpose::Play;
+        wait_for(|off| load_content(folder, "the server did not start", purpose, off))
     })
     .unwrap_or_else(|report| {
         eprint!("{report}");

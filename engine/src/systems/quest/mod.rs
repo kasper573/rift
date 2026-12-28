@@ -2031,7 +2031,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             QUEST_RUNNER,
             RunnerSpec::named_row::<QuestDef>().starting_with_world(),
         )
-        .binder(|loading, content, bind| {
+        .binder(|loading, content, bind, _| {
             bind.behave_table::<QuestDef>(loading, content);
             for (id, def) in loading.rows::<QuestDef>(content) {
                 let behaving = Behaving::of_row(content, id, Facts::default());

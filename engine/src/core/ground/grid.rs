@@ -3731,7 +3731,6 @@ impl GroundGrid<u8> {
         self.put(column, row, index);
     }
 
-    /// The middle of pixel `(column, row)` on the ground.
     /// The index named on most of each metre cell of the `size` cells from `origin`, row by row;
     /// of equals, the first.
     pub fn dominant_in(&self, origin: CellPos, size: GridSize) -> Vec<u8> {
@@ -3753,21 +3752,13 @@ impl GroundGrid<u8> {
             .collect()
     }
 
+    /// The middle of pixel `(column, row)` on the ground.
     pub fn pixel_pos(column: u32, row: u32) -> Pos<Meters> {
         let step = 1.0 / f64::from(SAMPLES_PER_METER);
         Pos::new(
             GROUND_ORIGIN.x + (f64::from(column) + 0.5) * step,
             GROUND_ORIGIN.y + (f64::from(row) + 0.5) * step,
         )
-    }
-
-    /// The indices the tiles `among` that a file or edit holds name, reading every one of those.
-    pub fn names_said(&self, among: impl Fn(TileKey) -> bool + Sync) -> PaintNames {
-        self.sources()
-            .into_par_iter()
-            .filter(|key| among(*key))
-            .map(|key| self.names_said_by(key))
-            .reduce(PaintNames::default, PaintNames::with)
     }
 
     /// The indices a file or edit names in the tile at `key`, read where it isn't in memory.

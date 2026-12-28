@@ -138,6 +138,10 @@ impl<K: SceneKey> AskIndex<K> {
         self.asks.insert(key, Arc::new(asks));
     }
 
+    pub fn holds(&self, key: K) -> bool {
+        self.asks.contains_key(&key)
+    }
+
     pub fn take(&mut self, key: K) {
         let Some(asks) = self.asks.remove(&key) else {
             return;

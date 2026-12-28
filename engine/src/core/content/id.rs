@@ -18,7 +18,7 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::SchemaMark;
-use super::asked::{ContentAsk, ContentRecord};
+use super::asked::{ContentAsk, ContentRecord, RowFact};
 use super::asset::AssetKind;
 use super::called::{NamedKind, ThingNames};
 use super::files::{FileShape, RULES_FILE, bundle_of, fields_file, name_of, parent_of, table_of};
@@ -56,6 +56,11 @@ impl<Row> ContentId<Row> {
 impl<Row: ContentFile> ContentId<Row> {
     pub fn get(self, content: &Content) -> &Row {
         content.table_for(self).row(self)
+    }
+
+    /// What `F` tells of its row, for whoever needs no more of it.
+    pub fn fact<F: RowFact<Row = Row>>(self, content: &Content) -> F {
+        content.fact_of(self)
     }
 
     /// Its row where the content holds one.

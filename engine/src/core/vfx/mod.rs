@@ -67,12 +67,12 @@ pub fn content(registry: &mut ContentRegistry, plays: &'static [PlaysVfx]) {
         .file::<VfxDef>()
         .bundle::<VfxShaderDef>()
         .builds(LoadStep::Files, shader::compile_all)
-        .builds(LoadStep::Files, move |loading| {
+        .builds(LoadStep::Files, move |loading: &mut Loading| {
             let found = OnceLock::new();
             loading.built(PlayedSites { plays, found });
         })
         .judges(LoadStep::Across, check_all)
-        .judges(LoadStep::Across, move |loading| {
+        .judges(LoadStep::Across, move |loading: &mut Loading| {
             check_played(loading, plays);
         });
 }

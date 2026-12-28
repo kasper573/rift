@@ -26,7 +26,7 @@ use crate::core::timeline;
 use crate::core::units::Seconds;
 use crate::core::update::{self, OtherBuildAnswer, ReleaseSource, UpdateFailure, UpdateStep};
 use crate::core::vfx::CompiledVfxShaders;
-use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use crate::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use crate::systems::launch::ClientConfig;
 use crate::systems::messages::{self, Messages};
 use crate::systems::player::characters::ChosenCharacter;
@@ -225,16 +225,15 @@ fn start(world: &mut World, retry: Retry) {
                 return Ok(None);
             }
             status.update(|progress| progress.phase = SyncPhase::Building);
-            let content = timeline::time("content loaded", || {
-                par::on_every_thread(|| {
-                    load_content(
-                        Arc::new(synced.folder()),
-                        "the content did not load",
-                        LoadPurpose::Play,
-                    )
+            let folder = Arc::new(synced.folder());
+            let load = |off: &OffFrame| {
+                load_content(folder, "the content did not load", LoadPurpose::Play, off)
                     .inspect(|content| content.built::<CompiledVfxShaders>().read())
-                })
+            };
+            let content = off_frame(|off| {
+                timeline::time("content loaded", || par::on_every_thread(|| load(off)))
             })
+            .await
             .map_err(|report| SyncError::Failed(report.to_string()))?;
             Ok(Some(Brought { synced, content }))
         }

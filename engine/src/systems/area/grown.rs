@@ -180,6 +180,10 @@ impl Kept for GrownChunk {
 impl LazyPart<AreaModules> for GrownChunk {
     type At = SceneryChunk;
 
+    fn middle(chunk: SceneryChunk) -> Pos<Meters> {
+        chunk.bounds(Size::zero().bounds()).center()
+    }
+
     fn of(chunk: SceneryChunk, asking: &Asking<AreaModules>) -> GrownChunk {
         let stands = asking.setting::<Stands>();
         let reach = stands.reach().0;

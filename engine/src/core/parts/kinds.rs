@@ -8,6 +8,7 @@ use super::set::{Changing, KindWork, LazyParts, PartSet, PartsOf};
 use super::sums::PartSums;
 use super::{LazyPart, PartScene, SceneField, ScenePart, SceneSetting};
 use crate::core::content::ContentAsk;
+use crate::core::math::{Rect, Size};
 use crate::core::work::OffFrame;
 
 /// The kinds of a scene in the order they are made. A kind may ask only for those before it.
@@ -145,9 +146,14 @@ impl<S: PartScene, C: LazyPart<S>> Kind<S> for OfLazy<C> {
         _: &mut PartSums,
     ) -> KindAfter<S> {
         let was = was.and_then(|was| was.downcast_ref::<LazyParts<S, C>>());
+        let (parts, otherwise) = LazyParts::<S, C>::after(was, changing);
+        let spot = |at| Rect::new(at, Size::zero());
         KindAfter {
-            state: Arc::new(LazyParts::<S, C>::after(was, changing)),
-            mark: Mark::default(),
+            state: Arc::new(parts),
+            mark: Mark {
+                places: otherwise.into_iter().map(spot).collect(),
+                ..Mark::default()
+            },
             work: KindWork::default(),
         }
     }

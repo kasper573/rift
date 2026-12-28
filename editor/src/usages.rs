@@ -212,7 +212,6 @@ impl<'u> PathUses<'u> {
 static NAMINGS: AtomicU64 = AtomicU64::new(0);
 
 struct ReadFile {
-    file: String,
     stamp: FileStamp,
     /// What a file of JSON held; none for a model, as only JSON is put back from here, and all the
     /// models of a game together are large.
@@ -234,7 +233,6 @@ impl ReadFile {
             (registry().references(reader, path, text), Some(bytes))
         };
         Some(ReadFile {
-            file: path.to_owned(),
             stamp,
             held,
             names: FileNames::of(path, references),
@@ -250,41 +248,22 @@ impl ContentUsages {
         files: &ProjectFiles,
         last: Option<&ContentUsages>,
     ) -> ContentUsages {
+        let nothing = ContentUsages::default();
+        let last = last.unwrap_or(&nothing);
         let naming: Vec<&String> = files.paths().filter(|path| names_any(path)).collect();
-        let parsed: Vec<ReadFile> = naming
-            .par_iter()
-            .filter_map(|path| {
-                let stamp = files.stamp_of(path)?;
-                let unchanged = last.filter(|last| last.read_from.get(*path) == Some(&stamp));
-                let held = unchanged.and_then(|last| last.held.get(*path)).cloned();
-                match unchanged.and_then(|last| last.by_file.get(*path)) {
-                    Some(names) => Some(ReadFile {
-                        file: (*path).clone(),
-                        stamp,
-                        held,
-                        names: names.clone(),
-                    }),
-                    None => {
-                        let bytes = held.or_else(|| files.get(path))?;
-                        ReadFile::of(reader, path, (stamp, bytes))
-                    }
-                }
-            })
-            .collect();
-        let alike = |last: &&ContentUsages| {
-            last.by_file.len() == parsed.len() && parsed.iter().all(|read| last.names_alike(read))
-        };
-        let naming = last.filter(alike).map(|last| last.naming);
-        let mut usages = ContentUsages {
-            paths_revision: files.paths_revision(),
-            ..ContentUsages::default()
-        };
-        for read in parsed {
-            let file = read.file.clone();
-            usages.put(&file, Some(read));
-        }
-        usages.naming = naming.unwrap_or_else(new_naming);
-        usages
+        let read = naming.into_par_iter().filter_map(|file| {
+            let stamp = files.stamp_of(file)?;
+            if last.read_from.get(file) == Some(&stamp) {
+                return None;
+            }
+            let read = ReadFile::of(reader, file, (stamp, files.get(file)?));
+            Some((file, read))
+        });
+        let mut read: Vec<(&String, Option<ReadFile>)> = read.collect();
+        let gone = last.read_from.keys();
+        let gone = gone.filter(|file| files.stamp_of(file).is_none());
+        read.extend(gone.map(|file| (file, None)));
+        last.with(files, read)
     }
 
     /// These usages with what `files` hold at `changed` read in place of what stood there: none
@@ -314,6 +293,11 @@ impl ContentUsages {
         if read.is_empty() {
             return None;
         }
+        Some(self.with(files, read))
+    }
+
+    /// These usages, now of `files`, with each file as it is `read` in place of what it was read to.
+    fn with(&self, files: &ProjectFiles, read: Vec<(&String, Option<ReadFile>)>) -> ContentUsages {
         let mut usages = ContentUsages {
             paths_revision: files.paths_revision(),
             ..self.clone()
@@ -321,7 +305,7 @@ impl ContentUsages {
         for (file, read) in read {
             usages.put(file, read);
         }
-        Some(usages)
+        usages
     }
 
     /// These usages once `change` was done to its scene, which left its file as the version `stamp`,
@@ -360,7 +344,6 @@ impl ContentUsages {
         for file in files {
             let read = other.by_file.get(file).zip(other.read_from.get(file));
             let read = read.map(|(names, stamp)| ReadFile {
-                file: file.clone(),
                 stamp: *stamp,
                 held: other.held.get(file).cloned(),
                 names: names.clone(),
@@ -368,12 +351,6 @@ impl ContentUsages {
             usages.put(file, read);
         }
         usages
-    }
-
-    /// Whether `read` names what its file did when these were read.
-    fn names_alike(&self, read: &ReadFile) -> bool {
-        let before = self.by_file.get(&read.file);
-        before.is_some_and(|before| before.named() == read.names.named())
     }
 
     /// Holds `read` as what `file` names in place of what it named before, or that it names

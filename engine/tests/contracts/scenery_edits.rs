@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use engine::core::assets;
 use engine::core::content::{
     Content, ContentRegistry, FolderReader, LoadPurpose, MadeBefore, MemoryFolder, fields_file,
-    load_making, version,
+    load_making,
 };
 use engine::core::ground::{self, Heightfield, LiquidSurface, RainMap};
 use engine::core::math::{Pos, Rect, Rng, Size};
@@ -309,7 +309,7 @@ fn a_stroke_that_numbers_terrains_otherwise_leaves_what_it_does_not_touch() {
     let (handed, stood) = (&mut here.handed, here.stood);
     settle(&mut here.app, |app| {
         assert!(handed.painted(app, stood) == painted, "another's look");
-        !scenery::standing(app.world_mut())
+        !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
     });
     lies.extend(scenery::told(here.app.world(), here.stood));
     let apart = here.shown().apart(&standing);
@@ -372,7 +372,9 @@ fn what_a_node_set_aside_stands_is_drawn_no_more_and_never_again_where_an_edit_t
         assert_eq!(restood, Restood::Stood);
         (here.content, here.area) = (content, area);
         assert!(!aside(&mut here, &HashSet::new()).stands_at(LAMP, 8.0));
-        settle(&mut here.app, |app| !scenery::standing(app.world_mut()));
+        settle(&mut here.app, |app| {
+            !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+        });
         let shown = here.shown();
         assert!(!shown.stands_at(LAMP, 8.0));
         assert!(now_at.is_none_or(|now_at| shown.stands_at(now_at, 8.0)));
@@ -874,11 +876,11 @@ impl Edited {
         let loaded = load_making(
             self.registry,
             Arc::new(files.clone()),
-            version::build(),
             "the edited game did not load",
             LoadPurpose::Check,
             MadeBefore::default(),
             |_| None,
+            testkit::off(),
         );
         let loaded = loaded
             .and_then(Content::held)
@@ -905,9 +907,13 @@ impl Edited {
             assets::reload(self.beside.app.world_mut(), file);
         }
         let reader = FolderReader::new(self.registry, Arc::new(self.files.clone()));
-        let followed = wait_for(|off| {
-            reader.following(&self.here.content, &changed, Vec::new(), |_| None, off)
-        });
+        let followed = reader.following(
+            &self.here.content,
+            &changed,
+            Vec::new(),
+            |_| None,
+            testkit::off(),
+        );
         assert!(followed.left.is_empty(), "{:?} stand", followed.left);
 
         let (restood, missing, miscolored) = self.here.take_in(all_standing(&followed.content));

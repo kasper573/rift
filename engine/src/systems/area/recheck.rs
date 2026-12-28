@@ -83,38 +83,6 @@ impl Rechecked {
             None => Rechecked::Nothing,
         }
     }
-
-    /// The same for the rules that ask nothing but the area's own tiles and what their numbers
-    /// name: where an earlier thorough load passed the area, only the tiles that differ from that
-    /// one's, whatever else the area rests on has changed.
-    pub(super) fn of_tiles(
-        self,
-        loading: &Loading,
-        content: &Content,
-        id: AreaId,
-        def: &AreaDef,
-    ) -> Rechecked {
-        let Rechecked::Whole = self else {
-            return self;
-        };
-        let differing = loading.passed_earlier().and_then(|earlier| {
-            let was = earlier.by_path::<AreaDef>(id.path(content))?;
-            let before = was.get(earlier);
-            let named = before.terrains.numbers_among(&def.terrains)
-                && before.liquids.numbers_among(&def.liquids);
-            (before.size == def.size && named).then(|| {
-                let hashes = (
-                    &earlier.built::<FileHashes>().0,
-                    &content.built::<FileHashes>().0,
-                );
-                ground_differing(before, def, hashes)
-            })
-        });
-        differing.map_or(Rechecked::Whole, |ground| Rechecked::Near {
-            scene: Vec::new(),
-            ground,
-        })
-    }
 }
 
 /// The ground near which the area differs `now` from how it `was`, both whole: none where its rules

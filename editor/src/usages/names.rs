@@ -111,11 +111,6 @@ impl FileNames {
         self.parts.iter().flat_map(places_of)
     }
 
-    /// Everything it names, each once.
-    pub fn named(&self) -> BTreeSet<Named> {
-        self.places().map(|(named, _)| named).collect()
-    }
-
     /// Has these be what the scene names once `change` is done to it: the places that went and those
     /// that came by it. None where it is no change of the scene as these hold it.
     pub fn change(

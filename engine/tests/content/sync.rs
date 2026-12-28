@@ -351,9 +351,9 @@ fn what_a_visit_fetches_loads_whole_when_only_a_default_file_names_some_media() 
         let loaded = load(
             registry,
             folder.clone(),
-            version::build(),
             "the synced game did not load",
             LoadPurpose::Play,
+            testkit::off(),
         );
 
         match loaded {

@@ -18,6 +18,7 @@ use crate::core::script::{
 };
 use crate::core::script::{OwnerRow, Procedure};
 use crate::core::units::{Degrees, Meters};
+use crate::core::work::OffFrame;
 use crate::systems::GameSettings;
 use crate::systems::actor::query::Subject;
 use crate::systems::area::object::{self, AreaObject, ObjectShape};
@@ -289,7 +290,7 @@ impl OwnerRow {
 
 /// Compiles what every npc does, the notice each of its absences leaves, and holds the conditions
 /// of its skills to what they can be.
-pub fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
+pub fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, _: &OffFrame) {
     bind.behave_table::<NpcDef>(loading, content);
     let settings = content.try_built::<GameSettings>();
     for (id, def) in loading.rows::<NpcDef>(content) {

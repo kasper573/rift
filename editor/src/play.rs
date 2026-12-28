@@ -12,6 +12,7 @@ use engine::core::content::{
 };
 use engine::core::units::HourOfDay;
 use engine::core::work;
+use engine::core::work::OffFrame;
 use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::class::ClassDef;
@@ -506,7 +507,7 @@ fn ready(editor: &mut Editor, from: PlayFrom, by: PlayedBy) {
     editor.play.last_from = from;
     editor.run_busy(
         "Checking the game can be played",
-        move |_, _| asked.ready(),
+        move |_, off| asked.ready(off),
         |editor, ready| match ready {
             Ok(next) => match editor.play.running.as_mut() {
                 Some(running) => {
@@ -561,12 +562,12 @@ enum NotReady {
 }
 
 impl PlayAsked {
-    fn ready(self) -> Result<NextPlay, NotReady> {
+    fn ready(self, off: &OffFrame) -> Result<NextPlay, NotReady> {
         let binaries = GameBinaries::in_folder(self.folder);
         if let Some(problem) = binaries.problem(content_version()) {
             return Err(NotReady::Otherwise(problem));
         }
-        let content = self.check.run().map_err(NotReady::Game)?;
+        let content = self.check.run(off).map_err(NotReady::Game)?;
         let fresh = picked(&content, self.character.as_deref()).map_err(NotReady::Otherwise)?;
         let mut hour = self.standing.as_ref().and_then(|standing| standing.hour);
         let mut later = None;

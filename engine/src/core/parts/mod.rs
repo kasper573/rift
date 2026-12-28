@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use crate::core::aged::{Ages, Kept};
 use crate::core::budget::{Held, Pool};
-use crate::core::math::Rect;
+use crate::core::math::{Pos, Rect};
 use crate::core::units::Meters;
 
 pub use asking::{Asking, HeldParts, Laying};
@@ -93,6 +93,10 @@ pub trait LazyPart<S: PartScene>: Kept + PartialEq + Sized {
 
     /// The pool it is kept under: one of its own for a kind that weighs much.
     const AGES: &'static Ages = &PART_AGES;
+
+    /// A spot well within the place, which the parts that rest on it know it by: where two share one,
+    /// what rests on either is made again with both.
+    fn middle(at: Self::At) -> Pos<Meters>;
 
     fn of(at: Self::At, asking: &Asking<S>) -> Self;
 }

@@ -855,7 +855,7 @@ fn drawn(editor: &Editor) -> BTreeMap<String, Vec<u8>> {
 /// stand does.
 fn holds_what_a_load_does(editor: &Editor, edit: &str) {
     let project = editor.project.as_ref().expect("a project");
-    let loaded = editor::project::load(&project.files);
+    let loaded = editor::project::load(&project.files, testkit::off());
     let (loaded, _) = loaded.unwrap_or_else(|report| panic!("{edit}: {report}"));
     let content = project.content.as_ref().expect("content");
     let differs = held_otherwise(&loaded, content);
@@ -865,7 +865,7 @@ fn holds_what_a_load_does(editor: &Editor, edit: &str) {
 /// The game a load makes of the files as they stand, written as its files.
 fn loaded(editor: &Editor) -> BTreeMap<String, Vec<u8>> {
     let project = editor.project.as_ref().expect("a project");
-    let loaded = editor::project::load(&project.files);
+    let loaded = editor::project::load(&project.files, testkit::off());
     let (content, _) = loaded.unwrap_or_else(|report| panic!("{report}"));
     written(&content)
 }

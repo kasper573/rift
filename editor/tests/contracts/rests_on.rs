@@ -188,7 +188,7 @@ impl Walk {
 }
 
 fn loaded(files: &ProjectFiles) -> Result<Content, String> {
-    let loaded = project::load(files).map_err(|report| {
+    let loaded = project::load(files, testkit::off()).map_err(|report| {
         let first = report.errors.first();
         first.map_or_else(String::new, |error| {
             format!("{}{}: {}", error.file, error.at.pointer(), error.problem)

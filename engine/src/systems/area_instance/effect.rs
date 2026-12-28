@@ -1,6 +1,7 @@
 //! What scripts do with instances: let someone into theirs, send someone out of the one they
 //! are in, and count a task of it as done.
 
+use crate::core::content::RowFact;
 use crate::core::script::Reach;
 use crate::core::script::ReachDef;
 use crate::systems::item::effects::PaysItems;
@@ -11,8 +12,7 @@ use super::{AreaInstanceEntry, AreaInstanceGoal, GoalTask};
 use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, REFUSED, ScriptFault};
 use crate::core::script::{EffectCall, Expr, Fill};
 use crate::systems::aim::{self as effects, Reaching};
-use crate::systems::area::AreaDef;
-use crate::systems::area::Place;
+use crate::systems::area::{AreaDef, IsInstanced, Place};
 use crate::systems::reward::Reward;
 use crate::systems::worlds::WorldName;
 
@@ -55,13 +55,13 @@ impl EffectDef for EnterInstance {
         let who = effects::aim(cx, &self.who)?;
         let to = cx.place(&self.to)?;
         let return_to = cx.place(&self.return_to)?;
-        if to.area.get(cx.content).private.is_none() {
+        if !to.area.fact::<IsInstanced>(cx.content).0 {
             return Err(ScriptFault::new(
                 "not an instanced area",
                 "an area whose config has an instance block to enter",
             ));
         }
-        if return_to.area.get(cx.content).private.is_some() {
+        if return_to.area.fact::<IsInstanced>(cx.content).0 {
             return Err(ScriptFault::new(
                 "returns into an instance",
                 "a return point in an area everyone shares",
@@ -145,6 +145,23 @@ pub struct CompleteGoal {
     pub next: Arrow,
 }
 
+/// The tasks that are goals of an area.
+#[derive(PartialEq)]
+struct GoalTasks(Vec<GoalTask>);
+
+impl RowFact for GoalTasks {
+    type Row = AreaDef;
+
+    fn of(area: &AreaDef) -> GoalTasks {
+        let goals = area.private.iter().flat_map(|rules| &rules.goals);
+        let tasks = goals.filter_map(|goal| match goal {
+            AreaInstanceGoal::Task { task, .. } => Some(task.clone()),
+            _ => None,
+        });
+        GoalTasks(tasks.collect())
+    }
+}
+
 impl EffectDef for CompleteGoal {
     fn needs_subject(&self) -> bool {
         false
@@ -152,16 +169,8 @@ impl EffectDef for CompleteGoal {
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let task = self.task.clone();
-        let goal_of_some_area = cx
-            .content
-            .table::<AreaDef>()
-            .rows()
-            .filter_map(|area| area.private.as_ref())
-            .flat_map(|rules| &rules.goals)
-            .any(
-                |goal| matches!(goal, AreaInstanceGoal::Task { task: known, .. } if *known == task),
-            );
-        if !goal_of_some_area {
+        let known = cx.content.facts::<GoalTasks>();
+        if !known.iter().any(|known| known.0.contains(&task)) {
             return Err(ScriptFault::new(
                 "unknown task",
                 format!("no instanced area has a goal task {}", task.0),

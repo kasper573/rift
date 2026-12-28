@@ -3,7 +3,6 @@ use std::time::{Duration, SystemTime};
 
 use engine::core::content::{
     ContentFolder, FilesystemFolder, FolderReader, LoadPurpose, LoadReport, SETTINGS_FILE, load,
-    version,
 };
 use engine::systems::npc::NpcDef;
 use serde_json::json;
@@ -223,9 +222,9 @@ fn a_folder_on_disk_vouches_for_a_file_it_loaded_whole_until_what_the_file_holds
     load(
         game.registry(),
         folder.clone(),
-        version::build(),
         "the game on disk did not load",
         LoadPurpose::Check,
+        testkit::off(),
     )
     .unwrap_or_else(|report| panic!("{report}"));
     let orc = path("npc", "orc");

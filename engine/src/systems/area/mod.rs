@@ -1,5 +1,6 @@
 mod area_def;
 pub mod automatic;
+mod broken;
 mod budget;
 pub mod carve;
 pub mod character_select;
@@ -38,6 +39,7 @@ pub mod rain;
 mod reached;
 mod reads;
 pub mod recheck;
+mod regions;
 pub mod render;
 mod said;
 pub mod scene;
@@ -59,6 +61,7 @@ mod stood_things;
 pub mod storey;
 pub mod terrain;
 pub mod thing;
+mod tiles_said;
 mod told;
 pub mod transition;
 pub mod vfx;
@@ -66,7 +69,9 @@ pub mod walk;
 pub mod warp;
 pub mod weather;
 
-pub use area_def::{AreaDef, HEIGHT, LIQUID, LIQUID_MAP, PAINT, RAIN, ReliefLimits, WARMTH};
+pub use area_def::{
+    AreaDef, HEIGHT, IsInstanced, LIQUID, LIQUID_MAP, PAINT, RAIN, ReliefLimits, WARMTH,
+};
 pub use budget::{BUDGET_BLOCK, BlockLights};
 pub use character_select::{CharacterPlace, CharacterPlaceIndex, Overlook};
 pub use cleared::{GrownOn, StrewClearing};

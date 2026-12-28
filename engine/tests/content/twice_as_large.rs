@@ -1,5 +1,5 @@
-//! What follows from an edit costs what the edit touches: the same in an area and in that area with
-//! all that stands in it standing there again and again beside it, however large that makes it.
+//! What follows from an edit costs what the edit touches: the same in an area and in that area with all
+//! that stands in it standing there again and again beside it, however large that makes it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -18,17 +18,21 @@ use engine::core::units::{Celsius, Meters};
 use engine::core::work::wait_for;
 use engine::systems::area::scene::{SceneNode, scene_file};
 use engine::systems::area::{self, AreaDef, AreaId, AreaWork};
+use engine::systems::liquid::LiquidDef;
 use engine::systems::movement::Bodies;
 use engine::systems::registry;
-use rayon::prelude::*;
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, POND, YARD, drawn_seed, held_otherwise, one_of_each, path};
+use testkit::{
+    Game, HEIGHTS, POND, TURF, YARD, at_once, box_border, chain, drawn_seed, during,
+    held_otherwise, one_of_each, path, still_liquid, told,
+};
 
 use crate::following::{Edit, KNOWN_SEED, edits_of, is_of, is_part, loaded, stem};
 
-/// How many times over the small area and the large hold what stands in the game's: the small one
-/// fills a tile of the ground, the least of it that comes and goes with a file.
-const TIMES: [u32; 2] = [4, 8];
+/// How many times over the areas told apart, each from the next, hold what stands in the game's. The
+/// first two hold it on one tile of the ground and the third on more, so between those two an edit costs
+/// what stands on its tile only where it is of the whole tile.
+const TIMES: [u32; 3] = [2, 4, 8];
 
 /// How many edits are made one upon another in each chain.
 const EDITS: usize = 6;
@@ -39,36 +43,51 @@ const OF_EACH: usize = 6;
 #[test]
 fn an_edit_costs_what_follows_from_it_no_more_in_an_area_many_times_as_large() {
     let game = with_ground().folder();
-    let [small, large] = TIMES.map(|times| standing(&game, times));
-    let others = large
-        .files
-        .keys()
-        .filter(|file| !game.files.contains_key(*file));
+    let areas = standing(&game).map(Worked::opened);
+    let others = areas[2].files.files.keys();
+    let others = others.filter(|file| !game.files.contains_key(*file));
     let under: BTreeSet<String> = others
         .filter_map(|file| table_of(file))
         .map(default_file)
         .filter(|file| game.files.contains_key(file))
         .collect();
-    let mut kinds: BTreeMap<_, Vec<Edit>> = BTreeMap::new();
-    for edit in edits_of(&game)
+    let scene = scene_file(&path("area", YARD));
+    let nodes: Value = serde_json::from_slice(&game.files[&scene]).expect("json");
+    // The nodes of a scene are as unlike each other as things of two types are, and so are the layers of
+    // its ground.
+    let node = |edit: &Edit| match edit {
+        Edit::Change(file, at) | Edit::TakeOut(file, at) | Edit::PutFirst(file, at) => {
+            let at = at.split('/').nth(1).filter(|_| *file == scene)?;
+            Some(nodes.pointer(&format!("/{at}/type"))?.to_string())
+        }
+        Edit::Stroke(tile) | Edit::ListAnother(tile) => Some(tile.clone()),
+        _ => None,
+    };
+    let kinds = |are_told: &dyn Fn(&Edit) -> bool| -> Vec<Vec<Edit>> {
+        let mut kinds: BTreeMap<_, Vec<Edit>> = BTreeMap::new();
+        let edits = edits_of(&game).into_iter();
+        for edit in edits.filter(|edit| !touches_all(edit, &game, &under) && are_told(edit)) {
+            let act = format!("{:?}", std::mem::discriminant(&edit));
+            let of = (act, edit.table(), node(&edit));
+            kinds.entry(of).or_default().push(edit);
+        }
+        kinds.into_values().collect()
+    };
+    let pairs = [
+        ([&areas[0], &areas[1]], kinds(&|edit| !is_of_a_tile(edit))),
+        ([&areas[1], &areas[2]], kinds(&|_| true)),
+    ];
+    let chains = (pairs[1].1.len() * OF_EACH / EDITS) as u64;
+    let chains = [KNOWN_SEED, drawn_seed()]
         .into_iter()
-        .filter(|edit| !touches_all(edit, &game, &under))
-    {
-        let act = format!("{:?}", std::mem::discriminant(&edit));
-        kinds.entry((act, edit.table())).or_default().push(edit);
-    }
-    let kinds: Vec<Vec<Edit>> = kinds.into_values().collect();
-    let chains = (kinds.len() * OF_EACH / EDITS) as u64;
-    let chains: Vec<(u64, u64)> = [KNOWN_SEED, drawn_seed()]
-        .into_iter()
-        .flat_map(|seed| (0..chains).map(move |chain| (seed, chain)))
-        .collect();
-    let grown = chains.into_par_iter().flat_map_iter(|(seed, chain)| {
+        .flat_map(|seed| (0..chains).map(move |chain| (seed, chain)));
+    let grown = at_once(chains.collect(), |&(seed, chain)| {
         let mut rng = Rng::for_world(seed, chain);
-        grown_in([&small, &large], &kinds, &mut rng)
+        let (areas, kinds) = &pairs[chain as usize % pairs.len()];
+        grown_in(*areas, kinds, &mut rng)
     });
     let mut by_kind: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for (kind, grown) in grown.collect::<Vec<_>>() {
+    for (kind, grown) in grown.into_iter().flatten() {
         by_kind.entry(kind).or_default().insert(grown);
     }
     assert!(
@@ -97,11 +116,27 @@ fn with_ground() -> Game {
     let liquids = LiquidMap::from_fn(size, |x, y| u8::from(within(x, y, metre)));
     let rain = RainMap::from_fn(size, |x, y| f64::from(u8::from((x + y) % 3 == 0)));
     let warmth = WarmthMap::from_fn(size, |x, y| Celsius(((x + y) % 3) as f32));
+    let around = [(34.0, 4.0), (40.0, 4.0), (40.0, 10.0)].map(|(x, y)| json!({ "x": x, "y": y }));
+    let on_turf = json!({
+        "type": "life", "who": [{ "what": path("npc", "wolf") }], "outline": around, "per_square_km": 9.0,
+        "lives_on": [path("terrain", TURF)],
+    });
+    let gate = json!({
+        "type": "place", "name": "gate", "outlines": [box_border([10.0, 50.0, 2.0, 2.0])],
+        "script": chain(json!({ "when_entered": {} }), json!([{ "send_to": {
+            "who": told("visitor"), "to": { "area": path("area", YARD), "x": 12.0, "y": 40.0 },
+        } }])),
+    });
     let game = one_of_each()
         .ground(YARD, &heights)
         .liquid(YARD, &liquid)
         .edit("area", YARD, |yard| {
             yard["liquids"]["1"] = json!(path("liquid", POND));
+        })
+        .row(LiquidDef::TABLE, "mire", still_liquid())
+        .edit_scene(YARD, |scene| {
+            let nodes = scene.as_array_mut().expect("nodes");
+            nodes.extend([on_turf, gate]);
         })
         .tiles(YARD, area::PAINT, &paint)
         .tiles(YARD, area::LIQUID_MAP, &liquids)
@@ -115,9 +150,10 @@ fn with_ground() -> Game {
     game
 }
 
-/// Whether everything in the area of `game` rests on what `edit` is of, so that it touches more where
-/// more stands: the area as a whole, how far its ground runs among it, or one of the files `under` every thing of a type that stands there,
-/// which one that names what is called something else is written anew by.
+/// Whether everything in the area of `game`, or every thing of a kind in it, rests on what `edit` is of,
+/// so that it touches more where more stands: the area as a whole, what it says of all its ground, or one
+/// of the files `under` every thing of a type that stands there, which one that names what is called
+/// something else is written anew by.
 fn touches_all(edit: &Edit, game: &MemoryFolder, under: &BTreeSet<String>) -> bool {
     let names = |file: &String, thing: &str| {
         let fields: Value = serde_json::from_slice(&game.files[file]).expect("json");
@@ -126,16 +162,25 @@ fn touches_all(edit: &Edit, game: &MemoryFolder, under: &BTreeSet<String>) -> bo
     match edit {
         Edit::Rename(thing) if under.iter().any(|file| names(file, thing)) => true,
         Edit::Change(file, at) | Edit::TakeOut(file, at) | Edit::PutFirst(file, at) => {
-            // Every height of an area's ground is read by the relief it says.
-            under.contains(file)
-                || *file == fields_file(&path("area", YARD)) && at.starts_with("/size")
-                || at.starts_with("/relief")
+            // Every height of an area's ground is read by the relief it says, and every deck, way and
+            // climb is laid by the steepest walk it says. Ground of another size is told to be other
+            // ground all over, though all that stood of it stands as it was.
+            let of_its_ground = ["/relief", "/size", "/steepest_walk"]
+                .iter()
+                .any(|field| at.starts_with(field));
+            under.contains(file) || of_its_ground
         }
         Edit::Delete(thing) | Edit::Copy(thing) | Edit::Rename(thing) => {
             *thing == path("area", YARD) || under.contains(thing)
         }
-        Edit::Repaint(_) | Edit::Stroke(_) => false,
+        Edit::Repaint(_) | Edit::Stroke(_) | Edit::ListAnother(_) => false,
     }
+}
+
+/// Whether `edit` has a whole tile of an area's ground come or go.
+fn is_of_a_tile(edit: &Edit) -> bool {
+    let is_tile = |file| AreaDef::STREAMED.iter().any(|part| is_part(part, file));
+    matches!(edit, Edit::Delete(file) if is_tile(file))
 }
 
 /// Each kind that `many` made more of, looked further for or had more changed of than `few`.
@@ -150,56 +195,102 @@ fn more_in(
     })
 }
 
+/// A game as whoever works on it has it.
+#[derive(Clone)]
+struct Worked {
+    files: MemoryFolder,
+    content: Content,
+}
+
+/// What an edit made in one of its ways led to, and what following it took the yard.
+struct Edited {
+    way: usize,
+    now: Worked,
+    cost: AreaWork,
+}
+
+impl Worked {
+    fn opened(files: MemoryFolder) -> Worked {
+        let content = loaded(&files, None).unwrap_or_else(|report| panic!("{report}"));
+        Worked { files, content }
+    }
+
+    /// The game after `edit`, in the first way that leaves it whole: none where no way does.
+    fn edited(&self, edit: &Edit) -> Option<Edited> {
+        let ways = edit.ways(&self.files).into_iter().enumerate();
+        // What stands in for a thing that lacks a value, a load alone tells.
+        let mut whole = ways.filter_map(|(way, files)| {
+            let load = loaded(&files, None).ok()?;
+            (!load.stands_in()).then_some((way, load, files))
+        });
+        let (way, load, files) = whole.next()?;
+        let (content, cost) = followed(&self.content, &self.files, &files);
+        let differs = held_otherwise(&load, &content);
+        assert!(differs.is_empty(), "{edit:?}: {differs:#?}");
+        let yard = content.by_path::<AreaDef>(&path("area", YARD));
+        let stale = |yard| area::stale(&content, yard, testkit::off());
+        let stale = yard.map_or_else(Vec::new, stale);
+        assert!(stale.is_empty(), "{edit:?}: {stale:?} stand as they did");
+        Some(Edited {
+            way,
+            now: Worked { files, content },
+            cost,
+        })
+    }
+}
+
 /// Each kind that an edit of a chain costs more in the second of `games` than in the first, and how much.
 /// After each, both hold what a load of their files does.
 fn grown_in(
-    games: [&MemoryFolder; 2],
+    games: [&Worked; 2],
     kinds: &[Vec<Edit>],
     rng: &mut Rng,
 ) -> Vec<(&'static str, String)> {
-    let mut stand = games.map(|files| {
-        let content = loaded(files, None).unwrap_or_else(|report| panic!("{report}"));
-        (files.clone(), content)
-    });
+    let mut stand = games.map(Worked::clone);
     let mut grown = Vec::new();
     for _ in 0..EDITS {
         let edit = rng.choose(kinds).and_then(|edits| rng.choose(edits));
         let edit = edit.expect("an edit");
-        let made = stand.each_ref().map(|(files, content)| {
-            let ways = edit.ways(files).into_iter().enumerate();
-            // What stands in for a thing that lacks a value, a load alone tells.
-            let mut taken = ways.filter_map(|(way, now)| {
-                let load = loaded(&now, None).ok()?;
-                (!load.stands_in()).then_some((way, load, now))
-            });
-            taken.next().map(|(way, load, now)| {
-                let (content, cost) = followed(content, files, &now);
-                let differs = held_otherwise(&load, &content);
-                assert!(differs.is_empty(), "{edit:?}: {differs:#?}");
-                let yard = content.by_path::<AreaDef>(&path("area", YARD));
-                let stale = |yard| wait_for(|off| area::stale(&content, yard, off));
-                let stale = yard.map_or_else(Vec::new, stale);
-                assert!(stale.is_empty(), "{edit:?}: {stale:?} stand as they did");
-                (way, now, content, cost)
-            })
-        });
-        let [Some(few), Some(many)] = made else {
+        let [Some(few), Some(many)] = stand
+            .each_ref()
+            .map(|game| during(edit, || game.edited(edit)))
+        else {
             continue;
         };
+        // The buildings of an area go by their order in it, so those after one laid or taken out are others.
+        let renumbered = buildings(&few.now.files) != buildings(&stand[0].files);
         // Every climb of an area is laid for the bodies that go up it.
         let bodies = |content: &Content| Bodies::of(content).map(|bodies| bodies.radius);
-        if few.0 == many.0 && bodies(&stand[0].1) == bodies(&few.2) {
-            grown.extend(more_in(&many.3, &few.3).map(|(kind, few, many)| {
-                let cost = |work: KindWork| (work.made, work.found, work.changed);
-                (
-                    kind,
-                    format!("{edit:?}: {:?} to {:?}", cost(few), cost(many)),
-                )
+        let otherwise_bodied = bodies(&stand[0].content) != bodies(&few.now.content);
+        if few.way == many.way && !renumbered && !otherwise_bodied {
+            grown.extend(more_in(&many.cost, &few.cost).map(|(kind, few, many)| {
+                let cost = |work: KindWork| {
+                    let KindWork {
+                        made,
+                        nodes,
+                        found,
+                        changed,
+                        ..
+                    } = work;
+                    format!("{made} of {nodes} made, {found} found, {changed} changed")
+                };
+                let (few, many) = (cost(few), cost(many));
+                (kind, format!("{edit:?}: {few}, to {many}"))
             }));
         }
-        stand = [few, many].map(|(_, files, content, _)| (files, content));
+        stand = [few.now, many.now];
     }
     grown
+}
+
+/// How many buildings the yard of `game` lays by itself.
+fn buildings(game: &MemoryFolder) -> usize {
+    let scene = game.files.get(&scene_file(&path("area", YARD)));
+    let nodes: Value = scene.map_or(Value::Null, |scene| {
+        serde_json::from_slice(scene).expect("json")
+    });
+    let nodes = nodes.as_array().into_iter().flatten();
+    nodes.filter(|node| node["type"] == "building").count()
 }
 
 /// `content`, made of the files `was`, brought to `now` with every area of it standing so, and what that
@@ -217,53 +308,76 @@ fn followed(content: &Content, was: &MemoryFolder, now: &MemoryFolder) -> (Conte
         let areas: Vec<AreaId> = area::behind(&followed.content).collect();
         area::standing_again(&followed.content, &areas, off)
     });
-    let yard = after.by_path::<AreaDef>(&path("area", YARD));
-    let work = yard.map(|yard| area::work_since(&after, content, &[yard]));
-    (after, work.unwrap_or_default())
+    let work = of_yard(&after, content);
+    (after, work)
 }
 
-/// `game` with its area `times` as wide, and each node of its scene standing in every part of it, or in
-/// the first two where no more can. Those beyond the first rest on things of their own, alike but called
-/// otherwise: so however many stand they are of as many kinds, and an edit of a thing touches as much.
-/// Those that find no room in the least of the sizes stand well clear of the ground it holds: an edit at
-/// its edge reaches a little past it, where only a larger area has any ground.
-fn standing(game: &MemoryFolder, times: u32) -> MemoryFolder {
+/// What came of the yard in `content` that it didn't have when it `was` so.
+fn of_yard(content: &Content, was: &Content) -> AreaWork {
+    let yard = content.by_path::<AreaDef>(&path("area", YARD));
+    let work = yard.map(|yard| area::work_since(content, was, &[yard]));
+    work.unwrap_or_default()
+}
+
+/// `game` with its area each of [`TIMES`] as wide, and each node of its scene standing in every part of it,
+/// or in the first or the first two where no more can. Those beyond the first rest on things of their own,
+/// alike but called otherwise: so however many stand they are of as many kinds, and an edit of a thing
+/// touches as much. Those the second of the areas has no room for stand well clear of the ground it holds:
+/// an edit at its edge reaches a little past it, where only a larger one has any ground.
+fn standing(game: &MemoryFolder) -> [MemoryFolder; 3] {
     let content = loaded(game, None).expect("the game loads");
     let yard = path("area", YARD);
     let id = content.by_path::<AreaDef>(&yard).expect("the yard");
     let across = id.get(&content).size.width;
-    let part_of = |time: u32| time + u32::from(time >= TIMES[0]);
+    let part_of = |time: u32| time + u32::from(time >= TIMES[1]);
     let nodes = &id.get(&content).scene;
     let written = |node: &SceneNode| {
         let written = with_content(ContentScope::of(&content), || serde_json::to_value(node));
         written.0.expect("a node")
     };
-    let (mut large, others) = with_others(game, nodes.iter().map(written));
-    edit(&mut large, &fields_file(&yard), |fields| {
-        fields["size"]["width"] = json!(across * (part_of(times - 1) + 1));
-    });
-    let mut stands = BTreeSet::new();
-    for time in 1..times {
-        for (at, node) in nodes.iter().enumerate() {
-            let mut node = node.clone();
-            if let Some(module) = node.as_module_mut() {
-                let beside = Offset::new(f64::from(across * part_of(time)), 0.0);
-                module.land(|at| at + beside);
-            }
-            let mut fields = resting_on(&written(&node), &others);
-            if let Some(name) = fields.get_mut("name").filter(|name| name.is_string()) {
-                *name = json!(format!("{} {time}", name.as_str().expect("a name")));
-            }
-            let mut with_it = large.clone();
-            edit(&mut with_it, &scene_file(&yard), |scene| {
-                scene.as_array_mut().expect("nodes").push(fields);
-            });
-            if loaded(&with_it, None).is_ok() {
-                stands.insert(at);
-                large = with_it;
-            }
+    let (with, others) = with_others(game, nodes.iter().map(written));
+    let once_more = |node: &SceneNode, time: u32| {
+        let mut node = node.clone();
+        if let Some(module) = node.as_module_mut() {
+            let beside = Offset::new(f64::from(across * part_of(time)), 0.0);
+            module.land(|at| at + beside);
         }
-    }
+        let mut fields = resting_on(&written(&node), &others);
+        if let Some(name) = fields.get_mut("name").filter(|name| name.is_string()) {
+            *name = json!(format!("{} {time}", name.as_str().expect("a name")));
+        }
+        fields
+    };
+    let wide = |times: u32, stands: &dyn Fn(usize, u32) -> bool| {
+        let mut large = with.clone();
+        edit(&mut large, &fields_file(&yard), |fields| {
+            fields["size"]["width"] = json!(across * (part_of(times - 1) + 1));
+        });
+        edit(&mut large, &scene_file(&yard), |scene| {
+            let scene = scene.as_array_mut().expect("nodes");
+            for time in 1..times {
+                let stand = nodes.iter().enumerate();
+                let stand = stand.filter(|(at, _)| stands(*at, time));
+                scene.extend(stand.map(|(_, node)| once_more(node, time)));
+            }
+        });
+        large
+    };
+    let can_stand = |last: u32, before: &BTreeSet<usize>| -> BTreeSet<usize> {
+        let each = at_once((0..nodes.len()).collect(), |&at| {
+            let stands = |other: usize, time: u32| {
+                if time == last {
+                    other == at
+                } else {
+                    before.contains(&other)
+                }
+            };
+            loaded(&wide(last + 1, &stands), None).is_ok().then_some(at)
+        });
+        each.into_iter().flatten().collect()
+    };
+    let twice = can_stand(1, &BTreeSet::new());
+    let again = can_stand(2, &twice);
     let kinds = |stands: &dyn Fn(usize) -> bool| -> BTreeSet<String> {
         let nodes = nodes.iter().enumerate().filter(|(at, _)| stands(*at));
         let modules = nodes.filter_map(|(_, node)| node.as_module());
@@ -271,9 +385,13 @@ fn standing(game: &MemoryFolder, times: u32) -> MemoryFolder {
             .map(|module| format!("{:?}", module.kind()))
             .collect()
     };
-    let alone = &kinds(&|_| true) - &kinds(&|at| stands.contains(&at));
+    let alone = &kinds(&|_| true) - &kinds(&|at| twice.contains(&at));
     assert!(alone.is_empty(), "no scene holds two of {alone:?}");
-    large
+    let stands = |at: usize, time: u32| {
+        let stand = if time == 1 { &twice } else { &again };
+        stand.contains(&at)
+    };
+    TIMES.map(|times| wide(times, &stands))
 }
 
 /// `game` with another of each thing `nodes` rest on beside it, however far down, and which things those

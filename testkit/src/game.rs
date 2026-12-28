@@ -8,7 +8,7 @@ use engine::core::content::{
     Content, ContentFile, ContentFolder, ContentId, ContentRegistry, FileHash, FileShape,
     FileVersion, FolderEntry, LoadReport, MemoryFolder, PartSpec, RULES_FILE, SETTINGS,
     SETTINGS_FILE, content_path, default_file, fields_file, fields_text, gltf, name_of, table_of,
-    version, without_extension,
+    without_extension,
 };
 use engine::core::ground::{
     GroundGrid, GroundSize, GroundValue, Heightfield, LiquidSurface, MIN_SIDE, PaintMap, Relief,
@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use strum::VariantArray;
 
 use crate::art::{glb, png, pose_glb, rig, skin_glb, wav, wav_of};
+use crate::off;
 use crate::script::{chain, told};
 use crate::{defaults, interface};
 use bevy_math::Quat;
@@ -987,9 +988,9 @@ impl Game {
         engine::core::content::load(
             self.registry(),
             Arc::new(self.folder()),
-            version::build(),
             "the test game did not load",
             engine::core::content::LoadPurpose::Play,
+            off(),
         )
         .unwrap_or_else(|report| panic!("{report}"))
     }
@@ -1000,10 +1001,10 @@ impl Game {
         engine::core::content::load_again(
             self.registry(),
             Arc::new(self.folder()),
-            version::build(),
             "the test game did not load",
             engine::core::content::LoadPurpose::Play,
             Some(earlier.clone()),
+            off(),
         )
         .unwrap_or_else(|report| panic!("{report}"))
     }
@@ -1014,9 +1015,9 @@ impl Game {
         let content = engine::core::content::load(
             self.registry(),
             Arc::new(self.folder()),
-            version::build(),
             "the test game did not load",
             engine::core::content::LoadPurpose::Check,
+            off(),
         )
         .unwrap_or_else(|report| panic!("{report}"));
         content
@@ -1037,9 +1038,9 @@ impl Game {
         engine::core::content::load(
             self.registry(),
             Arc::new(self.folder()),
-            version::build(),
             "the test game did not load",
             engine::core::content::LoadPurpose::Check,
+            off(),
         )
         .and_then(Content::held)
     }
@@ -1051,9 +1052,9 @@ impl Game {
         let passed = engine::core::content::load(
             earlier.registry(),
             Arc::new(earlier.folder()),
-            version::build(),
             "the earlier test game did not load",
             engine::core::content::LoadPurpose::Check,
+            off(),
         )
         .unwrap_or_else(|report| panic!("{report}"));
         engine::core::content::load_again(
@@ -1062,10 +1063,10 @@ impl Game {
                 now: self.folder(),
                 was: earlier.folder(),
             }),
-            version::build(),
             "the test game did not load",
             engine::core::content::LoadPurpose::Check,
             Some(passed),
+            off(),
         )
         .and_then(Content::held)
     }

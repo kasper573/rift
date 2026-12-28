@@ -103,6 +103,7 @@ fn load(folder: PathBuf) {
         Arc::new(engine::core::content::FilesystemFolder(folder)),
         "cargo test failed",
         engine::core::content::LoadPurpose::Check,
+        testkit::off(),
     );
     if let Err(report) = loaded {
         panic!("the game loads with this build:\n{report}");

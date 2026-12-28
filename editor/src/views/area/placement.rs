@@ -7,7 +7,7 @@ use engine::core::content::over::Said;
 use engine::core::content::{Content, ContentFile, ContentScope, FolderReader, table_of};
 use engine::core::math::{Pos, Rect};
 use engine::core::units::Meters;
-use engine::systems::area::group::{self, Flattened, FlattenedOnto, GroupCopy, GroupDef, GroupId};
+use engine::systems::area::group::{self, Flattened, GroupCopy, GroupDef, GroupId};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{self, AreaDef, AreaId, AreaModule};
 use ui::egui::Stroke as EStroke;
@@ -178,11 +178,8 @@ pub(super) fn copy_covers(
     let loaded =
         engine::core::content::rescoped(copy, reader.scope(), &ContentScope::of(content)).ok()?;
     let node = SceneNode::from(loaded);
-    let onto = FlattenedOnto {
-        bounds: Rect::zero(),
-        terrains: None,
-    };
-    let flattening = group::flatten(content, std::slice::from_ref(&node), onto, &mut Vec::new());
+    let node = std::slice::from_ref(&node);
+    let flattening = group::flatten(content, node, Rect::zero(), &mut Vec::new());
     let bounds = flattening
         .modules
         .iter()

@@ -19,6 +19,7 @@ use crate::core::content::{
     BuiltOfRows, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, ContentScope,
     LoadStep, Loading, fields_file, pieces_of,
 };
+use crate::core::work::OffFrame;
 use bevy_ecs::prelude::Resource;
 use bevy_ecs::prelude::World;
 use imbl::OrdMap;
@@ -136,7 +137,7 @@ impl ScriptSite {
 }
 
 /// How a feature compiles what the things it owns do as the game loads.
-pub type Binder = fn(&mut Loading, &Content, &mut Bind);
+pub type Binder = fn(&mut Loading, &Content, &mut Bind, &OffFrame);
 
 /// What a thing does, compiled apart from all else.
 #[derive(Default)]
@@ -611,7 +612,7 @@ pub fn content(registry: &mut ContentRegistry) {
 }
 
 /// Compiles what everything that is to be worked out does, beside what was compiled of all else.
-fn build_all(loading: &mut Loading) {
+fn build_all(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
     let mut bind = Bind::beside(loading, &content);
     for (id, routine) in loading.rows::<RoutineDef>(&content) {
@@ -620,7 +621,7 @@ fn build_all(loading: &mut Loading) {
         bind.check_layout(path, &site, routine.script.as_ref());
     }
     for binder in Vocabulary::get().binders() {
-        binder(loading, &content, &mut bind);
+        binder(loading, &content, &mut bind, off);
     }
     for (site, problem) in bind.refused {
         let pointer = site.pointer(&content);

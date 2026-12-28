@@ -267,9 +267,9 @@ impl FolderReader {
         changed: &[String],
         read: Vec<WholeRow>,
         spare: SpareDefault,
-        _: &OffFrame,
+        off: &OffFrame,
     ) -> Followed {
-        follow_files(self, content, changed, read, spare)
+        follow_files(self, content, changed, read, spare, off)
     }
 
     pub(super) fn listing(&self) -> &Arc<Listing> {

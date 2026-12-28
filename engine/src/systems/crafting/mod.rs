@@ -1245,7 +1245,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             RECIPE_BOOK_RUNNER,
             RunnerSpec::unnamed_row::<RecipeBookDef>().starting_with_world(),
         )
-        .binder(|loading, content, bind| bind.behave_table::<RecipeBookDef>(loading, content))
+        .binder(|loading, content, bind, _| bind.behave_table::<RecipeBookDef>(loading, content))
         .event::<ItemCrafted>("crafted")
         .effect::<MasterRecipe>("master_recipe")
         .effect::<OpenCrafting>("open_crafting");

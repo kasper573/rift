@@ -1,12 +1,14 @@
 use std::sync::{Arc, Mutex};
 
+use super::broken::JudgedArea;
 use super::grounds::GroundGiven;
 use super::kinds::KINDS;
 use super::laid_scene::AreaModules;
+use super::regions::StoodRegions;
 use super::shaped::{Ground, read_side_by_side};
 use super::standing::{Area, Areas, LiquidAfoot, SceneToStand, Stood};
 use super::stood_things::StoodModule;
-use super::{Flattened, LaidModule, laid, walk};
+use super::{Flattened, laid, walk};
 use crate::core::content::Content;
 use crate::core::ground::TILE_SIDE;
 use crate::core::parts::{GivenToParts, PartSet};
@@ -14,26 +16,15 @@ use crate::core::work::OffFrame;
 use crate::systems::GameSettings;
 use crate::systems::build::LaidFault;
 use crate::systems::movement::Bodies;
-use crate::systems::region::{RegionDef, Regions};
-
-pub(super) fn region_defs(modules: &[Flattened]) -> Vec<&RegionDef> {
-    modules
-        .iter()
-        .filter_map(|placed| match &placed.module {
-            LaidModule::Region(region) => Some(region),
-            _ => None,
-        })
-        .collect()
-}
 
 /// The area `scene` makes on `ground`: where it walks, flies, is safe and sounds, what stands and
-/// shines on it, `was` its parts as it stood before.
+/// shines on it, `was` its parts as it stood before, and what breaks its rules where it is `judged`.
 pub(super) fn build_area(
     content: &Content,
     ground: &Ground,
     bodies: Bodies,
     scene: SceneToStand,
-    (was, regions): (Option<&PartSet<AreaModules>>, Arc<Regions>),
+    (was, judged): (Option<&PartSet<AreaModules>>, Option<JudgedArea>),
     off: &OffFrame,
 ) -> Stood {
     let SceneToStand {
@@ -54,7 +45,13 @@ pub(super) fn build_area(
         hashes: content.shared_built(),
         bodies,
     }));
-    let parts = PartSet::standing(&KINDS, was, edits, (&kept, given), off);
+    let parts = match judged {
+        Some(judged) => {
+            let handed = (&kept, given.with(Arc::new(judged)));
+            PartSet::judged(&KINDS, was, edits, handed, off)
+        }
+        None => PartSet::standing(&KINDS, was, edits, (&kept, given), off),
+    };
     let stands = parts.every::<StoodModule>();
     let faults = stands.iter().enumerate();
     let faults = faults.filter_map(|(index, (_, stood))| Some((index, stood.fault.clone()?)));
@@ -82,7 +79,7 @@ pub(super) fn build_area(
         light: ground.light.clone(),
         weather: ground.weather.clone(),
         air: ground.air,
-        regions,
+        regions: parts.field::<StoodRegions>().regions.clone(),
         underfoot: (ground.terrains.iter())
             .map(|terrain| terrain.get(content).footstep)
             .collect(),

@@ -219,7 +219,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .place::<Place>();
     // Before the area's things, which do what their props do unless a prop's script failed.
     super::prop::scripting(vocabulary);
-    vocabulary.binder_of_laid::<AreaDef>(super::loading::bind_scripts);
+    vocabulary.binder_of_laid::<AreaDef>(super::said::bind);
     super::object::scripting(vocabulary);
     super::warp::scripting(vocabulary);
     super::transition::scripting(vocabulary);

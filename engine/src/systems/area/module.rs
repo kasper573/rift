@@ -223,7 +223,7 @@ impl AreaModule {
     /// alone.
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         match self {
-            AreaModule::Life(life) => life.check(pointer, None, cx),
+            AreaModule::Life(life) => life.check(pointer, cx),
             AreaModule::Place(place) => place.check(pointer, cx),
             AreaModule::Thing(thing) => thing.check(pointer, cx),
             AreaModule::Building(building) => building.check(pointer, cx),

@@ -1,64 +1,20 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use super::checks::module_pointer;
+use imbl::OrdMap;
+
+use super::broken::{Judged, ModuleRule, Thorough};
+use super::group::Flattened;
+use super::laid_scene::{AreaModules, ModuleKey};
 use super::lighting::MAX_LIGHTS;
 use super::prop::MAX_PROPS;
 use super::standing::Area;
-use super::{Flattened, LaidModule, StoodLight, StrewnProp};
+use super::{LaidModule, StoodLight, StrewnProp};
 use crate::core::content::RowCheck;
 use crate::core::ground::{GroundSize, TILE_SIDE};
 use crate::core::math::{Pos, Rect, Size};
+use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart};
 use crate::core::units::{GROUND_ORIGIN, Meters};
-
-/// Whether the props and lights `modules` stand in `area` keep within their budgets, every block of
-/// its ground held to its share, naming what brings a block over it.
-pub(super) fn check_budgets(area: &Area, modules: &[Flattened], check: &mut RowCheck) {
-    let size = area.ground_size();
-    let mut lit = BlockBudget::new(size, MAX_LIGHTS);
-    let mut propped = BlockBudget::new(size, MAX_PROPS);
-    let mut refuse = |placed: &Flattened, over: Option<usize>, what: &str, per_tile: usize| {
-        let Some(over) = over else {
-            return;
-        };
-        let side = TILE_SIDE.0 * f64::from(BUDGET_BLOCK);
-        check.error(
-            module_pointer(placed, ""),
-            match what {
-                "lights" => "too many lights",
-                _ => "too many props",
-            },
-            format!("{over} {what} on a {side} m square of ground"),
-            format!(
-                "at most {per_tile} {what} a {} m tile of ground on average over each {side} m \
-                 square, {} in all",
-                TILE_SIDE.0,
-                BlockBudget::most(per_tile),
-            ),
-        );
-    };
-    for (placed, key) in modules.iter().zip(&area.modules) {
-        let over = match &placed.module {
-            LaidModule::Prop(prop) => propped.add(prop.at),
-            LaidModule::Strewn(_) => {
-                let strewn = area.parts.brought::<StrewnProp>(*key).iter();
-                strewn.filter_map(|strewn| propped.add(strewn.0.at)).last()
-            }
-            _ => continue,
-        };
-        refuse(placed, over, "props", MAX_PROPS);
-    }
-    let mut lights = area.parts.every::<StoodLight>();
-    lights.sort_by_key(|(_, lit)| lit.from);
-    for (by, lit_by) in lights {
-        let by = area.place_of(by.node).expect("what shines is placed");
-        refuse(
-            &modules[by as usize],
-            lit.add(lit_by.light.at),
-            "lights",
-            MAX_LIGHTS,
-        );
-    }
-}
 
 /// How many tiles a side the blocks of an area's ground are that its budgets of props and lights
 /// hold over on average: as much ground as a view takes in at once, so a dense thicket or a lit
@@ -82,72 +38,206 @@ impl BlockLights {
 }
 
 impl Area {
-    /// The lights on the block of ground `at` lies on, as the load counts them against its
-    /// budget.
+    /// The lights on the block of ground `at` lies on, as they are counted against its budget.
     pub fn lights_on_block(&self, at: Pos<Meters>) -> BlockLights {
         let size = self.ground_size();
-        let block = BlockBudget::block_at(size, at);
-        let ground = BlockBudget::ground_of(size, block);
+        let block = Block::at(size, at);
+        let ground = block.ground(size);
         let lights = self.parts.near::<StoodLight>(ground).into_iter();
         BlockLights {
             ground,
             lights: (lights.map(|(_, lit)| lit.light.at))
-                .filter(|&at| BlockBudget::block_at(size, at) == block)
+                .filter(|&at| Block::at(size, at) == block)
                 .collect(),
-            most: BlockBudget::most(MAX_LIGHTS),
+            most: Budgeted::Light.most(),
         }
     }
 }
 
-/// What an area stands, counted by the block of [`BUDGET_BLOCK`] tiles a side it stands on, held
-/// to `per_tile` a tile of each block on average.
-struct BlockBudget {
-    size: GroundSize,
-    per_tile: usize,
-    counts: HashMap<(u32, u32), usize>,
+/// What the ground of an area holds only so many of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Budgeted {
+    Prop,
+    Light,
 }
 
-impl BlockBudget {
-    fn new(size: GroundSize, per_tile: usize) -> BlockBudget {
-        BlockBudget {
-            size,
-            per_tile,
-            counts: HashMap::new(),
+impl Budgeted {
+    fn per_tile(self) -> usize {
+        match self {
+            Budgeted::Prop => MAX_PROPS,
+            Budgeted::Light => MAX_LIGHTS,
         }
     }
 
-    /// The most a block holds at `per_tile` a tile.
-    fn most(per_tile: usize) -> usize {
-        per_tile * (BUDGET_BLOCK * BUDGET_BLOCK) as usize
+    /// The most a block holds.
+    fn most(self) -> usize {
+        self.per_tile() * (BUDGET_BLOCK * BUDGET_BLOCK) as usize
     }
+}
 
-    /// Counts one more standing at `at`: how many its block holds, where that is first more than
-    /// the block may hold.
-    fn add(&mut self, at: Pos<Meters>) -> Option<usize> {
-        let count = self
-            .counts
-            .entry(BlockBudget::block_at(self.size, at))
-            .or_insert(0);
-        *count += 1;
-        (*count == BlockBudget::most(self.per_tile) + 1).then_some(*count)
-    }
+/// A square of [`BUDGET_BLOCK`] tiles a side of an area's ground, by its column and row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Block(u32, u32);
 
-    /// The block of a ground of `size` that `at` lies on, by its column and row.
-    fn block_at(size: GroundSize, at: Pos<Meters>) -> (u32, u32) {
+impl Block {
+    const SIDE: Meters = Meters(TILE_SIDE.0 * BUDGET_BLOCK as f64);
+
+    fn at(size: GroundSize, at: Pos<Meters>) -> Block {
         let tile = size.tile_at(at);
-        (tile.column / BUDGET_BLOCK, tile.row / BUDGET_BLOCK)
+        Block(tile.column / BUDGET_BLOCK, tile.row / BUDGET_BLOCK)
     }
 
-    /// The ground a block of a ground of `size` covers.
-    fn ground_of(size: GroundSize, (column, row): (u32, u32)) -> Rect<Meters> {
-        let side = TILE_SIDE.0 * f64::from(BUDGET_BLOCK);
-        let whole = Rect::new(
-            Pos::new(
-                GROUND_ORIGIN.x + f64::from(column) * side,
-                GROUND_ORIGIN.y + f64::from(row) * side,
-            ),
-            Size::new(side, side),
+    fn whole(self) -> Rect<Meters> {
+        let Block(column, row) = self;
+        let corner = Pos::new(
+            GROUND_ORIGIN.x + f64::from(column) * Block::SIDE.0,
+            GROUND_ORIGIN.y + f64::from(row) * Block::SIDE.0,
         );
+        Rect::new(corner, Size::new(Block::SIDE.0, Block::SIDE.0))
+    }
+
+    /// The ground it covers of a ground of `size`.
+    fn ground(self, size: GroundSize) -> Rect<Meters> {
+        let whole = self.whole();
         whole.intersection(&size.bounds()).unwrap_or(whole)
+    }
+
+    /// The spot what is counted on it goes by, which no other block shares.
+    fn middle(self) -> Rect<Meters> {
+        Rect::new(self.whole().center(), Size::zero())
+    }
+
+    /// The block whose middle is at `spot`, on the ground or past its end.
+    fn around(spot: Rect<Meters>) -> Block {
+        let nth = |from: f64, at: f64| ((at - from) / Block::SIDE.0).floor() as u32;
+        let at = spot.origin;
+        Block(nth(GROUND_ORIGIN.x, at.x), nth(GROUND_ORIGIN.y, at.y))
+    }
+}
+
+/// How many props or lights a module stands on a block.
+#[derive(PartialEq)]
+pub(super) struct OnBlock {
+    what: Budgeted,
+    block: Block,
+    count: usize,
+}
+
+impl ScenePart<AreaModules> for OnBlock {
+    fn of(module: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<OnBlock> {
+        if !asking.setting::<Thorough>().0 {
+            return Vec::new();
+        }
+        let size = asking.setting::<Judged>().size;
+        let placed = match &module.module {
+            LaidModule::Prop(prop) => Some(prop.at),
+            _ => None,
+        };
+        let strewn = asking.own::<StrewnProp>().iter();
+        let props = placed.into_iter().chain(strewn.map(|strewn| strewn.0.at));
+        let lights = asking.own::<StoodLight>().iter().map(|lit| lit.light.at);
+        let props = props.map(|at| (Budgeted::Prop, at));
+        let lights = lights.map(|at| (Budgeted::Light, at));
+        let mut counts: BTreeMap<(Budgeted, Block), usize> = BTreeMap::new();
+        for (what, at) in props.chain(lights) {
+            *counts.entry((what, Block::at(size, at))).or_default() += 1;
+        }
+        let counts = counts.into_iter();
+        counts
+            .map(|((what, block), count)| OnBlock { what, block, count })
+            .collect()
+    }
+
+    fn covers(&self) -> Option<Rect<Meters>> {
+        Some(self.block.middle())
+    }
+}
+
+/// The blocks of an area's ground that hold more than they may.
+pub(super) struct BlocksOver {
+    counted: HeldParts<AreaModules, OnBlock>,
+    over: OrdMap<(Budgeted, Block), Over>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Over {
+    held: usize,
+    /// The module that takes the block over, in the scene's order.
+    by: ModuleKey,
+}
+
+impl SceneField<AreaModules> for BlocksOver {
+    fn after(before: Option<&BlocksOver>, laying: &Laying<AreaModules>) -> BlocksOver {
+        let counted = laying.held::<OnBlock>();
+        let blocks: BTreeSet<Block> = match before {
+            Some(before) => {
+                let apart = counted.apart_from(&before.counted).into_iter();
+                apart.map(Block::around).collect()
+            }
+            None => (counted.every().into_iter())
+                .map(|(_, on)| on.block)
+                .collect(),
+        };
+        let mut over = before.map_or_else(OrdMap::new, |before| before.over.clone());
+        for block in blocks {
+            let on_block = counted.near(block.middle());
+            for what in [Budgeted::Prop, Budgeted::Light] {
+                let counted = on_block.iter().filter(|(_, on)| on.what == what);
+                let (mut held, mut by) = (0, None);
+                for (key, on) in counted {
+                    held += on.count;
+                    if held > what.most() {
+                        by.get_or_insert(key.node);
+                    }
+                }
+                match by {
+                    Some(by) => _ = over.insert((what, block), Over { held, by }),
+                    None => _ = over.remove(&(what, block)),
+                }
+            }
+        }
+        BlocksOver { counted, over }
+    }
+
+    fn apart(&self, was: &BlocksOver) -> Vec<Rect<Meters>> {
+        let blocks: BTreeSet<&(Budgeted, Block)> =
+            self.over.keys().chain(was.over.keys()).collect();
+        let apart = blocks
+            .into_iter()
+            .filter(|&block| self.over.get(block) != was.over.get(block));
+        apart.map(|(_, block)| block.middle()).collect()
+    }
+}
+
+/// Every block of an area's ground holds its share of props and lights at most.
+#[derive(PartialEq)]
+pub(super) struct WithinBudget;
+
+impl ModuleRule for WithinBudget {
+    fn hold(_: &Flattened, asking: &Asking<AreaModules>, check: &mut RowCheck) {
+        for on in asking.own::<OnBlock>() {
+            let blocks = asking.field::<BlocksOver>(on.block.middle());
+            let over = blocks.over.get(&(on.what, on.block));
+            let Some(over) = over.filter(|over| Some(over.by) == asking.node()) else {
+                continue;
+            };
+            let (rule, what) = match on.what {
+                Budgeted::Prop => ("too many props", "props"),
+                Budgeted::Light => ("too many lights", "lights"),
+            };
+            let side = Block::SIDE.0;
+            check.error(
+                "",
+                rule,
+                format!("{} {what} on a {side} m square of ground", over.held),
+                format!(
+                    "at most {} {what} a {} m tile of ground on average over each {side} m \
+                     square, {} in all",
+                    on.what.per_tile(),
+                    TILE_SIDE.0,
+                    on.what.most(),
+                ),
+            );
+        }
     }
 }

@@ -14,6 +14,7 @@ use crate::core::script::Stands;
 use crate::core::script::Vocabulary;
 use crate::core::script::behaviour::behaving;
 use crate::core::script::{Behaving, Bind, Facts, ScriptSite};
+use crate::core::work::OffFrame;
 use crate::systems::player::session;
 use crate::systems::status::aspect::Activated;
 
@@ -790,7 +791,7 @@ fn ridden_site(content: &Content, row: OwnerRow) -> ScriptSite {
 /// Where a body's file says what makes it ridden.
 const RIDDEN: &str = "/ridden";
 
-fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
+fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, _: &OffFrame) {
     for (id, def) in loading.rows::<BodyDef>(content) {
         let Some(ridden) = &def.ridden else {
             continue;

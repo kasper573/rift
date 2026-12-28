@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bevy::math::{DVec3, Vec2, Vec3};
 use engine::core::content::{
     Content, ContentFolder, FileHash, FileVersion, FolderEntry, FolderReader, LoadPurpose,
-    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, gltf, load, version, write,
+    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, gltf, load, write,
 };
 use engine::core::ground::{
     self as ground, Air, AirWarmth, BedPoint, DrawnBody, DrawnLiquid, DrawnLiquids, GroundGrid,
@@ -2637,9 +2637,9 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
         let loaded = load(
             game.registry(),
             Arc::new(folder),
-            version::build(),
             "the test game did not load",
             LoadPurpose::Check,
+            testkit::off(),
         );
         loaded.and_then(Content::held).err().is_some_and(|report| {
             report
@@ -2718,9 +2718,9 @@ fn what_is_worked_out_over_an_areas_ground_is_kept_tile_by_tile() {
             Arc::new(engine::core::content::FilesystemFolder(
                 on_disk.path().to_path_buf(),
             )),
-            version::build(),
             "the game on disk did not load",
             LoadPurpose::Play,
+            testkit::off(),
         )
         .unwrap_or_else(|report| panic!("{report}"))
     };

@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use super::prop::PropLight;
 use super::scene::{self, SceneGroup, SceneNode, scene_file};
 use super::thing::StandsOn;
-use super::{AreaId, AreaModule, LaidModule, TerrainId};
+use super::{AreaId, AreaModule, LaidModule};
 use crate::core::content::id::nearest;
 use crate::core::content::load::{ParseError, parse_value, shape_problem};
 use crate::core::content::locate::escape;
@@ -244,21 +244,10 @@ pub struct Flattening {
     pub refused: Vec<FlattenError>,
 }
 
-/// The ground a scene is flattened for.
-#[derive(Clone, Copy)]
-pub struct FlattenedOnto<'a> {
-    pub bounds: Rect<Meters>,
-    /// The terrains its paint names, where it is an area's.
-    pub terrains: Option<&'a [TerrainId]>,
-}
-
 /// What a module may be laid by besides its own fields and the content, each asked only where it
 /// decides something.
 pub(super) trait LaidBy: Sync {
     fn bounds(&self) -> Rect<Meters>;
-
-    /// The terrains the paint names, where the scene is an area's.
-    fn terrains(&self) -> Option<&[TerrainId]>;
 
     /// How long after they fell the game has what lives somewhere back.
     fn respawn(&self) -> Option<Seconds>;
@@ -266,16 +255,12 @@ pub(super) trait LaidBy: Sync {
 
 struct LaidInGame<'a> {
     content: &'a Content,
-    onto: FlattenedOnto<'a>,
+    bounds: Rect<Meters>,
 }
 
 impl LaidBy for LaidInGame<'_> {
     fn bounds(&self) -> Rect<Meters> {
-        self.onto.bounds
-    }
-
-    fn terrains(&self) -> Option<&[TerrainId]> {
-        self.onto.terrains
+        self.bounds
     }
 
     fn respawn(&self) -> Option<Seconds> {
@@ -373,15 +358,15 @@ pub struct FlattenError {
     pub problem: ContentProblem,
 }
 
-/// The modules an area's scene adds up to, in tree order: groups dissolve and each copy brings its
-/// file's things, placed.
+/// The modules an area's scene adds up to on ground within `bounds`, in tree order: groups dissolve and
+/// each copy brings its file's things, placed.
 pub fn flatten(
     content: &Content,
     nodes: &[SceneNode],
-    onto: FlattenedOnto,
+    bounds: Rect<Meters>,
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
-    flatten_kept(content, nodes, onto, &|_| true, errors)
+    flatten_kept(content, nodes, bounds, &|_| true, errors)
 }
 
 /// `flatten`, leaving out every module node `keep` refuses. A node is named by its path: its
@@ -389,11 +374,11 @@ pub fn flatten(
 pub fn flatten_kept(
     content: &Content,
     nodes: &[SceneNode],
-    onto: FlattenedOnto,
+    bounds: Rect<Meters>,
     keep: &dyn Fn(&[&str]) -> bool,
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
-    let by = LaidInGame { content, onto };
+    let by = LaidInGame { content, bounds };
     let mut laid = Laid::new(content, &by, errors);
     let mut found = Vec::new();
     scene::walk(nodes, &mut |pointer, node, _| {
@@ -405,7 +390,7 @@ pub fn flatten_kept(
     });
     let checks: Vec<RowCheck> = found
         .par_iter()
-        .map(|(pointer, module)| laid_alone(module, pointer, &by))
+        .map(|(pointer, module)| laid_alone(module, pointer))
         .collect();
     for ((pointer, module), check) in found.into_iter().zip(checks) {
         laid.node(module, pointer, check, keep);
@@ -426,7 +411,7 @@ pub(super) fn flatten_node(
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
     let mut laid = Laid::new(content, by, errors);
-    let check = laid_alone(module, "", by);
+    let check = laid_alone(module, "");
     laid.node(module, String::new(), check, &|_| true);
     laid.flattening
 }
@@ -441,11 +426,8 @@ pub fn flatten_group(
     keep: &dyn Fn(&[&str]) -> bool,
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
-    let onto = FlattenedOnto {
-        bounds: Rect::zero(),
-        terrains: None,
-    };
-    let by = LaidInGame { content, onto };
+    let bounds = Rect::zero();
+    let by = LaidInGame { content, bounds };
     let mut laid = Laid::new(content, &by, errors);
     let copy = GroupCopy {
         name: None,
@@ -832,7 +814,7 @@ impl<'a> Laid<'a> {
                 said_at: said_at.clone(),
                 ..Flattened::new(module, origin.clone(), chain.clone())
             };
-            let check = laid_alone(&module, told_at.pointer(), self.by);
+            let check = laid_alone(&module, told_at.pointer());
             self.lay(module, brought, told_at, check);
         }
     }
@@ -997,12 +979,9 @@ struct Stands(
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")] Pos<Meters>,
 );
 
-/// `module`, written at `pointer` and laid `by`, held to the rules it keeps alone.
-fn laid_alone(module: &AreaModule, pointer: &str, by: &dyn LaidBy) -> RowCheck {
+/// `module`, written at `pointer`, held to the rules it keeps alone.
+fn laid_alone(module: &AreaModule, pointer: &str) -> RowCheck {
     let mut check = RowCheck::default();
-    match module {
-        AreaModule::Life(life) => life.check(pointer, Some(by), &mut check),
-        module => module.check(pointer, &mut check),
-    }
+    module.check(pointer, &mut check);
     check
 }

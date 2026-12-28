@@ -122,6 +122,7 @@ fn a_thing_that_loses_what_only_it_can_say_is_listed_and_leaves_the_rest_open_to
             Arc::new(support::files(editor).clone()),
             "it can't be played",
             LoadPurpose::Play,
+            testkit::off(),
         );
         playable.map(|_| ()).map_err(|report| {
             let errors = report.errors.iter();

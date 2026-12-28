@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use super::asked::{ContentAsk, ContentRecord};
+use super::asked::{ContentAsk, ContentRecord, FactAsk, GameFact, RowFact};
 use super::based::Laid;
 use super::built::{BuiltOfRows, ToldPieces};
 use super::check::RowCheck;
@@ -198,6 +198,11 @@ impl<Row: ContentFile> Table<Row> {
 
     pub fn get(&self, id: ContentId<Row>) -> Option<&Row> {
         self.rows.get(id.index()).and_then(Option::as_deref)
+    }
+
+    /// The row of `id`, for whoever keeps it and nothing else of the content.
+    pub fn shared(&self, id: ContentId<Row>) -> Option<&Arc<Row>> {
+        self.rows.get(id.index())?.as_ref()
     }
 
     pub fn path(&self, id: ContentId<Row>) -> &str {
@@ -413,6 +418,42 @@ impl Content {
     pub(super) fn table_for<Row: ContentFile>(&self, id: ContentId<Row>) -> &Table<Row> {
         self.note(|| ContentAsk::Row(TypeId::of::<Row>(), id.raw()));
         self.rows()
+    }
+
+    /// What `F` tells of the row of `id`, noted as asked for that alone.
+    pub(super) fn fact_of<F: RowFact>(&self, id: ContentId<F::Row>) -> F {
+        self.note(|| ContentAsk::Fact(FactAsk::of::<F>(Some(id.raw()))));
+        F::of(self.rows().row(id))
+    }
+
+    /// What `F` tells of each row, for whoever needs no more of any.
+    pub fn facts<F: RowFact>(&self) -> Vec<F> {
+        self.note(|| ContentAsk::Fact(FactAsk::of::<F>(None)));
+        self.facts_at(None)
+    }
+
+    /// What `F` tells of the game, noted as asked for that alone, whatever it goes over to tell it.
+    pub fn fact<F: GameFact>(&self) -> F {
+        self.note(|| ContentAsk::Fact(FactAsk::of_game::<F>()));
+        F::of(&self.unrecorded())
+    }
+
+    /// This content, with nothing noted of what is asked of it.
+    pub(super) fn unrecorded(&self) -> Content {
+        Content(self.0.clone(), None)
+    }
+
+    /// What `F` tells of the row that has the id, or of each, noted by nobody.
+    pub(super) fn facts_at<F: RowFact>(&self, id: Option<u32>) -> Vec<F> {
+        let rows = self.rows::<F::Row>();
+        match id {
+            Some(id) => rows
+                .get(ContentId::new(id))
+                .map(F::of)
+                .into_iter()
+                .collect(),
+            None => rows.rows().map(F::of).collect(),
+        }
     }
 
     /// The table that tells what the file of `id` goes by, noted as asked for that alone.

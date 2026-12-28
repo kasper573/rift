@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use engine::core::content::{
     Content, ContentScope, FolderReader, LoadPurpose, MadeBefore, fields_file, load_making,
-    version, with_content,
+    with_content,
 };
 use engine::systems::memory::{MemoryDef, MemoryId, MemoryListDef};
 use engine::systems::npc::NpcDef;
@@ -154,11 +154,11 @@ fn a_game_is_worked_on_around_a_list_that_lacks_something() {
     let made = load_making(
         game.registry(),
         Arc::new(game.folder()),
-        version::build(),
         "the game did not load",
         LoadPurpose::Check,
         MadeBefore::default(),
         |_| None,
+        testkit::off(),
     )
     .unwrap_or_else(|report| panic!("{report}"));
     let gaps: Vec<(&str, &str)> = made

@@ -105,6 +105,7 @@ use crate::core::time::{DayClock, TimeCourse, WallClock, WeatherClock};
 use crate::core::units::{Hertz, HourOfDay, Meters, Seconds, WindowPx};
 use crate::core::vfx::Stages;
 use crate::core::vfx::render::VfxRenderPlugin;
+use crate::core::work::OffFrame;
 use crate::systems::area::AreaId;
 use crate::systems::input::map::Controls;
 use crate::systems::interface::InterfaceSettings;
@@ -876,14 +877,9 @@ pub fn load_content(
     folder: std::sync::Arc<dyn ContentFolder>,
     outcome: &str,
     purpose: LoadPurpose,
+    off: &OffFrame,
 ) -> Result<Content, LoadReport> {
-    crate::core::content::load(
-        registry(),
-        folder,
-        crate::core::content::version::build(),
-        outcome,
-        purpose,
-    )
+    crate::core::content::load(registry(), folder, outcome, purpose, off)
 }
 
 /// Loads a game for whoever is making it, for `purpose`, with what they hold of it from `before`
@@ -894,16 +890,9 @@ pub fn load_making(
     purpose: LoadPurpose,
     before: MadeBefore,
     spare: SpareDefault,
+    off: &OffFrame,
 ) -> Result<Content, LoadReport> {
-    crate::core::content::load_making(
-        registry(),
-        folder,
-        crate::core::content::version::build(),
-        outcome,
-        purpose,
-        before,
-        spare,
-    )
+    crate::core::content::load_making(registry(), folder, outcome, purpose, before, spare, off)
 }
 
 /// Loads a game for whoever is making it as far as it reads, where [`load_making`] refuses it:
@@ -913,15 +902,9 @@ pub fn load_around(
     outcome: &str,
     purpose: LoadPurpose,
     spare: SpareDefault,
+    off: &OffFrame,
 ) -> Result<Content, LoadReport> {
-    crate::core::content::load_around(
-        registry(),
-        folder,
-        crate::core::content::version::build(),
-        outcome,
-        purpose,
-        spare,
-    )
+    crate::core::content::load_around(registry(), folder, outcome, purpose, spare, off)
 }
 
 /// Puts `content`, loaded from `synced`, into a client's world, and has the assets the sync changed

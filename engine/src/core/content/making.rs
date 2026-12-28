@@ -19,13 +19,14 @@ use super::id::{ContentScope, with_content};
 use super::identity::{Filed, read_header};
 use super::load::{
     ContentFolder, ContentRegistry, FileHash, FileKey, FileVersion, FolderEntry, KeptFrom,
-    LoadPurpose, Stance, TableLoader, Told, WithoutLines, load_folder, within,
+    LoadPurpose, Stance, TableLoader, WithoutLines, load_folder, within,
 };
 use super::reader::FolderReader;
 use super::report::{ContentProblem, LoadError, LoadReport, MISSING_FILE, Weight};
 use super::rows::{ListedNames, read_rules, row_at, row_pointer, rules_with, words_in};
 use super::table::Content;
 use super::text::{ThingRef, with_references};
+use crate::core::work::OffFrame;
 
 /// Loads the game in `folder` for whoever makes it, as [`super::load_again`] does for whoever plays
 /// it: what the game still lacks doesn't keep it from loading, and [`Content::gaps`] tells it. What
@@ -35,20 +36,20 @@ use super::text::{ThingRef, with_references};
 pub fn load_making(
     registry: &'static ContentRegistry,
     folder: Arc<dyn ContentFolder>,
-    build: &str,
     outcome: &str,
     purpose: LoadPurpose,
     before: MadeBefore,
     spare: SpareDefault,
+    off: &OffFrame,
 ) -> Result<Content, LoadReport> {
-    let told = Told { build, outcome };
     let making = Making {
         registry,
-        told,
+        outcome,
         purpose,
         before,
         spare,
         faults: Faults::Refuse,
+        off,
     };
     making.load(folder)
 }
@@ -72,19 +73,19 @@ pub struct MadeBefore {
 pub fn load_around(
     registry: &'static ContentRegistry,
     folder: Arc<dyn ContentFolder>,
-    build: &str,
     outcome: &str,
     purpose: LoadPurpose,
     spare: SpareDefault,
+    off: &OffFrame,
 ) -> Result<Content, LoadReport> {
-    let told = Told { build, outcome };
     let making = Making {
         registry,
-        told,
+        outcome,
         purpose,
         before: MadeBefore::default(),
         spare,
         faults: Faults::Around,
+        off,
     };
     making.load(folder)
 }
@@ -101,11 +102,12 @@ enum Faults {
 
 struct Making<'t> {
     registry: &'static ContentRegistry,
-    told: Told<'t>,
+    outcome: &'t str,
     purpose: LoadPurpose,
     before: MadeBefore,
     spare: SpareDefault,
     faults: Faults,
+    off: &'t OffFrame,
 }
 
 impl Making<'_> {
@@ -116,10 +118,10 @@ impl Making<'_> {
             load_folder(
                 self.registry,
                 folder,
-                self.told,
-                self.purpose,
+                self.outcome,
+                (self.purpose, stance),
                 before,
-                stance,
+                self.off,
             )
         };
         let load = |folder| read(folder, Stance::StoodIn);
@@ -612,7 +614,7 @@ impl StandingIn {
             let Some(file) = self.thing_of(error) else {
                 continue;
             };
-            if faulty.contains(&file) || self.say_in_words(error) {
+            if faulty.contains(&file) || self.say_in_words(&file, error) {
                 continue;
             }
             if !self.touched.contains(&file) {
@@ -643,9 +645,9 @@ impl StandingIn {
         faulty.into_iter().collect()
     }
 
-    /// Has the text `error` is in say each thing left out by the words players read for it, where
-    /// `error` is that it names one.
-    fn say_in_words(&mut self, error: &LoadError) -> bool {
+    /// Has the text of `file` that `error` is in say each thing left out by the words players read
+    /// for it, where `error` is that it names one.
+    fn say_in_words(&mut self, file: &FileKey, error: &LoadError) -> bool {
         if !self.names_left_out(error) {
             return false;
         }
@@ -664,6 +666,7 @@ impl StandingIn {
         }
         *text = said;
         self.patch(&error.file, &value);
+        self.touched.insert(file.clone());
         self.changed = true;
         true
     }

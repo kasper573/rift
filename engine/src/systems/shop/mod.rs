@@ -1184,7 +1184,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
                 .starting_with_world()
                 .remarking(),
         )
-        .binder(|loading, content, bind| bind.behave_table::<ShopDef>(loading, content))
+        .binder(|loading, content, bind, _| bind.behave_table::<ShopDef>(loading, content))
         .event::<Bought>("bought")
         .event::<Sold>("sold")
         .event::<Turned>("turned_away")

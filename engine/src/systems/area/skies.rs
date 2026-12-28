@@ -11,7 +11,6 @@ use crate::core::math::Pos;
 use crate::core::parts::{Asking, PartsChange, ScenePart};
 use crate::core::script::ScriptFault;
 use crate::systems::area::sky::SkyTable;
-use crate::systems::build::Climb;
 
 /// A sky condition that something a module lays follows, and what answers it.
 #[derive(PartialEq)]
@@ -120,28 +119,6 @@ pub(super) fn follow_things(loading: &mut Loading, content: &Content, sky: &mut 
     }
 }
 
-/// What is wrong with each of `modules`, flattened from the scene of `of`, by the files it names, each
-/// in the file it is written in.
-pub(super) fn check_modules(
-    content: &Content,
-    of: SceneOf,
-    modules: &[Flattened],
-) -> Vec<(String, RowError)> {
-    let climbs: Vec<&Climb> = modules
-        .iter()
-        .filter_map(|placed| match &placed.module {
-            LaidModule::Climb(climb) => Some(climb),
-            _ => None,
-        })
-        .collect();
-    let made = |placed: &Flattened, pointer: &str, check: &mut RowCheck| match &placed.module {
-        LaidModule::Building(building) => building.check_made(content, &climbs, pointer, check),
-        LaidModule::Floor(floor) => floor.check_made(content, pointer, check),
-        _ => {}
-    };
-    wrong_in(content, of, modules, made)
-}
-
 /// Follows the sky conditions of `modules`, flattened from the scene of `of`, telling of each that
 /// can't be answered, in the file it is written in.
 pub(super) fn check_skies(
@@ -150,7 +127,10 @@ pub(super) fn check_skies(
     modules: &[Flattened],
     sky: &mut SkyTable,
 ) -> Vec<(String, RowError)> {
-    let followed = |placed: &Flattened, pointer: &str, check: &mut RowCheck| {
+    let mut found = Vec::new();
+    for placed in modules {
+        let (file, pointer) = placed.site(content, of);
+        let mut check = RowCheck::default();
         for (field, when) in whens(placed) {
             if let Err(fault) = sky.follow(content, when) {
                 let problem = unanswered(content, placed, when, &fault);
@@ -158,21 +138,6 @@ pub(super) fn check_skies(
                 check.error(at, problem.rule, problem.found, problem.expected);
             }
         }
-    };
-    wrong_in(content, of, modules, followed)
-}
-
-fn wrong_in(
-    content: &Content,
-    of: SceneOf,
-    modules: &[Flattened],
-    mut look: impl FnMut(&Flattened, &str, &mut RowCheck),
-) -> Vec<(String, RowError)> {
-    let mut found = Vec::new();
-    for placed in modules {
-        let (file, pointer) = placed.site(content, of);
-        let mut check = RowCheck::default();
-        look(placed, &pointer, &mut check);
         let errors = check.into_errors().into_iter();
         found.extend(errors.map(|error| (file.clone(), error)));
     }

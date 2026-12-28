@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use engine::core::content::{
     ErrorPlace, LoadPurpose, LoadWarnings, MadeBefore, RULES_FILE, SETTINGS_FILE, fields_file,
-    load_making, version,
+    load_making,
 };
 use engine::systems::skill::{Rank, SkillDef, SkillStat};
 use serde_json::{Value, json};
@@ -189,11 +189,11 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
     let made = load_making(
         game.registry(),
         Arc::new(game.folder()),
-        version::build(),
         "the game did not load",
         LoadPurpose::Check,
         MadeBefore::default(),
         |_| None,
+        testkit::off(),
     )
     .unwrap_or_else(|report| panic!("{report}"));
     let lacks: Vec<(&str, &str)> = made

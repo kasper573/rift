@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 
 use super::group::{self, FlattenError, Flattened, Flattening, GroupId, LaidBy};
 use super::keyed::{KeyedNodes, SceneNodeKey};
-use super::{AreaDef, AreaModule, TerrainId};
+use super::{AreaDef, AreaModule};
 use crate::core::content::Content;
 use crate::core::math::Rect;
 use crate::core::parts::{
@@ -52,7 +52,6 @@ impl LaidScene {
         let nodes = stood.after(content, &def.scene);
         let onto = LaidOnto {
             bounds: def.size.bounds(),
-            terrains: def.terrains.in_order(),
             noon: def.light.sun.map(|sun| sun.azimuth),
         };
         let laid = PartSet::standing(
@@ -165,7 +164,6 @@ impl PartScene for SceneNodes {
 static NODE_KINDS: LazyLock<PartKinds<SceneNodes>> = LazyLock::new(|| {
     PartKinds::default()
         .setting::<OntoBounds>()
-        .setting::<OntoTerrains>()
         .setting::<Noon>()
         .setting::<Respawn>()
         .part::<LaidNode>()
@@ -179,7 +177,6 @@ fn laid_by(laid: &PartSet<SceneNodes>, node: SceneNodeKey) -> Option<&NodeLaid> 
 #[derive(Clone)]
 struct LaidOnto {
     bounds: Rect<Meters>,
-    terrains: Vec<TerrainId>,
     noon: Option<Degrees>,
 }
 
@@ -189,15 +186,6 @@ struct OntoBounds(Rect<Meters>);
 impl SceneSetting<SceneNodes> for OntoBounds {
     fn of(laying: &Laying<SceneNodes>) -> OntoBounds {
         OntoBounds(laying.given::<LaidOnto>().bounds)
-    }
-}
-
-#[derive(PartialEq)]
-struct OntoTerrains(Vec<TerrainId>);
-
-impl SceneSetting<SceneNodes> for OntoTerrains {
-    fn of(laying: &Laying<SceneNodes>) -> OntoTerrains {
-        OntoTerrains(laying.given::<LaidOnto>().terrains.clone())
     }
 }
 
@@ -223,10 +211,6 @@ impl SceneSetting<SceneNodes> for Respawn {
 impl LaidBy for Asking<'_, SceneNodes> {
     fn bounds(&self) -> Rect<Meters> {
         self.setting::<OntoBounds>().0
-    }
-
-    fn terrains(&self) -> Option<&[TerrainId]> {
-        Some(&self.setting::<OntoTerrains>().0)
     }
 
     fn respawn(&self) -> Option<Seconds> {
