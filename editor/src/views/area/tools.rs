@@ -492,7 +492,7 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     let canvas = &frame.canvas;
     let ink = super::overlays::module_color(AreaModuleKind::Place);
     for bank in &lying {
-        let laid = area.fogs.iter().find(|laid| laid.bank == **bank);
+        let laid = area.fogs().find(|laid| laid.bank == **bank);
         let lie = laid.and_then(|laid| {
             laid.lie(&area.heights, &area.liquid, (&editor.work, Handoff::AsDone))
         });

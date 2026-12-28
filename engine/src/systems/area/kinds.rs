@@ -3,11 +3,15 @@
 
 use std::sync::LazyLock;
 
+use super::SafeGround;
+use super::enlivened::{Enlivens, SpannedGround};
+use super::laid_over::LaidOver;
 use super::laid_scene::AreaModules;
 use super::snap::{RestedOn, SnapSurfaces};
+use super::soundscape::SoundingProp;
 use super::stood_things::{
-    BuildingOrder, CutSource, IsBuilding, Source, StoodGate, StoodHouse, StoodLight, StoodModule,
-    StoodObject, StoodUpon, StoodWorks, TakenGround,
+    BuildingOrder, CutSource, IsBuilding, PropSource, StoodGate, StoodHouse, StoodLight,
+    StoodModule, StoodObject, StoodUpon, StoodWorks, TakenGround,
 };
 use crate::core::parts::PartKinds;
 
@@ -16,12 +20,17 @@ pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
         .field::<StoodUpon>()
         .field::<StoodWorks>()
         .part::<StoodModule>()
+        .setting::<SpannedGround>()
+        .part::<Enlivens>()
+        .part::<SafeGround>()
+        .part::<LaidOver>()
         .part::<IsBuilding>()
         .setting::<BuildingOrder>()
         .part::<StoodHouse>()
-        .part::<Source>()
+        .part::<PropSource>()
         .part::<StoodObject>()
         .part::<StoodLight>()
+        .part::<SoundingProp>()
         .part::<RestedOn>()
         .field::<SnapSurfaces>()
         .part::<StoodGate>()

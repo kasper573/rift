@@ -1558,8 +1558,7 @@ fn fog_extras(ui: &mut Ui, work: &Work, built: Option<(&[Flattened], &Area)>, no
             _ => None,
         })?;
         built
-            .fogs
-            .iter()
+            .fogs()
             .find(|laid| laid.bank == *bank)
             .map(|laid| (laid, built))
     });
@@ -1577,7 +1576,7 @@ fn fog_extras(ui: &mut Ui, work: &Work, built: Option<(&[Flattened], &Area)>, no
         None if working => ui.ctx().request_repaint(),
         None => {}
     }
-    let banks = built.map_or(0, |(_, built)| built.fogs.len());
+    let banks = built.map_or(0, |(_, built)| built.fogs().count());
     if banks + NEARLY_TOO_MANY >= MAX_HAZE_BANKS {
         controls::notice(
             ui,

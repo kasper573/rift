@@ -33,7 +33,7 @@ use crate::core::units::{Degrees, Meters};
 use crate::systems::area::prop::{Footprint, PropDef, StrewClearing, Strewn};
 use crate::systems::area::stand::{GrownProp, NodePaints, Stands, StandsShown};
 use crate::systems::area::terrain::TerrainDef;
-use crate::systems::area::{Area, LaidModule, PropId, StoodObject};
+use crate::systems::area::{Area, PropId, PropSource, StoodObject};
 use crate::systems::liquid::LiquidDef;
 
 /// Every prop's plan from above, as far as the impostors have come.
@@ -96,13 +96,8 @@ impl Survey {
             .filter(|placed| !placed.prop.get(content).footprint.is_none())
             .collect();
         let drawn = |prop: &PropId| !prop.get(content).footprint.is_none();
-        let strewn: Vec<&Strewn> = area
-            .prop_sources
-            .iter()
-            .filter_map(|module| match module {
-                LaidModule::Strewn(strewn) => Some(strewn),
-                _ => None,
-            })
+        let strewn: Vec<&Strewn> = (area.parts.every::<PropSource>().into_iter())
+            .filter_map(|(_, source)| source.strewn())
             .collect();
         let mut props: Vec<PropId> = placements
             .iter()

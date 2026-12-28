@@ -6,7 +6,7 @@
 //! hovered, on the map or in the scene tree.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -22,7 +22,7 @@ use engine::core::units::{GroundCell, MeterPos, MeterSize, Meters};
 use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::{
-    Area, AreaModule, AreaModuleKind, Pictured, PropPlacement, StoodObject, Thing,
+    Area, AreaModule, AreaModuleKind, Pictured, PropPlacement, PropSource, StoodObject, Thing,
 };
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
@@ -134,7 +134,7 @@ pub(super) fn overlay_walk(
             theme::BLOCKED,
         );
     }
-    for ground in &area.safe {
+    for ground in area.safe_grounds(area.size.bounds()) {
         painter.add(egui::Shape::closed_line(
             canvas.closed(&ground.outline),
             EStroke::new(2.0, Color32::from_rgba_unmultiplied(80, 120, 220, 160)),
@@ -291,16 +291,25 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
     let mut dots = shapes::Dots::default();
     let area = frame.area();
     let size = area.ground_size();
-    let scattered: Vec<PropPlacement> = frame
-        .canvas
-        .seen_tiles(size, |_, across| across < STREWN_TILE_PIXELS)
-        .into_iter()
+    let seen = (frame.canvas).seen_tiles(size, |_, across| across < STREWN_TILE_PIXELS);
+    let scattered: Vec<PropPlacement> = (seen.iter())
         .filter(|key| key.level == 0)
         .flat_map(|key| area.strewn_within(key.rect(size)))
         .collect();
-    let objects = area.parts.every::<StoodObject>().into_iter();
-    let objects = objects.map(|(_, object)| &object.placed);
-    for prop in area.placed_props().chain(objects).chain(&scattered) {
+    // One lying across two of the tiles is found on both.
+    let mut placed: BTreeMap<_, &PropPlacement> = BTreeMap::new();
+    let mut objects: BTreeMap<_, &PropPlacement> = BTreeMap::new();
+    for ground in seen.iter().map(|key| key.rect(size)) {
+        let near = area.parts.near::<PropSource>(ground).into_iter();
+        placed.extend(near.filter_map(|(by, source)| Some((by, source.placed()?))));
+        let near = area.parts.near::<StoodObject>(ground).into_iter();
+        objects.extend(near.map(|(by, object)| (by, &object.placed)));
+    }
+    for prop in placed
+        .into_values()
+        .chain(objects.into_values())
+        .chain(&scattered)
+    {
         let def = prop.prop.get(&frame.content);
         let ground = def
             .footprint

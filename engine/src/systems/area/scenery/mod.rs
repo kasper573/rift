@@ -2069,8 +2069,7 @@ pub fn light(
             }
         }
         let mut banks: Vec<(&LaidFog, f32)> = area
-            .fogs
-            .iter()
+            .fogs()
             .map(|laid| {
                 (
                     laid,
@@ -2240,8 +2239,7 @@ fn air_round(
     let origin = world.resource::<RenderOrigin>();
     let clear = || sky::air(Rect::zero(), Meters(0.0), Meters(0.0), 0.0, shape, origin);
     let Some((laid, share)) = area
-        .fogs
-        .iter()
+        .fogs()
         .filter(|laid| laid.bank.over.holds(at))
         .map(|laid| {
             (

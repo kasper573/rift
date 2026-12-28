@@ -13,12 +13,15 @@ use crate::core::audio::soundscape::{
 };
 use crate::core::content::{AudioRef, Content, RowCheck, serial};
 use crate::core::math::{Pos, Rect, Size};
+use crate::core::parts::{Asking, ScenePart};
 use crate::core::units::Meters;
 use crate::systems::area::ground_sound::{self, GroundHeard};
+use crate::systems::area::laid_scene::AreaModules;
 use crate::systems::area::prop::PropId;
 use crate::systems::area::sky::SkyCondition;
+use crate::systems::area::stood_things::own_props;
 use crate::systems::area::terrain::TerrainId;
-use crate::systems::area::{Area, PropPlacement};
+use crate::systems::area::{Area, Flattened, PropPlacement};
 use crate::systems::liquid::sound::{self, LiquidHeard};
 
 /// One sound that goes on: heard within `reach` of what plays it, at `volume` times its own.
@@ -160,25 +163,65 @@ pub fn falling(nth: usize) -> SoundSource {
     SoundSource(LIQUIDS.0 + 1 + nth as u32)
 }
 
-/// What is heard round a place of an area's ground and its liquids: read once for as long as
-/// the listener stays where they were read for.
+/// How far a listener steps before what is heard around them is read again.
+pub const HEARD_ALIKE: Meters = Meters(1.0);
+
+/// A prop of an area whose kind sounds, a placed one or one an object stands as.
+#[derive(Debug, PartialEq)]
+pub struct SoundingProp {
+    pub placed: PropPlacement,
+    reach: Meters,
+}
+
+impl ScenePart<AreaModules> for SoundingProp {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<SoundingProp> {
+        own_props(asking)
+            .filter_map(|(_, placed)| {
+                let sound = placed.prop.get(asking.content()).sound.as_ref()?;
+                Some(SoundingProp {
+                    placed: placed.clone(),
+                    reach: sound.reach,
+                })
+            })
+            .collect()
+    }
+
+    fn covers(&self) -> Option<Rect<Meters>> {
+        Some(Rect::new(self.placed.at, Size::zero()).inflate(self.reach.0, self.reach.0))
+    }
+}
+
+/// What is heard round a place of an area's places, its props, its ground and its liquids: read
+/// once for as long as the listener stays within [`HEARD_ALIKE`] of where they were read for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HeardAround {
+    pub places: Vec<LaidSoundscape>,
+    pub props: Vec<PropPlacement>,
     pub ground: GroundHeard,
     pub liquids: Vec<LiquidHeard>,
 }
 
 impl HeardAround {
     pub fn of(area: &Area, content: &Content, at: Pos<Meters>) -> HeardAround {
+        let spot = Rect::new(at, Size::zero()).inflate(HEARD_ALIKE.0, HEARD_ALIKE.0);
+        let places = area.soundscapes().filter(|laid| match &laid.over {
+            SoundOver::Outline(ring) => {
+                let over = Rect::from_points(ring.iter().copied());
+                over.inflate(laid.reach.0, laid.reach.0).intersects(&spot)
+            }
+            SoundOver::WholeArea => true,
+        });
+        let props = area.parts.near::<SoundingProp>(spot).into_iter();
         HeardAround {
+            places: places.cloned().collect(),
+            props: props.map(|(_, prop)| prop.placed.clone()).collect(),
             ground: ground_sound::ground_heard(area, content, at),
             liquids: sound::liquids_heard(area, content, at),
         }
     }
 }
 
-/// Every zone `area` sounds in for a listener who hears `around` of its ground and liquids, but
-/// for its rain and snow, each sound that follows the sky as much there as `share` says of its
+/// Every zone `area` sounds in for a listener who hears `around` of it, but for its rain and snow, each sound that follows the sky as much there as `share` says of its
 /// `when`.
 pub fn zones(
     area: &Area,
@@ -238,13 +281,13 @@ pub fn sourced_zones(
     around: &HeardAround,
     share: impl Fn(Option<&SkyCondition>) -> f32,
 ) -> Vec<(ZoneSource, SoundscapeZone)> {
-    let places = (area.soundscapes.iter()).map(|laid| {
+    let places = around.places.iter().map(|laid| {
         (
             ZoneSource::Place(laid.clone()),
             laid.zone(area.size, &share),
         )
     });
-    let props = area.sounding.iter().filter_map(|placed| {
+    let props = around.props.iter().filter_map(|placed| {
         let zone = prop_zone(content, placed, &share)?;
         let source = ZoneSource::Prop {
             prop: placed.prop,

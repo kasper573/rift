@@ -11,14 +11,13 @@ use super::recheck::covered;
 use super::shaped::Ground;
 use super::standing::{Area, Areas, LiquidAfoot, SceneToStand, Stood};
 use super::stood_things::{
-    CutSource, Source, StoodHouse, StoodLight, StoodModule, StoodObject, StoodUpon, StoodWork,
+    CutSource, PropSource, StoodHouse, StoodLight, StoodModule, StoodObject, StoodUpon, StoodWork,
     StoodWorks,
 };
 use super::{
-    Flattened, LaidFog, LaidModule, PointLightDef, PropId, PropPlacement, SafeGround, SnapSurfaces,
-    StrewClearing, automatic, laid, prop, scenery, storey, walk,
+    Flattened, LaidModule, PointLightDef, PropId, PropPlacement, SnapSurfaces, StrewClearing,
+    automatic, laid, prop, scenery, storey, walk,
 };
-use crate::core::chunk::Chunk;
 use crate::core::content::Content;
 use crate::core::ground::{LaidGround, TILE_SIDE};
 use crate::core::math::{Pos, Rect, Size};
@@ -33,9 +32,7 @@ use crate::systems::build::{
     BuiltPiece, BuiltPieces, DoorLeaf, LaidFault, LaidOn, LaidProp, LaidWork,
 };
 use crate::systems::movement::Bodies;
-use crate::systems::population::ThickPopulation;
 use crate::systems::region::{RegionDef, Regions};
-use crate::systems::spawner::Stocked;
 
 /// Where each prop `stands` grow on `ground` stands that a skip of the ground's leaves out: the
 /// one nearest it, among those `clearing` lets grow.
@@ -138,51 +135,6 @@ pub(super) fn build_area(
             ..laid
         })
         .collect();
-    let mut modules_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
-    let mut spawners: Vec<(u32, Stocked)> = Vec::new();
-    let mut populations: Vec<ThickPopulation> = Vec::new();
-    for (index, placed) in modules.iter().enumerate() {
-        let anchor = match &placed.module {
-            LaidModule::Object(object) => object.shape.center(),
-            LaidModule::Resident(resident) => resident.at,
-            LaidModule::Spawner(_) | LaidModule::Population(_) => {
-                match (
-                    Stocked::of(&placed.module, ground.size.bounds()),
-                    &placed.module,
-                ) {
-                    (Some(stocked), _) => spawners.push((index as u32, stocked)),
-                    (None, LaidModule::Population(lives)) => populations.push(ThickPopulation {
-                        module: index as u32,
-                        population: lives.population.clone(),
-                        ground: lives.within.ground(ground.size.bounds()),
-                    }),
-                    _ => {}
-                }
-                continue;
-            }
-            _ => continue,
-        };
-        modules_by_chunk
-            .entry(Chunk::at(anchor))
-            .or_default()
-            .push(index as u32);
-    }
-    let mut spawner_index = SpatialIndex::new(TILE_SIDE);
-    spawner_index.refile(spawners.iter().map(|(_, stocked)| stocked.ground.bounds));
-    let safe: Vec<SafeGround> = modules
-        .iter()
-        .filter_map(|placed| match &placed.module {
-            LaidModule::Safe(ground) => Some(ground.clone()),
-            _ => None,
-        })
-        .collect();
-    let fogs: Vec<LaidFog> = modules
-        .iter()
-        .filter_map(|placed| match &placed.module {
-            LaidModule::Fog(bank) => Some(bank.clone().laid()),
-            _ => None,
-        })
-        .collect();
     let stood: Vec<PropPlacement> = (parts.every::<StoodObject>().into_iter())
         .map(|(_, object)| object.placed.clone())
         .collect();
@@ -219,7 +171,7 @@ pub(super) fn build_area(
     );
     strew_clearing.leave_out(grown_left_out(ground, &stands, &strew_clearing));
     let places: HashMap<ModuleKey, u32> = keys.iter().copied().zip(0..).collect();
-    let sources = parts.every::<Source>();
+    let sources = parts.every::<PropSource>();
     // Where the sources of each module start, by its place among the placed modules.
     let mut sources_from: HashMap<u32, u32> = HashMap::with_capacity(sources.len());
     let mut brought_by: Vec<u32> = Vec::with_capacity(sources.len());
@@ -301,12 +253,6 @@ pub(super) fn build_area(
     shining.sort_by_key(|(_, light)| light.from);
     let lit_by: Vec<u32> = (shining.iter()).map(|(key, _)| places[&key.node]).collect();
     let lights: Vec<PointLightDef> = (shining.iter()).map(|(_, lit)| lit.light.clone()).collect();
-    let sounding: Vec<PropPlacement> = (sources.iter())
-        .filter_map(|(_, source)| source.placed())
-        .chain(&stood)
-        .filter(|placed| placed.prop.get(content).sound.is_some())
-        .cloned()
-        .collect();
     let carved = parts.every::<CutSource>();
     let carvings = Carvings::of(carved.iter().map(|(key, cut)| {
         let nth = sources_from[&places[&key.node]] + cut.nth as u32;
@@ -346,19 +292,6 @@ pub(super) fn build_area(
         })
         .unzip();
     let light_origins = lit_by.iter().map(origin_of).collect();
-    let strewn_reach = prop_sources
-        .iter()
-        .filter_map(|module| match module {
-            LaidModule::Strewn(strewn) => Some(&strewn.scatter),
-            _ => None,
-        })
-        .flat_map(|mix| {
-            mix.props.iter().filter_map(|prop| {
-                let reach = prop.get(content).footprint.reach()?;
-                Some(reach.0 * f64::from(mix.size.max))
-            })
-        })
-        .fold(0.0, f64::max);
     let mut prop_kinds: Vec<PropId> = prop_sources
         .iter()
         .flat_map(|module| match module {
@@ -396,16 +329,7 @@ pub(super) fn build_area(
         light: ground.light.clone(),
         weather: ground.weather.clone(),
         air: ground.air,
-        safe,
         regions,
-        fogs,
-        soundscapes: modules
-            .iter()
-            .filter_map(|placed| match &placed.module {
-                LaidModule::Heard(heard) => Some(heard.clone()),
-                _ => None,
-            })
-            .collect(),
         underfoot: walk::underfoot(content, &ground.terrains),
         wading: ground
             .liquids
@@ -432,7 +356,6 @@ pub(super) fn build_area(
             !liquid.gives.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
         }),
         carvings: Arc::new(carvings),
-        strewn_reach: Meters(strewn_reach),
         stands,
         grown_lately: Arc::default(),
         strew_clearing,
@@ -449,7 +372,6 @@ pub(super) fn build_area(
         lit_by,
         light_origins,
         automatic: laid_automatic,
-        sounding,
         door_leaves: Arc::new(door_leaves),
         acting,
         acting_origins,
@@ -458,10 +380,7 @@ pub(super) fn build_area(
         walk_cap: content
             .try_built::<GameSettings>()
             .map_or(TILE_SIDE, |settings| settings.walk_distance_cap),
-        modules_by_chunk,
-        spawners,
-        spawner_index,
-        populations,
+        modules: keys,
         parts,
     };
     Stood {

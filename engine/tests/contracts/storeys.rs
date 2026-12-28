@@ -25,7 +25,7 @@ use engine::systems::area::scenery::IndoorLight;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::stages::RAIN;
 use engine::systems::area::vfx::Delivery;
-use engine::systems::area::{self, Area, AreaDef, LaidModule, Place, ReachEnd};
+use engine::systems::area::{self, Area, AreaDef, Place, PropSource, ReachEnd};
 use engine::systems::build::BuildingDef;
 use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::input::claims::{self, ClickClaim};
@@ -746,11 +746,9 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
         .by_path::<PropDef>(&path("prop", "window"))
         .expect("the window");
     let set_in = |prop| {
-        let source = town
-            .prop_sources
-            .iter()
-            .position(|module| matches!(module, LaidModule::Prop(placed) if placed.prop == prop));
-        town.housing_of(source.map(|source| source as u32))
+        let mut sources = town.parts.every::<PropSource>().into_iter();
+        let set = sources.find(|(_, source)| source.placed().is_some_and(|set| set.prop == prop));
+        set.expect("it is set in").1.housed
     };
     let chest = town.whole(testkit::off()).housing(&PropPlacement {
         prop: window,

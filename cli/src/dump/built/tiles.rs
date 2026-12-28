@@ -494,7 +494,8 @@ fn grown_on(content: &Content, area: &Area, rect: Rect<Meters>) -> Vec<Grown> {
 fn walks_on(area: &Area, rect: Rect<Meters>, draughts: &[Meters]) -> Vec<Walk> {
     let mut walks = vec![Walk::of(Goes::Afoot, area.walk_for(false, false), rect)];
     walks.push(Walk::of(Goes::Flying, area.walk_for(false, true), rect));
-    if area.safe.iter().any(|safe| safe.bounds.intersects(&rect)) {
+    let mut safe = area.safe_grounds(rect);
+    if safe.any(|safe| safe.bounds.intersects(&rect)) {
         walks.push(Walk::of(Goes::Wild, area.walk_for(true, false), rect));
         walks.push(Walk::of(Goes::WildFlying, area.walk_for(true, true), rect));
     }

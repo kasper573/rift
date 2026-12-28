@@ -1,7 +1,7 @@
 //! Every area as it is laid: each thing where it stands once groups, scatters and buildings are
 //! worked out, the ground its regions take, and what grows and where bodies walk, tile by tile.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -22,8 +22,8 @@ use engine::systems::area::soundscape::SoundOver;
 use engine::systems::area::storey::AreaClimbKind;
 use engine::systems::area::{
     self, Area, AreaBuilding, AreaClimb, AreaDef, AreaId, Flattened, LaidModule, LaidSoundscape,
-    ModuleKey, ObjectDef, ObjectShape, PointLightDef, PropPlacement, Resident, SnapSurfaces,
-    StoodLight, StoodObject,
+    ObjectDef, ObjectShape, PointLightDef, PropPlacement, PropSource, Resident, SnapSurfaces,
+    SoundingProp, StoodLight, StoodObject,
 };
 use engine::systems::population::LivedGround;
 use engine::systems::region::Regions;
@@ -471,11 +471,8 @@ struct Sound {
 impl Laid {
     fn of(content: &Content, id: AreaId, area: &Area, taken: GroundTaken) -> io::Result<Laid> {
         let placed = area::placed(content, id);
-        let places: HashMap<ModuleKey, usize> = (area.parts.nodes().into_iter().zip(0..))
-            .map(|((module, _), place)| (module, place))
-            .collect();
         let overlook = &id.get(content).overlook;
-        let standing = standing_props(content, area)?;
+        let standing = standing_props(content, id, area)?;
         Ok(Laid {
             size: [area.size.width.into(), area.size.height.into()],
             taken,
@@ -509,7 +506,10 @@ impl Laid {
                     .collect::<Vec<_>>(),
             )?,
             acting: counted(area.acting.iter().map(|prop| called(content, prop))),
-            sounding: counted(area.sounding.iter().map(|prop| called(content, prop))),
+            sounding: counted(
+                (area.parts.every::<SoundingProp>().iter())
+                    .map(|(_, prop)| called(content, &prop.placed)),
+            ),
             pieces: named(pieces_of(content, area))?,
             automatic: named(
                 area.automatic
@@ -571,7 +571,8 @@ impl Laid {
                     .every::<StoodLight>()
                     .into_iter()
                     .map(|(by, lit)| {
-                        let node = &placed[places[&by.node]].origin;
+                        let by = area.place_of(by.node).expect("what shines is placed");
+                        let node = &placed[by as usize].origin;
                         let light = Light::of(content, &lit.light, node)?;
                         Ok((place(lit.light.at), light))
                     })
@@ -623,18 +624,20 @@ impl Laid {
                     })
                     .collect::<io::Result<Vec<_>>>()?,
             )?,
-            populations: named(area.thick_populations().map(|lives| {
-                let written = written_at(content, id, lives.module);
-                let middle = place(lives.ground.middle());
-                let lives = Lives {
-                    population: written.clone(),
-                    over: (&lives.ground).into(),
-                };
-                (format!("{written} at {middle}"), lives)
-            }))?,
+            populations: named(
+                area.thick_populations(area.size.bounds())
+                    .map(|(by, lives)| {
+                        let written = written_at(content, id, by);
+                        let middle = place(lives.ground.middle());
+                        let lives = Lives {
+                            population: written.clone(),
+                            over: (&lives.ground).into(),
+                        };
+                        (format!("{written} at {middle}"), lives)
+                    }),
+            )?,
             fogs: named(
-                area.fogs
-                    .iter()
+                area.fogs()
                     .map(|fog| {
                         let lies = place(fog.bank.over.bounds().center());
                         Ok((lies, Fog::of(content, &fog.bank)?))
@@ -666,12 +669,11 @@ impl Laid {
             regions: regions_of(&area.regions)?,
             borders: borders_of(&area.regions)?,
             safe: named(
-                (area.safe.iter())
+                (area.safe_grounds(area.size.bounds()))
                     .map(|ground| (place(ground.bounds.center()), points(&ground.outline))),
             )?,
             heard: named(
-                area.soundscapes
-                    .iter()
+                area.soundscapes()
                     .map(|laid| Heard::of(content, area, laid))
                     .collect::<io::Result<Vec<_>>>()?,
             )?,
@@ -722,44 +724,46 @@ impl Housing {
 }
 
 /// Every prop `area` stands one by one, scatters laid out, with what it has of what brings it.
-fn standing_props(content: &Content, area: &Area) -> io::Result<Vec<(PropPlacement, Brought)>> {
+fn standing_props(
+    content: &Content,
+    id: AreaId,
+    area: &Area,
+) -> io::Result<Vec<(PropPlacement, Brought)>> {
     let mut standing = Vec::new();
-    let sources = area.prop_sources.iter().zip(&area.prop_origins);
-    for (source, (module, node)) in (0..).zip(sources) {
-        let node = Some(node.clone());
-        match module {
-            LaidModule::Prop(prop) => {
-                let door = area.door_leaves.get(&source).map(|leaf| {
-                    Ok::<_, io::Error>(Door {
-                        storey: leaf.storey,
-                        when: sky(content, &leaf.when)?,
-                    })
-                });
-                let cut = area.carvings.cut_of(source);
+    let placed = area::placed(content, id);
+    for (by, source) in area.parts.every::<PropSource>() {
+        let module = area
+            .place_of(by.node)
+            .expect("what stands a prop is placed");
+        let node = Some(placed[module as usize].origin.clone());
+        if let Some(prop) = source.placed() {
+            let door = source.door.as_ref().map(|leaf| {
+                Ok::<_, io::Error>(Door {
+                    storey: leaf.storey,
+                    when: sky(content, &leaf.when)?,
+                })
+            });
+            let brought = Brought {
+                node: node.clone(),
+                housed: Housing::of(content, area, source.housed),
+                door: door.transpose()?,
+                cut: area.openings_in(by).map(|openings| {
+                    let mut openings: Vec<String> =
+                        openings.iter().map(|cut| format!("{cut:?}")).collect();
+                    openings.sort();
+                    hash(openings.concat().as_bytes())
+                }),
+            };
+            standing.push((prop.clone(), brought));
+        }
+        if let Some(strewn) = source.strewn() {
+            standing.extend(strewn.expand(&area.strew_clearing).map(|prop| {
                 let brought = Brought {
-                    node,
-                    housed: Housing::of(content, area, area.housing_of(Some(source))),
-                    door: door.transpose()?,
-                    cut: cut.map(|cut| {
-                        let openings = &area.carvings.cuts[cut].openings;
-                        let mut openings: Vec<String> =
-                            openings.iter().map(|cut| format!("{cut:?}")).collect();
-                        openings.sort();
-                        hash(openings.concat().as_bytes())
-                    }),
+                    node: node.clone(),
+                    ..Brought::default()
                 };
-                standing.push((prop.clone(), brought));
-            }
-            LaidModule::Strewn(strewn) => {
-                standing.extend(strewn.expand(&area.strew_clearing).map(|prop| {
-                    let brought = Brought {
-                        node: node.clone(),
-                        ..Brought::default()
-                    };
-                    (prop, brought)
-                }));
-            }
-            _ => {}
+                (prop, brought)
+            }));
         }
     }
     let objects = area.parts.every::<StoodObject>().into_iter();
@@ -1148,7 +1152,7 @@ fn stood(content: &Content, id: AreaId, area: &Area) -> io::Result<Vec<Pos<Meter
     let lights = area.parts.every::<StoodLight>().into_iter();
     let decks = area.stood_on.decks().map(|deck| &deck.outline);
     let laid = decks.chain(area.stood_on.floors().map(|floor| &floor.outline));
-    Ok(standing_props(content, area)?
+    Ok(standing_props(content, id, area)?
         .iter()
         .map(|(prop, _)| prop.at)
         .chain(lights.map(|(_, lit)| lit.light.at))

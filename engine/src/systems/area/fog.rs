@@ -77,9 +77,10 @@ pub struct LaidFog {
     lying: Arc<Mutex<Lying>>,
 }
 
+/// The same bank laid again may lie over other ground.
 impl PartialEq for LaidFog {
     fn eq(&self, other: &LaidFog) -> bool {
-        self.bank == other.bank
+        self.bank == other.bank && Arc::ptr_eq(&self.lying, &other.lying)
     }
 }
 

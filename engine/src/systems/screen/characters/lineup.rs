@@ -477,7 +477,7 @@ fn hear(world: &mut World, content: &Content) {
     };
     world.resource_mut::<Listener>().0 = Some(camera_target(world));
     let area = area::load(content, area);
-    let zones: Vec<_> = (area.soundscapes.iter())
+    let zones: Vec<_> = (area.soundscapes())
         .map(|laid| laid.zone(area.size, |_| 1.0))
         .collect();
     let mut soundscape = world.resource_mut::<Soundscape>();

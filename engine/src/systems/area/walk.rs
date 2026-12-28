@@ -252,10 +252,8 @@ impl<'a> AreaWalk<'a> {
     fn settled(&self, at: WalkChunkAt) -> WalkLayer {
         let near = near(self.area, at);
         let zoned = || {
-            self.area
-                .safe
-                .iter()
-                .any(|ground| ground.bounds.intersects(&near))
+            let mut safe = self.area.safe_grounds(near);
+            safe.any(|ground| ground.bounds.intersects(&near))
         };
         match self.layer {
             WalkLayer::Ground { wild: true } if !zoned() => WalkLayer::Ground { wild: false },
@@ -388,8 +386,7 @@ fn blocking(area: &Area, layer: WalkLayer, at: WalkChunkAt, off: &OffFrame) -> W
     let near = near(area, at);
     let bounds = area.size.bounds();
     let safe = || {
-        area.safe
-            .iter()
+        area.safe_grounds(near)
             .filter(|ground| ground.bounds.intersects(&near))
             .map(|ground| BlockedOutline::new(ground.outline.clone()))
     };

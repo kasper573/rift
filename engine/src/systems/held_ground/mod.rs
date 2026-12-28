@@ -453,12 +453,12 @@ fn hold_at_once(world: &mut World) {
 /// What `chunk` brings to life, in the order it comes to life in: its
 /// objects and residents, the spawners that reach it and its wildlife.
 fn things(area: &Area, chunk: Chunk) -> Vec<Thing> {
-    let modules = area.modules_in(chunk).iter().copied();
+    let modules = area.modules_in(chunk).into_iter();
     let spawners = area.spawners_reaching(chunk).into_iter();
     modules
         .map(Thing::Object)
         .chain(spawners.map(|spawner| Thing::Spawner(SpawnerAt(spawner))))
-        .chain(area.thick_populations().next().map(|_| Thing::Wildlife))
+        .chain(area.lays_thickly().then_some(Thing::Wildlife))
         .collect()
 }
 

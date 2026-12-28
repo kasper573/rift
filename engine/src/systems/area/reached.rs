@@ -107,7 +107,7 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
             });
         }
         // A walk is held to its window, and the chunks it crosses read the ground beside them.
-        let near = Meters(reach + CHUNK_SIDE.0 * 2.0 + area.strewn_reach.0 * 2.0);
+        let near = Meters(reach + CHUNK_SIDE.0 * 2.0 + area.strewn_reach().0 * 2.0);
         asked.retain(|asked| again.reaches(asked.place.bounds(), near));
         let window = |at: Pos<Meters>| Rect::new(at, Size::zero()).inflate(reach, reach);
         let shut_in: Vec<Option<ShutIn>> = asked
@@ -207,7 +207,7 @@ pub fn standable(content: &Content, place: Place) -> Option<Place> {
 /// How far from a point lies all that decides whether it walks in `area`.
 pub(crate) fn walk_reach(area: &Area) -> Meters {
     // A walk chunk reads the ground of the chunks beside it for the stands that reach into it.
-    Meters(CHUNK_SIDE.0 * 2.0 + area.strewn_reach.0 * 2.0 + area.bodies.spacing().0)
+    Meters(CHUNK_SIDE.0 * 2.0 + area.strewn_reach().0 * 2.0 + area.bodies.spacing().0)
 }
 
 pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem> {

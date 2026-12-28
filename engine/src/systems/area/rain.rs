@@ -17,7 +17,7 @@ use super::prop::PropId;
 use super::scenery::expand::SceneryChunk;
 use super::soundscape;
 use super::weather::{Courses, FallSound, ServerSky, ThunderHeard};
-use super::{Area, AreaId, LaidModule, Rainfall, SnapSurfaces, Snowfall, Weather, WeatherRegion};
+use super::{Area, AreaId, Rainfall, SnapSurfaces, Snowfall, Weather, WeatherRegion};
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{self, PlaySfx, SfxPlace};
 use crate::core::audio::soundscape::{
@@ -626,16 +626,10 @@ impl Shelters {
                 ))
             })
             .collect();
-        let largest = area
-            .prop_sources
-            .iter()
-            .map(|module| match module {
-                LaidModule::Prop(prop) => prop.scale,
-                LaidModule::Strewn(strewn) => strewn.scatter.size.max,
-                _ => 0.0,
-            })
-            .chain(area.stands.grown().iter().map(|grown| grown.stand.size.max))
-            .fold(0.0, f32::max);
+        let grown = area.stands.grown().iter();
+        let largest = grown
+            .map(|grown| grown.stand.size.max)
+            .fold(area.largest_scale(), f32::max);
         let reach = kinds
             .values()
             .map(|model| model.low.length().max(model.high.length()) * largest)

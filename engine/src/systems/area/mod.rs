@@ -5,6 +5,7 @@ pub mod carve;
 pub mod character_select;
 mod checks;
 pub mod climbs;
+mod enlivened;
 pub mod fog;
 pub mod ground_sound;
 pub mod group;
@@ -13,6 +14,7 @@ pub mod in_hand;
 mod keyed;
 mod kinds;
 pub mod laid;
+mod laid_over;
 mod laid_scene;
 pub mod life;
 pub mod lighting;
@@ -97,14 +99,14 @@ pub(crate) use shaped::tile_alike;
 use shaped::{UnderLaid, read_side_by_side};
 use skies::follow_skies;
 pub use snap::SnapSurfaces;
-pub use soundscape::{LaidSoundscape, SoundLoop};
+pub use soundscape::{LaidSoundscape, SoundLoop, SoundingProp};
 pub use standing::{
     Area, AreaWork, Areas, LiquidLying, Obstacle, behind, is_behind, laid, load, loaded,
     module_keys, modules, npcs, objects, placed, residences, shared, stale, standing_again,
     warping_objects, work_since,
 };
 use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing, warping_among};
-pub use stood_things::{LitFrom, StoodLight, StoodObject};
+pub use stood_things::{LitFrom, PropSource, StoodLight, StoodObject};
 pub use storey::{AreaBuilding, AreaClimb, ReachEnd, Storeys};
 pub use terrain::{TerrainDef, TerrainId};
 pub use thing::{StandsOn, Thing};

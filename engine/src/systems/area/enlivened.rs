@@ -1,0 +1,163 @@
+//! What of an area's scene comes to life as the world comes to hold its ground.
+
+use std::sync::Arc;
+
+use super::laid_scene::{AreaModules, ModuleKey};
+use super::stood_things::{StoodUpon, own_module};
+use super::{Area, Flattened, LaidModule};
+use crate::core::chunk::Chunk;
+use crate::core::math::{Pos, Rect, Size};
+use crate::core::parts::{Asking, Laying, PartTally, ScenePart, SceneSetting};
+use crate::core::units::Meters;
+use crate::systems::population::ThickPopulation;
+use crate::systems::spawner::Stocked;
+
+impl Area {
+    /// The objects and residents of the area's scene anchored in `chunk`, by their places among its
+    /// placed modules, in order: what comes to life as the chunk comes to be held.
+    pub fn modules_in(&self, chunk: Chunk) -> Vec<u32> {
+        self.enlivening(chunk.rect(), |brought| match brought {
+            Enlivens::Itself(at) => (Chunk::at(*at) == chunk).then_some(()),
+            _ => None,
+        })
+        .map(|(module, ())| module)
+        .collect()
+    }
+
+    /// The spawners of the area's scene that spawn on ground of `chunk`, by their places among its
+    /// placed modules, in order.
+    pub fn spawners_reaching(&self, chunk: Chunk) -> Vec<u32> {
+        self.enlivening(chunk.rect(), Enlivens::stocked)
+            .filter(|(_, stocked)| chunk.share_of(stocked.ground.bounds) > 0.0)
+            .map(|(module, _)| module)
+            .collect()
+    }
+
+    /// What the `module`th of the area's placed modules keeps stocked by a count, where it
+    /// keeps anything so: a spawner, or a population laid as a counted patch.
+    pub fn stocked(&self, module: u32) -> Option<&Stocked> {
+        self.enlivened_by(module)?.stocked()
+    }
+
+    /// Everything the area's scene keeps stocked by a count, each with its place among the
+    /// placed modules, in their order.
+    pub fn all_stocked(&self) -> impl Iterator<Item = (u32, &Stocked)> {
+        let every = self.parts.every::<Enlivens>().into_iter();
+        every.filter_map(|(by, brought)| Some((self.place_of(by.node)?, brought.stocked()?)))
+    }
+
+    /// Whether the area's scene lays any population by its thickness.
+    pub fn lays_thickly(&self) -> bool {
+        self.parts.summed::<LaysThickly>().next().is_some()
+    }
+
+    /// The populations the area's scene lays by their thickness on any of `ground`, each with its
+    /// place among the placed modules, in their order.
+    pub fn thick_populations(
+        &self,
+        ground: Rect<Meters>,
+    ) -> impl Iterator<Item = (u32, &ThickPopulation)> {
+        self.enlivening(ground, Enlivens::thick)
+    }
+
+    /// The population the `module`th of the area's placed modules lays by its thickness.
+    pub fn thick_population(&self, module: u32) -> Option<&ThickPopulation> {
+        self.enlivened_by(module)?.thick()
+    }
+
+    /// The place of a module among the area's placed modules.
+    pub fn place_of(&self, module: ModuleKey) -> Option<u32> {
+        let ranked = |module: &ModuleKey| (self.parts.rank(*module), *module);
+        let place = self.modules.binary_search_by_key(&ranked(&module), ranked);
+        Some(place.ok()? as u32)
+    }
+
+    fn enlivened_by(&self, module: u32) -> Option<&Enlivens> {
+        let module = self.modules.get(module as usize)?;
+        self.parts.brought::<Enlivens>(*module).first()
+    }
+
+    fn enlivening<'a, T>(
+        &'a self,
+        ground: Rect<Meters>,
+        what: impl Fn(&'a Enlivens) -> Option<T>,
+    ) -> impl Iterator<Item = (u32, T)> {
+        let near = self.parts.near::<Enlivens>(ground).into_iter();
+        near.filter_map(move |(by, brought)| Some((self.place_of(by.node)?, what(brought)?)))
+    }
+}
+
+/// What a module brings to life on the ground it lies on.
+#[derive(Debug, PartialEq)]
+pub(super) enum Enlivens {
+    /// An object or a resident, anchored where it is.
+    Itself(Pos<Meters>),
+    Stocked(Stocked),
+    Thick(ThickPopulation),
+}
+
+impl Enlivens {
+    fn stocked(&self) -> Option<&Stocked> {
+        match self {
+            Enlivens::Stocked(stocked) => Some(stocked),
+            _ => None,
+        }
+    }
+
+    fn thick(&self) -> Option<&ThickPopulation> {
+        match self {
+            Enlivens::Thick(lives) => Some(lives),
+            _ => None,
+        }
+    }
+}
+
+impl ScenePart<AreaModules> for Enlivens {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<Enlivens> {
+        let module = &own_module(asking).module;
+        let brought = match module {
+            LaidModule::Object(object) => Some(Enlivens::Itself(object.shape.center())),
+            LaidModule::Resident(resident) => Some(Enlivens::Itself(resident.at)),
+            LaidModule::Spawner(_) | LaidModule::Population(_) => {
+                let ground = asking.setting::<SpannedGround>().0;
+                let stocked = Stocked::of(module, ground).map(Enlivens::Stocked);
+                stocked.or_else(|| match module {
+                    LaidModule::Population(lives) => Some(Enlivens::Thick(ThickPopulation {
+                        population: lives.population.clone(),
+                        ground: lives.within.ground(ground),
+                    })),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        brought.into_iter().collect()
+    }
+
+    fn covers(&self) -> Option<Rect<Meters>> {
+        Some(match self {
+            Enlivens::Itself(at) => Rect::new(*at, Size::zero()),
+            Enlivens::Stocked(stocked) => stocked.ground.bounds,
+            Enlivens::Thick(lives) => lives.ground.bounds,
+        })
+    }
+
+    fn tally(&self, tally: &mut PartTally) {
+        if let Enlivens::Thick(_) = self {
+            tally.add(LaysThickly);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct LaysThickly;
+
+/// The ground the area spans.
+#[derive(PartialEq)]
+pub(super) struct SpannedGround(Rect<Meters>);
+
+impl SceneSetting<AreaModules> for SpannedGround {
+    fn of(laying: &Laying<AreaModules>) -> SpannedGround {
+        SpannedGround(laying.field::<StoodUpon>().heights.size().bounds())
+    }
+}

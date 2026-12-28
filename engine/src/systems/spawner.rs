@@ -690,7 +690,7 @@ pub fn owes_on(world: &World, chunk: Chunk) -> bool {
     let area = area::load(content, area_id);
     let spawners = world.resource::<SpawnerEntries>();
     let now = time::uptime(world);
-    let residents = area.modules_in(chunk).iter().copied();
+    let residents = area.modules_in(chunk).into_iter();
     residents.chain(area.spawners_reaching(chunk)).any(|index| {
         let at = SpawnerAt(index);
         let respawn = match Keeper::of(content, area_id, at) {

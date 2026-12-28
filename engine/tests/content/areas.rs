@@ -465,8 +465,7 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
     let meadow = area::load(&content, area_id(&content, "meadow"));
     let on = meadow.whole(testkit::off());
     let lying: Vec<(Rect<Meters>, Meters, Meters, Meters)> = meadow
-        .fogs
-        .iter()
+        .fogs()
         .map(|laid| {
             let floor = laid.bank.floor(on.heights, on.liquid);
             (
@@ -537,7 +536,8 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
         let content = game()
             .area("meadow", &Map::open(16, 16), json!([place]))
             .load();
-        let fogs = &area::load(&content, area_id(&content, "meadow")).fogs;
+        let meadow = area::load(&content, area_id(&content, "meadow"));
+        let fogs: Vec<_> = meadow.fogs().collect();
         let foggy = |at: Pos<Meters>| fogs.iter().any(|laid| laid.bank.over.holds(at));
         assert_eq!(
             (fogs.len(), foggy(inside), foggy(notch)),

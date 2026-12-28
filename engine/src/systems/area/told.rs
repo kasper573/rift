@@ -2,8 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use super::enlivened::Enlivens;
 use super::group::Flattened;
 use super::scenery::expand::SceneryChunk;
+use super::soundscape::SoundingProp;
 use super::stood_things::{StoodObject, TakenGround};
 use super::{Area, AreaDef, Areas, UnderLaid, standing};
 use crate::core::content::{BuiltOfRows, Content, pieces_of};
@@ -73,10 +75,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         light,
         weather,
         air,
-        safe,
         regions,
-        fogs,
-        soundscapes,
         // Told by what they grow.
         stands: _,
         // What was grown lately, of what is told as grown.
@@ -97,7 +96,6 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         lit_by,
         light_origins,
         automatic,
-        sounding,
         door_leaves,
         acting,
         acting_origins,
@@ -113,16 +111,13 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         laid_faults,
         liquids_act,
         carvings,
-        // Where each of `laid_blocks` and `spawners` is found.
+        // Where each of `laid_blocks` is found.
         laid_block_index: _,
-        spawner_index: _,
-        strewn_reach,
         // Told by where they let a body walk.
         fields: _,
         walk_cap,
-        modules_by_chunk,
-        spawners,
-        populations,
+        // Told by what they bring: a key is only for as long as its scene is held.
+        modules: _,
         warps,
         parts,
     } = area;
@@ -175,7 +170,15 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
     let objects: Vec<_> = (parts.every::<StoodObject>().iter())
         .map(|(_, object)| &object.placed)
         .collect();
-    let modules: BTreeMap<_, _> = modules_by_chunk.iter().collect();
+    let safe: Vec<_> = area.safe_grounds(bounds).collect();
+    let fogs: Vec<_> = area.fogs().map(|fog| &fog.bank).collect();
+    let sounds: Vec<_> = area.soundscapes().collect();
+    let enlivened: Vec<_> = (parts.every::<Enlivens>().iter())
+        .map(|(by, brought)| (area.place_of(by.node), *brought))
+        .collect();
+    let sounding: Vec<_> = (parts.every::<SoundingProp>().iter())
+        .map(|(_, sounding)| &sounding.placed)
+        .collect();
     let steps = (underfoot, wading, deck_steps);
     // The area holds them by their ids, which each load hands out as it reads.
     let mut props: Vec<_> = prop_kinds.iter().map(|kind| format!("{kind:?}")).collect();
@@ -197,7 +200,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         ("safe", format!("{safe:?}")),
         ("regions", format!("{regions:?}")),
         ("fogs", format!("{fogs:?}")),
-        ("sounds", format!("{soundscapes:?}")),
+        ("sounds", format!("{sounds:?}")),
         ("stood", format!("{objects:?}")),
         ("clearing", strew_clearing.told()),
         ("rested on", snap_surfaces.told()),
@@ -219,10 +222,11 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         ("blocks", format!("{laid_blocks:?}")),
         ("faults", format!("{laid_faults:?}")),
         ("carvings", format!("{carvings:?}")),
-        ("footprints", format!("{footprints:?} {strewn_reach:?}")),
-        ("modules", format!("{modules:?}")),
-        ("spawners", format!("{spawners:?}")),
-        ("populations", format!("{populations:?}")),
+        (
+            "footprints",
+            format!("{footprints:?} {:?}", area.strewn_reach()),
+        ),
+        ("enlivened", format!("{enlivened:?}")),
         ("warps", format!("{warps:?}")),
     ]
 }

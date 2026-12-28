@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ui::egui;
@@ -31,8 +32,8 @@ use crate::systems::area::rain::{self, FallHeard};
 use crate::systems::area::render::SoundingObject;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
-use crate::systems::area::soundscape::{HeardAround, prop_zone};
-use crate::systems::area::{self, AreaId, AreaTag};
+use crate::systems::area::soundscape::{HEARD_ALIKE, HeardAround, prop_zone};
+use crate::systems::area::{self, Area, AreaId, AreaTag};
 use crate::systems::identity::GlobalId;
 use crate::systems::input::map::InputAction;
 use crate::systems::input::scope;
@@ -280,17 +281,18 @@ fn play_area_soundscape(
     else {
         return;
     };
-    let area = area::load(&content, area_id);
+    let area = area::shared(&content, area_id);
     let share = |when: Option<&SkyCondition>| sky.as_ref().map_or(1.0, |now| now.share(when));
     if let Some(at) = listener.0 {
-        let cell = (at.x.floor(), at.y.floor());
+        let cell = |at: f64| (at / HEARD_ALIKE.0).floor();
+        let cell = (cell(at.x), cell(at.y));
         let held = around
             .as_ref()
-            .is_some_and(|held| held.known && held.area == area_id && held.cell == cell);
+            .is_some_and(|held| held.known && Arc::ptr_eq(&held.area, area) && held.cell == cell);
         if !held {
             let heard = HeardAround::of(area, &content, at);
             *around = Some(HeardAt {
-                area: area_id,
+                area: area.clone(),
                 cell,
                 heard,
                 known: !area.missed_any(),
@@ -299,7 +301,7 @@ fn play_area_soundscape(
     }
     let nothing = HeardAround::default();
     let heard_around = (around.as_ref())
-        .filter(|held| held.area == area_id)
+        .filter(|held| Arc::ptr_eq(&held.area, area))
         .map_or(&nothing, |held| &held.heard);
     let mut zones = area::soundscape::zones(area, &content, heard_around, share);
     let objects = sounding.iter();
@@ -313,10 +315,10 @@ fn play_area_soundscape(
     }
 }
 
-/// The ground and the liquids heard round the listener, worked out again as the listener steps
-/// into another of the ground's metre cells, and until all the ground asked about is known.
+/// What is heard round the listener, worked out again as the listener steps into another cell of
+/// the ground, and until all the ground asked about is known.
 struct HeardAt {
-    area: AreaId,
+    area: Arc<Area>,
     cell: (f64, f64),
     known: bool,
     heard: HeardAround,

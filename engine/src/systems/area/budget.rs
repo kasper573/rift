@@ -10,7 +10,7 @@ use super::prop::MAX_PROPS;
 use super::recheck::Rechecked;
 use super::shaped::AreaBefore;
 use super::standing::Area;
-use super::{AreaId, Flattened, LaidModule, ModuleKey, StoodLight, recheck};
+use super::{AreaId, Flattened, LaidModule, StoodLight, recheck};
 use crate::core::content::{Content, FileHashes, RowCheck};
 use crate::core::derived;
 use crate::core::derived::DerivedKey;
@@ -100,14 +100,12 @@ fn count_budgets(
         };
         refuse(placed, over, "props", MAX_PROPS);
     }
-    let places: HashMap<ModuleKey, usize> = (area.parts.nodes().into_iter().zip(0..))
-        .map(|((module, _), place)| (module, place))
-        .collect();
     let mut lights = area.parts.every::<StoodLight>();
     lights.sort_by_key(|(_, lit)| lit.from);
     for (by, lit_by) in lights {
+        let by = area.place_of(by.node).expect("what shines is placed");
         refuse(
-            &modules[places[&by.node]],
+            &modules[by as usize],
             lit.add(lit_by.light.at),
             "lights",
             MAX_LIGHTS,

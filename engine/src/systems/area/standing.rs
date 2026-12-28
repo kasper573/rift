@@ -10,15 +10,14 @@ use super::carve::Carvings;
 use super::laid_scene::{self, AreaModules, LaidScene, ModuleKey};
 use super::shaped::{AreaBefore, Ground, UnderLaid, read_side_by_side};
 use super::sources::{build_area, region_defs};
-use super::stood_things::TakenGround;
+use super::stood_things::{StoodModule, TakenGround};
 use super::{
-    AreaId, AreaLight, AreaWalk, Flattened, LaidFog, LaidModule, LaidSoundscape, ObjectDef, Place,
-    PointLightDef, PropId, PropPlacement, SafeGround, SnapSurfaces, StrewClearing, TerrainId,
-    WalkLayer, WalksHeld, WeatherDef, said, scenery, storey, walk, warp,
+    AreaId, AreaLight, AreaWalk, Flattened, LaidModule, ObjectDef, Place, PointLightDef, PropId,
+    PropPlacement, SnapSurfaces, StrewClearing, TerrainId, WalkLayer, WalksHeld, WeatherDef, said,
+    scenery, storey, walk, warp,
 };
 use crate::core::aged::AgedHold;
 use crate::core::audio::playback::SfxId;
-use crate::core::chunk::Chunk;
 use crate::core::content::{Content, ContentProblem};
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{
@@ -37,9 +36,7 @@ use crate::systems::build::{BuiltPieces, DoorLeaf, LaidFault};
 use crate::systems::liquid::{Footing, LiquidDef, LiquidId};
 use crate::systems::movement::Bodies;
 use crate::systems::npc::NpcId;
-use crate::systems::population::ThickPopulation;
 use crate::systems::region::Regions;
-use crate::systems::spawner::Stocked;
 
 /// Ground can lean no further than upright.
 pub(super) const UPRIGHT: Degrees = Degrees(90.0);
@@ -397,13 +394,8 @@ pub struct Area {
     /// Its weather, with only the rain, snow and lightning its spells can bring.
     pub weather: WeatherDef,
     pub air: Option<Air>,
-    /// The ground of its places that are safe, which the wild keep out of.
-    pub safe: Vec<SafeGround>,
     /// The parts of it its makers named, as a tree.
     pub regions: Arc<Regions>,
-    pub fogs: Vec<LaidFog>,
-    /// The sounds its places carry, each over its place's ground.
-    pub soundscapes: Vec<LaidSoundscape>,
     /// What its terrains grow wherever they paint the ground, a chunk at a time as it is looked at.
     pub stands: Stands,
     /// What its stands grow on its ground in the chunks asked about lately.
@@ -442,8 +434,6 @@ pub struct Area {
     /// Each piece the area's modules worked out by themselves and laid, with the module that
     /// laid it, by its place among the placed modules.
     pub automatic: Vec<(u32, LaidAutomatic)>,
-    /// The props standing in it whose kinds are heard round them.
-    pub sounding: Vec<PropPlacement>,
     /// The doors bodies go through, by their place among the prop sources.
     pub door_leaves: Arc<HashMap<u32, DoorLeaf>>,
     /// The props, placed and scattered, that act of their own accord, playing vfx or sending
@@ -476,21 +466,11 @@ pub struct Area {
     pub(super) liquids_act: bool,
     /// The walls the gates set into them cut, in their models and on the ground.
     pub carvings: Arc<Carvings>,
-    /// The farthest a scattered prop's footprint reaches from where it stands.
-    pub(super) strewn_reach: Meters,
     pub(super) fields: walk::WalkFields,
     /// How long a walk the game lets one be, at the most.
     pub(super) walk_cap: Meters,
-    /// The objects and residents of its scene by the chunk they are anchored in, as indices among
-    /// its placed modules.
-    pub(super) modules_by_chunk: HashMap<Chunk, Vec<u32>>,
-    /// What its scene keeps stocked by a count, its spawners and the populations it lays so,
-    /// each by its place among the placed modules, in their order, and where each is found among
-    /// them by the ground it stocks.
-    pub(super) spawners: Vec<(u32, Stocked)>,
-    pub(super) spawner_index: SpatialIndex,
-    /// The populations its scene lays by their thickness, in their order among its modules.
-    pub(super) populations: Vec<ThickPopulation>,
+    /// Its placed modules, in their order.
+    pub(super) modules: Vec<ModuleKey>,
     /// Its warps, as its scripts say once the game has loaded.
     pub warps: Vec<warp::WarpObject>,
     /// All of it that is worked out a module at a time.
@@ -571,10 +551,6 @@ impl Area {
             })
     }
 
-    pub fn safe(&self, at: Pos<Meters>) -> bool {
-        self.safe.iter().any(|ground| ground.holds(at))
-    }
-
     /// Where everyone walks on the area's ground.
     pub fn walk(&self) -> AreaWalk<'_> {
         self.walk_for(false, false)
@@ -626,7 +602,9 @@ impl Area {
     /// at an edit of it reads all of that, however little the edit changed.
     pub fn hold_under_laid(&self) -> AgedHold {
         let mut held = AgedHold::default();
-        for rect in self.prop_sources.iter().flat_map(super::laid::stretches) {
+        let modules = self.parts.every::<StoodModule>().into_iter();
+        let laid = modules.map(|(_, stood)| &stood.module.stands.module);
+        for rect in laid.flat_map(super::laid::stretches) {
             held = held
                 .and(self.heights.hold(rect))
                 .and(self.liquid.hold(rect));
@@ -644,14 +622,6 @@ impl Area {
             .and_then(|source| self.prop_housing.get(source as usize))
             .copied()
             .unwrap_or(Housed::NOWHERE)
-    }
-
-    /// The props placed one by one in the area's scene.
-    pub fn placed_props(&self) -> impl Iterator<Item = &PropPlacement> {
-        self.prop_sources.iter().filter_map(|module| match module {
-            LaidModule::Prop(prop) => Some(prop),
-            _ => None,
-        })
     }
 
     /// The props standing within `rect`, placed and scattered, in the order of the modules
@@ -686,7 +656,7 @@ impl Area {
     /// The footprints of the props, placed and scattered, and of those the area's objects stand
     /// as, that reach into `rect`; some may lie a little outside it.
     pub fn footprints_within(&self, rect: Rect<Meters>) -> Vec<Obstacle> {
-        let reach = self.strewn_reach.0;
+        let reach = self.strewn_reach().0;
         let scattered = self
             .strewn_within(rect.inflate(reach, reach))
             .into_iter()
@@ -748,59 +718,6 @@ impl Area {
             .into_iter()
             .filter(move |(_, _, placed)| rect.contains(placed.at))
             .map(|(source, _, placed)| (source, placed))
-    }
-
-    /// The objects and residents of the area's scene anchored in `chunk`, as indices among its
-    /// placed modules: what comes to life as the chunk comes to be held.
-    pub fn modules_in(&self, chunk: Chunk) -> &[u32] {
-        self.modules_by_chunk.get(&chunk).map_or(&[], Vec::as_slice)
-    }
-
-    /// The spawners of the area's scene that spawn on ground of `chunk`, as indices among its
-    /// placed modules, in their order in the scene.
-    pub fn spawners_reaching(&self, chunk: Chunk) -> Vec<u32> {
-        let ground = chunk.rect();
-        let mut reaching: Vec<u32> = self
-            .spawner_index
-            .within(ground)
-            .map(|found| &self.spawners[found])
-            .filter(|(_, stocked)| chunk.share_of(stocked.ground.bounds) > 0.0)
-            .map(|(index, _)| *index)
-            .collect();
-        reaching.sort_unstable();
-        reaching
-    }
-
-    /// What the `module`th of the area's placed modules keeps stocked by a count, where it
-    /// keeps anything so: a spawner, or a population laid as a counted patch.
-    pub fn stocked(&self, module: u32) -> Option<&Stocked> {
-        let at = self
-            .spawners
-            .binary_search_by_key(&module, |(index, _)| *index)
-            .ok()?;
-        Some(&self.spawners[at].1)
-    }
-
-    /// Everything the area's scene keeps stocked by a count, each with its place among the
-    /// placed modules, in their order.
-    pub fn all_stocked(&self) -> impl Iterator<Item = (u32, &Stocked)> {
-        self.spawners
-            .iter()
-            .map(|(module, stocked)| (*module, stocked))
-    }
-
-    /// The populations the area's scene lays by their thickness.
-    pub fn thick_populations(&self) -> impl Iterator<Item = &ThickPopulation> + '_ {
-        self.populations.iter()
-    }
-
-    /// The population the `module`th of the area's placed modules lays by its thickness.
-    pub fn thick_population(&self, module: u32) -> Option<&ThickPopulation> {
-        let at = self
-            .populations
-            .binary_search_by_key(&module, |laid| laid.module)
-            .ok()?;
-        Some(&self.populations[at])
     }
 
     /// How much of the ground within `reach` of `at` each of the area's terrains covers, 0 none

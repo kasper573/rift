@@ -5,7 +5,7 @@ use engine::core::math::Pos;
 use engine::core::units::{GroundCell, MeterSize, Meters};
 use engine::core::work::wait_for;
 use engine::systems::area::automatic::AutomaticPiece;
-use engine::systems::area::{self, Area, AreaDef, LaidModule, SnapSurfaces};
+use engine::systems::area::{self, Area, AreaDef, PropSource, SnapSurfaces};
 use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, POND, TURF, box_footprint, box_glb, path};
 
@@ -283,12 +283,11 @@ fn a_wall_stands_along_its_line_and_stops_whom_its_kind_says() {
     );
 
     let piece = path("prop", "rail");
-    let pieces: Vec<u32> = yard
-        .prop_sources
-        .iter()
-        .enumerate()
-        .filter(|(_, source)| matches!(source, LaidModule::Prop(placed) if placed.prop.path(&content) == piece))
-        .map(|(source, _)| source as u32)
+    let pieces: Vec<_> = (yard.parts.every::<PropSource>().into_iter())
+        .filter(|(_, source)| {
+            (source.placed()).is_some_and(|prop| prop.prop.path(&content) == piece)
+        })
+        .map(|(by, _)| by)
         .collect();
     assert_eq!(
         pieces.len(),
@@ -298,7 +297,7 @@ fn a_wall_stands_along_its_line_and_stops_whom_its_kind_says() {
     assert_eq!(
         pieces
             .iter()
-            .filter(|source| yard.carvings.cut_of(**source).is_some())
+            .filter(|source| yard.openings_in(**source).is_some())
             .count(),
         1,
         "and the last of them is cut to the metre left"

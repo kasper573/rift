@@ -356,11 +356,9 @@ impl LivedGround {
     }
 }
 
-/// A population as an area lays it by its thickness: its module's place among the area's, and
-/// the ground laid for it.
+/// A population as an area lays it by its thickness, and the ground laid for it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThickPopulation {
-    pub module: u32,
     pub population: Population,
     pub ground: LivedGround,
 }
@@ -429,8 +427,8 @@ pub fn ground_of(content: &Content, area_id: AreaId, chunk: Chunk, off: &OffFram
     };
     let mut looked: Vec<(Rect<Meters>, u32, Vec<Look>)> = Vec::new();
     let offered = area
-        .thick_populations()
-        .filter_map(|laid| {
+        .thick_populations(chunk_ground)
+        .filter_map(|(lives, laid)| {
             let ground = laid.ground.bounds.intersection(&chunk_ground)?;
             let across = laid.ground.looks();
             let looks = match looked
@@ -449,7 +447,7 @@ pub fn ground_of(content: &Content, area_id: AreaId, chunk: Chunk, off: &OffFram
                 .filter(|look| population.lives_at(on, &laid.ground, look.at, look.terrain))
                 .count();
             (lived > 0).then_some(Offered {
-                lives: laid.module,
+                lives,
                 ground,
                 share: lived as f32 / looks.len() as f32,
             })

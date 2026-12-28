@@ -97,6 +97,11 @@ impl Carved {
         (!openings.is_empty()).then_some(Carved { openings, traces })
     }
 
+    /// What its model is cut by, in its own space.
+    pub fn openings(&self) -> &[Opening] {
+        &self.openings
+    }
+
     /// The wall cut by `opening` too.
     pub fn cut_by(mut self, opening: Opening) -> Carved {
         self.openings.push(opening);
