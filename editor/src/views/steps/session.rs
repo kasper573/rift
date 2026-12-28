@@ -81,6 +81,10 @@ impl StepsViews {
         self.asked.as_ref().is_some_and(|asked| asked.of == *owner)
     }
 
+    pub(crate) fn forget_asked(&mut self) {
+        self.asked = None;
+    }
+
     pub fn close(&mut self) {
         self.run = None;
         self.setups.clear();

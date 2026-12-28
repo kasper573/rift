@@ -2,11 +2,13 @@
 //! a time and from the top again, with nothing written by it.
 
 use editor::app::Editor;
+use editor::project::ContentEdit;
 use editor::shown::{self, ShownPlayer, ShownScript};
 use editor::views::npc;
+use engine::core::content::fields_file;
 use engine::systems::input::map::{InputAction, InputBinding, InputMap};
 use serde_json::json;
-use testkit::{Game, leads, path, script};
+use testkit::{Game, box_footprint, leads, path, script};
 use ui::egui::{self, Key, Modifiers};
 
 use crate::support::{self, Drawn, Frames};
@@ -225,6 +227,44 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_node_by_node_and_writes_nothin
         support::bytes_under(&folder) == before,
         "a play writes nothing"
     );
+}
+
+/// A play asked for while the area it is in is yet to stand as an edit has it begins once it does.
+#[test]
+fn a_play_asked_for_right_after_an_edit_begins_once_the_area_stands_with_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let talks = json!({ "script": script(json!({
+        "talk": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "one" } },
+        "one": { "dialogue": { "text": "One." } },
+    })) });
+    let game = support::game_from(Game::new())
+        .npc("bram", 8.0, talks)
+        .prop("crate", box_footprint(1.0, 1.0))
+        .edit_scene(support::AREA, |scene| {
+            let stands =
+                json!({ "type": "thing", "prop": path("prop", "crate"), "at": { "x": 3.0, "y": 3.0 } });
+            scene.as_array_mut().expect("nodes").push(stands);
+        });
+    let mut editor = support::open(game, &scratch);
+    let mut played = Played::of(&mut editor, path("npc", "bram"));
+    let mut edit = ContentEdit::new("Widen it");
+    let files = support::files(&mut editor).clone();
+    edit.update_json(&files, &fields_file(&path("prop", "crate")), |fields| {
+        fields["footprint"] = box_footprint(2.0, 2.0);
+        Some(())
+    })
+    .expect("its fields are there");
+    editor.try_apply(edit).expect("it reads");
+    played.run(&mut editor, support::key(Key::F8, Modifiers::NONE));
+    played.run(&mut editor, Vec::new());
+    assert_eq!(played.buttons()[0], "Stop", "it is on its way");
+    assert_eq!(played.said(), None, "the area is yet to stand");
+    support::come(&editor.work.clone(), "the play", || {
+        editor.poll_project();
+        played.run(&mut editor, Vec::new());
+        played.said().is_some().then_some(())
+    });
+    assert_eq!(played.said(), Some(("bram", "One.", vec![])));
 }
 
 /// Nobody can talk with someone hostile in the game, so the play of such a talk says that rather

@@ -247,22 +247,20 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
             .unwrap_or_default();
     }
     let pass = ui.ctx().cumulative_pass_nr();
-    let ready = editor
-        .project
-        .as_ref()
-        .is_some_and(|project| !project.loading() && !project.following());
+    let ready = editor.views.steps.asked_of(owner) && is_ready(editor, owner);
     let asked = editor.views.steps.take_asked(owner, pass, ready);
+    let run = editor.views.steps.run_of(owner);
+    let playing = run.is_some_and(StepsRun::plays);
+    let starting = editor.views.steps.asked_of(owner) && !playing;
     if editor.views.steps.asked_of(owner) {
         ui.ctx().request_repaint();
     }
-    let run = editor.views.steps.run_of(owner);
-    let playing = run.is_some_and(StepsRun::plays);
     let choosing = run.is_some_and(StepsRun::choosing);
     let mut ask = None;
     ui.add_enabled_ui(!events.is_empty(), |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let (mark, word) = if playing {
+            let (mark, word) = if playing || starting {
                 (Mark::Stop, "Stop")
             } else {
                 (Mark::Play, "Play")
@@ -288,8 +286,10 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
         });
     });
     ui.add_space(4.0);
-    if let Some(ask) = ask {
-        editor.views.steps.ask(owner, ask, pass);
+    match ask {
+        Some(PlayAsk::PlayOrStop) if starting => editor.views.steps.forget_asked(),
+        Some(ask) => editor.views.steps.ask(owner, ask, pass),
+        None => {}
     }
     match asked {
         Some(PlayAsk::PlayOrStop) if playing => editor.views.steps.run = None,
@@ -307,6 +307,7 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
         None if events.is_empty() => {
             "Nothing here answers anything yet, so there is nothing to play.".to_owned()
         }
+        None if starting => "Starting".to_owned(),
         None => String::new(),
         Some(run) => {
             if run.goes_on_alone() {
@@ -908,6 +909,17 @@ fn play_word(standing: QuestStanding) -> &'static str {
         QuestStanding::Completed => "done",
         QuestStanding::Failed => "failed",
     }
+}
+
+/// Whether the game in hand is what the files make it, the area `owner` plays in with it.
+fn is_ready(editor: &Editor, owner: &RunOwner) -> bool {
+    let Some(project) = editor.project.as_ref() else {
+        return false;
+    };
+    let stands = |content: &Content| {
+        area_for(content, owner).is_none_or(|(area, _)| !area::is_behind(content, area))
+    };
+    !project.loading() && !project.following() && project.content.as_ref().is_none_or(stands)
 }
 
 /// Plays `owner` from its start as `setup` has it, a step at a time when `stepped`.
