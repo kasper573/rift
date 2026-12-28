@@ -11,10 +11,11 @@ use bevy::tasks::futures::check_ready;
 use engine::core::work::{
     OffFrame, ProbeWork, Work, WorkKind, WorkPlugin, WorkStep, WorkUnderWay, off_frame, wait_for,
 };
-use engine::core::{jobs, par};
+use engine::core::{jobs, par, work};
 
 static READING: WorkKind = WorkKind::new("Reading", WorkStep::Loading);
 static STANDING: WorkKind = WorkKind::new("Standing", WorkStep::Standing);
+static BETTERING: WorkKind = WorkKind::new("Bettering", WorkStep::Refining);
 
 fn told(app: &App) -> Vec<(String, u32)> {
     let told: Vec<ProbeWork> = app.world().resource::<WorkUnderWay>().told();
@@ -119,6 +120,40 @@ fn work_on_a_pool_is_refused_a_wait_for_other_work() {
     let handing_out = work.clone();
     let on_its_own = work.thread(&STANDING, move |_| refused(&handing_out));
     assert!(!on_its_own.join().expect("it ends"));
+}
+
+/// What betters a view never goes ahead of what a view still lacks: handed over first, it begins
+/// only once all of that has begun.
+#[test]
+fn what_a_view_lacks_begins_before_what_betters_it() {
+    let work = Work::default();
+    let (begin, begun) = mpsc::channel();
+    let busy: Vec<_> = (0..work::threads())
+        .map(|_| {
+            let (end, ended) = mpsc::channel::<()>();
+            let begin = begin.clone();
+            let task = work.spawn(&STANDING, async move {
+                let _ = begin.send("busy");
+                let _ = ended.recv();
+            });
+            (end, task)
+        })
+        .collect();
+    assert!(begun.iter().take(busy.len()).all(|name| name == "busy"));
+    let tells = |name| {
+        let begin = begin.clone();
+        async move {
+            let _ = begin.send(name);
+        }
+    };
+    let bettering = work.refine(&BETTERING, tells("bettering"));
+    let lacking = [(); 3].map(|()| work.spawn(&STANDING, tells("lacking")));
+    let mut busy = busy.into_iter();
+    drop(busy.next());
+    let order: Vec<&str> = begun.iter().take(1 + lacking.len()).collect();
+    assert_eq!(order, ["lacking", "lacking", "lacking", "bettering"]);
+    drop(busy);
+    bettering.wait();
 }
 
 /// What is made once is made by whoever asks for it, though a pass within the making has its thread

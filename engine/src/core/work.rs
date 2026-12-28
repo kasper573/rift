@@ -13,13 +13,13 @@
 //! What is too heavy for any frame says so by taking an [`OffFrame`].
 
 use std::cell::Cell;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll, Waker, ready};
 
 use bevy::asset::{AssetPath, AssetServer, LoadBuilder};
 use bevy::prelude::*;
@@ -197,19 +197,20 @@ impl Work {
         kind: &'static WorkKind,
         work: impl Future<Output = T> + Send + 'static,
     ) -> WorkTask<T> {
-        self.counted(waited_on(), kind, work)
+        self.counted(waited_on(), kind, Some(GoesFirst::handed()), work)
     }
 
     /// Hands `work` of `kind`, which betters what a view shows already, to the threads for work
-    /// the frames wait on, a few of them at most at once: the rest are left to what a view still
-    /// lacks, which never queues behind more of it than that.
+    /// the frames wait on. It begins only while nothing a view still lacks waits for a thread, and
+    /// takes a few of them at most at once, so what comes to be lacking meanwhile finds the rest.
     pub fn refine<T: Send + 'static>(
         &self,
         kind: &'static WorkKind,
         work: impl Future<Output = T> + Send + 'static,
     ) -> WorkTask<T> {
-        self.spawn(kind, async move {
+        self.counted(waited_on(), kind, None, async move {
             let _turn = refining_turns().acquire().await;
+            nothing_waits().await;
             work.await
         })
     }
@@ -221,7 +222,7 @@ impl Work {
         kind: &'static WorkKind,
         work: impl Future<Output = T> + Send + 'static,
     ) -> WorkTask<T> {
-        self.counted(IoTaskPool::get(), kind, work)
+        self.counted(IoTaskPool::get(), kind, None, work)
     }
 
     /// Hands `work` of `kind` to the thread behind the view, which runs at the lowest priority:
@@ -243,7 +244,7 @@ impl Work {
                 })
                 .build()
         });
-        self.counted(pool, kind, work)
+        self.counted(pool, kind, None, work)
     }
 
     /// Runs `work` of `kind` on a thread of its own, for work that blocks as a pool's must not: work
@@ -341,6 +342,7 @@ impl Work {
         &self,
         pool: &TaskPool,
         kind: &'static WorkKind,
+        goes_first: Option<GoesFirst>,
         work: impl Future<Output = T> + Send + 'static,
     ) -> WorkTask<T> {
         let guard = self.begin(kind);
@@ -349,6 +351,7 @@ impl Work {
         let held = self.held_back(kind);
         let task = pool.spawn(async move {
             let _guard = guard;
+            drop(goes_first);
             if let Some(held) = held {
                 let _ = held.recv().await;
             }
@@ -622,6 +625,52 @@ fn waited_on() -> &'static TaskPool {
         let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
         work_pool((threads / 4).clamp(1, 4))
     })
+}
+
+/// One piece of work that refining work lets go first, for as long as it waits for a thread.
+struct GoesFirst;
+
+/// How many pieces of work go first, and the refining work that waits for there to be none.
+struct Waiting {
+    first: u32,
+    refining: Vec<Waker>,
+}
+
+static WAITING: Mutex<Waiting> = Mutex::new(Waiting {
+    first: 0,
+    refining: Vec::new(),
+});
+
+impl GoesFirst {
+    fn handed() -> GoesFirst {
+        lock(&WAITING).first += 1;
+        GoesFirst
+    }
+}
+
+impl Drop for GoesFirst {
+    fn drop(&mut self) {
+        let mut waiting = lock(&WAITING);
+        waiting.first -= 1;
+        if waiting.first == 0 {
+            let refining = std::mem::take(&mut waiting.refining);
+            drop(waiting);
+            refining.into_iter().for_each(Waker::wake);
+        }
+    }
+}
+
+/// Ends once no work that goes before refining waits for a thread.
+async fn nothing_waits() {
+    poll_fn(|cx| {
+        let mut waiting = lock(&WAITING);
+        if waiting.first == 0 {
+            return Poll::Ready(());
+        }
+        waiting.refining.push(cx.waker().clone());
+        Poll::Pending
+    })
+    .await
 }
 
 fn refining_turns() -> &'static async_lock::Semaphore {
