@@ -67,12 +67,11 @@ use super::material::MaterialDef;
 use super::prop::{PropDef, PropId, PropLight};
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
+use super::snap::RestedOn;
 use super::stand::GrownLately;
 use super::stood_things::{CutSource, PropSource, StoodHouse, StoodLight, StoodPiece};
 use super::terrain::TerrainId;
-use super::{
-    Area, AreaLight, LaidFog, PlayedGround, SnapSurfaces, Weather, WeatherDef, Wind, tile_alike,
-};
+use super::{Area, AreaLight, LaidFog, PlayedGround, Weather, WeatherDef, Wind, tile_alike};
 use crate::core::aged::AgedHold;
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHashes};
@@ -849,7 +848,7 @@ impl Restand {
         let grown = grows_otherwise.then(|| size.bounds());
         let resting = Resting::of(content, area);
         let decks = change.apart::<StoodUpon>();
-        let floors = change.apart::<SnapSurfaces>();
+        let floors = change.places::<RestedOn>();
         let mut touched = sourced;
         touched.extend(change.places::<StoodPiece>());
         touched.extend(

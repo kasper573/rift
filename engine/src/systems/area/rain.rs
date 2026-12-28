@@ -17,7 +17,7 @@ use super::prop::PropId;
 use super::scenery::expand::{ChunkSpan, SceneryChunk, sourced_props_within};
 use super::soundscape;
 use super::weather::{Courses, FallSound, ServerSky, ThunderHeard};
-use super::{Area, AreaId, Rainfall, SnapSurfaces, Snowfall, Weather, WeatherRegion};
+use super::{Area, AreaId, Rainfall, Snowfall, Weather, WeatherRegion};
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{self, PlaySfx, SfxPlace};
 use crate::core::audio::soundscape::{
@@ -696,10 +696,7 @@ impl Shelters {
             .filter_map(|placed| {
                 let model = self.kinds.get(&placed.prop)?;
                 Some(Sheltering {
-                    stance: area
-                        .parts
-                        .field::<SnapSurfaces>()
-                        .stand((on.heights, on.liquid), placed),
+                    stance: (area.snap_surfaces()).stand((on.heights, on.liquid), placed),
                     low: model.low,
                     high: model.high,
                     top: model.top.clone(),

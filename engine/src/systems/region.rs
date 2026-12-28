@@ -297,7 +297,7 @@ enum Step<'a> {
 }
 
 /// An area's regions as a tree, each with its border ready to ask what lies in it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Regions {
     regions: Vec<Shaped>,
     roots: Vec<RegionId>,
@@ -307,7 +307,7 @@ pub struct Regions {
 
 /// A stretch of the borders of one depth of regions, between the points where three or more
 /// borders meet or where the regions it parts change: drawn once, however many regions it bounds.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BorderStretch {
     pub points: Vec<Pos<Meters>>,
     /// The regions of its depth it bounds: one along the edge of their parent or the area, two
@@ -316,7 +316,7 @@ pub struct BorderStretch {
     pub bounds: Rect<Meters>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Shaped {
     name: String,
     within: Option<RegionId>,

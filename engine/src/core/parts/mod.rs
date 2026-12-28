@@ -70,13 +70,27 @@ pub trait ScenePart<S: PartScene>: PartialEq + Send + Sync + Sized + 'static {
 }
 
 /// Something asked for by place that is worked out of parts as one, such as a ground they shape.
-pub trait SceneField<S: PartScene>: Send + Sync + Sized + 'static {
+///
+/// Its equality is derived, as a part's is, so that [`SceneField::apart`] can be held against it: a field
+/// that holds something else tells where. What it needs tell nobody it holds as [`Untold`].
+pub trait SceneField<S: PartScene>: PartialEq + Send + Sync + Sized + 'static {
     /// The field now: `before`, laid again where [`Laying::changed`] says, or laid whole where
     /// nothing is before it.
     fn after(before: Option<&Self>, laying: &Laying<S>) -> Self;
 
     /// Where the field reads otherwise than `was`.
     fn apart(&self, was: &Self) -> Vec<Rect<Meters>>;
+}
+
+/// Something a field holds that tells nothing the rest of the field doesn't: worked out of the rest, or
+/// what the rest was worked out of.
+#[derive(Clone, Debug, Default)]
+pub struct Untold<T>(pub T);
+
+impl<T> PartialEq for Untold<T> {
+    fn eq(&self, _: &Untold<T>) -> bool {
+        true
+    }
 }
 
 /// Something of the scene as a whole. Whoever asked for it is made again when it is another value,

@@ -92,7 +92,7 @@ use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{
     self, AreaBuilding, AreaId, AreaModule, AreaModuleKind, InHand, LaidModule, Picture, Pictured,
-    SnapSurfaces, Weather,
+    Weather,
 };
 use engine::systems::npc::{NpcDef, NpcId, absence};
 use engine::systems::population::{Population, SpawnShare, Spawns};
@@ -1475,7 +1475,7 @@ fn stand_spot(
     let stand = |npc, at, facing, pose| standing(frame, npc, at, facing, pose);
     let stand_prop = |placed: PropPlacement| Ghost {
         prop: placed.prop,
-        place: (area.parts.field::<SnapSurfaces>())
+        place: (area.snap_surfaces().for_props_of(content))
             .stand((area.heights.at_hand(), area.liquid.at_hand()), &placed),
     };
     let rig = |standing: Option<Standing>| {

@@ -15,12 +15,13 @@ use crate::core::aged::Kept;
 use crate::core::ground::{AirWarmth, GroundHeight, LaidGround, LiquidLevel, MadeTerrains};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{
-    Asking, Laying, LazyPart, PartKey, SceneField, SceneList, ScenePart, SceneSetting,
+    Asking, Laying, LazyPart, PartKey, SceneField, SceneList, ScenePart, SceneSetting, Untold,
 };
 use crate::core::units::{Bytes, MeterSize, Meters};
 use crate::core::work::OffFrame;
 
 /// The ground an area's terrains grow on, as it is played.
+#[derive(PartialEq)]
 pub(super) struct GrownUpon {
     size: Size<Meters>,
     paint: Lying<u8>,
@@ -28,8 +29,9 @@ pub(super) struct GrownUpon {
     liquid: Lying<LiquidLevel>,
     warmth: Lying<AirWarmth>,
     made: MadeTerrains,
-    /// The places it leaves out the prop it grows nearest each.
-    pub skips: Vec<Pos<Meters>>,
+    /// The places it leaves out the prop it grows nearest each. Which props those are, what is cleared
+    /// tells.
+    pub skips: Untold<Vec<Pos<Meters>>>,
 }
 
 /// A prop a patch strews.
@@ -98,7 +100,7 @@ impl GrownUpon {
     ) -> Vec<Pos<Meters>> {
         let ground = self.size.bounds();
         let reach = automatic::SKIP_REACH.0;
-        let chunks = self.skips.iter().flat_map(|&skip| {
+        let chunks = self.skips.0.iter().flat_map(|&skip| {
             let around = Rect::new(skip, Size::zero()).inflate(reach, reach);
             SceneryChunk::within(ground, around).iter()
         });
@@ -109,7 +111,7 @@ impl GrownUpon {
             .into_iter()
             .flat_map(|chunk| stands.props_in((self.laid(), off), clearing, ground, chunk));
         let grown: Vec<Pos<Meters>> = grown.map(|grown| grown.placed.at).collect();
-        automatic::nearest_pieces(&self.skips, grown.iter().copied())
+        automatic::nearest_pieces(&self.skips.0, grown.iter().copied())
             .into_iter()
             .map(|index| grown[index])
             .collect()
@@ -127,7 +129,7 @@ impl SceneField<AreaModules> for GrownUpon {
             liquid: Lying::of(&ground.liquid, given),
             warmth: Lying::of(&ground.warmth, given),
             made: ground.made_terrains.clone(),
-            skips: ground.left_out.clone(),
+            skips: Untold(ground.left_out.clone()),
         }
     }
 

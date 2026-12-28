@@ -414,6 +414,7 @@ impl ModuleRule for RegionsApart {
 }
 
 /// The warps of the area, in the order of its scene.
+#[derive(PartialEq)]
 pub(super) struct StoodWarps(Arc<[(ModuleKey, WarpObject)]>);
 
 impl StoodWarps {

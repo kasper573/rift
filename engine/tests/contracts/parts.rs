@@ -68,6 +68,7 @@ impl ScenePart<Garden> for Glow {
 }
 
 /// How much light lies over every eighth metre each way.
+#[derive(PartialEq)]
 struct Light(BTreeMap<(i32, i32), usize>);
 
 impl SceneField<Garden> for Light {
@@ -195,6 +196,10 @@ impl ScenePart<Garden> for Dazzles {
         let Corner(lights) = *asking.at::<Corner>(cell_of(lantern.at));
         Vec::from_iter((lights > MOST_LIGHTS).then_some(Dazzles(lights)))
     }
+
+    fn tally(&self, tally: &mut PartTally) {
+        tally.add(self.0);
+    }
 }
 
 static KINDS: LazyLock<PartKinds<Garden>> = LazyLock::new(|| {
@@ -245,6 +250,8 @@ struct Tended {
     dim: bool,
     stands: PartSet<Garden>,
     judged: PartSet<Garden>,
+    /// Stood to be seen and to be judged by turns, each from the other.
+    by_turns: (StoodTo, PartSet<Garden>),
 }
 
 #[derive(Clone, Copy)]
@@ -272,6 +279,7 @@ impl Tended {
             lanterns,
             makes,
             dim: false,
+            by_turns: (StoodTo::BeJudged, judged.clone()),
             stands,
             judged,
         }
@@ -308,6 +316,12 @@ impl Tended {
         let with = (&self.makes[..], self.dim);
         self.judged = stood(StoodTo::BeJudged, Some(&self.judged), edits(), with);
         self.stands = stood(StoodTo::BeSeen, Some(&self.stands), edits(), with);
+        let (to, last) = &self.by_turns;
+        let to = match to {
+            StoodTo::BeSeen => StoodTo::BeJudged,
+            StoodTo::BeJudged => StoodTo::BeSeen,
+        };
+        self.by_turns = (to, stood(to, Some(last), edits(), with));
     }
 }
 
@@ -400,7 +414,8 @@ fn told(stands: &PartSet<Garden>) -> impl PartialEq + std::fmt::Debug + use<> {
 }
 
 fn broken(judged: &PartSet<Garden>) -> String {
-    format!("{:?}", judged.every::<Dazzles>())
+    let dazzling: Vec<&usize> = judged.summed().collect();
+    format!("{:?} {dazzling:?}", judged.every::<Dazzles>())
 }
 
 /// What the last act on a garden had each kind do, whatever the garden holds beside it. Not the
@@ -445,13 +460,20 @@ fn parts_follow_every_edit_at_the_cost_of_the_edit() {
                 told(&tended.stands);
                 told(&tended.judged);
             }
+            let was = garden.stands.clone();
             garden.tend(act);
             beside_more.tend(act);
+            assert!(garden.stands.untold_since(&was).is_empty());
             let seen = garden.opened_anew(StoodTo::BeSeen);
             assert_eq!(told(&garden.stands), told(&seen));
             let judged = garden.opened_anew(StoodTo::BeJudged);
             assert_eq!(told(&garden.judged), told(&judged));
             assert_eq!(broken(&garden.judged), broken(&judged));
+            let (to, last) = &garden.by_turns;
+            assert_eq!(told(last), told(&seen));
+            if let StoodTo::BeJudged = to {
+                assert_eq!(broken(last), broken(&judged));
+            }
             if !matches!(act, Act::Dim(_)) {
                 assert_eq!(done(&garden.stands), done(&beside_more.stands));
                 assert_eq!(done(&garden.judged), done(&beside_more.judged));
@@ -521,6 +543,57 @@ fn what_was_asked_in_vain_is_made_again_when_the_answer_comes() {
         (alone, garden.stands.brought::<Sight>(1)[0].lit_by.clone()),
         (vec![], vec![2])
     );
+}
+
+/// How much a lantern burns, which lies nowhere.
+#[derive(PartialEq)]
+struct Burns(f64);
+
+impl ScenePart<Garden> for Burns {
+    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden>) -> Vec<Burns> {
+        vec![Burns(lantern.make.get(asking.content()).reach)]
+    }
+}
+
+/// How thick the smoke of all the lanterns lies over the garden.
+#[derive(PartialEq)]
+struct Smoke(f64);
+
+impl SceneField<Garden> for Smoke {
+    fn after(before: Option<&Smoke>, laying: &Laying<Garden>) -> Smoke {
+        if let Some(before) = before.filter(|_| laying.changed().is_empty()) {
+            return Smoke(before.0);
+        }
+        let burn = laying.every::<Burns>().into_iter();
+        Smoke(burn.map(|(_, burns)| burns.0).sum())
+    }
+
+    fn apart(&self, was: &Smoke) -> Vec<Rect<Meters>> {
+        let over = around(Pos::origin(), SPREAD);
+        Vec::from_iter((self.0 != was.0).then_some(over))
+    }
+}
+
+/// A field that says it stands as it did where nothing changed on the ground is laid whole again all the
+/// same once a part it read that lies nowhere is another.
+#[test]
+fn a_field_follows_what_it_read_that_lies_nowhere() {
+    static SMOKING: LazyLock<PartKinds<Garden>> =
+        LazyLock::new(|| PartKinds::default().part::<Burns>().field::<Smoke>());
+    let mut hung = Hung::new();
+    let mut last: Option<PartSet<Garden>> = None;
+    for (key, reach) in [(1, 3.0), (2, 4.0)] {
+        let at = Pos::origin();
+        let make = ContentId::new(0);
+        let lantern = Arc::new(Lantern { at, make });
+        hung.insert(key, (SceneRank(u64::from(key), 0), lantern));
+        let content = holding(&[Arc::new(Make { reach })]);
+        let handed = (&content, Arc::new(false));
+        let edits = all_of(&hung);
+        let stands = PartSet::standing(&SMOKING, last.as_ref(), edits, handed, testkit::off());
+        assert_eq!(stands.field::<Smoke>().0, reach * hung.len() as f64);
+        last = Some(stands);
+    }
 }
 
 /// However many edits lie between two standings, what is told of the change is what differs.

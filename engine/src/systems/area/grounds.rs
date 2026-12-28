@@ -96,6 +96,13 @@ impl Lying<u8> {
     }
 }
 
+// Tile by tile, as it is told.
+impl<T: GroundValue> PartialEq for Lying<T> {
+    fn eq(&self, other: &Lying<T>) -> bool {
+        self.apart(other).is_empty()
+    }
+}
+
 impl<T: GroundValue> Deref for Lying<T> {
     type Target = GroundGrid<T>;
 
@@ -107,6 +114,7 @@ impl<T: GroundValue> Deref for Lying<T> {
 macro_rules! ground_field {
     ($(#[$doc:meta])* $name:ident: $value:ty = $of:expr) => {
         $(#[$doc])*
+        #[derive(PartialEq)]
         pub(super) struct $name(Lying<$value>);
 
         impl SceneField<AreaModules> for $name {
@@ -168,6 +176,13 @@ impl PlayedLiquidMap {
     }
 }
 
+// How high the liquid lies is told by itself.
+impl PartialEq for PlayedLiquidMap {
+    fn eq(&self, other: &PlayedLiquidMap) -> bool {
+        self.apart(other).is_empty()
+    }
+}
+
 impl SceneField<AreaModules> for PlayedLiquidMap {
     fn after(_: Option<&PlayedLiquidMap>, laying: &Laying<AreaModules>) -> PlayedLiquidMap {
         let given = laying.given();
@@ -224,6 +239,13 @@ impl PlayedPaint {
 
     pub fn warmth(&self) -> &WarmthMap {
         &self.warmth
+    }
+}
+
+// Alike where the same ground is painted alike, however warm it is where nothing goes by that.
+impl PartialEq for PlayedPaint {
+    fn eq(&self, other: &PlayedPaint) -> bool {
+        self.apart(other).is_empty()
     }
 }
 
@@ -357,6 +379,6 @@ impl LaidUpon for AskedGround<'_, '_> {
     }
 
     fn stood(&self, at: Pos<Meters>) -> &StoodOn {
-        &self.at(&self.stood, at).on
+        self.at(&self.stood, at).on()
     }
 }

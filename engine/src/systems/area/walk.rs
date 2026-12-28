@@ -507,7 +507,7 @@ impl<'a> WalkedGround<'a> {
             liquid_map,
             heights: heights.whole(asking.off()),
             liquid: liquid.whole(asking.off()),
-            stood: &asking.field::<StoodUpon>(within).on,
+            stood: asking.field::<StoodUpon>(within).on(),
             over: asking.setting::<GoneOver>(),
             named: Named::Part(asking),
         }

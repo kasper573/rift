@@ -14,11 +14,12 @@ use super::{HEIGHT, LIQUID};
 use crate::core::content::{ContentProblem, FileHashes, PartSpec, fields_file};
 use crate::core::ground::{GroundGrid, GroundValue, PaintMap, PaintNames, TileKey};
 use crate::core::math::Rect;
-use crate::core::parts::{Laying, SceneField, SceneSetting};
+use crate::core::parts::{Laying, SceneField, SceneSetting, Untold};
 use crate::core::units::Meters;
 
+#[derive(PartialEq)]
 pub(super) struct TilesSaid {
-    area: JudgedArea,
+    area: Untold<JudgedArea>,
     painted: OrdMap<TileKey, PaintNames>,
     mapped: OrdMap<TileKey, PaintNames>,
     /// The tiles beside each other that say two things along the edge they share.
@@ -31,7 +32,7 @@ type Seams = OrdSet<(TileKey, TileKey)>;
 impl SceneField<AreaModules> for TilesSaid {
     fn after(before: Option<&TilesSaid>, laying: &Laying<AreaModules>) -> TilesSaid {
         let area = laying.given().judged().clone();
-        let hashes = (before.map(|before| &*before.area.hashes), &*area.hashes);
+        let hashes = (before.map(|before| &*before.area.0.hashes), &*area.hashes);
         let def = &area.def;
         let names = |was: Option<(&PaintMap, &OrdMap<TileKey, PaintNames>)>, now: &PaintMap| {
             let changed = changed(was.map(|(was, _)| was), now, hashes);
@@ -46,7 +47,7 @@ impl SceneField<AreaModules> for TilesSaid {
             names.extend(read);
             names
         };
-        let was = before.map(|before| (&*before.area.def, before));
+        let was = before.map(|before| (&*before.area.0.def, before));
         TilesSaid {
             painted: names(was.map(|(def, was)| (&def.paint, &was.painted)), &def.paint),
             mapped: names(
@@ -63,7 +64,7 @@ impl SceneField<AreaModules> for TilesSaid {
                 &def.liquid,
                 hashes,
             ),
-            area,
+            area: Untold(area),
         }
     }
 
@@ -85,7 +86,7 @@ impl SceneField<AreaModules> for TilesSaid {
             seams(&self.heights_apart, &was.heights_apart),
             seams(&self.liquid_apart, &was.liquid_apart),
         ];
-        let size = self.area.def.size;
+        let size = self.area.0.def.size;
         let tiles = tiles.into_iter().flatten();
         tiles.map(|tile| tile.rect(size)).collect()
     }
@@ -130,8 +131,8 @@ pub(super) struct GroundBreaks(pub Vec<(String, &'static str, ContentProblem)>);
 impl SceneSetting<AreaModules> for GroundBreaks {
     fn of(laying: &Laying<AreaModules>) -> GroundBreaks {
         let said = laying.field::<TilesSaid>();
-        let path = said.area.id.path(laying.content());
-        let def = &said.area.def;
+        let Untold(area) = &said.area;
+        let (path, def) = (area.id.path(laying.content()), &area.def);
         let mut broken = Vec::new();
         let fields = || fields_file(path);
         for number in missing(&said.painted, &def.terrains) {

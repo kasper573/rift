@@ -1,13 +1,17 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::math::{DVec3, Vec3};
 use engine::core::carve::{self, Opening};
+use engine::core::content::{FolderReader, fields_file};
+use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::render::world::gpu::arena::ModelVertex;
 use engine::core::units::Meters;
 use engine::systems::area::{self, AreaDef};
+use engine::systems::registry;
 use serde_json::{Value, json};
-use testkit::{Game, Map, box_footprint, box_glb, path};
+use testkit::{Game, HEIGHTS, Map, box_footprint, box_glb, held_otherwise, path};
 
 const LONG: f32 = 4.0;
 const TALL: f32 = 4.0;
@@ -122,6 +126,42 @@ fn a_gate_standing_in_a_wall_opens_the_way_through_it_and_the_wall_beside_it_sta
         "a gate standing clear of the wall opens nothing"
     );
 }
+
+/// A wall is cut where it stands: one that rests on a raft is cut elsewhere once the raft floats out from
+/// under it.
+#[test]
+fn a_wall_is_cut_anew_where_it_comes_to_stand_once_what_it_rests_on_stands_otherwise() {
+    let raft = |stands: &str| {
+        let slab = box_glb(Vec3::new(6.0, 0.5, 3.0), "wood", [1.0; 4]);
+        let liquid = LiquidSurface::from_fn(YARD, HEIGHTS, |_, _| Meters(1.0));
+        walled(Some(WALL_AT))
+            .edit("prop", "wall", |wall| wall["stands"] = json!("snap"))
+            .prop_of("raft", slab, json!({ "footprint": [], "stands": stands }))
+            .edit_scene("yard", |scene| {
+                let at = json!({ "x": WALL_AT.x, "y": WALL_AT.y });
+                let raft = json!({ "type": "thing", "prop": path("prop", "raft"), "at": at });
+                scene.as_array_mut().expect("nodes").push(raft);
+            })
+            .liquid("yard", &liquid)
+    };
+    let (aground, afloat) = (raft("ground").load(), raft("afloat"));
+    let reader = FolderReader::new(registry(), Arc::new(afloat.folder()));
+    let changed = [fields_file(&path("prop", "raft"))];
+    let followed = reader.following(&aground, &changed, Vec::new(), |_| None, testkit::off());
+    let afloat = afloat.load();
+    let moved = held_otherwise(&aground, &afloat);
+    assert!(
+        moved.iter().any(|told| told.contains("prop sources")),
+        "the wall is cut alike on a raft aground and beside one afloat: {moved:#?}"
+    );
+    let differs = held_otherwise(&afloat, &followed.content);
+    assert!(differs.is_empty(), "{differs:#?}");
+}
+
+const YARD: GroundSize = GroundSize {
+    width: 16,
+    height: 16,
+};
 
 const WALL_AT: Pos<Meters> = Pos::new(8.0, 8.0);
 

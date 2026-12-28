@@ -222,6 +222,15 @@ pub fn stale(content: &Content, area: AreaId, off: &OffFrame) -> Vec<&'static st
     loaded(content, area).map_or_else(Vec::new, |area| area.parts.stale(off))
 }
 
+/// The fields of the parts of `area` that hold something else than in `was`, which `content` followed, and
+/// tell it of no ground.
+pub fn untold_since(content: &Content, was: &Content, area: AreaId) -> Vec<&'static str> {
+    let stood = was.by_path::<AreaDef>(area.path(content));
+    let stood = stood.and_then(|area| loaded(was, area));
+    let untold = loaded(content, area).zip(stood);
+    untold.map_or_else(Vec::new, |(area, was)| area.parts.untold_since(&was.parts))
+}
+
 /// Whether `area` is yet to stand as `content` has it.
 pub fn is_behind(content: &Content, area: AreaId) -> bool {
     standing(content, area).is_some_and(|standing| standing.behind().is_some())
@@ -401,7 +410,7 @@ impl Area {
     /// What stands over its ground for bodies to stand on: the decks, the floors and the climbs its
     /// scene lays, and the liquids walked on as ground is.
     pub fn stood_on(&self) -> &StoodOn {
-        &self.parts.field::<StoodUpon>().on
+        self.parts.field::<StoodUpon>().on()
     }
 
     /// The highest deck lying at `at`.

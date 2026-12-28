@@ -101,8 +101,8 @@ impl Area {
     }
 
     /// What its props that snap to the ground rest on.
-    pub fn snap_surfaces(&self) -> &SnapSurfaces {
-        self.parts.field()
+    pub fn snap_surfaces(&self) -> SnapSurfaces<'_> {
+        SnapSurfaces::of(&self.parts)
     }
 
     /// Every prop the area's placed props, scatters and stands may stand, once each and in order.
@@ -362,11 +362,8 @@ impl<'a> AreaReads<'a> {
             .filter(|obstacle| inside_outline(&obstacle.outline, at) && obstacle.storey == storey)
             .filter_map(|obstacle| {
                 let model = obstacle.placed.prop.get(content).info(content)?;
-                let stands = self
-                    .area
-                    .parts
-                    .field::<SnapSurfaces>()
-                    .stand((self.heights, self.liquid), &obstacle.placed);
+                let ground = (self.heights, self.liquid);
+                let stands = self.area.snap_surfaces().stand(ground, &obstacle.placed);
                 let local = stands.into_model(at, stands.foot).xz();
                 let height = model.top.over(local)?;
                 Some(Meters(

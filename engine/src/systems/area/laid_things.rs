@@ -21,7 +21,7 @@ use crate::core::ground::{
     BuildingKey, ClimbLine, Deck, OverGround, StoodOn, UpperFloor, WalkedLiquids,
 };
 use crate::core::math::{Pos, Rect};
-use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart};
+use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart, Untold};
 use crate::core::units::{Meters, Storey};
 use crate::systems::build::{Climb, LaidClimb, LaidFault, LaidOn, LaidProp, LaidWork, WallGap};
 use crate::systems::liquid::Footing;
@@ -210,6 +210,13 @@ struct SolidLiquids {
     map: PlayedLiquidMap,
 }
 
+// Which liquid lies where is told by itself: these are alike where the same ground is walked on.
+impl PartialEq for SolidLiquids {
+    fn eq(&self, other: &SolidLiquids) -> bool {
+        self.apart(other).is_empty()
+    }
+}
+
 impl SolidLiquids {
     fn of(laying: &Laying<AreaModules>) -> SolidLiquids {
         let map = laying.field::<PlayedLiquidMap>();
@@ -238,8 +245,9 @@ impl SolidLiquids {
 
 /// What is stood on over the ground by whoever takes no climb: what a climb's ends lie as high as,
 /// which no climb changes.
+#[derive(PartialEq)]
 pub(super) struct FloorsLaid {
-    on: StoodOn,
+    on: Untold<StoodOn>,
     decks: HeldParts<AreaModules, StoodDeck>,
     floors: HeldParts<AreaModules, LaidFloor>,
     liquids: SolidLiquids,
@@ -279,7 +287,7 @@ impl SceneField<AreaModules> for FloorsLaid {
             floors: floors.clone(),
         };
         FloorsLaid {
-            on: StoodOn::over(Arc::new(laid), liquids.walked()),
+            on: Untold(StoodOn::over(Arc::new(laid), liquids.walked())),
             decks,
             floors,
             liquids,
@@ -320,7 +328,7 @@ impl ScenePart<AreaModules> for ClimbLaid {
                     .collect()
             }
             LaidModule::Climb(climb) => {
-                let floors = |at| &asking.field::<FloorsLaid>(spot(at)).on;
+                let floors = |at| &asking.field::<FloorsLaid>(spot(at)).on.0;
                 let stood_at = |at: Pos<Meters>, storey: Storey| {
                     let heights = asking.field::<PlayedHeights>(spot(at));
                     let liquid = asking.field::<PlayedLiquid>(spot(at));
@@ -434,8 +442,9 @@ impl ScenePart<AreaModules> for StoodFloor {
 const BESIDE: f64 = 0.01;
 
 /// What is stood on over the ground, all of it laid.
+#[derive(PartialEq)]
 pub(super) struct StoodUpon {
-    pub on: StoodOn,
+    on: Untold<StoodOn>,
     decks: HeldParts<AreaModules, StoodDeck>,
     floors: HeldParts<AreaModules, StoodFloor>,
     climbs: HeldParts<AreaModules, ClimbLaid>,
@@ -475,7 +484,7 @@ impl SceneField<AreaModules> for StoodUpon {
             climbs: climbs.clone(),
         };
         StoodUpon {
-            on: StoodOn::over(Arc::new(laid), liquids.walked()),
+            on: Untold(StoodOn::over(Arc::new(laid), liquids.walked())),
             decks,
             floors,
             climbs,
@@ -489,6 +498,12 @@ impl SceneField<AreaModules> for StoodUpon {
         apart.extend(self.climbs.apart_from(&was.climbs));
         apart.extend(self.liquids.apart(&was.liquids));
         apart
+    }
+}
+
+impl StoodUpon {
+    pub fn on(&self) -> &StoodOn {
+        &self.on.0
     }
 }
 

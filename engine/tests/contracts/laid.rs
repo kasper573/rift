@@ -5,7 +5,7 @@ use engine::core::math::Pos;
 use engine::core::units::{GroundCell, MeterSize, Meters};
 use engine::core::work::wait_for;
 use engine::systems::area::automatic::{AutomaticPiece, LaidAutomatic};
-use engine::systems::area::{self, Area, AreaDef, PropSource, SnapSurfaces, StoodWork};
+use engine::systems::area::{self, Area, AreaDef, PropSource, StoodWork};
 use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, POND, TURF, box_footprint, box_glb, path};
 
@@ -211,8 +211,7 @@ fn a_slab_is_stood_on_over_whatever_lies_under_it() {
         .expect("the crate");
     let on = yard.whole(testkit::off());
     assert_eq!(
-        yard.parts
-            .field::<SnapSurfaces>()
+        yard.snap_surfaces()
             .stand((on.heights, on.liquid), stood)
             .foot
             .0,

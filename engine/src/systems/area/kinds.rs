@@ -24,7 +24,7 @@ use super::laid_things::{
     StoodDeck, StoodFloor, StoodUpon, StoodWork, WayLaid,
 };
 use super::regions::{NamedRegion, StoodRegions};
-use super::snap::{RestedOn, SnapSurfaces};
+use super::snap::RestedOn;
 use super::soundscape::SoundingProp;
 use super::stand::Stands;
 use super::stood_things::{
@@ -79,7 +79,6 @@ pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
         .part::<StoodLight>()
         .part::<SoundingProp>()
         .part::<RestedOn>()
-        .field::<SnapSurfaces>()
         .part::<StoodGate>()
         .part::<CutSource>()
         .part::<ClearedGround>()

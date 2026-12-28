@@ -6,99 +6,157 @@
 //! ground. The prop then lies along the plane closest to where its points rest, lifted until none
 //! of them rests over it, its shape as it is.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::math::{DAffine3, DMat2, DQuat, DVec2, DVec3};
 use bevy::prelude::*;
 
+use crate::core::content::Content;
 use crate::core::content::gltf::ModelTop;
-use crate::core::content::{Content, pieces_of};
 use crate::core::ground::{HeightReads, LiquidReads, StoodOn};
 use crate::core::math::{Pos, Rect};
-use crate::core::parts::HeldParts;
+use crate::core::parts::PartSet;
 use crate::core::render::WorldPlace;
 use crate::core::render::world::lids::{StoodFace, StoodModel};
 use crate::core::units::Meters;
 use crate::systems::area::laid_scene::AreaModules;
-use crate::systems::area::prop::{PropDef, PropId, PropPlacement, PropStance};
+use crate::systems::area::laid_things::StoodUpon;
+use crate::systems::area::prop::{PropId, PropPlacement, PropStance};
 
-/// What the props of an area that snap to the ground rest on besides the ground: the props placed
-/// there that don't snap, filed by the ground each covers, and the model of every prop that snaps;
-/// and which props stand afloat.
-#[derive(Clone)]
-pub struct SnapSurfaces {
-    snapping: Arc<HashMap<PropId, Arc<ModelTop>>>,
-    afloat: Arc<HashSet<PropId>>,
-    pub(super) floors: HeldParts<AreaModules, RestedOn>,
-    /// The decks laid over the area's ground, which a prop standing on one stands on.
-    decks: StoodOn,
+/// What the props of an area rest on besides its ground: the decks laid over it and, for those that
+/// snap, the props placed there that don't.
+#[derive(Clone, Copy)]
+pub struct SnapSurfaces<'a> {
+    content: &'a Content,
+    decks: &'a StoodOn,
+    parts: &'a PartSet<AreaModules>,
 }
 
-impl SnapSurfaces {
-    /// What is rested on, told in an order of its own whatever ids its props go by.
-    pub(super) fn told(&self) -> String {
-        let SnapSurfaces {
-            snapping,
-            afloat,
-            floors,
-            // Told by the area, whose they are.
-            decks: _,
-        } = self;
-        let afloat = pieces_of(afloat.iter().map(|prop| (prop, ())));
-        let floors: Vec<&RestedOn> = floors.every().into_iter().map(|(_, floor)| floor).collect();
-        format!("{:?} {afloat:?} {floors:?}", pieces_of(&**snapping))
+impl<'a> SnapSurfaces<'a> {
+    pub(super) fn of(parts: &'a PartSet<AreaModules>) -> SnapSurfaces<'a> {
+        SnapSurfaces {
+            content: parts.content(),
+            decks: parts.field::<StoodUpon>().on(),
+            parts,
+        }
     }
 
-    /// What snapping props rest on among `floors` and `decks`. Which props snap and which stand
-    /// afloat is as `before` tells it, where the area stood with the same props before.
-    pub(super) fn of(
-        content: &Content,
-        before: Option<&SnapSurfaces>,
-        floors: HeldParts<AreaModules, RestedOn>,
-        decks: StoodOn,
-    ) -> SnapSurfaces {
-        let (snapping, afloat) = match before {
-            Some(before) => (before.snapping.clone(), before.afloat.clone()),
-            None => {
-                let props = || content.table::<PropDef>().iter();
-                let afloat = props().filter(|(_, def)| def.stands == PropStance::Afloat);
-                let snapping = props().filter_map(|(id, def)| Some((id, def.snapping(content)?)));
-                (
-                    Arc::new(snapping.collect()),
-                    Arc::new(afloat.map(|(id, _)| id).collect()),
-                )
-            }
-        };
-        SnapSurfaces {
-            snapping,
-            afloat,
-            floors,
-            decks,
-        }
+    /// The same for props that go by the ids of `content`, such as one in hand that nothing places yet.
+    pub fn for_props_of(self, content: &'a Content) -> SnapSurfaces<'a> {
+        SnapSurfaces { content, ..self }
     }
 
     /// How `placed` stands on the ground of `heights` under the liquid of `liquid`: its foot `rise`
     /// above the ground under its middle, or above the liquid's surface there for a prop afloat;
     /// one that snaps rests on what lies under its model.
     pub fn stand(
-        &self,
+        self,
         (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
         placed: &PropPlacement,
     ) -> WorldPlace {
-        let laid = self.laid((heights, liquid), placed);
+        let ground = StoodGround {
+            heights,
+            liquid,
+            decks: self.decks,
+        };
+        ground.stand(self.content, placed, |within| self.floors(within))
+    }
+
+    /// Whether a prop of `prop` snaps to what lies under it, which nothing else then rests on.
+    pub fn snaps(self, prop: PropId) -> bool {
+        let prop = prop.try_get(self.content);
+        prop.is_some_and(|prop| prop.snapping(self.content).is_some())
+    }
+
+    /// The props reaching over `stretch` that a snapping prop may rest on, as they stand on the
+    /// ground of `heights` under the liquid of `liquid`.
+    pub fn floors_over(
+        self,
+        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
+        stretch: Rect<Meters>,
+    ) -> Vec<StoodModel> {
+        let ground = StoodGround {
+            heights,
+            liquid,
+            decks: self.decks,
+        };
+        let floors = self.floors(stretch).into_iter();
+        floors.map(|floor| ground.floor(floor)).collect()
+    }
+
+    /// The ground under every prop something snapping may rest on whose own foot stands in
+    /// `stretch`.
+    pub fn standing_on(self, stretch: Rect<Meters>) -> impl Iterator<Item = Rect<Meters>> {
+        let floors = self.floors(stretch).into_iter();
+        floors
+            .filter(move |floor| stretch.contains(floor.placed.at))
+            .map(RestedOn::ground)
+    }
+
+    /// How `placed` stands on the ground of `heights` under the liquid of `liquid`, both read no
+    /// finer than `spacing`, as a view from far off shows it: its foot `rise` above the ground
+    /// under its middle, or above the liquid's surface there for a prop afloat, whether it snaps
+    /// or not, so standing it there makes no finer tile of either.
+    pub fn stand_from_afar(
+        self,
+        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
+        placed: &PropPlacement,
+        spacing: Meters,
+    ) -> WorldPlace {
+        let under = match self.decks.deck_at(placed.at) {
+            Some(deck) => deck.height_at(placed.at),
+            None => heights.height_at_spacing(placed.at, spacing),
+        };
+        let base = if is_afloat(self.content, placed) {
+            liquid
+                .surface_over_spacing(heights, placed.at, spacing)
+                .unwrap_or(under)
+        } else {
+            under
+        };
+        stood(placed, base + placed.rise)
+    }
+
+    fn floors(self, within: Rect<Meters>) -> Vec<&'a RestedOn> {
+        let floors = self.parts.near::<RestedOn>(within).into_iter();
+        floors.map(|(_, floor)| floor).collect()
+    }
+}
+
+/// The ground an area's props stand on as it is read, with the decks laid over it.
+#[derive(Clone, Copy)]
+pub(super) struct StoodGround<'g> {
+    pub heights: HeightReads<'g>,
+    pub liquid: LiquidReads<'g>,
+    pub decks: &'g StoodOn,
+}
+
+impl StoodGround<'_> {
+    /// How `placed`, a prop of `content`, stands: [`SnapSurfaces::stand`], with `floors` handing the props
+    /// something snapping may rest on over a stretch.
+    pub fn stand<'f>(
+        self,
+        content: &Content,
+        placed: &PropPlacement,
+        floors: impl FnOnce(Rect<Meters>) -> Vec<&'f RestedOn>,
+    ) -> WorldPlace {
+        let laid = self.laid(placed, is_afloat(content, placed));
         let flat = stood(placed, laid);
-        let Some(top) = self.snapping.get(&placed.prop) else {
+        let snapping = placed.prop.try_get(content);
+        let Some(top) = snapping.and_then(|prop| prop.snapping(content)) else {
             return flat;
         };
         let standing = standing(placed, laid);
+        let under = StoodModel::new(standing, top.clone()).ground();
+        let floors = floors(under).into_iter();
+        let floors: Vec<StoodModel> = floors.map(|floor| self.floor(floor)).collect();
         let rests: Vec<DVec3> = top
             .covered()
             .map(|local| {
                 let ground = standing
                     .transform_point3(DVec3::new(f64::from(local.x), 0.0, f64::from(local.y)))
                     .xz();
-                let rest = self.rest_at((heights, liquid), ground, laid.0);
+                let rest = self.rest_at(&floors, ground, laid.0);
                 DVec3::new(ground.x - placed.at.x, rest, ground.y - placed.at.y)
             })
             .collect();
@@ -117,79 +175,18 @@ impl SnapSurfaces {
         }
     }
 
-    /// Whether a prop of `prop` snaps to what lies under it, which nothing else then rests on.
-    pub fn snaps(&self, prop: PropId) -> bool {
-        self.snapping.contains_key(&prop)
-    }
-
-    /// The props reaching over `stretch` that a snapping prop may rest on, as they stand on the
-    /// ground of `heights` under the liquid of `liquid`.
-    pub fn floors_over(
-        &self,
-        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
-        stretch: Rect<Meters>,
-    ) -> impl Iterator<Item = StoodModel> {
-        (self.floors.near(stretch).into_iter())
-            .map(move |(_, floor)| floor.stood(self.laid((heights, liquid), &floor.placed)))
-    }
-
-    /// Where the props reaching over `stretch` that a snapping prop may rest on stand themselves.
-    pub(super) fn floors_stand_at(&self, stretch: Rect<Meters>) -> Vec<Pos<Meters>> {
-        let floors = self.floors.near(stretch).into_iter();
-        floors.map(|(_, floor)| floor.placed.at).collect()
-    }
-
-    /// The ground under every prop something snapping may rest on whose own foot stands in
-    /// `stretch`.
-    pub fn standing_on(&self, stretch: Rect<Meters>) -> impl Iterator<Item = Rect<Meters>> {
-        (self.floors.near(stretch).into_iter())
-            .filter(move |(_, floor)| stretch.contains(floor.placed.at))
-            .map(|(_, floor)| floor.ground())
-    }
-
-    /// How `placed` stands on the ground of `heights` under the liquid of `liquid`, both read no
-    /// finer than `spacing`, as a view from far off shows it: its foot `rise` above the ground
-    /// under its middle, or above the liquid's surface there for a prop afloat, whether it snaps
-    /// or not, so standing it there makes no finer tile of either.
-    pub fn stand_from_afar(
-        &self,
-        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
-        placed: &PropPlacement,
-        spacing: Meters,
-    ) -> WorldPlace {
-        let under = match self.decks.deck_at(placed.at) {
-            Some(deck) => deck.height_at(placed.at),
-            None => heights.height_at_spacing(placed.at, spacing),
-        };
-        let base = if self.afloat.contains(&placed.prop) {
-            liquid
-                .surface_over_spacing(heights, placed.at, spacing)
-                .unwrap_or(under)
-        } else {
-            under
-        };
-        stood(placed, base + placed.rise)
+    fn floor(self, floor: &RestedOn) -> StoodModel {
+        floor.stood(self.laid(&floor.placed, floor.afloat))
     }
 
     /// Where a foot standing at `foot` over the ground point `ground` rests: out of every model it
     /// lies inside, one after another, as out of a floor laid on another; else on the highest face
     /// looking up under it; and never under the ground.
-    fn rest_at(
-        &self,
-        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
-        ground: DVec2,
-        foot: f64,
-    ) -> f64 {
-        let under = self.under(heights, Pos::new(ground.x, ground.y)).0;
-        let models: Vec<Vec<StoodFace>> = self
-            .floors
-            .near(Rect::new(Pos::new(ground.x, ground.y), Default::default()))
-            .into_iter()
-            .map(|(_, floor)| {
-                floor
-                    .stood(self.laid((heights, liquid), &floor.placed))
-                    .faces_over(DVec3::new(ground.x, 0.0, ground.y))
-            })
+    fn rest_at(self, floors: &[StoodModel], ground: DVec2, foot: f64) -> f64 {
+        let under = self.under(Pos::new(ground.x, ground.y)).0;
+        let floors = floors.iter();
+        let models: Vec<Vec<StoodFace>> = floors
+            .map(|floor| floor.faces_over(DVec3::new(ground.x, 0.0, ground.y)))
             .collect();
         let mut rest = foot.max(under);
         let mut risen = foot < under;
@@ -214,14 +211,11 @@ impl SnapSurfaces {
 
     /// Where `placed`'s foot stands before it snaps: `rise` above the ground under its middle, or
     /// above the liquid's surface there for a prop afloat.
-    fn laid(
-        &self,
-        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
-        placed: &PropPlacement,
-    ) -> Meters {
-        let under = self.under(heights, placed.at);
-        let base = if self.afloat.contains(&placed.prop) {
-            liquid.surface_over(heights, placed.at).unwrap_or(under)
+    fn laid(self, placed: &PropPlacement, afloat: bool) -> Meters {
+        let under = self.under(placed.at);
+        let base = if afloat {
+            let surface = self.liquid.surface_over(self.heights, placed.at);
+            surface.unwrap_or(under)
         } else {
             under
         };
@@ -229,12 +223,17 @@ impl SnapSurfaces {
     }
 
     /// How high what a prop standing at `at` stands on lies: a deck laid there, or the ground.
-    fn under(&self, heights: HeightReads<'_>, at: Pos<Meters>) -> Meters {
+    fn under(self, at: Pos<Meters>) -> Meters {
         match self.decks.deck_at(at) {
             Some(deck) => deck.height_at(at),
-            None => heights.height_at(at),
+            None => self.heights.height_at(at),
         }
     }
+}
+
+fn is_afloat(content: &Content, placed: &PropPlacement) -> bool {
+    let prop = placed.prop.try_get(content);
+    prop.is_some_and(|prop| prop.stands == PropStance::Afloat)
 }
 
 /// Where a foot at `at` comes out of the model whose faces cross the line up through it at `faces`,
@@ -287,16 +286,20 @@ fn slope_of(rests: &[DVec3]) -> Option<DVec2> {
 
 /// A prop placed in an area that something snapping may rest on: where it stands and its model seen
 /// from above.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(super) struct RestedOn {
-    placed: PropPlacement,
-    top: Arc<ModelTop>,
+    pub placed: PropPlacement,
+    afloat: bool,
+    top: SharedTop,
 }
 
+#[derive(Clone, Debug)]
+struct SharedTop(Arc<ModelTop>);
+
 // A model's top is all its triangles, and nearly always the very same one.
-impl PartialEq for RestedOn {
-    fn eq(&self, other: &RestedOn) -> bool {
-        self.placed == other.placed && (Arc::ptr_eq(&self.top, &other.top) || self.top == other.top)
+impl PartialEq for SharedTop {
+    fn eq(&self, other: &SharedTop) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
     }
 }
 
@@ -307,7 +310,8 @@ impl RestedOn {
         let model = prop.info(content)?;
         (prop.stands != PropStance::Snap).then(|| RestedOn {
             placed: placed.clone(),
-            top: model.top.clone(),
+            afloat: prop.stands == PropStance::Afloat,
+            top: SharedTop(model.top.clone()),
         })
     }
 
@@ -317,7 +321,7 @@ impl RestedOn {
 
     /// The prop's model as it stands with its foot at `foot`.
     fn stood(&self, foot: Meters) -> StoodModel {
-        StoodModel::new(standing(&self.placed, foot), self.top.clone())
+        StoodModel::new(standing(&self.placed, foot), self.top.0.clone())
     }
 }
 

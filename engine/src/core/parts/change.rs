@@ -1,7 +1,7 @@
 use imbl::ordmap::DiffItem;
 
 use super::set::{Brought, PartsOf, numbered};
-use super::sums::Summed;
+use super::sums::{Summed, told_since};
 use super::{PartKey, PartScene, PartSet, SceneField, ScenePart, SceneSetting};
 use crate::core::math::Rect;
 use crate::core::units::Meters;
@@ -59,7 +59,7 @@ impl<'a, S: PartScene> PartsChange<'a, S> {
 
     /// The values told of the whole scene that nothing brings any more, and those something does now.
     pub fn sums<T: Summed>(self) -> (Vec<&'a T>, Vec<&'a T>) {
-        self.now.sums.since(self.was.map(|was| &was.sums))
+        told_since(self.was.map_or(&[][..], |was| &was.sums), &self.now.sums)
     }
 
     fn parts_apart<P: ScenePart<S>>(self) -> (KeyedParts<'a, S, P>, KeyedParts<'a, S, P>) {

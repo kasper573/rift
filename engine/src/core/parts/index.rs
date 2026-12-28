@@ -61,6 +61,8 @@ impl Asks {
 pub(super) struct Mark<K> {
     /// The ground its parts left and took.
     pub places: Vec<Rect<Meters>>,
+    /// Whether a part of it that lies nowhere came or went.
+    pub nowhere: bool,
     /// The nodes that bring otherwise of it.
     pub nodes: Vec<K>,
     pub setting: bool,
@@ -72,6 +74,7 @@ impl<K> Default for Mark<K> {
     fn default() -> Mark<K> {
         Mark {
             places: Vec::new(),
+            nowhere: false,
             nodes: Vec::new(),
             setting: false,
             listed: BTreeSet::new(),

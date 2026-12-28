@@ -16,9 +16,7 @@ use engine::core::ground::{
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
-use engine::systems::area::{
-    self, AreaDef, AreaId, PropDef, PropPlacement, SnapSurfaces, StoodLight,
-};
+use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement, StoodLight};
 use engine::systems::player;
 use serde_json::{Value, json};
 use testkit::{
@@ -244,8 +242,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
     let stands = |index: usize| {
         let placed = hill_area.placed_props().nth(index).expect("a placed prop");
         hill_area
-            .parts
-            .field::<SnapSurfaces>()
+            .snap_surfaces()
             .stand((on.heights, on.liquid), placed)
     };
     let slope = Vec3::new(-0.5, 1.0, 0.0).normalize();
@@ -316,8 +313,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
             .placed_props()
             .map(|placed| {
                 hill_area
-                    .parts
-                    .field::<SnapSurfaces>()
+                    .snap_surfaces()
                     .stand((on.heights, on.liquid), placed)
                     .foot
                     .0 as f32

@@ -38,7 +38,7 @@ fn check_told_alike(files: &[(String, PathBuf)], out: &mut Vec<String>) {
         for (line, compared) in visited(file, Implemented::of(&["PartialEq"])).types {
             if kinds.contains(&compared) {
                 out.push(format!(
-                    "{told}:{line}: `impl PartialEq for {compared}` — a part told alike stands on as it was: derive it, so nothing it holds is left out"
+                    "{told}:{line}: `impl PartialEq for {compared}` — what is told alike stands on as it was: derive it, so nothing it holds is left out"
                 ));
             }
         }
@@ -49,11 +49,11 @@ fn check_told_alike(files: &[(String, PathBuf)], out: &mut Vec<String>) {
 const KINDS: &[&str] = &["ScenePart", "SceneField", "SceneSetting", "LazyPart"];
 
 /// Those of them whose values are held against what stood.
-const COMPARED: &[&str] = &["ScenePart", "SceneSetting", "LazyPart"];
+const COMPARED: &[&str] = KINDS;
 
-/// The kinds whose own comparison leaves nothing out: one tells every one made again apart, the
-/// other only looks first whether a large thing is the very same.
-const TOLD_BY_HAND: &[&str] = &["LaidNode", "RestedOn"];
+/// The kinds whose own comparison leaves nothing out: one tells every one made again apart, the others
+/// hold numbers, which stand for something only on the ground they lie on.
+const TOLD_BY_HAND: &[&str] = &["LaidNode", "PlayedLiquidMap", "PlayedPaint"];
 
 /// What nobody can tell the changes of from a copy of it.
 const WHOLE: &[&str] = &["Content", "Area"];

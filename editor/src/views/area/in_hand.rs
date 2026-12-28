@@ -10,7 +10,7 @@ use engine::core::render::world::opacity::Opacity;
 use engine::core::render::{RenderOrigin, WorldPlace};
 use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scenery::{BuiltShown, ShowsBuilt, ShowsProp};
-use engine::systems::area::{AreaModule, InHand, SceneNode, SnapSurfaces};
+use engine::systems::area::{AreaModule, InHand, SceneNode};
 use engine::systems::build::{BuiltKey, BuiltPiece, BuiltShape};
 use ui::egui;
 
@@ -96,7 +96,7 @@ pub(super) fn corners(frame: &AreaFrame, held: &InHand) -> Vec<egui::Pos2> {
 /// Where a prop not laid yet stands on the ground of the area.
 fn stands(frame: &AreaFrame, placed: &PropPlacement) -> WorldPlace {
     let area = frame.area();
-    (area.parts.field::<SnapSurfaces>())
+    (area.snap_surfaces().for_props_of(&frame.content))
         .stand((area.heights.at_hand(), area.liquid.at_hand()), placed)
 }
 

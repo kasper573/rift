@@ -1,12 +1,12 @@
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use imbl::OrdMap;
 use imbl::ordmap::DiffItem;
 
-/// How many parts bring each value of a type, for what is told of a scene as a whole: counted up as
-/// a part comes and down as it goes, so a value nothing brings any more is gone.
+/// How many parts of a kind bring each value of a type, for what is told of a scene as a whole: counted
+/// up as a part comes and down as it goes, so a value nothing brings any more is gone.
 #[derive(Clone, Default)]
 pub struct PartSums(HashMap<TypeId, Arc<dyn Any + Send + Sync>>);
 
@@ -34,33 +34,45 @@ impl PartTally<'_> {
     }
 }
 
-impl PartSums {
-    pub(super) fn each<T: Summed>(&self) -> impl Iterator<Item = &T> {
-        self.counts::<T>().into_iter().flat_map(OrdMap::keys)
-    }
+/// Each value that something of any kind brings, once and in order, by what `each` kind tells.
+pub(super) fn told<T: Summed>(each: &[PartSums]) -> BTreeSet<&T> {
+    each.iter()
+        .flat_map(|sums| sums.counts::<T>().into_iter().flat_map(OrdMap::keys))
+        .collect()
+}
 
-    /// The values that were brought by something among `was` and are by nothing now, and those that
-    /// are now and weren't.
-    pub(super) fn since<'a, T: Summed>(
-        &'a self,
-        was: Option<&'a PartSums>,
-    ) -> (Vec<&'a T>, Vec<&'a T>) {
-        let was = was.and_then(PartSums::counts::<T>);
-        let (Some(was), Some(now)) = (was, self.counts::<T>()) else {
-            let gone = was.into_iter().flat_map(OrdMap::keys).collect();
-            return (gone, self.each().collect());
+/// The values that something of any kind brought where each told `was` and nothing does `now`, and those
+/// that something does now and nothing did.
+pub(super) fn told_since<'a, T: Summed>(
+    was: &'a [PartSums],
+    now: &'a [PartSums],
+) -> (Vec<&'a T>, Vec<&'a T>) {
+    let (mut gone, mut new) = (BTreeSet::new(), BTreeSet::new());
+    for kind in 0..was.len().max(now.len()) {
+        let [was, now] = [was, now].map(|each| each.get(kind)?.counts::<T>());
+        let (Some(was), Some(now)) = (was, now) else {
+            gone.extend(was.into_iter().flat_map(OrdMap::keys));
+            new.extend(now.into_iter().flat_map(OrdMap::keys));
+            continue;
         };
-        let (mut gone, mut new) = (Vec::new(), Vec::new());
         for item in was.diff(now) {
             match item {
-                DiffItem::Add(value, _) => new.push(value),
-                DiffItem::Remove(value, _) => gone.push(value),
+                DiffItem::Add(value, _) => _ = new.insert(value),
+                DiffItem::Remove(value, _) => _ = gone.insert(value),
                 DiffItem::Update { .. } => {}
             }
         }
-        (gone, new)
     }
+    let by_none = |each: &[PartSums], value: &T| {
+        let mut counts = each.iter().filter_map(PartSums::counts::<T>);
+        !counts.any(|counts| counts.contains_key(value))
+    };
+    gone.retain(|value| by_none(now, value));
+    new.retain(|value| by_none(was, value));
+    (gone.into_iter().collect(), new.into_iter().collect())
+}
 
+impl PartSums {
     fn counts<T: Summed>(&self) -> Option<&OrdMap<T, u32>> {
         self.0.get(&TypeId::of::<T>())?.downcast_ref()
     }

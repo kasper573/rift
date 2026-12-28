@@ -329,6 +329,14 @@ impl Worked {
             stale.is_empty(),
             "{edit:?} judged: {stale:?} stand as they did"
         );
+        for (now, was) in [(&content, &self.content), (&judged, &self.judged)] {
+            let yard = now.by_path::<AreaDef>(&path("area", YARD));
+            let untold = yard.map_or_else(Vec::new, |yard| area::untold_since(now, was, yard));
+            assert!(
+                untold.is_empty(),
+                "{edit:?}: {untold:?} tell nobody they changed"
+            );
+        }
         let judging = of_yard(&judged, &self.judged);
         if changed(&self.files, &files)
             .iter()

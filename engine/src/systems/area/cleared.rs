@@ -13,19 +13,20 @@ use super::{Area, Flattened, LaidModule, PropPlacement, scenery};
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{HeightReads, LiquidReads};
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart};
+use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart, Untold};
 use crate::core::units::Meters;
 
 /// An outline nothing is strewn or grown within.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(super) struct ClearedGround(pub Vec<Pos<Meters>>);
 
 /// Where the patches of an area strew nothing and its terrains grow nothing: on the ground something
 /// takes, and where a prop the ground grows is left out.
+#[derive(PartialEq)]
 pub struct StrewClearing {
     taken: HeldParts<AreaModules, ClearedGround>,
     /// The places the area leaves out the prop nearest each.
-    skips: Vec<Pos<Meters>>,
+    skips: Untold<Vec<Pos<Meters>>>,
     /// Where a prop the ground grows is left out, each just where it would stand.
     left_out: Vec<Pos<Meters>>,
 }
@@ -87,11 +88,9 @@ impl StrewClearing {
         })
     }
 
-    /// What it clears, told in the scene's order.
+    /// What it leaves out besides the ground taken.
     pub(super) fn told(&self) -> String {
-        let taken = self.taken.every().into_iter();
-        let taken: Vec<_> = taken.map(|(_, taken)| &taken.0).collect();
-        format!("{taken:?} {:?}", self.left_out)
+        format!("{:?}", self.left_out)
     }
 }
 
@@ -100,7 +99,7 @@ impl SceneField<AreaModules> for StrewClearing {
         let (upon, stands) = (laying.field::<GrownUpon>(), laying.setting::<Stands>());
         let mut clearing = StrewClearing {
             taken: laying.held::<ClearedGround>(),
-            skips: upon.skips.clone(),
+            skips: Untold(upon.skips.0.clone()),
             left_out: Vec::new(),
         };
         let reach = SKIP_REACH.0 + stands.reach().0;
@@ -109,8 +108,8 @@ impl SceneField<AreaModules> for StrewClearing {
             scenery::as_wide_as_read(near)
         };
         let stays = before.filter(|before| {
-            let mut near = upon.skips.iter().map(decided_by);
-            before.skips == upon.skips
+            let mut near = upon.skips.0.iter().map(decided_by);
+            before.skips.0 == upon.skips.0
                 && !near.any(|near| laying.changed().iter().any(|spot| spot.intersects(&near)))
         });
         clearing.left_out = match stays {

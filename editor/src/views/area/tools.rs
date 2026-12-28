@@ -7,7 +7,7 @@ use engine::core::ground::LaysGroundwork;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
-use engine::systems::area::{AreaModule, AreaModuleKind, FogBank, LaidModule, SnapSurfaces};
+use engine::systems::area::{AreaModule, AreaModuleKind, FogBank, LaidModule};
 use engine::systems::liquid::LiquidId;
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
@@ -646,7 +646,7 @@ pub(super) fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Optio
     }
     Some(Ghost {
         prop: placed.prop,
-        place: (area.parts.field::<SnapSurfaces>())
+        place: (area.snap_surfaces().for_props_of(&frame.content))
             .stand((area.heights.at_hand(), area.liquid.at_hand()), &placed),
     })
 }

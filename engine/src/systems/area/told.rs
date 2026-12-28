@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 
+use super::cleared::ClearedGround;
 use super::enlivened::Enlivens;
 use super::grounds::LiquidsAfoot;
 use super::group::{Flattened, PlacedModule};
 use super::laid_things::{BlockedGround, StoodDeck, StoodFloor, StoodWork};
 use super::scenery::expand::SceneryChunk;
+use super::snap::RestedOn;
 use super::soundscape::SoundingProp;
 use super::stood_things::{ActingProp, PropSource, StoodLight, StoodObject, TakenGround};
 use super::storey::{AreaBuilding, AreaClimb, SightWall};
@@ -265,8 +267,9 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         ("fogs", format!("{fogs:?}")),
         ("sounds", format!("{sounds:?}")),
         ("stood", format!("{objects:?}")),
-        ("clearing", area.strew_clearing().told()),
-        ("rested on", area.snap_surfaces().told()),
+        ("cleared", each::<ClearedGround>(area)),
+        ("left out", area.strew_clearing().told()),
+        ("rested on", each::<RestedOn>(area)),
         ("props", format!("{props:?}")),
         ("prop sources", format!("{sources:?}")),
         ("strewn", format!("{strewn:?}")),

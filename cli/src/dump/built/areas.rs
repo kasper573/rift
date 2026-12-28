@@ -21,8 +21,8 @@ use engine::systems::area::soundscape::SoundOver;
 use engine::systems::area::storey::AreaClimbKind;
 use engine::systems::area::{
     self, ActingProp, Area, AreaBuilding, AreaClimb, AreaDef, AreaId, LaidModule, LaidSoundscape,
-    ObjectDef, ObjectShape, PointLightDef, PropPlacement, PropSource, Resident, SnapSurfaces,
-    SoundingProp, StoodDeck, StoodFloor, StoodLight, StoodObject, StoodWork, StrewnProp,
+    ObjectDef, ObjectShape, PointLightDef, PropPlacement, PropSource, Resident, SoundingProp,
+    StoodDeck, StoodFloor, StoodLight, StoodObject, StoodWork, StrewnProp,
 };
 use engine::systems::population::LivedGround;
 use engine::systems::region::Regions;
@@ -914,10 +914,7 @@ impl Prop {
     fn of(content: &Content, area: &Area, placed: &PropPlacement, brought: Brought) -> Prop {
         let (stands, storey) = wait_for(|off| {
             let on = area.whole(off);
-            let stands = area
-                .parts
-                .field::<SnapSurfaces>()
-                .stand((on.heights, on.liquid), placed);
+            let stands = (area.snap_surfaces()).stand((on.heights, on.liquid), placed);
             (stands, on.storey_of(placed))
         });
         let leans = stands.rotation.x != 0.0 || stands.rotation.z != 0.0;

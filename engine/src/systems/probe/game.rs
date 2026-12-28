@@ -21,8 +21,7 @@ use crate::systems::area::Place;
 use crate::systems::area::scenery::expand::SceneryChunk;
 use crate::systems::area::terrain::TerrainId;
 use crate::systems::area::{
-    self, AreaDef, AreaId, AreaReads, AreaWalk, LaidModule, PropId, PropPlacement, SnapSurfaces,
-    StoodLight,
+    self, AreaDef, AreaId, AreaReads, AreaWalk, LaidModule, PropId, PropPlacement, StoodLight,
 };
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
@@ -859,8 +858,7 @@ fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {
 
 /// How far over the ground under its middle `placed`'s foot stands in `area`.
 fn over_ground(on: AreaReads<'_>, placed: &PropPlacement) -> Meters {
-    let foot = (on.area().parts.field::<SnapSurfaces>())
-        .stand((on.heights, on.liquid), placed)
-        .foot;
+    let surfaces = on.area().snap_surfaces();
+    let foot = surfaces.stand((on.heights, on.liquid), placed).foot;
     Meters(foot.0 - on.heights.height_at(placed.at).0)
 }

@@ -164,9 +164,9 @@ fn a_scenery_takes_in_what_is_made_and_deleted_and_the_code_it_is_drawn_by() {
 
 /// A scenery takes in what its things rest on and stand in as an edit leaves it, however far off
 /// the thing itself stands: one lying on what was slid from under its edge, one the ground is
-/// raised under, a wall a gate is set in from the next stretch of ground, a door whose kind was
-/// told of its leaf before any stood. After each edit it shows all that one stood from the start of
-/// the edited game does.
+/// raised under, one whose support comes to float, a wall a gate is set in from the next stretch of
+/// ground, a door whose kind was told of its leaf before any stood. After each edit it shows all that
+/// one stood from the start of the edited game does.
 #[test]
 fn a_scenery_takes_in_what_its_things_rest_on_and_stand_in_edited() {
     let at = |prop: &str, x: f64| json!({ "type": "thing", "prop": path("prop", prop), "at": { "x": x, "y": 8.0 } });
@@ -199,6 +199,12 @@ fn a_scenery_takes_in_what_its_things_rest_on_and_stand_in_edited() {
         })
     };
     let base = || rested(json!(things()));
+    let flooded = || {
+        let size = raised(SLAB - 0.5..SLAB + 0.5).size();
+        let over = LiquidSurface::from_fn(size, testkit::HEIGHTS, |_, _| Meters(1.0));
+        base().liquid("field", &over)
+    };
+    let afloat = |game: Game| game.edit("prop", "slab", |slab| slab["stands"] = json!("afloat"));
     let mut without = things();
     without.remove(1);
     let cases = [
@@ -234,6 +240,9 @@ fn a_scenery_takes_in_what_its_things_rest_on_and_stand_in_edited() {
                 area["relief"]["lowest"] = json!(testkit::HEIGHTS.lowest.0 * 2.0);
             }),
         ),
+        ("liquid let in over the slab", flooded()),
+        ("the slab set afloat", afloat(flooded())),
+        ("the slab set aground", flooded()),
         ("the door's leaf told of", leafed(base())),
         (
             "a door told of its leaf placed",

@@ -12,7 +12,7 @@ use super::asking::{Asking, Seen};
 use super::index::{AskIndex, Asks, Mark, Marked};
 use super::kinds::{Stands, StoodTo};
 use super::places::Places;
-use super::sums::{PartSums, Summed};
+use super::sums::{PartSums, Summed, told};
 use super::{
     LazyPart, PartKey, PartKinds, PartScene, PartTally, SceneField, ScenePart, SceneSetting, meet,
 };
@@ -79,7 +79,8 @@ pub struct PartSet<S: PartScene> {
     given: Arc<S::Given>,
     nodes: OrdMap<S::Key, StoodNode<S>>,
     states: Vec<Arc<Stands>>,
-    pub(super) sums: PartSums,
+    /// What the parts of each kind tell of the whole scene.
+    pub(super) sums: Vec<PartSums>,
     work: BTreeMap<&'static str, KindWork>,
     to: StoodTo,
 }
@@ -144,7 +145,7 @@ impl<S: PartScene> PartSet<S> {
             }
             nodes.insert(key, StoodNode { rank, node });
         }
-        let mut sums = before.map_or_else(PartSums::default, |before| before.sums.clone());
+        let mut sums = Vec::new();
         let mut work = BTreeMap::new();
         let was = before.map_or(content, |before| &before.content);
         let mut changing = Changing {
@@ -161,8 +162,14 @@ impl<S: PartScene> PartSet<S> {
             marks: Vec::new(),
         };
         for (turn, (name, kind)) in kinds.each(to).enumerate() {
-            let was = before.and_then(|before| Some(before.states.get(turn)?.as_ref()));
-            let after = kind.after(was, &changing, &mut sums);
+            let was = before.and_then(|before| {
+                let (state, told) = (before.states.get(turn)?, before.sums.get(turn)?);
+                Some((state.as_ref(), told.clone()))
+            });
+            let (was, mut told) = was.unzip();
+            let told = told.get_or_insert_default();
+            let after = kind.after(was, &changing, told);
+            sums.push(std::mem::take(told));
             changing.states.push(after.state);
             changing.marks.push(after.mark);
             work.insert(name, after.work);
@@ -253,7 +260,7 @@ impl<S: PartScene> PartSet<S> {
 
     /// Each value the parts tell of the whole scene, once and in order.
     pub fn summed<T: Summed>(&self) -> impl Iterator<Item = &T> {
-        self.sums.each()
+        told(&self.sums).into_iter()
     }
 
     pub fn node(&self, key: S::Key) -> Option<&Arc<S::Node>> {
@@ -292,6 +299,19 @@ impl<S: PartScene> PartSet<S> {
         let kinds = self.kinds.each(self.to).zip(&self.states);
         kinds
             .filter(|((_, kind), stands)| kind.is_stale(stands.as_ref(), &anew, off))
+            .map(|((name, _), _)| name)
+            .collect()
+    }
+
+    /// The fields that hold something else than they did in `was`, the set this one was stood from, and
+    /// tell it of no ground, so that nobody who asked for one was made again: none, for as long as
+    /// each tells of all it holds.
+    pub fn untold_since(&self, was: &PartSet<S>) -> Vec<&'static str> {
+        let kinds = self.kinds.each(self.to);
+        let states = was.states.iter().zip(&self.states);
+        kinds
+            .zip(states)
+            .filter(|((_, kind), (was, now))| kind.is_untold(was.as_ref(), now.as_ref()))
             .map(|((name, _), _)| name)
             .collect()
     }
@@ -513,13 +533,15 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
                     sums: putting.sums,
                     comes,
                 });
-                if let Some(covers) = part.covers() {
-                    putting.mark.places.push(covers);
-                    if comes {
-                        self.lie.put(key, covers);
-                    } else {
-                        self.lie.take(key, covers);
-                    }
+                let Some(covers) = part.covers() else {
+                    putting.mark.nowhere = true;
+                    continue;
+                };
+                putting.mark.places.push(covers);
+                if comes {
+                    self.lie.put(key, covers);
+                } else {
+                    self.lie.take(key, covers);
                 }
             }
         }

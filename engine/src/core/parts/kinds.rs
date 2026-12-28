@@ -1,7 +1,7 @@
 use std::any::{Any, TypeId};
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::Arc;
 
 use super::asking::{Laying, Seen};
 use super::index::Mark;
@@ -114,6 +114,11 @@ pub(super) trait Kind<S: PartScene>: Send + Sync {
     /// Whether the kind, which `stands`, came out otherwise among the parts of the same nodes all made
     /// `anew`.
     fn is_stale(&self, stands: &Stands, anew: &PartSet<S>, off: &OffFrame) -> bool;
+
+    /// Whether the kind holds something else `now` than it `was` and tells nobody where.
+    fn is_untold(&self, _was: &Stands, _now: &Stands) -> bool {
+        false
+    }
 }
 
 fn standing<T: 'static>(stands: &Stands) -> &T {
@@ -181,11 +186,11 @@ impl<S: PartScene, C: LazyPart<S>> Kind<S> for OfLazy<C> {
     }
 }
 
-/// A field as it stands, with what it asked for that isn't told by place.
+/// A field as it stands, with what of the content it asked for and which kinds it read.
 pub(super) struct Field<F> {
     pub field: F,
     content: Vec<ContentAsk>,
-    settings: Vec<usize>,
+    read: Vec<usize>,
 }
 
 struct OfField<F>(PhantomData<fn() -> F>);
@@ -198,56 +203,49 @@ impl<S: PartScene, F: SceneField<S>> Kind<S> for OfField<F> {
         _: &mut PartSums,
     ) -> KindAfter<S> {
         let was = was.and_then(|was| was.downcast_ref::<Field<F>>());
+        // What changed on the ground the field itself looks at.
         let alike = |was: &&Field<F>| {
-            let mut settings = was.settings.iter();
-            let settings_alike = settings.all(|&setting| !changing.marks[setting].setting);
+            let mut read = was.read.iter().map(|&kind| &changing.marks[kind]);
             let mut content = was.content.iter();
-            settings_alike && content.all(|ask| !changing.content_changed(ask))
+            read.all(|mark| !mark.setting && !mark.nowhere)
+                && content.all(|ask| !changing.content_changed(ask))
         };
         let (content, record) = changing.content.recorded();
-        let laying = Laying {
-            seen: changing.seen(),
-            content: &content,
-            off: changing.off,
-            marks: &changing.marks,
-            changed: OnceLock::new(),
-            settings: Mutex::default(),
-        };
+        let laying = Laying::of(changing, &content);
         let kept = was.filter(alike);
         let field = F::after(kept.map(|was| &was.field), &laying);
-        let settings = laying.settings.into_inner();
-        let (mut settings, mut content) = (
-            settings.unwrap_or_else(PoisonError::into_inner),
-            record.take(),
-        );
+        let (mut read, mut content) = (laying.told(), record.take());
         // What stands on from before was laid by what was asked then.
         if let Some(kept) = kept {
-            settings.extend(&kept.settings);
+            read.extend(&kept.read);
             content.extend_from_slice(&kept.content);
         }
-        settings.sort_unstable();
-        settings.dedup();
+        read.sort_unstable();
+        read.dedup();
         content.sort_unstable();
         content.dedup();
         let places = was.map_or_else(Vec::new, |was| field.apart(&was.field));
-        let mark = Mark {
-            places,
-            ..Mark::default()
-        };
         KindAfter {
             state: Arc::new(Field {
                 field,
                 content,
-                settings,
+                read,
             }),
-            mark,
+            mark: Mark {
+                places,
+                ..Mark::default()
+            },
             work: KindWork::default(),
         }
     }
 
     fn is_stale(&self, stands: &Stands, anew: &PartSet<S>, _: &OffFrame) -> bool {
-        let stands = &standing::<Field<F>>(stands).field;
-        !stands.apart(anew.field::<F>()).is_empty()
+        standing::<Field<F>>(stands).field != *anew.field::<F>()
+    }
+
+    fn is_untold(&self, was: &Stands, now: &Stands) -> bool {
+        let [was, now] = [was, now].map(|stands| &standing::<Field<F>>(stands).field);
+        was != now && now.apart(was).is_empty()
     }
 }
 
@@ -265,23 +263,17 @@ impl<S: PartScene, T: SceneSetting<S>> Kind<S> for OfSetting<T> {
         changing: &Changing<S>,
         _: &mut PartSums,
     ) -> KindAfter<S> {
-        let now = T::of(&Laying {
-            seen: changing.seen(),
-            content: changing.content,
-            off: changing.off,
-            marks: &changing.marks,
-            changed: OnceLock::new(),
-            settings: Mutex::default(),
-        });
+        let now = T::of(&Laying::of(changing, changing.content));
         let was = was.and_then(|was| was.downcast_ref::<Setting<T>>());
-        let mark = Mark {
-            setting: was.is_none_or(|was| was.0 != now),
-            listed: was.map_or_else(BTreeSet::new, |was| (self.differing)(&was.0, &now)),
-            ..Mark::default()
-        };
+        let setting = was.is_none_or(|was| was.0 != now);
+        let listed = was.map_or_else(BTreeSet::new, |was| (self.differing)(&was.0, &now));
         KindAfter {
             state: Arc::new(Setting(now)),
-            mark,
+            mark: Mark {
+                setting,
+                listed,
+                ..Mark::default()
+            },
             work: KindWork::default(),
         }
     }

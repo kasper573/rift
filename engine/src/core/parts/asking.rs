@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use super::change::places_apart;
 use super::index::{AskedThing, Asks, Mark};
 use super::kinds::{Field, Setting, Stands};
-use super::set::{LazyParts, PartsOf};
+use super::set::{Changing, LazyParts, PartsOf};
 use super::{
     LazyPart, PartKey, PartKinds, PartScene, SceneField, SceneList, ScenePart, SceneSetting, meet,
 };
@@ -142,12 +142,13 @@ fn in_order((kind, asked): &(usize, Rect<Meters>)) -> impl Ord {
 
 /// All a field or a setting may read as it is worked out.
 pub struct Laying<'a, S: PartScene> {
-    pub(super) seen: Seen<'a, S>,
-    pub(super) content: &'a Content,
-    pub(super) off: &'a OffFrame,
-    pub(super) marks: &'a [Mark<S::Key>],
-    pub(super) changed: OnceLock<Vec<Rect<Meters>>>,
-    pub(super) settings: Mutex<Vec<usize>>,
+    seen: Seen<'a, S>,
+    content: &'a Content,
+    off: &'a OffFrame,
+    marks: &'a [Mark<S::Key>],
+    changed: OnceLock<Vec<Rect<Meters>>>,
+    /// The kinds it read, by their turns.
+    read: Mutex<Vec<usize>>,
 }
 
 impl<'a, S: PartScene> Laying<'a, S> {
@@ -159,40 +160,61 @@ impl<'a, S: PartScene> Laying<'a, S> {
         self.off
     }
 
-    /// The ground every part and field before this one changed on.
+    /// The ground every part and field before this one changed on. A field that read what lies nowhere, or
+    /// of the content, is laid whole once that is otherwise, with nothing before it.
     pub fn changed(&self) -> &[Rect<Meters>] {
         self.changed.get_or_init(|| all_changed(self.marks))
     }
 
     pub fn near<P: ScenePart<S>>(&self, within: Rect<Meters>) -> Vec<(PartKey<S::Key>, &'a P)> {
-        self.seen.parts::<P>().1.near(within)
+        self.noted(self.seen.parts::<P>()).near(within)
     }
 
     pub fn every<P: ScenePart<S>>(&self) -> Vec<(PartKey<S::Key>, &'a P)> {
-        self.seen.parts::<P>().1.every()
+        self.noted(self.seen.parts::<P>()).every()
     }
 
     /// The parts of an earlier kind as they stand now, for a field that is worked out where it is
-    /// read, after this. What is asked of it isn't recorded.
+    /// read, after this.
     pub fn held<P: ScenePart<S>>(&self) -> HeldParts<S, P> {
-        HeldParts(self.seen.parts::<P>().1.clone())
+        HeldParts(self.noted(self.seen.parts::<P>()).clone())
     }
 
     pub fn field<F: SceneField<S>>(&self) -> &'a F {
-        self.seen.field::<F>().1
+        self.noted(self.seen.field::<F>())
     }
 
     pub fn setting<T: SceneSetting<S>>(&self) -> &'a T {
-        let (kind, setting) = self.seen.setting::<T>();
-        let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
-        settings.push(kind);
-        setting
+        self.noted(self.seen.setting::<T>())
     }
 
     /// What the scene is given to stand on. Nobody can tell what of it an edit changed, so no part may
     /// ask for it: a field or a setting that holds some of it tells where that is otherwise.
     pub fn given(&self) -> &'a S::Given {
         self.seen.given
+    }
+
+    pub(super) fn of(changing: &'a Changing<'_, S>, content: &'a Content) -> Laying<'a, S> {
+        Laying {
+            seen: changing.seen(),
+            content,
+            off: changing.off,
+            marks: &changing.marks,
+            changed: OnceLock::new(),
+            read: Mutex::default(),
+        }
+    }
+
+    /// The kinds that were read, by their turns.
+    pub(super) fn told(self) -> Vec<usize> {
+        let read = self.read.into_inner();
+        read.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn noted<T>(&self, (kind, read): (usize, T)) -> T {
+        let mut kinds = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        kinds.push(kind);
+        read
     }
 }
 
@@ -206,15 +228,26 @@ impl<S: PartScene, P> Clone for HeldParts<S, P> {
     }
 }
 
+impl<S: PartScene, P: ScenePart<S>> PartialEq for HeldParts<S, P> {
+    fn eq(&self, other: &HeldParts<S, P>) -> bool {
+        self.0.stands_as(&other.0)
+    }
+}
+
 impl<S: PartScene, P: ScenePart<S>> HeldParts<S, P> {
     /// Every part that covers any of `within`, in the scene's order.
     pub fn near(&self, within: Rect<Meters>) -> Vec<(PartKey<S::Key>, &P)> {
         self.0.near(within)
     }
 
-    /// Every part, in the scene's order.
-    pub fn every(&self) -> Vec<(PartKey<S::Key>, &P)> {
-        self.0.every()
+    /// The ground each of the parts covers.
+    pub fn places(&self) -> impl Iterator<Item = Rect<Meters>> {
+        let parts = self
+            .0
+            .held
+            .values()
+            .flat_map(|brought| brought.parts.iter());
+        parts.filter_map(ScenePart::covers)
     }
 
     /// The ground the parts that stand here and not in `was`, or there and not here, cover.

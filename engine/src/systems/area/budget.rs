@@ -13,7 +13,7 @@ use super::{LaidModule, StoodLight, StrewnProp};
 use crate::core::content::RowCheck;
 use crate::core::ground::{GroundSize, TILE_SIDE};
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart};
+use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart, Untold};
 use crate::core::units::{GROUND_ORIGIN, Meters};
 
 /// How many tiles a side the blocks of an area's ground are that its budgets of props and lights
@@ -154,8 +154,9 @@ impl ScenePart<AreaModules> for OnBlock {
 }
 
 /// The blocks of an area's ground that hold more than they may.
+#[derive(PartialEq)]
 pub(super) struct BlocksOver {
-    counted: HeldParts<AreaModules, OnBlock>,
+    counted: Untold<HeldParts<AreaModules, OnBlock>>,
     over: OrdMap<(Budgeted, Block), Over>,
 }
 
@@ -171,16 +172,16 @@ impl SceneField<AreaModules> for BlocksOver {
         let counted = laying.held::<OnBlock>();
         let blocks: BTreeSet<Block> = match before {
             Some(before) => {
-                let apart = counted.apart_from(&before.counted).into_iter();
+                let apart = counted.apart_from(&before.counted.0).into_iter();
                 apart.map(Block::around).collect()
             }
-            None => (counted.every().into_iter())
+            None => (laying.every::<OnBlock>().into_iter())
                 .map(|(_, on)| on.block)
                 .collect(),
         };
         let mut over = before.map_or_else(OrdMap::new, |before| before.over.clone());
         for block in blocks {
-            let on_block = counted.near(block.middle());
+            let on_block = laying.near::<OnBlock>(block.middle());
             for what in [Budgeted::Prop, Budgeted::Light] {
                 let counted = on_block.iter().filter(|(_, on)| on.what == what);
                 let (mut held, mut by) = (0, None);
@@ -196,7 +197,10 @@ impl SceneField<AreaModules> for BlocksOver {
                 }
             }
         }
-        BlocksOver { counted, over }
+        BlocksOver {
+            counted: Untold(counted),
+            over,
+        }
     }
 
     fn apart(&self, was: &BlocksOver) -> Vec<Rect<Meters>> {

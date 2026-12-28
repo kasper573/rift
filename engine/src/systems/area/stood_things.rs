@@ -11,13 +11,13 @@ use super::grown::StrewnProp;
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::laid_things::{FootedModule, StoodUpon, StoodWork, own_foot, own_key};
 use super::prop::PropLight;
-use super::snap::{RestedOn, SnapSurfaces, rests_within};
+use super::snap::{RestedOn, StoodGround, rests_within};
 use super::standing::{Obstacle, on_storey};
 use super::{Area, LaidModule, PointLightDef, PropPlacement, PropStance, Strewn, reads};
 use crate::core::carve::Opening;
 use crate::core::ground::HousedIn;
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::parts::{Asking, Laying, PartKey, PartTally, SceneField, ScenePart};
+use crate::core::parts::{Asking, PartKey, PartTally, ScenePart};
 use crate::core::units::Meters;
 use crate::systems::build::{BuiltPiece, DoorLeaf, LaidFault, LaidUpon, LaidWork, StoodBuilding};
 
@@ -65,7 +65,7 @@ impl ScenePart<AreaModules> for StoodModule {
         };
         let mut stands = Flattened::clone(&footed.stands);
         let heights = asking.field::<PlayedHeights>(spot(at));
-        let upon = &asking.field::<StoodUpon>(spot(at)).on;
+        let upon = asking.field::<StoodUpon>(spot(at)).on();
         let fault = on_storey(heights.whole(asking.off()), upon, &mut stands);
         vec![StoodModule {
             module: ModuleAtHeight::of(module, Arc::new(stands)),
@@ -316,7 +316,7 @@ impl PropSource {
         light: Option<&PropLight>,
     ) -> PropSource {
         let housed = set_in.or_else(|| {
-            let upon = &asking.field::<StoodUpon>(spot(placed.at)).on;
+            let upon = asking.field::<StoodUpon>(spot(placed.at)).on();
             let heights = asking.field::<PlayedHeights>(spot(placed.at));
             let heights = heights.whole(asking.off());
             reads::housing(upon, heights, (placed.at, placed.rise))
@@ -515,7 +515,7 @@ impl ScenePart<AreaModules> for StoodLight {
                     liquid.whole(asking.off()).depth_at(heights, placed.at)
                 }
                 PropStance::Ground | PropStance::Snap => {
-                    let upon = &asking.field::<StoodUpon>(spot(placed.at)).on;
+                    let upon = asking.field::<StoodUpon>(spot(placed.at)).on();
                     let deck = upon.deck_at(placed.at);
                     deck.map_or(Meters(0.0), |deck| {
                         deck.height_at(placed.at) - heights.height_at(placed.at)
@@ -550,17 +550,6 @@ impl ScenePart<AreaModules> for RestedOn {
 
     fn covers(&self) -> Option<Rect<Meters>> {
         Some(self.ground())
-    }
-}
-
-impl SceneField<AreaModules> for SnapSurfaces {
-    fn after(before: Option<&SnapSurfaces>, laying: &Laying<AreaModules>) -> SnapSurfaces {
-        let decks = laying.field::<StoodUpon>().on.clone();
-        SnapSurfaces::of(laying.content(), before, laying.held::<RestedOn>(), decks)
-    }
-
-    fn apart(&self, was: &SnapSurfaces) -> Vec<Rect<Meters>> {
-        self.floors.apart_from(&was.floors)
     }
 }
 
@@ -623,18 +612,20 @@ impl ScenePart<AreaModules> for CutSource {
                     },
                     |stood| {
                         let within = rests_within(content, stood);
-                        let heights = asking.field::<PlayedHeights>(within);
-                        let liquid = asking.field::<PlayedLiquid>(within);
-                        asking.field::<StoodUpon>(within);
-                        let snaps = asking.field::<SnapSurfaces>(within);
-                        for under in snaps.floors_stand_at(within) {
-                            asking.field::<PlayedHeights>(spot(under));
-                            asking.field::<PlayedLiquid>(spot(under));
-                            asking.field::<StoodUpon>(spot(under));
+                        let floors = asking.near::<RestedOn>(within).into_iter();
+                        let floors: Vec<&RestedOn> = floors.map(|(_, floor)| floor).collect();
+                        for floor in &floors {
+                            asking.field::<PlayedHeights>(spot(floor.placed.at));
+                            asking.field::<PlayedLiquid>(spot(floor.placed.at));
+                            asking.field::<StoodUpon>(spot(floor.placed.at));
                         }
                         let off = asking.off();
-                        let ground = (heights.whole(off), liquid.whole(off));
-                        snaps.stand(ground, stood).foot
+                        let ground = StoodGround {
+                            heights: asking.field::<PlayedHeights>(within).whole(off),
+                            liquid: asking.field::<PlayedLiquid>(within).whole(off),
+                            decks: asking.field::<StoodUpon>(within).on(),
+                        };
+                        ground.stand(content, stood, |_| floors).foot
                     },
                 );
                 let carved = match (carved, &source.cut) {

@@ -29,13 +29,14 @@ impl ScenePart<AreaModules> for NamedRegion {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct StoodRegions {
     named: HeldParts<AreaModules, NamedRegion>,
     pub regions: Arc<Regions>,
     faults: Arc<[RegionFaulty]>,
 }
 
+#[derive(PartialEq)]
 struct RegionFaulty {
     of: ModuleKey,
     field: String,
@@ -64,9 +65,10 @@ impl SceneField<AreaModules> for StoodRegions {
                 ..before.clone()
             };
         }
-        let (keys, defs): (Vec<ModuleKey>, Vec<&RegionDef>) = (named.every().into_iter())
-            .map(|(key, named)| (key.node, &named.0))
-            .unzip();
+        let (keys, defs): (Vec<ModuleKey>, Vec<&RegionDef>) =
+            (laying.every::<NamedRegion>().into_iter())
+                .map(|(key, named)| (key.node, &named.0))
+                .unzip();
         let (regions, faults) = Regions::of(&defs);
         let faults = faults.into_iter().map(|fault| RegionFaulty {
             of: keys[fault.region],
@@ -87,7 +89,6 @@ impl SceneField<AreaModules> for StoodRegions {
             return Vec::new();
         }
         let named = [&self.named, &was.named];
-        let named = named.into_iter().flat_map(HeldParts::every);
-        named.filter_map(|(_, named)| named.covers()).collect()
+        named.into_iter().flat_map(HeldParts::places).collect()
     }
 }
