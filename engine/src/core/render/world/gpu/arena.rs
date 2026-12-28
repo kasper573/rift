@@ -524,6 +524,11 @@ impl Housed {
         self.0
     }
 
+    /// The building's place among its area's: none for what stands under the open sky.
+    pub fn building(self) -> Option<u32> {
+        (self.0 >> 8).checked_sub(1)
+    }
+
     /// The storey of its building it is, the ground's for what stands in none.
     pub fn storey(self) -> u8 {
         (self.0 & 0xff) as u8

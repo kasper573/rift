@@ -124,11 +124,17 @@ thing is there for, when a lamp is lit), is a formula, and one condition can be 
 and a comparison reads a definition with those trees in place of its formulas: two games that state
 one condition in other words hold the same.
 
-What grows and where bodies walk is told of 64 metre tiles of each area: every tile something stands
-on, and up to `<side>` × `<side>` spread evenly over the area, 32 unless given. An area of no more tiles
-than that is told whole. Each area's file says the side asked for (`lattice`) and whether it holds every
-tile (`tiles`: `every` or `sampled`), so a comparison of dumps of different sides fails. Its `ground`
-hashes all the area's painted ground, whichever tiles are told.
+Each area is told in `built/areas/` as it stands once everything is laid on it, by what stands there and
+where, never by the order the engine holds it in. How the ground lies (its heights, paint, liquids,
+what is walked on and heard underfoot, the ground props take, the lines of sight that are shut), what
+grows and where bodies walk is told of 64 metre tiles: every tile something stands on, and up to
+`<side>` × `<side>` spread evenly over the area, 32 unless given. An area of no more tiles than that is
+told whole. Each area's file says the side asked for (`lattice`) and whether it holds every tile
+(`tiles`: `every` or `sampled`), so a comparison of dumps of different sides fails. Its `ground` hashes
+all the area's painted ground, whichever tiles are told.
+
+`rift dump` ends by printing a hash for each area, of all it tells of how the area stands and what its
+scripts do: two builds that print one hash for an area have it play the same, as far as a dump tells.
 
 `rift dump --compare` prints each difference between two such dumps, one a line and a long value cut
 short unless `--whole` is given, and fails on any that

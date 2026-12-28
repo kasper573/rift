@@ -475,6 +475,29 @@ fn what_is_built_says_where_things_stand_and_what_plays_by_name() {
 }
 
 #[test]
+fn a_thing_put_ahead_of_all_others_of_its_area_is_all_that_is_told_of_it() {
+    let yard = Yard::default().game();
+    let ahead = Yard::default().game().edit_scene("start", |scene| {
+        let pebble = json!({
+            "type": "thing", "prop": path("prop", "pebble"), "at": { "x": 6.0, "y": 6.0 },
+        });
+        scene.as_array_mut().expect("a list").insert(0, pebble);
+    });
+    let pebble = |game: Game| game.prop("pebble", json!([]));
+
+    let told = compared(&pebble(yard), &pebble(ahead));
+
+    let built: Vec<&str> = (told.lines())
+        .filter(|line| line.starts_with("built/areas/"))
+        .collect();
+    assert!(built.iter().any(|line| line.contains("pebble")), "{told}");
+    for line in built {
+        // Where a thing is written is a place in the scene, which does move.
+        assert!(line.contains("pebble") || line.contains("/node:"), "{line}");
+    }
+}
+
+#[test]
 fn ground_taken_on_one_lattice_is_never_taken_for_that_of_another() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     for (ground, across, coarse, fine) in [

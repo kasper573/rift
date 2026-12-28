@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::exact::{Corners, Point, points};
-use super::{Kinded, file_in, hash, sort_written};
+use super::{Kinded, Named, file_in, hash, named, sort_written};
 use crate::dump::canonical;
 
 /// Writes everything of `content` that does something into `folder`, each under its own name.
@@ -126,7 +126,8 @@ struct Notice {
 #[derive(Serialize)]
 struct AreaOwners {
     area: Owned,
-    objects: Vec<ObjectOwner>,
+    /// By what each is called and where it stands.
+    objects: Named<ObjectOwner>,
 }
 
 #[derive(Serialize)]
@@ -418,12 +419,16 @@ impl<'c> Book<'c> {
         let placed = area::placed(content, id);
         let mut owners = AreaOwners {
             area: self.owned(OwnerRow::of_area(id), &BTreeSet::new())?,
-            objects: Vec::new(),
+            objects: Named::new(),
         };
+        let mut objects = Vec::new();
         for (index, object) in area::objects(placed) {
             let scripts = self.owned(OwnerRow::of_object(id, index), &BTreeSet::new())?;
             if !scripts.is_blank() {
-                owners.objects.push(ObjectOwner {
+                let called = object.name.as_deref().or(object.title());
+                let at = object.shape.center();
+                let called = format!("{} at {:.2}, {:.2}", called.unwrap_or("object"), at.x, at.y);
+                let owner = ObjectOwner {
                     name: object.name.clone(),
                     title: object
                         .used
@@ -437,9 +442,11 @@ impl<'c> Book<'c> {
                         }
                     },
                     scripts,
-                });
+                };
+                objects.push((called, owner));
             }
         }
+        owners.objects = named(objects)?;
         Ok(owners)
     }
 
