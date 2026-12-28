@@ -94,7 +94,7 @@ use engine::systems::build::Building;
 use engine::systems::npc::{NpcDef, NpcId};
 use ui::egui::{Color32, Pos2, Rect as ERect, Sense, Ui, Vec2};
 
-use self::brush::{Brush, HeldStroke, PaintMask, Stroke};
+use self::brush::{Asked, Brush, HeldStroke, PaintMask, Stroke};
 use self::camera::{AreaCanvas, OrbitCamera, StandingBox, WorkedFloor};
 use self::flags::SceneFlags;
 use self::handles::Fitting;
@@ -115,7 +115,7 @@ use crate::app::Editor;
 use crate::doc::{DocModule, HeldNode, HeldPlace, HeldValue, NodeId, SceneDoc, Unplaced};
 use crate::keymap::EditorKey;
 use crate::names::Naming;
-use crate::project::history::PickedPiece;
+use crate::project::history::{PickedPiece, StepVersion};
 use crate::project::{
     AreaCameraState, FilesStep, NodesSince, PicturedScene, Project, RowSelection, SceneShown,
     SceneVersion, ScenesShown,
@@ -138,6 +138,16 @@ pub struct AreaViews {
     pub active: Option<String>,
     /// The hour every area view is shown at.
     pub day: DayPreview,
+    /// The steps written that were to be taken back as they were laid, in the order they were made.
+    going: Vec<GoingStep>,
+    /// How many of the steps before all that is being laid are to be taken back after it.
+    further_back: usize,
+}
+
+/// A step to be taken back, with what made it.
+struct GoingStep {
+    asked: Asked,
+    step: StepVersion,
 }
 
 #[derive(Clone, Debug)]
@@ -251,9 +261,6 @@ pub struct AreaViewState {
     /// The strokes the brush has begun that wait to be laid, in order: each on the bundle as it
     /// stands once it is read again, after the stroke before it.
     pub held_strokes: VecDeque<HeldStroke>,
-    /// How many steps were asked back while the last of its strokes was still being laid: taken
-    /// back once it is written, as it is the one they were asked of.
-    pub(crate) taking_back: usize,
     /// The ground of the last stroke written, shown until the load that reads it lands, so the
     /// ground never falls back to what the load before it read.
     pub written: Option<WrittenStroke>,
@@ -370,12 +377,14 @@ impl AreaViewState {
         self.laying.clear();
         self.stroke = None;
         self.held_strokes.clear();
-        self.taking_back = 0;
     }
 
-    /// Takes in that what was to be laid made no step, so there is nothing of it to take back.
-    fn laid_nothing(&mut self) {
-        self.taking_back = self.taking_back.saturating_sub(1);
+    /// The strokes and gestures still being laid.
+    fn asked_for(&mut self) -> impl Iterator<Item = &mut Asked> {
+        let gestures = self.laying.iter_mut().map(|laying| &mut laying.asked);
+        let held = self.held_strokes.iter_mut().map(|held| &mut held.asked);
+        let stroke = self.stroke.iter_mut().map(|stroke| &mut stroke.asked);
+        gestures.chain(held).chain(stroke)
     }
 
     fn new(bundle: &str) -> AreaViewState {
@@ -521,10 +530,58 @@ impl AreaViews {
         self.views.values_mut().for_each(AreaViewState::end_stroke);
     }
 
-    /// The view the brush is making a stroke in, or whose last stroke or gesture is still on its
-    /// way into the files: what was done last, though no step holds it yet.
-    pub(crate) fn laying_last(&mut self) -> Option<&mut AreaViewState> {
-        (self.views.values_mut()).find(|view| view.paints() || view.laying())
+    /// Whether the brush is making a stroke, or a stroke or a gesture is still on its way into the files:
+    /// what was done last, though no step holds it yet.
+    pub(crate) fn lays(&self) -> bool {
+        (self.views.values()).any(|view| view.paints() || view.laying())
+    }
+
+    /// Whether something is still being laid and all of it is to be taken back.
+    fn lays_only_what_goes(&mut self) -> bool {
+        let mut asked = (self.views.values_mut()).flat_map(AreaViewState::asked_for);
+        asked.next().is_some_and(|first| first.goes) && asked.all(|asked| asked.goes)
+    }
+
+    /// Has the last stroke or gesture still being laid that stays be taken back once it is written, ended
+    /// there; where none stays, the step before them all. Whether any is being laid.
+    pub(crate) fn take_back_laid_last(&mut self) -> bool {
+        if !self.lays() {
+            return false;
+        }
+        let views = self.views.values_mut();
+        let latest = |view: &mut AreaViewState| {
+            let stays = view.asked_for().filter(|asked| !asked.goes);
+            stays.map(|asked| asked.number).max()
+        };
+        let last = views.filter_map(|view| Some((latest(view)?, view)));
+        let Some((number, view)) = last.max_by_key(|(number, _)| *number) else {
+            self.further_back += 1;
+            return true;
+        };
+        view.end_stroke();
+        for asked in view.asked_for().filter(|asked| asked.number == number) {
+            asked.goes = true;
+        }
+        true
+    }
+
+    /// Has what was last to be taken back as it was laid stay after all. Whether any is being laid.
+    pub(crate) fn keep_laid_last(&mut self) -> bool {
+        if !self.lays() {
+            return false;
+        }
+        if self.further_back > 0 {
+            self.further_back -= 1;
+            return true;
+        }
+        let laid = (self.views.values_mut()).flat_map(AreaViewState::asked_for);
+        let written = self.going.iter_mut().map(|step| &mut step.asked);
+        let going = laid.chain(written).filter(|asked| asked.goes);
+        if let Some(first) = going.min_by_key(|asked| asked.number) {
+            first.goes = false;
+        }
+        self.going.retain(|step| step.asked.goes);
+        true
     }
 
     pub(crate) fn camera_state(&self) -> Option<AreaCameraState> {
@@ -772,7 +829,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     show::hear(editor, view_key, &frame);
     request_viewport(editor, ui, view_key, &frame, rect);
     draw::lay_waiting(editor, view_key, &frame);
-    tools::take_back_laid(editor, view_key);
+    tools::take_back_laid(editor);
     if frame.picture.area.missed_any() {
         ui.ctx().request_repaint();
     }
@@ -1356,8 +1413,9 @@ impl AreaSnapshot {
     /// ground of that.
     pub(crate) fn for_view(editor: &mut Editor, view_key: &str) -> Option<Self> {
         let mut snapshot = Self::as_loaded(editor, view_key)?;
-        let laying = &mut editor.views.area.view_mut(view_key).height_import;
-        if let Some(parts) = laying.as_mut().and_then(|laying| laying.stands(&snapshot)) {
+        let project = editor.project.as_ref();
+        let laying = editor.views.area.view_mut(view_key).height_import.as_mut();
+        if let Some(parts) = laying.and_then(|laying| laying.stands(project, &snapshot)) {
             snapshot.parts = parts;
         }
         Some(snapshot)
@@ -1615,10 +1673,11 @@ impl AreaSnapshot {
     }
 
     /// What a view of this shows once its scene stands as in `scene` instead.
-    fn standing_in(&self, scene: &PicturedScene) -> SnapshotParts {
+    fn standing_in(&self, project: Option<&Project>, scene: &PicturedScene) -> SnapshotParts {
         SnapshotParts {
             made: brush::next_revision(),
             pictured_in: scene.version,
+            since_pictured: since_pictured(project, scene.version, self.version),
             picture: scene.picture.clone(),
             map: scene.map.clone(),
             picked: Arc::default(),
@@ -1758,11 +1817,6 @@ impl AreaSnapshot {
     fn placed_by(&self, pointer: &str) -> impl Iterator<Item = &PlacedModule> {
         let placed = self.placed_at(pointer);
         placed.map(|placed| &self.picture.placed[placed as usize])
-    }
-
-    /// The node at `origin` of the scene its picture was made of.
-    fn pictured_node(&self, origin: &str) -> Option<HeldNode> {
-        Some(HeldNode::new(&self.bundle, origin, self.pictured_in?))
     }
 
     pub fn module_bounds(&self, pointer: &str) -> Option<Rect<Meters>> {
@@ -2071,6 +2125,21 @@ fn slab_span(ray: WorldRay, min: DVec3, max: DVec3) -> Option<(f64, f64)> {
     (enter <= exit).then_some((enter, exit))
 }
 
+/// What leads from the scene in the version `pictured` to it in the version `version`, and back.
+fn since_pictured(
+    project: Option<&Project>,
+    pictured: Option<SceneVersion>,
+    version: SceneVersion,
+) -> Arc<[NodesSince; 2]> {
+    let ways = [(pictured, Some(version)), (Some(version), pictured)];
+    Arc::new(ways.map(|(was, now)| {
+        let led = project.zip(was.zip(now));
+        led.map_or(NodesSince::Unknown, |(project, (was, now))| {
+            project.nodes_between(was, now)
+        })
+    }))
+}
+
 /// The scene of a bundle as its files read, and the rows of it hidden.
 struct SceneRead {
     doc: Arc<SceneDoc>,
@@ -2099,20 +2168,10 @@ impl SnapshotParts {
             Some(drawn) => drawn.flags.clone(),
             None => Arc::new(SceneFlags::of(doc.nodes(), &flagged.hidden)),
         };
-        let since_pictured = [
-            (scene.version, Some(version)),
-            (Some(version), scene.version),
-        ];
-        let since_pictured = since_pictured.map(|(was, now)| {
-            let led = editor.project.as_ref().zip(was.zip(now));
-            led.map_or(NodesSince::Unknown, |(project, (was, now))| {
-                project.nodes_between(was, now)
-            })
-        });
         SnapshotParts {
             made: brush::next_revision(),
             flagged,
-            since_pictured: Arc::new(since_pictured),
+            since_pictured: since_pictured(editor.project.as_ref(), scene.version, version),
             pictured: scene.pictured,
             pictured_in: scene.version,
             picture: scene.picture.clone(),

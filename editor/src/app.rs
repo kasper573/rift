@@ -905,11 +905,13 @@ impl Editor {
     /// Takes the last step back. A stroke still being made or laid is the last there is: it ends
     /// there, and is taken back once it is written.
     pub fn undo(&mut self) {
-        if let Some(view) = self.views.area.laying_last() {
-            view.end_stroke();
-            view.taking_back += 1;
-            return;
+        if !self.views.area.take_back_laid_last() {
+            self.take_back_step();
         }
+    }
+
+    /// Takes the last step back, whatever is still being laid.
+    pub(crate) fn take_back_step(&mut self) {
         self.revisit(UNDO);
     }
 
@@ -923,8 +925,7 @@ impl Editor {
     /// Makes again the step taken back last. There is none after a stroke still being made or laid,
     /// but where that is itself to be taken back, it stays.
     pub fn redo(&mut self) {
-        if let Some(view) = self.views.area.laying_last() {
-            view.taking_back = view.taking_back.saturating_sub(1);
+        if self.views.area.keep_laid_last() {
             return;
         }
         self.revisit(Travel {
@@ -1224,11 +1225,11 @@ impl Editor {
 
     /// Whether something asked of the game is still to be done: a stroke to be laid, or an act that waits
     /// for its nodes to be told apart or for the ground under it.
-    pub(crate) fn has_asked(&mut self) -> bool {
+    pub(crate) fn has_asked(&self) -> bool {
         let project = self.project.as_ref();
         project.is_some_and(|project| project.scene_places.has_asked())
             || !self.awaiting_ground.is_empty()
-            || self.views.area.laying_last().is_some()
+            || self.views.area.lays()
     }
 
     fn poll_ground(&mut self) {

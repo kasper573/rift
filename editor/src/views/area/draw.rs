@@ -22,14 +22,14 @@ use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::theme;
 
-use super::brush::{DabNumber, HeldStroke};
+use super::brush::{Asked, DabNumber, HeldStroke};
 use super::copy_card::{self, NamedPart};
 use super::held_groups::HeldGroups;
 use super::kinds::{Armed, Drag, Kind};
 use super::nodes::{self, SceneModule};
 use super::pour::Pour;
 use super::warps::{WarpCard, WarpLooks, WarpPlan};
-use super::{AreaFrame, AreaSnapshot, ObjectNames, enclose, lay, shapes};
+use super::{AreaFrame, AreaSnapshot, ObjectNames, enclose, lay, shapes, tools};
 use crate::app::Editor;
 use crate::doc::{HeldNode, SceneDoc, Unplaced};
 use crate::keymap::EditorKey;
@@ -730,6 +730,7 @@ pub(super) fn is_steps(frame: &AreaSnapshot, kind: &Kind) -> bool {
 
 /// A gesture of a card to lay, the card as it was held when it was made.
 pub struct Laying {
+    pub(super) asked: Asked,
     armed: Armed,
     kind: Kind,
     gesture: Gesture,
@@ -759,6 +760,7 @@ pub fn lay(
 ) {
     let view = editor.views.area.view_mut(view_key);
     view.laying.push_back(Laying {
+        asked: Asked::now(),
         armed: armed.clone(),
         kind: kind.clone(),
         gesture: gesture.clone(),
@@ -798,10 +800,7 @@ fn lay_now(
     let (kind, gesture) = (&laying.kind, &laying.gesture);
     let within = match LaysWithin::of(editor, frame, &laying.card, laying.inside.as_ref()) {
         Ok(within) if frame.is_of_files(editor) => within,
-        Err(Unplaced::Gone) => {
-            editor.views.area.view_mut(view_key).laid_nothing();
-            return Ok(());
-        }
+        Err(Unplaced::Gone) => return Ok(()),
         _ => return Err(Box::new(laying)),
     };
     let area = frame.area();
@@ -836,8 +835,8 @@ fn lay_now(
     if area.missed_any() {
         return Err(Box::new(laying));
     }
-    let is_laid = match laid {
-        Ok(lays) if lays.changes.is_empty() => false,
+    match laid {
+        Ok(lays) if lays.changes.is_empty() => {}
         Ok(lays) => {
             let name = (lays.name).unwrap_or_else(|| kind.name(&frame.reader, &frame.names));
             let label = if gesture.take_away {
@@ -845,7 +844,18 @@ fn lay_now(
             } else {
                 format!("{name} laid")
             };
+            let before = tools::last_step(editor);
+            let held = editor.views.area.view(view_key).held_strokes.len();
             let applied = apply(editor, &frame.bundle, lays.changes, &label, &within.folder);
+            let view = editor.views.area.view_mut(view_key);
+            if view.held_strokes.len() > held {
+                // What pours is written by a stroke of its own, after the rest of the gesture.
+                for poured in view.held_strokes.iter_mut().skip(held) {
+                    poured.asked = laying.asked;
+                }
+            } else {
+                tools::has_written(editor, laying.asked, before);
+            }
             if applied {
                 // What was picked inside is named by its place in a list the edit may have changed.
                 if let Some(view) = editor.views.area.views.get_mut(view_key) {
@@ -853,15 +863,8 @@ fn lay_now(
                 }
                 super::catalogue::used(editor, laying.armed);
             }
-            applied
         }
-        Err(Refused(why)) => {
-            editor.warn(why);
-            false
-        }
-    };
-    if !is_laid {
-        editor.views.area.view_mut(view_key).laid_nothing();
+        Err(Refused(why)) => editor.warn(why),
     }
     Ok(())
 }

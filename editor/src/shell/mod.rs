@@ -124,7 +124,7 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     PlayedBeside::show(editor, ctx);
     line(editor, ctx, under_bar);
     ring_region(ctx);
-    if editor.views.area.laying_last().is_some() {
+    if editor.views.area.lays() {
         ctx.request_repaint();
     }
     ui::menu::walk(ctx);

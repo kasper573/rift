@@ -172,6 +172,7 @@ pub struct Stroke {
     /// Where the stroke's first dab fell, or the first point of the outline it fills.
     began: Option<Pos<Meters>>,
     pub what: StrokeKind,
+    pub(super) asked: Asked,
     /// The ground it is laid on, as the files held it when it began, or began again.
     under: GroundUnder,
     /// All the dabs of it, in the order the brush made them, and how many of them are laid or
@@ -238,8 +239,28 @@ impl GroundUnder {
 /// has ended.
 pub struct HeldStroke {
     pub what: StrokeKind,
+    pub(super) asked: Asked,
     dabs: Vec<Dab>,
     ended: bool,
+}
+
+/// Which one a stroke or a gesture is of all that were asked for, in whichever area: the later the
+/// greater.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Asked {
+    pub number: u64,
+    /// Whether it is to be taken back once it is written.
+    pub goes: bool,
+}
+
+impl Asked {
+    pub fn now() -> Asked {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Asked {
+            number: NEXT.fetch_add(1, Ordering::Relaxed),
+            goes: false,
+        }
+    }
 }
 
 /// Which dab of the brush one is, of all the editor's strokes: the later the greater.
@@ -257,6 +278,7 @@ impl HeldStroke {
     pub fn new(what: StrokeKind) -> HeldStroke {
         HeldStroke {
             what,
+            asked: Asked::now(),
             dabs: Vec::new(),
             ended: false,
         }
@@ -323,6 +345,7 @@ impl HeldStroke {
             stroke.shown = last;
             stroke.shown_over = (stroke.heights.clone(), stroke.paint.clone());
         }
+        stroke.asked = self.asked;
         stroke.dabs = self.dabs;
         stroke.ended = self.ended;
         Some(stroke)
@@ -456,6 +479,7 @@ impl Stroke {
             liquids,
             revision: next_revision(),
             what,
+            asked: Asked::now(),
             under: GroundUnder::of(area),
             dabs: Vec::new(),
             begun: 0,
@@ -496,6 +520,7 @@ impl Stroke {
             return false;
         };
         let before = std::mem::replace(self, anew);
+        self.asked = before.asked;
         self.dabs = before.dabs;
         self.ended = before.ended;
         if was_shown {

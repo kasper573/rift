@@ -28,7 +28,7 @@ use super::viewport::StandingActor;
 use super::{AreaFrame, AreaSnapshot, SnapshotParts, area_fields, tools};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
-use crate::project::PicturedScene;
+use crate::project::{PicturedScene, Project};
 
 /// How far a level typed may lie from ground level.
 const FARTHEST_LEVEL: f64 = 100_000.0;
@@ -281,10 +281,14 @@ impl HeightImport {
     }
 
     /// What the view of `base` shows while the ground is laid on it: none until it is worked out.
-    pub(super) fn stands(&mut self, base: &AreaSnapshot) -> Option<SnapshotParts> {
+    pub(super) fn stands(
+        &mut self,
+        project: Option<&Project>,
+        base: &AreaSnapshot,
+    ) -> Option<SnapshotParts> {
         let preview = self.preview.as_mut()?;
         let scene = preview.scene.as_ref()?;
-        let parts = (preview.parts).get_or_insert_with(|| base.standing_in(scene));
+        let parts = (preview.parts).get_or_insert_with(|| base.standing_in(project, scene));
         Some(parts.clone())
     }
 }

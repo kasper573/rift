@@ -13,7 +13,7 @@ use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::words;
 
-use super::brush::{HeldStroke, PlayedOn, SculptMode, StrokeKind};
+use super::brush::{Asked, HeldStroke, PlayedOn, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
 use super::draw::{self, CardInHand, Gesture, Refused};
 use super::kinds::{Armed, Kind, Shelf};
@@ -24,12 +24,13 @@ use super::select::{
     selected_nodes, snapped_delta,
 };
 use super::viewport::Ghost;
-use super::{AreaDrag, AreaFrame, AreaSnapshot, lay, nodes, pins, shapes};
+use super::{AreaDrag, AreaFrame, AreaSnapshot, GoingStep, lay, nodes, pins, shapes};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
 use crate::keymap::EditorKey;
 use crate::names::owner_called;
 use crate::picker::Dragged;
+use crate::project::history::StepVersion;
 
 /// Metres a second the arrow keys pan at, scaled by how far the camera stands back.
 const PAN_PER_SECOND: f32 = 0.6;
@@ -291,7 +292,7 @@ pub(super) fn brush_input(
     if (clicked || response.drag_started_by(egui::PointerButton::Primary))
         && let Some(ground) = frame.press_ground(ui)
     {
-        if let (StrokeKind::Sculpt(_), Some(holder)) = (what, ground_held(editor, frame, ground)) {
+        if let (StrokeKind::Sculpt(_), Some(holder)) = (what, ground_held(frame, ground)) {
             editor.warn(holder);
             return;
         }
@@ -330,7 +331,7 @@ pub(super) fn lay_strokes(editor: &mut Editor, view_key: &str, frame: &AreaSnaps
             .filter(|written| written.terrain.is_named_as_in(&frame.content))
             .map(|written| written.terrain.ground.clone());
         let Some(stroke) = held.begin(&work, &area, Arc::new(on), last) else {
-            has_no_room(editor, view_key, frame);
+            has_no_room(editor, frame);
             return;
         };
         // Begun before the game is brought to the files, it begins on the ground of older ones.
@@ -352,7 +353,7 @@ pub(super) fn lay_strokes(editor: &mut Editor, view_key: &str, frame: &AreaSnaps
         && !stroke.begin_again(&area, Arc::new(on))
     {
         view.stroke = None;
-        has_no_room(editor, view_key, frame);
+        has_no_room(editor, frame);
         return;
     }
     if stroke.lay()
@@ -362,23 +363,19 @@ pub(super) fn lay_strokes(editor: &mut Editor, view_key: &str, frame: &AreaSnaps
         && !editor.busy.is_busy()
         && let Some(stroke) = view.stroke.take()
     {
-        let is_written = match stroke.refused().cloned() {
-            Some(Refused(why)) => {
-                editor.warn(why);
-                false
-            }
-            None => super::brush::commit(editor, &frame.bundle, stroke),
-        };
-        if !is_written {
-            editor.views.area.view_mut(view_key).laid_nothing();
+        if let Some(Refused(why)) = stroke.refused().cloned() {
+            editor.warn(why);
+            return;
         }
+        let (asked, before) = (stroke.asked, last_step(editor));
+        super::brush::commit(editor, &frame.bundle, stroke);
+        has_written(editor, asked, before);
     }
 }
 
 /// Tells that the area of `frame` can name no terrain or liquid more, so a stroke that lays one is
 /// dropped.
-fn has_no_room(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) {
-    editor.views.area.view_mut(view_key).laid_nothing();
+fn has_no_room(editor: &mut Editor, frame: &AreaSnapshot) {
     editor.warn(format!(
         "{} already names every terrain or liquid it can; lay one it has",
         frame.called(&frame.bundle)
@@ -410,10 +407,10 @@ pub(super) fn lay_out_of_sight(editor: &mut Editor) {
         } else if !is_in_sight && let Some(frame) = AreaSnapshot::for_view(editor, &view_key) {
             lay_strokes(editor, &view_key, &frame);
             draw::lay_waiting(editor, &view_key, &frame);
-            take_back_laid(editor, &view_key);
             super::ground_beside(editor, &view_key, &frame);
         }
     }
+    take_back_laid(editor);
 }
 
 /// Whether the area or saved group at `bundle` is gone or no longer reads.
@@ -423,13 +420,38 @@ fn is_unreadable(editor: &Editor, bundle: &str) -> bool {
         && nodes::bundle_of(editor, bundle).is_none()
 }
 
-/// Takes back what was laid while the view was still laying it, once nothing it lays waits.
-pub(super) fn take_back_laid(editor: &mut Editor, view_key: &str) {
-    let view = editor.views.area.view_mut(view_key);
-    if !view.laying() {
-        for _ in 0..std::mem::take(&mut view.taking_back) {
-            editor.undo();
+/// The last step that stands.
+pub(super) fn last_step(editor: &Editor) -> Option<StepVersion> {
+    let history = &editor.project.as_ref()?.history;
+    Some(history.steps()[..history.applied()].last()?.version)
+}
+
+/// Keeps the step made since `before` was the last, which `asked` made, to be taken back where that is.
+pub(super) fn has_written(editor: &mut Editor, asked: Asked, before: Option<StepVersion>) {
+    let made = last_step(editor).filter(|last| asked.goes && Some(*last) != before);
+    if let Some(step) = made {
+        editor.views.area.going.push(GoingStep { asked, step });
+    }
+}
+
+/// Takes back the steps that were to go as they were laid. While all that is still being laid is to go as
+/// well they wait for it, so they go together and can be made again together.
+pub(super) fn take_back_laid(editor: &mut Editor) {
+    let areas = &mut editor.views.area;
+    if areas.lays_only_what_goes() {
+        return;
+    }
+    let going = std::mem::take(&mut areas.going);
+    let further = std::mem::take(&mut areas.further_back);
+    for step in going.iter().rev() {
+        if last_step(editor) != Some(step.step) {
+            editor.warn("What was done since stands on what was to be taken back");
+            return;
         }
+        editor.take_back_step();
+    }
+    for _ in 0..further {
+        editor.take_back_step();
     }
 }
 
@@ -633,7 +655,7 @@ pub(super) fn ring_said(
             };
             (Color32::from_rgb(r, g, b), says)
         }
-        Kind::Shape if let Some(holder) = at.and_then(|at| ground_held(editor, frame, at)) => {
+        Kind::Shape if let Some(holder) = at.and_then(|at| ground_held(frame, at)) => {
             (ui::theme::DANGER, holder)
         }
         Kind::Shape => {
@@ -1126,7 +1148,7 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
 
 /// What a brush is told over the ground at `at` where something holds it with groundwork of its own,
 /// so a brush shapes nothing there.
-fn ground_held(editor: &Editor, frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
+fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
     let (content, ground) = (&frame.content, frame.area().heights.at_hand());
     let mut near = frame.on_ground_within(Rect::new(at, Size::zero()));
     let holder = near.find(|placed| {
@@ -1138,8 +1160,7 @@ fn ground_held(editor: &Editor, frame: &AreaFrame, at: Pos<Meters>) -> Option<St
         };
         work.iter().any(|work| work.holds(at))
     })?;
-    let node = frame.pictured_node(&holder.origin);
-    let stands = node.and_then(|node| frame.place_of(editor, &node));
+    let stands = frame.since_pictured(&holder.origin);
     let module = stands.and_then(|stands| frame.module(&stands));
     let name = module.map_or_else(|| "Something".to_owned(), |module| frame.label(module));
     Some(format!(

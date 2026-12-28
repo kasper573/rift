@@ -1265,6 +1265,79 @@ fn what_is_pressed_right_as_a_stroke_ends_is_done_as_if_it_had_landed() {
     }
 }
 
+/// What is taken back while strokes are still being laid is the one begun last of those that stay, in
+/// whichever area it is, and never one begun after that was asked.
+#[test]
+fn undo_takes_back_the_stroke_begun_last_of_those_still_being_laid() {
+    #[derive(Clone, Copy)]
+    enum Does {
+        Raises(usize),
+        Undo,
+        Redo,
+    }
+    use Does::{Raises, Redo, Undo};
+    let [here, there] = [area(), path("area", "beyond")];
+    let near = Pos::new(8.0, 8.0);
+    let far = Pos::new(24.0, 24.0);
+    let spots = [(&here, near), (&there, near), (&here, far)];
+    let acts: [(&[Does], [bool; 3]); 8] = [
+        (&[Raises(0), Raises(1), Undo], [true, false, false]),
+        (&[Raises(1), Raises(0), Undo], [false, true, false]),
+        (&[Raises(0), Raises(1), Undo, Undo], [false, false, false]),
+        (
+            &[Raises(0), Raises(1), Undo, Undo, Redo],
+            [true, false, false],
+        ),
+        (
+            &[Raises(1), Raises(0), Undo, Undo, Redo],
+            [false, true, false],
+        ),
+        (&[Raises(0), Undo, Raises(1)], [false, true, false]),
+        (&[Raises(1), Undo, Raises(0)], [true, false, false]),
+        (&[Raises(0), Undo, Raises(2)], [false, false, true]),
+    ];
+    for (nth, (does, stay)) in acts.into_iter().enumerate() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let game = wide_open().area("beyond", &Map::open(32, 32), json!([]));
+        let mut editor = support::open(game, &scratch);
+        let mut window = Window::new(1600.0);
+        for bundle in [&there, &here] {
+            editor.open_path(bundle);
+            window.frame(&mut editor, Vec::new());
+        }
+        let stands = |editor: &Editor| {
+            spots.map(|(bundle, at)| {
+                let read = editor.read::<AreaDef>(bundle).expect("it is in the game");
+                height(&read.expect("it reads"), at)
+            })
+        };
+        let flat = stands(&editor);
+        for act in does {
+            match *act {
+                Raises(spot) => {
+                    let (bundle, at) = spots[spot];
+                    let mut raises = HeldStroke::new(StrokeKind::Sculpt(SculptMode::Raise));
+                    raises.dab(&Brush::default(), at, 0.5);
+                    raises.end();
+                    let view = editor.views.area.view_mut(&view_key(bundle));
+                    view.held_strokes.push_back(raises);
+                }
+                Undo => editor.undo(),
+                Redo => editor.redo(),
+            }
+        }
+        support::come(&editor.work.clone(), "the strokes laid", || {
+            window.pass(&mut editor, Vec::new());
+            let laying = |bundle| editor.views.area.view(&view_key(bundle)).laying();
+            (!laying(&here) && !laying(&there)).then_some(())
+        });
+        support::settled(&mut editor);
+        let now = stands(&editor);
+        let raised = [0, 1, 2].map(|spot| now[spot] > flat[spot]);
+        assert_eq!(raised, stay, "case {nth}");
+    }
+}
+
 /// A box drawn on the stage begins on the ground where the button went down, though the drag is
 /// known only once the pointer has gone some way from there.
 #[test]
