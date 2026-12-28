@@ -41,6 +41,14 @@ enum Patch<T> {
     Each(Arc<[T]>),
 }
 
+impl<T: Value> PartialEq for Tile<T> {
+    fn eq(&self, other: &Tile<T>) -> bool {
+        self.holds_as(other)
+    }
+}
+
+impl<T: Value> Eq for Tile<T> {}
+
 impl<T> Patch<T> {
     /// The bytes it holds beside the table of patches.
     fn bytes(&self) -> usize {

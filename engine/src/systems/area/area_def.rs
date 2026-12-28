@@ -271,18 +271,45 @@ impl Bundle for AreaDef {
             Some(stood) => self.scene = stood.scene.clone(),
             None => scene::read(&mut self.scene, parts),
         }
+        let stood = parts.standing::<AreaDef>();
+        let stood = stood.as_deref();
         self.heights = Heightfield::flat(self.size, self.relief());
         self.paint = PaintMap::plain(self.size);
         self.liquid = LiquidSurface::dry(self.size, self.relief());
         self.liquid_map = LiquidMap::plain(self.size);
-        read_ground(parts, HEIGHT, &mut self.heights);
-        read_ground(parts, PAINT, &mut self.paint);
-        read_ground(parts, LIQUID, &mut self.liquid);
+        read_ground(
+            parts,
+            HEIGHT,
+            &mut self.heights,
+            stood.map(|stood| &stood.heights),
+        );
+        read_ground(
+            parts,
+            PAINT,
+            &mut self.paint,
+            stood.map(|stood| &stood.paint),
+        );
+        read_ground(
+            parts,
+            LIQUID,
+            &mut self.liquid,
+            stood.map(|stood| &stood.liquid),
+        );
         self.rain = RainMap::everywhere(self.size);
-        read_ground(parts, LIQUID_MAP, &mut self.liquid_map);
-        read_ground(parts, RAIN, &mut self.rain);
+        read_ground(
+            parts,
+            LIQUID_MAP,
+            &mut self.liquid_map,
+            stood.map(|stood| &stood.liquid_map),
+        );
+        read_ground(parts, RAIN, &mut self.rain, stood.map(|stood| &stood.rain));
         self.warmth = WarmthMap::climates(self.size);
-        read_ground(parts, WARMTH, &mut self.warmth);
+        read_ground(
+            parts,
+            WARMTH,
+            &mut self.warmth,
+            stood.map(|stood| &stood.warmth),
+        );
     }
 
     fn write_parts(&self, bundle: &str, writer: &mut FileWriter) -> io::Result<()> {
@@ -492,13 +519,22 @@ impl AreaDef {
 
 /// Reads one grid of the ground from the bundle into `ground`: every tile of every level,
 /// refusing at its file one that isn't a tile of a ground of its size. A load to play leaves the
-/// tiles stored, to read as they are first needed. A check also decodes each tile the folder
+/// tiles stored, to read as they are first needed, and those of `stood`, the ground as content holds
+/// it, left as they are where their files are. A check also decodes each tile the folder
 /// doesn't vouch for, and each tile under one, holding each to the tile above it, keeping none of
 /// them in memory.
-fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut GroundGrid<T>) {
+fn read_ground<T: GroundValue>(
+    parts: &mut Parts,
+    spec: PartSpec,
+    ground: &mut GroundGrid<T>,
+    stood: Option<&GroundGrid<T>>,
+) {
     let size = ground.size();
     let top = size.top();
     let mut files = HashMap::new();
+    if let Some(stood) = stood {
+        ground.store_as(stood, |path| parts.stands(path));
+    }
     for (name, file) in parts.keyed(spec) {
         let key = TileKey::from_name(name).filter(|key| {
             let (across, down) = size.tiles_at(key.level);
@@ -521,7 +557,9 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut G
             );
             continue;
         };
-        ground.store(key, parts.stored(file));
+        if ground.stored_at(key) != Some(&parts.path(file)) {
+            ground.store(key, parts.stored(file));
+        }
         files.insert(key, file);
     }
     ground.take_in_written();

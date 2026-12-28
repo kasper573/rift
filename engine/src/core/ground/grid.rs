@@ -14,6 +14,8 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 
 use arc_swap::ArcSwapOption;
 use bevy::log::warn;
+use imbl::OrdMap;
+use imbl::ordmap::DiffItem;
 use rayon::prelude::*;
 
 use super::blocks::{BLOCK_AGES, BLOCK_MARGIN, BLOCK_PIXELS, BLOCK_SHIFT, Block, BlockKey, Blocks};
@@ -46,8 +48,8 @@ use crate::core::work::OffFrame;
 pub struct GroundGrid<T: Value> {
     size: GroundSize,
     relief: Relief,
-    stored: Arc<BTreeMap<TileKey, TileSource<T>>>,
-    edits: Arc<BTreeMap<TileKey, Arc<Tile<T>>>>,
+    stored: Arc<Stored<T>>,
+    edits: Arc<Edits<T>>,
     /// Every tile a finer tile of a file or an edit lies under.
     over_said: Arc<HashSet<TileKey>>,
     /// Whole tiles as they finally read, for those who draw the ground a tile at a time.
@@ -78,6 +80,11 @@ pub struct GroundGrid<T: Value> {
     asked: PlacesAsked,
     made_heights: Arc<MadeHeights<T>>,
 }
+
+/// The tiles files say, and those edits do. Copies share what they say alike, so two are told apart
+/// by what either was given since, however many tiles they say.
+type Stored<T> = OrdMap<TileKey, TileSource<T>>;
+type Edits<T> = OrdMap<TileKey, Arc<Tile<T>>>;
 
 /// What a ground goes on from of the earlier load of it that it took in from.
 struct Earlier<T: Value> {
@@ -113,8 +120,8 @@ struct SaidApart<T: Value> {
 
 /// The files and edits of a ground, told apart from any others while they stand.
 struct SaysAs<T: Value> {
-    stored: Weak<BTreeMap<TileKey, TileSource<T>>>,
-    edits: Weak<BTreeMap<TileKey, Arc<Tile<T>>>>,
+    stored: Weak<Stored<T>>,
+    edits: Weak<Edits<T>>,
 }
 
 impl<T: Value> SaysAs<T> {
@@ -490,8 +497,8 @@ impl<T: Value> GroundGrid<T> {
         GroundGrid {
             size,
             relief,
-            stored: Arc::new(BTreeMap::new()),
-            edits: Arc::new(BTreeMap::new()),
+            stored: Arc::new(OrdMap::new()),
+            edits: Arc::new(OrdMap::new()),
             over_said: Arc::new(HashSet::new()),
             cache: Cache::new(&DRAWN, size.top()),
             said: Cache::new(&SAID, size.top()),
@@ -518,7 +525,7 @@ impl<T: Value> GroundGrid<T> {
         let mut ground = GroundGrid::new(size, relief);
         let (across, down) = size.tiles();
         let (last_column, last_row) = ground.last();
-        let tiles: BTreeMap<TileKey, Arc<Tile<T>>> = (0..across * down)
+        let tiles: Vec<(TileKey, Arc<Tile<T>>)> = (0..across * down)
             .into_par_iter()
             .map(|index| {
                 let key = TileKey {
@@ -539,7 +546,7 @@ impl<T: Value> GroundGrid<T> {
                 (key, Arc::new(Tile::of(values)))
             })
             .collect();
-        ground.edits = Arc::new(tiles);
+        ground.edits = Arc::new(tiles.into_iter().collect());
         ground.over_said = Arc::new(over(ground.edits.keys().copied(), ground.top()));
         for (key, tile) in ground.edits.iter() {
             if tile.is_said() {
@@ -612,6 +619,30 @@ impl<T: Value> GroundGrid<T> {
     /// The ground's coarsest level.
     pub fn top(&self) -> u8 {
         self.size.top()
+    }
+
+    /// Has this ground, which nothing was said of yet, say what the files of `stood` do, but for
+    /// those whose paths `stands` tells hold something else by now.
+    pub fn store_as(&mut self, stood: &GroundGrid<T>, stands: impl Fn(&str) -> bool) {
+        if self.size != stood.size {
+            return;
+        }
+        let gone: Vec<TileKey> = (stood.stored.iter())
+            .filter(|(key, source)| {
+                stood.edits.contains_key(*key) || source.held_in_memory() || !stands(source.path())
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        self.stored = stood.stored.clone();
+        self.over_said = stood.over_said.clone();
+        if gone.is_empty() && stood.edits.is_empty() {
+            return;
+        }
+        let stored = Arc::make_mut(&mut self.stored);
+        for key in &gone {
+            stored.remove(key);
+        }
+        self.over_said = Arc::new(over(self.sources(), self.top()));
     }
 
     /// Keeps `part` as what the tile at `key` holds, to read when it is first read.
@@ -1513,17 +1544,15 @@ impl<T: Value> GroundGrid<T> {
         {
             return true;
         }
-        let sources = self.sources();
         self.size == other.size
             && self.relief == other.relief
-            && sources == other.sources()
-            && sources.into_iter().all(|key| self.same_source(other, key))
+            && (self.written_since(other).into_iter()).all(|key| self.same_source(other, key))
     }
 
     /// Whether the tile at `key` changed from `before`'s: the files of the two differ.
     pub fn changed(&self, before: &GroundGrid<T>, key: TileKey) -> bool {
         match (self.edits.get(&key), before.edits.get(&key)) {
-            (Some(now), Some(was)) => !Arc::ptr_eq(now, was) && !now.holds_as(was),
+            (Some(now), Some(was)) => now != was,
             (Some(_), None) | (None, Some(_)) => !self.same_source(before, key),
             (None, None) => (self.says(key) || before.says(key)) && !self.same_source(before, key),
         }
@@ -1905,19 +1934,17 @@ impl<T: Value> GroundGrid<T> {
 
     /// The tiles whose files or edits differ from `before`'s.
     fn changed_from(&self, before: &GroundGrid<T>) -> Vec<TileKey> {
-        if Arc::ptr_eq(&self.edits, &before.edits) && Arc::ptr_eq(&self.stored, &before.stored) {
-            return Vec::new();
-        }
-        self.edits
-            .keys()
-            .chain(before.edits.keys())
-            .chain(self.stored.keys())
-            .chain(before.stored.keys())
-            .copied()
-            .collect::<BTreeSet<TileKey>>()
-            .into_iter()
+        (self.written_since(before).into_iter())
             .filter(|&key| self.changed(before, key))
             .collect()
+    }
+
+    /// The tiles only one of this ground and `before` was given as it has them, by a file or an
+    /// edit: every other tile the two share.
+    fn written_since(&self, before: &GroundGrid<T>) -> BTreeSet<TileKey> {
+        let mut keys = given_since(&self.edits, &before.edits);
+        keys.append(&mut given_since(&self.stored, &before.stored));
+        keys
     }
 
     /// Checks the files of the tiles at `keys`, keeping none of what it reads: each that doesn't
@@ -4044,8 +4071,8 @@ fn holds<T: Value>(part: &TileSource<T>, edit: &Arc<Tile<T>>) -> bool {
 struct WeakGround<T: Value> {
     size: GroundSize,
     relief: Relief,
-    stored: Weak<BTreeMap<TileKey, TileSource<T>>>,
-    edits: Weak<BTreeMap<TileKey, Arc<Tile<T>>>>,
+    stored: Weak<Stored<T>>,
+    edits: Weak<Edits<T>>,
     over_said: Weak<HashSet<TileKey>>,
     cache: Weak<Cache<T>>,
     said: Weak<Cache<T>>,
@@ -4090,8 +4117,7 @@ impl<T: Value> PartialEq for GroundGrid<T> {
         if Arc::ptr_eq(&self.stored, &other.stored) && Arc::ptr_eq(&self.edits, &other.edits) {
             return true;
         }
-        let keys: BTreeSet<TileKey> = self.sources().into_iter().chain(other.sources()).collect();
-        keys.into_iter().all(|key| {
+        self.written_since(other).into_iter().all(|key| {
             self.same_source(other, key)
                 || match (self.resolve(key), other.resolve(key)) {
                     (Ok(a), Ok(b)) => a.holds_as(&b),
@@ -4487,6 +4513,18 @@ fn tile_spans<T: Value>((from, to): (u32, u32), count: u32) -> Vec<(u32, (u32, u
             (first <= last).then_some((tile, (first, last)))
         })
         .collect()
+}
+
+/// The tiles only one of `now` and `was` holds, or that they hold otherwise.
+fn given_since<V: Clone + PartialEq>(
+    now: &OrdMap<TileKey, V>,
+    was: &OrdMap<TileKey, V>,
+) -> BTreeSet<TileKey> {
+    let apart = was.diff(now).map(|apart| match apart {
+        DiffItem::Add(key, _) | DiffItem::Remove(key, _) => *key,
+        DiffItem::Update { new: (key, _), .. } => *key,
+    });
+    apart.collect()
 }
 
 /// Every tile over the tiles at `keys`, up to the level `top`.

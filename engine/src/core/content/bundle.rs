@@ -113,6 +113,11 @@ impl StoredPart {
         self.folder.read(&self.path)
     }
 
+    /// Whether it is the very part `other` is, of the same folder.
+    pub fn is(&self, other: &StoredPart) -> bool {
+        Arc::ptr_eq(&self.folder, &other.folder) && self.path == other.path
+    }
+
     /// The part's path from the game folder.
     pub fn path(&self) -> &str {
         &self.path
@@ -201,10 +206,21 @@ impl<'a> Parts<'a> {
     /// what that part holds, and all it names, is then as it was.
     pub fn stood<Row: ContentFile>(&mut self, part: &str) -> Option<Arc<Row>> {
         let file = self.path(part);
-        let stood = self.stood.as_ref();
-        let stood = stood.filter(|stood| !stood.changed.contains(&file))?;
+        let stood = self.stood.as_ref().filter(|_| self.stands(&file))?;
         let row = stood.row.clone().downcast::<Row>().ok()?;
         self.names.take_part_of(&stood.names, &file).then_some(row)
+    }
+
+    /// The bundle as content holds it, whichever of its files changed since: [`Parts::stands`]
+    /// tells it of each.
+    pub fn standing<Row: ContentFile>(&self) -> Option<Arc<Row>> {
+        self.stood.as_ref()?.row.clone().downcast::<Row>().ok()
+    }
+
+    /// Whether the file at `path` from the game folder is the one the bundle as content holds it
+    /// was read from.
+    pub fn stands(&self, path: &str) -> bool {
+        (self.stood.as_ref()).is_some_and(|stood| !stood.changed.contains(path))
     }
 
     /// The parts of what the thing is based on, where it is based on another: what is wrong with

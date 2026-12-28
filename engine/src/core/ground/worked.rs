@@ -445,6 +445,18 @@ impl PiecesApart {
     }
 }
 
+/// Alike only where the two are the very same source: whether two others hold the same is for their
+/// versions to tell.
+impl<T: Value> PartialEq for TileSource<T> {
+    fn eq(&self, other: &TileSource<T>) -> bool {
+        match (self, other) {
+            (TileSource::File(mine), TileSource::File(theirs)) => mine.is(theirs),
+            (TileSource::Worked(mine), TileSource::Worked(theirs)) => Arc::ptr_eq(mine, theirs),
+            _ => false,
+        }
+    }
+}
+
 impl<T: Value> TileSource<T> {
     pub(super) fn path(&self) -> &str {
         match self {
