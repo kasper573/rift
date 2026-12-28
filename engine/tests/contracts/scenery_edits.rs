@@ -32,9 +32,10 @@ use engine::systems::area::weather::Wind;
 use engine::systems::area::{self, Area, AreaDef, PropDef, PropSource};
 use engine::systems::liquid::LIQUID;
 use engine::systems::registry;
-use rayon::prelude::*;
 use serde_json::{Value, json};
-use testkit::{BoxedNode, Game, all_standing, box_footprint, box_glb, drawn_seed, path, plain_png};
+use testkit::{
+    BoxedNode, Game, all_standing, at_once, box_footprint, box_glb, drawn_seed, path, plain_png,
+};
 
 use crate::scenery::{client_of, housed, pictured, restand, settle, stand};
 use crate::scenery_shown::{GroundPiece, HandedOver, Shown};
@@ -53,12 +54,15 @@ fn a_scenery_takes_in_what_its_area_is_made_of_edited() {
         says.entry(said.table).or_default().push(said);
     }
     let seed = drawn_seed();
-    let says: Vec<(&str, Vec<Says>)> = says.into_iter().collect();
-    let walks = says
-        .into_par_iter()
-        .enumerate()
-        .map(|(at, (table, says))| Walk::wrong(table, says, Rng::for_world(seed, at as u64)));
-    let wrong: Vec<String> = walks.flatten().collect();
+    let tables = (0..).zip(says.keys().copied()).collect();
+    let walks = at_once(tables, |&(at, table)| {
+        Walk::wrong(
+            table,
+            says[table].iter().collect(),
+            Rng::for_world(seed, at),
+        )
+    });
+    let wrong: Vec<String> = walks.into_iter().flatten().collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -641,7 +645,7 @@ impl Walk {
     /// Where the scenery comes to show otherwise than one stood from the start does as it takes in
     /// all of `says` and every value they hold made another, in an order `rng` picks, and what of
     /// the type no edit tries.
-    fn wrong(table: &'static str, mut says: Vec<Says>, mut rng: Rng) -> Vec<String> {
+    fn wrong(table: &'static str, mut says: Vec<&Says>, mut rng: Rng) -> Vec<String> {
         let edited = Edited::of(made());
         let mut walk = Walk {
             table,
@@ -656,7 +660,7 @@ impl Walk {
         }
         let mut changed = BTreeSet::new();
         let mut unseen = Vec::new();
-        for said in &says {
+        for said in says {
             let before = walk.edited.files.clone();
             let shown = walk.say(said);
             if said.shows == Shows::Shown && !shown {

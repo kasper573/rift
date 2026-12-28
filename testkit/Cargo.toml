@@ -19,6 +19,7 @@ bevy_time = { workspace = true, features = ["std"] }
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
 hound = "3.5"
 png = "0.18"
+rayon.workspace = true
 serde_json.workspace = true
 strum.workspace = true
 

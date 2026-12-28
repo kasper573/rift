@@ -9971,6 +9971,7 @@ dependencies = [
  "gltf",
  "hound",
  "png",
+ "rayon",
  "serde_json",
  "strum",
 ]

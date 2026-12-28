@@ -6,6 +6,7 @@
 
 mod art;
 mod bag;
+mod cases;
 mod crowd;
 mod defaults;
 mod game;
@@ -25,6 +26,7 @@ pub use art::{
     rig_glb, roof_glb, skin_glb, skin_glb_at, wav, wav_over_full,
 };
 pub use bag::saved_bag;
+pub use cases::{at_once, during};
 pub use crowd::{crowd, wide_crowd};
 pub use defaults::{look, speech, typing};
 pub use game::{
