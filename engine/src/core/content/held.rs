@@ -14,7 +14,7 @@ use super::named::RowNames;
 use super::reader::FolderReader;
 use super::rows::lists_rows;
 use super::table::{Content, ContentFile, ReadRow};
-use super::taken::{TakenIn, reads_alike};
+use super::taken::{TakenIn, files_otherwise};
 
 /// Rows read of a folder's files, each with the files of its thing that changed since. A row that
 /// reads otherwise though none of its files changed is none of them.
@@ -161,14 +161,13 @@ impl HeldRows {
         let stand = scopes.0.same_ids(scopes.1)
             && scopes.1.known_otherwise(scopes.0).is_empty()
             && now.calls_alike(scopes.0, changed);
+        let mut otherwise: Vec<(FileKey, BTreeSet<String>)> = Vec::new();
         if !stand || !moved.is_empty() {
-            let otherwise = rows
-                .iter()
-                .filter(|(file, held)| !reads_alike(file, &held.whole.names, scopes, &moved));
-            let otherwise: Vec<FileKey> = otherwise.map(|(file, _)| file.clone()).collect();
-            for file in otherwise {
-                rows.remove(&file);
-            }
+            let read_as = rows.iter().map(|(file, held)| {
+                let files = files_otherwise(file, &held.whole.names, scopes, &moved);
+                (file.clone(), files)
+            });
+            otherwise.extend(read_as.filter(|(_, files)| !files.is_empty()));
         }
         let lists: BTreeSet<&str> = (read.iter())
             .filter(|(thing, _)| lists_rows(now.registry, thing))
@@ -195,10 +194,25 @@ impl HeldRows {
             }
         }
         let read = read.iter().map(|(thing, file)| (thing.clone(), *file));
-        HeldRows {
-            rows,
-            loaded: (self.loaded.as_ref()).map(|loaded| loaded.with_changed(read, moved)),
+        let loaded = (self.loaded.as_ref()).map(|loaded| loaded.with_changed(read, moved));
+        for (file, files) in otherwise {
+            let Some(held) = rows.get_mut(&file) else {
+                continue;
+            };
+            held.changed.extend(files);
+            let loader = now.registry.loader_named(file.0);
+            let as_loaded = loader.zip(loaded.as_ref());
+            let as_loaded =
+                as_loaded.and_then(|(loader, loaded)| held_in(loaded, now, loader, &file.1));
+            // What was loaded may read as it did again once a name is given back, which a file marked
+            // here never does.
+            let no_less = as_loaded.is_some_and(|loaded| loaded.changed.is_subset(&held.changed));
+            let listed = now.registry.shape_of(file.0).is_some_and(FileShape::is_row);
+            if no_less || listed {
+                rows.remove(&file);
+            }
         }
+        HeldRows { rows, loaded }
     }
 
     /// The row of the content at `path` as its files hold it still, in the folder of `reader`.

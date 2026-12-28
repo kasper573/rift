@@ -121,33 +121,37 @@ impl TakenIn {
         })
     }
 
-    /// How the row at `path` stood, where all it names is what it was among the files of `scope`, with
-    /// the files read into it that changed since. None for one of a list that changed.
+    /// How the row at `path` stood, with the files read into it that changed since, or that read
+    /// otherwise among the files of `scope`. None for one of a list that is any of that.
     pub fn stood(
         &self,
         scope: &ContentScope,
         loader: &dyn TableLoader,
         path: &str,
     ) -> Option<StoodRow<'static>> {
+        let read = self.earlier.try_built::<RowsRead>()?;
         let file = (loader.name(), path.to_owned());
         // How a row that a list keeps reads rests on all that the list names.
-        let (read_with, changed) = match loader.shape() {
+        let (read_with, apart) = match loader.shape() {
             FileShape::Row => (file, self.apart.get(RULES_FILE)),
             FileShape::RowOf(_) => {
-                let names = self.earlier.try_built::<RowsRead>()?.names_of(&file)?;
-                let keeper = names.keeper(loader.shape())?.clone();
-                let changed = self.apart.get(&keeper.1);
-                (keeper, changed)
+                let keeper = read.names_of(&file)?.keeper(loader.shape())?.clone();
+                let apart = self.apart.get(&keeper.1);
+                (keeper, apart)
             }
             _ => (file, self.apart.get(path)),
         };
-        if loader.shape().is_row() && changed.is_some() {
+        let names = read.names_of(&read_with)?;
+        let scopes = (&read.scope, scope);
+        let mut changed = files_otherwise(&read_with, &names, scopes, &self.moved);
+        changed.extend(apart.into_iter().flatten().cloned());
+        if loader.shape().is_row() && !changed.is_empty() {
             return None;
         }
         Some(StoodRow {
-            names: self.names(scope, &read_with)?,
             row: self.earlier.read_row(loader.row_type(), path)?,
-            changed: Cow::Owned(changed.into_iter().flatten().cloned().collect()),
+            names,
+            changed: Cow::Owned(changed),
         })
     }
 
@@ -155,8 +159,8 @@ impl TakenIn {
     fn names(&self, scope: &ContentScope, file: &FileKey) -> Option<Arc<RowNames>> {
         let read = self.earlier.try_built::<RowsRead>()?;
         let names = read.names_of(file)?;
-        let scopes = (&read.scope, scope);
-        reads_alike(file, &names, scopes, &self.moved).then_some(names)
+        let otherwise = files_otherwise(file, &names, (&read.scope, scope), &self.moved);
+        otherwise.is_empty().then_some(names)
     }
 
     fn read(&self) -> &RowsRead {
@@ -213,20 +217,21 @@ impl TakenIn {
     }
 }
 
-/// Whether the row of `file`, which names `names`, reads as it did among the files of `was` once it is
-/// read among those of `now`, where those at `moved` came or went since: every reference in it, and
-/// what it is laid over, still names what it named by the same id, and each text reads as it read.
-pub(super) fn reads_alike(
+/// The files of the thing `file`, which names `names`, that read otherwise among the files of `now`
+/// than among those of `was`, where those at `moved` came or went since: that of its fields too where
+/// what it is laid over goes by something else.
+pub(super) fn files_otherwise(
     file: &FileKey,
     names: &RowNames,
     (was, now): (&ContentScope, &ContentScope),
     moved: &OrdSet<String>,
-) -> bool {
+) -> BTreeSet<String> {
+    let mut otherwise = names.files_otherwise(&file.1, (was, now), moved);
     let based_on = now.base_of(file);
-    let mut rests_on = names.files().chain(based_on.as_ref());
-    rests_on.all(|file| was.goes_alike(now, file))
-        && !names.media().any(|file| moved.contains(file))
-        && !names.reads_otherwise(now, moved)
+    if based_on.is_some_and(|base| !was.goes_alike(now, &base)) {
+        otherwise.insert(fields_file(&file.1));
+    }
+    otherwise
 }
 
 /// The rows a load takes in as they are: those whose own files, and those they are laid over, hold

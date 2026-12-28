@@ -1,12 +1,12 @@
 //! What each content file names, and through that which of them rest on which.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use imbl::{OrdMap, OrdSet};
 
 use super::built::BuiltOfRows;
-use super::files::{FileShape, Listing, parent_of, table_of};
+use super::files::{FileShape, Listing, fields_file, parent_of, table_of};
 use super::id::{ContentScope, Leaf, LeafInText, LeafKind};
 use super::layers::Placed;
 use super::load::FileKey;
@@ -154,17 +154,27 @@ impl RowNames {
     /// Whether a row that names these reads otherwise in `scope`, one of a folder where the files
     /// at `moved` came or went since.
     pub(super) fn reads_otherwise(&self, scope: &ContentScope, moved: &OrdSet<String>) -> bool {
-        self.texts()
-            .any(|(thing, read)| scope.read_as(thing) != *read)
-            || self.waits_for(moved)
+        self.read().any(|read| read.reads_otherwise(scope, moved))
     }
 
-    /// Whether a file that came to or went from one of the paths `moved` is one these await.
-    pub(super) fn waits_for(&self, moved: &OrdSet<String>) -> bool {
-        let waits = |awaited: &String| {
-            moved.contains(awaited) || moved.iter().any(|file| parent_of(file) == awaited)
+    /// The files of the thing at `path` that read otherwise among the files of `now` than they did
+    /// among those of `was`, where those at `moved` came or went since: a reference no longer names
+    /// what it named by the same id, or a text reads as something else.
+    pub(super) fn files_otherwise(
+        &self,
+        path: &str,
+        (was, now): (&ContentScope, &ContentScope),
+        moved: &OrdSet<String>,
+    ) -> BTreeSet<String> {
+        let otherwise = |read: &NamesRead| {
+            read.files.iter().any(|file| !was.goes_alike(now, file))
+                || read.media.iter().any(|file| moved.contains(file))
+                || read.reads_otherwise(now, moved)
         };
-        !moved.is_empty() && self.awaited().any(waits)
+        let own = otherwise(&self.own).then(|| fields_file(path));
+        let parts = self.parts.iter().filter(|(_, read)| otherwise(read));
+        let parts = parts.map(|(file, _)| file.clone());
+        own.into_iter().chain(parts).collect()
     }
 
     /// Whether `other` names all that these do, read alike, and nothing more.
@@ -195,6 +205,19 @@ impl NamesRead {
             }
         }
         names
+    }
+
+    fn reads_otherwise(&self, scope: &ContentScope, moved: &OrdSet<String>) -> bool {
+        let mut texts = self.texts.iter();
+        texts.any(|(thing, read)| scope.read_as(thing) != *read) || self.waits_for(moved)
+    }
+
+    /// Whether a file that came to or went from one of the paths `moved` is one these await.
+    fn waits_for(&self, moved: &OrdSet<String>) -> bool {
+        let waits = |awaited: &String| {
+            moved.contains(awaited) || moved.iter().any(|file| parent_of(file) == awaited)
+        };
+        !moved.is_empty() && self.awaited.iter().any(waits)
     }
 
     fn take_in(&mut self, read: NamesRead) {

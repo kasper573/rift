@@ -27,7 +27,9 @@ use engine::systems::liquid::LiquidDef;
 use engine::systems::memory::MemoryDef;
 use engine::systems::{load_making, registry, settled_tables};
 use serde_json::{Value, json};
-use testkit::{all_standing, at_once, drawn_seed, during, held_otherwise, one_of_each, path, png};
+use testkit::{
+    YARD, all_standing, at_once, drawn_seed, during, held_otherwise, one_of_each, path, png,
+};
 
 /// Edits of every type are made one upon another, among edits of any other: of the values, the lines
 /// and the places in a list its files hold, and of whole things, taken out, copied or called
@@ -219,26 +221,63 @@ fn bound_again(was: &Content, is: &Content) -> Vec<String> {
     again.map(|(owner, _)| owner.told(was)).collect()
 }
 
-/// A scene is read again only once its own file changed, however large it is and whatever else of its
-/// area did.
+/// A scene is read again only once its own file changed or something it names is otherwise, however
+/// large it is and whatever else of its area did or is.
 #[test]
 fn an_area_that_changed_otherwise_holds_the_scene_it_was_read_with() {
+    let (weather, moved) = (path("weather", YARD), path("weather", "elsewhere"));
     let files = one_of_each().folder();
-    let before = loaded(&files, None).expect("the game loads");
-    let area = before.ids::<AreaDef>().next().expect("an area");
-    let config = fields_file(area.path(&before));
-    let mut now = files.clone();
-    let fields = now.files.get_mut(&config).expect("its fields");
-    let mut own: Value = serde_json::from_slice(fields).expect("json");
-    own["name"] = json!("Elsewhere");
-    *fields = own.to_string().into_bytes().into();
+    let area = path("area", YARD);
+    let config = fields_file(&area);
+    let edited = |files: &MemoryFolder, file: &str, edit: &dyn Fn(&mut Value)| {
+        let mut now = files.clone();
+        let fields = now.files.get_mut(file).expect("its fields");
+        let mut own: Value = serde_json::from_slice(fields).expect("json");
+        edit(&mut own);
+        *fields = own.to_string().into_bytes().into();
+        now
+    };
+    let called = |name: &str| edited(&files, &config, &|own| own["name"] = json!(name));
+    let sword = path("item", "sword");
+    let telling = called(&format!("By the <ref>{sword}</ref>"));
+    let mut elsewhere = edited(&files, &config, &|own| own["weather"] = json!(moved));
+    let fields = elsewhere.files.remove(&fields_file(&weather));
+    let fields = fields.expect("the weather");
+    elsewhere.files.insert(fields_file(&moved), fields);
+    let cases = [
+        ("called otherwise", &files, called("Elsewhere")),
+        ("its weather renamed", &files, elsewhere),
+        (
+            "what its name tells of called otherwise",
+            &telling,
+            edited(&telling, &fields_file(&sword), &|own| {
+                own["name"] = json!("Blade")
+            }),
+        ),
+    ];
+    for (case, files, now) in cases {
+        let before = loaded(files, None).expect(case);
+        let was = before.by_path::<AreaDef>(&area).expect(case).get(&before);
+        let folder = |files: &MemoryFolder| Arc::new(files.clone());
+        let reader = FolderReader::new(registry(), folder(files));
+        let held = reader.held().over(&reader, before.clone(), &[]);
+        let changed: Vec<String> = (now.files.keys().chain(files.files.keys()))
+            .filter(|file| now.files.get(*file) != files.files.get(*file))
+            .cloned()
+            .collect();
 
-    let Followed { content, left } = followed(&before, (&files, &now), true);
+        let Followed { content, left } = followed(&before, (files, &now), true);
+        let read = reader.holding(held).reading(folder(&now), &changed);
+        let read = read.read::<AreaDef>(&area).expect(case);
 
-    assert!(left.is_empty(), "{left:?}");
-    let [was, is] = [&before, &content].map(|content| area.get(content));
-    assert_eq!(is.name.to_string(), "Elsewhere");
-    assert!(Arc::ptr_eq(&was.scene, &is.scene));
+        assert!(left.is_empty(), "{case}: {left:?}");
+        let is = content.by_path::<AreaDef>(&area).expect(case).get(&content);
+        for is in [is, &*read] {
+            let reads_as = |area: &AreaDef| (area.name.to_string(), area.weather);
+            assert_ne!(reads_as(was), reads_as(is), "{case}");
+            assert!(Arc::ptr_eq(&was.scene, &is.scene), "{case}");
+        }
+    }
 }
 
 /// What breaks a rule it is held to on its own, by its files or by what its type's default file

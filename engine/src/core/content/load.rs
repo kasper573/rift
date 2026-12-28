@@ -54,7 +54,7 @@ use super::stated_once::TWICE;
 use super::table::{
     Content, ContentBuilder, ContentFile, ListedRow, NamedContent, ReadRow, RowList, Table,
 };
-use super::taken::{KeptRow, KeptRows, TakenIn};
+use super::taken::{KeptRow, KeptRows, TakenIn, files_otherwise};
 use super::text::{ThingRef, references_in};
 use super::version::ContentVersion;
 use crate::core::timeline;
@@ -2238,17 +2238,25 @@ impl Following<'_> {
         Ok(taken)
     }
 
-    /// How the thing at `path` stands in the content, where that is as its files had it and reads no
-    /// otherwise by now.
+    /// How the thing at `path` stands in the content, where that is as its files had it, with those that
+    /// changed or read otherwise by now.
     fn stood(&self, loader: &dyn TableLoader, path: &str) -> Option<StoodRow<'_>> {
         let file = (loader.name(), path.to_owned());
-        if self.otherwise.contains(&file) || self.content.stood_in().contains(path) {
+        if self.content.stood_in().contains(path) {
             return None;
+        }
+        let read = self.content.try_built::<RowsRead>()?;
+        let names = read.names_of(&file)?;
+        let mut changed = Cow::Borrowed(&self.changed);
+        if self.otherwise.contains(&file) {
+            let scopes = (&read.scope, self.reader.scope());
+            let otherwise = files_otherwise(&file, &names, scopes, &self.moved);
+            changed.to_mut().extend(otherwise);
         }
         Some(StoodRow {
             row: self.content.read_row(loader.row_type(), path)?,
-            names: self.content.try_built::<RowsRead>()?.names_of(&file)?,
-            changed: Cow::Borrowed(&self.changed),
+            names,
+            changed,
         })
     }
 
