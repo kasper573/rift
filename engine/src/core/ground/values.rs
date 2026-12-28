@@ -129,6 +129,10 @@ pub trait Value:
     /// Whether the values are samples, which lie on the corners of the ground's half-metre cells
     /// and are shared along the seams of tiles, rather than pixels, which fill the cells.
     const SAMPLED: bool;
+    /// Whether ground is made of what a level reads alone, whoever says it: where a level over a
+    /// finer one that says the ground holds just what it would hold of its own. Else ground beside
+    /// a tile that comes or goes may be made otherwise though the tile itself reads the same.
+    const MADE_BY_READING: bool = false;
     /// What the ground is where nothing at all says otherwise.
     const BLANK: Self;
     /// What a tile of a coarser level holds where none of the finer tiles under it says what
@@ -150,6 +154,11 @@ pub trait Value:
     /// way, the point lying between the second and third, or on the second where it lies on a
     /// point of the level above that way.
     fn made(parents: &[[Self; 4]; 4], at: MadePoint, relief: Relief) -> Self;
+    /// The lowest and the highest value that is made or worked out within `relief`, where that
+    /// holds them: what lies at one may lie past it once it lies farther out.
+    fn limits(_relief: Relief) -> Option<[Self; 2]> {
+        None
+    }
     /// The value a coarser level holds over `children`, the four values of the level below it
     /// that one of its values stands for: for samples, the one on the same point, `children[0]`.
     fn over(children: [Self; 4]) -> Self;
@@ -175,6 +184,7 @@ pub enum Channels {
 impl Value for GroundHeight {
     const CHANNELS: Channels = Channels::Wide;
     const SAMPLED: bool = true;
+    const MADE_BY_READING: bool = true;
     const BLANK: GroundHeight = GroundHeight(0);
     const UNSAID: GroundHeight = GroundHeight(i32::MIN);
 
@@ -249,6 +259,10 @@ impl Value for GroundHeight {
             i64::from(GroundHeight::of(relief.highest).0),
         );
         GroundHeight((between + lift).clamp(lowest, highest.max(lowest)) as i32)
+    }
+
+    fn limits(relief: Relief) -> Option<[GroundHeight; 2]> {
+        Some([relief.lowest, relief.highest].map(GroundHeight::of))
     }
 
     fn over(children: [GroundHeight; 4]) -> GroundHeight {

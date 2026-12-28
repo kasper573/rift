@@ -18,6 +18,7 @@ use rayon::prelude::*;
 
 use super::blocks::{BLOCK_AGES, BLOCK_MARGIN, BLOCK_PIXELS, BLOCK_SHIFT, Block, BlockKey, Blocks};
 use super::cache::{Cache, DRAWN, SAID};
+use super::limits::{LevelPatch, MadeHeights, Relieved, Watching};
 use super::reads::GroundReads;
 use super::tile::{Tile, next_revision};
 use super::values::{Level, MadePoint, Value};
@@ -73,6 +74,7 @@ pub struct GroundGrid<T: Value> {
     earlier: Arc<Earlier<T>>,
     /// Where its files and edits were found to say otherwise than those of others.
     said_apart: Arc<Mutex<Vec<SaidApart<T>>>>,
+    made_heights: Arc<MadeHeights<T>>,
 }
 
 /// What a ground goes on from of the earlier load of it that it took in from.
@@ -189,6 +191,7 @@ impl<T: Value> Clone for GroundGrid<T> {
             last_top: self.last_top.clone(),
             earlier: self.earlier.clone(),
             said_apart: self.said_apart.clone(),
+            made_heights: self.made_heights.clone(),
         }
     }
 }
@@ -497,6 +500,7 @@ impl<T: Value> GroundGrid<T> {
             last_top: Arc::default(),
             earlier: Arc::default(),
             said_apart: Arc::default(),
+            made_heights: Arc::default(),
         }
     }
 
@@ -550,9 +554,9 @@ impl<T: Value> GroundGrid<T> {
     }
 
     /// This ground held within `relief`: what its files and edits say stands, and what is made
-    /// of the rest is made anew.
+    /// of the rest is made anew where it comes out otherwise.
     pub fn with_relief(&self, relief: Relief) -> GroundGrid<T> {
-        GroundGrid {
+        let held = GroundGrid {
             relief,
             cache: Cache::new(&DRAWN, self.top()),
             blocks: Blocks::new(&BLOCK_AGES),
@@ -563,8 +567,13 @@ impl<T: Value> GroundGrid<T> {
             last_top: Arc::default(),
             earlier: Arc::default(),
             said_apart: Arc::default(),
+            made_heights: Arc::default(),
             ..self.clone()
+        };
+        if let Some(kept) = held.kept_from(self, |_| true) {
+            held.take_in(&kept);
         }
+        held
     }
 
     /// The ground's coarsest level.
@@ -605,6 +614,9 @@ impl<T: Value> GroundGrid<T> {
                     let kept = said.tell(&mut hasher);
                     let kept = from.tell(&mut hasher) && kept;
                     hasher.update(key.name().as_bytes());
+                    if T::limits(self.relief).is_some() {
+                        self.relief.tell(&mut hasher);
+                    }
                     WorkedFrom::told(&hasher, kept)
                 });
                 let told = match from {
@@ -652,7 +664,8 @@ impl<T: Value> GroundGrid<T> {
         }
         let changed = files.changed_from(was);
         let differing = files.differing_among(was, &changed).reach();
-        let relieved = was.relief != files.relief;
+        let relieved = files.relieved_from(was);
+        let relieved = relieved.is_none_or(|relieved| relieved.any());
         let mut laid = self.clone();
         laid.relief = files.relief;
         laid.start_unread();
@@ -822,6 +835,7 @@ impl<T: Value> GroundGrid<T> {
         kept.lend_tiles(&kept_from);
         kept.missed = Arc::default();
         kept.last_top = Arc::new(Mutex::new(lock(&from.last_top).clone()));
+        kept.made_heights.go_on_from(&from.made_heights);
         (kept, kept_from.differing.reach())
     }
 
@@ -870,10 +884,13 @@ impl<T: Value> GroundGrid<T> {
     /// starts with what an earlier load of it worked out, where that still reads the same, and
     /// a read at hand makes do with the coarsest level as the earlier last held it.
     pub fn take_in(&self, kept: &KeptGround<T>) {
+        self.made_heights.go_on_from(&kept.from.made_heights);
         self.cache
             .take_in(&kept.from.cache, |key, made| kept.keeps_made(key, made));
-        self.said
-            .take_in(&kept.from.said, |key, _| !kept.tainted.contains(&key));
+        // A ground held within other limits says what it did, out of the same memory.
+        if !Arc::ptr_eq(&self.said, &kept.from.said) {
+            (self.said).take_in(&kept.from.said, |key, _| !kept.tainted.contains(&key));
+        }
         self.blocks
             .take_in(&kept.from.blocks, |key| kept.keeps_block(key));
         self.lend_worked(kept);
@@ -903,7 +920,6 @@ impl<T: Value> GroundGrid<T> {
             }
             let past = MADE_REACH * TileKey::spacing(key.level).0;
             let ground = key.whole_rect().inflate(past, past);
-            let apart = (kept.read_apart.iter()).filter(|rect| rect.intersects(&ground));
             let begun = |tile| WorkedEarlier {
                 tile,
                 apart: Vec::new(),
@@ -930,7 +946,9 @@ impl<T: Value> GroundGrid<T> {
                 _ => None,
             };
             if let Some(was) = was {
-                *lock(&tile.earlier) = Some(was.handed_on(apart.copied()));
+                let mut apart = kept.read_apart();
+                apart.retain(|rect| rect.intersects(&ground));
+                *lock(&tile.earlier) = Some(was.handed_on(apart));
             }
         }
         // One worked out over what only memory holds is in no store to read again.
@@ -968,14 +986,13 @@ impl<T: Value> GroundGrid<T> {
         };
         let unread = |key: &&TileKey| self.over_said.contains(*key) && !self.said.contains(**key);
         for &key in kept.tainted.iter().filter(unread) {
-            let apart = kept.said_apart.clone();
             if let Some(tile) = kept.from.said.get(key) {
-                let tile = EarlierTile::Held(tile);
+                let (tile, apart) = (EarlierTile::Held(tile), kept.said_apart());
                 lend_said(key, WorkedEarlier { tile, apart });
             } else if let Some(was) = lent_said.get(&key) {
-                lend_said(key, was.handed_on(apart));
+                lend_said(key, was.handed_on(kept.said_apart()));
             } else if let Some(stored) = kept.from.kept_as(key) {
-                let tile = EarlierTile::Stored(stored);
+                let (tile, apart) = (EarlierTile::Stored(stored), kept.said_apart());
                 lend_said(key, WorkedEarlier { tile, apart });
             }
         }
@@ -1001,7 +1018,7 @@ impl<T: Value> GroundGrid<T> {
             }
         }
         let drawn = |key: TileKey| -> Option<Vec<Rect<Meters>>> {
-            (T::SAMPLED && !self.cache.contains(key)).then(|| kept.drawn_apart.clone())
+            (T::SAMPLED && !self.cache.contains(key)).then(|| kept.drawn_apart())
         };
         for (key, tile) in kept
             .from
@@ -1023,27 +1040,17 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
-    /// The ground outside which the tiles of `level` read the same made from levels above that say
-    /// otherwise only within `rect`: what a level above comes to say otherwise there reaches as
-    /// far as the ground made from it reads. None where that can't be told.
-    fn made_apart(&self, rect: Rect<Meters>, level: u8) -> Option<Rect<Meters>> {
-        T::SAMPLED.then(|| {
-            let made = self.made_over(SaidOver { on: rect, level });
-            made.map_or(rect, |over| over.reach)
-        })
-    }
-
     /// All that its tiles hold values of, past the ground's far edges too.
     fn held_rect(&self) -> Rect<Meters> {
         self.top_key().whole_rect()
     }
 
-    /// Where the ground made over `said` may read otherwise: a sample of a level above lying there
-    /// says what they do, and ground is made of it as far as that level's samples lie apart. None
-    /// where none does.
-    fn made_over(&self, said: SaidOver) -> Option<MadeOver> {
+    /// Where the ground made over `said` may read otherwise than in `was`: a value of a level above
+    /// that lies there says what they do, and ground is made of it as far as that level's values
+    /// lie apart. None where none does.
+    fn made_over(&self, was: &GroundGrid<T>, said: SaidOver) -> Option<MadeOver> {
         if !T::SAMPLED {
-            return None;
+            return self.made_over_cells(was, said);
         }
         let SaidOver { on: rect, level } = said;
         let mut over: Option<MadeOver> = None;
@@ -1064,6 +1071,51 @@ impl<T: Value> GroundGrid<T> {
             over = Some(MadeOver {
                 said,
                 reach: over.map_or(rect, |over| over.reach).union(&on),
+                level: above,
+            });
+        }
+        over
+    }
+
+    /// [`GroundGrid::made_over`] of cells rather than samples: a cell of a level above says what
+    /// the four under it come to, so it says otherwise only where they do, which is read level by
+    /// level for as long as any does.
+    fn made_over_cells(&self, was: &GroundGrid<T>, said: SaidOver) -> Option<MadeOver> {
+        let mut over: Option<MadeOver> = None;
+        let mut on = said.on;
+        for above in said.level + 1..=self.top() {
+            let spacing = TileKey::spacing(above).0;
+            let last = self.last_at(above);
+            let along = |low: f64, high: f64, origin: f64, last: u32| {
+                let first = ((low - origin) / spacing).floor().max(0.0) as u32;
+                let end = ((high - origin) / spacing).ceil().max(1.0) as u32 - 1;
+                (first.min(last), end.min(last))
+            };
+            let columns = along(on.min_x(), on.max_x(), GROUND_ORIGIN.x, last.0);
+            let rows = along(on.min_y(), on.max_y(), GROUND_ORIGIN.y, last.1);
+            let [mut now, mut before] = [self, was].map(|ground| ground.reads_said(above));
+            let mut apart: Option<Rect<Meters>> = None;
+            for row in rows.0..=rows.1 {
+                for column in columns.0..=columns.1 {
+                    if now(column, row) == before(column, row) {
+                        continue;
+                    }
+                    let corner = Pos::new(
+                        GROUND_ORIGIN.x + f64::from(column) * spacing,
+                        GROUND_ORIGIN.y + f64::from(row) * spacing,
+                    );
+                    let cell = Rect::new(corner, Size::new(spacing, spacing));
+                    apart = Some(apart.map_or(cell, |apart| apart.union(&cell)));
+                }
+            }
+            let Some(apart) = apart else {
+                break;
+            };
+            on = apart;
+            let past = MADE_REACH * spacing;
+            over = Some(MadeOver {
+                said,
+                reach: (over.map_or(said.on, |over| over.reach)).union(&on.inflate(past, past)),
                 level: above,
             });
         }
@@ -1139,19 +1191,17 @@ impl<T: Value> GroundGrid<T> {
 
     /// Which tiles of `from`, an earlier load of this ground, read the same in this one, given
     /// each tile `alike` says the files of both say alike; none where the two differ in how many
-    /// levels they have or in relief, or where this ground holds the very memory `from` does, and
-    /// so all it holds.
+    /// levels they have or in how rugged they are made, or where this ground holds the very memory
+    /// `from` does, and so all it holds.
     pub fn kept_from(
         &self,
         from: &GroundGrid<T>,
         alike: impl Fn(TileKey) -> bool,
     ) -> Option<KeptGround<T>> {
-        if from.top() != self.top()
-            || from.relief != self.relief
-            || Arc::ptr_eq(&self.cache, &from.cache)
-        {
+        if from.top() != self.top() || Arc::ptr_eq(&self.cache, &from.cache) {
             return None;
         }
+        self.relieved_from(from)?;
         let top = self.top();
         let changed: Vec<TileKey> = self
             .sources()
@@ -1160,9 +1210,8 @@ impl<T: Value> GroundGrid<T> {
             .filter(|&key| !alike(key))
             .collect();
         let differing = self.differing_among(from, &changed);
-        let by_one: Vec<Rect<Meters>> = (changed.iter().copied())
-            .filter(|&key| !self.says_like(from, key))
-            .flat_map(|key| self.said_by_one(from, key))
+        let by_one: Vec<SaidOver> = (changed.iter())
+            .flat_map(|&key| self.came_or_went(from, key))
             .collect();
         let read_apart = differing.reach();
         // What a tile worked out says is worked into the ground as it reads, made ground too:
@@ -1177,9 +1226,12 @@ impl<T: Value> GroundGrid<T> {
         let mut said_apart = Vec::new();
         (differing.said.iter().map(|over| over.on))
             .chain(remade)
-            .chain(by_one.iter().copied())
+            .chain(by_one.iter().map(|over| over.on))
             .for_each(|rect| join(&mut said_apart, rect));
-        let made = (by_one.iter()).map(|rect| self.made_apart(*rect, 0).unwrap_or(*rect));
+        let made = (by_one.iter()).map(|&over| {
+            let made = self.made_over(from, over);
+            made.map_or(over.on, |made| made.reach)
+        });
         let drawn_apart = read_apart.iter().copied().chain(made).collect();
         let mut tainted = over(changed.iter().copied(), top);
         tainted.extend(changed);
@@ -1193,6 +1245,114 @@ impl<T: Value> GroundGrid<T> {
             top,
             from: from.clone(),
         })
+    }
+
+    /// Which heights come out otherwise in this ground than in `was` by their limits: none where
+    /// their reliefs may have more than those come out otherwise.
+    fn relieved_from(&self, was: &GroundGrid<T>) -> Option<Relieved<T>> {
+        Relieved::between(self.relief, was.relief)
+    }
+
+    /// The ground under what this ground made or worked out that comes out otherwise by
+    /// `relieved`, and what tells what it makes of that from now on.
+    fn beyond(&self, relieved: Relieved<T>) -> (Vec<SaidOver>, Vec<MadeOver>, Watching<T>) {
+        let (patches, watching) = self.made_heights.watched(&relieved);
+        let beyond: Vec<_> = (patches.par_iter())
+            .filter_map(|patch| self.beyond_in(patch, &relieved))
+            .collect();
+        let (said, made): (Vec<SaidOver>, Vec<Option<MadeOver>>) = beyond.into_iter().unzip();
+        (said, made.into_iter().flatten().collect(), watching)
+    }
+
+    fn beyond_in(
+        &self,
+        patch: &LevelPatch,
+        relieved: &Relieved<T>,
+    ) -> Option<(SaidOver, Option<MadeOver>)> {
+        let level = patch.level;
+        let (first, last) = (patch.first(), self.last_at(level));
+        let along = |first: u32, last: u32| LevelPatch::SIDE.min((last + 1).saturating_sub(first));
+        let (columns, rows) = (along(first.0, last.0), along(first.1, last.1));
+        if columns == 0 || rows == 0 {
+            return None;
+        }
+        let from = (i64::from(first.0), i64::from(first.1));
+        let read = self.window(level, from, columns, rows);
+        // A value of a coarse level may be one that a finest tile worked out says there.
+        let is_worked = |column: u32, row: u32| {
+            let finest = |at: u32| (at << level) >> TILE_SHIFT;
+            let key = TileKey {
+                level: 0,
+                column: finest(first.0 + column),
+                row: finest(first.1 + row),
+            };
+            self.worked_at(key).is_some()
+        };
+        let whole = TileWindow {
+            columns: 0..columns,
+            rows: 0..rows,
+        };
+        let is_beyond = |column, row| {
+            relieved.takes(read.at(column, row))
+                && (read.is_made(column, row) || is_worked(column, row))
+        };
+        let beyond = whole.around(is_beyond)?;
+        let says_any = beyond.rows.clone().any(|row| {
+            (beyond.columns.clone())
+                .any(|column| is_beyond(column, row) && !read.is_made(column, row))
+        });
+        self.beyond_under(patch, &beyond, says_any)
+    }
+
+    /// The ground that reads otherwise where the values of `window` of `patch` come out so, and
+    /// where they are `said`, being worked out, that made of the levels over them.
+    fn beyond_under(
+        &self,
+        patch: &LevelPatch,
+        window: &TileWindow,
+        said: bool,
+    ) -> Option<(SaidOver, Option<MadeOver>)> {
+        let level = patch.level;
+        let spacing = TileKey::spacing(level).0;
+        let past = match level {
+            0 => 0.0,
+            _ => MADE_REACH * spacing,
+        };
+        let first = patch.first();
+        let corner = Pos::new(
+            GROUND_ORIGIN.x + f64::from(first.0 + window.columns.start) * spacing,
+            GROUND_ORIGIN.y + f64::from(first.1 + window.rows.start) * spacing,
+        );
+        let size = Size::new(
+            window.columns.len() as f64 * spacing,
+            window.rows.len() as f64 * spacing,
+        );
+        let on = Rect::new(corner, size).inflate(past, past);
+        let on = on.intersection(&self.held_rect())?;
+        let over = SaidOver { on, level };
+        Some((over, said.then(|| self.made_over(self, over)).flatten()))
+    }
+
+    /// Notes what the tile at `key` was worked out as within `window`.
+    pub(super) fn note_worked(
+        &self,
+        key: TileKey,
+        window: &TileWindow,
+        value: impl Fn(u32, u32) -> T,
+    ) {
+        if T::limits(self.relief).is_none() {
+            return;
+        }
+        let values: Vec<T> = (window.rows.clone())
+            .flat_map(|row| window.columns.clone().map(move |column| (column, row)))
+            .map(|(column, row)| value(column, row))
+            .collect();
+        let first = (
+            key.column * TILE_PIXELS + window.columns.start,
+            key.row * TILE_PIXELS + window.rows.start,
+        );
+        let columns = window.columns.len() as u32;
+        (self.made_heights).note(key.level, first, columns, &values);
     }
 
     /// The ground that lies past the end of the smaller of this ground and `was`, or is made of
@@ -1472,6 +1632,18 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
+    /// The values that only one of this ground and `was` says of the tile at `key`, though both
+    /// may read them the same, told as said of the level under theirs: a level over them says
+    /// them, their own does so for the ground made beside them.
+    fn came_or_went(&self, was: &GroundGrid<T>, key: TileKey) -> Vec<SaidOver> {
+        if self.says_like(was, key) {
+            return Vec::new();
+        }
+        let level = key.level.saturating_sub(1);
+        let by_one = self.said_by_one(was, key).into_iter();
+        by_one.map(|on| SaidOver { on, level }).collect()
+    }
+
     /// The ground under the values of the tile at `key` that only one of this ground and `was`
     /// says, where [`GroundGrid::says_like`] tells there are any: all of the tile's where that
     /// can't be told.
@@ -1592,10 +1764,10 @@ impl<T: Value> GroundGrid<T> {
 
     /// What this ground's tiles at `keys` say otherwise than `before`'s, and where ground is made
     /// of that.
-    fn differing_among(&self, before: &GroundGrid<T>, keys: &[TileKey]) -> Differing {
+    fn differing_among(&self, before: &GroundGrid<T>, keys: &[TileKey]) -> Differing<T> {
         // Tiles share their workers, so where those work out otherwise is found once for all of
         // them, before threads that would each find it.
-        let mut made_on: Vec<([usize; 2], Differing)> = Vec::new();
+        let mut made_on: Vec<([usize; 2], Differing<T>)> = Vec::new();
         for &key in keys {
             for layer in self.layers_apart(before, key).0 {
                 if let LayerApart::Both(..) = layer {
@@ -1624,9 +1796,13 @@ impl<T: Value> GroundGrid<T> {
             let level = key.level;
             let said = said.into_iter().map(|on| SaidOver { on, level });
             let said: Vec<SaidOver> = said.collect();
-            let made: Vec<MadeOver> = (said.iter())
-                .filter_map(|over| self.made_over(*over))
+            let mut made: Vec<MadeOver> = (said.iter())
+                .filter_map(|over| self.made_over(before, *over))
                 .collect();
+            if !T::MADE_BY_READING {
+                let by_one = self.came_or_went(before, *key).into_iter();
+                made.extend(by_one.filter_map(|over| self.made_over(before, over)));
+            }
             (said, made)
         };
         let told: Vec<(Vec<SaidOver>, Vec<MadeOver>)> =
@@ -1635,12 +1811,23 @@ impl<T: Value> GroundGrid<T> {
             } else {
                 keys.par_iter().map(under).collect()
             };
-        let mut differing = Differing {
-            said: (self.past_ends(before).into_iter())
-                .map(|on| SaidOver { on, level: 0 })
-                .collect(),
-            made: Vec::new(),
-        };
+        let mut differing = Differing::default();
+        let past_ends = self.past_ends(before).into_iter();
+        (differing.said).extend(past_ends.map(|on| SaidOver { on, level: 0 }));
+        match self.relieved_from(before) {
+            Some(relieved) => {
+                let (said, made, watching) = before.beyond(relieved);
+                (differing.beyond).extend(said.iter().map(|over| over.on));
+                (differing.beyond).extend(made.iter().map(|over| over.reach));
+                differing.said.extend(said);
+                differing.made.extend(made);
+                differing.watching = watching;
+            }
+            None => (differing.said).push(SaidOver {
+                on: self.held_rect(),
+                level: 0,
+            }),
+        }
         for (said, made) in told {
             differing.said.extend(said);
             differing.made.extend(made);
@@ -1655,6 +1842,10 @@ impl<T: Value> GroundGrid<T> {
     /// Whether [`GroundGrid::differing`] finds all it compares in memory, decoding nothing and
     /// working no tile out.
     pub fn differing_at_hand(&self, before: &GroundGrid<T>) -> bool {
+        let relieved = self.relieved_from(before);
+        if relieved.is_some_and(|relieved| relieved.any()) {
+            return false;
+        }
         (self.changed_from(before).into_iter()).all(|key| self.compares_at_hand(before, key))
     }
 
@@ -2527,6 +2718,9 @@ impl<T: Value> GroundGrid<T> {
                     let side = Tile::<T>::SIDE;
                     let unsaid = vec![T::UNSAID; (side * side) as usize];
                     let said = worked.worker.work_out(over, unsaid, &on);
+                    worked.files.note_worked(over, &on, |column, row| {
+                        said[(row * side + column) as usize]
+                    });
                     Some(on.places(side).map(|at| said[at]).collect())
                 }
                 _ => self.own_of(under)?.map(|tile| read(&tile)),
@@ -2545,6 +2739,7 @@ impl<T: Value> GroundGrid<T> {
     fn said_kept(&self, key: TileKey) -> Option<Arc<Tile<T>>> {
         let bytes = derived::store()?.read(&self.kept_as(key)?)?;
         let tile = Arc::new(Tile::decode(&bytes).ok()?);
+        self.note_worked(key, &TileWindow::whole::<T>(), |x, y| tile.at(x, y));
         self.said.insert(key, tile.clone());
         Some(tile)
     }
@@ -2721,6 +2916,9 @@ impl<T: Value> GroundGrid<T> {
             values
         });
         let values = shares.concat();
+        if T::limits(relief).is_some() {
+            self.made_heights.note(level, from, columns, &values);
+        }
         Ok(Window { columns, values })
     }
 
@@ -3140,6 +3338,18 @@ impl<T: Value> GroundGrid<T> {
             }
         }
         Some(by_tile)
+    }
+
+    /// Reads what the files and edits say at `(column, row)` of `level`, with what is said under
+    /// it, reading or working out what isn't in memory: none where that can't be read.
+    fn reads_said(&self, level: u8) -> impl FnMut(u32, u32) -> Option<T> + '_ {
+        let mut tiles: HashMap<TileKey, Option<Option<Arc<Tile<T>>>>> = HashMap::new();
+        move |column, row| {
+            let (key, x, y) = self.locate(level, column, row);
+            let said = (tiles.entry(key)).or_insert_with(|| self.said_under(key).ok());
+            let said = said.as_ref()?.as_ref();
+            Some(said.map_or(T::UNSAID, |tile| tile.at(x, y)))
+        }
     }
 
     /// Reads what `level` says at a `(column, row)` with the levels under it, from memory alone:
@@ -3655,6 +3865,7 @@ impl<T: Value> GroundGrid<T> {
                     versions: Arc::downgrade(&self.versions),
                     working: Arc::downgrade(&self.working),
                     reading: Arc::downgrade(&self.reading),
+                    made_heights: Arc::downgrade(&self.made_heights),
                 }),
             },
         );
@@ -3826,6 +4037,7 @@ struct WeakGround<T: Value> {
     versions: Weak<Mutex<HashMap<TileKey, Option<WorkedFrom>>>>,
     working: Weak<Turns<TileKey>>,
     reading: Weak<Turns<TileKey>>,
+    made_heights: Weak<MadeHeights<T>>,
 }
 
 impl<T: Value> WeakGround<T> {
@@ -3846,6 +4058,7 @@ impl<T: Value> WeakGround<T> {
             last_top: Arc::default(),
             earlier: Arc::default(),
             said_apart: Arc::default(),
+            made_heights: self.made_heights.upgrade()?,
         })
     }
 }
@@ -4304,16 +4517,32 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The ground two grounds say otherwise, and the ground made of that.
-#[derive(Clone, Default)]
-struct Differing {
+#[derive(Clone)]
+struct Differing<T> {
     /// Under the values one says otherwise than the other, as far as the ground made of their own
     /// level reaches.
     said: Vec<SaidOver>,
     /// Where the levels over those say otherwise with them.
     made: Vec<MadeOver>,
+    /// The ground of those that comes out otherwise by the limits it is held within alone, with
+    /// all that is made of it.
+    beyond: Vec<Rect<Meters>>,
+    /// What tells of more such ground, as the earlier of the two goes on being read.
+    watching: Watching<T>,
 }
 
-impl Differing {
+impl<T> Default for Differing<T> {
+    fn default() -> Differing<T> {
+        Differing {
+            said: Vec::new(),
+            made: Vec::new(),
+            beyond: Vec::new(),
+            watching: Watching::default(),
+        }
+    }
+}
+
+impl<T> Differing<T> {
     /// The ground outside which the two read the same.
     fn reach(&self) -> Vec<Rect<Meters>> {
         let made = self.made.iter().map(|over| over.reach);
@@ -4354,7 +4583,7 @@ const MOST_TOLD: f64 = (TILE_PIXELS * TILE_PIXELS) as f64;
 pub struct KeptGround<T: Value> {
     tainted: HashSet<TileKey>,
     /// The ground under the values that differ between the two, and under what is made of them.
-    differing: Differing,
+    differing: Differing<T>,
     /// The ground outside which the two read the same.
     read_apart: Vec<Rect<Meters>>,
     /// The ground under the values one of the two says otherwise, those it alone says among them
@@ -4378,7 +4607,8 @@ impl<T: Value> KeptGround<T> {
     /// Whether the block at `key` reads the same in both: no ground whose values differ lies
     /// under it, nor as near it as a block reads around itself.
     fn keeps_block(&self, key: BlockKey) -> bool {
-        if self.read_apart.is_empty() {
+        let read_apart = self.read_apart();
+        if read_apart.is_empty() {
             return true;
         }
         let spacing = TileKey::spacing(key.level).0;
@@ -4392,7 +4622,36 @@ impl<T: Value> KeptGround<T> {
             Size::new(side, side),
         )
         .inflate(around, around);
-        !(self.read_apart.iter()).any(|apart| apart.intersects(&block))
+        !(read_apart.iter()).any(|apart| apart.intersects(&block))
+    }
+
+    fn read_apart(&self) -> Vec<Rect<Meters>> {
+        self.with_limits(&self.read_apart)
+    }
+
+    fn said_apart(&self) -> Vec<Rect<Meters>> {
+        self.with_limits(&self.said_apart)
+    }
+
+    fn drawn_apart(&self) -> Vec<Rect<Meters>> {
+        self.with_limits(&self.drawn_apart)
+    }
+
+    /// `apart` with the ground made of what the earlier load made since that the limits have come
+    /// out otherwise: to be asked for once what it is told of is in hand.
+    fn with_limits(&self, apart: &[Rect<Meters>]) -> Vec<Rect<Meters>> {
+        (apart.iter().copied()).chain(self.made_since()).collect()
+    }
+
+    fn made_since(&self) -> impl Iterator<Item = Rect<Meters>> {
+        let whole = TileWindow {
+            columns: 0..LevelPatch::SIDE,
+            rows: 0..LevelPatch::SIDE,
+        };
+        let found = self.differing.watching.found().into_iter();
+        found
+            .filter_map(move |patch| self.from.beyond_under(&patch, &whole, true))
+            .map(|(said, made)| made.map_or(said.on, |made| made.reach.union(&said.on)))
     }
 
     fn keeps_made(&self, key: TileKey, made: bool) -> bool {
@@ -4403,7 +4662,9 @@ impl<T: Value> KeptGround<T> {
             return true;
         }
         let on = key.whole_rect();
-        if self.past_ends.iter().any(|past| past.intersects(&on)) {
+        let anew = (self.past_ends.iter()).chain(&self.differing.beyond);
+        let mut anew = anew.copied().chain(self.made_since());
+        if anew.any(|anew| anew.intersects(&on)) {
             return false;
         }
         // What is made of a tile reads past the ground under it, into the tiles beside those over

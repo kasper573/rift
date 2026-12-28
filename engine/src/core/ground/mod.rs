@@ -26,6 +26,7 @@ mod frozen;
 mod grid;
 mod groundwork;
 mod laid;
+mod limits;
 mod painted;
 mod ray;
 mod reads;
@@ -354,6 +355,16 @@ impl Relief {
     /// The most rugged ground: past it, made heights would rise beyond the heights they lie
     /// between, or bumps stand steeper than they are wide.
     pub const MOST: u16 = 1000;
+
+    /// Tells all that ground is made by apart.
+    fn tell(&self, hasher: &mut blake3::Hasher) {
+        for limit in [self.lowest, self.highest] {
+            hasher.update(&limit.0.to_le_bytes());
+        }
+        for share in [self.detail, self.roughness] {
+            hasher.update(&share.to_le_bytes());
+        }
+    }
 
     /// `height` held within the lowest and the highest.
     pub fn clamp(&self, height: Meters) -> Meters {

@@ -20,8 +20,8 @@ use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement, Stood
 use engine::systems::player;
 use serde_json::{Value, json};
 use testkit::{
-    Game, HEIGHTS, Map, box_footprint, box_glb, chain, path, png, roof_glb, round_footprint,
-    strewn_over, told,
+    Game, HEIGHTS, Map, POND, box_footprint, box_glb, chain, one_of_each, path, png, roof_glb,
+    round_footprint, strewn_over, told,
 };
 
 use crate::support::game;
@@ -2754,4 +2754,145 @@ fn what_is_worked_out_over_an_areas_ground_is_kept_tile_by_tile() {
             );
         }
     }
+}
+
+/// What an edit changes of the ground made beside what it says is told, though it lies past the
+/// edit: a coarser level no longer lends what the edit did, or says what most of the edit does.
+#[test]
+fn ground_made_otherwise_beside_an_edit_is_told() {
+    let size = GroundSize {
+        width: 2048,
+        height: 2048,
+    };
+    // Its shore runs right past a tile, between two samples of the level the lake is said at.
+    let mut lake = LiquidSurface::dry(size, HEIGHTS);
+    let wet = Some(LiquidLevel::of(Meters(1.0)));
+    lake.put_block(3, (60, 60), 69, 69, |_, _| wet);
+    let mut said = lake.clone();
+    said.put_block(0, (512, 512), 513, 513, |_, _| wet);
+    let inside = TileKey {
+        level: 0,
+        column: 1,
+        row: 1,
+    };
+    let bytes = said.encode_tile(inside).expect("it reads").expect("a tile");
+    let file = area::LIQUID.named(&inside.name(), "png");
+    let [lake, said] = [false, true].map(|holds_inside| {
+        let mut game = one_of_each()
+            .area_of_size("moor", size, &Map::open(64, 64), json!([]))
+            .tiles("moor", area::LIQUID, &lake)
+            .edit("area", "moor", |moor| {
+                moor["liquids"]["0"] = json!(path("liquid", POND));
+            });
+        if holds_inside {
+            game = game.part("area", "moor", &file, bytes.to_vec());
+        }
+        let content = game.load();
+        let moor = content.by_path::<AreaDef>(&path("area", "moor"));
+        moor.expect("the moor").get(&content).liquid.clone()
+    });
+    tells_beside(&lake, &said, (512, 512), 513);
+
+    let bare = PaintMap::plain(size);
+    let mut painted = bare.clone();
+    painted.put_block(0, (640, 640), 48, 48, |_, _| Some(5));
+    tells_beside(&bare, &painted, (640, 640), 48);
+}
+
+/// Holds that each of `was` and `now` tells all it reads otherwise than the other round the `side`
+/// values each way from `first`, some of which lies past those.
+fn tells_beside<T: GroundValue>(
+    was: &GroundGrid<T>,
+    now: &GroundGrid<T>,
+    first: (u32, u32),
+    side: u32,
+) {
+    const ROUND: u32 = 200;
+    let (left, upper) = (first.0 - ROUND, first.1 - ROUND);
+    let across = side + 2 * ROUND;
+    let read =
+        |ground: &GroundGrid<T>| ground.block((i64::from(left), i64::from(upper)), across, across);
+    let (before, after) = (read(was), read(now));
+    let otherwise: Vec<(u32, u32)> = (0..across * across)
+        .filter(|&at| before[at as usize] != after[at as usize])
+        .map(|at| (left + at % across, upper + at / across))
+        .collect();
+    let past = |along: u32, first: u32| along < first || along >= first + side;
+    assert!(
+        (otherwise.iter()).any(|&(x, y)| past(x, first.0) || past(y, first.1)),
+        "nothing beside the edit of {} reads otherwise",
+        std::any::type_name::<T>()
+    );
+    for (now, was) in [(now, was), (was, now)] {
+        let alike = |key: TileKey| !now.changed(was, key);
+        for told in [now.apart_from(was, alike), now.differing(was)] {
+            for &(x, y) in &otherwise {
+                let at = Pos::new(
+                    GROUND_ORIGIN.x + f64::from(x) / 2.0,
+                    GROUND_ORIGIN.y + f64::from(y) / 2.0,
+                );
+                assert!(
+                    told.iter().any(|on| on.contains(at)),
+                    "({x}, {y}) of {} reads otherwise and isn't told",
+                    std::any::type_name::<T>()
+                );
+            }
+        }
+    }
+}
+
+/// What a tile is worked out as holds for the relief it was worked out by: an area whose ground is
+/// said to be made rougher has it so round what is laid on it too, whatever an earlier load of it
+/// kept.
+#[test]
+fn ground_worked_out_by_an_earlier_relief_is_not_read_back_for_another() {
+    let derived = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("derived");
+    engine::core::derived::install(derived.clone(), engine::core::units::Bytes(1 << 30));
+    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let highest = |roughness: u16| {
+        let game = Game::new()
+            .area(
+                "moor",
+                &Map::open(600, 200),
+                json!([{
+                    "type": "floor", "floor": path("floor", "turf"), "height": 0.5,
+                    "outline": [
+                        corner(20.0, 20.0), corner(24.0, 20.0), corner(24.0, 24.0), corner(20.0, 24.0),
+                    ],
+                }]),
+            )
+            .row("floor", "turf", json!({}))
+            .hero("moor", 2.0, 2.0)
+            .edit("area", "moor", |moor| {
+                moor["made"] = json!({ "roughness": roughness });
+            });
+        let on_disk = tempfile::tempdir().expect("a scratch folder");
+        game.write_to(on_disk.path());
+        let content = load(
+            game.registry(),
+            Arc::new(engine::core::content::FilesystemFolder(
+                on_disk.path().to_path_buf(),
+            )),
+            "the game on disk did not load",
+            LoadPurpose::Play,
+            testkit::off(),
+        )
+        .unwrap_or_else(|report| panic!("{report}"));
+        let moor = (content.by_path::<AreaDef>(&path("area", "moor"))).expect("the moor loads");
+        let area = area::load(&content, moor);
+        let read = area.heights.whole(testkit::off());
+        let round = (60..150).map(|x| read.height_at(Pos::new(f64::from(x) + 0.5, 90.5)).0);
+        round.fold(f64::MIN, f64::max)
+    };
+    let kept = || walkdir::WalkDir::new(&derived).into_iter().count();
+    let before = kept();
+    let smooth = highest(0);
+    let given_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while kept() == before && std::time::Instant::now() < given_up {
+        std::thread::yield_now();
+    }
+    assert!(
+        highest(ROUGH) > smooth,
+        "the rougher ground lies as the smooth did"
+    );
 }

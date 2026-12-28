@@ -186,12 +186,19 @@ const CUT: [GroundSize; 2] = [
     },
 ];
 
+/// The limits the ground is held within, from what every edit lies within to what some lie past.
+const HELD: [(Meters, Meters); 3] = [
+    (HEIGHTS.lowest, HEIGHTS.highest),
+    (HEIGHTS.lowest, Meters(2.0)),
+    (Meters(-1.0), Meters(2.0)),
+];
+
 /// How wide the widest edit that says only some of the values under it is.
 const PATCH: u32 = 60;
 
 /// Edits `bare` over and over with what `value` makes of numbers, `sized` cutting it and `lay`
-/// working in what lies on it, each ground going on from the last, some of whose tiles are read
-/// before the next.
+/// working in what lies on it, its limits moved now and then, each ground going on from the last,
+/// some of whose tiles are read before the next.
 fn goes_on<T: GroundValue>(
     bare: &GroundGrid<T>,
     value: impl Fn(i32) -> T + Sync,
@@ -206,12 +213,26 @@ fn goes_on<T: GroundValue>(
             (whole || (column + row) % 4 != 0).then(|| value(by + (column / 3) as i32))
         });
     };
-    let made = |edits: &[(u8, (u32, u32), u32, i32)], size: GroundSize| {
+    let limited = |ground: GroundGrid<T>, held: usize| {
+        let (lowest, highest) = HELD[held];
+        let relief = Relief {
+            lowest,
+            highest,
+            ..bare.relief()
+        };
+        if ground.relief() == relief {
+            ground
+        } else {
+            ground.with_relief(relief)
+        }
+    };
+    let made = |edits: &[(u8, (u32, u32), u32, i32)], size: GroundSize, held: usize| {
         // Copied before it is edited, so it keeps nothing the grounds before it read.
         let mut ground = bare.clone();
         for &edit in edits {
             put(&mut ground, edit);
         }
+        let ground = limited(ground, held);
         if size == WIDE {
             ground
         } else {
@@ -229,7 +250,8 @@ fn goes_on<T: GroundValue>(
     };
     let read = |ground: &GroundGrid<T>, key: TileKey| ground.tile_values(key).expect("a tile");
     let mut size = WIDE;
-    let mut files = made(&edits, size);
+    let mut held = rng.rand_range(0..HELD.len() as u32) as usize;
+    let mut files = made(&edits, size, held);
     let mut last = lay(&files);
     for _ in 0..12 {
         let level = rng.rand_range(0..u32::from(WIDE.top()) + 1) as u8;
@@ -264,6 +286,9 @@ fn goes_on<T: GroundValue>(
         if rng.rand_float() < 0.3 {
             size = [WIDE, CUT[0], CUT[1]][rng.rand_range(0..3) as usize];
         }
+        if rng.rand_float() < 0.4 {
+            held = rng.rand_range(0..HELD.len() as u32) as usize;
+        }
         for _ in 0..40 {
             let column = rng.rand_range(0..WIDE.width * 2);
             (last.whole(testkit::off())).value_at(0, column, rng.rand_range(0..WIDE.height * 2));
@@ -279,9 +304,9 @@ fn goes_on<T: GroundValue>(
                 }
                 let mut stroked = files.clone();
                 put(&mut stroked, edit);
-                stroked
+                limited(stroked, held)
             }
-            _ => made(&edits, size),
+            _ => made(&edits, size, held),
         };
         let now = if size == was && rng.rand_float() < 0.5 {
             (last.laid_over(&files, &edited)).expect("what lies on it stays as it lies")
@@ -306,16 +331,16 @@ fn goes_on<T: GroundValue>(
             let is_told = |told: &Vec<Rect<Meters>>| told.iter().any(|on| on.contains(at));
             assert!(
                 read(&now) == read(&last) || told.iter().all(is_told),
-                "({column}, {row}) reads otherwise and isn't told after {edits:?} at {size:?}"
+                "({column}, {row}) reads otherwise and isn't told after {edits:?} at {size:?} held {held}"
             );
         }
         let (now, _) = now.keeping(&last, alike);
-        let anew = lay(&made(&edits, size));
+        let anew = lay(&made(&edits, size, held));
         if rng.rand_float() < 0.7 {
             for key in keys_of(size) {
                 assert!(
                     read(&now, key) == read(&anew, key),
-                    "{} of {} after {edits:?} at {size:?}",
+                    "{} of {} after {edits:?} at {size:?} held {held}",
                     key.name(),
                     std::any::type_name::<T>()
                 );
@@ -328,7 +353,7 @@ fn goes_on<T: GroundValue>(
                 assert!(
                     now.whole(testkit::off()).value_at(0, column, row)
                         == anew.whole(testkit::off()).value_at(0, column, row),
-                    "({column}, {row}) after {edits:?} at {size:?}"
+                    "({column}, {row}) after {edits:?} at {size:?} held {held}"
                 );
             }
         }

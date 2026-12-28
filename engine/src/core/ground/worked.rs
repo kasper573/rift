@@ -509,11 +509,14 @@ impl<T: Value> WorkedTile<T> {
             && let Some(bytes) = store.read(key)
             && let Ok(tile) = Tile::decode(&bytes)
         {
+            let whole = TileWindow::whole::<T>();
+            (self.ground.files).note_worked(self.key, &whole, |x, y| tile.at(x, y));
             return Ok(tile);
         }
         let WorkedGround { files, worker, .. } = &*self.ground;
         let said = files.said_of(self.key)?;
         let tile = Tile::of(worker.work_out(self.key, said, &TileWindow::whole::<T>()));
+        files.note_worked(self.key, &TileWindow::whole::<T>(), |x, y| tile.at(x, y));
         if let Some((store, key)) = kept {
             let tile = tile.clone();
             store.write_behind(key, move || tile.kept_png());
@@ -538,6 +541,9 @@ impl<T: Value> WorkedTile<T> {
         let WorkedGround { files, worker, .. } = &*self.ground;
         for window in TileWindow::joined(TileWindow::each::<T>(self.key, apart)) {
             let now = worker.work_out(self.key, files.said_of(self.key)?, &window);
+            files.note_worked(self.key, &window, |column, row| {
+                now[(row * Tile::<T>::SIDE + column) as usize]
+            });
             tile.set_many((window.rows.clone()).flat_map(|row| {
                 let now = &now;
                 (window.columns.clone()).map(move |column| {

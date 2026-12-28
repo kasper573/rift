@@ -208,16 +208,12 @@ struct Kept<'a> {
 
 impl<'a> Kept<'a> {
     fn of(map: &'a SceneMap, area: &'a Area, was: &Area) -> Kept<'a> {
-        let (now, was_heights) = (&area.heights, &was.heights);
-        let compares = now.size() == was_heights.size()
-            && now.relief() == was_heights.relief()
-            && area.bodies == was.bodies;
         let modules = map.doc.modules_by_id();
         Kept {
             map,
             by_module: modules.map(|(id, module)| (address(module), id)).collect(),
             area,
-            moved: compares.then(|| now.differing(was_heights)),
+            moved: (area.bodies == was.bodies).then(|| area.heights.differing(&was.heights)),
         }
     }
 
