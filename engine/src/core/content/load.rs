@@ -946,6 +946,18 @@ pub trait ContentFolder: Send + Sync {
         None
     }
 
+    /// The hash of `file`, where the folder has it at hand for the file as it stands. It says nothing
+    /// of whether the file is sound.
+    fn hash_at_hand(&self, file: &str) -> Option<FileHash> {
+        self.checked(file)
+    }
+
+    /// The files the folder holds other bytes for than those they are kept with, standing in for what
+    /// they lack.
+    fn stood_in(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Every file that came, went or changed since the folder loaded whole as this build's loader
     /// checked it, which vouches for all it held but these. None where only asking the folder of
     /// each file tells.
@@ -1418,6 +1430,8 @@ fn load_rows(
         let mut gaps = distinct(std::mem::take(&mut loading.gaps));
         gaps.sort_by(|a, b| (&a.file, a.at.pointer()).cmp(&(&b.file, b.at.pointer())));
         loading.found(LoadGaps(gaps));
+        let placed_in = std::mem::take(&mut loading.placed_in);
+        loading.found(PlacedIn(placed_in));
         let content = loading.content();
         if passed {
             folder.vouch_for(&loading.hashed);
@@ -1466,6 +1480,10 @@ pub(super) struct LoadedFrom(pub Arc<dyn ContentFolder>);
 /// the designer's to accept.
 pub struct LoadWarnings(pub Vec<LoadError>);
 
+/// The files something was told at a place of as the content loaded, for a load after it to find the
+/// places in those that stand.
+struct PlacedIn(HashMap<String, Arc<JsonIndex>>);
+
 /// Built into content a thorough load made, which held every row to the thorough checks of its parts.
 pub(super) struct Judged {
     /// Whether every rule held when it loaded, so a load of the same folder after it need only hold to
@@ -1487,6 +1505,16 @@ impl Content {
     /// This content as one of the files that alone hold the game as `afresh` does.
     pub(super) fn of_files_held_as(&self, afresh: &Content) -> Content {
         self.with_built(AsFilesHold(afresh.clone()))
+    }
+
+    /// The hash of each file the content was loaded of, but for those something stood in for.
+    pub fn hashes_held(&self) -> FileHashes {
+        let mut hashes = self.built::<FileHashes>().0.clone();
+        let of = self.try_built::<LoadedFrom>();
+        for file in of.map_or_else(Vec::new, |of| of.0.stood_in()) {
+            hashes.remove(&file);
+        }
+        FileHashes(hashes)
     }
 
     /// The flaws the game loaded with.
@@ -2395,6 +2423,8 @@ pub struct Loading {
     layered: HashMap<String, Placed>,
     warnings: Vec<LoadError>,
     indexes: HashMap<String, Arc<JsonIndex>>,
+    /// Those of the files something was told at a place of.
+    placed_in: HashMap<String, Arc<JsonIndex>>,
     failed: HashSet<FileKey>,
     /// Every content file that didn't load whole: it, or a JSON part of it, didn't parse, or names a
     /// content file that isn't there. A media file's problems leave the row whole.
@@ -2456,6 +2486,7 @@ impl Loading {
             layered: HashMap::new(),
             warnings: Vec::new(),
             indexes: HashMap::new(),
+            placed_in: HashMap::new(),
             failed: HashSet::new(),
             broken: HashSet::new(),
             unruly: HashSet::new(),
@@ -2845,7 +2876,11 @@ impl Loading {
     }
 
     pub fn place(&mut self, file: &str, pointer: &str) -> ErrorPlace {
-        match self.index(file).and_then(|index| index.position(pointer)) {
+        let index = self.index(file);
+        if let Some(index) = &index {
+            self.placed_in.insert(file.to_owned(), index.clone());
+        }
+        match index.and_then(|index| index.position(pointer)) {
             Some((line, column)) => ErrorPlace::Json {
                 line,
                 column,
@@ -2910,17 +2945,27 @@ impl Loading {
             .collect::<Vec<_>>()
             .into_par_iter()
             .map(|file| {
-                (
-                    file,
-                    folder.read(file).ok().map(|bytes| FileHash::of(&bytes)),
-                )
+                let read = || folder.read(file).ok().map(|bytes| FileHash::of(&bytes));
+                (file, folder.hash_at_hand(file).or_else(read))
             })
             .collect();
         let vouched = self.unvouched.vouched.iter();
         let hashed = vouched.map(|(file, hash)| (file, Some(hash)));
         let hashed = hashed.chain(read.iter().map(|(file, hash)| (*file, hash.as_ref())));
-        let differing = hashed.filter(|(file, hash)| hash.is_none() || hashes.get(*file) != *hash);
-        let differing = differing.map(|(file, _)| file.clone()).collect();
+        let (stand, differing): (Vec<_>, Vec<_>) =
+            hashed.partition(|(file, hash)| hash.is_some() && hashes.get(*file) == *hash);
+        if let Some(PlacedIn(placed)) = earlier.try_built::<PlacedIn>() {
+            let stand = stand
+                .iter()
+                .filter_map(|(file, _)| placed.get_key_value(*file));
+            self.indexes = stand
+                .map(|(file, index)| (file.clone(), index.clone()))
+                .collect();
+        }
+        let differing = differing
+            .into_iter()
+            .map(|(file, _)| file.clone())
+            .collect();
         let before = TakenIn::of(&earlier, &self.listing, differing);
         let read = read.into_iter();
         self.hashed_early = read
@@ -3581,14 +3626,22 @@ impl Loading {
                 .cloned()
                 .or_else(|| ask.then(|| root.checked(&file)).flatten());
             let mut read = None;
-            let hashed = match (checked, early.get(&file)) {
-                (Some(checked), _) => Ok((checked, true)),
-                (None, Some(early)) => Ok((early.clone(), false)),
-                (None, None) => root.read(&file).map(|bytes| {
+            let known = || {
+                early
+                    .get(&file)
+                    .cloned()
+                    .or_else(|| root.hash_at_hand(&file))
+            };
+            let hashed = if let Some(checked) = checked {
+                Ok((checked, true))
+            } else if let Some(known) = known() {
+                Ok((known, false))
+            } else {
+                root.read(&file).map(|bytes| {
                     let hash = FileHash::of(&bytes);
                     read = Some(bytes);
                     (hash, false)
-                }),
+                })
             };
             let pictures = match &hashed {
                 Ok((hash, _)) if AssetKind::of(&file) == Some(AssetKind::Model) => {

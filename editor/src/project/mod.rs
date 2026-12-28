@@ -68,7 +68,7 @@ use engine::systems::probe::EditorSaved;
 use engine::systems::{self, GameSettings};
 
 use self::clips::HeldClips;
-use self::files::{Vouched, content_holding, content_of};
+use self::files::{JudgedFiles, content_holding, content_of};
 use self::following::{BringingTask, CatchingUpTask};
 use self::journal::{HistoryKeeper, HistoryRead};
 use self::naming::{NamedFiles, SceneDone};
@@ -679,6 +679,8 @@ pub struct Project {
     not_written: Option<NotWritten>,
     /// The files found changed on disk as they were to be written, until they are read again.
     moved_on: BTreeSet<String>,
+    /// The files the editor wrote that the folder's watch hasn't told of yet.
+    wrote: BTreeSet<String>,
     /// Whether the disk is being read, so what is on it must stay as it is read.
     reading_disk: bool,
     /// The versions kept of the game's models, where this editor is the one that keeps them.
@@ -811,8 +813,8 @@ struct Loaded {
     unused: Arc<UnusedContent>,
     took: Duration,
     usages_took: Duration,
-    /// The files it loaded from, when it held them to every rule and found nothing wrong.
-    vouched: Option<Arc<Vouched>>,
+    /// The files it loaded from, when it held them to every rule.
+    judged: Option<Arc<JudgedFiles>>,
     /// What it found wrong that the game loads with, when it held the files to every rule.
     flaws: Option<Arc<[LoadError]>>,
     /// What it warns of, when it held the files to every rule.
@@ -932,6 +934,7 @@ impl Project {
             writing: None,
             not_written: None,
             moved_on: BTreeSet::new(),
+            wrote: BTreeSet::new(),
             reading_disk: false,
             kept_models: None,
             lent_models: None,
@@ -1227,11 +1230,11 @@ impl Project {
             Err(broke) => (Err(broken_off(&self.files, broke)), false),
         };
         if let Ok(Loaded {
-            vouched: Some(vouched),
+            judged: Some(judged),
             ..
         }) = &outcome
         {
-            drop_in_background(self.files.vouch(vouched.clone()));
+            drop_in_background(self.files.judged(judged.clone()));
         }
         let current = self.judging == self.files.revision();
         let judged = self.judging == self.judged().revision();
@@ -2396,6 +2399,9 @@ impl Project {
 
     fn take_written(&mut self, done: WritingDone) {
         for wrote in &done.written {
+            if self.files.looks_otherwise(&wrote.path, wrote.now) {
+                self.wrote.insert(wrote.path.clone());
+            }
             self.files.written(wrote);
             for before in &mut self.unverified {
                 before.files.written(wrote);
@@ -2461,14 +2467,17 @@ impl Project {
 
     /// What of `change` the editor doesn't know of: none when all of it is what it wrote itself, so
     /// its own writing never has whoever works in it wait.
-    pub fn unknown_of(&self, change: FolderChange) -> Option<FolderChange> {
+    pub fn unknown_of(&mut self, change: FolderChange) -> Option<FolderChange> {
         let FolderChange::Files(paths) = change else {
             return Some(change);
         };
-        let unknown: Vec<String> = held_by(&self.root, &self.files, paths)
-            .into_iter()
-            .filter(|path| OnDisk::at(&self.root.join(path)) != self.files.on_disk(path))
-            .collect();
+        let mut unknown = held_by(&self.root, &self.files, paths);
+        unknown.retain(|path| {
+            let own = self.wrote.remove(path);
+            let now = OnDisk::at(&self.root.join(path));
+            let same_file = matches!(now, Some(OnDisk::File(_)));
+            self.files.looks_otherwise(path, now) || (same_file && !own)
+        });
         (!unknown.is_empty()).then_some(FolderChange::Files(unknown))
     }
 
@@ -2694,13 +2703,10 @@ impl Loaded {
         let told_of = content.as_files_hold();
         let gaps: Arc<[LoadError]> = content.gaps().into();
         let whole = content.flaws().is_empty() && gaps.is_empty();
-        let vouched = (purpose == LoadPurpose::Check && whole).then(|| {
-            timeline::time("editor: files vouched", || {
-                Arc::new(Vouched::of(
-                    files,
-                    content.built::<FileHashes>(),
-                    content.built::<BundlePartLists>(),
-                ))
+        let judged = (purpose == LoadPurpose::Check).then(|| {
+            timeline::time("editor: judged files kept", || {
+                let held = (content.hashes_held(), content.built::<BundlePartLists>());
+                Arc::new(JudgedFiles::of(files, held, whole))
             })
         });
         let asset_copies = timeline::time("editor: copies found", || {
@@ -2726,7 +2732,7 @@ impl Loaded {
                 .then(|| crate::views::area::problems::warp_hints(told_of).into()),
             unfinished: unfinished_models(told_of),
             gaps,
-            vouched,
+            judged,
             asset_copies,
             content,
             revision: files.revision(),
@@ -3088,14 +3094,33 @@ impl DiskReading {
             files,
             change,
         } = self;
-        let candidates: Vec<(String, Option<OnDisk>)> = match change {
-            FolderChange::Files(paths) => held_by(&root, &files, paths)
-                .into_iter()
-                .map(|path| {
+        let mut changes = Vec::new();
+        let mut look = |path: String, now: Option<OnDisk>, told: bool| {
+            let otherwise = files.looks_otherwise(&path, now);
+            if !otherwise && !told {
+                return;
+            }
+            let alike = holds_alike(&root, &files, &path);
+            let now = match now {
+                Some(file @ OnDisk::File(_)) if !otherwise && !alike => {
+                    std::fs::read(root.join(&path))
+                        .ok()
+                        .map(|bytes| file.written_anew(&bytes))
+                }
+                now => now,
+            };
+            let holds = matches!(now, Some(OnDisk::File(_)));
+            if otherwise || (holds && !alike) {
+                changes.push(DiskChange { path, now, alike });
+            }
+        };
+        match change {
+            FolderChange::Files(paths) => {
+                for path in held_by(&root, &files, paths) {
                     let now = OnDisk::at(&root.join(&path));
-                    (path, now)
-                })
-                .collect(),
+                    look(path, now, true);
+                }
+            }
             FolderChange::Unknown => {
                 progress.doing("Listing the folder's files", None);
                 let listed: BTreeMap<String, OnDisk> =
@@ -3104,23 +3129,12 @@ impl DiskReading {
                         .unwrap_or_default();
                 let mut all: BTreeSet<String> = listed.keys().cloned().collect();
                 all.extend(files.on_disk_under("").cloned());
-                all.into_iter()
-                    .map(|path| {
-                        let now = listed.get(&path).copied();
-                        (path, now)
-                    })
-                    .collect()
+                for path in all {
+                    let now = listed.get(&path).copied();
+                    look(path, now, false);
+                }
             }
-        };
-        let changes = candidates
-            .into_iter()
-            .filter(|(path, now)| *now != files.on_disk(path))
-            .map(|(path, now)| DiskChange {
-                alike: holds_alike(&root, &files, &path),
-                path,
-                now,
-            })
-            .collect();
+        }
         DiskRead { changes }
     }
 }

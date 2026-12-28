@@ -64,6 +64,14 @@ impl ContentFolder for SeenFolder {
         self.folder.checked(file)
     }
 
+    fn hash_at_hand(&self, file: &str) -> Option<FileHash> {
+        self.folder.hash_at_hand(file)
+    }
+
+    fn stood_in(&self) -> Vec<String> {
+        self.folder.stood_in()
+    }
+
     fn changed_since_checked(&self) -> Option<Vec<String>> {
         self.folder.changed_since_checked()
     }

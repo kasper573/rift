@@ -1007,6 +1007,19 @@ impl ContentFolder for PatchedFolder {
         self.under.checked(file)
     }
 
+    fn hash_at_hand(&self, file: &str) -> Option<FileHash> {
+        if self.patched.contains_key(file) {
+            return None;
+        }
+        self.under.hash_at_hand(file)
+    }
+
+    fn stood_in(&self) -> Vec<String> {
+        let mut stood_in = self.under.stood_in();
+        stood_in.extend(self.patched.keys().cloned());
+        stood_in
+    }
+
     fn checked_parts(&self, bundle: &str, parts: &FileHash) -> bool {
         self.under.checked_parts(bundle, parts)
     }

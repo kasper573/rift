@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::io;
 use std::ops::{Bound, Deref};
@@ -111,29 +111,33 @@ pub struct ProjectFiles {
     cache: Arc<DiskCache>,
     revision: u64,
     paths_revision: u64,
-    vouched: Option<Arc<Vouched>>,
+    /// The files the last load to find nothing wrong was of: what the folder vouches for to the loader
+    /// while a file is as it was there, and a bundle holds what it held.
+    vouched: Option<Arc<JudgedFiles>>,
+    /// The files the last load that held them to every rule was of, whatever it found.
+    judged: Option<Arc<JudgedFiles>>,
 }
 
-/// The files of a copy that loaded whole, with their hashes, and the parts its bundles held: what the
-/// folder vouches for to the loader while a file is as it was there, and a bundle holds what it held.
-pub(crate) struct Vouched {
+/// The files of a copy a load held to every rule, with their hashes, and the parts its bundles held.
+pub(crate) struct JudgedFiles {
     entries: OrdMap<String, Entry>,
-    hashes: HashMap<String, FileHash>,
+    hashes: OrdMap<String, FileHash>,
     parts: BundlePartLists,
+    /// Whether nothing was found wrong with them.
+    whole: bool,
 }
 
-impl Vouched {
-    /// The files of `sound`, a copy that loaded whole with `hashes`, its bundles holding `parts`.
+impl JudgedFiles {
+    /// The files of `loaded`, a copy that loaded with `hashes`, its bundles holding `parts`.
     pub(crate) fn of(
-        sound: &ProjectFiles,
-        hashes: &FileHashes,
-        parts: &BundlePartLists,
-    ) -> Vouched {
-        Vouched {
-            entries: sound.entries.clone(),
-            hashes: (hashes.0.iter())
-                .map(|(file, hash)| (file.clone(), hash.clone()))
-                .collect(),
+        loaded: &ProjectFiles,
+        (hashes, parts): (FileHashes, &BundlePartLists),
+        whole: bool,
+    ) -> JudgedFiles {
+        JudgedFiles {
+            entries: loaded.entries.clone(),
+            whole,
+            hashes: hashes.0,
             parts: BundlePartLists(parts.0.clone()),
         }
     }
@@ -172,11 +176,17 @@ pub enum OnDisk {
 pub struct DiskFile {
     len: u64,
     modified: Option<SystemTime>,
+    /// The hash of what it holds, where it was written anew and its length and time stayed: alone
+    /// they would tell it as what it was.
+    anew: Option<blake3::Hash>,
 }
 
 impl DiskFile {
-    /// The file's version, as [`FileVersion::on_disk`] tells it.
+    /// The file's version, as [`FileVersion::on_disk`] tells it where that tells it apart.
     fn version(&self) -> FileVersion {
+        if let Some(held) = self.anew {
+            return FileVersion(held.to_hex().to_string());
+        }
         let changed = self
             .modified
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
@@ -188,6 +198,7 @@ impl DiskFile {
         DiskFile {
             len: metadata.len(),
             modified: metadata.modified().ok(),
+            anew: None,
         }
     }
 }
@@ -202,6 +213,27 @@ impl OnDisk {
                 .then_some(OnDisk::Folder)
         } else {
             Some(OnDisk::File(DiskFile::of(&metadata)))
+        }
+    }
+
+    /// Whether this looks as `other` does without reading either.
+    fn looks_as(&self, other: &OnDisk) -> bool {
+        match (self, other) {
+            (OnDisk::File(one), OnDisk::File(other)) => {
+                (one.len, one.modified) == (other.len, other.modified)
+            }
+            _ => self == other,
+        }
+    }
+
+    /// This, a file that holds `bytes` though it looks as it did when it held others.
+    pub(crate) fn written_anew(self, bytes: &[u8]) -> OnDisk {
+        match self {
+            OnDisk::File(file) => OnDisk::File(DiskFile {
+                anew: Some(blake3::hash(bytes)),
+                ..file
+            }),
+            OnDisk::Folder => OnDisk::Folder,
         }
     }
 }
@@ -313,6 +345,7 @@ impl ProjectFiles {
             revision: next_revision(),
             paths_revision: next_revision(),
             vouched: None,
+            judged: None,
         }
     }
 
@@ -456,10 +489,11 @@ impl ProjectFiles {
         }
     }
 
-    /// Vouches to the loader for `vouched`, wherever these files hold them still, and gives what was
-    /// vouched for before.
-    pub(crate) fn vouch(&mut self, vouched: Arc<Vouched>) -> Option<Arc<Vouched>> {
-        self.vouched.replace(vouched)
+    /// Has `judged` at hand for the loader wherever these files hold them still, and vouches for them
+    /// where nothing was wrong with them. Gives what they take the place of.
+    pub(crate) fn judged(&mut self, judged: Arc<JudgedFiles>) -> [Option<Arc<JudgedFiles>>; 2] {
+        let vouched = judged.whole.then(|| self.vouched.replace(judged.clone()));
+        [vouched.flatten(), self.judged.replace(judged)]
     }
 
     /// Which change the files are at: files at the same revision hold the same, whichever copy
@@ -638,6 +672,14 @@ impl ProjectFiles {
         self.disk.get(path).copied()
     }
 
+    /// Whether what stands on disk at `path` looks otherwise as `now` than the editor last saw it.
+    pub(crate) fn looks_otherwise(&self, path: &str, now: Option<OnDisk>) -> bool {
+        match (self.disk.get(path), now) {
+            (Some(was), Some(now)) => !now.looks_as(was),
+            (was, now) => was.is_some() || now.is_some(),
+        }
+    }
+
     /// Every path the disk held under `prefix`, as the editor last saw it.
     pub(crate) fn on_disk_under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a String> {
         self.disk
@@ -731,9 +773,12 @@ impl ProjectFiles {
     /// The hash of what the file at `path` held when it stood on disk as `file`, where the editor
     /// ever worked it out.
     pub(crate) fn known_hash(&self, path: &str, file: DiskFile) -> Option<String> {
+        if let Some(held) = file.anew {
+            return Some(held.to_hex().to_string());
+        }
         self.cache.hashes.get(&(path.to_owned(), file)).or_else(|| {
             let entry = self.entries.get(path)?;
-            let hash = self.vouched.as_ref()?.hash(path, entry)?;
+            let hash = self.judged.as_ref()?.hash(path, entry)?;
             match entry {
                 Entry::OnDisk { file: at, .. } if *at == file => Some(hash.hash.clone()),
                 _ => None,
@@ -759,7 +804,8 @@ impl ProjectFiles {
                 let read = std::fs::read(&at).map_err(|_| ())?;
                 // Looked at once read, so what another program wrote meanwhile is never taken for
                 // what stood there.
-                let same = OnDisk::at(&at) == Some(OnDisk::File(file));
+                let now = OnDisk::at(&at);
+                let same = now.is_some_and(|now| now.looks_as(&OnDisk::File(file)));
                 same.then(|| hash(&read)).ok_or(())
             })
             .ok()
@@ -794,6 +840,11 @@ impl ContentFolder for ProjectFiles {
     fn checked(&self, file: &str) -> Option<FileHash> {
         let entry = self.entries.get(file)?;
         self.vouched.as_ref()?.hash(file, entry).cloned()
+    }
+
+    fn hash_at_hand(&self, file: &str) -> Option<FileHash> {
+        let entry = self.entries.get(file)?;
+        self.judged.as_ref()?.hash(file, entry).cloned()
     }
 
     fn changed_since_checked(&self) -> Option<Vec<String>> {

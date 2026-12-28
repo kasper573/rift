@@ -281,7 +281,8 @@ impl<'a> Parts<'a> {
     fn hashed(&mut self, path: &str) -> Option<(Vec<u8>, FileHash)> {
         let bytes = self.folder.read(path).ok()?;
         let hash = self.folder.checked(path).unwrap_or_else(|| {
-            let hash = FileHash::of(&bytes);
+            let hash = self.folder.hash_at_hand(path);
+            let hash = hash.unwrap_or_else(|| FileHash::of(&bytes));
             self.hashes.push((path.to_owned(), hash.clone()));
             hash
         });

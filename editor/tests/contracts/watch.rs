@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 use editor::project::watch::{FolderChange, FolderWatcher};
 use editor::project::{ContentEdit, EditViewpoint};
 
+use engine::core::content::{RULES_FILE, SETTINGS_FILE, fields_file};
+use serde_json::json;
 use testkit::path;
 
 use crate::support;
@@ -58,6 +60,65 @@ fn an_edit_the_editor_writes_is_no_change_to_take_in() {
     );
     assert_eq!(project.history.applied(), 1);
     assert!(project.undo().is_some());
+}
+
+/// Another program may write a file to the length and the time it had. The watch tells that it was
+/// written, and what it holds by then is what the game is.
+#[test]
+fn a_file_written_again_to_the_same_length_and_time_is_taken_in() {
+    let item = fields_file(&path("item", "cap"));
+    let files = [
+        (item.as_str(), "material", "materiax"),
+        (RULES_FILE, "word", "wurd"),
+        (SETTINGS_FILE, "start", "stort"),
+    ];
+    for (file, said, says) in files {
+        for edited in [false, true] {
+            let case = format!("{file}, edited before: {edited}");
+            let game = support::game().item("cap", json!({ "category": "material" }));
+            let scratch = tempfile::tempdir().expect("scratch");
+            let mut editor = support::open(game, &scratch);
+            support::judged(&mut editor);
+            let mut watcher = FolderWatcher::on(&scratch.path().join("game"), QUIET);
+            let there = scratch.path().join("game").join(file);
+            let project = editor.project.as_mut().expect("a project");
+            if edited {
+                let mut spaced = project.files.get(file).expect("the file").to_vec();
+                spaced.push(b'\n');
+                let mut edit = ContentEdit::new("Space it");
+                edit.write(file, spaced.as_slice().into());
+                project
+                    .apply(edit, EditViewpoint::default())
+                    .expect("applies");
+                let project = support::written(&mut editor);
+                let change = settled(&mut watcher).expect("a write is a change");
+                assert!(project.unknown_of(change).is_none(), "{case}");
+            }
+
+            let text = std::fs::read_to_string(&there).expect("the file");
+            assert!(text.contains(said), "{case}");
+            let written = std::fs::metadata(&there).and_then(|told| told.modified());
+            std::fs::write(&there, text.replace(said, says)).expect("written again");
+            let opened = std::fs::File::options().write(true).open(&there);
+            let opened = opened.expect("the file");
+            opened
+                .set_modified(written.expect("a time"))
+                .expect("set back");
+            drop(opened);
+
+            let change = settled(&mut watcher).expect("a write is a change");
+            let project = editor.project.as_mut().expect("a project");
+            let change = project.unknown_of(change);
+            let change = change.unwrap_or_else(|| panic!("{case}: it is not the editor's"));
+            assert_eq!(project.outside_changes(change), [file], "{case}");
+            let report = project.report.as_ref();
+            let report = report.unwrap_or_else(|| panic!("{case}: the game is what it says"));
+            assert!(
+                report.errors.iter().any(|error| error.file == file),
+                "{case}: {report}"
+            );
+        }
+    }
 }
 
 /// Another program saves over a clip without the editor's leave, so what it held before is kept for

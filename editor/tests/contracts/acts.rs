@@ -1082,10 +1082,7 @@ fn an_edit_stands_though_a_file_goes_while_the_game_is_checked_with_it() {
         let told = told.filter(|error| error.problem.rule == "file gone");
         let gone: Vec<&str> = told.map(|error| error.file.as_str()).collect();
         assert!(gone.iter().all(|gone| *gone == file), "{case}: {gone:?}");
-        assert!(
-            !reads_again || !gone.is_empty(),
-            "{case}: it is told at once"
-        );
+        assert_eq!(!gone.is_empty(), reads_again, "{case}: told at once");
         let written = support::written(&mut editor);
         stands(written);
 

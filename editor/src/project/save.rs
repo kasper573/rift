@@ -74,7 +74,7 @@ impl Writing {
             .collect();
         done.moved_on = changed
             .iter()
-            .filter(|path| OnDisk::at(&root.join(path)) != files.on_disk(path))
+            .filter(|path| files.looks_otherwise(path, OnDisk::at(&root.join(path))))
             .cloned()
             .collect();
         if !done.moved_on.is_empty() {
