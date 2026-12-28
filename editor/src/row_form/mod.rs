@@ -731,6 +731,7 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
         }
         FormAction::OpenPlace(place) => editor.open_at(&place, false),
         FormAction::Hear(sound) => editor.views.sound.play.push(sound),
+        FormAction::FindGround(sought) => editor.find_ground(sought),
         FormAction::PickPlace { path, area } => {
             editor.pick = Some(PlacePick {
                 file: fields_file(key),

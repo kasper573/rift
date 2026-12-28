@@ -1,21 +1,18 @@
 use std::any::TypeId;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use engine::core::content::AssetKind;
 use engine::core::content::load::TableShape;
 use engine::core::content::{self, SchemaMark};
 use engine::core::content::{
-    Content, ContentFile, ContentScope, FileShape, fields_file, locate, parent_of, with_content,
+    Content, ContentScope, FileShape, fields_file, locate, parent_of, with_content,
 };
-use engine::core::math::Pos;
 use engine::core::script::ComesTo;
-use engine::core::units::Meters;
-use engine::core::work::{Work, WorkKind, WorkStep, wait_for};
-use engine::systems::area::Place;
-use engine::systems::area::character_select;
-use engine::systems::area::{self, Area, AreaDef, AreaModule, AreaWalk};
+use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::systems::GameSettings;
+use engine::systems::area::{self, Area, AreaModule, Place};
 use engine::systems::registry;
 use imbl::OrdSet;
 use schemars::JsonSchema;
@@ -1064,39 +1061,24 @@ impl<'a> Nearby<'a> {
         }
     }
 
-    /// A place on the walkable cell nearest the corner of the area written into, or else of the
-    /// area nearest the file written into: never in the character select scene, which is no
-    /// place to be.
+    /// Where the game starts: a place a body is known to stand at without its ground being asked.
     fn place(&self) -> Option<Value> {
         let content = self.loaded?;
-        let select = character_select::area(content).map(|area| area.path(content));
-        let area = self
-            .from
-            .filter(|&from| Some(from) != select)
-            .and_then(|from| content.by_path::<AreaDef>(from))
-            .or_else(|| {
-                let nearest = self.content_besides(AreaDef::TABLE, select.as_slice())?;
-                content.by_path::<AreaDef>(&nearest)
-            })?;
-        let corner = Pos::new(0.0, 0.0);
-        let at = stood_now(area::loaded(content, area)?, |walk| walk.nearest(corner))?;
-        let place = Place::ground(area, at);
-        with_content(ContentScope::of(content), || serde_json::to_value(place))
-            .0
-            .ok()
+        self.written(content.try_built::<GameSettings>()?.start)
     }
 
-    /// `place` moved to the walkable cell of its area nearest where it stands, as a place whose
-    /// area changed starts.
-    pub fn walkable(&self, place: &Value) -> Option<Value> {
+    /// The place `value` says, with its area as that stands.
+    pub(crate) fn stands(&self, value: &Value) -> Option<(Place, Arc<Area>)> {
         let content = self.loaded?;
-        let scope = || ContentScope::of(content);
-        let mut place: Place = with_content(scope(), || serde_json::from_value(place.clone()))
-            .0
-            .ok()?;
-        let area = area::loaded(content, place.area)?;
-        place.at = stood_now(area, |walk| walk.nearest(place.at))?;
-        with_content(scope(), || serde_json::to_value(place)).0.ok()
+        let read = || serde_json::from_value(value.clone());
+        let place: Place = with_content(ContentScope::of(content), read).0.ok()?;
+        Some((place, area::loaded(content, place.area)?.clone()))
+    }
+
+    /// `place` as a file says it.
+    pub(crate) fn written(&self, place: Place) -> Option<Value> {
+        let scope = ContentScope::of(self.loaded?);
+        with_content(scope, || serde_json::to_value(place)).0.ok()
     }
 
     /// The file of `table` nearest the file written into, by how far up their paths meet, or the
@@ -1163,15 +1145,6 @@ impl<'a> Nearby<'a> {
             folder = parent_of(folder);
         }
     }
-}
-
-/// Where a body stands in `area` that `find` finds, worked out as the form that was just pressed
-/// asks: it writes the place on the frame of the press.
-pub fn stood_now(
-    area: &Area,
-    find: impl FnOnce(&AreaWalk) -> Option<Pos<Meters>>,
-) -> Option<Pos<Meters>> {
-    wait_for(|off| find(&area.whole(off).walk()))
 }
 
 /// A fresh value of `schema`: its default, else its example, where leaving it out stands for

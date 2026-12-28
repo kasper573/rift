@@ -235,8 +235,10 @@ fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done)
             FormAction::Follow(opens, press) => {
                 editor.follow(press, |editor| act(editor, *opens, table, ""));
             }
-            does
-            @ (FormAction::OpenRow { .. } | FormAction::OpenPlace(_) | FormAction::Hear(_)) => {
+            does @ (FormAction::OpenRow { .. }
+            | FormAction::OpenPlace(_)
+            | FormAction::FindGround(_)
+            | FormAction::Hear(_)) => {
                 act(editor, does, table, "");
             }
         }

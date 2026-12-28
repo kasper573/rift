@@ -6,8 +6,7 @@ use std::sync::Arc;
 use engine::core::content::serial::json_of;
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
 use engine::core::script::ValueType;
-use engine::core::units::MeterPos;
-use engine::systems::area::{self, Place};
+use engine::systems::area::{self, Area, Place};
 use engine::systems::class::ClassDef;
 use engine::systems::item::{ItemDef, ItemStack};
 use engine::systems::memory::MemoryDef;
@@ -34,7 +33,7 @@ use crate::forms::{
 use crate::play;
 use crate::project::{ContentEdit, Project};
 use crate::row_form;
-use crate::schema::{self, SchemaKind, stood_now};
+use crate::schema::{self, SchemaKind};
 use crate::views::look::{self, LookEdit};
 use crate::views::{look_paste, spreadsheet};
 
@@ -364,10 +363,40 @@ fn set_up_for(ui: &mut Ui, cx: &mut FormCx, character: &mut Map<String, Value>) 
         .width(SETUPS.x)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| picked = moments(ui, cx, character));
-    let Some((quest, moment)) = picked else {
+    let at = field!(TestCharacterDef, quests);
+    let found = cx.ground_found(at);
+    if picked.is_none() && found.is_none() {
         return FormChange::default();
-    };
+    }
     let sheet = Sheet::of(cx);
+    let parties = parties_of(cx);
+    let (quest, moment, beside) = match picked {
+        Some((quest, moment)) => {
+            if let Some(home) = home_of(&sheet, &moment, parties.as_ref(), quest) {
+                let spacing = home.area.bodies.spacing();
+                cx.seek_ground(at, home.area, home.place.at, Some(spacing));
+                let quest = sheet.path_of(quest);
+                cx.state.sets_up_for = Some(SetUpMoment { quest, moment });
+                return FormChange::default();
+            }
+            (quest, moment, None)
+        }
+        None => {
+            let Some(SetUpMoment { quest, moment }) = cx.state.sets_up_for.take() else {
+                return FormChange::default();
+            };
+            let Some(quest) = sheet.reader.id_of::<QuestDef>(&quest) else {
+                return FormChange::default();
+            };
+            let home = home_of(&sheet, &moment, parties.as_ref(), quest);
+            let beside = home.zip(found.flatten()).and_then(|(home, found)| {
+                let (content, _) = parties.as_ref()?;
+                let found = found.map(|along| (along * 10.0).round() / 10.0);
+                Some(Place::ground(sheet.now(content, home.place.area)?, found))
+            });
+            (quest, moment, beside)
+        }
+    };
     let Ok(mut read) = sheet
         .reader
         .row_from_json::<TestCharacterDef>(&Value::Object(character.clone()))
@@ -376,15 +405,35 @@ fn set_up_for(ui: &mut Ui, cx: &mut FormCx, character: &mut Map<String, Value>) 
         cx.state.status.push(waits);
         return FormChange::default();
     };
-    let parties = parties_of(cx);
-    apply_moment(cx, &sheet, &mut read, quest, moment, parties.as_ref());
+    apply_moment(cx, &sheet, &mut read, quest, moment);
+    if let Some(place) = beside {
+        read.start = Some(place);
+    }
     match sheet.reader.to_json(&read) {
         Ok(Value::Object(told)) => {
             *character = told;
-            FormChange::at(field!(TestCharacterDef, quests))
+            FormChange::at(at)
         }
         _ => FormChange::default(),
     }
+}
+
+/// Where the one a moment of a quest is with is at home.
+struct PartyHome {
+    place: Place,
+    area: Arc<Area>,
+}
+
+fn home_of(
+    sheet: &Sheet,
+    moment: &Moment,
+    parties: Option<&(Content, Parties)>,
+    quest: QuestId,
+) -> Option<PartyHome> {
+    let place = moment.party(sheet, parties, quest)?.at?;
+    let (content, _) = parties?;
+    let area = area::loaded(content, place.area)?.clone();
+    Some(PartyHome { place, area })
 }
 
 const SETUPS: egui::Vec2 = egui::vec2(340.0, 420.0);
@@ -596,6 +645,12 @@ fn set_standing(character: &mut TestCharacterDef, quest: QuestId, standing: Ques
     };
 }
 
+/// A moment of the quest at a path that a test character is to be set up for.
+pub(crate) struct SetUpMoment {
+    quest: String,
+    moment: Moment,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Moment {
     JustOffered,
@@ -691,20 +746,8 @@ fn apply_moment(
     character: &mut TestCharacterDef,
     quest: QuestId,
     moment: Moment,
-    parties: Option<&(Content, Parties)>,
 ) {
     let objectives = objectives_of(cx, sheet, quest);
-    let beside_party = moment.party(sheet, parties, quest).and_then(|party| {
-        let (content, _) = parties?;
-        let home = party.at?;
-        let there = area::loaded(content, home.area)?;
-        let spacing = there.bodies.spacing();
-        let beside = stood_now(there, |walk| {
-            walk.nearest_where(home.at, spacing, |at| at.distance(home.at) >= spacing)
-        })?;
-        let beside = beside.map(|along| (along * 10.0).round() / 10.0);
-        Some(Place::ground(sheet.now(content, home.area)?, beside))
-    });
     match &moment {
         Moment::JustOffered => set_standing(character, quest, QuestStanding::NotTaken),
         Moment::ObjectivesMet | Moment::ReadyToHandIn | Moment::Decided(_) => {
@@ -723,9 +766,6 @@ fn apply_moment(
         }
         Moment::Completed => set_standing(character, quest, QuestStanding::Completed),
         Moment::Failed => set_standing(character, quest, QuestStanding::Failed),
-    }
-    if let Some(place) = beside_party {
-        character.start = Some(place);
     }
 }
 

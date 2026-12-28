@@ -1264,12 +1264,29 @@ fn place(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormCha
         &mut area,
         &format!("{path}{within}"),
     ) {
-        if let Some(held) = value.pointer_mut(within) {
+        let mut leads = value.clone();
+        if let Some(held) = leads.pointer_mut(within) {
             *held = Value::String(area);
         }
-        if let Some(walkable) = cx.nearby().walkable(value) {
-            *value = walkable;
+        match cx.nearby().stands(&leads) {
+            Some((place, area)) => {
+                cx.seek_ground(path, area, place.at, None);
+                cx.state.leads_to = Some(leads);
+            }
+            None => {
+                *value = leads;
+                changed = FormChange::at(path);
+            }
         }
+    }
+    if let Some(found) = cx.ground_found(path)
+        && let Some(leads) = cx.state.leads_to.take()
+    {
+        let nearby = cx.nearby();
+        let stands = nearby.stands(&leads).zip(found);
+        let stands = stands.map(|((place, _), at)| Place::ground(place.area, at));
+        let written = stands.and_then(|place| nearby.written(place));
+        *value = written.unwrap_or(leads);
         changed = FormChange::at(path);
     }
     changed |= geometry(ui, cx, FieldGeometry::Pos, value, path);

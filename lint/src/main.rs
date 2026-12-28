@@ -373,7 +373,6 @@ const WAITERS: &[Waiter] = &[
     waiter("editor", "busy.rs", "finish_busy", Some(0)),
     waiter("editor", "drops.rs", "finished", Some(0)),
     waiter("editor", "schema.rs", "wait_for_missed", Some(0)),
-    waiter("editor", "schema.rs", "stood_now", None),
     waiter("editor", "overview.rs", "finish", None),
     waiter("editor", FOLLOWING, "finish_following", Some(0)),
     waiter(

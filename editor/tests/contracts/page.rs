@@ -127,6 +127,7 @@ impl Page {
     }
 
     pub fn settle(&mut self, editor: &mut Editor) {
+        editor.finish_busy();
         support::settle(editor, |editor| self.run(editor, Vec::new()));
         support::files(editor);
         support::settle(editor, |editor| self.run(editor, Vec::new()));

@@ -603,6 +603,33 @@ fn a_test_character_set_up_for_a_quest_moment_has_it_and_starts_beside_whom_it_i
     }
 }
 
+/// A body can't stand just anywhere of the area a place is changed to.
+#[test]
+fn a_place_whose_area_is_changed_moves_to_ground_there_in_one_step() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let walled = Map::of(&["#####..."; 8]);
+    let start = json!({ "area": path("area", support::AREA), "x": 2.0, "y": 2.0 });
+    let game = support::game().area("hall", &walled, json!([])).row(
+        "test_character",
+        "juno",
+        json!({ "name": "Juno", "start": start }),
+    );
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "test_character", "juno");
+    let row = page.field("/start").rect;
+    let mut texts = page.drawn.0.iter();
+    let area = texts.rfind(|(text, at)| text == support::AREA && row.contains(at.center()));
+    page.click(&mut editor, area.expect("its area").1.center());
+    page.pick(&mut editor, "hall");
+
+    let stands = page.file(&mut editor)["start"].clone();
+    assert_eq!(stands["area"], json!(path("area", "hall")));
+    let across = stands["x"].as_f64().expect("a number");
+    assert!(across >= 5.0, "clear of the wall: {stands}");
+    let project = editor.project.as_ref().expect("a project");
+    assert_eq!(project.history.steps().len(), 1);
+}
+
 #[test]
 fn a_quest_leads_to_each_thing_it_runs_through() {
     let scratch = tempfile::tempdir().expect("scratch");

@@ -24,9 +24,12 @@ use engine::core::content::{
     AssetKind, Content, ContentFile, LoadReport, SchemaMark, default_file, fields_file, locate,
     table_of,
 };
+use engine::core::math::Pos;
 use engine::core::script::ComesTo;
 use engine::core::stage::card::StagedCard;
-use engine::systems::area::AreaModule;
+use engine::core::units::{MeterPos, Meters};
+use engine::core::work::OffFrame;
+use engine::systems::area::{Area, AreaModule};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -55,6 +58,7 @@ pub(crate) use self::terms::{EntryTerms, Floated, LentValue, OfferedField, PageT
 pub use self::values::metres;
 pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
+use crate::app::Editor;
 use crate::doc::ops::NodePath;
 use crate::doc::{path_of, pointer_of};
 use crate::does::field::ValueInHand;
@@ -67,6 +71,7 @@ use crate::schema::{self, SchemaKind, SchemaShapes};
 use crate::shown::{self, ShownField};
 use crate::thumbs;
 use crate::usages::ContentUsages;
+use crate::views::character::SetUpMoment;
 use crate::views::vfx::PlayedBeside;
 
 pub struct FormCx<'a> {
@@ -250,6 +255,29 @@ impl<'a> FormCx<'a> {
         if let Some(row) = self.row_key.clone() {
             self.state.waits = Some((row, path.to_owned()));
         }
+    }
+
+    /// Asks for ground to walk on in `area`, the nearest to `near`, or to what lies `clear` of it,
+    /// which [`FormCx::ground_found`] gives at `path` once it is known.
+    pub(crate) fn seek_ground(
+        &mut self,
+        path: &str,
+        area: Arc<Area>,
+        near: Pos<Meters>,
+        clear: Option<Meters>,
+    ) {
+        self.actions.push(FormAction::FindGround(GroundSought {
+            asks: (self.row_key.clone(), path.to_owned()),
+            area,
+            near,
+            clear,
+        }));
+    }
+
+    /// The ground asked for at `path`, told once it was looked for: none of it where there is none.
+    pub(crate) fn ground_found(&mut self, path: &str) -> Option<Option<Pos<Meters>>> {
+        let here = |found: &mut GroundFound| found.asks.0 == self.row_key && found.asks.1 == path;
+        Some(self.state.ground.take_if(here)?.at)
     }
 
     /// Has `link` lead `to` a page, once it is pressed.
@@ -599,6 +627,12 @@ pub struct FormState {
     pub headings: Vec<PageHeading>,
     /// The place the page in front was opened at, which its forms bring in sight and mark.
     pub landing: PageLanding,
+    /// The ground last looked for, until the form that asked takes it.
+    ground: Option<GroundFound>,
+    /// The area a place is to lead to, once ground for it there is found.
+    pub(crate) leads_to: Option<Value>,
+    /// The moment a test character is to be set up for, once the ground it starts at is found.
+    pub(crate) sets_up_for: Option<SetUpMoment>,
     added: Option<takers::AddedRow>,
     /// Whether the change being made adds a row that itself says what it lacks.
     pub(crate) adds_unfinished: bool,
@@ -634,6 +668,50 @@ pub struct FormState {
     several: Option<OfFiles<Vec<String>, Option<Arc<SeveralThings>>>>,
     script: Option<OfFiles<(String, String, u64), Arc<PageScript>>>,
     terms: Option<OfFiles<(String, u64), Arc<PageTerms>>>,
+}
+
+/// Ground a form asks for to put a place on, looked for beside the frames.
+pub struct GroundSought {
+    /// Where the form asks: the thing it is of, and the place within it.
+    asks: GroundAsk,
+    area: Arc<Area>,
+    near: Pos<Meters>,
+    /// How far from there it is at the least, where not on the very spot.
+    clear: Option<Meters>,
+}
+
+type GroundAsk = (Option<String>, String);
+
+struct GroundFound {
+    asks: GroundAsk,
+    at: Option<Pos<Meters>>,
+}
+
+impl GroundSought {
+    fn find(&self, off: &OffFrame) -> Option<Pos<Meters>> {
+        let walk = self.area.whole(off).walk();
+        let Some(clear) = self.clear else {
+            return walk.nearest(self.near);
+        };
+        walk.nearest_where(self.near, self.area.bodies.spacing(), |at| {
+            at.distance(self.near) >= clear
+        })
+    }
+}
+
+impl Editor {
+    /// Looks for the ground a form asks for while the editor waits, for the form to take as it is
+    /// next drawn.
+    pub(crate) fn find_ground(&mut self, sought: GroundSought) {
+        self.run_busy(
+            "Finding ground to stand on",
+            move |_, off| GroundFound {
+                at: sought.find(off),
+                asks: sought.asks,
+            },
+            |editor, found| editor.form.ground = Some(found),
+        );
+    }
 }
 
 /// What was typed in a box and refused, which belongs to the value it was typed over: it moves
@@ -1055,6 +1133,9 @@ pub enum FormAction {
         path: String,
         area: Option<String>,
     },
+    /// Has the ground a place is to stand on looked for: the form draws the place at that path anew
+    /// once it is.
+    FindGround(GroundSought),
     /// Plays the sound at this path as the game plays it.
     Hear(String),
     /// Makes a thing of `table` called `name` and names it at `path`: in the list `home`, for a row
