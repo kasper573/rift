@@ -2,7 +2,7 @@
 name = "lint"
 version.workspace = true
 edition.workspace = true
-description = "The repo's own lints: layering, standalone crates, JSON by literal key, mapped messages and build profiles"
+description = "The repo's own lints: layering, standalone crates, JSON by literal key, mapped messages, frames that wait, parts and build profiles"
 
 [dependencies]
 cargo_metadata = "0.23"

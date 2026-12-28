@@ -8,6 +8,7 @@ use syn::visit::{self, Visit};
 use walkdir::{DirEntry, WalkDir};
 
 mod builds;
+mod parts;
 
 fn main() {
     let metadata = MetadataCommand::new()
@@ -39,12 +40,21 @@ fn main() {
     {
         check_frames_wait_for_nothing(package, &mut violations);
     }
+    let code = metadata
+        .packages
+        .iter()
+        .filter(|package| CONTENT_CODE.contains(&package.name.as_str()));
+    let content_code = code.flat_map(|package| {
+        let name = &package.name;
+        rust_files(package).map(move |(rel, file)| (format!("[{name}] src/{rel}"), file))
+    });
+    parts::check(&content_code.collect::<Vec<_>>(), &mut violations);
     check_standalone(&metadata, &mut violations);
     builds::check(metadata.workspace_root.as_std_path(), &mut violations);
 
     if violations.is_empty() {
         println!(
-            "lint: layering, standalone crates, content keys, JSON keys, mapped messages, frames that wait for nothing and build profiles OK"
+            "lint: layering, standalone crates, content keys, JSON keys, mapped messages, frames that wait for nothing, parts and build profiles OK"
         );
         return;
     }
