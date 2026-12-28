@@ -484,10 +484,10 @@ pub enum Edit {
     Rename(String),
     /// A picture, made another.
     Repaint(String),
-    /// A tile of an area's ground, one of its values made another it holds, as a stroke lays one.
+    /// A tile of an area's ground, values far apart on it made others it holds, as a stroke lays them.
     Stroke(String),
-    /// A tile of an area's ground, one of its values made a number the area has nothing listed under, with
-    /// what is listed there from then on.
+    /// A tile of an area's ground, values far apart on it made a number the area has nothing listed
+    /// under, with what is listed there from then on.
     ListAnother(String),
 }
 
@@ -703,7 +703,7 @@ fn listed_by(file: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// `file`, a tile of an area's ground, with one of its values made a number the area has nothing listed
+/// `file`, a tile of an area's ground, with some of its values made a number the area has nothing listed
 /// under, and the area's own with what goes by it listed.
 fn another_listed(folder: &MemoryFolder, file: &str) -> Option<[(String, Arc<[u8]>); 2]> {
     let (list, table) = listed_by(file)?;
@@ -723,8 +723,9 @@ fn another_listed(folder: &MemoryFolder, file: &str) -> Option<[(String, Arc<[u8
     ])
 }
 
-/// `tile` with the first of its inner values made `number`, or the first that differs from the one before
-/// it made that one: its edge stays, which meets the tiles beside it.
+/// `tile` as a stroke that lands on it here and there leaves it: with its first inner value, the last of
+/// its upper quarter, and where it has any the first that differs from the one before it, made `number`, or
+/// the other of those two. Its edge stays, which meets the tiles beside it.
 fn stroked(tile: &[u8], number: Option<u8>) -> Option<Vec<u8>> {
     let mut reader = png::Decoder::new(io::Cursor::new(tile)).read_info().ok()?;
     let mut values = vec![0; reader.output_buffer_size()?];
@@ -732,13 +733,31 @@ fn stroked(tile: &[u8], number: Option<u8>) -> Option<Vec<u8>> {
     let size = info.color_type.samples() * info.bit_depth as usize / 8;
     let (wide, high) = (info.width as usize, info.height as usize);
     let inner = (1..high - 1).flat_map(|row| (2..wide - 1).map(move |column| row * wide + column));
-    let mut inner = inner.map(|at| at * size);
-    if let Some(number) = number {
-        let at = inner.next()?;
-        values[at..at + size].fill(number);
-    } else {
-        let at = inner.find(|&at| values[at..at + size] != values[at - size..at])?;
-        values.copy_within(at - size..at, at);
+    let mut dabs = vec![wide + 2, (high / 4).max(3) * wide - wide - 3];
+    let other = |values: &[u8], at: usize| {
+        let (was, now) = (
+            &values[(at - 1) * size..at * size],
+            &values[at * size..][..size],
+        );
+        (was != now).then(|| [was.to_vec(), now.to_vec()])
+    };
+    let laid = match number {
+        Some(number) => [vec![number; size], vec![number; size]],
+        None => {
+            let mut differing = inner.filter_map(|at| Some((at, other(&values, at)?)));
+            let (at, laid) = differing.next()?;
+            dabs.push(at);
+            laid
+        }
+    };
+    for at in dabs {
+        let value = &mut values[at * size..][..size];
+        let dab = if *value == laid[0] {
+            &laid[1]
+        } else {
+            &laid[0]
+        };
+        value.copy_from_slice(dab);
     }
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, info.width, info.height);

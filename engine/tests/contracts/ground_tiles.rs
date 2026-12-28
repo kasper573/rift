@@ -121,6 +121,46 @@ fn a_ground_that_goes_on_from_an_earlier_one_reads_as_one_made_anew() {
     goes_on(&PaintMap::plain(WIDE), |by| (by % 3) as u8, painted);
 }
 
+/// What a small edit changes of the ground as played is told where the edit lies and as far as what
+/// is made from it reaches, however much ground what is worked into it takes in.
+#[test]
+fn a_small_edit_on_ground_things_are_worked_into_is_told_no_wider_than_it_reads() {
+    let size = GroundSize {
+        width: 1000,
+        height: 1000,
+    };
+    let at = |x: f64, y: f64| Pos::new(GROUND_ORIGIN.x + x, GROUND_ORIGIN.y + y);
+    let floor = Groundwork::Level {
+        outline: vec![
+            at(300.0, 300.0),
+            at(310.0, 300.0),
+            at(310.0, 310.0),
+            at(300.0, 310.0),
+        ],
+        height: Meters(2.0),
+        skirt: Meters(4.0),
+        drops: false,
+    };
+    let files = Heightfield::new(size, HEIGHTS);
+    let works = Groundworks::over(&files, &[floor]).expect("a floor on the ground");
+    let played = works.heights();
+    let mut edited = files.clone();
+    edited.put_block(0, (900, 900), 16, 16, |_, _| {
+        Some(GroundHeight::of(Meters(3.0)))
+    });
+    let now = (played.laid_over(&files, &edited)).expect("the floor stays as it lies");
+    let apart = now.apart_from(&played, |key| !now.changed(&played, key));
+    let reaches = Rect::new(at(450.0, 450.0), Size::new(8.0, 8.0)).inflate(8.0, 8.0);
+    assert!(!apart.is_empty(), "the edit is told");
+    for told in apart {
+        assert_eq!(
+            told.intersection(&reaches),
+            Some(told),
+            "told past where the edit is read"
+        );
+    }
+}
+
 const WIDE: GroundSize = GroundSize {
     width: 900,
     height: 700,
@@ -138,14 +178,17 @@ fn goes_on<T: GroundValue>(
 ) {
     let mut rng = Rng::from_entropy();
     let mut edits: Vec<(u8, (u32, u32), u32, i32)> = Vec::new();
+    let put = |ground: &mut GroundGrid<T>, (level, first, side, by): (u8, (u32, u32), u32, i32)| {
+        let whole = side >= PATCH;
+        ground.put_block(level, first, side, side, |column, row| {
+            (whole || (column + row) % 4 != 0).then(|| value(by + (column / 3) as i32))
+        });
+    };
     let made = |edits: &[(u8, (u32, u32), u32, i32)]| {
         // Copied before it is edited, so it keeps nothing the grounds before it read.
         let mut ground = bare.clone();
-        for &(level, first, side, by) in edits {
-            let whole = side >= PATCH;
-            ground.put_block(level, first, side, side, |column, row| {
-                (whole || (column + row) % 4 != 0).then(|| value(by + (column / 3) as i32))
-            });
+        for &edit in edits {
+            put(&mut ground, edit);
         }
         ground
     };
@@ -158,7 +201,8 @@ fn goes_on<T: GroundValue>(
     for _ in 0..12 {
         let level = rng.rand_range(0..u32::from(WIDE.top()) + 1) as u8;
         let within = |along: u32| ((along * 2) >> level).saturating_sub(1).max(1);
-        if !edits.is_empty() && rng.rand_float() < 0.25 {
+        let takes_back = !edits.is_empty() && rng.rand_float() < 0.25;
+        if takes_back {
             edits.remove(rng.rand_range(0..edits.len() as u32) as usize);
         } else {
             // A patch leaves values of its tiles to the level above; what is wider leaves none.
@@ -186,21 +230,51 @@ fn goes_on<T: GroundValue>(
             let column = rng.rand_range(0..WIDE.width * 2);
             (last.whole(testkit::off())).value_at(0, column, rng.rand_range(0..WIDE.height * 2));
         }
-        let edited = made(&edits);
+        let edited = match edits.last() {
+            // As a stroke goes on: over the ground as it was last read.
+            Some(&edit) if !takes_back && rng.rand_float() < 0.5 => {
+                for &key in keys.iter().filter(|_| rng.rand_float() < 0.6) {
+                    read(&files, key);
+                }
+                let mut stroked = files.clone();
+                put(&mut stroked, edit);
+                stroked
+            }
+            _ => made(&edits),
+        };
         let now = if rng.rand_float() < 0.5 {
             (last.laid_over(&files, &edited)).expect("what lies on it stays as it lies")
         } else {
             lay(&edited)
         };
         let alike = |key: TileKey| !now.changed(&last, key);
+        let told = [now.apart_from(&last, alike), now.differing(&last)];
+        for _ in 0..400 {
+            let (column, row) = (
+                rng.rand_range(0..WIDE.width * 2),
+                rng.rand_range(0..WIDE.height * 2),
+            );
+            let read =
+                |ground: &GroundGrid<T>| (ground.whole(testkit::off())).value_at(0, column, row);
+            let at = Pos::new(
+                GROUND_ORIGIN.x + f64::from(column) / 2.0,
+                GROUND_ORIGIN.y + f64::from(row) / 2.0,
+            );
+            let is_told = |told: &Vec<Rect<Meters>>| told.iter().any(|on| on.contains(at));
+            assert!(
+                read(&now) == read(&last) || told.iter().all(is_told),
+                "({column}, {row}) reads otherwise and isn't told after {edits:?}"
+            );
+        }
         let (now, _) = now.keeping(&last, alike);
         let anew = lay(&made(&edits));
         if rng.rand_float() < 0.7 {
             for &key in &keys {
                 assert!(
                     read(&now, key) == read(&anew, key),
-                    "{} after {edits:?}",
-                    key.name()
+                    "{} of {} after {edits:?}",
+                    key.name(),
+                    std::any::type_name::<T>()
                 );
             }
             for _ in 0..400 {

@@ -11,7 +11,7 @@ use super::{
     tile_alike, warps,
 };
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, Loading, PartSpec};
-use crate::core::ground::{GroundGrid, GroundValue, TileKey};
+use crate::core::ground::{GroundGrid, GroundValue};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 
@@ -170,12 +170,7 @@ fn tiles_differing<T: GroundValue>(
     now: &GroundGrid<T>,
     hashes: (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
 ) -> Vec<Rect<Meters>> {
-    let keys: std::collections::BTreeSet<TileKey> =
-        was.sources().into_iter().chain(now.sources()).collect();
-    let apart: Vec<TileKey> = (keys.into_iter())
-        .filter(|key| !tile_alike(was, now, *key, hashes))
-        .collect();
-    now.differing_among(was, &apart)
+    now.apart_from(was, |key| tile_alike(was, now, key, hashes))
 }
 
 /// The ground under every module that only one of two flattened scenes holds as it is written:

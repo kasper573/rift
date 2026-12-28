@@ -34,7 +34,7 @@ use engine::systems::{GameSettings, registry};
 
 use crate::bench::editor::{CTRL, EditorDriver};
 use crate::bench::frames::Class;
-use crate::bench::hands::{self, BUDGET, Failure};
+use crate::bench::hands::{self, BUDGET, Driven, Failure};
 use crate::bench::scenario::Button;
 
 /// The opening: from the editor's first frame until the area stands in view, measured on every
@@ -193,7 +193,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                 select(driver)?;
                 draw_back_by(driver, WIDE_LINES)?;
                 arm(driver, &Card::shape())?;
-                resize_brush(driver, BRUSH_STEPS)
+                widen_brush(driver, WIDE_BRUSH)
             }),
             ..scenario("editor-brush-wide", Class::Busy, |driver| {
                 strokes(driver, WIDE_STROKE)
@@ -1356,6 +1356,10 @@ fn browse_scene(driver: &mut EditorDriver) -> Result<(), Failure> {
             hands::move_pointer(driver, stage.viewport.center())?;
             let since = driver.stage_glance()?.frame;
             hands::key(driver, "f")?;
+            hands::wait_for(driver, "the row picked to be framed", BUDGET, |snapshot| {
+                let now = snapshot.stage.as_ref()?;
+                (now.target != stage.target || now.distance != stage.distance).then_some(())
+            })?;
             driver.stage_at_rest()?;
             driver.arrived(since)?;
         }
@@ -1509,19 +1513,26 @@ fn ring(middle: Pos<WindowPx>, radius: f32, count: u32) -> Vec<Pos<WindowPx>> {
         .collect()
 }
 
-/// Grows the brush `steps` times, shrinks it when negative.
-fn resize_brush(driver: &mut EditorDriver, steps: i32) -> Result<(), Failure> {
-    let key = if steps > 0 {
-        "bracketright"
-    } else {
-        "bracketleft"
-    };
-    let middle = driver.stage()?.viewport.center();
-    hands::move_pointer(driver, middle)?;
-    for _ in 0..steps.unsigned_abs() {
-        hands::key(driver, key)?;
+/// Grows the brush in hand until it spans `share` of the stage's height.
+fn widen_brush(driver: &mut EditorDriver, share: f64) -> Result<(), Failure> {
+    let stage = driver.stage()?;
+    hands::move_pointer(driver, stage.viewport.center())?;
+    let wanted = f64::from(stage.viewport.height()) * metres_per_pixel(&stage) * share;
+    let mut width = brush_width(driver, 0.0)?;
+    while width < wanted {
+        hands::key(driver, MORE)?;
+        width = brush_width(driver, width)?;
     }
+    driver.note(&format!("the brush is {width:.0} m wide"));
     Ok(())
+}
+
+/// How many metres wide the brush in hand is, once it is wider than `than`.
+fn brush_width(driver: &mut EditorDriver, than: f64) -> Result<f64, Failure> {
+    hands::wait_for(driver, "the brush to widen", BUDGET, |snapshot| {
+        let width = snapshot.stage.as_ref()?.drawing.amount?;
+        (width > than).then_some(width)
+    })
 }
 
 /// Turns the stage by dragging `dx` pixels across with the right button, from `from`.
@@ -1589,7 +1600,13 @@ fn pan(
 fn select(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage()?.viewport.center();
     hands::move_pointer(driver, middle)?;
-    hands::key(driver, SELECT).map(drop)
+    hands::key(driver, SELECT)?;
+    hands::wait_for(
+        driver,
+        "the card in hand to be let go",
+        BUDGET,
+        |snapshot| (snapshot.stage.as_ref()?.drawing.armed.is_none()).then_some(()),
+    )
 }
 
 /// A harness failure over an input that made no edit, with what the editor told of it.
@@ -1615,6 +1632,7 @@ fn harness(why: &str) -> Failure {
 
 const SELECT: &str = "Escape";
 const SEARCH: &str = "slash";
+const MORE: &str = "equal";
 const CTRL_SHIFT: KeyModifiers = KeyModifiers {
     ctrl: true,
     shift: true,
@@ -1659,10 +1677,10 @@ const LOW: f64 = 4.0;
 /// Lines of the wheel the stage is drawn back each time it shows no site for what a scenario
 /// does.
 const WIDER: i32 = 3;
-/// Lines of the wheel the stage is drawn back from where it opens for the wide brush; the steps
-/// that grow the brush to its largest.
+/// Lines of the wheel the stage is drawn back from where it opens for the wide brush, and the
+/// share of the stage's height the brush then spans.
 const WIDE_LINES: i32 = 8;
-const BRUSH_STEPS: i32 = 16;
+const WIDE_BRUSH: f64 = 0.1;
 /// How far a drag flying low carries the stage, and how many drags each way.
 const FLY_DRAG: Offset<WindowPx> = Offset::new(0.0, 360.0);
 const FLY_DRAGS: u32 = 8;

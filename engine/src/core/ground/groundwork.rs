@@ -297,18 +297,18 @@ pub(super) struct TilePoints<'a> {
 }
 
 impl<'a> TilePoints<'a> {
-    /// The samples of the finest tile at `key`.
+    /// The samples of the tile at `key`.
     pub(super) fn samples(key: TileKey, window: &'a TileWindow) -> TilePoints<'a> {
         TilePoints::of(key, (0.0, TILE_PIXELS + 1), window)
     }
 
-    /// The middles of the pixels of the finest tile at `key`.
+    /// The middles of the pixels of the tile at `key`.
     pub(super) fn pixels(key: TileKey, window: &'a TileWindow) -> TilePoints<'a> {
         TilePoints::of(key, (0.5, TILE_PIXELS), window)
     }
 
     fn of(key: TileKey, (into, side): (f64, u32), window: &'a TileWindow) -> TilePoints<'a> {
-        let step = 1.0 / f64::from(SAMPLES_PER_METER);
+        let step = TileKey::spacing(key.level).0;
         TilePoints {
             first: DVec2::new(
                 GROUND_ORIGIN.x + (f64::from(key.column * TILE_PIXELS) + into) * step,

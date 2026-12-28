@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use super::values::{Channels, Value};
+use super::worked::TileWindow;
 use super::{PaintNames, TILE_PIXELS};
 use crate::core::content::ContentProblem;
 
@@ -158,38 +159,33 @@ impl<T: Value> Tile<T> {
 
     /// Whether it holds the very values `other` does.
     pub(super) fn holds_as(&self, other: &Tile<T>) -> bool {
-        self.apart_from(other).is_none()
+        self.patches_apart(other).next().is_none()
     }
 
-    /// The first and last column and the first and last row between which its values are other
-    /// than `other`'s: none where they are the same.
-    pub(super) fn apart_from(&self, other: &Tile<T>) -> Option<[u32; 4]> {
-        if Arc::ptr_eq(&self.patches, &other.patches) {
-            return None;
-        }
-        let patches = self.patches.iter().zip(other.patches.iter());
-        let apart = (0..).zip(patches).filter_map(|(index, (mine, theirs))| {
-            let alike = match (mine, theirs) {
-                (Patch::Alike(mine), Patch::Alike(theirs)) => mine == theirs,
-                (Patch::Each(mine), Patch::Each(theirs)) => Arc::ptr_eq(mine, theirs),
-                _ => false,
-            };
-            if alike {
-                return None;
-            }
-            let (columns, rows) = Self::span(index);
-            let mut apart: Option<[u32; 4]> = None;
-            for y in rows {
-                let differs = |x: &u32| self.at(*x, y) != other.at(*x, y);
-                let Some(first) = columns.clone().find(differs) else {
-                    continue;
+    /// Where its values are other than `other`'s: a window round each lot of them that lie
+    /// together, so what lies between two far apart is in none.
+    pub(super) fn apart_from(&self, other: &Tile<T>) -> Vec<TileWindow> {
+        TileWindow::joined(self.patches_apart(other))
+    }
+
+    /// The window round the values other than `other`'s in each patch that holds any.
+    fn patches_apart<'a>(&'a self, other: &'a Tile<T>) -> impl Iterator<Item = TileWindow> + 'a {
+        let patches = (!Arc::ptr_eq(&self.patches, &other.patches))
+            .then(|| self.patches.iter().zip(other.patches.iter()));
+        (0..)
+            .zip(patches.into_iter().flatten())
+            .filter_map(|(index, (mine, theirs))| {
+                let alike = match (mine, theirs) {
+                    (Patch::Alike(mine), Patch::Alike(theirs)) => mine == theirs,
+                    (Patch::Each(mine), Patch::Each(theirs)) => Arc::ptr_eq(mine, theirs),
+                    _ => false,
                 };
-                let last = columns.clone().rev().find(differs).unwrap_or(first);
-                apart = around(apart, [first, last, y, y]);
-            }
-            apart
-        });
-        apart.fold(None, around)
+                if alike {
+                    return None;
+                }
+                let (columns, rows) = Self::span(index);
+                (TileWindow { columns, rows }).around(|x, y| self.at(x, y) != other.at(x, y))
+            })
     }
 
     /// Sets the value at `(column, row)`, as a value of its own.
@@ -356,19 +352,6 @@ impl<T: Value> Tile<T> {
         let (side, values) = (Self::SIDE, T::encode(&self.values()));
         encode_png(&values, side, side, T::CHANNELS, compression)
     }
-}
-
-/// The columns and rows round both `spans`.
-fn around(all: Option<[u32; 4]>, more: [u32; 4]) -> Option<[u32; 4]> {
-    let [left, right, top, bottom] = more;
-    Some(all.map_or(more, |all| {
-        [
-            all[0].min(left),
-            all[1].max(right),
-            all[2].min(top),
-            all[3].max(bottom),
-        ]
-    }))
 }
 
 pub(super) fn next_revision() -> u64 {

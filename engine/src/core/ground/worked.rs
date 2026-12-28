@@ -9,10 +9,10 @@ use std::io;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use super::TileKey;
 use super::grid::GroundGrid;
 use super::tile::Tile;
 use super::values::Value;
+use super::{TILE_PIXELS, TILE_SHIFT, TileKey};
 use crate::core::content::{ContentProblem, FileVersion, StoredPart};
 use crate::core::derived::{self, DerivedKey};
 use crate::core::math::{Pos, Rect, Size};
@@ -165,7 +165,7 @@ impl<T: Value> WorkedEarlier<T> {
 
 /// Adds `more` to the stretches of ground `apart`, as one with each it covers no more ground
 /// beside than the two do by themselves: so stretches laid over each other are gone over once.
-fn join(apart: &mut Vec<Rect<Meters>>, mut more: Rect<Meters>) {
+pub(super) fn join(apart: &mut Vec<Rect<Meters>>, mut more: Rect<Meters>) {
     let area = |rect: &Rect<Meters>| rect.size.width * rect.size.height;
     while let Some(at) =
         (apart.iter()).position(|known| area(&known.union(&more)) <= area(known) + area(&more))
@@ -227,6 +227,10 @@ impl<T: Value> WorkedGround<T> {
     }
 }
 
+/// How many times the places two windows take in the one round them may, to stand for both: each
+/// window told of costs whoever goes over what stands there about as much as a wider one does.
+const ROOM_TOLD: usize = 2;
+
 /// The columns and rows of a tile's values that are asked for.
 pub struct TileWindow {
     pub(super) columns: Range<u32>,
@@ -243,10 +247,48 @@ impl TileWindow {
 
     /// The values of the tile at `key` that lie on any of `rects`: none where none does.
     pub(super) fn over<T: Value>(key: TileKey, rects: &[Rect<Meters>]) -> Option<TileWindow> {
-        TileWindow::each::<T>(key, rects).reduce(|a, b| TileWindow {
-            columns: a.columns.start.min(b.columns.start)..a.columns.end.max(b.columns.end),
-            rows: a.rows.start.min(b.rows.start)..a.rows.end.max(b.rows.end),
-        })
+        TileWindow::under::<T>(key, rects).reduce(|a, b| a.with(&b))
+    }
+
+    /// The window round it and `other`.
+    pub(super) fn with(&self, other: &TileWindow) -> TileWindow {
+        let round = |a: &Range<u32>, b: &Range<u32>| a.start.min(b.start)..a.end.max(b.end);
+        TileWindow {
+            columns: round(&self.columns, &other.columns),
+            rows: round(&self.rows, &other.rows),
+        }
+    }
+
+    /// `windows` with those that lie together made one: they touch, and the one takes in at most
+    /// [`ROOM_TOLD`] times the places they do.
+    pub(super) fn joined(windows: impl IntoIterator<Item = TileWindow>) -> Vec<TileWindow> {
+        TileWindow::joined_where(windows, |one, both| one <= ROOM_TOLD * both)
+    }
+
+    /// `windows` with those that touch made one where `stands` holds of how many places the one
+    /// takes in and how many the two do.
+    fn joined_where(
+        windows: impl IntoIterator<Item = TileWindow>,
+        stands: impl Fn(usize, usize) -> bool,
+    ) -> Vec<TileWindow> {
+        let mut joined: Vec<TileWindow> = Vec::new();
+        for mut more in windows {
+            while let Some(beside) =
+                (joined.iter()).position(|known| known.lies_with(&more, &stands))
+            {
+                more = joined.swap_remove(beside).with(&more);
+            }
+            joined.push(more);
+        }
+        joined
+    }
+
+    fn lies_with(&self, other: &TileWindow, stands: impl Fn(usize, usize) -> bool) -> bool {
+        let touch = |a: &Range<u32>, b: &Range<u32>| a.start <= b.end && b.start <= a.end;
+        let places = |window: &TileWindow| window.columns.len() * window.rows.len();
+        touch(&self.columns, &other.columns)
+            && touch(&self.rows, &other.rows)
+            && stands(places(&self.with(other)), places(self) + places(other))
     }
 
     /// The ground under its values of the tile at `key`.
@@ -263,8 +305,15 @@ impl TileWindow {
         )
     }
 
+    /// Windows round the values of the tile at `key` that lie on `rects`, those laid over each
+    /// other made one: so to go over each window goes over few values twice.
+    pub(super) fn each<T: Value>(key: TileKey, rects: &[Rect<Meters>]) -> Vec<TileWindow> {
+        let windows = TileWindow::under::<T>(key, rects);
+        TileWindow::joined_where(windows, |one, both| one <= both)
+    }
+
     /// The values of the tile at `key` that lie on each of `rects` that any does.
-    pub(super) fn each<T: Value>(
+    fn under<T: Value>(
         key: TileKey,
         rects: &[Rect<Meters>],
     ) -> impl Iterator<Item = TileWindow> + '_ {
@@ -281,6 +330,36 @@ impl TileWindow {
                 rows: span(rect.min_y(), rect.max_y(), tile.min_y()),
             })
             .filter(|window| !window.columns.is_empty() && !window.rows.is_empty())
+    }
+
+    /// Those of its samples of the tile at `over` that lie on the tile at `under`, a finer one:
+    /// none where none does.
+    pub(super) fn on_finer(&self, over: TileKey, under: TileKey) -> Option<TileWindow> {
+        let up = over.level - under.level;
+        let on = |asked: &Range<u32>, over: u32, under: u32| {
+            let start = |tile: u32| u64::from(tile) << TILE_SHIFT;
+            let (over, under) = (start(over), start(under));
+            let first = under.div_ceil(1 << up).saturating_sub(over) as u32;
+            let last = ((under + u64::from(TILE_PIXELS)) >> up).checked_sub(over);
+            let end = last.map_or(0, |last| last as u32 + 1);
+            asked.start.max(first)..asked.end.min(end)
+        };
+        let on = TileWindow {
+            columns: on(&self.columns, over.column, under.column),
+            rows: on(&self.rows, over.row, under.row),
+        };
+        (!on.columns.is_empty() && !on.rows.is_empty()).then_some(on)
+    }
+
+    /// Lays `said`, one for each place of `part` row by row, over `values`, one for each of its
+    /// own, of which `part` is some: what `said` leaves unsaid stays as it is.
+    pub(super) fn lay<T: Value>(&self, values: &mut [T], part: &TileWindow, said: Vec<T>) {
+        for (column, row, said) in part.values(said) {
+            if said != T::UNSAID {
+                let (x, y) = (column - self.columns.start, row - self.rows.start);
+                values[y as usize * self.columns.len() + x as usize] = said;
+            }
+        }
     }
 
     /// The part of it that holds every place `holds` answers for: none where it holds none.
@@ -456,16 +535,16 @@ impl<T: Value> WorkedTile<T> {
         mut tile: Tile<T>,
         apart: &[Rect<Meters>],
     ) -> Result<Tile<T>, ContentProblem> {
-        let Some(window) = TileWindow::over::<T>(self.key, apart) else {
-            return Ok(tile);
-        };
         let WorkedGround { files, worker, .. } = &*self.ground;
-        let now = worker.work_out(self.key, files.said_of(self.key)?, &window);
-        tile.set_many((window.rows.clone()).flat_map(|row| {
-            let now = &now;
-            (window.columns.clone())
-                .map(move |column| (column, row, now[(row * Tile::<T>::SIDE + column) as usize]))
-        }));
+        for window in TileWindow::joined(TileWindow::each::<T>(self.key, apart)) {
+            let now = worker.work_out(self.key, files.said_of(self.key)?, &window);
+            tile.set_many((window.rows.clone()).flat_map(|row| {
+                let now = &now;
+                (window.columns.clone()).map(move |column| {
+                    (column, row, now[(row * Tile::<T>::SIDE + column) as usize])
+                })
+            }));
+        }
         Ok(tile)
     }
 }
