@@ -3743,6 +3743,7 @@ dependencies = [
  "icu_collator",
  "icu_locale_core",
  "image",
+ "imbl",
  "indexmap 2.14.2",
  "jsonc-parser",
  "kira",
