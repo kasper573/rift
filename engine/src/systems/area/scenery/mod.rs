@@ -862,8 +862,9 @@ impl Restand {
         let grows_otherwise = !stands.alike_but_on(moved, earlier.area.stands())
             || stands.kinds().any(|prop| props.contains(&prop));
         let grown = grows_otherwise.then(|| size.bounds());
-        let canopy_alike =
-            apart.is_empty() && !grows_otherwise && before.terrains.len() == terrains.len();
+        // The canopy is laid by the numbers the ground is painted with, so a terrain that goes by another
+        // has it laid again wherever the two grow otherwise.
+        let canopy_alike = apart.is_empty() && !grows_otherwise && stands == earlier.area.stands();
         let resting = Resting::of(content, area);
         let decks = change.apart::<StoodUpon>();
         let floors = change.places::<RestedOn>();

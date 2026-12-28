@@ -88,6 +88,11 @@ fn a_scenery_takes_in_the_terrains_that_come_to_its_area_and_go() {
             with_ways(&["ride", "green"]),
             true,
         ),
+        (
+            "each goes by the other's number",
+            with_ways(&["green", "ride"]),
+            false,
+        ),
         ("both go", with_ways(&[]), true),
         ("the land lays one", thawed, false),
         ("the land lays none", with_ways(&[]), false),
@@ -517,6 +522,7 @@ fn with_ways(ways: &[&str]) -> Game {
         let game = covered(game, "clover", [40, 130, 60, 255]);
         let game = game.edit("terrain", "clover", |clover| {
             clover["picture"] = json!({ "image": "pictures/ground.png", "tile": 3.0 });
+            clover["stands"] = json!([]);
         });
         let bed = |terrain| json!({ "width": 2.0, "terrain": path("terrain", terrain) });
         game.row("way", "ride", bed("heather"))
