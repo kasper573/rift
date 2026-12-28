@@ -221,8 +221,8 @@ impl HeardAround {
     }
 }
 
-/// Every zone `area` sounds in for a listener who hears `around` of it, but for its rain and snow, each sound that follows the sky as much there as `share` says of its
-/// `when`.
+/// Every zone `area` sounds in for a listener who hears `around` of it, but for its rain and snow,
+/// each sound that follows the sky as much there as `share` says of its `when`.
 pub fn zones(
     area: &Area,
     content: &Content,

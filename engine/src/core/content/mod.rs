@@ -33,6 +33,7 @@ mod stated_once;
 pub mod store;
 pub mod sync;
 pub mod table;
+mod taken;
 pub mod text;
 pub mod version;
 

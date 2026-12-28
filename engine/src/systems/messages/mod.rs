@@ -884,6 +884,7 @@ impl BuiltOfRows for Messages {
 
 fn localize(loading: &mut Loading) {
     if !loading.any_differ::<Messages>() {
+        loading.keep_built::<Messages>();
         return;
     }
     let content = loading.content();

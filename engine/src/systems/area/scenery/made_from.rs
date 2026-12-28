@@ -287,7 +287,7 @@ impl<'c> Side<'c> {
         // above the separator.
         let past = format!("{file}0");
         (hashes.0)
-            .range::<str, _>((Bound::Included(file), Bound::Excluded(past.as_str())))
+            .range::<_, str>((Bound::Included(file), Bound::Excluded(past.as_str())))
             .filter(|(path, _)| {
                 path.strip_prefix(file)
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '.']))

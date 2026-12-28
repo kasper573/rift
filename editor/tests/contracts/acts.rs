@@ -9,7 +9,9 @@ use editor::project::{ContentEdit, Project, RowSelection};
 use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::views::area::nodes;
-use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, default_file, fields_file};
+use engine::core::content::{
+    ContentFile, LoadError, RULES_FILE, SETTINGS_FILE, default_file, fields_file,
+};
 use engine::core::ground::RainMap;
 use engine::systems::area::AreaDef;
 use engine::systems::area::scene::SceneNode;
@@ -17,7 +19,7 @@ use engine::systems::messages::MESSAGES_FILE;
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::EditorSaved;
 use serde_json::{Value, json};
-use testkit::{Game, YARD, chain, held_otherwise, one_of_each, path, script, told};
+use testkit::{Game, YARD, box_footprint, chain, held_otherwise, one_of_each, path, script, told};
 use ui::egui::{Key, Modifiers};
 use ui::field::FieldState;
 
@@ -1019,35 +1021,86 @@ fn what_every_game_has_is_not_deleted() {
     }
 }
 
-/// Another program may take a file away while the game is checked with an edit: that is told, and the
-/// edit stands and is written, since what the check met is none of its doing.
+/// Another program may take a file away while the game is checked with an edit. The edit stands and is
+/// written, since the file is none of its doing, and the file is told of: by the check where that
+/// reads it, and by the folder's watch where nothing the edit led to does.
 #[test]
 fn an_edit_stands_though_a_file_goes_while_the_game_is_checked_with_it() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game_from(Game::new().sword()).npc("boar", 8.0, json!({}));
-    let mut editor = support::open(game, &scratch);
-    let rules = scratch.path().join("game").join(RULES_FILE);
-    let held = std::fs::read(&rules).expect("the rules");
+    // One is read again once what its name tells of is called something else, the other isn't.
+    let items = [
+        ("rod", "<ref>boar.npc.json</ref>'s Rod", true),
+        ("cap", "Cap", false),
+    ];
+    let cases =
+        items.map(|(item, _, reads_again)| [true, false].map(|whole| (item, reads_again, whole)));
+    for (item, reads_again, whole) in cases.into_iter().flatten() {
+        let case = format!(
+            "{item} of a game {}",
+            if whole {
+                "that is whole"
+            } else {
+                "something is wrong with"
+            }
+        );
+        let scratch = tempfile::tempdir().expect("scratch");
+        let game = items
+            .iter()
+            .fold(Game::new().sword(), |game, (item, name, _)| {
+                game.item(item, json!({ "name": name, "category": "material" }))
+            });
+        let drops = items.map(|(item, ..)| json!({ "item": path("item", item) }));
+        let at = json!({ "x": 5.0, "y": 5.0 });
+        let lives = json!({ "type": "life", "who": [{ "what": path("npc", "boar") }], "at": at });
+        let in_its_way = json!({ "type": "thing", "prop": path("prop", "plank"), "at": at });
+        let game = support::game_from(game)
+            .npc("boar", 8.0, json!({}))
+            .edit("npc", "boar", |boar| boar["drops"] = json!(drops))
+            .prop("plank", box_footprint(1.0, 1.0))
+            .edit_scene(support::AREA, |scene| {
+                let nodes = scene.as_array_mut().expect("nodes");
+                nodes.push(lives);
+                nodes.extend((!whole).then_some(in_its_way));
+            });
+        let mut editor = support::open(game, &scratch);
+        support::judged(&mut editor);
+        let wrong = editor::views::area::problems::all(&editor);
+        assert_eq!(wrong.is_empty(), whole, "{case}: {wrong:?}");
+        let file = fields_file(&path("item", item));
+        let there = scratch.path().join("game").join(&file);
+        let held = std::fs::read(&there).expect("the item");
+        let boar = fields_file(&path("npc", "boar"));
+        let stands = |project: &Project| {
+            let boar = project.files.json_owned(&boar).expect("the boar");
+            assert_eq!(boar["name"], "Old boar", "{case}");
+        };
 
-    std::fs::remove_file(&rules).expect("taken away");
-    name(&mut editor, "boar");
-    support::judged(&mut editor);
-    let project = editor.project.as_ref().expect("a project");
-    let report = project.report.as_ref().expect("it is told");
-    let told = report.errors.iter();
-    let told = told.filter(|error| error.problem.rule == "file gone");
-    let files: Vec<&str> = told.map(|error| error.file.as_str()).collect();
-    assert_eq!(files, [RULES_FILE]);
-    let boar = fields_file(&path("npc", "boar"));
-    let written = support::written(&mut editor);
-    assert_eq!(
-        written.files.json_owned(&boar).expect("the boar")["name"],
-        "Old boar"
-    );
+        std::fs::remove_file(&there).expect("taken away");
+        name(&mut editor, "boar");
+        support::judged(&mut editor);
+        let project = editor.project.as_ref().expect("a project");
+        let told = project.report.iter().flat_map(|report| &report.errors);
+        let told = told.filter(|error| error.problem.rule == "file gone");
+        let gone: Vec<&str> = told.map(|error| error.file.as_str()).collect();
+        assert!(gone.iter().all(|gone| *gone == file), "{case}: {gone:?}");
+        assert!(
+            !reads_again || !gone.is_empty(),
+            "{case}: it is told at once"
+        );
+        let written = support::written(&mut editor);
+        stands(written);
 
-    std::fs::write(&rules, held).expect("put back");
-    written.outside_changes(FolderChange::Files(vec![RULES_FILE.to_owned()]));
-    assert!(written.loads(), "it loads again");
+        written.outside_changes(FolderChange::Files(vec![file.clone()]));
+        let report = written.report.as_ref().expect("what is missing is told");
+        let mut told = report.errors.iter();
+        let names = |error: &LoadError| error.file == boar && error.problem.found.contains(item);
+        assert!(told.any(names), "{case}: {report}");
+        stands(written);
+
+        std::fs::write(&there, held).expect("put back");
+        written.outside_changes(FolderChange::Files(vec![file]));
+        assert!(written.loads(), "{case}: it loads again");
+        stands(written);
+    }
 }
 
 /// What another program saves while a deletion is being judged stands as it saved it, whatever becomes

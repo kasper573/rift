@@ -146,6 +146,9 @@ fn is_engines(name: &PlayName) -> bool {
 /// with it.
 pub fn build_all(loading: &mut Loading) {
     if !loading.any_differ::<BodyDef>() {
+        loading.keep_built::<Declared>();
+        loading.keep_built::<Pieces>();
+        loading.keep_built::<Models>();
         return;
     }
     let content = loading.content();

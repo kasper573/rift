@@ -40,6 +40,7 @@ pub fn find_on_cards(loading: &mut Loading) {
         || loading.any_differ::<ItemDef>()
         || loading.any_differ::<SkillDef>();
     if !asks_otherwise {
+        loading.keep_built::<MemoriesOnCards>();
         return;
     }
     let content = loading.content();

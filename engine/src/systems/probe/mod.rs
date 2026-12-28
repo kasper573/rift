@@ -937,6 +937,8 @@ pub struct ProbeHeavens {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeSoundscape {
+    /// The zones of the area within earshot of the listener, not every zone of the area. One the
+    /// listener stands just out of reach of may be among them, at a `proximity` of 0.
     pub zones: Vec<ProbeSoundZone>,
     pub voices: Vec<ProbeVoice>,
     /// Every sound effect that sounds right now, by its file, once for each time it plays.

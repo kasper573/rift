@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-
+use imbl::OrdMap;
 use rayon::prelude::*;
 
 use super::area_def::AreaDef;
@@ -62,7 +61,7 @@ impl PlayedGround {
 pub(super) fn kept<T: GroundValue>(
     now: GroundGrid<T>,
     before: &GroundGrid<T>,
-    hashes: &BTreeMap<String, FileHash>,
+    hashes: &OrdMap<String, FileHash>,
 ) -> GroundGrid<T> {
     if now.says_as(before) {
         return before.clone();
@@ -255,10 +254,7 @@ impl<'a> AreaBefore<'a> {
     pub(super) fn hashes<'b>(
         &'b self,
         content: &'b Content,
-    ) -> (
-        &'b BTreeMap<String, FileHash>,
-        &'b BTreeMap<String, FileHash>,
-    ) {
+    ) -> (&'b OrdMap<String, FileHash>, &'b OrdMap<String, FileHash>) {
         let of = |content: &'b Content| &content.built::<FileHashes>().0;
         (of(self.content), of(content))
     }
@@ -271,7 +267,7 @@ pub(crate) fn tile_alike<T: GroundValue>(
     standing: &GroundGrid<T>,
     new: &GroundGrid<T>,
     key: TileKey,
-    (was, now): (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
+    (was, now): (&OrdMap<String, FileHash>, &OrdMap<String, FileHash>),
 ) -> bool {
     let version = standing.version_of(key);
     if version != TileVersion::default() && version == new.version_of(key) {
@@ -292,7 +288,7 @@ pub(crate) fn tile_alike<T: GroundValue>(
 pub(super) fn take_in<T: GroundValue>(
     ground: &GroundGrid<T>,
     earlier: &GroundGrid<T>,
-    hashes: (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
+    hashes: (&OrdMap<String, FileHash>, &OrdMap<String, FileHash>),
 ) -> Option<KeptGround<T>> {
     let kept = ground.kept_from(earlier, |key| tile_alike(earlier, ground, key, hashes))?;
     ground.take_in(&kept);

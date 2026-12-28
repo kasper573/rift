@@ -1,6 +1,6 @@
-//! What follows from an edit costs what the edit touches: the same in an area and in that area with all
-//! that stands in it standing there again and again beside it, however large that makes it. Of another
-//! area it costs nothing where it only touches what one lays, or its ground.
+//! What follows from an edit, and judging it, costs what the edit touches: the same in an area and in
+//! that area with all that stands in it standing there again and again beside it, however large that
+//! makes it. Of another area it costs nothing where it only touches what one lays, or its ground.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -29,7 +29,9 @@ use testkit::{
     held_otherwise, one_of_each, path, still_liquid, told,
 };
 
-use crate::following::{Edit, KNOWN_SEED, edits_of, is_of, is_part, loaded, stem};
+use crate::following::{
+    Edit, InHand, KNOWN_SEED, edits_of, is_of, is_part, loaded, opened_and_judged, stem,
+};
 
 /// How many times over the areas told apart, each from the next, hold what stands in the game's. The
 /// first two hold it on one tile of the same ground, so between those an edit costs what stands on its
@@ -97,6 +99,70 @@ fn an_edit_costs_what_follows_from_it_no_more_in_an_area_many_times_as_large() {
         by_kind.is_empty(),
         "more is made again in the larger: {by_kind:#?}"
     );
+}
+
+/// What is wrong with a game stays wrong through many an edit of something else, and what stands in it
+/// stands on all the same.
+#[test]
+fn a_run_of_strokes_makes_no_more_again_while_something_else_is_wrong() {
+    let game = with_ground().folder();
+    let sound = beside_another(game.clone(), &game);
+    let mut sunk = sound.clone();
+    let elsewhere = scene_file(&beside(&path("area", YARD)));
+    edit(&mut sunk, &elsewhere, |scene| {
+        let floor = json!({
+            "type": "floor", "floor": path("floor", "boards"), "height": 0.0, "outline": under_water(&game),
+        });
+        scene.as_array_mut().expect("nodes").push(floor);
+    });
+    let tile = game.files.keys().find(|file| is_part(&area::HEIGHT, file));
+    let stroke = Edit::Stroke(tile.expect("a tile of heights").clone());
+    let games = [sound, sunk];
+    let worked = at_once(vec![0, 1], |&game: &usize| {
+        let mut stand = Worked::opened(games[game].clone());
+        let flaws = stand.judged.flaws().len();
+        let mut costs = Vec::new();
+        for _ in 0..EDITS {
+            let edited = stand.edited(&stroke).expect("a stroke leaves a game whole");
+            costs.push(edited.costs);
+            stand = edited.now;
+        }
+        (flaws, costs)
+    });
+    let [(0, sound), (1, sunk)] = &worked[..] else {
+        panic!("only the floor is wrong");
+    };
+    for (nth, (sound, sunk)) in sound.iter().zip(sunk).enumerate() {
+        for ((what, few), (_, many)) in sound.iter().zip(sunk) {
+            let more: Vec<_> = more_in(many, few).collect();
+            assert!(more.is_empty(), "{what} stroke {nth}: {more:?}");
+        }
+    }
+}
+
+/// The outline of a stretch of the yard of `game` that liquid stands over.
+fn under_water(game: &MemoryFolder) -> Vec<Value> {
+    let content = loaded(game, None).expect("the game loads");
+    let yard = content.by_path::<AreaDef>(&path("area", YARD));
+    let size = yard.expect("the yard").get(&content).size;
+    let corners = [(29, 29), (31, 29), (31, 31), (29, 31)];
+    let at = |side: u32, share: u32| f64::from(side * share) / 32.0;
+    let corner = |(x, y)| json!({ "x": at(size.width, x), "y": at(size.height, y) });
+    corners.map(corner).to_vec()
+}
+
+/// Judging a game that was just opened makes nothing again of what it opened with.
+#[test]
+fn the_first_judging_makes_nothing_again_that_stands() {
+    let game = with_ground().folder();
+    let [opened, judged] = opened_and_judged(&beside_another(game.clone(), &game))
+        .unwrap_or_else(|report| panic!("{report}"));
+    let areas: Vec<AreaId> = judged.ids::<AreaDef>().collect();
+    let mut made = area::work_since(&judged, &opened, &areas);
+    // What an area is held to a budget of is counted only where a game is judged: the first time then,
+    // not again.
+    made.retain(|kind, work| work.made > 0 && !kind.contains("::budget::"));
+    assert!(made.is_empty(), "{made:#?}");
 }
 
 /// The game with one of each thing, its area saying something of each layer of its ground.
@@ -207,19 +273,25 @@ fn more_in(
 struct Worked {
     files: MemoryFolder,
     content: Content,
+    /// As it was judged last.
+    judged: Content,
 }
 
-/// What an edit made in one of its ways led to, and what following it took the yard.
+/// What an edit made in one of its ways led to, and what following it and judging it took the yard.
 struct Edited {
     way: usize,
     now: Worked,
-    cost: AreaWork,
+    costs: [(&'static str, AreaWork); 2],
 }
 
 impl Worked {
     fn opened(files: MemoryFolder) -> Worked {
         let content = loaded(&files, None).unwrap_or_else(|report| panic!("{report}"));
-        Worked { files, content }
+        Worked {
+            files,
+            judged: content.clone(),
+            content,
+        }
     }
 
     /// Holds where bodies walk all over the yard at hand, as whoever has walked it does.
@@ -239,27 +311,45 @@ impl Worked {
         });
         let (way, load, files) = whole.next()?;
         let _walked = self.walked();
-        let (content, cost) = followed(&self.content, &self.files, &files);
+        let (content, followed) = followed(&self.content, &self.files, &files);
         let differs = held_otherwise(&load, &content);
         assert!(differs.is_empty(), "{edit:?}: {differs:#?}");
         let yard = content.by_path::<AreaDef>(&path("area", YARD));
         let stale = |yard| area::stale(&content, yard, testkit::off());
         let stale = yard.map_or_else(Vec::new, stale);
         assert!(stale.is_empty(), "{edit:?}: {stale:?} stand as they did");
+        let in_hand = InHand::edited(&self.judged, &content);
+        let judged = loaded(&files, Some(&in_hand)).unwrap_or_else(|report| panic!("{report}"));
+        let differs = held_otherwise(&load, &judged);
+        assert!(differs.is_empty(), "{edit:?} judged: {differs:#?}");
+        let judged_yard = judged.by_path::<AreaDef>(&path("area", YARD));
+        let stale =
+            judged_yard.map_or_else(Vec::new, |yard| area::stale(&judged, yard, testkit::off()));
+        assert!(
+            stale.is_empty(),
+            "{edit:?} judged: {stale:?} stand as they did"
+        );
+        let judging = of_yard(&judged, &self.judged);
         if changed(&self.files, &files)
             .iter()
             .all(|file| is_laid_in_yard(file))
         {
             let elsewhere = content.ids::<AreaDef>().filter(|area| Some(*area) != yard);
             let elsewhere: Vec<AreaId> = elsewhere.collect();
-            let mut made = area::work_since(&content, &self.content, &elsewhere);
-            made.retain(|_, work| work.made > 0);
-            assert!(made.is_empty(), "{edit:?}: {made:?} in another area");
+            for (now, was) in [(&content, &self.content), (&judged, &self.judged)] {
+                let mut made = area::work_since(now, was, &elsewhere);
+                made.retain(|_, work| work.made > 0);
+                assert!(made.is_empty(), "{edit:?}: {made:?} in another area");
+            }
         }
         Some(Edited {
             way,
-            now: Worked { files, content },
-            cost,
+            now: Worked {
+                files,
+                content,
+                judged,
+            },
+            costs: [("following", followed), ("judging", judging)],
         })
     }
 }
@@ -289,21 +379,23 @@ fn grown_in(
         let bodies = |content: &Content| Bodies::of(content).map(|bodies| bodies.radius);
         let otherwise_bodied = bodies(&stand[0].content) != bodies(&few.now.content);
         if few.way == many.way && !named_anew && !otherwise_bodied {
-            grown.extend(more_in(&many.cost, &few.cost).map(|(kind, few, many)| {
-                let cost = |work: KindWork| {
-                    let KindWork {
-                        made,
-                        nodes,
-                        found,
-                        compared,
-                        changed,
-                        ..
-                    } = work;
-                    format!("{made} of {nodes} made, {found} found, {compared} compared, {changed} changed")
-                };
-                let (few, many) = (cost(few), cost(many));
-                (kind, format!("{edit:?}: {few}, to {many}"))
-            }));
+            for ((what, few), (_, many)) in few.costs.iter().zip(&many.costs) {
+                grown.extend(more_in(many, few).map(|(kind, few, many)| {
+                    let cost = |work: KindWork| {
+                        let KindWork {
+                            made,
+                            nodes,
+                            found,
+                            compared,
+                            changed,
+                            ..
+                        } = work;
+                        format!("{made} of {nodes} made, {found} found, {compared} compared, {changed} changed")
+                    };
+                    let (few, many) = (cost(few), cost(many));
+                    (kind, format!("{what} {edit:?}: {few}, to {many}"))
+                }));
+            }
         }
         stand = [few.now, many.now];
     }

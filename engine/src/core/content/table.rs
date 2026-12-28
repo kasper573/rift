@@ -17,7 +17,7 @@ use super::check::RowCheck;
 use super::files::FileShape;
 use super::id::{ContentId, ContentScope, ScopeTable, ScopeTables, with_content};
 use super::identity::{FileNames, Header, RowPlace};
-use super::load::{ParseError, parse_value};
+use super::load::{FileKey, ParseError, parse_value};
 use crate::core::work;
 
 /// A type of content file: what its files hold, named `<name>.<TABLE>.json`, or kept as bundles
@@ -570,6 +570,32 @@ impl Content {
         built.value.downcast_ref()
     }
 
+    /// Every type whose table here isn't the very one `was` has, and every file whose row isn't the
+    /// very one it had there.
+    pub(super) fn rows_otherwise(
+        &self,
+        was: &Content,
+    ) -> (HashSet<&'static str>, HashSet<FileKey>) {
+        let mut tables = HashSet::new();
+        let mut files = HashSet::new();
+        for (row_type, table) in &self.0.tables {
+            let stood = was.0.tables.get(row_type);
+            if stood.is_some_and(|stood| Arc::ptr_eq(stood, table)) {
+                continue;
+            }
+            tables.insert(table.name());
+            let differs = |path: &&String| {
+                let was = stood.and_then(|stood| stood.read_row(path));
+                let now = table.read_row(path);
+                !now.zip(was)
+                    .is_some_and(|(now, was)| Arc::ptr_eq(&now, &was))
+            };
+            let otherwise = table.paths().iter().filter(differs);
+            files.extend(otherwise.map(|path| (table.name(), path.clone())));
+        }
+        (tables, files)
+    }
+
     /// The pieces of everything built of the rows of this content, by what it is called.
     pub(super) fn built_of_rows(&self) -> BTreeMap<&'static str, ToldPieces> {
         let built = self.0.built.values();
@@ -712,6 +738,27 @@ impl ContentBuilder {
     pub fn built<T: Any + Send + Sync>(&mut self, value: T) {
         self.built
             .insert(TypeId::of::<T>(), BuiltValue::untold(value));
+    }
+
+    /// Has the content hold every table of `earlier` that holds all the one in its place does.
+    pub(super) fn keep_tables(&mut self, earlier: &Content) {
+        for (row_type, table) in &mut self.tables {
+            let was = earlier.0.tables.get(row_type);
+            let stands = |was: &&Arc<dyn AnyTable>| {
+                Arc::ptr_eq(table.files(), was.files())
+                    && table.rows_apart(Some(&***was)).is_empty()
+            };
+            if let Some(was) = was.filter(stands) {
+                *table = was.clone();
+            }
+        }
+    }
+
+    /// Has the content hold the very `T` that `earlier` does, where it holds one.
+    pub(super) fn keep_built<T: Any + Send + Sync>(&mut self, earlier: &Content) {
+        let built = earlier.0.built.get(&TypeId::of::<T>()).cloned();
+        self.built
+            .extend(built.map(|built| (TypeId::of::<T>(), built)));
     }
 
     /// Builds `value`, which is built of the rows the content holds.

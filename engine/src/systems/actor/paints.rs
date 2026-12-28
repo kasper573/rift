@@ -48,6 +48,7 @@ struct PaintedPiece {
 /// grey picture: anew only for those the earlier load can't say of.
 pub fn find_shown(loading: &mut Loading) {
     if !loading.any_differ::<BodyDef>() {
+        loading.keep_built::<ShownTints>();
         return;
     }
     let content = loading.content();

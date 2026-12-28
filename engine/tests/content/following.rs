@@ -8,9 +8,9 @@ use std::sync::Arc;
 use engine::core::content::bundle::{Bundle, PartSpec};
 use engine::core::content::files::{SETTINGS, table_of};
 use engine::core::content::{
-    BundlePartLists, Content, ContentFile, ContentFolder, FileHash, FileHashes, FileShape,
-    FileVersion, FolderEntry, FolderReader, Followed, LoadError, LoadPurpose, LoadWarnings,
-    MadeBefore, MemoryFolder, RULES_FILE, SETTINGS_FILE, default_file, fields_file,
+    BundlePartLists, Content, ContentFile, ContentFolder, ContentScope, FileHash, FileHashes,
+    FileShape, FileVersion, FolderEntry, FolderReader, Followed, LoadError, LoadPurpose,
+    LoadWarnings, MadeBefore, MemoryFolder, RULES_FILE, SETTINGS_FILE, default_file, fields_file,
 };
 use engine::core::math::Rng;
 use engine::core::script::Scripts;
@@ -347,6 +347,8 @@ pub struct InHand {
     loaded: Content,
     /// As it has followed its files since.
     held: Content,
+    /// What its things go by, where they keep to it.
+    ids: Option<ContentScope>,
 }
 
 impl InHand {
@@ -355,6 +357,18 @@ impl InHand {
             whole: content.clone(),
             loaded: content.clone(),
             held: content.clone(),
+            ids: None,
+        }
+    }
+
+    /// A game that lacks nothing and was judged last as `loaded`, as an editor has it: its things go by
+    /// what they do in what it `held` since.
+    pub fn edited(loaded: &Content, held: &Content) -> InHand {
+        InHand {
+            whole: loaded.clone(),
+            loaded: loaded.clone(),
+            held: held.clone(),
+            ids: Some(ContentScope::of(held).paths_only()),
         }
     }
 
@@ -368,6 +382,7 @@ impl InHand {
             },
             loaded: loaded.clone(),
             held: held.clone(),
+            ids: self.ids,
         }
     }
 }
@@ -458,12 +473,34 @@ pub fn loaded(files: &MemoryFolder, in_hand: Option<&InHand>) -> Result<Content,
     let before = MadeBefore {
         loaded: in_hand.map(|in_hand| in_hand.loaded.clone()),
         held: in_hand.map(|in_hand| in_hand.held.clone()),
-        ids: None,
+        ids: in_hand.and_then(|in_hand| in_hand.ids.clone()),
     };
+    load_to(LoadPurpose::Check, folder, before)
+}
+
+/// The game `files` hold as an editor opens it, held to no rule that takes long, and as it is first judged
+/// then.
+pub fn opened_and_judged(files: &MemoryFolder) -> Result<[Content; 2], String> {
+    let folder = Arc::new(files.clone());
+    let opened = load_to(LoadPurpose::Play, folder.clone(), MadeBefore::default())?;
+    let before = MadeBefore {
+        loaded: Some(opened.clone()),
+        held: Some(opened.clone()),
+        ids: Some(ContentScope::of(&opened).paths_only()),
+    };
+    let judged = load_to(LoadPurpose::Check, folder, before)?;
+    Ok([opened, judged])
+}
+
+fn load_to(
+    purpose: LoadPurpose,
+    folder: Arc<dyn ContentFolder>,
+    before: MadeBefore,
+) -> Result<Content, String> {
     load_making(
         folder,
         "it did not load",
-        LoadPurpose::Check,
+        purpose,
         before,
         |_| None,
         testkit::off(),

@@ -10,6 +10,7 @@ use super::files::{Listing, parent_of, table_of};
 use super::id::{ContentScope, Leaf, LeafInText, LeafKind};
 use super::layers::Placed;
 use super::load::FileKey;
+use super::report::LoadError;
 use super::table::Content;
 use super::text::ThingRef;
 
@@ -21,11 +22,13 @@ pub struct RowNames {
     /// What each file its bundle reads as JSON names, by the file's path.
     parts: BTreeMap<String, NamesRead>,
     pub(super) placed: Option<Placed>,
+    /// What reading the row told of it without refusing it.
+    pub(super) told: Vec<LoadError>,
 }
 
 /// What one file names, each once: kept so that what follows an edit of the file shares all the edit
 /// left as it was.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct NamesRead {
     /// The media files it names, as far as there are such files.
     media: OrdSet<String>,
@@ -142,12 +145,22 @@ impl RowNames {
     /// Whether a row that names these reads otherwise in `scope`, one of a folder where the files
     /// at `moved` came or went since.
     pub(super) fn reads_otherwise(&self, scope: &ContentScope, moved: &HashSet<&str>) -> bool {
+        self.texts()
+            .any(|(thing, read)| scope.read_as(thing) != *read)
+            || self.waits_for(moved)
+    }
+
+    /// Whether a file that came to or went from one of the paths `moved` is one these await.
+    pub(super) fn waits_for(&self, moved: &HashSet<&str>) -> bool {
         let waits = |awaited: &String| {
             moved.contains(awaited.as_str()) || moved.iter().any(|file| parent_of(file) == awaited)
         };
-        self.texts()
-            .any(|(thing, read)| scope.read_as(thing) != *read)
-            || (!moved.is_empty() && self.awaited().any(waits))
+        !moved.is_empty() && self.awaited().any(waits)
+    }
+
+    /// Whether `other` names all that these do, read alike, and nothing more.
+    pub(super) fn alike(&self, other: &RowNames) -> bool {
+        self.own == other.own && self.parts == other.parts
     }
 }
 

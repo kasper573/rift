@@ -1095,9 +1095,11 @@ impl Project {
     fn open_load(&mut self, off: &OffFrame) {
         self.loading = None;
         let opening = (LoadPurpose::Play, Beside::NoView);
+        let reader = self.reader();
         let read = |how: Read| {
             let before = (MadeBefore::default(), &*self.clips);
-            Loaded::of(&self.files, opening, None, before, how, off)
+            let read_from = (&self.files, &*reader);
+            Loaded::of(read_from, opening, None, before, how, off)
         };
         match read(Read::Whole) {
             Ok(loaded) => {
@@ -2206,7 +2208,7 @@ impl Project {
                     ids: Some(reader.scope().paths_only()),
                 };
                 Loaded::of(
-                    &files,
+                    (&files, &reader),
                     (LoadPurpose::Check, Beside::Views),
                     Some((&last, &unused)),
                     (before, &clips),
@@ -2649,12 +2651,12 @@ enum Read {
 }
 
 impl Loaded {
-    /// The files loaded for `purpose`, and the usages they hold, worked out side by side: anew
-    /// only in the files `last` didn't read as they stand, and taking in what was worked out
-    /// `before` that still holds alike. What is unused is `last`'s while the files
-    /// name what they named.
+    /// The files, which `reader` reads, loaded for `purpose`, and the usages they hold, worked out
+    /// side by side: anew only in the files `last` didn't read as they stand, and taking in what was
+    /// worked out `before` that still holds alike. What is unused is `last`'s while the files name
+    /// what they named.
     fn of(
-        files: &ProjectFiles,
+        (files, reader): (&ProjectFiles, &FolderReader),
         (purpose, beside): (LoadPurpose, Beside),
         last: Option<(&ContentUsages, &Arc<UnusedContent>)>,
         (before, clips): (MadeBefore, &HeldClips),
@@ -2662,14 +2664,13 @@ impl Loaded {
         off: &OffFrame,
     ) -> Result<Loaded, LoadReport> {
         let began = Instant::now();
-        let reader = FolderReader::new(systems::registry(), Arc::new(files.clone()));
         let (loaded, (usages, usages_took)) = rayon::join(
             || load_for(files, purpose, before, read, off),
             || {
                 let started = Instant::now();
                 (
                     Arc::new(ContentUsages::build(
-                        &reader,
+                        reader,
                         files,
                         last.map(|(usages, _)| usages),
                     )),

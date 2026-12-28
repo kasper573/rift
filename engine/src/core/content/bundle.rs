@@ -5,14 +5,12 @@ use std::sync::Arc;
 
 use schemars::generate::SchemaSettings;
 
-use serde::de::DeserializeOwned;
-
 use super::check::RowCheck;
 use super::files::{CONFIG_FILE, DATA_PART, FileShape, fields_file, part_file, valid_name};
 use super::gltf::GltfInfo;
 use super::id::{ContentScope, with_content};
 use super::load::{
-    ContentFolder, FileHash, FileVersion, FileWriter, names_missing_files, parse_json,
+    ContentFolder, FileHash, FileVersion, FileWriter, ParseError, names_missing_files,
     reference_errors, shape_error,
 };
 use super::locate::JsonIndex;
@@ -405,17 +403,18 @@ impl<'a> Parts<'a> {
         }
     }
 
-    /// Reads the JSON part at `part` in the content scope the bundle was read in, reporting its
-    /// shape and every dangling reference in it at its own file. `held` reads, in that scope, what
-    /// the part holds as plain JSON, so the references there count too.
-    pub fn json<T: DeserializeOwned>(&mut self, part: &str, held: impl FnOnce(&T)) -> Option<T> {
+    /// What `read` makes of the text of the JSON part at `part`, in the content scope the bundle was
+    /// read in, reporting its shape and every dangling reference in it at its own file.
+    pub fn json<T>(
+        &mut self,
+        part: &str,
+        read: impl FnOnce(&str) -> Result<T, ParseError>,
+    ) -> Option<T> {
         let text = self.text(part)?;
         let file = self.path(part);
         let index = Arc::new(JsonIndex::of(&text));
         self.indexes.push((file.clone(), index.clone()));
-        let (parsed, scope) = with_content(self.scope.clone(), || {
-            parse_json::<T>(&text).inspect(|value| held(value))
-        });
+        let (parsed, scope) = with_content(self.scope.clone(), || read(&text));
         match parsed {
             Ok(value) => {
                 self.errors.extend(reference_errors(

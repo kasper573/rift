@@ -10,10 +10,13 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{Error, IgnoredAny, Unexpected};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use super::AreaModule;
 use super::group::GroupCopy;
-use crate::core::content::load::{JsonPart, ParseError, parse_value, shape_problem};
+use crate::core::content::load::{
+    JsonPart, ParseError, attempt, parse_json, parse_value, shape_problem,
+};
 use crate::core::content::{
     ContentFolder, ContentProblem, ContentScope, FileWriter, FolderReader, PartSpec, Parts,
     SchemaMark, StatedOnce, with_content,
@@ -116,8 +119,10 @@ pub fn read(scene: &mut Arc<Vec<SceneNode>>, parts: &mut Parts) {
     let Some(file) = parts.required(SCENE) else {
         return;
     };
-    let mut read = None;
-    parts.json::<Vec<StatedOnce>>(file, |nodes| read = Some(nodes_of(nodes, "")));
+    let read = parts.json(file, |text| match attempt(|| nodes_in(text)) {
+        Some(nodes) => Ok(Read::whole(nodes)),
+        None => parse_json::<Vec<StatedOnce>>(text).map(|values| read_each(&values, "")),
+    });
     let Some(Read { nodes, problems }) = read else {
         return;
     };
@@ -192,12 +197,15 @@ pub(super) fn shape(settings: &SchemaSettings) -> Value {
 /// The places in the scene of the bundle at `bundle` that players read the names of.
 pub(super) fn named_places(folder: &dyn ContentFolder, bundle: &str) -> Vec<String> {
     let bytes = folder.read(&scene_file(bundle)).unwrap_or_default();
-    let Ok(held) = serde_json::from_slice::<Vec<Value>>(&bytes) else {
-        return Vec::new();
-    };
-    let (read, _) = with_content(ContentScope::new(), || nodes_of(&held, ""));
+    let text = String::from_utf8(bytes).unwrap_or_default();
+    let (nodes, _) = with_content(ContentScope::new(), || {
+        attempt(|| nodes_in(&text)).unwrap_or_else(|| {
+            let held: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
+            read_each(&held, "").nodes
+        })
+    });
     let mut places = Vec::new();
-    walk(&read.nodes, &mut |_, node, _| {
+    walk(&nodes, &mut |_, node, _| {
         if let SceneNode::Module(module) = node
             && let AreaModule::Place(place) = module.as_ref()
             && place.shows_name.is_some()
@@ -234,7 +242,40 @@ pub(super) fn structure_faults(nodes: &[SceneNode], prefix: &str) -> Vec<(String
 
 /// The nodes `values`, held at `prefix`, read in the scope being read in, so the content they name
 /// counts as their file's references; each problem at its pointer.
-pub(super) fn nodes_of(values: &[impl Borrow<Value>], prefix: &str) -> Read {
+pub(super) fn nodes_of(values: &[Value], prefix: &str) -> Read {
+    let whole = attempt(|| nodes_in(&serde_json::to_string(values).ok()?));
+    whole.map_or_else(|| read_each(values, prefix), Read::whole)
+}
+
+/// The nodes the scene `text` lists: none where anything is wrong with any, which [`read_each`] tells.
+///
+/// A group is read of the text it holds, each of its nodes as it stands there: read as values, all
+/// that lies in groups is copied once for each group around it.
+fn nodes_in(text: &str) -> Option<Vec<SceneNode>> {
+    let nodes: Vec<&RawValue> = serde_json::from_str(text).ok()?;
+    nodes.into_iter().map(|node| node_in(node, 0)).collect()
+}
+
+/// The node `node`, within `depth` groups.
+fn node_in(node: &RawValue, depth: usize) -> Option<SceneNode> {
+    if let Ok(group) = serde_json::from_str::<GroupText>(node.get()) {
+        if depth > MAX_GROUP_DEPTH {
+            return None;
+        }
+        let children = group.children.into_iter();
+        return Some(SceneNode::Group(SceneGroup {
+            name: group.name,
+            children: children
+                .map(|node| node_in(node, depth + 1))
+                .collect::<Option<_>>()?,
+        }));
+    }
+    let StatedOnce(value) = serde_json::from_str(node.get()).ok()?;
+    Some(SceneNode::module(AreaModule::deserialize(&value).ok()?))
+}
+
+/// The nodes `values`, held at `prefix`, read one by one for what is wrong with each.
+fn read_each(values: &[impl Borrow<Value>], prefix: &str) -> Read {
     let mut read = Read {
         nodes: Vec::new(),
         problems: Vec::new(),
@@ -248,6 +289,15 @@ pub(super) fn nodes_of(values: &[impl Borrow<Value>], prefix: &str) -> Read {
 pub(super) struct Read {
     pub nodes: Vec<SceneNode>,
     pub problems: Vec<ParseError>,
+}
+
+impl Read {
+    fn whole(nodes: Vec<SceneNode>) -> Read {
+        Read {
+            nodes,
+            problems: Vec::new(),
+        }
+    }
 }
 
 fn read_node(value: &Value, pointer: &str, read: &mut Read) {
@@ -281,7 +331,7 @@ fn read_node(value: &Value, pointer: &str, read: &mut Read) {
             }
             match parse_value::<GroupNode<Value>>(value) {
                 Ok(GroupNode::Group(group)) => {
-                    let inner = nodes_of(&group.children, &format!("{pointer}/children"));
+                    let inner = read_each(&group.children, &format!("{pointer}/children"));
                     read.problems.extend(inner.problems);
                     read.nodes.push(SceneNode::Group(SceneGroup {
                         name: group.name,
@@ -297,6 +347,24 @@ fn read_node(value: &Value, pointer: &str, read: &mut Read) {
         Ok(module) => read.nodes.push(SceneNode::module(module)),
         Err(error) => read.problems.push(within(error)),
     }
+}
+
+/// An ordinary group as the text of a scene holds it, the nodes in it unread: no other node reads as
+/// one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupText<'t> {
+    #[serde(rename = "type")]
+    _type: GroupType,
+    name: Option<String>,
+    #[serde(borrow, default)]
+    children: Vec<&'t RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GroupType {
+    Group,
 }
 
 /// What tells an ordinary group from a copy of a saved one, and what only one of them states.

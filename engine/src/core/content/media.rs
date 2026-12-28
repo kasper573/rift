@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
 use std::sync::{Arc, LazyLock, Mutex};
 
+use imbl::OrdMap;
+
 use super::asked::ContentAsk;
 use super::asset::AssetKind;
 use super::built::{BuiltOfRows, pieces_of};
@@ -68,7 +70,7 @@ struct MediaProblem {
 /// Every media file a thorough load checks is decoded whole, as the game decodes it, so a file
 /// damaged anywhere fails the load rather than showing nothing in play. A load to play, and a
 /// file this build already checked as it is, are trusted: only what the game needs of them is
-/// read. A file as the earlier thorough load passed it is taken as that load found it.
+/// read. A file the earlier load held to as much is taken as that load found it.
 pub fn check_media(loading: &mut Loading) {
     let mut paths: Vec<String> = loading.media().to_vec();
     paths.extend(loading.media_parts());
@@ -76,14 +78,16 @@ pub fn check_media(loading: &mut Loading) {
     let content = loading.content();
     let hashes = &content.built::<FileHashes>().0;
     let thorough = loading.thorough();
-    let passed = loading.passed_earlier().cloned();
-    let (kept, anew): (Vec<String>, Vec<String>) = paths.into_iter().partition(|path| {
-        passed.as_ref().is_some_and(|earlier| {
-            let was = earlier.built::<FileHashes>().0.get(path);
-            was.is_some() && was == hashes.get(path)
-        })
-    });
-    let mut checked: Vec<(String, MediaCheck)> = match &passed {
+    let before = loading.earlier().cloned();
+    let stands = |path: &String, earlier: &Content| {
+        let was = earlier.built::<FileHashes>().0.get(path);
+        was.is_some() && was == hashes.get(path)
+    };
+    let read = loading.read_earlier().cloned();
+    let (kept, anew): (Vec<String>, Vec<String>) = paths
+        .into_iter()
+        .partition(|path| read.as_ref().is_some_and(|earlier| stands(path, earlier)));
+    let mut checked: Vec<(String, MediaCheck)> = match &read {
         Some(earlier) => kept
             .into_iter()
             .map(|path| {
@@ -141,7 +145,9 @@ pub fn check_media(loading: &mut Loading) {
                 for problem in image_problems(&path, &info, hashes) {
                     loading.file_error(path.clone(), ErrorPlace::WholeFile, problem);
                 }
-                models.insert(path, info);
+                let stood = before.as_ref().filter(|earlier| stands(&path, earlier));
+                let stood = stood.and_then(|earlier| earlier.built::<GltfInfos>().0.get(&path));
+                models.insert(path, stood.cloned().unwrap_or(info));
             }
             Ok(Decoded::Plain | Decoded::Sound { .. }) => {}
             Err(problem) => loading.file_error(
@@ -243,7 +249,7 @@ fn loudest(hashed: Option<&FileHash>, found: Option<f32>) -> Option<f32> {
 fn image_problems(
     model: &str,
     info: &GltfInfo,
-    held: &BTreeMap<String, FileHash>,
+    held: &OrdMap<String, FileHash>,
 ) -> Vec<ContentProblem> {
     let mut problems = Vec::new();
     let embedded = info

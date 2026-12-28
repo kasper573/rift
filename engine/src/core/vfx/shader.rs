@@ -624,6 +624,10 @@ pub fn check_param_name(check: &mut RowCheck, pointer: &str, name: &str) {
 
 /// Composes every shader that is to be worked out, beside those composed already.
 pub fn compile_all(loading: &mut Loading) {
+    if !loading.any_differ::<VfxShaderDef>() && loading.read_earlier().is_some() {
+        loading.keep_built::<CompiledVfxShaders>();
+        return;
+    }
     let content = loading.content();
     let known = content.try_built::<CompiledVfxShaders>();
     let mut compiled = known.map_or_else(HashMap::new, |known| known.0.clone());

@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use imbl::OrdMap;
+use imbl::ordmap::DiffItem;
 use rayon::prelude::*;
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema};
@@ -44,14 +46,15 @@ use super::report::{
     Weight, article,
 };
 use super::rows::{
-    ListedNames, ReadListed, WORD, Worded, listed_by, lists_rows, no_word, read_references,
-    read_rules, row_pointer, rules_json, rules_shape, word_twice,
+    ListedNames, ReadListed, ReadRules, WORD, Worded, listed_by, lists_rows, no_word,
+    read_references, read_rules, row_pointer, rules_json, rules_shape, word_twice,
 };
 use super::seen::SeenFolder;
 use super::stated_once::TWICE;
 use super::table::{
     Content, ContentBuilder, ContentFile, ListedRow, NamedContent, ReadRow, RowList, Table,
 };
+use super::taken::{KeptRow, KeptRows, TakenIn};
 use super::text::{ThingRef, references_in};
 use super::version::ContentVersion;
 use crate::core::timeline;
@@ -784,7 +787,7 @@ impl ContentRegistry {
             };
             let probe =
                 |pointers: &[&str]| reads_references(&unread, &value, pointers, parse.as_ref());
-            let written = index.strings().iter().map(|string| ((), string)).collect();
+            let written = || index.strings().iter().map(|string| ((), string)).collect();
             let keys = || index.keys().map(|key| ((), key)).collect();
             return placed(scope.leaves(), written, keys, |_| true, probe)
                 .into_iter()
@@ -877,6 +880,22 @@ impl ContentRegistry {
             .iter()
             .find(|loader| loader.row_type() == TypeId::of::<Row>())
             .map(Box::as_ref)
+    }
+
+    /// The files of the rows `read_again`, and of every row that rests on something else that reads
+    /// otherwise in `now` than it did in `was`.
+    fn resting_too(
+        &self,
+        (was, now): (&Content, &Content),
+        mut read_again: HashSet<FileKey>,
+    ) -> HashSet<FileKey> {
+        let resting = self.resting.iter();
+        for (table, _) in resting.filter(|(_, otherwise)| otherwise(was, now)) {
+            let files = now.table_named(table).map(|files| files.paths());
+            let files = files.into_iter().flatten();
+            read_again.extend(files.map(|path| (*table, path.clone())));
+        }
+        read_again
     }
 
     pub(super) fn row_loaders(&self) -> &[Box<dyn TableLoader>] {
@@ -1341,7 +1360,10 @@ fn load_rows(
         let errors = std::mem::take(&mut loading.errors);
         return Err(kept_from(loading, distinct(errors)));
     }
-    timeline::time("load: check rows", || loading.check_rows(registry, None));
+    timeline::time("load: check rows", || {
+        let only = loading.rows_to_check();
+        loading.check_rows(registry, only.as_ref());
+    });
     loading.check_settings(registry);
     let version = registry.version();
     loading.check_version(registry, &version);
@@ -1352,6 +1374,9 @@ fn load_rows(
     }
     loading.set_aside(registry);
     timeline::time("load: hash files", || loading.hash_files());
+    timeline::time("load: tell what differs", || {
+        loading.tell_differing(registry)
+    });
     loading.run_step(registry, LoadStep::Files, off);
     loading.run_step(registry, LoadStep::Expand, off);
     loading.run_step(registry, LoadStep::Assemble, off);
@@ -1387,8 +1412,8 @@ fn load_rows(
         loading.found(LoadFlaws((!flaws.is_empty()).then(|| {
             LoadReport::new(folder.name(), build, version.0.clone(), outcome, flaws)
         })));
-        if passed {
-            loading.found(PassedThorough);
+        if purpose == LoadPurpose::Check {
+            loading.found(Judged { passed });
         }
         let mut gaps = distinct(std::mem::take(&mut loading.gaps));
         gaps.sort_by(|a, b| (&a.file, a.at.pointer()).cmp(&(&b.file, b.at.pointer())));
@@ -1404,6 +1429,13 @@ fn load_rows(
         errors.append(&mut loading.flaws);
         Err(kept_from(loading, distinct(errors)))
     }
+}
+
+/// All that was told of `content` as it loaded.
+fn told_of(content: &Content) -> impl Iterator<Item = &LoadError> {
+    let warnings = content.try_built::<LoadWarnings>();
+    let warnings = warnings.map_or(&[][..], |warnings| &warnings.0);
+    content.flaws().iter().chain(content.gaps()).chain(warnings)
 }
 
 /// `errors`, each once: what is wrong with a base or a default file is found again in every thing
@@ -1434,9 +1466,12 @@ pub(super) struct LoadedFrom(pub Arc<dyn ContentFolder>);
 /// the designer's to accept.
 pub struct LoadWarnings(pub Vec<LoadError>);
 
-/// Built into content a thorough load made: every rule held when it loaded, so a load of the
-/// same folder after it need only hold to them what differs.
-struct PassedThorough;
+/// Built into content a thorough load made, which held every row to the thorough checks of its parts.
+pub(super) struct Judged {
+    /// Whether every rule held when it loaded, so a load of the same folder after it need only hold to
+    /// them what differs.
+    passed: bool,
+}
 
 /// Built into content that holds a thing as it last was: the game as its files alone hold it.
 struct AsFilesHold(Content);
@@ -1509,7 +1544,7 @@ impl Content {
 
 /// The row of a content file that was read before, where what its files hold still may be taken from
 /// it.
-type StoodBy<'s> = dyn Fn(&dyn TableLoader, &str) -> Option<StoodRow<'static>> + Sync + 's;
+type StoodBy<'s> = dyn Fn(&dyn TableLoader, &str) -> Option<StoodRow<'s>> + Sync + 's;
 
 pub(super) fn check_files(
     registry: &ContentRegistry,
@@ -1545,7 +1580,7 @@ pub(super) fn check_files(
             .collect(),
         ..Loading::of(folder, listing, Unvouched::only(files), purpose)
     };
-    loading.parse_in(registry, Some(&contents), scope, stood);
+    loading.parse_in(registry, Some(&contents), scope, None, stood);
     let misread: HashSet<String> = loading
         .failed
         .iter()
@@ -1897,7 +1932,7 @@ impl Following<'_> {
         let media: HashSet<&str> = changed.iter().map(|file| file.as_str()).collect();
         let media = drawn_with(self.content, media);
         let lists = registry.list_tables();
-        let read_again = self.resting_too(&loading.content(), read_again);
+        let read_again = registry.resting_too((self.content, &loading.content()), read_again);
         let mut touched = rows_read.resting_on(&read_again, &media, &lists, None);
         touched.extend(gone);
         loading.following = Some(Differing {
@@ -1915,7 +1950,7 @@ impl Following<'_> {
             loading.builder.built(names);
         }
         loading.builder.set_aside_built::<ListedPaths>();
-        loading.builder.set_aside_built::<PassedThorough>();
+        loading.builder.set_aside_built::<Judged>();
         loading.builder.set_aside_built::<AsFilesHold>();
         loading.snapshot = None;
         let defaults = changed.iter().filter_map(|file| registry.default_of(file));
@@ -1936,18 +1971,6 @@ impl Following<'_> {
         let unfit = self.told_by(&mut loading, things);
         unfit.or_fit(content.built::<RowsRead>())?;
         Ok(content)
-    }
-
-    /// The files of the rows `read_again`, and of every row that rests on something else that reads
-    /// otherwise in `content`.
-    fn resting_too(&self, content: &Content, mut read_again: HashSet<FileKey>) -> HashSet<FileKey> {
-        let resting = self.reader.registry.resting.iter();
-        for (table, _) in resting.filter(|(_, otherwise)| otherwise(self.content, content)) {
-            let files = content.table_named(table).map(|files| files.paths());
-            let files = files.into_iter().flatten();
-            read_again.extend(files.map(|path| (*table, path.clone())));
-        }
-        read_again
     }
 
     /// Leaves out of `taken` each row of a list that holds and names what it `was` read to, all that
@@ -2393,13 +2416,14 @@ pub struct Loading {
     hashed: Vec<(String, FileHash)>,
     /// The hash of each file hashed as the rows were read, until every file is.
     hashed_early: HashMap<String, FileHash>,
-    /// The paths of the rows taken in as the earlier load read them, by their type's name.
-    kept: HashMap<&'static str, HashSet<String>>,
     purpose: LoadPurpose,
     stance: Stance,
     earlier: Option<Content>,
     /// What differs from the earlier content, where this is content following its files.
     following: Option<Differing>,
+    /// The types whose rows, or anything they rest on, differ from the earlier content's, where a load
+    /// can tell.
+    differing: Option<HashSet<&'static str>>,
     /// What the step running does.
     running: Option<HookDoes>,
 }
@@ -2407,7 +2431,7 @@ pub struct Loading {
 /// A content file, by the name of its type and its path.
 pub(super) type FileKey = (&'static str, String);
 
-fn settings_key() -> FileKey {
+pub(super) fn settings_key() -> FileKey {
     (SETTINGS, SETTINGS_FILE.to_owned())
 }
 
@@ -2442,11 +2466,11 @@ impl Loading {
             media: Vec::new(),
             hashed: Vec::new(),
             hashed_early: HashMap::new(),
-            kept: HashMap::new(),
             purpose,
             stance,
             earlier: None,
             following: None,
+            differing: None,
             running: None,
         }
     }
@@ -2460,22 +2484,22 @@ impl Loading {
     /// The content an earlier thorough load of the same folder made, every rule held: what this
     /// load may hold to the rules only where it differs.
     pub fn passed_earlier(&self) -> Option<&Content> {
-        self.earlier
-            .as_ref()
-            .filter(|earlier| earlier.has_built::<PassedThorough>())
+        self.earlier.as_ref().filter(|earlier| {
+            earlier
+                .try_built::<Judged>()
+                .is_some_and(|judged| judged.passed)
+        })
+    }
+
+    /// The content an earlier load of the same folder made, where that held each file on its own to all
+    /// that this load holds it to.
+    pub fn read_earlier(&self) -> Option<&Content> {
+        (self.earlier.as_ref()).filter(|earlier| !self.thorough() || earlier.has_built::<Judged>())
     }
 
     /// The content as it stood, where this is content following its files.
     pub fn followed(&self) -> Option<&Content> {
         self.earlier.as_ref().filter(|_| self.following.is_some())
-    }
-
-    /// Whether the row of `id` is the very row the earlier thorough load read, taken in as it was:
-    /// every file it was read from is as it was then, and every reference in it names what it
-    /// named, by the same id.
-    pub fn kept<Row: ContentFile>(&self, content: &Content, id: ContentId<Row>) -> bool {
-        let (table, path) = id.read_with(content);
-        (self.kept.get(table)).is_some_and(|kept| kept.contains(&path))
     }
 
     /// Whether the thing of `id` or the one it is based on states the value at `pointer`, rather
@@ -2537,6 +2561,15 @@ impl Loading {
         );
         self.snapshot = None;
         self.builder.built_of_rows(value);
+    }
+
+    /// Has the content hold the very `T` the earlier one does, where [`Loading::any_differ`] tells that
+    /// nothing it is built of differs.
+    pub fn keep_built<T: BuiltOfRows>(&mut self) {
+        if let Some(earlier) = &self.earlier {
+            self.snapshot = None;
+            self.builder.keep_built::<T>(earlier);
+        }
     }
 
     /// Has the content hold no `T`, where there is nothing to build one of.
@@ -2682,12 +2715,14 @@ impl Loading {
     }
 
     /// Whether anything of the type `Row` is to be worked out: whether any row of it, or
-    /// anything one names down to the last, may differ from what the earlier content holds, where
-    /// this is content following its files, and always in a load.
+    /// anything one names down to the last, may differ from what the earlier content holds, as far
+    /// as a load can tell. Where none does, [`Loading::keep_built`] keeps what was built of them.
     pub fn any_differ<Row: ContentFile>(&self) -> bool {
-        self.following
-            .as_ref()
-            .is_none_or(|differing| differing.any(Row::TABLE))
+        match (&self.following, &self.differing) {
+            (Some(following), _) => following.any(Row::TABLE),
+            (None, Some(differing)) => differing.contains(Row::TABLE),
+            (None, None) => true,
+        }
     }
 
     /// Every row, by its type's name and its id, whose like in what was built before no longer
@@ -2833,14 +2868,65 @@ impl Loading {
     /// Parses every content file, each going by the id it has in `ids` where it is there.
     fn parse(&mut self, registry: &ContentRegistry, ids: Option<&ContentScope>) {
         let folder = self.folder.clone();
+        let before = self.taken_in();
         let headers = self.each(headed_files(registry, &self.listing), |path| {
-            let header = read_header(folder.as_ref(), &path);
+            let header = match &before {
+                Some(before) => before.header(folder.as_ref(), &path),
+                None => read_header(folder.as_ref(), &path),
+            };
             (path, header)
         });
-        let named = ListedNames::read(registry, folder.as_ref(), &self.listing);
-        let scope = listing_scope(registry, &self.folder, &self.listing, headers, &named);
+        let named = match &before {
+            Some(before) => before.listed(registry, folder.as_ref(), &self.listing),
+            None => ListedNames::read(registry, folder.as_ref(), &self.listing),
+        };
+        let mut scope = listing_scope(registry, &self.folder, &self.listing, headers, &named);
+        if let Some(called) = before.as_ref().and_then(|before| before.called(&folder)) {
+            scope = scope.calling(called);
+        }
         let scope = ids.map_or_else(|| scope.clone(), |ids| scope.numbered_as(ids));
-        self.parse_in(registry, None, &scope, &|_, _| None);
+        let scope = match &before {
+            Some(before) => before.sharing(scope),
+            None => scope,
+        };
+        let listing = self.listing.clone();
+        let kept = before
+            .as_ref()
+            .map(|before| before.rows(registry, &listing, &scope));
+        let kept = kept.as_ref();
+        self.parse_in(registry, None, &scope, kept, &|loader, path| {
+            kept?.stood(loader, path)
+        });
+    }
+
+    /// What the earlier content tells of the folder, each file told apart by its bytes.
+    fn taken_in(&mut self) -> Option<TakenIn> {
+        let earlier = self.earlier.clone()?;
+        let hashes = &earlier.try_built::<FileHashes>()?.0;
+        let folder = &self.folder;
+        let unvouched = self.unvouched.files.iter();
+        let unvouched = unvouched.filter(|file| !self.listing.parts.contains_key(file.as_str()));
+        let read: Vec<(&String, Option<FileHash>)> = unvouched
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .map(|file| {
+                (
+                    file,
+                    folder.read(file).ok().map(|bytes| FileHash::of(&bytes)),
+                )
+            })
+            .collect();
+        let vouched = self.unvouched.vouched.iter();
+        let hashed = vouched.map(|(file, hash)| (file, Some(hash)));
+        let hashed = hashed.chain(read.iter().map(|(file, hash)| (*file, hash.as_ref())));
+        let differing = hashed.filter(|(file, hash)| hash.is_none() || hashes.get(*file) != *hash);
+        let differing = differing.map(|(file, _)| file.clone()).collect();
+        let before = TakenIn::of(&earlier, &self.listing, differing);
+        let read = read.into_iter();
+        self.hashed_early = read
+            .filter_map(|(file, hash)| Some((file.clone(), hash?)))
+            .collect();
+        before
     }
 
     /// Parses every content file in `scope`, or only the content in `only` and the settings when it
@@ -2850,6 +2936,7 @@ impl Loading {
         registry: &ContentRegistry,
         only: Option<&HashSet<String>>,
         scope: &ContentScope,
+        kept: Option<&KeptRows>,
         stood: &StoodBy,
     ) {
         if let Some(names) = scope.names_read() {
@@ -2890,35 +2977,52 @@ impl Loading {
             })
             .collect();
         let root = self.folder.clone();
-        let kept = KeptRows::of(self, registry, scope);
+        let stand: Vec<Option<KeptRow>> = jobs
+            .par_iter()
+            .map(|(index, path, _)| {
+                let loader = registry.row_loaders()[*index].as_ref();
+                kept?.row(loader, path)
+            })
+            .collect();
+        let told_all = |loader: &dyn TableLoader, thorough: bool| {
+            kept.is_some_and(|kept| kept.told_all(loader, thorough))
+        };
+        let anew = jobs
+            .iter()
+            .zip(&stand)
+            .filter(|((index, _, thorough), stands)| {
+                let loader = registry.row_loaders()[*index].as_ref();
+                stands.is_none() || !told_all(loader, *thorough)
+            });
         let under = Under::of(
             root.as_ref(),
             &listing,
             scope,
-            jobs.iter()
-                .map(|(index, path, _)| (registry.row_loaders()[*index].as_ref(), path.as_str())),
+            anew.map(|((index, path, _), _)| {
+                (registry.row_loaders()[*index].as_ref(), path.as_str())
+            }),
         );
-        let read: Vec<(usize, String, FileRead)> = self.each(jobs, |(index, path, thorough)| {
-            let loader = registry.row_loaders()[index].as_ref();
-            let read = match kept
-                .as_ref()
-                .and_then(|kept| kept.row(loader, &path, scope))
-            {
-                Some((row, named)) => FileRead::Kept(row, named),
-                None => {
-                    let reads = Reads {
-                        registry,
-                        root: &root,
-                        listing: &listing,
-                        scope,
-                        under: &under,
-                    };
-                    let stood = stood(loader, &path);
-                    FileRead::Parsed(Box::new(reads.file(loader, thorough, &path, stood)))
-                }
-            };
-            (index, path, read)
-        });
+        let reads = Reads {
+            registry,
+            root: &root,
+            listing: &listing,
+            scope,
+            under: &under,
+        };
+        let jobs = jobs.into_iter().zip(stand).collect();
+        let read: Vec<(usize, String, FileRead)> =
+            self.each(jobs, |((index, path, thorough), stands)| {
+                let loader = registry.row_loaders()[index].as_ref();
+                let read = match stands {
+                    Some(row) if told_all(loader, thorough) => FileRead::Kept(row),
+                    stands => {
+                        let stood = stood(loader, &path);
+                        let parsed = reads.file(loader, thorough, &path, stood);
+                        FileRead::Parsed(Box::new(parsed), stands.map(|(row, _)| row))
+                    }
+                };
+                (index, path, read)
+            });
 
         let mut rows: Vec<Vec<(String, LoadedRow)>> =
             registry.row_loaders().iter().map(|_| Vec::new()).collect();
@@ -2927,18 +3031,16 @@ impl Loading {
         for (loader, path, read) in read {
             let file = (registry.row_loaders()[loader].name(), path.clone());
             match read {
-                FileRead::Kept(row, read_named) => {
-                    self.kept.entry(file.0).or_default().insert(path.clone());
+                FileRead::Kept((row, read_named)) => {
                     media.extend(read_named.media().cloned());
-                    let names = read_named.files().cloned().collect();
-                    self.names.insert(file.clone(), names);
                     if let Some(placed) = &read_named.placed {
                         self.layered.insert(fields_file(&path), placed.clone());
                     }
+                    self.take_names(&file, &read_named);
                     named.insert(file, read_named);
                     rows[loader].push((path, LoadedRow::Kept(row)));
                 }
-                FileRead::Parsed(parsed) => {
+                FileRead::Parsed(parsed, stands) => {
                     let parsed = *parsed;
                     media.extend(parsed.names.media().cloned());
                     if let Some(index) = parsed.index {
@@ -2965,13 +3067,30 @@ impl Loading {
                         self.error(error);
                     }
                     if let Some(row) = parsed.row {
-                        rows[loader].push((path, LoadedRow::Parsed(row)));
+                        let row = stands.map_or_else(|| LoadedRow::Parsed(row), LoadedRow::Kept);
+                        rows[loader].push((path, row));
                     }
                 }
             }
         }
         if only.is_none_or(|only| only.contains(RULES_FILE)) {
-            let rules = read_rules(registry, root.as_ref(), scope);
+            let stand = kept.and_then(|kept| kept.rules(registry));
+            let rules = match &stand {
+                Some(_) => ReadRules::default(),
+                None => read_rules(registry, root.as_ref(), scope),
+            };
+            let at = |table: &str| {
+                let mut loaders = registry.row_loaders().iter();
+                loaders.position(|loader| loader.name() == table)
+            };
+            for (file, (row, names)) in stand.into_iter().flatten() {
+                media.extend(names.media().cloned());
+                self.take_names(&file, &names);
+                if let Some(at) = at(file.0) {
+                    rows[at].push((file.1.clone(), LoadedRow::Kept(row)));
+                }
+                named.insert(file, names);
+            }
             for error in rules.errors {
                 self.error(error);
             }
@@ -2989,25 +3108,27 @@ impl Loading {
                     self.broken.insert(listed.file.clone());
                 }
                 media.extend(listed.named.media().cloned());
-                let loader = registry
-                    .row_loaders()
-                    .iter()
-                    .position(|loader| loader.name() == listed.file.0);
-                if let (Some(loader), Some(row)) = (loader, listed.row) {
-                    rows[loader].push((listed.file.1.clone(), LoadedRow::Kept(row)));
+                if let (Some(at), Some(row)) = (at(listed.file.0), listed.row) {
+                    let loader = registry.row_loaders()[at].as_ref();
+                    let row =
+                        LoadedRow::of_list(loader, &listed.file, row, Some(&listed.named), kept);
+                    rows[at].push((listed.file.1.clone(), row));
                 }
                 let names = listed.named.files().cloned().collect();
                 self.names.insert(listed.file.clone(), names);
                 named.insert(listed.file, Arc::new(listed.named));
             }
         }
-        named.extend(self.take_listed(registry, only, scope, &mut rows));
+        named.extend(self.take_listed(registry, only, scope, kept, &mut rows));
         for (loader, rows) in registry.row_loaders().iter().zip(rows) {
             let files = scope
                 .files_of_type(loader.row_type())
                 .cloned()
                 .unwrap_or_default();
             loader.finish(files, rows, &mut self.builder);
+        }
+        if let Some(kept) = kept {
+            self.builder.keep_tables(kept.earlier());
         }
         self.check_identities(registry, only, scope);
         media.extend(self.check_defaults(registry, only, scope));
@@ -3016,6 +3137,23 @@ impl Loading {
         if only.is_some_and(|only| !only.contains(SETTINGS_FILE)) {
             self.media = media.into_iter().collect();
             self.named = named;
+            return;
+        }
+        if let Some((earlier, names)) = kept.and_then(KeptRows::settings)
+            && let Some(loader) = registry.settings_loader()
+        {
+            loader.keep(earlier, &mut self.builder);
+            media.extend(names.media().cloned());
+            self.media = media.into_iter().collect();
+            self.settings_names = names.files().cloned().collect();
+            if let Some(placed) = &names.placed {
+                self.layered
+                    .insert(SETTINGS_FILE.to_owned(), placed.clone());
+            }
+            named.insert(settings_key(), names);
+            let rows_read = RowsRead::loaded(self.listing.clone(), scope.paths_only(), named);
+            self.builder.built_of_rows(rows_read);
+            self.snapshot = None;
             return;
         }
         let settings = parse_settings(registry, root.as_ref(), scope);
@@ -3030,6 +3168,10 @@ impl Loading {
         self.media = media.into_iter().collect();
         self.settings_broken = !settings.whole;
         self.settings_names = settings.names.files().cloned().collect();
+        let alike = settings.row.as_ref().and_then(|row| {
+            let loader = registry.settings_loader()?;
+            kept?.settings_alike(loader, row.as_ref(), &settings.names)
+        });
         self.errors.extend(settings.errors);
         if settings.gapped && self.making() {
             self.gapped.insert(settings_key());
@@ -3043,7 +3185,10 @@ impl Loading {
         match settings.row {
             Some(settings) => {
                 if let Some(loader) = registry.settings_loader() {
-                    loader.store(settings, &mut self.builder);
+                    match alike {
+                        Some(earlier) => loader.keep(earlier, &mut self.builder),
+                        None => loader.store(settings, &mut self.builder),
+                    }
                 }
             }
             None if !self.listing.settings => self.file_error(
@@ -3060,6 +3205,19 @@ impl Loading {
         self.snapshot = None;
     }
 
+    /// Takes in what the row of `file` names, which stands as it was read before, and all that reading
+    /// it told.
+    fn take_names(&mut self, file: &FileKey, names: &RowNames) {
+        if names.told.iter().any(|error| self.fails(&error.problem)) {
+            self.failed.insert(file.clone());
+        }
+        for error in &names.told {
+            self.error(error.clone());
+        }
+        let files = names.files().cloned().collect();
+        self.names.insert(file.clone(), files);
+    }
+
     /// Takes the rows of every list read among `rows`, what each type's files were read as, for the
     /// type they are of, each by its word, and gives what each rests on. A row is read with the file
     /// of its list or not at all.
@@ -3068,6 +3226,7 @@ impl Loading {
         registry: &ContentRegistry,
         only: Option<&HashSet<String>>,
         scope: &ContentScope,
+        kept: Option<&KeptRows>,
         rows: &mut [Vec<(String, LoadedRow)>],
     ) -> HashMap<FileKey, Arc<RowNames>> {
         let mut resting = HashMap::new();
@@ -3094,7 +3253,10 @@ impl Loading {
                         wrong.push((file.clone(), pointer, problem));
                     }
                     if first {
-                        held.push((word, LoadedRow::Parsed(row)));
+                        let file = (table, word);
+                        let row =
+                            LoadedRow::of_list(loader.as_ref(), &file, Arc::from(row), None, kept);
+                        held.push((file.1, row));
                     }
                 }
             }
@@ -3114,10 +3276,9 @@ impl Loading {
                 if !read.contains(word) {
                     self.broken.insert(row.clone());
                 }
-                let kept = RowNames::kept_in(&(lists, place.file.clone()));
-                self.names
-                    .insert(row.clone(), kept.files().cloned().collect());
-                resting.insert(row, Arc::new(kept));
+                let names = RowNames::kept_in(&(lists, place.file.clone()));
+                self.take_names(&row, &names);
+                resting.insert(row, Arc::new(names));
             }
             rows[at] = held;
         }
@@ -3202,6 +3363,18 @@ impl Loading {
             }
         }
         media
+    }
+
+    /// The rows that the rules of their own type may tell something of: each that isn't the very one the
+    /// earlier content has, and each something was told of there. None where that can't be told.
+    fn rows_to_check(&mut self) -> Option<RowIds> {
+        let content = self.content();
+        let earlier = self.earlier.as_ref()?;
+        let (_, mut files) = content.rows_otherwise(earlier);
+        for error in told_of(earlier) {
+            files.insert(self.thing_of(&error.file)?);
+        }
+        Some(ids_among(&ContentScope::of(&content), &files))
     }
 
     /// Holds every row to the rules of its own type, or only those of `only`, by their type's name
@@ -3289,6 +3462,27 @@ impl Loading {
         self.snapshot = None;
     }
 
+    /// Tells the types that anything differs of from the earlier content. One that something was told of
+    /// is among them, for this load to tell it again.
+    fn tell_differing(&mut self, registry: &ContentRegistry) {
+        let content = self.content();
+        let Some(earlier) = self.earlier.as_ref() else {
+            return;
+        };
+        let [was, now] = [earlier, &content].map(|content| content.built::<FileHashes>());
+        let media = (now.differing_from(was)).filter(|file| AssetKind::of(file).is_some());
+        let media = media.map(String::as_str).collect();
+        let media = drawn_with(earlier, media);
+        let (mut differing, read_again) = content.rows_otherwise(earlier);
+        let read_again = registry.resting_too((earlier, &content), read_again);
+        let rows = content.built::<RowsRead>();
+        let resting = rows.resting_on(&read_again, &media, &registry.list_tables(), None);
+        differing.extend(resting.into_iter().map(|(table, _)| table));
+        let told = told_of(earlier).filter_map(|error| self.thing_of(&error.file));
+        differing.extend(told.map(|(table, _)| table));
+        self.differing = Some(differing);
+    }
+
     fn hash_files(&mut self) {
         let thorough = self.thorough();
         let mut files: Vec<(String, bool)> = content_files(&self.listing)
@@ -3305,8 +3499,28 @@ impl Loading {
         self.media.extend(pictures.iter().cloned());
         let pictures = pictures.into_iter().map(|file| (file, thorough)).collect();
         hashes.extend(self.hashes_of(pictures).0);
+        let hashes = self.shared_hashes(hashes);
         self.built(FileHashes(hashes));
         self.built(BundlePartLists::of(&self.listing));
+    }
+
+    /// `hashes`, sharing with those of the earlier content all that are the same: so what differs
+    /// between the two is found by looking at that alone.
+    fn shared_hashes(&self, hashes: BTreeMap<String, FileHash>) -> OrdMap<String, FileHash> {
+        let earlier = self.earlier.as_ref();
+        let Some(was) = earlier.and_then(|earlier| earlier.try_built::<FileHashes>()) else {
+            return hashes.into_iter().collect();
+        };
+        let mut shared = was.0.clone();
+        for file in was.0.keys().filter(|file| !hashes.contains_key(*file)) {
+            shared.remove(file);
+        }
+        for (file, hash) in hashes {
+            if shared.get(&file) != Some(&hash) {
+                shared.insert(file, hash);
+            }
+        }
+        shared
     }
 
     /// Hashes the files at `changed` and every media file a row read again names that `content` has
@@ -3488,7 +3702,17 @@ impl FileHash {
     }
 }
 
-pub struct FileHashes(pub BTreeMap<String, FileHash>);
+pub struct FileHashes(pub OrdMap<String, FileHash>);
+
+impl FileHashes {
+    /// Every file that these hold otherwise than `was` does, or that only one of the two holds.
+    pub fn differing_from<'h>(&'h self, was: &'h FileHashes) -> impl Iterator<Item = &'h String> {
+        was.0.diff(&self.0).map(|differs| match differs {
+            DiffItem::Add(file, _) | DiffItem::Remove(file, _) => file,
+            DiffItem::Update { new: (file, _), .. } => file,
+        })
+    }
+}
 
 impl BuiltOfRows for FileHashes {
     const KEEPS_MORE: bool = true;
@@ -3681,7 +3905,7 @@ pub(super) struct ParsedFile {
 /// A content file's row, as a load reads it.
 pub(super) enum LoadedRow {
     Parsed(ParsedRow),
-    /// The very row an earlier load read, shared with the content it made.
+    /// One shared with what holds it beside the content that is made.
     Kept(Arc<dyn Any + Send + Sync>),
 }
 
@@ -3700,10 +3924,26 @@ impl LoadedRow {
     }
 }
 
+impl LoadedRow {
+    /// `row`, read with `names` of the row of a list that `file` is: the one that stood, where that
+    /// holds the same.
+    fn of_list(
+        loader: &dyn TableLoader,
+        file: &FileKey,
+        row: Arc<dyn Any + Send + Sync>,
+        names: Option<&RowNames>,
+        kept: Option<&KeptRows>,
+    ) -> LoadedRow {
+        let alike = kept.and_then(|kept| kept.alike(loader, file, row.as_ref(), names));
+        LoadedRow::Kept(alike.unwrap_or(row))
+    }
+}
+
 /// What a load does with a content file: parse it, or keep the row an earlier load read of it.
 enum FileRead {
-    Parsed(Box<ParsedFile>),
-    Kept(Arc<dyn Any + Send + Sync>, Arc<RowNames>),
+    /// With the row an earlier load read of the same, where it did, for that to stand in its place.
+    Parsed(Box<ParsedFile>, Option<Arc<dyn Any + Send + Sync>>),
+    Kept(KeptRow),
 }
 
 /// A file as a load hashes it.
@@ -3742,67 +3982,6 @@ impl Differing {
     fn touches(&self, table: &str, id: u32) -> bool {
         let touched = self.touched.get(table);
         touched.is_some_and(|touched| touched.contains(&id))
-    }
-}
-
-/// The rows a load takes in from the content an earlier thorough load made, every rule held:
-/// those of every file the folder vouches for, read from the very bytes it vouches for and from no
-/// file more or fewer, among the same files by the same ids, so every reference in them still names
-/// what it named, and each text reads as it read.
-struct KeptRows {
-    earlier: Content,
-    /// Every row with a file the folder doesn't vouch for, or that the earlier load read other bytes
-    /// of or had other parts for: it may have read something else in its place, or been of another
-    /// version of it.
-    apart: HashSet<String>,
-}
-
-impl KeptRows {
-    fn of(loading: &Loading, registry: &ContentRegistry, scope: &ContentScope) -> Option<KeptRows> {
-        let earlier = loading.passed_earlier()?;
-        let read = earlier.try_built::<RowsRead>()?;
-        let listing = &loading.listing;
-        let alike = read.scope.same_ids(scope)
-            && read.listing.media == listing.media
-            && read.listing.defaults == listing.defaults;
-        if !alike {
-            return None;
-        }
-        let hashes = &earlier.built::<FileHashes>().0;
-        let Unvouched { files, vouched } = &loading.unvouched;
-        let read_otherwise = (vouched.iter())
-            .filter(|(file, hash)| hashes.get(*file) != Some(*hash))
-            .map(|(file, _)| file);
-        let had = &earlier.built::<BundlePartLists>().0;
-        let has = BundlePartLists::of(listing).0;
-        let had_others = (has.iter())
-            .filter(|(bundle, parts)| had.get(*bundle) != Some(*parts))
-            .map(|(bundle, _)| bundle);
-        let apart = (files.iter().chain(read_otherwise).chain(had_others))
-            .flat_map(|file| contents_of(registry, listing, scope, file));
-        Some(KeptRows {
-            earlier: earlier.clone(),
-            apart: apart.collect(),
-        })
-    }
-
-    fn row(
-        &self,
-        loader: &dyn TableLoader,
-        path: &str,
-        scope: &ContentScope,
-    ) -> Option<(Arc<dyn Any + Send + Sync>, Arc<RowNames>)> {
-        if self.apart.contains(path) {
-            return None;
-        }
-        let read = self.earlier.built::<RowsRead>();
-        let named = read.names_of(&(loader.name(), path.to_owned()))?;
-        let reads_alike =
-            (named.texts()).all(|(thing, read)| scope.called(thing) == (read.clone(), None));
-        if !reads_alike {
-            return None;
-        }
-        Some((self.earlier.read_row(loader.row_type(), path)?, named))
     }
 }
 
@@ -3927,6 +4106,7 @@ impl Reads<'_> {
             parsed.names.take_parts(read.names);
             parsed.whole &= read.whole;
         }
+        parsed.names.told.clone_from(&parsed.errors);
         parsed
     }
 }
@@ -4029,7 +4209,7 @@ pub(super) fn parse_laid(
                 |pointers: &[&str]| reads_references(scope, &layers.value, pointers, &parse);
             let leaves = placed(
                 read_scope.leaves(),
-                layers.strings(),
+                || layers.strings(),
                 || layers.keys(),
                 |leaf| leaf.problem.is_some(),
                 probe,
@@ -4268,7 +4448,7 @@ fn read_pieces<'l>(
                 .map(|met| piece.was_at(met))
                 .collect()
         };
-        let written = there(layers.strings());
+        let written = || there(layers.strings());
         let keys = || there(layers.keys());
         for (leaf, found) in placed(read.leaves(), written, keys, |_| true, probe) {
             let new = match found {
@@ -4410,7 +4590,7 @@ pub fn reference_errors(
     index: &JsonIndex,
     probe: impl Fn(&[&str]) -> HashSet<String>,
 ) -> Vec<LoadError> {
-    let written = index.strings().iter().map(|string| ((), string)).collect();
+    let written = || index.strings().iter().map(|string| ((), string)).collect();
     let keys = || index.keys().map(|key| ((), key)).collect();
     placed(leaves, written, keys, |leaf| leaf.problem.is_some(), probe)
         .into_iter()
@@ -4447,12 +4627,13 @@ impl<'w> WrittenAs<'w> {
 /// order than the file has them (flattened fields are read in declaration order), so leaves are
 /// matched to occurrences per value. When a value is written in more places than it is read as a
 /// reference (a script node named like a quest), `probe` tells which of those places are
-/// references, all in one go. Only the leaves `needed` picks are placed. `written` is every string
-/// the leaves may be written as, each beside what tells its file. What no string is left for is a
+/// references, all in one go. Only the leaves `needed` picks are placed. `written` gives every string
+/// the leaves may be written as, each beside what tells its file, asked for only where one is: telling
+/// where all of a file's strings stand costs more than reading it. What no string is left for is a
 /// key of a map, among `keys`.
 fn placed<'a, 'i, In: Copy>(
     leaves: &'a [Leaf],
-    written: Written<'i, In>,
+    written: impl FnOnce() -> Written<'i, In>,
     keys: impl FnOnce() -> Written<'i, In>,
     needed: impl Fn(&Leaf) -> bool,
     probe: impl Fn(&[&str]) -> HashSet<String>,
@@ -4462,7 +4643,7 @@ fn placed<'a, 'i, In: Copy>(
     }
     let in_texts = leaves.iter().any(|leaf| leaf.in_text.is_some());
     let mut occurrences: HashMap<WrittenAs<'_>, Written<'i, In>> = HashMap::new();
-    for (within, value) in written {
+    for (within, value) in written() {
         let Some(string) = value.string.as_deref() else {
             continue;
         };
@@ -5320,9 +5501,22 @@ pub fn parse_json<T: DeserializeOwned>(text: &str) -> Result<T, ParseError> {
     })
 }
 
+/// What `read` makes of what is read, where it makes anything: otherwise the references it met are
+/// forgotten, for whatever reads the same after it to meet them.
+pub fn attempt<T>(read: impl FnOnce() -> Option<T>) -> Option<T> {
+    let met = super::id::leaves_met();
+    let made = read();
+    if made.is_none() {
+        super::id::forget_leaves_after(met);
+    }
+    made
+}
+
 pub(super) trait SettingsLoader: Laying {
     fn shape(&self, settings: &SchemaSettings) -> serde_json::Value;
     fn store(&self, settings: Box<dyn Any + Send + Sync>, builder: &mut ContentBuilder);
+    /// Has the content built hold the very settings that `earlier` does.
+    fn keep(&self, earlier: &Content, builder: &mut ContentBuilder);
     fn set_aside(&self, builder: &mut ContentBuilder);
     fn built(&self, content: &Content) -> bool;
     fn version<'a>(&self, content: &'a Content) -> Option<&'a ContentVersion>;
@@ -5378,6 +5572,10 @@ impl<G: SettingsFile> SettingsLoader for SettingsOf<G> {
             .downcast::<G>()
             .expect("settings parsed by their own loader");
         builder.built(settings);
+    }
+
+    fn keep(&self, earlier: &Content, builder: &mut ContentBuilder) {
+        builder.keep_built::<G>(earlier);
     }
 
     fn set_aside(&self, builder: &mut ContentBuilder) {

@@ -95,6 +95,25 @@ impl ListedNames {
         ListedNames(named.collect())
     }
 
+    /// What every list of the game that `scope` is of names its rows.
+    pub fn in_scope(registry: &ContentRegistry, scope: &ContentScope) -> ListedNames {
+        let loaders = registry.row_loaders().iter();
+        let listed = loaders.filter(|loader| loader.shape().is_row());
+        let named = listed.filter_map(|loader| {
+            Some((
+                loader.name(),
+                scope.files_of_type(loader.row_type())?.clone(),
+            ))
+        });
+        ListedNames(named.collect())
+    }
+
+    /// These, with what `other` tells of in place of what they do.
+    pub fn with(mut self, other: ListedNames) -> ListedNames {
+        self.0.extend(other.0);
+        self
+    }
+
     pub fn of(&self, table: &str) -> Option<&Arc<FileNames>> {
         self.0.get(table)
     }
@@ -261,10 +280,12 @@ pub(super) fn read_rules(
                 let problem = word_twice(&named.word);
                 errors.push(error_at(&index, &format!("{pointer}/{WORD}"), problem));
             }
-            read.rows.push(ReadListed {
+            let mut listed = ReadListed {
                 faulty: !errors.is_empty(),
                 ..listed
-            });
+            };
+            listed.named.told.clone_from(&errors);
+            read.rows.push(listed);
             read.errors.extend(errors);
         }
     }

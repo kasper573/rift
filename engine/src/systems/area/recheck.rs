@@ -1,7 +1,9 @@
 //! What of an area a thorough load holds to its ground and reach rules again: all of it, or only
 //! what lies near what differs from the load before, which held to them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+
+use imbl::OrdMap;
 
 use super::group::PlacedModule;
 use super::prop::PropPlacement;
@@ -95,10 +97,8 @@ fn differing(
 ) -> Option<Rechecked> {
     let before = was.get(earlier);
     let path = id.path(content);
-    let hashes = (
-        &earlier.built::<FileHashes>().0,
-        &content.built::<FileHashes>().0,
-    );
+    let [was_of, now_of] = [earlier, content].map(|content| content.built::<FileHashes>());
+    let hashes = (&was_of.0, &now_of.0);
     let areas: Vec<String> = earlier
         .ids::<AreaDef>()
         .map(|area| area.path(earlier))
@@ -108,7 +108,7 @@ fn differing(
     let own = format!("{path}/");
     let scene = scene_file(path);
     let mut scene_differs = false;
-    for file in differing_files(hashes) {
+    for file in now_of.differing_from(was_of) {
         if *file == scene {
             scene_differs = true;
         } else if let Some(part) = file.strip_prefix(&own) {
@@ -137,7 +137,7 @@ fn differing(
 fn ground_differing(
     was: &AreaDef,
     now: &AreaDef,
-    hashes: (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
+    hashes: (&OrdMap<String, FileHash>, &OrdMap<String, FileHash>),
 ) -> Vec<Rect<Meters>> {
     let mut ground = tiles_differing(&was.heights, &now.heights, hashes);
     ground.extend(tiles_differing(&was.paint, &now.paint, hashes));
@@ -149,26 +149,13 @@ fn ground_differing(
 /// The parts of an area that hold its ground, tile by tile.
 const GROUND: [PartSpec; 6] = [HEIGHT, PAINT, LIQUID, LIQUID_MAP, RAIN, WARMTH];
 
-/// Every file that one load hashed otherwise than the other, or that only one of them held.
-fn differing_files<'a>(
-    (was, now): (
-        &'a BTreeMap<String, FileHash>,
-        &'a BTreeMap<String, FileHash>,
-    ),
-) -> impl Iterator<Item = &'a String> {
-    now.iter()
-        .filter(move |(file, hash)| was.get(*file) != Some(*hash))
-        .map(|(file, _)| file)
-        .chain(was.keys().filter(move |file| !now.contains_key(*file)))
-}
-
 /// The ground under what the tiles of `now` say otherwise than those of `was`, or that only one
 /// of them says anything of: within a tile, only under the values that differ, so an edit is
 /// held to the rules as far as it reaches rather than as far as the tiles it lies on do.
 fn tiles_differing<T: GroundValue>(
     was: &GroundGrid<T>,
     now: &GroundGrid<T>,
-    hashes: (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
+    hashes: (&OrdMap<String, FileHash>, &OrdMap<String, FileHash>),
 ) -> Vec<Rect<Meters>> {
     now.apart_from(was, |key| tile_alike(was, now, key, hashes))
 }

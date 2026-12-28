@@ -733,6 +733,17 @@ impl ContentScope {
         scope
     }
 
+    /// This scope, sharing with `was` the names of every type whose files go by the same in both.
+    pub(super) fn sharing(mut self, was: &ContentScope) -> ContentScope {
+        for (row_type, table) in Arc::make_mut(&mut self.tables) {
+            let was = was.files_of_type(*row_type);
+            if let Some(was) = was.filter(|was| **was == table.files) {
+                table.files = was.clone();
+            }
+        }
+        self
+    }
+
     /// This scope, each content file going by the id `known` has for it, and the rest by those
     /// after.
     pub(super) fn numbered_as(&self, known: &ContentScope) -> ContentScope {
@@ -833,10 +844,28 @@ impl ContentScope {
         folder: Arc<dyn ContentFolder>,
         changed: &[String],
     ) -> ContentScope {
-        let mut scope = self.clone();
-        let names = self.names.as_ref();
-        scope.names = names.map(|names| Arc::new(names.of_folder(folder, changed)));
-        scope
+        ContentScope {
+            names: self.names_in(folder, changed).map(Arc::new),
+            ..self.clone()
+        }
+    }
+
+    /// What the things of `folder` are called, whose files are those this scope's were called by but
+    /// for the ones at `changed`.
+    pub(super) fn names_in(
+        &self,
+        folder: Arc<dyn ContentFolder>,
+        changed: &[String],
+    ) -> Option<ThingNames> {
+        let names = self.names.as_ref()?;
+        Some(names.of_folder(folder, changed))
+    }
+
+    /// The content file that the one of `file` is based on.
+    pub(super) fn base_of(&self, (table, path): &FileKey) -> Option<FileKey> {
+        let mut tables = self.tables.values();
+        let files = &tables.find(|known| known.name == *table)?.files;
+        Some((table, files.base_of(path)?.to_owned()))
     }
 
     /// What the content read in this scope keeps of what its things are called.
