@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, PoisonError};
 
-use engine::core::content::{Content, FolderReader, Reference, RowNames, WholeRow, fields_file};
+use engine::core::content::{Content, FolderReader, Reference, WholeRow, fields_file};
 
 use super::files::{FileStamp, FilesStep};
 use super::scene_files::{self, SceneChange, keeps_area_scene, scene_file};
@@ -171,13 +171,13 @@ pub(super) fn scene_rows(
             return None;
         }
         let now = scenes.get(&file)?;
-        let mut names = RowNames::clone(content.row_names(&last.bundle)?.as_ref());
+        let mut names = content.row_names(&last.bundle)?;
         for change in changes {
-            names = scene_files::scene_names(&names, change, now)?;
+            names = Arc::new(scene_files::scene_names(&names, change, now)?);
         }
         Some(WholeRow {
             read: scene_files::scene_read(last),
-            names: Arc::new(names),
+            names,
         })
     });
     rows.collect()

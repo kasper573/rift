@@ -8,7 +8,7 @@ use engine::core::content::check::RowError;
 use engine::core::content::id::LeafKind;
 use engine::core::content::{
     ContentFile, ContentScope, FileWriter, FolderReader, ReadRow, Reference, RowCheck, RowNames,
-    table_of, with_content,
+    ThingRef, table_of, with_content,
 };
 use engine::systems::area::AreaDef;
 use engine::systems::area::group::{CHILDREN, GroupDef};
@@ -189,9 +189,18 @@ pub(crate) fn scene_names(
     change: &SceneChange,
     now: &[Reference],
 ) -> Option<RowNames> {
-    let put = put_in(change)?;
-    let (_, read) = with_content(change.scope.clone(), || scene::read_nodes(&put));
-    Some(before.with_part(&scene_file(&change.bundle), &read, now))
+    let read = |nodes: &serde_json::Value| {
+        let (_, read) = with_content(change.scope.clone(), || scene::read_nodes(nodes));
+        read
+    };
+    let (left, put) = (read(&left_by(change)?), read(&put_in(change)?));
+    let names = |kind: LeafKind, value: &str| {
+        let mut now = now.iter();
+        now.any(|now| now.kind == kind && now.value == value && now.in_text.is_none())
+    };
+    let tells = |thing: &ThingRef| now.iter().any(|now| now.in_text.as_ref() == Some(thing));
+    let file = scene_file(&change.bundle);
+    Some(before.with_part(&file, (&left, &put), names, tells))
 }
 
 /// What the scene of the bundle `change` left names and where, read among the files of `reader`:
@@ -262,12 +271,23 @@ pub(super) fn node_of(pointer: &str) -> Option<(NodePath, &str)> {
 /// The nodes `change` made or changed, in the order of their places, as a scene file writes them.
 fn put_in(change: &SceneChange) -> Option<serde_json::Value> {
     let nodes = change.changes.touched.iter();
-    let nodes: Vec<SceneNode> = nodes
-        .filter_map(|path| node_at(change.scene.nodes(), path).cloned())
-        .collect();
-    with_content(change.scope.clone(), || scene::write_nodes(&nodes))
-        .0
-        .ok()
+    let nodes = nodes.filter_map(|path| node_at(change.scene.nodes(), path).cloned());
+    json_of(change, nodes.collect())
+}
+
+/// The nodes `change` took away or changed, as they were, as a scene file writes them.
+fn left_by(change: &SceneChange) -> Option<serde_json::Value> {
+    let nodes = change.changes.undo.iter().filter_map(|op| match op {
+        SceneOp::Insert { node, .. } => Some(node.clone()),
+        SceneOp::Replace { node, .. } => Some(SceneNode::Module(node.clone())),
+        _ => None,
+    });
+    json_of(change, nodes.collect())
+}
+
+fn json_of(change: &SceneChange, nodes: Vec<SceneNode>) -> Option<serde_json::Value> {
+    let (written, _) = with_content(change.scope.clone(), || scene::write_nodes(&nodes));
+    written.ok()
 }
 
 /// `scene`, read by `was`, as `now` reads it: what of an area's names a file that goes by another id

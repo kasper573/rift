@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
+use imbl::{OrdMap, OrdSet};
+
 use super::built::BuiltOfRows;
 use super::files::{Listing, parent_of, table_of};
 use super::id::{ContentScope, Leaf, LeafInText, LeafKind};
 use super::layers::Placed;
-use super::load::{FileKey, Reference};
+use super::load::FileKey;
 use super::table::Content;
 use super::text::ThingRef;
 
@@ -21,18 +23,19 @@ pub struct RowNames {
     pub(super) placed: Option<Placed>,
 }
 
-/// What one file names.
+/// What one file names, each once: kept so that what follows an edit of the file shares all the edit
+/// left as it was.
 #[derive(Clone, Default)]
 struct NamesRead {
     /// The media files it names, as far as there are such files.
-    media: Vec<String>,
+    media: OrdSet<String>,
     /// The content files it names, as far as there are such files.
-    files: Vec<FileKey>,
+    files: OrdSet<FileKey>,
     /// Every thing its texts name, with what players read in its place.
-    texts: Vec<LeafInText>,
+    texts: OrdMap<ThingRef, String>,
     /// Each media file it names that isn't there, and each folder whose files it takes: a file that
     /// comes there is one it names.
-    awaited: Vec<String>,
+    awaited: OrdSet<String>,
 }
 
 impl RowNames {
@@ -48,7 +51,7 @@ impl RowNames {
     pub(super) fn kept_in(list: &FileKey) -> RowNames {
         RowNames {
             own: NamesRead {
-                files: vec![list.clone()],
+                files: OrdSet::unit(list.clone()),
                 ..NamesRead::default()
             },
             ..RowNames::default()
@@ -79,24 +82,37 @@ impl RowNames {
         })
     }
 
-    /// These, once `file`, a part of the row's bundle, came to name `now` and nothing else, what it
-    /// didn't name before being read in `scope`.
-    pub fn with_part(&self, file: &str, scope: &ContentScope, now: &[Reference]) -> RowNames {
-        let mut names = self.clone();
-        let part = names.parts.entry(file.to_owned()).or_default();
-        part.extend(NamesRead::of(scope.leaves()));
-        let named = |kind: LeafKind, value: &str| {
-            let mut now = now.iter();
-            now.any(|now| now.kind == kind && now.value == value && now.in_text.is_none())
-        };
-        part.files
-            .retain(|(table, path)| named(LeafKind::Row(table), path));
-        part.media.retain(|file| named(LeafKind::Asset, file));
-        let told: Vec<&ThingRef> = now.iter().filter_map(|now| now.in_text.as_ref()).collect();
-        part.texts.retain(|text| told.contains(&&text.thing));
-        part.awaited
-            .retain(|awaited| named(LeafKind::Asset, awaited) || named(LeafKind::Folder, awaited));
-        names
+    /// These, once `file`, a part of the row's bundle, was edited: what was read in the scope `left`
+    /// went and what was read in `put` came. What went is named on where `names` says that the part
+    /// still names it outright, or `tells` that a text of it still tells of it.
+    pub fn with_part(
+        &self,
+        file: &str,
+        (left, put): (&ContentScope, &ContentScope),
+        names: impl Fn(LeafKind, &str) -> bool,
+        tells: impl Fn(&ThingRef) -> bool,
+    ) -> RowNames {
+        let mut edited = self.clone();
+        let part = edited.parts.entry(file.to_owned()).or_default();
+        let left = NamesRead::of(left.leaves());
+        for named in left.files {
+            if !names(LeafKind::Row(named.0), &named.1) {
+                part.files.remove(&named);
+            }
+        }
+        for file in left.media.union(left.awaited) {
+            if !names(LeafKind::Asset, &file) && !names(LeafKind::Folder, &file) {
+                part.media.remove(&file);
+                part.awaited.remove(&file);
+            }
+        }
+        for (thing, _) in left.texts {
+            if !tells(&thing) {
+                part.texts.remove(&thing);
+            }
+        }
+        part.take_in(NamesRead::of(put.leaves()));
+        edited
     }
 
     /// The content files it names, as far as there are such files.
@@ -110,7 +126,7 @@ impl RowNames {
     }
 
     /// Every thing its texts name, with what players read in its place.
-    pub(super) fn texts(&self) -> impl Iterator<Item = &LeafInText> {
+    pub(super) fn texts(&self) -> impl Iterator<Item = (&ThingRef, &String)> {
         self.read().flat_map(|read| &read.texts)
     }
 
@@ -130,7 +146,7 @@ impl RowNames {
             moved.contains(awaited.as_str()) || moved.iter().any(|file| parent_of(file) == awaited)
         };
         self.texts()
-            .any(|in_text| scope.read_as(&in_text.thing) != in_text.read)
+            .any(|(thing, read)| scope.read_as(thing) != *read)
             || (!moved.is_empty() && self.awaited().any(waits))
     }
 }
@@ -139,33 +155,31 @@ impl NamesRead {
     fn of(leaves: &[Leaf]) -> NamesRead {
         let mut names = NamesRead::default();
         for leaf in leaves {
-            names.texts.extend(leaf.in_text.clone());
+            if let Some(LeafInText { thing, read }) = leaf.in_text.clone() {
+                names.texts.insert(thing, read);
+            }
             let there = leaf.problem.is_none();
             match leaf.kind {
                 LeafKind::Row(table) if there && leaf.in_text.is_none() => {
-                    names.files.push((table, leaf.value.clone()));
+                    names.files.insert((table, leaf.value.clone()));
                 }
-                LeafKind::Asset if there => names.media.push(leaf.value.clone()),
-                LeafKind::Asset | LeafKind::Folder => names.awaited.push(leaf.value.clone()),
+                LeafKind::Asset if there => {
+                    names.media.insert(leaf.value.clone());
+                }
+                LeafKind::Asset | LeafKind::Folder => {
+                    names.awaited.insert(leaf.value.clone());
+                }
                 LeafKind::Row(_) | LeafKind::Unknown => {}
             }
         }
         names
     }
 
-    /// Takes in what `read` names and these don't.
-    fn extend(&mut self, read: NamesRead) {
-        fn add<T: PartialEq>(names: &mut Vec<T>, read: Vec<T>) {
-            for name in read {
-                if !names.contains(&name) {
-                    names.push(name);
-                }
-            }
-        }
-        add(&mut self.media, read.media);
-        add(&mut self.files, read.files);
-        add(&mut self.texts, read.texts);
-        add(&mut self.awaited, read.awaited);
+    fn take_in(&mut self, read: NamesRead) {
+        self.media.extend(read.media);
+        self.files.extend(read.files);
+        self.texts.extend(read.texts);
+        self.awaited.extend(read.awaited);
     }
 }
 
@@ -197,9 +211,9 @@ impl BuiltOfRows for RowsRead {
             let files = names.files().map(|(_, named)| named);
             let named = files.chain(names.media()).chain(names.awaited());
             pieces.extend(named.map(|named| (format!("{path} names {named}"), String::new())));
-            pieces.extend(names.texts().map(|in_text| {
-                let named = format!("{path} tells of {:?}", in_text.thing);
-                (named, in_text.read.clone())
+            pieces.extend(names.texts().map(|(thing, read)| {
+                let named = format!("{path} tells of {thing:?}");
+                (named, read.clone())
             }));
         }
         pieces

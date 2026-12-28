@@ -3777,8 +3777,8 @@ impl KeptRows {
         }
         let read = self.earlier.built::<RowsRead>();
         let named = read.names_of(&(loader.name(), path.to_owned()))?;
-        let reads_alike = (named.texts())
-            .all(|in_text| scope.called(&in_text.thing) == (in_text.read.clone(), None));
+        let reads_alike =
+            (named.texts()).all(|(thing, read)| scope.called(thing) == (read.clone(), None));
         if !reads_alike {
             return None;
         }
