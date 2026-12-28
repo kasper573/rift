@@ -509,7 +509,12 @@ fn write_copy(
                 .then(|| moves::model_moved(&bytes, (&file, &to), along))
                 .flatten();
             let copied = to.clone();
-            edit.write(to, model.map_or_else(|| bytes.clone(), FileBytes::from));
+            let is_part = moves::is_bundle_part(&file);
+            match model {
+                Some(model) => edit.write(to, FileBytes::from(model)),
+                None if is_part => edit.write_as_is(to, bytes),
+                None => edit.write(to, bytes),
+            };
             rules::name_anew(edit, project, &copied);
         }
     }

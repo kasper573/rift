@@ -4275,21 +4275,8 @@ impl Reads<'_> {
         path: &str,
         stood: Option<StoodRow>,
     ) -> ParsedFile {
-        let own = LayerFile::read(self.root.as_ref(), &fields_file(path), loader.heads());
-        let own = Arc::new(own);
-        let layers = match self.under.lay(loader, self.scope, path, own.clone()) {
-            Ok(layers) => layers,
-            Err(error) => {
-                let mut parsed = ParsedFile::unread(&own);
-                parsed.errors.extend(error.map(|error| *error));
-                return parsed;
-            }
-        };
-        let name = self
-            .registry
-            .called(self.scope, loader.name(), path, &layers.value);
-        let mut parsed = parse_laid(&layers, loader, &name, self.scope);
-        if let Some(row) = parsed.row.as_mut() {
+        let (mut parsed, layers) = self.fields_laid(loader, path);
+        if let Some((row, layers)) = parsed.row.as_mut().zip(layers) {
             let parts = self.listing.parts_of(path);
             let reader = Parts::new(path, parts, self.root, self.scope, thorough);
             let mut reader = reader.once_stood(stood);
@@ -4312,6 +4299,30 @@ impl Reads<'_> {
         }
         parsed.names.told.clone_from(&parsed.errors);
         parsed
+    }
+
+    /// The fields of the content file at `path` read, laid and parsed by `loader`, without the parts of
+    /// its bundle.
+    pub fn fields(&self, loader: &dyn TableLoader, path: &str) -> ParsedFile {
+        self.fields_laid(loader, path).0
+    }
+
+    fn fields_laid(&self, loader: &dyn TableLoader, path: &str) -> (ParsedFile, Option<Layers>) {
+        let own = LayerFile::read(self.root.as_ref(), &fields_file(path), loader.heads());
+        let own = Arc::new(own);
+        let layers = match self.under.lay(loader, self.scope, path, own.clone()) {
+            Ok(layers) => layers,
+            Err(error) => {
+                let mut parsed = ParsedFile::unread(&own);
+                parsed.errors.extend(error.map(|error| *error));
+                return (parsed, None);
+            }
+        };
+        let name = self
+            .registry
+            .called(self.scope, loader.name(), path, &layers.value);
+        let parsed = parse_laid(&layers, loader, &name, self.scope);
+        (parsed, Some(layers))
     }
 }
 

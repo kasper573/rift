@@ -637,7 +637,13 @@ impl FolderReader {
         if !fields && !kept {
             return None;
         }
-        let parsed = self.parse_in(loader, path, scope);
+        // A file that is JSON holds the fields whole: they read whatever its bundle's parts hold.
+        let parsed = if fields && file.ends_with(".json") {
+            self.reads(scope, &self.under(loader, path, scope))
+                .fields(loader, path)
+        } else {
+            self.parse_in(loader, path, scope)
+        };
         if parsed.gapped {
             return None;
         }
@@ -1005,19 +1011,24 @@ impl FolderReader {
         )
     }
 
+    fn reads<'r>(&'r self, scope: &'r ContentScope, under: &'r Under) -> Reads<'r> {
+        Reads {
+            registry: self.registry,
+            root: &self.folder,
+            listing: &self.listed.listing,
+            scope,
+            under,
+        }
+    }
+
     pub(super) fn parse_in(
         &self,
         loader: &dyn TableLoader,
         path: &str,
         scope: &ContentScope,
     ) -> ParsedFile {
-        let reads = Reads {
-            registry: self.registry,
-            root: &self.folder,
-            listing: &self.listed.listing,
-            scope,
-            under: &self.under(loader, path, scope),
-        };
+        let under = self.under(loader, path, scope);
+        let reads = self.reads(scope, &under);
         let own_scope = std::ptr::eq(scope, &self.listed.scope);
         let stood = own_scope.then(|| self.held.stood(self, loader, path));
         let thorough = self.rechecks(loader.name(), path);

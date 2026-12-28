@@ -158,22 +158,30 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Cont
             let Some(bytes) = edit.bytes_after(project, &entry) else {
                 continue;
             };
+            let stands = edit.leaves(&entry);
             let moved = if is_folder(&entry) {
                 folder_entry(&step.moved(entry.trim_end_matches('/')).expect("inside"))
             } else {
                 step.moved(&entry).expect("inside")
             };
-            let bytes = match content_of(&entry).zip(content_of(&moved)) {
-                Some(((_, from), (_, to))) if fields_file(from) == entry => {
-                    known_as(&bytes, to, reader.scope().identity_at(from))
-                }
-                _ => bytes,
-            };
+            let both = content_of(&entry).zip(content_of(&moved));
+            let known = both
+                .filter(|((_, from), _)| fields_file(from) == entry)
+                .map(|((_, from), (_, to))| known_as(&bytes, to, reader.scope().identity_at(from)));
             edit.remove(entry);
-            edit.write(moved, bytes);
+            match known {
+                Some(fields) => edit.write(moved, fields),
+                None if stands => edit.write_as_is(moved, bytes),
+                None => edit.write(moved, bytes),
+            };
         }
     }
     Ok(edit)
+}
+
+/// Whether `file` is a part of a bundle, other than its fields.
+pub(crate) fn is_bundle_part(file: &str) -> bool {
+    content_of(file).is_some_and(|(_, path)| fields_file(path) != file)
 }
 
 /// `fields`, those of the content that moves to `path`, stating the `identity` it had where it was.

@@ -10,6 +10,7 @@ use engine::systems::area::scene::SceneNode;
 
 use super::{area_fields, heights, nodes};
 use crate::app::Editor;
+use crate::doc::SceneChanges;
 use crate::names::title_of_file;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +59,13 @@ pub fn start_as(editor: &mut Editor, bundle: &str, shape: StartAs) -> Result<(),
         Some(GroundHeight::of(ground.height(at.x, at.y)))
     });
     let label = format!("Start the ground of {}", editor.name_of(bundle));
-    heights::write_ground(editor, &label, bundle, &shaped)
+    heights::write_ground(
+        editor,
+        &label,
+        bundle,
+        (&*area, shaped),
+        SceneChanges::default(),
+    )
 }
 
 fn holds_a_module(scene: &[SceneNode]) -> bool {

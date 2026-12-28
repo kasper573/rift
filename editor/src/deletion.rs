@@ -13,15 +13,16 @@ use engine::core::content::{
 use engine::field;
 use engine::systems::area::AreaModule;
 use engine::systems::area::life::{LifeRound, LifeShare};
-use engine::systems::area::scene;
 use engine::systems::registry;
 use serde_json::Value;
 use ui::words;
 
 use crate::app::Editor;
+use crate::doc::ops::NodePath;
+use crate::doc::{node_at, pointer_of};
 use crate::does;
 use crate::does::wiring::{self, Wiring};
-use crate::forms::name_of_thing;
+use crate::forms::{name_of_thing, node_and_field};
 use crate::lists::{list_of, list_of_kind, one_of_kind};
 use crate::messages::{EditorMessage, MessageAction};
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
@@ -653,15 +654,16 @@ fn emptied_nodes(project: &Project, file: &str, taken: &BTreeSet<String>) -> Vec
     else {
         return Vec::new();
     };
-    let mut emptied = Vec::new();
-    scene::walk(read.nodes(), &mut |pointer, node, _| {
-        if let Some(AreaModule::Life(life)) = node.as_module() {
-            emptied.extend(area::life::emptied(life, pointer, &|entry| {
-                taken.contains(entry)
-            }));
-        }
+    let holders = taken.iter().filter_map(|entry| node_and_field(entry));
+    let holders: BTreeSet<NodePath> = holders.map(|(node, _)| node).collect();
+    let emptied = holders.iter().filter_map(|path| {
+        let Some(AreaModule::Life(life)) = node_at(read.nodes(), path)?.as_module() else {
+            return None;
+        };
+        let gone = |entry: &str| taken.contains(entry);
+        Some(area::life::emptied(life, &pointer_of(path), &gone))
     });
-    emptied
+    emptied.flatten().collect()
 }
 
 /// What goes from a file for want of what it named there.

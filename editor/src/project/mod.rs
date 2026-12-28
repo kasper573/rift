@@ -368,12 +368,7 @@ impl ContentEdit {
         area: Arc<AreaDef>,
     ) -> Result<&mut ContentEdit, String> {
         let reader = project.reader();
-        let written = match project.unfinished::<AreaDef>(path) {
-            Some(read) => read.write_fields(&area),
-            None => reader.write_fields(path, &*area),
-        };
-        let (file, bytes) =
-            written.map_err(|error| format!("{} does not write: {error}", title_of_file(path)))?;
+        let (file, bytes) = area_fields(project, path, &area)?;
         self.write_as_is(file, FileBytes::from(bytes));
         self.change_scene(
             &reader,
@@ -381,6 +376,34 @@ impl ContentEdit {
             SceneBundle::Area(area),
             SceneChanges::default(),
         )
+    }
+
+    /// Writes what `area` holds otherwise than `before`, the one at `path` as
+    /// [`Project::read_so_far`] read it: its fields and the files of its ground that differ, its scene
+    /// as `scene` changed it. A file that stays costs nothing, and one of the ground is encoded once
+    /// something reads it.
+    pub(crate) fn write_area(
+        &mut self,
+        project: &Project,
+        path: &str,
+        (before, area): (&AreaDef, Arc<AreaDef>),
+        scene: SceneChanges,
+    ) -> Result<&mut ContentEdit, String> {
+        let changed = area.ground_files_changed(before, path);
+        let changed =
+            changed.map_err(|error| format!("{} does not write: {error}", title_of_file(path)))?;
+        for file in changed {
+            match file.encode {
+                Some(encode) => self.write_as_is(file.path, FileBytes::later(encode)),
+                None => self.remove(file.path),
+            };
+        }
+        let (_, stated) = area_fields(project, path, before)?;
+        let (file, bytes) = area_fields(project, path, &area)?;
+        if bytes != stated {
+            self.write_as_is(file, FileBytes::from(bytes));
+        }
+        self.change_scene(&project.reader(), path, SceneBundle::Area(area), scene)
     }
 
     pub fn write_settings(
@@ -3016,6 +3039,15 @@ fn checks_within(
         }
     }
     true
+}
+
+/// The file that keeps the fields of the area at `path`, and what it holds as `area` has them.
+fn area_fields(project: &Project, path: &str, area: &AreaDef) -> Result<(String, Vec<u8>), String> {
+    let written = match project.unfinished::<AreaDef>(path) {
+        Some(read) => read.write_fields(area),
+        None => project.reader().write_fields(path, area),
+    };
+    written.map_err(|error| format!("{} does not write: {error}", title_of_file(path)))
 }
 
 fn problems_of(reader: &FolderReader, files: &[String]) -> HashSet<ErrorKey> {

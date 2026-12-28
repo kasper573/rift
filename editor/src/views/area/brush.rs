@@ -35,7 +35,7 @@ use crate::app::Editor;
 use crate::doc::SceneChanges;
 use crate::forms::name_of_thing;
 use crate::pools::PooledWork;
-use crate::project::{ContentEdit, FileBytes};
+use crate::project::ContentEdit;
 
 pub const SMALLEST_RADIUS: Meters = Meters(0.5);
 pub const LARGEST_RADIUS: Meters = Meters(1_048_576.0);
@@ -1387,38 +1387,11 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) -> bool {
         lowest: relief.lowest,
         highest: relief.highest,
     };
-    let changed = match area.ground_files_changed(&before, bundle) {
-        Ok(changed) => changed,
-        Err(error) => {
-            editor.warn(format!("{here} does not write: {error}"));
-            return false;
-        }
-    };
     let mut edit = ContentEdit::new(label);
-    for file in changed {
-        match file.encode {
-            Some(encode) => edit.write_as_is(file.path, FileBytes::later(encode)),
-            None => edit.remove(file.path),
-        };
-    }
-    let fields = (area.terrains != before.terrains
-        || area.liquids != before.liquids
-        || area.relief != before.relief)
-        .then(|| match project.unfinished::<AreaDef>(bundle) {
-            Some(read) => read.write_fields(&area),
-            None => reader.write_fields(bundle, &area),
-        });
-    let written = fields.transpose().map_err(|error| error.to_string());
-    let written = written.and_then(|fields| {
-        if let Some((file, bytes)) = fields {
-            edit.write_as_is(file, FileBytes::from(bytes));
-        }
-        let scene = nodes::SceneBundle::Area(Arc::new(area));
-        edit.change_scene(&reader, bundle, scene, SceneChanges::default())
-            .map(drop)
-    });
+    let area = (&*before, Arc::new(area));
+    let written = edit.write_area(project, bundle, area, SceneChanges::default());
     if let Err(error) = written {
-        editor.warn(format!("{here} does not write: {error}"));
+        editor.warn(error);
         return false;
     }
     let before = project.files.step();

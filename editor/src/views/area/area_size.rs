@@ -18,7 +18,7 @@ use ui::theme;
 use super::placement::copy_bounds;
 use super::{AreaFrame, area_fields, draw, heights, nodes, shapes, view_key};
 use crate::app::Editor;
-use crate::doc::SceneEdit;
+use crate::doc::{SceneChanges, SceneEdit};
 use crate::kept_answer::KeptAnswer;
 use crate::keymap::EditorKey;
 use crate::pools::PooledWork;
@@ -223,9 +223,14 @@ fn holds(ground: Rect<Meters>, bounds: Rect<Meters>) -> bool {
 
 fn write(editor: &mut Editor, bundle: &str, area: &AreaDef, size: GroundSize, gone: &[String]) {
     let mut resized = area.resized(size);
-    if !gone.is_empty() {
+    let mut changes = SceneChanges::default();
+    if !gone.is_empty()
+        && let Some(reader) = editor.reader()
+    {
         let mut scene: Vec<SceneNode> = resized.scene.to_vec();
-        nodes::SceneTree::new(&mut SceneEdit::new(&mut scene)).remove(gone);
+        let mut edit = SceneEdit::new(&mut scene);
+        nodes::SceneTree::new(&mut edit).remove(gone);
+        changes = edit.finish(reader.scope());
         resized.scene = Arc::new(scene);
     }
     let ground = size.bounds();
@@ -236,7 +241,7 @@ fn write(editor: &mut Editor, bundle: &str, area: &AreaDef, size: GroundSize, go
         size.width,
         size.height
     );
-    if let Err(why) = heights::write_ground(editor, &label, bundle, &resized) {
+    if let Err(why) = heights::write_ground(editor, &label, bundle, (area, resized), changes) {
         editor.warn(why);
     }
 }

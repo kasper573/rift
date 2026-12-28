@@ -18,6 +18,7 @@ use rayon::prelude::*;
 
 use super::{nodes, placement, shapes};
 use crate::app::Editor;
+use crate::doc::SceneChanges;
 use crate::names::title_of_file;
 use crate::project::ContentEdit;
 
@@ -480,20 +481,28 @@ pub fn import(
     }
     let area = laid(&before, picture, settings).ok_or_else(|| HeightNote::Outside.says())?;
     let label = format!("Import heights into {}", editor.name_of(bundle));
-    write_ground(editor, &label, bundle, &area)
+    write_ground(
+        editor,
+        &label,
+        bundle,
+        (&*before, area),
+        SceneChanges::default(),
+    )
 }
 
-/// Writes `area`, whose ground was laid anew, as one step labelled `label`, or says why it was
-/// refused.
+/// Writes what `area` holds otherwise than `before`, the one at `bundle` as its files read, its scene as
+/// `scene` changed it: one step labelled `label`, or why it was refused.
 pub(super) fn write_ground(
     editor: &mut Editor,
     label: &str,
     bundle: &str,
-    area: &AreaDef,
+    area: (&AreaDef, AreaDef),
+    scene: SceneChanges,
 ) -> Result<(), String> {
     let mut edit = ContentEdit::new(label);
     let project = editor.project.as_ref().ok_or("No game is open.")?;
-    edit.write_changed(project, bundle, area)?;
+    let (before, area) = area;
+    edit.write_area(project, bundle, (before, Arc::new(area)), scene)?;
     if editor.apply(edit) {
         Ok(())
     } else {

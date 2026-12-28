@@ -87,6 +87,16 @@ impl ContentEdit {
         }
     }
 
+    /// Whether it leaves `file` as it stands.
+    pub(crate) fn leaves(&self, file: &str) -> bool {
+        let scene = scene_kept_in(file);
+        let is_changed = scene.is_some_and(|bundle| {
+            self.nodes.contains_key(bundle)
+                || self.scenes.iter().any(|scene| scene.bundle == bundle)
+        });
+        !is_changed && !self.changes.iter().any(|change| change.file == file)
+    }
+
     /// Has `update` change what `file` states of all that the values at `pointers` are in: nothing
     /// where it gives none.
     pub(crate) fn update_at_places<'p>(

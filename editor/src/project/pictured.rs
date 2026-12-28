@@ -84,6 +84,10 @@ impl Project {
     /// Has the pictures of `scenes`, those the views show, kept with the content in hand.
     pub(crate) fn show_scenes(&mut self, scenes: ScenesShown) {
         self.scenes_shown = scenes;
+        // The first edit of a scene the editor didn't write keeps its file as it stood.
+        let files = self.scenes_shown.keys().map(|bundle| scene_file(bundle));
+        let files = files.filter(|file| !self.files.writes_alike(file));
+        self.files.keep_at_hand(&self.work, files);
     }
 
     /// `scenes` as they are to be pictured.

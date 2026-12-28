@@ -427,6 +427,53 @@ fn an_open_fold_stays_open_while_any_of_its_members_is_left() {
     }
 }
 
+/// A folded row shows what is wrong with a node it holds until the last such node is mended, however
+/// the scene is written.
+#[test]
+fn a_folded_row_shows_a_problem_while_any_node_it_holds_has_one() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let game = tufted().edit_scene(support::AREA, |scene| {
+        *scene = json!([tuft(1.0), tuft(2.0), tuft(3.0), tuft(4.0)]);
+    });
+    let mut editor = open(game, &scratch);
+    support::shown(&mut editor, &area());
+    let mut kept = SceneKept::default();
+    let mut shown = |editor: &mut Editor| {
+        editor.project.as_mut().expect("a project").settle();
+        support::pictured(editor, &area());
+        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the scene");
+        let rows = source_kept(editor, &snapshot, "", &mut kept);
+        let row = rows.row(&children(&rows, "")[0]);
+        (row.count, row.problem.is_some())
+    };
+    assert_eq!(shown(&mut editor), (Some(4), false));
+    let writes: [(&str, SceneChange, bool); 3] = [
+        (
+            "two stand outside the area",
+            |nodes| {
+                nodes[1]["at"]["x"] = json!(500.0);
+                nodes[3]["at"]["x"] = json!(500.0);
+            },
+            true,
+        ),
+        (
+            "one of them is mended",
+            |nodes| nodes[1]["at"]["x"] = json!(2.0),
+            true,
+        ),
+        (
+            "the last is",
+            |nodes| nodes[3]["at"]["x"] = json!(4.0),
+            false,
+        ),
+    ];
+    for (written, change, told) in writes {
+        write_beside(&scratch, change);
+        take_scene_in(&mut editor);
+        assert_eq!(shown(&mut editor), (Some(4), told), "{written}");
+    }
+}
+
 #[test]
 fn a_scene_the_editor_saves_reads_as_the_engine_writes_it() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
@@ -1064,6 +1111,8 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
     }
 }
 
+type SceneChange = fn(&mut Vec<Value>);
+
 type Act<'a> = &'a dyn Fn(&mut Editor);
 
 /// Another program writes the area's scene as `change` leaves it.
@@ -1085,6 +1134,11 @@ fn written_elsewhere(
     support::written(editor);
     support::settled(editor);
     write_beside(scratch, change);
+    take_scene_in(editor);
+}
+
+/// Has `editor` take in the area's scene as another program wrote it.
+fn take_scene_in(editor: &mut Editor) {
     let project = editor.project.as_mut().expect("a project");
     let changed = FolderChange::Files(vec![scene_file(&area())]);
     let read = project.reading_disk(changed).read(&Progress::default());

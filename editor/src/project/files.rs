@@ -1,10 +1,10 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::ops::{Bound, Deref};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use engine::core::content::files;
@@ -354,7 +354,10 @@ impl ProjectFiles {
         match self.entries.get(path)? {
             Entry::Edited(edited) => Some(edited.bytes.clone()),
             Entry::Folder => Some(FileBytes::from([])),
-            Entry::OnDisk { .. } => self.read_disk(path),
+            Entry::OnDisk { stamp, .. } => {
+                let at_hand = self.cache.at_hand().get(stamp).cloned().flatten();
+                at_hand.or_else(|| self.read_disk(path))
+            }
         }
     }
 
@@ -598,6 +601,31 @@ impl ProjectFiles {
             });
         }
         false
+    }
+
+    /// Has the files at `paths`, and no others, in memory once they are read in the background, so an
+    /// edit that keeps what one of them held reads it from there.
+    pub(crate) fn keep_at_hand(&self, work: &Work, paths: impl Iterator<Item = String>) {
+        let on_disk = paths.filter_map(|path| match self.entries.get(&path)? {
+            Entry::OnDisk { stamp, .. } => Some((*stamp, path)),
+            _ => None,
+        });
+        let on_disk: HashMap<FileStamp, String> = on_disk.collect();
+        let mut held = self.cache.at_hand();
+        held.retain(|stamp, _| on_disk.contains_key(stamp));
+        for (stamp, path) in on_disk {
+            if held.contains_key(&stamp) {
+                continue;
+            }
+            held.insert(stamp, None);
+            let files = self.clone();
+            READING_AHEAD.spawn(work, move || {
+                let bytes = files.read_disk(&path);
+                if let Some(held) = files.cache.at_hand().get_mut(&stamp) {
+                    *held = bytes;
+                }
+            });
+        }
     }
 
     pub fn json_owned(&self, path: &str) -> Option<serde_json::Value> {
@@ -916,6 +944,8 @@ struct DiskCache {
     hashes: Cache<(String, DiskFile), String>,
     /// The files whose JSON is being parsed in the background.
     parsing: Mutex<HashSet<FileStamp>>,
+    /// The files kept in memory, each none until it is read.
+    at_hand: Mutex<HashMap<FileStamp, Option<FileBytes>>>,
 }
 
 impl DiskCache {
@@ -929,12 +959,19 @@ impl DiskCache {
             ),
             hashes: Cache::new(ENTRIES_CACHED),
             parsing: Mutex::default(),
+            at_hand: Mutex::default(),
         }
+    }
+
+    fn at_hand(&self) -> MutexGuard<'_, HashMap<FileStamp, Option<FileBytes>>> {
+        self.at_hand.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// How much JSON parsed from files read from disk the files keep at most, by the size of its text.
 const BYTES_CACHED: u64 = 512 << 20;
+static READING_AHEAD: PooledWork =
+    PooledWork::awaited("Reading the scenes in sight", WorkStep::Loading);
 static PARSING: PooledWork = PooledWork::awaited("Parsing files", WorkStep::Loading);
 const ENTRIES_CACHED: usize = 1 << 16;
 
