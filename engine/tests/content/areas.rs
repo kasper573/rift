@@ -17,7 +17,9 @@ use engine::core::ground::{
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
 use engine::core::work::NoFrames;
-use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement};
+use engine::systems::area::{
+    self, AreaDef, AreaId, PropDef, PropPlacement, SnapSurfaces, StoodLight,
+};
 use engine::systems::player;
 use serde_json::{Value, json};
 use testkit::{
@@ -228,7 +230,8 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
     let stands = |index: usize| {
         let placed = hill_area.placed_props().nth(index).expect("a placed prop");
         hill_area
-            .snap_surfaces
+            .parts
+            .field::<SnapSurfaces>()
             .stand((on.heights, on.liquid), placed)
     };
     let slope = Vec3::new(-0.5, 1.0, 0.0).normalize();
@@ -300,7 +303,8 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
             .placed_props()
             .map(|placed| {
                 hill_area
-                    .snap_surfaces
+                    .parts
+                    .field::<SnapSurfaces>()
                     .stand((on.heights, on.liquid), placed)
                     .foot
                     .0 as f32
@@ -422,9 +426,10 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
         .load();
     let meadow = area::load(&content, area_id(&content, "meadow"));
     let lit: Vec<(Pos<Meters>, Meters)> = meadow
-        .lights
-        .iter()
-        .map(|light| (light.at, light.height))
+        .parts
+        .every::<StoodLight>()
+        .into_iter()
+        .map(|(_, lit)| (lit.light.at, lit.light.height))
         .collect();
     assert_eq!(
         lit,

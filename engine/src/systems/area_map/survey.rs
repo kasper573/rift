@@ -33,7 +33,7 @@ use crate::core::units::{Degrees, Meters};
 use crate::systems::area::prop::{Footprint, PropDef, StrewClearing, Strewn};
 use crate::systems::area::stand::{GrownProp, NodePaints, Stands, StandsShown};
 use crate::systems::area::terrain::TerrainDef;
-use crate::systems::area::{Area, LaidModule, PropId};
+use crate::systems::area::{Area, LaidModule, PropId, StoodObject};
 use crate::systems::liquid::LiquidDef;
 
 /// Every prop's plan from above, as far as the impostors have come.
@@ -89,9 +89,10 @@ impl Survey {
         plans: &PropPlans,
         coming: &HashSet<PropId>,
     ) -> Survey {
+        let objects = area.parts.every::<StoodObject>().into_iter();
         let placements: Vec<_> = area
             .placed_props()
-            .chain(&area.stood)
+            .chain(objects.map(|(_, object)| &object.placed))
             .filter(|placed| !placed.prop.get(content).footprint.is_none())
             .collect();
         let drawn = |prop: &PropId| !prop.get(content).footprint.is_none();

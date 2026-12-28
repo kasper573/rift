@@ -21,7 +21,9 @@ use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{GroundCell, MeterPos, MeterSize, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use engine::systems::area::prop::{PropDef, PropId};
-use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlacement, Thing};
+use engine::systems::area::{
+    Area, AreaModule, AreaModuleKind, Pictured, PropPlacement, StoodObject, Thing,
+};
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
 use super::camera::{AreaCanvas, WorkedFloor};
@@ -296,7 +298,9 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
         .filter(|key| key.level == 0)
         .flat_map(|key| area.strewn_within(key.rect(size)))
         .collect();
-    for prop in area.placed_props().chain(&area.stood).chain(&scattered) {
+    let objects = area.parts.every::<StoodObject>().into_iter();
+    let objects = objects.map(|(_, object)| &object.placed);
+    for prop in area.placed_props().chain(objects).chain(&scattered) {
         let def = prop.prop.get(&frame.content);
         let ground = def
             .footprint

@@ -1,7 +1,7 @@
 //! Every area as it is laid: each thing where it stands once groups, scatters and buildings are
 //! worked out, the ground its regions take, and what grows and where bodies walk, tile by tile.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -22,7 +22,8 @@ use engine::systems::area::soundscape::SoundOver;
 use engine::systems::area::storey::AreaClimbKind;
 use engine::systems::area::{
     self, Area, AreaBuilding, AreaClimb, AreaDef, AreaId, Flattened, LaidModule, LaidSoundscape,
-    ObjectDef, ObjectShape, PointLightDef, PropPlacement, Resident,
+    ModuleKey, ObjectDef, ObjectShape, PointLightDef, PropPlacement, Resident, SnapSurfaces,
+    StoodLight, StoodObject,
 };
 use engine::systems::population::LivedGround;
 use engine::systems::region::Regions;
@@ -470,6 +471,9 @@ struct Sound {
 impl Laid {
     fn of(content: &Content, id: AreaId, area: &Area, taken: GroundTaken) -> io::Result<Laid> {
         let placed = area::placed(content, id);
+        let places: HashMap<ModuleKey, usize> = (area.parts.nodes().into_iter().zip(0..))
+            .map(|((module, _), place)| (module, place))
+            .collect();
         let overlook = &id.get(content).overlook;
         let standing = standing_props(content, area)?;
         Ok(Laid {
@@ -488,8 +492,8 @@ impl Laid {
                     .map(|liquid| liquid.path(content).to_owned()),
             ),
             kinds: counted(
-                area.prop_kinds
-                    .iter()
+                area.prop_kinds()
+                    .into_iter()
                     .map(|prop| prop.path(content).to_owned()),
             ),
             light: json_of(&area.light)?,
@@ -563,10 +567,14 @@ impl Laid {
                     .collect::<io::Result<Vec<_>>>()?,
             )?,
             lights: named(
-                area.lights
-                    .iter()
-                    .zip(&area.light_origins)
-                    .map(|(light, node)| Ok((place(light.at), Light::of(content, light, node)?)))
+                area.parts
+                    .every::<StoodLight>()
+                    .into_iter()
+                    .map(|(by, lit)| {
+                        let node = &placed[places[&by.node]].origin;
+                        let light = Light::of(content, &lit.light, node)?;
+                        Ok((place(lit.light.at), light))
+                    })
                     .collect::<io::Result<Vec<_>>>()?,
             )?,
             objects: named(
@@ -754,8 +762,8 @@ fn standing_props(content: &Content, area: &Area) -> io::Result<Vec<(PropPlaceme
             _ => {}
         }
     }
-    let stood = area.stood.iter().cloned();
-    standing.extend(stood.map(|prop| (prop, Brought::default())));
+    let objects = area.parts.every::<StoodObject>().into_iter();
+    standing.extend(objects.map(|(_, object)| (object.placed.clone(), Brought::default())));
     Ok(standing)
 }
 
@@ -875,7 +883,10 @@ impl Prop {
     fn of(content: &Content, area: &Area, placed: &PropPlacement, brought: Brought) -> Prop {
         let (stands, storey) = wait_for(|off| {
             let on = area.whole(off);
-            let stands = area.snap_surfaces.stand((on.heights, on.liquid), placed);
+            let stands = area
+                .parts
+                .field::<SnapSurfaces>()
+                .stand((on.heights, on.liquid), placed);
             (stands, on.storey_of(placed))
         });
         let leans = stands.rotation.x != 0.0 || stands.rotation.z != 0.0;
@@ -1134,12 +1145,13 @@ fn stood(content: &Content, id: AreaId, area: &Area) -> io::Result<Vec<Pos<Meter
         LaidModule::Resident(resident) => Some(resident.at),
         _ => None,
     });
+    let lights = area.parts.every::<StoodLight>().into_iter();
     let decks = area.stood_on.decks().map(|deck| &deck.outline);
     let laid = decks.chain(area.stood_on.floors().map(|floor| &floor.outline));
     Ok(standing_props(content, area)?
         .iter()
         .map(|(prop, _)| prop.at)
-        .chain(area.lights.iter().map(|light| light.at))
+        .chain(lights.map(|(_, lit)| lit.light.at))
         .chain(area::objects(placed).map(|(_, object)| object.shape.center()))
         .chain(residents)
         .chain(area.built.stood().map(|(_, piece)| piece.at))

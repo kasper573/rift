@@ -93,7 +93,7 @@ use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{
     self, AreaBuilding, AreaDef, AreaId, AreaModule, AreaModuleKind, InHand, LaidModule, Picture,
-    Pictured, Thing, Weather,
+    Pictured, SnapSurfaces, Thing, Weather,
 };
 use engine::systems::npc::{NpcDef, NpcId, absence};
 use engine::systems::population::{Population, SpawnShare, Spawns};
@@ -777,8 +777,7 @@ fn overlay_lights_over(painter: &egui::Painter, frame: &AreaFrame) {
     let stroke = egui::Stroke::new(2.0, ui::theme::DANGER);
     ui::paint::dashed_line(painter, &outline, stroke, 8.0, 5.0);
     for &light in &block.lights {
-        let at = frame.canvas.to_screen(frame.area().lights[light].at);
-        painter.circle_stroke(at, 9.0, stroke);
+        painter.circle_stroke(frame.canvas.to_screen(light), 9.0, stroke);
     }
     let top = outline
         .iter()
@@ -1463,7 +1462,8 @@ fn stand_spot(
     let stand = |npc, at, facing, pose| standing(frame, npc, at, facing, pose);
     let stand_prop = |placed: PropPlacement| Ghost {
         prop: placed.prop,
-        place: (area.snap_surfaces).stand((area.heights.at_hand(), area.liquid.at_hand()), &placed),
+        place: (area.parts.field::<SnapSurfaces>())
+            .stand((area.heights.at_hand(), area.liquid.at_hand()), &placed),
     };
     let rig = |standing: Option<Standing>| {
         standing.map_or(CastMade::Nothing, |standing| {

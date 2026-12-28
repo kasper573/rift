@@ -5,7 +5,7 @@ use engine::core::math::Pos;
 use engine::core::units::{GroundCell, MeterSize, Meters};
 use engine::core::work::{NoFrames, wait_for};
 use engine::systems::area::automatic::AutomaticPiece;
-use engine::systems::area::{self, Area, AreaDef, LaidModule};
+use engine::systems::area::{self, Area, AreaDef, LaidModule, SnapSurfaces};
 use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, POND, TURF, box_footprint, box_glb, path};
 
@@ -192,7 +192,8 @@ fn a_slab_is_stood_on_over_whatever_lies_under_it() {
     let waits = NoFrames::default();
     let on = yard.whole(waits.off());
     assert_eq!(
-        yard.snap_surfaces
+        yard.parts
+            .field::<SnapSurfaces>()
             .stand((on.heights, on.liquid), stood)
             .foot
             .0,

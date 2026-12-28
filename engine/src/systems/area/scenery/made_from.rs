@@ -88,7 +88,6 @@ impl<'a> SceneryParts<'a> {
             regions: _,
             fogs: _,
             soundscapes: _,
-            stood: _,
             stands,
             grown_lately: _,
             strew_clearing,

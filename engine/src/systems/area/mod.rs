@@ -102,6 +102,7 @@ pub use standing::{
     npcs, objects, placed, residences, shared, stale, standing_again, warping_objects, work_since,
 };
 use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing, warping_among};
+pub use stood_things::{LitFrom, StoodLight, StoodObject};
 pub use storey::{AreaBuilding, AreaClimb, ReachEnd, Storeys};
 pub use terrain::{TerrainDef, TerrainId};
 pub use thing::{StandsOn, Thing};

@@ -10,12 +10,13 @@ use super::prop::MAX_PROPS;
 use super::recheck::Rechecked;
 use super::shaped::AreaBefore;
 use super::standing::Area;
-use super::{AreaId, Flattened, LaidModule, recheck};
+use super::{AreaId, Flattened, LaidModule, ModuleKey, StoodLight, recheck};
 use crate::core::content::{Content, FileHashes, RowCheck};
 use crate::core::derived;
 use crate::core::derived::DerivedKey;
 use crate::core::ground::{GroundSize, TILE_SIDE};
 use crate::core::math::{Pos, Rect, Size};
+use crate::core::parts::PartsChange;
 use crate::core::units::{GROUND_ORIGIN, Meters};
 
 /// Whether the props and lights `modules` stand in `area` keep within their budgets, every block
@@ -99,10 +100,15 @@ fn count_budgets(
         };
         refuse(placed, over, "props", MAX_PROPS);
     }
-    for (light, &by) in area.lights.iter().zip(&area.lit_by) {
+    let places: HashMap<ModuleKey, usize> = (area.parts.nodes().into_iter().zip(0..))
+        .map(|((module, _), place)| (module, place))
+        .collect();
+    let mut lights = area.parts.every::<StoodLight>();
+    lights.sort_by_key(|(_, lit)| lit.from);
+    for (by, lit_by) in lights {
         refuse(
-            &modules[by as usize],
-            lit.add(light.at),
+            &modules[places[&by.node]],
+            lit.add(lit_by.light.at),
             "lights",
             MAX_LIGHTS,
         );
@@ -183,10 +189,10 @@ impl BudgetCounts {
         };
         let mut shifts: Vec<(Counted, Pos<Meters>, bool)> = Vec::new();
         let apart = [
-            (&gone, before.modules, (before.area, was), false),
-            (&come, modules, (area, now), true),
+            (&gone, before.modules, was, false),
+            (&come, modules, now, true),
         ];
-        for (places, modules, (area, clearing), more) in apart {
+        for (places, modules, clearing, more) in apart {
             for placed in places.iter().map(|&place| &modules[place]) {
                 match &placed.module {
                     LaidModule::Prop(prop) => shifts.push((Counted::Prop, prop.at, more)),
@@ -198,9 +204,13 @@ impl BudgetCounts {
                     _ => {}
                 }
             }
-            let brought = (area.lights.iter().zip(&area.lit_by))
-                .filter(|(_, by)| places.contains(&(**by as usize)));
-            shifts.extend(brought.map(|(light, _)| (Counted::Light, light.at, more)));
+        }
+        let change = PartsChange::between(Some(&before.area.parts), &area.parts);
+        for (lights, more) in [
+            (change.went::<StoodLight>(), false),
+            (change.came::<StoodLight>(), true),
+        ] {
+            shifts.extend((lights.iter()).map(|(_, lit)| (Counted::Light, lit.light.at, more)));
         }
         let mut stretches = ground.to_vec();
         if !scene.is_empty() {
@@ -310,8 +320,8 @@ pub const BUDGET_BLOCK: u32 = 8;
 pub struct BlockLights {
     /// The ground the block covers.
     pub ground: Rect<Meters>,
-    /// Each light on it, by its place among the area's lights.
-    pub lights: Vec<usize>,
+    /// Where each light on it stands.
+    pub lights: Vec<Pos<Meters>>,
     pub most: usize,
 }
 
@@ -327,11 +337,12 @@ impl Area {
     pub fn lights_on_block(&self, at: Pos<Meters>) -> BlockLights {
         let size = self.ground_size();
         let block = BlockBudget::block_at(size, at);
+        let ground = BlockBudget::ground_of(size, block);
+        let lights = self.parts.near::<StoodLight>(ground).into_iter();
         BlockLights {
-            ground: BlockBudget::ground_of(size, block),
-            lights: (self.lights.iter().enumerate())
-                .filter(|(_, light)| BlockBudget::block_at(size, light.at) == block)
-                .map(|(index, _)| index)
+            ground,
+            lights: (lights.map(|(_, lit)| lit.light.at))
+                .filter(|&at| BlockBudget::block_at(size, at) == block)
                 .collect(),
             most: BlockBudget::most(MAX_LIGHTS),
         }

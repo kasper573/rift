@@ -17,7 +17,7 @@ use super::prop::PropId;
 use super::scenery::expand::SceneryChunk;
 use super::soundscape;
 use super::weather::{Courses, FallSound, ServerSky, ThunderHeard};
-use super::{Area, AreaId, LaidModule, Rainfall, Snowfall, Weather, WeatherRegion};
+use super::{Area, AreaId, LaidModule, Rainfall, SnapSurfaces, Snowfall, Weather, WeatherRegion};
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{self, PlaySfx, SfxPlace};
 use crate::core::audio::soundscape::{
@@ -608,9 +608,9 @@ const SHELTER_CHUNKS: usize = 1024;
 impl Shelters {
     fn of(content: &Content, area: &Arc<Area>) -> Shelters {
         let kinds: HashMap<PropId, ShelterModel> = area
-            .prop_kinds
-            .iter()
-            .filter_map(|&prop| {
+            .prop_kinds()
+            .into_iter()
+            .filter_map(|prop| {
                 let def = prop.get(content);
                 if !def.shelter {
                     return None;
@@ -709,7 +709,10 @@ impl Shelters {
             .filter_map(|placed| {
                 let model = self.kinds.get(&placed.prop)?;
                 Some(Sheltering {
-                    stance: area.snap_surfaces.stand((on.heights, on.liquid), &placed),
+                    stance: area
+                        .parts
+                        .field::<SnapSurfaces>()
+                        .stand((on.heights, on.liquid), &placed),
                     low: model.low,
                     high: model.high,
                     top: model.top.clone(),

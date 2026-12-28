@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::group::Flattened;
 use super::scenery::expand::SceneryChunk;
-use super::stood_things::TakenGround;
+use super::stood_things::{StoodObject, TakenGround};
 use super::{Area, AreaDef, Areas, UnderLaid, standing};
 use crate::core::content::{BuiltOfRows, Content, pieces_of};
 use crate::core::math::{Pos, Rect};
@@ -77,7 +77,6 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         regions,
         fogs,
         soundscapes,
-        stood,
         // Told by what they grow.
         stands: _,
         // What was grown lately, of what is told as grown.
@@ -173,6 +172,9 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
     let footprints: Vec<_> = (parts.every::<TakenGround>().iter())
         .map(|(_, taken)| &taken.0)
         .collect();
+    let objects: Vec<_> = (parts.every::<StoodObject>().iter())
+        .map(|(_, object)| &object.placed)
+        .collect();
     let modules: BTreeMap<_, _> = modules_by_chunk.iter().collect();
     let steps = (underfoot, wading, deck_steps);
     // The area holds them by their ids, which each load hands out as it reads.
@@ -196,7 +198,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         ("regions", format!("{regions:?}")),
         ("fogs", format!("{fogs:?}")),
         ("sounds", format!("{soundscapes:?}")),
-        ("stood", format!("{stood:?}")),
+        ("stood", format!("{objects:?}")),
         ("clearing", strew_clearing.told()),
         ("rested on", snap_surfaces.told()),
         ("props", format!("{props:?}")),

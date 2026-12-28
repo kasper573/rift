@@ -396,9 +396,6 @@ pub struct Area {
     pub fogs: Vec<LaidFog>,
     /// The sounds its places carry, each over its place's ground.
     pub soundscapes: Vec<LaidSoundscape>,
-    /// The props the area's objects stand as: each one's look where it stands, keeping the ground
-    /// under it as a placed prop does.
-    pub stood: Vec<PropPlacement>,
     /// What its terrains grow wherever they paint the ground, a chunk at a time as it is looked at.
     pub stands: Stands,
     /// What its stands grow on its ground in the chunks asked about lately.

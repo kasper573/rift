@@ -19,7 +19,9 @@ use crate::systems::actor::stance::{self, StanceId};
 use crate::systems::actor::{BodyDef, BodyId};
 use crate::systems::area::Place;
 use crate::systems::area::terrain::TerrainId;
-use crate::systems::area::{self, AreaDef, AreaId, AreaReads, LaidModule, PropId, PropPlacement};
+use crate::systems::area::{
+    self, AreaDef, AreaId, AreaReads, LaidModule, PropId, PropPlacement, SnapSurfaces, StoodLight,
+};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
 use crate::systems::interface::InterfaceIcon;
@@ -730,6 +732,7 @@ fn area_of(content: &Content, id: AreaId, off: &OffFrame) -> ProbeArea {
             bounds: shaped.bounds(region),
         })
         .collect();
+    let lights = area.parts.every::<StoodLight>().into_iter();
     ProbeArea {
         area: id,
         name: id.get(content).name.to_string(),
@@ -738,7 +741,7 @@ fn area_of(content: &Content, id: AreaId, off: &OffFrame) -> ProbeArea {
         spawners,
         objects,
         props,
-        lights: area.lights.iter().map(|light| light.at).collect(),
+        lights: lights.map(|(_, lit)| lit.light.at).collect(),
         instance: id.get(content).private.clone(),
         regions,
     }
@@ -848,7 +851,7 @@ fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {
 
 /// How far over the ground under its middle `placed`'s foot stands in `area`.
 fn over_ground(on: AreaReads<'_>, placed: &PropPlacement) -> Meters {
-    let foot = (on.area().snap_surfaces)
+    let foot = (on.area().parts.field::<SnapSurfaces>())
         .stand((on.heights, on.liquid), placed)
         .foot;
     Meters(foot.0 - on.heights.height_at(placed.at).0)

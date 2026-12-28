@@ -16,7 +16,7 @@ use crate::core::content::Content;
 use crate::core::derived::{self, DerivedKey};
 use crate::core::render::world::gpu::impostor::PlanFromAbove;
 use crate::systems::area::scenery::{PropKindAsked, PropKinds};
-use crate::systems::area::{self, AreaId, PropId};
+use crate::systems::area::{self, AreaId, PropId, StoodObject};
 
 /// What a picture of a square was drawn from: the files of everything it shows, its square, the
 /// map detail and the style the maps are drawn in.
@@ -145,10 +145,10 @@ fn drawn_props(content: &Content, area: AreaId) -> Vec<PropId> {
     let mut props: Vec<PropId> = area::loaded(content, area)
         .into_iter()
         .flat_map(|area| {
-            area.prop_kinds
-                .iter()
-                .copied()
-                .chain(area.stood.iter().map(|placed| placed.prop))
+            let objects = area.parts.every::<StoodObject>().into_iter();
+            let mut kinds = area.prop_kinds();
+            kinds.extend(objects.map(|(_, object)| object.placed.prop));
+            kinds
         })
         .filter(|prop| !prop.get(content).footprint.is_none())
         .collect();

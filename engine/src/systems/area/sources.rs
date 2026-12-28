@@ -433,7 +433,6 @@ pub(super) fn build_area(
         }),
         carvings: Arc::new(carvings),
         strewn_reach: Meters(strewn_reach),
-        stood,
         stands,
         grown_lately: Arc::default(),
         strew_clearing,

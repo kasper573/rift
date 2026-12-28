@@ -16,7 +16,7 @@ use crate::core::carve::Opening;
 use crate::core::content::FileHashes;
 use crate::core::ground::{GroundGrid, GroundValue, Heightfield, LiquidSurface, StoodOn};
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::parts::{Asking, Laying, SceneField, ScenePart, SceneSetting};
+use crate::core::parts::{Asking, Laying, PartTally, SceneField, ScenePart, SceneSetting};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Meters, Storey};
 use crate::systems::build::{DoorLeaf, LaidFault, LaidProp, StoodBuilding};
@@ -339,11 +339,24 @@ impl ScenePart<AreaModules> for Source {
             _ => Vec::new(),
         }
     }
+
+    fn tally(&self, tally: &mut PartTally) {
+        match &self.stands {
+            SourceStands::Prop(placed) => tally.add(placed.prop),
+            SourceStands::Module(module) => {
+                if let LaidModule::Strewn(strewn) = &module.stands.module {
+                    for &prop in &strewn.scatter.props {
+                        tally.add(prop);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The prop an object of the scene stands as, which keeps the ground under it as a placed one does.
 #[derive(PartialEq)]
-pub(super) struct StoodObject {
+pub struct StoodObject {
     pub placed: PropPlacement,
     light: Option<PropLight>,
 }
@@ -376,14 +389,14 @@ fn own_props<'a>(
 
 /// A light standing in the area.
 #[derive(PartialEq)]
-pub(super) struct StoodLight {
+pub struct StoodLight {
     pub light: PointLightDef,
     pub from: LitFrom,
 }
 
 /// What a light comes from. An area's lights are told the scene's own first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum LitFrom {
+pub enum LitFrom {
     Scene,
     Prop,
     Object,

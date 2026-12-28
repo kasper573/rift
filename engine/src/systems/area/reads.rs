@@ -1,13 +1,18 @@
 //! What lies and what is stood on at a place of an area, read by one of the doors to its ground:
 //! at hand on a frame, whole off it.
 
+use std::collections::BTreeSet;
+
 use bevy_ecs::world::World;
 use bevy_math::{Vec3, Vec3Swizzles};
 
 use super::area_def::REGION_READS;
 use super::sky::SkyOver;
 use super::standing::{Area, LiquidLying};
-use super::{ClimateRegion, PropPlacement, ReachEnd, RegionClimate, WeatherRegion, rain, walk};
+use super::{
+    ClimateRegion, PropId, PropPlacement, ReachEnd, RegionClimate, SnapSurfaces, WeatherRegion,
+    rain, walk,
+};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::geometry::inside_outline;
@@ -48,6 +53,12 @@ impl Area {
             heights: self.heights.whole(off),
             liquid: self.liquid.whole(off),
         }
+    }
+
+    /// Every prop the area's placed props, scatters and stands may stand, once each and in order.
+    pub fn prop_kinds(&self) -> BTreeSet<PropId> {
+        let brought = self.parts.summed::<PropId>().copied();
+        brought.chain(self.stands.kinds()).collect()
     }
 
     /// Whether reads at hand of its ground found any missing that nobody has worked out yet.
@@ -279,7 +290,8 @@ impl<'a> AreaReads<'a> {
                 let model = obstacle.placed.prop.get(content).info(content)?;
                 let stands = self
                     .area
-                    .snap_surfaces
+                    .parts
+                    .field::<SnapSurfaces>()
                     .stand((self.heights, self.liquid), &obstacle.placed);
                 let local = stands.into_model(at, stands.foot).xz();
                 let height = model.top.over(local)?;
