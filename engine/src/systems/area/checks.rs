@@ -4,7 +4,7 @@ use super::reached::{describe_point, walk_reach};
 use super::recheck::Rechecked;
 use super::said::warps;
 use super::shaped::Ground;
-use super::standing::{Area, module_keys};
+use super::standing::{Area, module_index};
 use super::{AreaId, AreaReads, Flattened, LaidModule, ObjectDef, ObjectShape, WalkQuestion, walk};
 use crate::core::content::{Content, ContentProblem, Loading, RowCheck, fields_file};
 use crate::core::ground::{GroundSize, MAX_TERRAINS, TileKey};
@@ -210,9 +210,8 @@ pub(super) fn check_placed(
 
 /// Where the scene of `area` lays its warp that goes by `key`.
 fn warp_pointer(content: &Content, area: AreaId, modules: &[Flattened], key: ModuleKey) -> String {
-    let mut keyed = module_keys(content, area).iter().zip(modules);
-    let module = keyed.find(|(of, _)| **of == key);
-    module.map_or_else(String::new, |(_, module)| module_pointer(module, ""))
+    let module = module_index(content, area, key).and_then(|index| modules.get(index));
+    module.map_or_else(String::new, |module| module_pointer(module, ""))
 }
 
 /// What the scene could not lay on the area's ground, each told at the module that lays it.

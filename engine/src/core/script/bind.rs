@@ -47,7 +47,7 @@ impl OwnerRow {
     }
 
     /// What it is, by the path of its file in `content`.
-    pub(super) fn told(&self, content: &Content) -> String {
+    pub fn told(&self, content: &Content) -> String {
         let table = content.table_named(self.table);
         let path = table.and_then(|table| table.files().path(self.row));
         let object =
@@ -187,7 +187,7 @@ impl BoundBehaviour {
 /// What was compiled so far as the game loads, and what refused to compile.
 #[derive(Default)]
 pub struct Bind {
-    all: ByOwner<Arc<Procedure>>,
+    all: Scripts,
     lowered: ByOwner<Arc<Lowered>>,
     conditions: AskedOfOwners,
     refused: Vec<(ScriptSite, ContentProblem)>,
@@ -358,7 +358,7 @@ impl Bind {
             return Bind::default();
         };
         let mut bind = Bind {
-            all: content.built::<Scripts>().0.clone(),
+            all: content.built::<Scripts>().clone(),
             lowered: content.built::<LoweredOwners>().0.clone(),
             conditions: content.built::<Conditions>().0.clone(),
             refused: Vec::new(),
@@ -380,9 +380,7 @@ impl Bind {
         };
         let (from, to) = (first(row), first(row + 1));
         let owners = self.lowered.range(from..to).map(|(owner, _)| *owner);
-        let owners: BTreeSet<OwnerRow> = owners
-            .chain(self.all.range(from..to).map(|(owner, _)| *owner))
-            .collect();
+        let owners: BTreeSet<OwnerRow> = owners.chain(self.all.owners_among(from..to)).collect();
         for owner in owners {
             self.forget(owner);
         }
@@ -394,7 +392,7 @@ impl Bind {
     }
 
     pub fn forget(&mut self, owner: OwnerRow) {
-        self.all.remove(&owner);
+        self.all.forget(owner);
         self.lowered.remove(&owner);
     }
 
@@ -508,7 +506,7 @@ impl Bind {
             procedures.extend(does.procedures.iter().cloned());
             lowered.extend(does.lowered.iter().cloned());
         }
-        self.all.insert(row, procedures);
+        self.all.keep(row, procedures);
         self.keep_lowered(row, lowered);
     }
 
@@ -549,7 +547,7 @@ impl Bind {
     ) {
         match compile_nodes(content, row, label, nodes) {
             Ok(procedure) => {
-                self.all.insert(row, vec![procedure]);
+                self.all.keep(row, vec![procedure]);
             }
             Err(error) => self.refused.push(error_in_nodes(&site, error)),
         }
@@ -557,7 +555,7 @@ impl Bind {
 
     /// What was compiled for `row` so far.
     pub fn of(&self, row: OwnerRow) -> &[Arc<Procedure>] {
-        self.all.get(&row).map_or(&[][..], Vec::as_slice)
+        self.all.of(row)
     }
 
     /// Binds what every thing of the kind `Row` does.
@@ -628,7 +626,7 @@ fn build_all(loading: &mut Loading) {
         let pointer = site.pointer(&content);
         loading.thing_error(site.file, &pointer, problem);
     }
-    loading.built(Scripts(bind.all));
+    loading.built(bind.all);
     loading.built(LoweredOwners(bind.lowered));
     loading.built(Conditions(bind.conditions));
 }

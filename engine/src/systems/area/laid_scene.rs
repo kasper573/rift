@@ -93,6 +93,14 @@ impl LaidScene {
         (errors, refused)
     }
 
+    /// The place among its modules of the one that goes by `key`, while its node lays it.
+    pub fn index_of(&self, key: ModuleKey) -> Option<usize> {
+        let place = |key: ModuleKey| (self.laid.rank(key.node), key.nth);
+        // The modules are in the order of their nodes' ranks.
+        let found = (self.keys).binary_search_by_key(&place(key), |other| place(*other));
+        found.ok().filter(|index| self.keys[*index] == key)
+    }
+
     /// What laying it again cost each kind of what a node lays.
     pub fn work(&self) -> &BTreeMap<&'static str, KindWork> {
         self.laid.work()

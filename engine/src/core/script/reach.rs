@@ -1,4 +1,4 @@
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::fmt::Debug;
 use std::sync::Arc;
 
@@ -25,6 +25,12 @@ impl Reach {
 
     pub fn is<R: ReachDef>(&self) -> bool {
         self.downcast_ref::<R>().is_some()
+    }
+
+    /// The type of what it reaches.
+    pub(super) fn kind(&self) -> TypeId {
+        let held: &dyn Any = &*self.0;
+        held.type_id()
     }
 
     pub fn downcast_ref<R: ReachDef>(&self) -> Option<&R> {

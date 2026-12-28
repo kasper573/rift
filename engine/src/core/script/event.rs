@@ -59,7 +59,7 @@ impl ScriptEvent {
 
 /// Which sort of event an event is, whatever its fields say.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EventKind(TypeId);
+pub struct EventKind(pub(super) TypeId);
 
 impl EventKind {
     pub fn of<E: EventDef>() -> EventKind {

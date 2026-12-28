@@ -251,6 +251,11 @@ pub fn module_keys(content: &Content, area: AreaId) -> &[ModuleKey] {
     laid.map_or(&[], |laid| &laid.keys)
 }
 
+/// The place among the modules [`laid`] gives of the one that goes by `key`.
+pub fn module_index(content: &Content, area: AreaId, key: ModuleKey) -> Option<usize> {
+    standing(content, area)?.laid.as_ref()?.index_of(key)
+}
+
 /// What the scene of `area` lays, standing on its ground, as it last stood: each at its place in
 /// the area [`loaded`] gives.
 pub fn placed(content: &Content, area: AreaId) -> &[Flattened] {

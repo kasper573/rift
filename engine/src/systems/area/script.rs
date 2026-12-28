@@ -1,9 +1,11 @@
 //! How areas and their objects own scripts, and what scripts may do with
 //! places.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
+use imbl::OrdMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +15,9 @@ use super::query;
 use super::recheck::AreasRechecked;
 use super::scene::scene_file;
 use super::{AreaDef, AreaId, AreaObject, Flattened, ModuleKey, SceneNodeKey};
-use crate::core::content::{Content, ContentFile, ContentProblem, Loading, SchemaMark};
+use crate::core::content::{
+    BuiltOfRows, Content, ContentFile, ContentProblem, Loading, SchemaMark,
+};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::script::{DialogueCamera, Stands};
 use crate::core::script::{
@@ -256,6 +260,108 @@ pub fn spawn_area(world: &mut World) {
     });
 }
 
+/// A place a script may send someone to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SentTo {
+    pub by: OwnerRow,
+    /// What the script is called, and what it does to send them there.
+    pub label: String,
+    pub does: &'static str,
+    pub at: StoreyPos,
+}
+
+/// Every place the game's scripts may send someone to, by the area it is in and the owner that does.
+#[derive(Clone, Default)]
+pub(super) struct PlacesSentTo(OrdMap<AreaId, OrdMap<OwnerRow, Arc<[SentTo]>>>);
+
+impl BuiltOfRows for PlacesSentTo {
+    fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
+        let areas = content.ids::<AreaDef>().map(|area| {
+            let sent = sent_among(self, content, area).into_iter();
+            let sent = sent.map(|sent| format!("{} {} {:?}", sent.label, sent.does, sent.at));
+            let sent: Vec<String> = sent.collect();
+            (area.path(content).to_owned(), sent.join(", "))
+        });
+        areas.collect()
+    }
+}
+
+/// Finds the places scripts may send someone to, anew only of the scripts that are otherwise than in
+/// what the content follows.
+pub fn find_places(loading: &mut Loading) {
+    let content = loading.content();
+    let scripts = content.built::<Scripts>();
+    let nothing = Scripts::default();
+    let followed = loading.followed();
+    let was = followed.and_then(|was| Some((was.try_built::<PlacesSentTo>()?, was.try_built()?)));
+    let (mut places, was) = match was {
+        Some((places, scripts)) => (places.clone(), scripts),
+        None => (PlacesSentTo::default(), &nothing),
+    };
+    let otherwise = scripts.otherwise(was);
+    for &owner in &otherwise {
+        for (area, _) in sent_by(was, owner) {
+            if let Some(owners) = places.0.get_mut(&area) {
+                owners.remove(&owner);
+                if owners.is_empty() {
+                    places.0.remove(&area);
+                }
+            }
+        }
+    }
+    for owner in otherwise {
+        for (area, sent) in sent_by(scripts, owner) {
+            places.0.entry(area).or_default().insert(owner, sent.into());
+        }
+    }
+    loading.built(places);
+}
+
+/// Every place in `area` a script may send someone to, in an order that holds whatever the ids.
+pub fn sent_to(content: &Content, area: AreaId) -> Arc<[SentTo]> {
+    let places = content.try_built::<PlacesSentTo>();
+    let sent = places.map_or_else(Vec::new, |places| sent_among(places, content, area));
+    sent.into()
+}
+
+fn sent_among(places: &PlacesSentTo, content: &Content, area: AreaId) -> Vec<SentTo> {
+    let owners = places.0.get(&area).into_iter().flatten();
+    let mut sent: Vec<(String, &SentTo)> = owners
+        .flat_map(|(owner, sent)| {
+            let told = owner.told(content);
+            sent.iter().map(move |sent| (told.clone(), sent))
+        })
+        .collect();
+    // Of one owner they stay as its script comes to them.
+    sent.sort_by(|(a, _), (b, _)| a.cmp(b));
+    sent.into_iter().map(|(_, sent)| sent.clone()).collect()
+}
+
+/// Where the scripts of `owner` may send someone, by the area.
+fn sent_by(scripts: &Scripts, owner: OwnerRow) -> BTreeMap<AreaId, Vec<SentTo>> {
+    let may_do = scripts.may_do(owner);
+    let label = scripts.of(owner).first();
+    let label = label.map_or_else(String::new, |procedure| procedure.label.clone());
+    let warps = may_do.reaching::<Warps>();
+    let warps = warps.map(|warps| ("warps to", warps.0));
+    let instances = may_do.reaching::<EntersInstance>().flat_map(|enters| {
+        [
+            ("enters an instance at", enters.to),
+            ("returns to", enters.return_to),
+        ]
+    });
+    let mut sent: BTreeMap<AreaId, Vec<SentTo>> = BTreeMap::new();
+    for (does, place) in warps.chain(instances) {
+        sent.entry(place.area).or_default().push(SentTo {
+            by: owner,
+            label: label.clone(),
+            does,
+            at: place.stands(),
+        });
+    }
+    sent
+}
+
 /// Checks that every place a script may send someone to is somewhere they can stand: each place
 /// the earlier thorough load passed only where its area differs within reach of it.
 pub fn check_places(loading: &mut Loading) {
@@ -264,44 +370,23 @@ pub fn check_places(loading: &mut Loading) {
     }
     let content = loading.content();
     let passed = PlacesPassed::of(loading, &content);
-    let scripts = content.built::<Scripts>();
-    let mut places = Vec::new();
-    for reached in scripts.reaching::<Warps>() {
-        places.push((reached.row, reached.label, "warps to", reached.reach.0));
-    }
-    for reached in scripts.reaching::<EntersInstance>() {
-        places.push((
-            reached.row,
-            reached.label,
-            "enters an instance at",
-            reached.reach.to,
-        ));
-        places.push((
-            reached.row,
-            reached.label,
-            "returns to",
-            reached.reach.return_to,
-        ));
-    }
-    for (row, label, does, place) in places {
-        if !passed
-            .as_ref()
-            .is_some_and(|passed| passed.holds(&content, place))
-        {
-            report(loading, &content, (row, label), does, place);
+    for area in content.ids::<AreaDef>() {
+        for sent in sent_to(&content, area).iter() {
+            let place = Place::on(area, sent.at);
+            let has_passed = passed.as_ref();
+            if !has_passed.is_some_and(|passed| passed.holds(&content, place)) {
+                report(loading, &content, sent, place);
+            }
         }
     }
 }
 
-fn report(
-    loading: &mut Loading,
-    content: &Content,
-    (row, label): (OwnerRow, &str),
-    does: &str,
-    place: Place,
-) {
+fn report(loading: &mut Loading, content: &Content, sent: &SentTo, place: Place) {
+    let SentTo {
+        by, label, does, ..
+    } = sent;
     if let Err(problem) = super::check_place(content, place) {
-        let site = owner_site(content, row);
+        let site = owner_site(content, *by);
         loading.json_error(
             &site.file,
             &site.pointer(content),
@@ -325,20 +410,14 @@ impl PlacesPassed {
     fn of(loading: &Loading, content: &Content) -> Option<PlacesPassed> {
         let earlier = loading.passed_earlier()?;
         content.try_built::<AreasRechecked>()?;
-        let scripts = earlier.try_built::<Scripts>()?;
-        let warps = scripts
-            .reaching::<Warps>()
-            .into_iter()
-            .map(|reached| reached.reach.0);
-        let instances = scripts
-            .reaching::<EntersInstance>()
-            .into_iter()
-            .flat_map(|reached| [reached.reach.to, reached.reach.return_to]);
+        let places = earlier.ids::<AreaDef>().flat_map(|area| {
+            let sent = sent_to(earlier, area);
+            let sent = sent.iter().map(|sent| Place::on(area, sent.at));
+            sent.map(|place| written(earlier, place))
+                .collect::<Vec<_>>()
+        });
         Some(PlacesPassed {
-            places: warps
-                .chain(instances)
-                .map(|place| written(earlier, place))
-                .collect(),
+            places: places.collect(),
         })
     }
 
@@ -377,9 +456,7 @@ fn area_site(content: &Content, row: OwnerRow) -> ScriptSite {
 /// The module that `row` stands for where it is a thing its area lays, and its place among them.
 pub fn owned(content: &Content, row: OwnerRow) -> Option<(usize, &Flattened)> {
     let key = ModuleKey::of_laid(row.object?);
-    let index = super::module_keys(content, row.id())
-        .iter()
-        .position(|known| *known == key)?;
+    let index = super::module_index(content, row.id(), key)?;
     Some((index, super::laid(content, row.id()).get(index)?))
 }
 

@@ -93,7 +93,9 @@ pub use reached::{IslandSite, check_islands, check_place, sixteenth, standable};
 pub use reads::AreaReads;
 pub use said::{warps, warps_at};
 pub use scene::SceneNode;
-pub use script::{AREA_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps, owned};
+pub use script::{
+    AREA_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, SentTo, Started, Warps, owned, sent_to,
+};
 pub(super) use shaped::Ground;
 pub use shaped::PlayedGround;
 pub(crate) use shaped::tile_alike;
@@ -103,8 +105,8 @@ pub use snap::SnapSurfaces;
 pub use soundscape::{LaidSoundscape, SoundLoop, SoundingProp};
 pub use standing::{
     Area, AreaWork, Areas, LiquidLying, Obstacle, behind, is_behind, laid, load, loaded,
-    module_keys, modules, npcs, objects, placed, residences, shared, stale, standing_again,
-    work_since,
+    module_index, module_keys, modules, npcs, objects, placed, residences, shared, stale,
+    standing_again, work_since,
 };
 use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing};
 pub use stood_things::{LitFrom, PropSource, StoodLight, StoodObject};
@@ -165,6 +167,7 @@ pub fn content(registry: &mut ContentRegistry) {
         })
         .builds_apart(LoadStep::Expand, flatten_all, stand_again)
         .builds_apart(LoadStep::Assemble, build_all, follow_skies)
+        .builds(LoadStep::Assemble, script::find_places)
         .judges(LoadStep::Across, check_inside)
         .judges(LoadStep::Settings, character_select::check_all)
         .judges(LoadStep::Settings, fog::check_all);

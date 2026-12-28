@@ -1,12 +1,15 @@
 use super::PlaceDef;
 use super::bind::written;
 use crate::core::script::EventDef;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::any::TypeId;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::RangeBounds;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy_ecs::prelude::*;
-use imbl::OrdMap;
+use imbl::ordmap::DiffItem;
+use imbl::{OrdMap, OrdSet};
 
 use super::dialogue::{DialogueNode, MAX_CHOICES, MAX_LINES, check_reveals_unique};
 use super::expr::{self, Expr};
@@ -94,8 +97,14 @@ pub struct Answered<'s, E> {
     pub event: &'s E,
 }
 
+/// What everything that does something does. A copy shares all of it, and one changed all but what was
+/// changed.
 #[derive(Resource, Clone, Default)]
-pub struct Scripts(pub(super) ByOwner<Arc<Procedure>>);
+pub struct Scripts {
+    all: ByOwner<Arc<Procedure>>,
+    /// The owners whose scripts may have a reach, or answer an event, of each type.
+    by_kind: OrdMap<TypeId, OrdSet<OwnerRow>>,
+}
 
 /// What each owner has. A copy shares all of it, and one changed all but what was changed.
 pub(super) type ByOwner<T> = OrdMap<OwnerRow, Vec<T>>;
@@ -103,7 +112,7 @@ pub(super) type ByOwner<T> = OrdMap<OwnerRow, Vec<T>>;
 impl BuiltOfRows for Scripts {
     fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
         let does = self
-            .0
+            .all
             .iter()
             .filter(|(_, procedures)| !procedures.is_empty());
         let owners = does.map(|(owner, procedures)| {
@@ -167,7 +176,7 @@ impl Procedure {
 
 impl Scripts {
     pub fn of(&self, owner: OwnerRow) -> &[Arc<Procedure>] {
-        self.0.get(&owner).map_or(&[], Vec::as_slice)
+        self.all.get(&owner).map_or(&[], Vec::as_slice)
     }
 
     pub fn may_do(&self, owner: OwnerRow) -> MayDo {
@@ -175,53 +184,95 @@ impl Scripts {
     }
 
     pub fn owners(&self) -> impl Iterator<Item = (&OwnerRow, &Vec<Arc<Procedure>>)> {
-        self.0.iter()
+        self.all.iter()
+    }
+
+    pub(super) fn owners_among(
+        &self,
+        owners: impl RangeBounds<OwnerRow>,
+    ) -> impl Iterator<Item = OwnerRow> {
+        self.all.range(owners).map(|(owner, _)| *owner)
+    }
+
+    /// Has `owner` do what `procedures` say, and nothing else.
+    pub(super) fn keep(&mut self, owner: OwnerRow, procedures: Vec<Arc<Procedure>>) {
+        self.forget(owner);
+        for kind in kinds_of(&procedures) {
+            self.by_kind.entry(kind).or_default().insert(owner);
+        }
+        self.all.insert(owner, procedures);
+    }
+
+    pub(super) fn forget(&mut self, owner: OwnerRow) {
+        let went = self.all.remove(&owner);
+        for kind in went.iter().flat_map(|went| kinds_of(went)) {
+            if let Some(owners) = self.by_kind.get_mut(&kind) {
+                owners.remove(&owner);
+            }
+        }
+    }
+
+    /// The owners that do otherwise here than in `was`, those only one of the two has among them.
+    pub fn otherwise(&self, was: &Scripts) -> Vec<OwnerRow> {
+        let differing = was.all.diff(&self.all).map(|differs| match differs {
+            DiffItem::Add(owner, _) | DiffItem::Remove(owner, _) => *owner,
+            DiffItem::Update {
+                new: (owner, _), ..
+            } => *owner,
+        });
+        differing.collect()
     }
 
     /// Every event of the kind `E` any owner's scripts answer.
     pub fn hearing<E: EventDef>(&self) -> Vec<Answered<'_, E>> {
-        self.0
-            .iter()
-            .flat_map(|(row, procedures)| {
-                let label = procedures
-                    .first()
-                    .map_or("", |procedure| procedure.label.as_str());
-                procedures
-                    .iter()
-                    .flat_map(|procedure| procedure.entry(EventKind::of::<E>()))
-                    .filter_map(|(_, event)| event.downcast_ref::<E>())
-                    .map(|event| Answered {
-                        row: *row,
-                        label,
-                        event,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        let hearing = self.of_kind(TypeId::of::<E>());
+        let hearing = hearing.flat_map(|(row, label, procedures)| {
+            let entries = procedures
+                .iter()
+                .flat_map(|procedure| procedure.entry(EventKind::of::<E>()));
+            entries
+                .filter_map(|(_, event)| event.downcast_ref::<E>())
+                .map(move |event| Answered { row, label, event })
+        });
+        hearing.collect()
     }
 
     /// Every reach of the kind `R` any owner's scripts may have.
     pub fn reaching<R: ReachDef + Clone>(&self) -> Vec<Reached<'_, R>> {
-        self.0
-            .iter()
-            .flat_map(|(row, procedures)| {
-                let label = procedures
-                    .first()
-                    .map_or("", |procedure| procedure.label.as_str());
-                let may_do = MayDo::owned(procedures.iter().map(|procedure| &procedure.may_do));
-                may_do
-                    .reaches
-                    .iter()
-                    .filter_map(Reach::downcast_ref::<R>)
-                    .map(|reach| Reached {
-                        row: *row,
-                        label,
-                        reach: reach.clone(),
-                    })
-                    .collect::<Vec<_>>()
+        let reaching = self.of_kind(TypeId::of::<R>());
+        let reaching = reaching.flat_map(|(row, label, procedures)| {
+            let reaches = procedures
+                .iter()
+                .flat_map(|procedure| procedure.may_do.reaching::<R>());
+            reaches.map(move |reach| Reached {
+                row,
+                label,
+                reach: reach.clone(),
             })
-            .collect()
+        });
+        reaching.collect()
     }
+
+    /// The owners with a reach or an answer of the type `kind`, each with what its scripts are called.
+    fn of_kind(&self, kind: TypeId) -> impl Iterator<Item = (OwnerRow, &str, &[Arc<Procedure>])> {
+        let owners = self.by_kind.get(&kind).into_iter().flatten();
+        owners.map(|owner| {
+            let procedures = self.of(*owner);
+            let label = procedures.first();
+            let label = label.map_or("", |procedure| procedure.label.as_str());
+            (*owner, label, procedures)
+        })
+    }
+}
+
+/// The types of all that `procedures` may reach and answer.
+fn kinds_of(procedures: &[Arc<Procedure>]) -> BTreeSet<TypeId> {
+    let kinds = procedures.iter().flat_map(|procedure| {
+        let reaches = procedure.may_do.reaches.iter().map(Reach::kind);
+        let answers = procedure.entries.iter();
+        reaches.chain(answers.map(|(_, event)| event.kind().0))
+    });
+    kinds.collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -236,6 +287,13 @@ pub struct ProcedureId(u64);
 pub enum StateKey {
     Script(ProcedureId),
     Scope(StateScope),
+}
+
+/// What its steps do no comparison can tell, so one compiled again is another.
+impl PartialEq for Procedure {
+    fn eq(&self, other: &Procedure) -> bool {
+        self.id == other.id
+    }
 }
 
 pub struct Procedure {
