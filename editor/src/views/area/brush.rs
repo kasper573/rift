@@ -1391,7 +1391,7 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) -> bool {
         Ok(changed) => changed,
         Err(error) => {
             editor.warn(format!("{here} does not write: {error}"));
-            return;
+            return false;
         }
     };
     let mut edit = ContentEdit::new(label);
