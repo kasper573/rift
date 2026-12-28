@@ -119,6 +119,8 @@ pub struct Request {
     pub content: Content,
     /// The terrain as a brush stroke is shaping it, shown in place of the picture's.
     pub stroke: Option<StrokeTerrain>,
+    /// The terrain in hand to paint with, readied before a stroke lays any.
+    pub paints: Option<TerrainId>,
     pub ghost: Option<Ghost>,
     /// What the card in hand would build.
     pub in_hand: AskedInHand,
@@ -841,6 +843,9 @@ impl RenderedView {
             ));
         }
         self.rendered = request.camera;
+        if let Some(terrain) = request.paints {
+            self.scene.ready_looks(world, &request.content, &[terrain]);
+        }
         self.shape(world, &request);
         let asked = request.stroke.as_ref().map(|stroke| stroke.revision);
         let laid = asked.is_some() && self.shaped == asked;
@@ -947,6 +952,10 @@ impl RenderedView {
             Some(stroke) => ShapedGround::played(&stroke.ground, (&named.0, &named.1)),
             None => ShapedGround::of(&area),
         };
+        if stroke.is_some() && !(self.scene).ready_looks(world, &request.content, ground.terrains) {
+            self.reading_changes = read.map(|reading| ReadingChanges { stroke, reading });
+            return;
+        }
         if read.is_none() {
             let unread = self.scene.unread_ground(world, ground);
             if !unread.is_empty() {

@@ -80,6 +80,7 @@ pub struct GroundClipmap {
     shown: Arc<ClipmapShown>,
     /// The canopy over the ground, once known.
     canopy: Option<Arc<Canopy>>,
+    known_as: KnownAs,
     /// How many samples of the ground have been read into the layers so far.
     read: u64,
     /// The sight followed: the ground it looks at, and how near the ground its eyes come.
@@ -95,6 +96,16 @@ pub struct ClipmapLayout {
     pub levels: u8,
 }
 
+/// What each terrain a paint names is known as elsewhere, by its number in the paint; by that
+/// number itself past those told of.
+#[derive(Clone, Debug, Default)]
+pub struct KnownAs {
+    /// The look the ground's draw draws it in.
+    pub looks: Arc<[u8]>,
+    /// What the canopy knows it by.
+    pub grown: Arc<[u8]>,
+}
+
 /// A rectangle of the samples of one level of the ground, from `low` up to `high`, which is past
 /// its last. The ground drawn over one spans its cells, so reaches the sample at `high`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,14 +115,14 @@ pub struct SampleRect {
 }
 
 /// What a piece of a level tells of its ground: how low and how high it lies, the liquid over it
-/// counted in, in metres, which terrains paint it and which liquids lie on it, and which readings
+/// counted in, in metres, which looks it is drawn in and which liquids lie on it, and which readings
 /// of the ground its layer holds of it: its own, and those of the pieces of the level above that
 /// it morphs onto.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PieceTold {
     pub low: f32,
     pub high: f32,
-    pub terrains: PaintNames,
+    pub looks: PaintNames,
     pub liquids: PaintNames,
     pub read: Option<Stamp>,
     pub morphs_onto: [Option<Stamp>; 4],
@@ -160,6 +171,14 @@ pub struct ClipmapShortfall {
 }
 
 impl GroundClipmap {
+    /// Reads the ground from now on by what each terrain its paint names is `known_as`.
+    pub fn read_by(&mut self, known_as: KnownAs) {
+        if let Some(laid) = &mut self.laid {
+            laid.ground.known_as = known_as.clone();
+        }
+        self.known_as = known_as;
+    }
+
     /// Holds the ground `laid`, with `liquid` and `liquids`, in windows `side` samples across:
     /// laid anew for a ground of another size or held in other windows, else read again wherever it
     /// `changed`.
@@ -178,6 +197,7 @@ impl GroundClipmap {
             made: laid.made.clone(),
             liquid: liquid.clone(),
             liquids: liquids.clone(),
+            known_as: self.known_as.clone(),
         };
         let layout = ClipmapLayout::of(laid.heights.size(), side);
         match &mut self.laid {
@@ -580,7 +600,7 @@ pub enum ClipmapTexture {
     Heights,
     /// At each sample how the surface falls toward east and south, kept as
     /// [`surface::SURFACE_FALL_MOST`] tells, and how far it lies out from the shoreline; then
-    /// what lies on the pixel that begins there: the terrain painting it in the low byte, and
+    /// what lies on the pixel that begins there: the look it is drawn in in the low byte, and
     /// in the high one the liquid of the area's that lies there wherever any does.
     Surface,
     /// The canopy over each square of [`CANOPY_TEXEL_SAMPLES`] samples: its colour with how
@@ -634,6 +654,7 @@ struct ClipGround {
     made: MadeTerrains,
     liquid: LiquidSurface,
     liquids: LiquidMap,
+    known_as: KnownAs,
 }
 
 /// A ground laid in a clipmap, and what is under way to keep the GPU's in step with it.
@@ -796,12 +817,18 @@ impl ClipGround {
         } else {
             Vec::new()
         };
+        let known = |known_as: &[u8]| -> Vec<u8> {
+            let known = |&terrain: &u8| *known_as.get(usize::from(terrain)).unwrap_or(&terrain);
+            terrains.iter().map(known).collect()
+        };
+        let (looks, grown) = (known(&self.known_as.looks), known(&self.known_as.grown));
         let read = Read {
             level,
             rect,
             spacing,
             ground: ground.as_ref(),
-            terrains: &terrains,
+            grown: &grown,
+            looks: &looks,
             liquids: &liquids,
             canopy,
         };
@@ -897,7 +924,10 @@ struct Read<'a> {
     rect: SampleRect,
     spacing: Meters,
     ground: Option<&'a GroundRead>,
-    terrains: &'a [u8],
+    /// The terrains by what the canopy grows over them by.
+    grown: &'a [u8],
+    /// The looks the ground is drawn in.
+    looks: &'a [u8],
     liquids: &'a [u8],
     canopy: Option<&'a Canopy>,
 }
@@ -937,7 +967,7 @@ impl Read<'_> {
                 let pixel = self.pixel(column, row);
                 heights.push([ground.ground[at] as f32, ground.levels[at] as f32]);
                 let [east, south, shore] = ground.shapes[at];
-                let lying = u16::from(self.terrains[pixel]) | u16::from(self.liquids[pixel]) << 8;
+                let lying = u16::from(self.looks[pixel]) | u16::from(self.liquids[pixel]) << 8;
                 surface.push([east, south, shore, lying]);
             }
         }
@@ -990,7 +1020,7 @@ impl Read<'_> {
                 (rect.low.1..rect.high.1)
                     .flat_map(|row| {
                         let from = self.pixel(rect.low.0, row);
-                        self.terrains[from..from + rect.columns() as usize]
+                        self.grown[from..from + rect.columns() as usize]
                             .iter()
                             .copied()
                     })
@@ -1065,7 +1095,7 @@ impl Read<'_> {
         PieceTold {
             low: low as f32,
             high: high as f32,
-            terrains: names(self.terrains),
+            looks: names(self.looks),
             // Ground no liquid stands on or beside has none of the liquids on it, whatever the
             // liquid map says there.
             liquids: if wet {

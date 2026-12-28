@@ -1038,6 +1038,10 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
     let hour = editor.views.area.day.lit(&frame.content);
     let outlines = view.outlines.sets();
     let repaint = view.stroke.is_some() || ghost_moves(view);
+    let paints = (view.drawing.armed()).and_then(|armed| match frame.kind_of(armed)? {
+        Kind::Terrain(terrain) => frame.content.by_path(frame.reader.path_of(terrain)?),
+        _ => None,
+    });
     editor.views.area.viewports.request(Request {
         key: view_key.to_owned(),
         size,
@@ -1055,6 +1059,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         rained: weather.rain,
         content: frame.content.clone(),
         stroke,
+        paints,
         ghost,
         in_hand,
         cast,

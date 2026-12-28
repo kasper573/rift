@@ -111,8 +111,8 @@ pub struct GroundSheet {
     pub material: UntypedHandle,
 }
 
-/// What a sheet lies over: a hair over the ground wherever the terrain at this place among the
-/// area's paints it, blended over it; or on the liquid wherever the liquid at this place among the
+/// What a sheet lies over: a hair over the ground wherever it is drawn in the terrains' look at this
+/// row, blended over it; or on the liquid wherever the liquid at this place among the
 /// area's lies, drawn solid over a copy of the picture behind it, with the sky's picture, if the
 /// area has one, to mirror.
 #[derive(Clone, Debug, PartialEq)]
@@ -358,7 +358,7 @@ struct LaidPiece {
     bounds: Aabb,
     parts: Vec<GroundPiece>,
     triangles: u64,
-    terrains: PaintNames,
+    looks: PaintNames,
     liquids: PaintNames,
     relief: Arc<Relief>,
 }
@@ -1014,7 +1014,7 @@ fn prepare_grounds(
             for sheet in ground.sheets.iter() {
                 let first = buffers.pieces.len() as u32;
                 let under = seen.iter().filter(|piece| match sheet.over {
-                    SheetOver::Terrain(terrain) => piece.terrains.contains(terrain),
+                    SheetOver::Terrain(look) => piece.looks.contains(look),
                     SheetOver::Liquid { liquid, .. } => piece.liquids.contains(liquid),
                 });
                 for piece in under {
@@ -1222,7 +1222,7 @@ impl GroundBuffers {
                             rounds_out: 0,
                         })
                         .collect(),
-                    terrains: told.terrains,
+                    looks: told.looks,
                     liquids: told.liquids,
                     relief: Arc::new(Relief {
                         level: level.level,

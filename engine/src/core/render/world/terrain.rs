@@ -103,20 +103,26 @@ struct StackedPictures {
     places: Vec<u32>,
 }
 
-/// Where the pictures a ground is drawn with lie in their stack, each by its file.
-#[derive(Component, Clone)]
-pub struct PicturePlaces(HashMap<PictureFile, u32>);
+/// Where the pictures a ground is drawn with lie in their stack, each by its file, and the layers
+/// it is drawn in.
+#[derive(Component, Clone, Default)]
+pub struct PicturePlaces {
+    places: HashMap<PictureFile, u32>,
+    drawn: Vec<GroundLayer>,
+}
 
 impl PicturePlaces {
     /// Where the picture of each of `layers` lies, at the white one where it has none: none for
     /// one the stack doesn't hold.
     fn of(&self, layers: &[GroundLayer]) -> Vec<Option<u32>> {
-        (layers.iter())
-            .map(|layer| match &layer.picture {
-                Some((picture, _)) => self.0.get(picture).copied(),
-                None => Some(0),
-            })
-            .collect()
+        layers.iter().map(|layer| self.place(layer)).collect()
+    }
+
+    fn place(&self, layer: &GroundLayer) -> Option<u32> {
+        match &layer.picture {
+            Some((picture, _)) => self.places.get(picture).copied(),
+            None => Some(0),
+        }
     }
 }
 
@@ -157,29 +163,44 @@ pub fn paint(
     let loading = (world.resource::<Work>(), world.resource::<AssetServer>());
     let waiting = (known.is_none()).then(|| ground_pictures(layers, loading));
     let mut ground = world.entity_mut(ground);
-    ground.insert(draw);
-    if let Some(known) = known {
-        ground.insert(known);
-    }
+    ground.insert((
+        draw,
+        PicturePlaces {
+            drawn: layers.to_vec(),
+            ..known.unwrap_or_default()
+        },
+    ));
     if let Some(waiting) = waiting {
         ground.insert(waiting);
     }
 }
 
 /// Paints the ground `ground` draws in `layers` in place of those it is painted in: at once with
-/// the pictures it is drawn with, a layer whose picture isn't among them in its colour alone until
-/// all of theirs are stacked.
-pub fn repaint(world: &mut World, ground: Entity, layers: &[GroundLayer]) {
-    let known = world.get::<PicturePlaces>(ground);
-    let places = known.map_or_else(
-        || PicturePlaces(HashMap::default()).of(layers),
-        |known| known.of(layers),
-    );
-    let lacking = places.contains(&None);
-    let places: Vec<u32> = places.into_iter().map(Option::unwrap_or_default).collect();
+/// the pictures it is drawn with. Until all of theirs are stacked, a layer whose picture isn't
+/// among them is drawn as the one it is `another_look` of was, or in its colour alone where it is
+/// of none.
+pub fn repaint(
+    world: &mut World,
+    ground: Entity,
+    layers: &[GroundLayer],
+    another_look: impl Fn(usize) -> bool,
+) {
+    let mut known = (world.get::<PicturePlaces>(ground).cloned()).unwrap_or_default();
+    let lacking = known.of(layers).contains(&None);
+    let drawn = (layers.iter().enumerate()).map(|(at, layer)| {
+        let was = known.drawn.get(at).filter(|_| another_look(at));
+        match known.place(layer) {
+            Some(_) => layer,
+            None => was.unwrap_or(layer),
+        }
+    });
+    known.drawn = drawn.cloned().collect();
+    let places = known.of(&known.drawn).into_iter();
+    let places: Vec<u32> = places.map(Option::unwrap_or_default).collect();
     let origin = *world.resource::<RenderOrigin>();
-    let looks = phased(layers_image(layers, &places), &origin);
+    let looks = phased(layers_image(&known.drawn, &places), &origin);
     let looks = world.resource_mut::<Assets<Image>>().add(looks);
+    world.entity_mut(ground).insert(known);
     if let Some(mut draw) = world.get_mut::<GroundDraw>(ground) {
         draw.paint.layers = looks;
     }
@@ -190,6 +211,11 @@ pub fn repaint(world: &mut World, ground: Entity, layers: &[GroundLayer]) {
     } else {
         world.entity_mut(ground).remove::<GroundPictures>();
     }
+}
+
+/// Whether the ground `ground` is drawn with every picture its layers have.
+pub fn pictured(world: &World, ground: Entity) -> bool {
+    !world.entity(ground).contains::<GroundPictures>()
 }
 
 /// What waits for the pictures of `layers` to load, to paint the ground with them once they are
@@ -243,7 +269,10 @@ pub(super) fn stack_pictures(
             draw.paint.layers = images.add(phased(layers_image(&ground.layers, &places), &origin));
             (commands.entity(entity))
                 .remove::<GroundPictures>()
-                .insert(PicturePlaces(known));
+                .insert(PicturePlaces {
+                    places: known,
+                    drawn: ground.layers.clone(),
+                });
             continue;
         }
         if ground

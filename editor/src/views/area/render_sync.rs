@@ -18,6 +18,7 @@ use engine::systems::area::rain::{self, FallShells, RainedRound};
 use engine::systems::area::scenery::{
     self, IndoorLight, Restood, Scenery, ShapedGround, Sight, UnreadGround,
 };
+use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{Area, Weather};
 
 use super::overlays::OutlineSet;
@@ -286,6 +287,22 @@ impl StandingScene {
         self.standing()
             .filter_map(|stood| scenery::unread_ground(world, stood.scenery, ground))
             .collect()
+    }
+
+    /// Readies the ground to be painted with `terrains`, read from `content`: whether all it draws
+    /// them with is in hand.
+    pub fn ready_looks(
+        &self,
+        world: &mut World,
+        content: &Content,
+        terrains: &[TerrainId],
+    ) -> bool {
+        let sceneries: Vec<_> = self.standing().map(|stood| stood.scenery).collect();
+        let mut ready = true;
+        for scenery in sceneries {
+            ready &= scenery::ready_looks(world, scenery, content, terrains);
+        }
+        ready
     }
 
     /// Lays the ground anew as `ground` shapes it, standing anew only what stands where it

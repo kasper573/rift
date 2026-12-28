@@ -326,9 +326,10 @@ fn tree(bark: f32, leaves: f32) -> ModelTop {
 fn piece(seed: u64) -> GrassPiece {
     GrassPiece {
         key: GrassPieceKey {
-            terrain: GRASS,
+            look: GRASS,
             nth: 0,
         },
+        terrain: GRASS,
         piece: 2,
         seed,
         per_square_meter: PER_SQUARE_METER,

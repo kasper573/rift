@@ -33,6 +33,9 @@ impl Streaming {
             laid_over,
             aside,
             terrains,
+            // Told by what the ground is drawn in.
+            looks: _,
+            places: _,
             liquids,
             mirrored,
             instances,

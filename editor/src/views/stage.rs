@@ -521,6 +521,7 @@ pub(crate) fn ask(
         picture,
         content,
         stroke: None,
+        paints: None,
         ghost: prop,
         in_hand: Default::default(),
         stood: Arc::new([]),

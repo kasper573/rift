@@ -1121,6 +1121,13 @@ impl<T: Value> GroundGrid<T> {
         .collect()
     }
 
+    /// All the ground under the tiles whose files or edits differ from `before`'s, whether or not
+    /// they say otherwise.
+    pub fn retiled(&self, before: &GroundGrid<T>) -> Vec<Rect<Meters>> {
+        let tiles = self.changed_from(before).into_iter();
+        tiles.map(|key| key.rect(self.size)).collect()
+    }
+
     /// The tiles whose files or edits differ from `before`'s.
     fn changed_from(&self, before: &GroundGrid<T>) -> Vec<TileKey> {
         if Arc::ptr_eq(&self.edits, &before.edits) && Arc::ptr_eq(&self.stored, &before.stored) {

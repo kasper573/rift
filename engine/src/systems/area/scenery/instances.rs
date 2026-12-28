@@ -37,7 +37,7 @@ use crate::core::content::load::FileHashes;
 use crate::core::content::{Content, ImageRef};
 use crate::core::derived::DerivedKey;
 use crate::core::ground::{
-    HeightReads, Heightfield, LaidGround, LiquidReads, LiquidSurface, PaintMap,
+    HeightReads, Heightfield, LaidGround, LiquidReads, LiquidSurface, MadeTerrains, PaintMap,
 };
 use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Size};
@@ -97,6 +97,8 @@ pub(super) struct Instances {
     expanding: HashMap<u64, (Lot, WorkTask<Expanded>)>,
     expanded: VecDeque<(u64, Lot, Expanded)>,
     models: HashMap<PropId, Handle<Gltf>>,
+    /// The models what is dressed is still drawn as, until it is dressed in those they gave way to.
+    outgoing: Vec<Handle<Gltf>>,
     dressing: Dressing,
     /// The detail what is dressed was dressed for: a change of it dresses everything again.
     dressed_for: Option<PropDetail>,
@@ -300,6 +302,7 @@ impl Instances {
             expanding: HashMap::default(),
             expanded: VecDeque::new(),
             models: HashMap::default(),
+            outgoing: Vec::new(),
             dressing: Dressing::default(),
             dressed_for: None,
             dressed_since: 0,
@@ -334,6 +337,7 @@ impl Instances {
             cut_models: _,
             built_models: _,
             models: _,
+            outgoing: _,
             dressing: _,
             dressed_for: _,
             dressed_since: _,
@@ -454,8 +458,13 @@ impl Instances {
         });
         self.built_models
             .retain(|row, _| built.shapes.contains_key(row));
+        let another = (self.models).extract_if(|prop, _| otherwise.models.contains(prop));
+        let another: Vec<Handle<Gltf>> = another.map(|(_, model)| model).collect();
+        let of_another =
+            |cut: &ModelKey| another.iter().any(|model| cut.base() == Some(model.id()));
         self.cut_models
-            .retain(|row, _| cuts.models.contains_key(row));
+            .retain(|row, cut| cuts.models.contains_key(row) && !of_another(cut));
+        self.outgoing.extend(another);
         let props = |lot: &Lot| matches!(lot, Lot::Node(_));
         self.expanding.retain(|_, (lot, _)| !props(lot));
         self.expanded.retain(|(_, lot, _)| !props(lot));
@@ -2076,6 +2085,8 @@ pub(super) struct SharedGround {
     pub liquid: Arc<LiquidSurface>,
     pub grown: Arc<GrownLately>,
     pub resting: Resting,
+    /// The terrains made on it, each terrain read by its place among the area's.
+    made: MadeTerrains,
 }
 
 impl SharedGround {
@@ -2086,12 +2097,19 @@ impl SharedGround {
             liquid: Arc::new(streaming.liquid.clone()),
             grown: streaming.grown.clone(),
             resting: streaming.resting,
+            made: match &streaming.places {
+                Some(places) => streaming.area.made_terrains.read_as(places.clone()),
+                None => streaming.area.made_terrains.clone(),
+            },
         }
     }
 
     /// The ground as it lies under the air of `area`, the area it is of.
     pub(super) fn laid<'a>(&'a self, area: &'a Area) -> LaidGround<'a> {
-        area.laid_on(&self.heights, &self.paint, &self.liquid)
+        LaidGround {
+            made: &self.made,
+            ..area.laid_on(&self.heights, &self.paint, &self.liquid)
+        }
     }
 
     /// The heights and the liquid what stands on the ground rests on.
@@ -2905,6 +2923,9 @@ fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
     if instances.dressed_since != replaced {
         instances.dressing.redress(|_| true);
         instances.dressed_since = replaced;
+    }
+    if streaming.instances.dressing.to_redress.is_empty() {
+        streaming.instances.outgoing.clear();
     }
     for drawn in streaming.instances.dressing.undressed() {
         let Some(dressed) = dress_of(world, streaming, drawn) else {

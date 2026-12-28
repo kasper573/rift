@@ -43,6 +43,8 @@ impl Air {
 pub struct MadeTerrains {
     rules: Arc<[MadeTerrainRule]>,
     air: Option<Air>,
+    /// What each terrain is read as, by its number in the paint, where not by that number.
+    read_as: Option<Arc<[u8]>>,
 }
 
 /// Where a made pixel takes `terrain`, the index of a terrain of its paint: over the terrains of
@@ -77,6 +79,16 @@ impl MadeTerrains {
         MadeTerrains {
             rules: rules.into(),
             air,
+            read_as: None,
+        }
+    }
+
+    /// These terrains read as what `numbers` has for the number the paint names each by, for a
+    /// reader that knows them by other numbers than the paint does.
+    pub fn read_as(&self, numbers: Arc<[u8]>) -> MadeTerrains {
+        MadeTerrains {
+            read_as: Some(numbers),
+            ..self.clone()
         }
     }
 
@@ -122,6 +134,7 @@ impl MadeTerrains {
         }
         bound(hasher, self.air.map(|air| air.warmth.0));
         bound(hasher, self.air.map(|air| air.lapse.0));
+        hasher.update(self.read_as.as_deref().unwrap_or_default());
     }
 
     /// Whether a rule bounds the warmth of the air, so laying the ground reads its warmth.
@@ -188,6 +201,19 @@ impl LaidGround<'_> {
     /// [`super::GroundGrid::block_at`] lays its values: the paint there, each made pixel taking
     /// the terrain the heights at its corners and the air over them give it.
     pub fn block_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<u8> {
+        let mut painted = self.painted_at(level, first, columns, rows);
+        if let Some(numbers) = &self.made.read_as {
+            for terrain in &mut painted {
+                *terrain = numbers
+                    .get(usize::from(*terrain))
+                    .copied()
+                    .unwrap_or(*terrain);
+            }
+        }
+        painted
+    }
+
+    fn painted_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<u8> {
         if self.made.rules.is_empty() {
             return self.paint.block_at(level, first, columns, rows);
         }

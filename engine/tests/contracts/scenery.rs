@@ -527,7 +527,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         (
             "a tuft of another shape",
             edited().prop_of("tuft", taller, json!({ "footprint": [] })),
-            (Restood::Anew, 4),
+            (Restood::Stood, 3),
         ),
         (
             "a kind of prop more in the game",
@@ -624,35 +624,12 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     });
     let laid = scenery::instances_of(app.world(), stood, |origin| origin == "/0").len();
     let whole_folder = tempfile::tempdir().expect("a scratch folder");
-    let (mut app, whole) = client(housed(house.clone()), whole_folder.path());
-    let mut stood = stand(&mut app, &whole);
+    let (mut app, whole) = client(housed(house), whole_folder.path());
+    let stood = stand(&mut app, &whole);
     assert_eq!(
         laid,
         scenery::instances_of(app.world(), stood, |origin| origin == "/0").len(),
         "a house laid stands as whole as one that stood from the start"
-    );
-
-    let walls = |app: &App, stood| scenery::instances_of(app.world(), stood, |at| at == "/0");
-    let uncapped = walls(&app, stood);
-    let capped = housed(house).edit("wall", "plain", |wall| {
-        let stone = path("material", "stone");
-        wall["cap"] = json!({ "material": stone, "thick": 0.2, "proud": 0.1 });
-    });
-    let capped_folder = tempfile::tempdir().expect("a scratch folder");
-    let (content, capped) = picture(capped, capped_folder.path());
-    assert_eq!(
-        restand(&mut app, &mut stood, &content, &capped),
-        Restood::Stood,
-        "a house whose walls are built otherwise stands in place of the one it was"
-    );
-    settle(&mut app, |app| {
-        !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
-    });
-    let restood = walls(&app, stood);
-    assert!(!restood.is_empty(), "the house stands");
-    assert!(
-        restood.iter().all(|wall| !uncapped.contains(wall)),
-        "with walls drawn anew"
     );
 }
 

@@ -9,9 +9,10 @@ use std::sync::Arc;
 use bevy::color::LinearRgba;
 use bevy::math::Vec2;
 use bevy::prelude::*;
+use engine::core::assets;
 use engine::core::content::{
     Content, ContentRegistry, FolderReader, LoadPurpose, MadeBefore, MemoryFolder, fields_file,
-    load_making, table_of, version,
+    load_making, version,
 };
 use engine::core::ground::{self, Heightfield, LiquidSurface, RainMap};
 use engine::core::math::{Pos, Rect, Rng, Size};
@@ -23,11 +24,12 @@ use engine::core::units::{Meters, StoreyPos};
 use engine::core::vfx::Stage;
 use engine::core::work::wait_for;
 use engine::systems::area::lighting::AreaLight;
+use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scenery::{self, PropKinds, Restood, ShapedGround};
 use engine::systems::area::sky::{Sky, SkyNow};
 use engine::systems::area::stages::{COVER, PROP, RAIN, SKY};
 use engine::systems::area::weather::Wind;
-use engine::systems::area::{self, Area, LaidModule, PropDef};
+use engine::systems::area::{self, Area, AreaDef, LaidModule, PropDef};
 use engine::systems::liquid::LIQUID;
 use engine::systems::registry;
 use rayon::prelude::*;
@@ -35,7 +37,7 @@ use serde_json::{Value, json};
 use testkit::{BoxedNode, Game, all_standing, box_footprint, box_glb, drawn_seed, path, plain_png};
 
 use crate::scenery::{client_of, housed, pictured, restand, settle, stand};
-use crate::scenery_shown::{HandedOver, Shown};
+use crate::scenery_shown::{GroundPiece, HandedOver, Shown};
 use crate::schema_walk::Fields;
 
 /// A scenery takes in whatever its area is made of as an edit leaves it, in place of standing anew:
@@ -65,66 +67,25 @@ fn a_scenery_takes_in_what_its_area_is_made_of_edited() {
 /// or not, and what lays terrains by the lie of the land. Nothing else stands anew.
 #[test]
 fn a_scenery_takes_in_the_terrains_that_come_to_its_area_and_go() {
-    let covered = |game: Game, name: &str, color: [u8; 4]| {
-        let props = json!({
-            "props": [{ "prop": path("prop", "pebble") }], "per_square_meter": 0.5,
-            "size": [0.2, 0.4], "tint": [color, color],
-        });
-        game.row(
-            "terrain",
-            name,
-            json!({
-                "color": color,
-                "footstep": path("sound", testkit::STEP),
-                "litter": {
-                    "drawn_by": drawn_by("meadow"), "seed": color[0], "sheet": true,
-                    "layers": [props, blades(0.4)],
-                },
-                "stands": [{
-                    "props": [{ "prop": path("prop", "tuft") }],
-                    "per_square_meter": 0.05, "size": [0.8, 1.2],
-                }],
-            }),
-        )
-    };
-    let game = || {
-        let game = covered(made(), "heather", [120, 60, 110, 255]);
-        let game = covered(game, "clover", [40, 130, 60, 255]);
-        let bed = |terrain| json!({ "width": 2.0, "terrain": path("terrain", terrain) });
-        game.row("way", "ride", bed("heather"))
-            .row("way", "green", bed("clover"))
-    };
-    let laid = |ways: &[&str]| {
-        game().edit_scene("field", |scene| {
-            let scene = scene.as_array_mut().expect("a scene");
-            scene.extend(ways.iter().map(|way| {
-                let x = if *way == "ride" { 70.0 } else { 80.0 };
-                json!({
-                    "type": "way", "way": path("way", way),
-                    "points": [{ "x": x, "y": 5.0 }, { "x": x, "y": 14.0 }],
-                })
-            }));
-        })
-    };
-    let thawed = laid(&[]).edit("area", "field", |area| {
+    let thawed = with_ways(&[]).edit("area", "field", |area| {
         area["air"] = json!({ "warmth": 12.0, "lapse": 6.5 });
         area["made"] = json!({
             "rules": [{ "terrain": path("terrain", testkit::ROCK), "warmth": [0.0, 60.0] }],
         });
     });
-    let mut edited = Edited::of(laid(&[]));
+    let mut edited = Edited::of(with_ways(&[]));
     let steps = [
-        ("one comes", laid(&["ride"]), true),
-        ("another comes", laid(&["ride", "green"]), true),
-        ("the first goes", laid(&["green"]), true),
+        ("one comes", with_ways(&["ride"]), true),
+        ("another comes", with_ways(&["ride", "green"]), true),
+        ("the first goes", with_ways(&["green"]), true),
         (
             "it comes back before the other",
-            laid(&["ride", "green"]),
+            with_ways(&["ride", "green"]),
             true,
         ),
-        ("both go", laid(&[]), true),
+        ("both go", with_ways(&[]), true),
         ("the land lays one", thawed, false),
-        ("the land lays none", laid(&[]), false),
+        ("the land lays none", with_ways(&[]), false),
     ];
     let mut wrong = Vec::new();
     for (case, game, shown) in steps {
@@ -148,8 +109,19 @@ fn a_scenery_takes_in_what_is_made_and_deleted_and_the_code_it_is_drawn_by() {
         let zinc = json!({ "picture": "pictures/worn.png" });
         made().row("material", "zinc", zinc)
     };
+    const BOXES: [(Vec3, Vec3); 1] = [(Vec3::ZERO, Vec3::splat(0.7))];
+    let part = |name, high| BoxedNode {
+        name,
+        boxes: &BOXES,
+        color: [0.5, high, 0.5, 1.0],
+    };
+    let reshaped = testkit::named_boxes_glb(&[part("enamel", 0.3), part("wick", 0.9)]);
     let added = [
         ("a prop nothing names", made().prop("zither", json!([]))),
+        (
+            "the lantern's model",
+            made().part("prop", "lantern", &PROP_GLB.named("", "glb"), reshaped),
+        ),
         (
             "a material the lantern is given",
             zinc().edit("prop", "lantern", |lantern| {
@@ -306,6 +278,43 @@ fn a_ground_laid_over_the_areas_stays_as_the_scenery_takes_an_edit_in() {
     assert!(apart.is_empty(), "{apart:#?}");
 }
 
+/// A stroke that lays a terrain new to its area numbers those the ways lay after it otherwise, and
+/// nothing it doesn't touch is drawn or grows otherwise for that, in any frame.
+#[test]
+fn a_stroke_that_numbers_terrains_otherwise_leaves_what_it_does_not_touch() {
+    let mut here = Edited::of(with_ways(&["ride"])).here;
+    let content = here.content.clone();
+    let id = (content.by_path(&path("area", "field"))).expect("the field");
+    let was: &AreaDef = id.get(&content);
+    let clover = (content.by_path(&path("terrain", "clover"))).expect("the clover");
+    let mut now = was.clone();
+    now.terrains.number(clover).expect("a number for it");
+    let played = wait_for(|off| {
+        let picture = area::picture(&content, area::Pictured::Area(id), area::Kept::All, off);
+        let picture = picture.expect("the field is pictured");
+        let modules = picture.placed.iter().map(|placed| &placed.module);
+        now.played_ground(&content, modules, (was, &picture), off)
+    });
+    assert_ne!(played.terrains, here.area.terrains);
+
+    let standing = here.shown();
+    let mut lies = scenery::told(here.app.world(), here.stood);
+    let painted = here.handed.painted(&mut here.app, here.stood);
+    let ground = ShapedGround::played(&played, (&played.terrains, &played.liquids));
+    scenery::lay_ground(here.app.world_mut(), here.stood, ground);
+    let (handed, stood) = (&mut here.handed, here.stood);
+    settle(&mut here.app, |app| {
+        assert!(handed.painted(app, stood) == painted, "another's look");
+        !scenery::standing(app.world_mut())
+    });
+    lies.extend(scenery::told(here.app.world(), here.stood));
+    let apart = here.shown().apart(&standing);
+    // What ground lies there is told otherwise, being the stroke's.
+    let drawn = |told: &&String| !lies.iter().any(|lies| told.ends_with(lies));
+    let apart: Vec<&String> = apart.iter().filter(drawn).collect();
+    assert!(apart.is_empty(), "{apart:#?}");
+}
+
 /// What a scenery stands for a node set aside is drawn no more from that frame on, its light and
 /// all it plays with it, and everything else is. Named no longer, it is drawn as it was; moved or
 /// deleted meanwhile, it never shows again where it stood, and the scenery shows all that one
@@ -389,6 +398,53 @@ fn ground_read_before_it_is_at_hand_is_put_right_by_the_scenery_on_it() {
     settle(&mut here.app, |_| area.rain.is_warm(under));
     let whole = wait_for(|off| area.whole(off).rain_share(spot));
     assert_eq!(area.at_hand().rain_share(spot), whole);
+}
+
+/// The field of [`made`], with what `ways` lay over it: heather under a "ride" and clover under a
+/// "green", each grown over by a cover and stands of its own.
+fn with_ways(ways: &[&str]) -> Game {
+    let covered = |game: Game, name: &str, color: [u8; 4]| {
+        let props = json!({
+            "props": [{ "prop": path("prop", "pebble") }], "per_square_meter": 0.5,
+            "size": [0.2, 0.4], "tint": [color, color],
+        });
+        game.row(
+            "terrain",
+            name,
+            json!({
+                "color": color,
+                "footstep": path("sound", testkit::STEP),
+                "litter": {
+                    "drawn_by": drawn_by("meadow"), "seed": color[0], "sheet": true,
+                    "layers": [props, blades(0.4)],
+                },
+                "stands": [{
+                    "props": [{ "prop": path("prop", "tuft") }],
+                    "per_square_meter": 0.05, "size": [0.8, 1.2],
+                }],
+            }),
+        )
+    };
+    let game = || {
+        let game = covered(made(), "heather", [120, 60, 110, 255]);
+        let game = covered(game, "clover", [40, 130, 60, 255]);
+        let game = game.edit("terrain", "clover", |clover| {
+            clover["picture"] = json!({ "image": "pictures/ground.png", "tile": 3.0 });
+        });
+        let bed = |terrain| json!({ "width": 2.0, "terrain": path("terrain", terrain) });
+        game.row("way", "ride", bed("heather"))
+            .row("way", "green", bed("clover"))
+    };
+    game().edit_scene("field", |scene| {
+        let scene = scene.as_array_mut().expect("a scene");
+        scene.extend(ways.iter().map(|way| {
+            let x = if *way == "ride" { 70.0 } else { 80.0 };
+            json!({
+                "type": "way", "way": path("way", way),
+                "points": [{ "x": x, "y": 5.0 }, { "x": x, "y": 14.0 }],
+            })
+        }));
+    })
 }
 
 /// A field's ground, flat but raised `over` a stretch along its middle.
@@ -557,31 +613,6 @@ const LEFT: &[(&str, &str)] = &[
     ("terrain", "/stands/*/tint/"),
 ];
 
-/// The fields a scenery may stand anew for: what only that takes in.
-const ANEW: &[(&str, &str)] = &[
-    // The leaf a model is parted by.
-    ("prop", "/opening"),
-];
-
-/// Whether two games say a field otherwise that a scenery may stand anew for.
-fn anew(was: &MemoryFolder, now: &MemoryFolder) -> bool {
-    let said = |folder: &MemoryFolder| -> BTreeMap<(String, &str), Value> {
-        let files = folder.files.iter();
-        files
-            .flat_map(|(file, bytes)| {
-                let fields = ANEW
-                    .iter()
-                    .filter(|(table, _)| file.ends_with(".json") && table_of(file) == Some(*table));
-                fields.filter_map(|(_, field)| {
-                    let row: Value = serde_json::from_slice(bytes).expect("json");
-                    Some(((file.clone(), *field), row.pointer(field)?.clone()))
-                })
-            })
-            .collect()
-    };
-    said(was) != said(now)
-}
-
 /// Whether `field` of a `table` is one of `fields`, or within one.
 fn among(fields: &[(&str, &str)], table: &str, field: &str) -> bool {
     (fields.iter()).any(|(of, at)| *of == table && field.starts_with(at))
@@ -712,10 +743,9 @@ impl Walk {
     /// Has the scenery take in `files`, in which `how` is so of the field `field`: whether that
     /// changed what is shown, or why the game doesn't load.
     fn take(&mut self, files: MemoryFolder, field: &str, how: &str) -> Result<bool, String> {
-        let was = self.edited.files.clone();
         let taken = self.edited.take(files)?;
         let case = format!("the {} {field}, {how}", self.table);
-        if taken.restood == Restood::Anew && !anew(&was, &self.edited.files) {
+        if taken.restood == Restood::Anew {
             self.wrong.push(format!("{case}: it stands anew"));
         }
         self.wrong.extend(taken.wrong(&case));
@@ -782,6 +812,8 @@ struct Taken {
     /// What the scenery shows otherwise than one stood from the start.
     apart: Vec<String>,
     missing: u32,
+    /// How many frames drew any of the ground in a look it has neither before nor after.
+    miscolored: u32,
 }
 
 impl Taken {
@@ -794,6 +826,12 @@ impl Taken {
         if self.missing > 0 {
             let missing = self.missing;
             wrong.push(format!("{case}: {missing} that stood left the view"));
+        }
+        if self.miscolored > 0 {
+            let frames = self.miscolored;
+            wrong.push(format!(
+                "{case}: {frames} frames drew ground in another's look"
+            ));
         }
         wrong
     }
@@ -850,13 +888,17 @@ impl Edited {
                 std::fs::write(file, bytes).expect("a written file");
             }
         }
+        for file in changed.iter().filter(|file| !file.ends_with(".json")) {
+            assets::reload(self.here.app.world_mut(), file);
+            assets::reload(self.beside.app.world_mut(), file);
+        }
         let reader = FolderReader::new(self.registry, Arc::new(self.files.clone()));
         let followed = wait_for(|off| {
             reader.following(&self.here.content, &changed, Vec::new(), |_| None, off)
         });
         assert!(followed.left.is_empty(), "{:?} stand", followed.left);
 
-        let (restood, missing) = self.here.take_in(all_standing(&followed.content));
+        let (restood, missing, miscolored) = self.here.take_in(all_standing(&followed.content));
         self.beside.stand_anew(loaded);
         let shown = self.beside.shown();
         let taken = Taken {
@@ -864,6 +906,7 @@ impl Edited {
             changed: !shown.apart(&self.shown).is_empty(),
             apart: self.here.shown().apart(&shown),
             missing,
+            miscolored,
         };
         self.shown = shown;
         Ok(taken)
@@ -920,8 +963,10 @@ impl Viewed {
     }
 
     /// Takes in `content` where the scenery stands, or stands it anew where it can't be: how, and
-    /// how much that stood left the view meanwhile.
-    fn take_in(&mut self, content: Content) -> (Restood, u32) {
+    /// how much that stood left the view meanwhile, and how many frames drew any of the ground in a
+    /// look it has neither before nor after.
+    fn take_in(&mut self, content: Content) -> (Restood, u32, u32) {
+        let before = self.handed.painted(&mut self.app, self.stood);
         let area = pictured(&content);
         hold(&mut self.app, &content);
         self.content = content;
@@ -929,14 +974,25 @@ impl Viewed {
         self.area = area.clone();
         if restood == Restood::Anew {
             self.stand_in_place(&area);
-            return (restood, 0);
+            return (restood, 0, 0);
         }
         self.app.update();
         let missing = scenery::shortfalls(self.app.world()).total().missing;
+        let (handed, stood) = (&mut self.handed, self.stood);
+        let mut frames = vec![handed.painted(&mut self.app, stood)];
         settle(&mut self.app, |app| {
+            frames.push(handed.painted(app, stood));
             !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
         });
-        (restood, missing)
+        let after = handed.painted(&mut self.app, stood);
+        let miscolored = |frame: &&BTreeMap<GroundPiece, u64>| {
+            (frame.iter()).any(|(piece, look)| {
+                let known = [&before, &after].map(|painted| painted.get(piece));
+                known.iter().any(Option::is_some) && !known.contains(&Some(look))
+            })
+        };
+        let miscolored = frames.iter().filter(miscolored).count() as u32;
+        (restood, missing, miscolored)
     }
 
     fn stand_anew(&mut self, content: Content) {

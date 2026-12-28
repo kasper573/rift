@@ -343,7 +343,6 @@ impl Stroke {
         let mut liquids = area.liquids.clone();
         match what {
             StrokeKind::Paint { terrain, .. } => {
-                listed_as_shown(&on, &mut terrains, terrain);
                 terrains.number(terrain)?;
             }
             StrokeKind::Flood { liquid } => {
@@ -998,26 +997,6 @@ fn fill(paint: &mut PaintMap, outline: &[Pos<Meters>], index: u8, ground: &Area,
             && (first.1..first.1 + rows).contains(&row);
         (within && inside_outline(outline, at) && takes(column, row)).then_some(index)
     });
-}
-
-/// Lists `terrain` among an area's `terrains` where the ground `on` shows already plays it, among
-/// the terrains its scene lays after the area's own, with those before it: so the stroke's ground
-/// numbers every terrain as the view stands it, and what grows on each grows on it alike.
-fn listed_as_shown(on: &PlayedOn, terrains: &mut Numbered<TerrainId>, terrain: TerrainId) {
-    if terrains.number_of(terrain).is_some() {
-        return;
-    }
-    let shown: Option<Vec<TerrainId>> = (on.picture.area.terrains.iter())
-        .map(|shown| on.reader.id_of(shown.path(&on.content)))
-        .collect();
-    let Some(shown) = shown.filter(|shown| shown.starts_with(&terrains.in_order())) else {
-        return;
-    };
-    if let Some(at) = shown.iter().position(|&played| played == terrain) {
-        for &before in &shown[..=at] {
-            terrains.number(before);
-        }
-    }
 }
 
 /// A threshold in 0..1 fixed to the pixel, so a stroke's rim frays the same way however often the

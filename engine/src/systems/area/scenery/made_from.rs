@@ -174,6 +174,8 @@ pub(super) struct Held {
 pub(super) struct MadeOtherwise {
     /// The props that stand otherwise or are drawn otherwise.
     pub props: HashSet<PropId>,
+    /// Those of them, and of the props the covers strew, whose model is another.
+    pub models: HashSet<PropId>,
     /// The materials that look otherwise.
     pub materials: HashSet<MaterialId>,
     /// The terrains whose covers grow otherwise, come or go, by their place among the area's.
@@ -186,13 +188,12 @@ pub(super) struct MadeOtherwise {
 
 impl MadeOtherwise {
     /// What `now`'s area is made from otherwise than `was`'s, whose props, materials and terrains
-    /// go by the same ids, and what a scenery of `was` holds of it: none where a model is another,
-    /// which only a scenery stood anew takes in.
+    /// go by the same ids, and what a scenery of `was` holds of it.
     pub(super) fn between(
         was: (&Content, &SceneryParts),
         now: (&Content, &SceneryParts),
         held: &Held,
-    ) -> Option<MadeOtherwise> {
+    ) -> MadeOtherwise {
         let told = Told {
             was: Side::of(was.0),
             now: Side::of(now.0),
@@ -205,9 +206,9 @@ impl MadeOtherwise {
         stood.extend(&held.props);
         stood.retain(|prop| told.was.row(*prop).is_some() && told.now.row(*prop).is_some());
         let grown = &strewn(was.0, before.terrains) & &strewn(now.0, area.terrains);
-        if (stood.iter().chain(&grown)).any(|prop| !told.same_model(*prop)) {
-            return None;
-        }
+        let models: HashSet<PropId> = (stood.iter().chain(&grown).copied())
+            .filter(|prop| !told.same_model(*prop))
+            .collect();
         // Each area's shapes are of the kinds its own content has.
         let built = |content: &Content, built: &BuiltPieces| -> BTreeSet<MaterialId> {
             let shapes = built.shapes();
@@ -227,22 +228,31 @@ impl MadeOtherwise {
             .into_iter()
             .filter(|prop| {
                 let mut dressed = prop.get(now.0).materials.values();
-                dressed.any(|material| materials.contains(material)) || !told.same_row(*prop, *prop)
+                dressed.any(|material| materials.contains(material))
+                    || models.contains(prop)
+                    || !told.same_row(*prop, *prop)
             })
             .collect();
         let covers = (0..before.terrains.len().max(area.terrains.len()))
-            .filter(|slot| !told.same_cover(before.terrains.get(*slot), area.terrains.get(*slot)))
+            .filter(|slot| {
+                let (was, now) = (before.terrains.get(*slot), area.terrains.get(*slot));
+                let mut strewn = now.into_iter().flat_map(|now| {
+                    litters(told.now.content, std::slice::from_ref(now)).flat_map(strewn_by)
+                });
+                !told.same_cover(was, now) || strewn.any(|prop| models.contains(&prop))
+            })
             .collect();
         let ((was_rain, was_snow), (rain, snow)) = (falling(before.weather), falling(area.weather));
-        Some(MadeOtherwise {
+        MadeOtherwise {
             props,
+            models,
             materials,
             covers,
             liquids: !told.same_liquids(before.liquids, area.liquids),
             dome: !told.same_drawing(before.light.dome_drawn(), area.light.dome_drawn()),
             rain: !told.same_fall(was_rain, rain),
             snow: !told.same_fall(was_snow, snow),
-        })
+        }
     }
 }
 

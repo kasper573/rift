@@ -118,22 +118,23 @@ pub struct BladeShape {
 }
 
 /// Which piece of which cover grows blades: the `nth` of those that do of the cover of the terrain
-/// at `terrain` among the area's.
+/// whose look the ground's draw reads at row `look`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GrassPieceKey {
-    pub terrain: u8,
+    pub look: u8,
     pub nth: u32,
 }
 
 /// The pieces a terrain's covers grow blades of.
 pub type GrassPieces = BTreeMap<GrassPieceKey, GrassPiece>;
 
-/// A cover's piece that grows blades, as the GPU grows it: where its terrain paints,
+/// A cover's piece that grows blades, as the GPU grows it: where `terrain`, its number in the paint,
 /// `per_square_meter` blades a square metre, each `shape` at a size between `size`'s and a colour
 /// between `color`'s, scattered by `seed`, drawn in the cover's `material` as its `piece`th piece.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrassPiece {
     pub key: GrassPieceKey,
+    pub terrain: u8,
     pub piece: u32,
     pub seed: u64,
     pub per_square_meter: f32,
@@ -161,7 +162,7 @@ impl GrassPiece {
     /// of which terrain's cover it is.
     pub fn salt(&self) -> u32 {
         let folded = (self.seed ^ (self.seed >> 32)) as u32;
-        pcg(pcg(folded ^ self.piece) ^ u32::from(self.key.terrain))
+        pcg(pcg(folded ^ self.piece) ^ u32::from(self.terrain))
     }
 }
 
@@ -327,7 +328,7 @@ impl SownCell {
             rows.push(blades);
             for column in 0..GRASS_CELL_PIXELS {
                 let at = (row * GRASS_CELL_PIXELS + column) as usize;
-                if ground.paint[at] != piece.key.terrain {
+                if ground.paint[at] != piece.terrain {
                     continue;
                 }
                 let stream = grass_stream(salt, first_column + column, first_row + row);
@@ -875,7 +876,7 @@ impl GrassKernel {
             size_low: piece.size.0,
             size_high: piece.size.1,
             salt: piece.salt(),
-            terrain: u32::from(piece.key.terrain),
+            terrain: u32::from(piece.terrain),
             samples_per_metre: SAMPLES_PER_METER,
         });
         uniform.write_buffer(device, queue);

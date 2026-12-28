@@ -483,19 +483,20 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         stroke.lay().then_some(())
     });
     let shown = stroke.terrain();
-    let snapshot = support::shown(&mut editor, &area());
-    let stood: Vec<&str> = (snapshot.picture.area.terrains.iter())
-        .map(|terrain| terrain.path(&snapshot.content))
-        .collect();
     assert_eq!(
         shown.terrains[usize::from(shown.ground.paint.at(middle))],
         path("terrain", "sand"),
         "a stroke shows the terrain it paints where it paints it"
     );
+    commit(&mut editor, &area(), stroke);
+    support::settled(&mut editor);
+    let held = terrain(&editor).terrains.in_order();
+    let reader = editor.reader().expect("a reader");
     assert_eq!(
-        shown.terrains, stood,
-        "and numbers every terrain the scene lays as the ground the view stands does, so each \
-         shows as itself while the stroke goes on"
+        held,
+        [testkit::TURF, testkit::ROCK, "sand"]
+            .map(|name| reader.id_of(&path("terrain", name)).expect("a terrain")),
+        "and gives the area no other terrain, though its scene lays more"
     );
 }
 

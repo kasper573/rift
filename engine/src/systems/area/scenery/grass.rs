@@ -30,6 +30,8 @@ use crate::core::work::off_frame;
 /// or sown for ground since changed, and how thickly they were last told to stand.
 pub(super) struct Grass {
     pieces: Arc<GrassPieces>,
+    /// The pieces no cover has any more: what they grew stands until the ground is drawn otherwise.
+    past: HashSet<GrassPieceKey>,
     arena: GrassArena,
     sowing: HashMap<(GrassPieceKey, GrassCell), WorkTask<SownCell>>,
     sown: HashMap<(GrassPieceKey, GrassCell), SownCell>,
@@ -51,6 +53,7 @@ impl Grass {
         }
         Grass {
             pieces,
+            past: HashSet::default(),
             arena: GrassArena::default(),
             sowing: HashMap::default(),
             sown: HashMap::default(),
@@ -62,20 +65,45 @@ impl Grass {
 
     /// Grows `pieces` in place of those it grew on the terrain `terrain`: the blades of one that is
     /// another now grow anew, standing as they grew until they have, and those of one no longer
-    /// among them are gone.
+    /// among them stand until [`Grass::drop_past`].
     pub(super) fn follow(&mut self, world: &mut World, terrain: Entity, pieces: Arc<GrassPieces>) {
-        let before = std::mem::replace(&mut self.pieces, pieces.clone());
-        self.arena.keep(&pieces);
+        let before = self.pieces.clone();
+        let mut held = (*pieces).clone();
+        for (key, piece) in before.iter() {
+            held.entry(*key).or_insert_with(|| piece.clone());
+        }
+        self.past = (held.keys().copied())
+            .filter(|key| !pieces.contains_key(key))
+            .collect();
         self.sowing
             .retain(|(piece, _), _| pieces.contains_key(piece));
         self.sown.retain(|(piece, _), _| pieces.contains_key(piece));
-        self.stale.retain(|(piece, _)| pieces.contains_key(piece));
         self.came.retain(|piece| pieces.contains_key(piece));
         self.came
             .extend(pieces.keys().filter(|piece| !before.contains_key(*piece)));
-        self.outdate(|(piece, _)| before.get(&piece) != pieces.get(&piece));
+        self.outdate(|(piece, _)| before.get(&piece) != held.get(&piece));
+        self.hold(world, terrain, held);
+    }
+
+    /// Lets go of what stands of the pieces no cover has any more.
+    pub(super) fn drop_past(&mut self, world: &mut World, terrain: Entity) {
+        if self.past.is_empty() {
+            return;
+        }
+        let mut held = (*self.pieces).clone();
+        held.retain(|key, _| !self.past.contains(key));
+        self.arena.keep(&held);
+        self.past.clear();
+        self.stale.retain(|(piece, _)| held.contains_key(piece));
+        self.hold(world, terrain, held);
+    }
+
+    fn hold(&mut self, world: &mut World, terrain: Entity, pieces: GrassPieces) {
+        self.pieces = Arc::new(pieces);
         if let Some(mut changes) = world.get_resource_mut::<GrassChanges>() {
-            changes.0.push((terrain, GrassChange::Pieces(pieces)));
+            changes
+                .0
+                .push((terrain, GrassChange::Pieces(self.pieces.clone())));
         }
     }
 
@@ -135,11 +163,14 @@ pub(super) fn grow(world: &mut World, streaming: &mut Streaming, seen: &Seen) ->
     }
     let Wanted { wanted, mut kept } = wanted_cells(streaming, seen, quality);
     let grass = &mut streaming.grass;
+    let past = (grass.arena.grown()).filter(|(piece, _)| grass.past.contains(piece));
+    let past: Vec<(GrassPieceKey, GrassCell)> = past.collect();
     if !grass.stale.is_empty() {
         // What grew before a change, and is not to grow again, is cut.
         let grows: HashSet<(GrassPieceKey, GrassCell)> = wanted.iter().copied().collect();
         kept.retain(|at| grows.contains(at) || !grass.stale.contains(at));
     }
+    kept.extend(past);
     let gone: Vec<(GrassPieceKey, GrassCell)> = grass
         .arena
         .grown()
@@ -222,6 +253,7 @@ fn wanted_cells(streaming: &Streaming, seen: &Seen, quality: GrassQuality) -> Wa
         .grass
         .pieces
         .iter()
+        .filter(|(key, _)| !streaming.grass.past.contains(*key))
         .map(|(key, piece)| {
             let shown = lens.shown_within(piece.extent());
             (*key, Meters(shown.0 * f64::from(quality.range())))

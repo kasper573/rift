@@ -28,12 +28,14 @@ pub(super) struct Covers {
     layers: Vec<CoverLayer>,
 }
 
-/// A cover a terrain grows, ready to stand: its slot among the area's terrains, whether it lays a
+/// A cover a terrain grows, ready to stand: its slot among the area's terrains, the row of its
+/// terrain's look, whether it lays a
 /// sheet and the terrain's colour that is drawn in, its pieces strewing props and growing
 /// blades, and the material its sheet and blades are drawn with.
 #[derive(Clone)]
 struct CoverLayer {
     slot: usize,
+    look: u8,
     sheet: bool,
     ground_color: LinearRgba,
     copies: Vec<CopyPiece>,
@@ -64,9 +66,14 @@ impl CopyPiece {
 }
 
 impl Covers {
-    pub(super) fn new(world: &mut World, content: &Content, area: &Area) -> Covers {
+    pub(super) fn new(
+        world: &mut World,
+        content: &Content,
+        area: &Area,
+        looks: &[Option<u8>],
+    ) -> Covers {
         Covers {
-            layers: cover_layers(world, content, area, |_| None),
+            layers: cover_layers(world, content, (area, looks), |_| None),
         }
     }
 
@@ -75,12 +82,15 @@ impl Covers {
         &self,
         world: &mut World,
         content: &Content,
-        area: &Area,
+        (area, looks): (&Area, &[Option<u8>]),
         slots: &HashSet<usize>,
     ) -> Covers {
-        let layers = cover_layers(world, content, area, |slot| {
+        let layers = cover_layers(world, content, (area, looks), |slot| {
             let kept = self.layers.iter().find(|layer| layer.slot == slot);
-            kept.filter(|_| !slots.contains(&slot)).cloned()
+            let looks_alike = |layer: &&CoverLayer| looks.get(slot) == Some(&Some(layer.look));
+            (kept.filter(|_| !slots.contains(&slot)))
+                .filter(looks_alike)
+                .cloned()
         });
         Covers { layers }
     }
@@ -105,25 +115,23 @@ impl Covers {
         self.layers
             .iter()
             .filter(|layer| layer.sheet)
-            .filter_map(|layer| {
-                Some(GroundSheet {
-                    over: SheetOver::Terrain(u8::try_from(layer.slot).ok()?),
-                    color: layer.ground_color,
-                    material: layer.blended.clone().untyped(),
-                })
+            .map(|layer| GroundSheet {
+                over: SheetOver::Terrain(layer.look),
+                color: layer.ground_color,
+                material: layer.blended.clone().untyped(),
             })
             .collect()
     }
 }
 
-/// Each terrain with a cover, readied to lay it as the view comes: the material its sheet and
-/// blades are drawn with, through the terrain's cover shader with the area as its site, its pieces
+/// Each terrain with a cover, drawn in the look at the row `looks` has for its slot, readied to
+/// lay it as the view comes: the material its sheet and blades are drawn with, through the terrain's cover shader with the area as its site, its pieces
 /// growing blades, and those strewing a prop with how each is spread and the material its copies
 /// are drawn with; or the one `kept` keeps for the terrain's slot.
 fn cover_layers(
     world: &mut World,
     content: &Content,
-    area: &Area,
+    (area, looks): (&Area, &[Option<u8>]),
     kept: impl Fn(usize) -> Option<CoverLayer>,
 ) -> Vec<CoverLayer> {
     let bounds = area.size.bounds();
@@ -154,6 +162,9 @@ fn cover_layers(
             continue;
         }
         let ground = terrain.get(content);
+        let Some(look) = looks.get(slot).copied().flatten() else {
+            continue;
+        };
         let Some(litter) = &ground.litter else {
             continue;
         };
@@ -217,9 +228,10 @@ fn cover_layers(
                     if let Ok(terrain) = u8::try_from(slot) {
                         grass.push(GrassPiece {
                             key: GrassPieceKey {
-                                terrain,
+                                look,
                                 nth: grass.len() as u32,
                             },
+                            terrain,
                             piece: spread.piece,
                             seed: litter.seed,
                             per_square_meter: spread.per_square_meter,
@@ -237,6 +249,7 @@ fn cover_layers(
         }
         layers.push(CoverLayer {
             slot,
+            look,
             sheet: litter.sheet,
             ground_color,
             copies,

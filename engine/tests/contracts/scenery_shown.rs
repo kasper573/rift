@@ -4,7 +4,7 @@
 //! however either came to stand.
 
 use std::any::TypeId;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use bevy::app::Propagate;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraMainTextureUsages, RenderTarget};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
-use bevy::gltf::{Gltf, GltfMaterialName};
+use bevy::gltf::{Gltf, GltfMaterialName, GltfMesh};
 use bevy::light::atmosphere::{Atmosphere, ScatteringMedium};
 use bevy::light::{
     CascadeShadowConfig, DirectionalLightTexture, FogVolume, ShadowFilteringMethod, SunDisk,
@@ -28,6 +28,7 @@ use bevy::render::camera::MipBias;
 use bevy::render::view::ColorGrading;
 use bevy::shader::Shader;
 use bevy::world_serialization::WorldAssetRoot;
+use engine::core::ground::PaintNames;
 use engine::core::math::Pos;
 use engine::core::render::camera::WorldPicture;
 use engine::core::render::world::air::FlatAir;
@@ -98,6 +99,12 @@ pub struct HandedOver {
     grounds: HashMap<Entity, Ground>,
 }
 
+/// A piece of the ground: its level, and its place in it.
+pub type GroundPiece = (u8, (i64, i64));
+
+/// Which byte of a texel of the ground's surface names the look it is drawn in.
+const LOOK_BYTE: usize = 6;
+
 /// The layers of the ground's textures, each row by row of texels.
 #[derive(Default)]
 struct Ground(HashMap<(ClipmapTexture, u32), Vec<u8>>);
@@ -131,6 +138,19 @@ impl HandedOver {
         HandedOver::default()
     }
 
+    /// What each piece of `stood`'s ground is drawn in now: the look of each of its samples.
+    pub fn painted(&mut self, app: &mut App, stood: Scenery) -> BTreeMap<GroundPiece, u64> {
+        self.take(app);
+        let world = app.world();
+        let ground = self.grounds.get(&stood.terrain);
+        let drawn = (world.get(stood.terrain)).zip(world.get(stood.terrain));
+        ground
+            .zip(drawn)
+            .map_or_else(BTreeMap::new, |(ground, (clipmap, draw))| {
+                ground.painted(clipmap, &looks(world, draw))
+            })
+    }
+
     /// What `stood` shows now, and what `camera`, lit by it, does.
     pub fn shown(&mut self, app: &mut App, stood: Scenery, camera: Entity) -> Shown {
         self.take(app);
@@ -140,13 +160,15 @@ impl HandedOver {
             arena.tell(world, stood, &mut told);
         }
         if let Some(grass) = self.grass.get(&stood.terrain) {
-            grass.tell(world, &mut told);
+            let draw = world.get(stood.terrain).expect("the ground's draw");
+            grass.tell(world, &looks(world, draw), &mut told);
         }
         if let (Some(ground), Some(clipmap)) = (
             self.grounds.get(&stood.terrain),
             world.get::<GroundClipmap>(stood.terrain),
         ) {
-            ground.tell(clipmap, &mut told);
+            let draw = world.get(stood.terrain).expect("the ground's draw");
+            ground.tell(clipmap, &looks(world, draw), &mut told);
         }
         told.extend(scenery::told(world, stood));
         told.push(entity(world, stood.root));
@@ -198,8 +220,55 @@ impl Ground {
         }
     }
 
+    /// The look of each sample of each piece drawn of the ground.
+    fn painted(&self, clipmap: &GroundClipmap, looks: &[u64]) -> BTreeMap<GroundPiece, u64> {
+        let layout = clipmap.shown().layout.expect("the ground laid");
+        let mut painted = BTreeMap::new();
+        for shown in &clipmap.shown().levels {
+            for (at, _) in shown.pieces.iter() {
+                let samples: Vec<Vec<u64>> = self
+                    .texels(layout, shown.level, at)
+                    .filter(|(texture, ..)| *texture == ClipmapTexture::Surface)
+                    .map(|(.., texels)| {
+                        (texels.iter()).map(|texel| look_of(texel, looks)).collect()
+                    })
+                    .collect();
+                painted.insert((shown.level, at), hashed(&samples));
+            }
+        }
+        painted
+    }
+
+    /// The texels each layer of `level` holds of its piece at `column`, `row`.
+    fn texels(
+        &self,
+        layout: ClipmapLayout,
+        level: u8,
+        (column, row): (i64, i64),
+    ) -> impl Iterator<Item = (ClipmapTexture, u32, Vec<&[u8]>)> {
+        let of_level = move |texture: ClipmapTexture, layer: u32| {
+            layer / (texture.layers(layout) / u32::from(layout.levels)).max(1) == u32::from(level)
+        };
+        (self.0.iter())
+            .filter(move |((texture, layer), _)| of_level(*texture, *layer))
+            .map(move |((texture, layer), texels)| {
+                let side = texture.side(layout) as i64;
+                let wide = side / i64::from(WINDOW_PIECES);
+                let texel = texture.texel_bytes();
+                let (left, top) = (
+                    (column * wide).rem_euclid(side),
+                    (row * wide).rem_euclid(side),
+                );
+                let rows = (top..top + wide).flat_map(|row| {
+                    let at = (row * side + left) as usize * texel;
+                    texels[at..at + wide as usize * texel].chunks(texel)
+                });
+                (*texture, *layer, rows.collect())
+            })
+    }
+
     /// Tells what is drawn of the ground piece by piece, each by all its layers hold of it.
-    fn tell(&self, clipmap: &GroundClipmap, told: &mut Vec<String>) {
+    fn tell(&self, clipmap: &GroundClipmap, looks: &[u64], told: &mut Vec<String>) {
         let ClipmapShown {
             layout,
             levels,
@@ -219,40 +288,41 @@ impl Ground {
                 "ground {level}: {drawn:?} of {held:?} to {morphs:?}"
             ));
             for ((column, row), piece) in pieces.iter() {
+                let drawn_in = |names: &PaintNames| -> BTreeSet<u64> {
+                    let rows = (0u8..).zip(looks);
+                    let named = rows.filter(|(row, _)| names.contains(*row));
+                    named.map(|(_, look)| *look).collect()
+                };
                 let PieceTold {
                     low,
                     high,
-                    terrains,
+                    looks: painted_in,
                     liquids,
                     // Which readings of the ground it is of tells of when it was read.
                     read: _,
                     morphs_onto: _,
                 } = piece;
-                let mut layers: Vec<String> = (self.0.iter())
-                    .filter(|((texture, layer), _)| {
-                        layer / (texture.layers(layout) / u32::from(layout.levels)).max(1)
-                            == u32::from(*level)
-                    })
-                    .map(|((texture, layer), texels)| {
-                        let side = texture.side(layout) as i64;
-                        let wide = side / i64::from(WINDOW_PIECES);
-                        let texel = texture.texel_bytes() as i64;
-                        let (left, top) = (
-                            (column * wide).rem_euclid(side),
-                            (row * wide).rem_euclid(side),
-                        );
-                        let rows = (top..top + wide).map(|row| {
-                            let at = ((row * side + left) * texel) as usize;
-                            &texels[at..at + (wide * texel) as usize]
-                        });
-                        let holds = hashed(&rows.collect::<Vec<_>>());
-                        format!("{texture:?} {layer} {holds:x}")
+                let mut layers: Vec<String> = self
+                    .texels(layout, *level, (column, row))
+                    .map(|(texture, layer, texels)| {
+                        let holds: Vec<(Vec<u8>, Option<u64>)> = (texels.iter())
+                            .map(|texel| match texture {
+                                ClipmapTexture::Surface => {
+                                    let mut laid = texel.to_vec();
+                                    laid.remove(LOOK_BYTE);
+                                    (laid, Some(look_of(texel, looks)))
+                                }
+                                _ => (texel.to_vec(), None),
+                            })
+                            .collect();
+                        format!("{texture:?} {layer} {:x}", hashed(&holds))
                     })
                     .collect();
                 layers.sort_unstable();
                 told.push(format!(
-                    "ground {level} at {column}, {row}: {low} to {high} of {terrains:?} under \
-                     {liquids:?}: {layers:?}"
+                    "ground {level} at {column}, {row}: {low} to {high} of {:x?} under \
+                     {liquids:?}: {layers:?}",
+                    drawn_in(painted_in)
                 ));
             }
         }
@@ -374,10 +444,12 @@ impl Grass {
         }
     }
 
-    fn tell(&self, world: &World, told: &mut Vec<String>) {
+    fn tell(&self, world: &World, looks: &[u64], told: &mut Vec<String>) {
+        let of = |key: &GrassPieceKey| (looks[usize::from(key.look)], key.nth);
         for piece in self.pieces.values() {
             let GrassPiece {
                 key,
+                terrain,
                 piece,
                 seed,
                 per_square_meter,
@@ -387,14 +459,15 @@ impl Grass {
                 material,
             } = piece;
             told.push(format!(
-                "blades {key:?}: {piece} {seed} {per_square_meter} {size:?} {color:?} \
+                "blades {:x?} on {terrain}: {piece} {seed} {per_square_meter} {size:?} {color:?} \
                  {shape:?} in {}",
+                of(key),
                 cover_material(world, material)
             ));
         }
         for ((piece, cell), sown) in &self.cells {
             let sown = (sown.blades, hashed(&format!("{sown:?}")));
-            told.push(format!("blades {piece:?} over {cell:?}: {sown:x?}"));
+            told.push(format!("blades {:x?} over {cell:?}: {sown:x?}", of(piece)));
         }
     }
 }
@@ -663,10 +736,11 @@ fn teller_of(component: TypeId) -> Option<Teller> {
 
 fn ground(world: &World, ground: &GroundDraw) -> String {
     let paint = &ground.paint;
+    let looks = looks(world, ground);
     let mut sheets: Vec<String> = (ground.sheets.iter())
         .map(|sheet| {
             let over = match &sheet.over {
-                SheetOver::Terrain(slot) => format!("terrain {slot}"),
+                SheetOver::Terrain(look) => format!("look {:x}", looks[usize::from(*look)]),
                 SheetOver::Liquid { liquid, sky } => {
                     format!("liquid {liquid} mirroring {}", sky.is_some())
                 }
@@ -677,32 +751,39 @@ fn ground(world: &World, ground: &GroundDraw) -> String {
         .collect();
     sheets.sort_unstable();
     format!(
-        "ground in {} under {} {} {} under {sheets:?}",
-        layers(world, ground),
+        "ground under {} {} {} under {sheets:?}",
         image(world, &paint.liquids),
         paint.roughness,
         paint.reflectance
     )
 }
 
-/// How each terrain the ground is painted in looks: what is told of it, its picture by what that
+/// The look a texel of the ground's surface is drawn in.
+fn look_of(texel: &[u8], looks: &[u64]) -> u64 {
+    looks[usize::from(texel[LOOK_BYTE])]
+}
+
+/// Each look the ground is drawn in, by its row: what is told of it, its picture by what that
 /// shows rather than where it lies among those stacked with it, as grounds share a stack.
-fn layers(world: &World, ground: &GroundDraw) -> String {
+fn looks(world: &World, ground: &GroundDraw) -> Vec<u64> {
     let images = world.resource::<Assets<Image>>();
     let held = |picture: &Handle<Image>| images.get(picture).expect("the ground's picture");
     let (stack, told) = (held(&ground.paint.pictures), held(&ground.paint.layers));
     let stacked = stack.data.as_ref().expect("the pictures' pixels");
     let side = stacked.len() / stack.texture_descriptor.size.depth_or_array_layers as usize;
-    let mut told: Vec<[f32; 4]> =
+    let told: Vec<[f32; 4]> =
         bytemuck::pod_collect_to_vec(told.data.as_ref().expect("what is told of the terrains"));
-    let terrains = held(&ground.paint.layers).width() as usize;
-    let pictures: Vec<Option<u64>> = (told[terrains..2 * terrains].iter_mut())
-        .map(|[place, ..]| match std::mem::take(place) as usize {
-            0 => None,
-            place => Some(hashed(&stacked[place * side..(place + 1) * side])),
+    let rows = held(&ground.paint.layers).width() as usize;
+    (0..rows)
+        .map(|row| {
+            let mut look: Vec<[f32; 4]> = told.iter().skip(row).step_by(rows).copied().collect();
+            let picture = match std::mem::take(&mut look[1][0]) as usize {
+                0 => None,
+                place => Some(hashed(&stacked[place * side..(place + 1) * side])),
+            };
+            hashed(&format!("{look:?} showing {picture:x?}"))
         })
-        .collect();
-    format!("{told:?} showing {pictures:x?}")
+        .collect()
 }
 
 fn dressed(world: &World, dressed: &DressedProp) -> String {
@@ -823,13 +904,34 @@ fn shader(world: &World, handle: &Handle<Shader>) -> String {
 }
 
 fn model_of(world: &World, model: ModelKey) -> String {
-    let file = |gltf: AssetId<Gltf>| world.resource::<AssetServer>().get_path(gltf);
+    let file = |gltf: AssetId<Gltf>| {
+        let path = world.resource::<AssetServer>().get_path(gltf);
+        (path, shape_of(world, gltf))
+    };
     match model {
         ModelKey::Whole(gltf) => format!("{:?}", file(gltf)),
         ModelKey::Cut(gltf, openings) => format!("{:?} cut {openings:x}", file(gltf)),
         ModelKey::Part(gltf, leaf, part) => format!("{part:?} by {leaf:?} of {:?}", file(gltf)),
         ModelKey::Made(made) => format!("built {made:x}"),
     }
+}
+
+/// The shape the file `gltf` was read from holds, once it is read.
+fn shape_of(world: &World, gltf: AssetId<Gltf>) -> Option<u64> {
+    let gltf = world.resource::<Assets<Gltf>>().get(gltf)?;
+    let meshes = (gltf.meshes.iter())
+        .map(|mesh| world.resource::<Assets<GltfMesh>>().get(mesh))
+        .collect::<Option<Vec<_>>>()?;
+    let pieces = meshes.iter().flat_map(|mesh| &mesh.primitives);
+    let shapes = pieces
+        .map(|piece| {
+            world
+                .resource::<Assets<Mesh>>()
+                .get(&piece.mesh)
+                .map(vertices)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(hashed(&shapes))
 }
 
 fn vertices(mesh: &Mesh) -> Vec<u8> {
