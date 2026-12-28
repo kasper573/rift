@@ -1898,26 +1898,28 @@ impl Project {
         let lost = self.gone(theirs, &now.files);
         let taken = self.gone(ours, &now.files);
         let mut unmet = BTreeSet::new();
-        for (path, places) in now.usages.content().chain(now.usages.media()) {
-            let (lost, taken) = (lost(path), taken(path));
-            for file in places.files() {
-                if !kept.contains(file) {
-                    unmet.extend(taken.iter().cloned());
-                } else if !lost.is_empty() {
-                    unmet.insert(file.to_owned());
-                }
+        let naming = |path| [now.usages.of_content(path), now.usages.of_media(path)];
+        for file in lost
+            .keys()
+            .flat_map(|path| naming(path))
+            .flat_map(|places| places.files())
+        {
+            if kept.contains(file) {
+                unmet.insert(file.to_owned());
+            }
+        }
+        for (path, held) in &taken {
+            let mut files = naming(path).into_iter().flat_map(|places| places.files());
+            if files.any(|file| !kept.contains(file)) {
+                unmet.extend(held.iter().cloned());
             }
         }
         unmet
     }
 
-    /// Tells the files that hold what is at a path, a thing, a file or a folder, among `before`: none
-    /// where it is there among `files` still, or wasn't.
-    fn gone<'f>(
-        &self,
-        before: &'f ProjectFiles,
-        files: &'f ProjectFiles,
-    ) -> impl Fn(&str) -> Vec<String> + use<'f> {
+    /// The files that held what is there no more, by its path: a thing, a file or a folder among
+    /// `before` and not among `files`.
+    fn gone(&self, before: &ProjectFiles, files: &ProjectFiles) -> BTreeMap<String, Vec<String>> {
         let rows = |files: &ProjectFiles| -> BTreeMap<String, String> {
             let reader = self.reader_of(files);
             let tables = systems::registry().table_names().into_iter();
@@ -1934,24 +1936,19 @@ impl Project {
             rows.collect()
         };
         let changed = files.changed_since(before);
-        let relisted = changed.iter().any(|file| rules::keeps_rows(file));
-        let rows_gone = relisted.then(|| {
-            let mut gone = rows(before);
+        let part_of = changed.iter().flat_map(|file| files::held_by(file));
+        let mut gone: BTreeMap<String, Vec<String>> = part_of
+            .filter(|path| rules::row_of(path).is_none() && files.files_of(path).is_empty())
+            .map(|path| (path.to_owned(), before.files_of(path)))
+            .filter(|(_, held)| !held.is_empty())
+            .collect();
+        if changed.iter().any(|file| rules::keeps_rows(file)) {
             let there = rows(files);
-            gone.retain(|row, _| !there.contains_key(row));
-            gone
-        });
-        move |path| {
-            if rules::row_of(path).is_some() {
-                let list = rows_gone.as_ref().and_then(|gone| gone.get(path));
-                return list.into_iter().cloned().collect();
-            }
-            let held = before.files_of(path);
-            if held.is_empty() || files.files_of(path).is_empty() {
-                return held;
-            }
-            Vec::new()
+            let were = rows(before).into_iter();
+            let lost = were.filter(|(row, _)| !there.contains_key(row));
+            gone.extend(lost.map(|(row, list)| (row, vec![list])));
         }
+        gone
     }
 
     pub(crate) fn redo(&mut self) -> Option<AppliedStep> {

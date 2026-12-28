@@ -56,7 +56,7 @@ pub(crate) use self::script::{
 pub(crate) use self::strength::StatusGivers;
 pub(crate) use self::told::{node_said, rows_told};
 use crate::day;
-use crate::expression::{self, Itself, ValueHere};
+use crate::expression::{self, Itself, ThingKeys, ValueHere};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
 use crate::project::Project;
 use crate::schema;
@@ -366,7 +366,7 @@ pub(crate) struct NamesHere<Things, Holds> {
 
 impl<Things, Holds> NamesHere<Things, Holds>
 where
-    Things: Fn(&str) -> Vec<String>,
+    Things: Fn(&str) -> ThingKeys,
     Holds: Fn(&str, &str) -> Option<ValueType>,
 {
     /// The names, for an expression of a field that takes `takes`: one that comes to anything,
@@ -393,7 +393,7 @@ pub(crate) fn holds_a_formula(root: &Value, shape: &Value) -> bool {
 /// The formula `value` as a line of a page has it, whose own word is `itself`, where every word of
 /// it is one a line knows.
 pub(crate) fn typed_as(project: &Project, value: &Value, itself: Itself) -> Option<String> {
-    let things = |table: &str| project.names_of(table);
+    let things = |table: &str| project.keys_of(table);
     let names = expression::Names {
         itself,
         ..expression::Names::among(&things)
@@ -427,13 +427,13 @@ pub(crate) fn names_here<'a>(
     cx: &FormCx<'a>,
     path: &str,
 ) -> NamesHere<
-    impl Fn(&str) -> Vec<String> + use<'a>,
+    impl Fn(&str) -> ThingKeys + use<'a>,
     impl Fn(&str, &str) -> Option<ValueType> + use<'a>,
 > {
     let project = cx.project;
     let here = Here::of(cx, path);
     NamesHere {
-        things: move |table: &str| project.names_of(table),
+        things: move |table: &str| project.keys_of(table),
         holds: move |table: &str, key: &str| held_in(project, table, key),
         values: here.values,
         times: day::times_of_the_game(project),

@@ -1237,6 +1237,12 @@ impl BodyDef {
         clips
     }
 
+    /// The name of everything it plays, always and in each stance.
+    pub fn play_names(&self) -> impl Iterator<Item = &PlayName> {
+        let plays = std::iter::once(&self.plays).chain(self.stances.values());
+        plays.flat_map(|plays| plays.0.keys())
+    }
+
     /// Everything it plays, always and in each stance, with where in its file.
     pub fn every_play(&self) -> impl Iterator<Item = (String, &PlayName, &Play)> {
         fn placed(at: String, plays: &Plays) -> impl Iterator<Item = (String, &PlayName, &Play)> {

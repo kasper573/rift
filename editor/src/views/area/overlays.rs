@@ -290,9 +290,23 @@ fn draw_contour(
 /// Every prop the area stands, those its objects stand as too, and the scattered ones wherever
 /// the view comes close enough to tell them apart, as its footprint and the outline walkers
 /// keep clear of.
-pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
+pub(super) fn overlay_footprints(
+    editor: &mut Editor,
+    painter: &egui::Painter,
+    view_key: &str,
+    frame: &AreaFrame,
+) {
+    let work = editor.work.clone();
+    let outlines = &mut editor.views.area.view_mut(view_key).outlines;
+    let sight = outlines.sees(Sight::of(painter, frame));
+    let laid_for = (sight, SameContent(frame.content.clone()));
+    (outlines.footprints).show((&work, painter), frame, laid_for, |laid| {
+        lay_footprints(laid, frame);
+    });
+}
+
+fn lay_footprints(laid: &mut MarksLaid, frame: &AreaFrame) {
     let color = ink::wash(module_color(AreaModuleKind::Thing), 0.6);
-    let (mut dots, mut dotted) = (shapes::Dots::default(), Mesh::default());
     let area = frame.area();
     let size = area.ground_size();
     let seen = (frame.canvas).seen_tiles(size, |_, across| across < STREWN_TILE_PIXELS);
@@ -327,11 +341,11 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
             continue;
         }
         if !shapes::shows_shape(across) {
-            dots.add(&mut dotted, at, color, frame.pixels_per_point);
+            (laid.dots).add(laid.mesh, at, color, laid.pixels_per_point);
             continue;
         }
         shapes::draw_footprint(
-            painter,
+            &laid.painter,
             &frame.canvas,
             &def.footprint,
             prop.at,
@@ -340,7 +354,6 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
             EStroke::new(1.0, color),
         );
     }
-    painter.add(dotted);
 }
 
 /// How many pixels across a tile of the finest ground shows at the least for the props scattered
@@ -389,6 +402,7 @@ pub struct Outlines {
     unasked: LaidMarks<Same<Sight>>,
     away: LaidMarks<(Same<Sight>, Same<SkyMarks>)>,
     held: LaidMarks<(Same<Sight>, Asked)>,
+    footprints: LaidMarks<(Same<Sight>, SameContent)>,
 }
 
 impl Outlines {
@@ -399,12 +413,19 @@ impl Outlines {
 
     /// Takes in that the view sees `now`: the same sight for as long as it does. What it saw before
     /// may be the last to hold a whole area, which no frame lets go of.
-    fn sees(&mut self, now: Sight) -> (Arc<Sight>, Option<Arc<Sight>>) {
+    fn sees(&mut self, now: Sight) -> Same<Sight> {
         if let Some(seen) = self.seen_from.as_ref().filter(|seen| ***seen == now) {
-            return (seen.clone(), None);
+            return Same(seen.clone());
         }
         let now = Arc::new(now);
-        (now.clone(), self.seen_from.replace(now))
+        let before = self.seen_from.replace(now.clone());
+        if let Some(before) = before.filter(|before| {
+            !Arc::ptr_eq(&before.map, &now.map)
+                || !Arc::ptr_eq(before.canvas.area(), now.canvas.area())
+        }) {
+            drop_in_background(before);
+        }
+        Same(now)
     }
 }
 
@@ -452,6 +473,15 @@ impl<T> PartialEq for Same<T> {
 impl<T> Clone for Same<T> {
     fn clone(&self) -> Same<T> {
         Same(self.0.clone())
+    }
+}
+
+/// The content of a load, another once another load made it.
+struct SameContent(Content);
+
+impl PartialEq for SameContent {
+    fn eq(&self, SameContent(other): &SameContent) -> bool {
+        self.0.is(other)
     }
 }
 
@@ -842,8 +872,7 @@ pub(super) fn overlay_modules(
     };
     let work = editor.work.clone();
     let outlines = &mut editor.views.area.view_mut(view_key).outlines;
-    let (sight, before) = outlines.sees(Sight::of(painter, frame));
-    let sight = Same(sight);
+    let sight = outlines.sees(Sight::of(painter, frame));
     let laid_for = (sight.clone(), asked.clone());
     (outlines.scene).lay(&work, frame, laid_for.clone(), || {
         scene_outlines(frame, &asked)
@@ -857,11 +886,6 @@ pub(super) fn overlay_modules(
         lay_away(laid, frame, &marks);
     });
     (outlines.held).show(by, frame, laid_for, |laid| lay_held(laid, frame, &asked));
-    if let Some(before) = before.filter(|before| {
-        !Arc::ptr_eq(&before.map, &frame.map) || !Arc::ptr_eq(before.canvas.area(), canvas.area())
-    }) {
-        drop_in_background(before);
-    }
 }
 
 /// Marks every module the map shows though nothing asks for it, as the picture has it.
@@ -1168,6 +1192,7 @@ impl AreaLabels {
 
     /// Asks for `labels` once more, as they were asked for on a frame before.
     fn again(&self, labels: &[AreaLabel]) {
+        self.labels.borrow_mut().reserve(labels.len());
         for label in labels {
             if label.needed {
                 self.labels.borrow_mut().push(label.clone());
@@ -1182,16 +1207,14 @@ impl AreaLabels {
         let mut tags = Vec::new();
         let mut placed = Placed::default();
         let clip = painter.clip_rect();
-        let (needed, aside): (Vec<AreaLabel>, Vec<AreaLabel>) = self
-            .labels
-            .take()
-            .into_iter()
-            .partition(|label| label.needed);
+        let labels = self.labels.take();
+        let needed = labels.iter().filter(|label| label.needed);
+        let aside = labels.iter().filter(|label| !label.needed);
         let font = egui::FontId::monospace(LABEL_TEXT);
         let glyph = painter
             .layout_no_wrap("0".to_owned(), font.clone(), theme::TEXT)
             .size();
-        for label in needed.into_iter().chain(aside) {
+        for label in needed.chain(aside) {
             if !clip.contains(label.bottom_left) {
                 continue;
             }
@@ -1208,7 +1231,7 @@ impl AreaLabels {
                 None => continue,
             };
             placed.add(back);
-            let galley = painter.layout_no_wrap(label.text, font.clone(), theme::TEXT);
+            let galley = painter.layout_no_wrap(label.text.clone(), font.clone(), theme::TEXT);
             ui::slip::paint(painter, back);
             painter.rect_filled(
                 ERect::from_min_size(back.min, Vec2::new(3.0, back.height())),
@@ -1216,7 +1239,7 @@ impl AreaLabels {
                 label.color,
             );
             painter.galley(back.min + Vec2::new(9.0, 3.0), galley, theme::TEXT);
-            tags.extend(label.names.map(|node| NameTag {
+            tags.extend(label.names.clone().map(|node| NameTag {
                 node: held(node),
                 rect: back,
             }));

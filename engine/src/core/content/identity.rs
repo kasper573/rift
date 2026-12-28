@@ -67,6 +67,8 @@ pub struct FileNames {
     kin: OrdSet<(Arc<str>, Arc<str>)>,
     /// Whether they are the rows of one list, in its order.
     in_one_list: bool,
+    /// Whether they are the rows of several lists, and some go by the word of one before them.
+    hides_rows: bool,
     /// Every path, once something asks for them all.
     paths: OnceLock<Arc<Vec<String>>>,
     /// Every id in the order a load gives them, once something asks for them all.
@@ -91,6 +93,23 @@ impl IdFile {
             path,
             stands: true,
             listed: None,
+        }
+    }
+
+    fn gone(&self) -> IdFile {
+        IdFile {
+            stands: false,
+            listed: None,
+            ..self.clone()
+        }
+    }
+}
+
+impl From<NamedInList> for IdFile {
+    fn from(row: NamedInList) -> IdFile {
+        IdFile {
+            listed: Some(row.place),
+            ..IdFile::new(&row.word, row.id.as_deref())
         }
     }
 }
@@ -156,19 +175,50 @@ impl FileNames {
     /// Of several that go by one word, the first is the one the word names.
     pub(super) fn among_lists(rows: impl IntoIterator<Item = NamedInList>) -> FileNames {
         let mut words = HashSet::new();
+        let mut hides_rows = false;
         let mut rows: Vec<NamedInList> = rows
             .into_iter()
-            .filter(|row| words.insert(row.word.clone()))
+            .filter(|row| {
+                let is_first = words.insert(row.word.clone());
+                hides_rows |= !is_first;
+                is_first
+            })
             .collect();
-        rows.sort_by(|a, b| (a.identity(), &a.word).cmp(&(b.identity(), &b.word)));
-        FileNames::of_rows(rows)
+        NamedInList::sort(&mut rows);
+        FileNames {
+            hides_rows,
+            ..FileNames::of_rows(rows)
+        }
+    }
+
+    /// These rows of all the lists of a type with `relisted` in place of those the lists each keeps
+    /// held, each going by the id it has: none where several go by one word, as which of them it
+    /// names rests on every list.
+    pub(super) fn relisting(&self, relisted: Vec<(&str, Vec<NamedInList>)>) -> Option<FileNames> {
+        if self.hides_rows {
+            return None;
+        }
+        let mut names = self.clone();
+        for (file, _) in &relisted {
+            let held = self.rows.get(*file).into_iter().flat_map(OrdMap::values);
+            for (id, row) in held.filter_map(|id| Some((*id, self.by_id.get(id)?))) {
+                names.put(id, row.gone());
+            }
+        }
+        let mut rows: Vec<NamedInList> = relisted.into_iter().flat_map(|(_, rows)| rows).collect();
+        NamedInList::sort(&mut rows);
+        for row in rows {
+            if names.id_at(&row.word).is_some() {
+                return None;
+            }
+            let id = names.id_was_at(&row.word);
+            names.put(id.unwrap_or(names.len() as u32), row.into());
+        }
+        Some(names)
     }
 
     fn of_rows(rows: Vec<NamedInList>) -> FileNames {
-        FileNames::by_id(rows.into_iter().map(|row| IdFile {
-            listed: Some(row.place),
-            ..IdFile::new(&row.word, row.id.as_deref())
-        }))
+        FileNames::by_id(rows.into_iter().map(IdFile::from))
     }
 
     fn by_id(files: impl IntoIterator<Item = IdFile>) -> FileNames {
@@ -396,12 +446,7 @@ impl FileNames {
             else {
                 continue;
             };
-            let file = IdFile {
-                stands: false,
-                listed: None,
-                ..file
-            };
-            names.put(id, file);
+            names.put(id, file.gone());
         }
         names
     }
@@ -457,7 +502,7 @@ impl FileNames {
 
     /// These files, each going by the id `known` has for it, and the rest by those after.
     pub(super) fn numbered_as(self: &Arc<Self>, known: &FileNames) -> Arc<FileNames> {
-        if known.goes_on_in(self) {
+        if self.numbers_as(known) {
             return self.clone();
         }
         let files = known.following(self, |_| true);
@@ -470,14 +515,18 @@ impl FileNames {
         })
     }
 
-    /// Whether `other` has each of these by the id it has here, and any more after them.
-    pub(super) fn goes_on_in(&self, other: &FileNames) -> bool {
-        let alike = |id| {
-            other.by_id.get(&id).is_some_and(|file| file.stands)
-                && self.path(id) == other.path(id)
-                && self.identity(id) == other.identity(id)
-        };
-        (0..self.len() as u32).all(alike)
+    /// Whether each of `known` goes by the id it has there, here or gone, and the rest by those after.
+    fn numbers_as(&self, known: &FileNames) -> bool {
+        known.by_id.diff(&self.by_id).all(|apart| match apart {
+            DiffItem::Add(_, file) => {
+                known.id_at(&file.path).is_none() && known.id_was_at(&file.path).is_none()
+            }
+            DiffItem::Update {
+                old: (_, was),
+                new: (_, now),
+            } => was.path == now.path,
+            DiffItem::Remove(..) => false,
+        })
     }
 
     /// The path of every file that goes by the identity of another.
@@ -547,6 +596,11 @@ pub(super) struct NamedInList {
 impl NamedInList {
     fn identity(&self) -> &str {
         self.id.as_deref().unwrap_or(&self.word)
+    }
+
+    /// Puts `rows` in the order a load gives them ids in.
+    fn sort(rows: &mut [NamedInList]) {
+        rows.sort_by(|a, b| (a.identity(), &a.word).cmp(&(b.identity(), &b.word)));
     }
 }
 

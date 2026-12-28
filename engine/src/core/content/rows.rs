@@ -65,10 +65,11 @@ impl ListedNames {
         ListedNames(named)
     }
 
-    /// What those of the lists name their rows that a file of `changed` keeps, or kept.
+    /// What those of the lists name their rows that a file of `changed` keeps, or kept: each row by
+    /// the id it has in `was`, where that is given.
     pub fn read_again(
         registry: &ContentRegistry,
-        folder: &dyn ContentFolder,
+        (was, folder): (Option<&ContentScope>, &dyn ContentFolder),
         listing: &Listing,
         changed: &[String],
     ) -> ListedNames {
@@ -80,7 +81,20 @@ impl ListedNames {
         let lists: BTreeSet<&str> = changed.iter().filter_map(|file| table_of(file)).collect();
         named.extend(lists.into_iter().filter_map(|lists| {
             let loader = listed_by(registry, lists)?;
-            Some((loader.name(), in_files(loader, lists, folder, listing)))
+            let relisted = changed.iter().filter(|file| table_of(file) == Some(lists));
+            let relisted = relisted.map(|file| {
+                let held = if listing.holds(lists, file) {
+                    lists_in(folder, file)
+                } else {
+                    Map::new()
+                };
+                (file.as_str(), rows_in(&held, loader.name(), file))
+            });
+            let names = was
+                .and_then(|was| was.files_of_type(loader.row_type()))
+                .and_then(|was| was.relisting(relisted.collect()))
+                .map_or_else(|| in_files(loader, lists, folder, listing), Arc::new);
+            Some((loader.name(), names))
         }));
         ListedNames(named)
     }

@@ -9,6 +9,7 @@ use engine::core::script::{
     Behaving, Facts, Formula, ScriptSite, Stands, ValueType, condition, lower_formula,
 };
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
+use engine::core::work::{WorkKind, WorkStep};
 use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::launch::ServerDay;
@@ -17,6 +18,7 @@ use serde_json::Value;
 
 use crate::expression;
 use crate::forms::FormCx;
+use crate::pools::{MadeBeside, drop_in_background};
 use crate::stage::live::{self, SkillUserLevel};
 use crate::views::steps::run::{RunOwner, owner_row};
 
@@ -26,12 +28,11 @@ const NOON: UnixMillis = UnixMillis(12 * 3_600_000);
 const RANKS_NAMED: usize = 3;
 
 /// The users the formulas of skills were worked out for, by the skill's file: each stands in a
-/// scene of the game as it loaded last.
+/// scene of the game as it loaded last, and until that stands, of the game before.
 #[derive(Default)]
-pub(crate) struct RankUsers {
-    generation: u64,
-    of: BTreeMap<String, Option<SkillUser>>,
-}
+pub(crate) struct RankUsers(BTreeMap<String, MadeBeside<u64, (Content, SkillUser)>>);
+
+pub(super) static STANDING: WorkKind = WorkKind::new("Standing who uses it", WorkStep::Standing);
 
 /// What the formula `tree` at `pointer` of the skill the form is of comes to at each of the
 /// skill's ranks, as a line says it after its `=`: nothing where the form is of no skill, where nobody can
@@ -74,18 +75,21 @@ pub(crate) fn at_ranks(cx: &mut FormCx, pointer: &str, tree: &Value) -> Option<V
     }
     let content = cx.content.as_ref()?;
     let key = cx.row_key.as_deref()?;
-    let users = &mut cx.state.at_ranks;
-    if users.generation != cx.project.content_generation {
-        *users = RankUsers {
-            generation: cx.project.content_generation,
-            of: BTreeMap::new(),
-        };
+    let generation = cx.project.content_generation;
+    let RankUsers(users) = &mut cx.state.at_ranks;
+    let left = users.extract_if(.., |other, user| {
+        other != key && !user.is_asked(&generation)
+    });
+    let left: Vec<_> = left.collect();
+    if !left.is_empty() {
+        drop_in_background(left);
     }
-    let user = users
-        .of
-        .entry(key.to_owned())
-        .or_insert_with(|| SkillUser::in_scene(content, key))
-        .as_mut()?;
+    let user = users.entry(key.to_owned()).or_default();
+    let (stands_in, skill) = (content.clone(), key.to_owned());
+    let (content, user) = user.of((&cx.project.work, &STANDING), generation, move || {
+        let user = SkillUser::in_scene(&stands_in, &skill)?;
+        Some((stands_in, user))
+    })?;
     let written = tree.to_string();
     if !user.results.contains_key(&written) {
         let formula = cx.project.reader().from_json::<Formula>(tree).ok();

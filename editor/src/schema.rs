@@ -20,6 +20,7 @@ use serde_json::{Map, Value};
 
 use ui::words;
 
+use crate::body_names::FirstAsked;
 use crate::does;
 use crate::project::{Project, ProjectFiles};
 
@@ -1117,7 +1118,8 @@ impl<'a> Nearby<'a> {
 
     /// The first thing a body plays that a move or a gesture can ask it for.
     fn asked(&self) -> Option<String> {
-        crate::body_names::first_asked(self.loaded?)
+        let FirstAsked(name) = self.loaded?.fact();
+        name
     }
     /// The media file of `kind` nearest the file written into.
     pub fn media(&self, kind: AssetKind) -> Option<String> {

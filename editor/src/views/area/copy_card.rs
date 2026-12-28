@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use engine::core::content::{ContentScope, Said};
 use engine::core::script::Behaviour;
+use engine::core::work::{WorkKind, WorkStep};
 use engine::systems::area::AreaModule;
 use engine::systems::area::group::{GroupCopy, GroupDef};
 use engine::{field_name, field_names};
@@ -22,6 +23,8 @@ use crate::forms::{Beneath, FormCx};
 use crate::names::title_of_file;
 use crate::project::{ContentEdit, Project};
 use crate::rows;
+
+static COUNTING: WorkKind = WorkKind::new("Counting copies", WorkStep::Loading);
 
 /// A part of a saved group which had no name until a copy changed it, by where it is in the file of
 /// the group, and the name it is given.
@@ -52,8 +55,19 @@ pub(super) fn show(
         if alone {
             out.actions.push(AreaAction::Unpack(node.to_owned()));
         }
-        if let Some(content) = &cx.content {
-            ui.label(theme::muted(placement::copy_count(content, &group)).size(12.5));
+        if let Some(content) = cx.content.clone() {
+            let asked = (cx.project.content_generation, group.clone());
+            let of = group.clone();
+            let work = (&cx.project.work, &COUNTING);
+            let count = (cx.state.copies).of(work, asked, move || {
+                let count = placement::copy_count(&content, &of);
+                Some((of, count))
+            });
+            if let Some((counted, count)) = count
+                && *counted == group
+            {
+                ui.label(theme::muted(count.as_str()).size(12.5));
+            }
         }
     });
     ui.horizontal_wrapped(|ui| {

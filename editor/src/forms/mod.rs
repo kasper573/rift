@@ -65,6 +65,7 @@ use crate::does::field::ValueInHand;
 use crate::does::{BoostAmount, PageScript, ScriptView};
 use crate::landing::{self, ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
+use crate::pools::MadeBeside;
 use crate::project::{FileBytes, NodesSince, Project, ProjectFiles, file_pointer};
 use crate::rules::ListHome;
 use crate::schema::{self, SchemaKind, SchemaShapes};
@@ -661,6 +662,8 @@ pub struct FormState {
     pub(crate) last_used: LastUsed,
     /// Who the formulas of the skills shown were worked out for.
     pub(crate) at_ranks: crate::does::RankUsers,
+    /// How many copies there are of the saved group whose copy was shown last.
+    pub(crate) copies: MadeBeside<(u64, String), (String, String)>,
     /// What those who give the statuses shown do by them.
     pub(crate) given: crate::does::StatusGivers,
     laid: Option<OfFiles<String, Option<Arc<LaidFields>>>>,

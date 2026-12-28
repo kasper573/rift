@@ -703,9 +703,7 @@ impl Footprint {
 
     /// How far the footprint reaches from the prop's origin; none for a prop taking no ground.
     pub fn reach(&self) -> Option<Meters> {
-        self.outlines(Pos::origin(), Degrees(0.0), 1.0)
-            .into_iter()
-            .flatten()
+        self.corners_placed(Pos::origin(), Degrees(0.0), 1.0)
             .map(|corner| corner.to_vector().length())
             .reduce(f64::max)
             .map(Meters)
@@ -713,21 +711,19 @@ impl Footprint {
 
     /// The box around the footprint as placed; none for a prop taking no ground.
     pub fn bounds(&self, at: Pos<Meters>, yaw: Degrees, scale: f32) -> Option<Rect<Meters>> {
-        let outline: Vec<Pos<Meters>> = self
-            .outlines(at, yaw, scale)
-            .into_iter()
-            .flatten()
-            .collect();
-        let first = *outline.first()?;
-        Some(
-            outline
-                .iter()
-                .fold(Rect::new(first, euclid::Size2D::zero()), |bounds, point| {
-                    let min = bounds.min().min(*point);
-                    let max = bounds.max().max(*point);
-                    Rect::from_points([min, max])
-                }),
-        )
+        let mut corners = self.corners_placed(at, yaw, scale).peekable();
+        corners.peek()?;
+        Some(Rect::from_points(corners))
+    }
+
+    fn corners_placed(
+        &self,
+        at: Pos<Meters>,
+        yaw: Degrees,
+        scale: f32,
+    ) -> impl Iterator<Item = Pos<Meters>> + '_ {
+        let corners = self.0.iter().flatten();
+        corners.map(move |corner| at + yaw.rotate(corner.to_vector() * f64::from(scale)))
     }
 }
 

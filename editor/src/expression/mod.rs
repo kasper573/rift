@@ -11,6 +11,7 @@ mod work;
 mod write;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::ContentFile;
@@ -25,10 +26,13 @@ pub use self::offers::{Offer, kind_of, offers};
 pub(crate) use self::work::{as_share, in_percent, number_value, result_typed};
 pub use self::work::{word_of, worked_out};
 
+/// What files name the things of a kind by, shared by all who ask.
+pub type ThingKeys = Arc<Vec<String>>;
+
 /// What a line is typed among.
 pub struct Names<'a> {
     /// What files name the things of a kind by: the paths of its files, or the words of its rows.
-    pub things: &'a dyn Fn(&str) -> Vec<String>,
+    pub things: &'a dyn Fn(&str) -> ThingKeys,
     /// The type of the value a thing of a kind holds, by the kind and what files name it by: a
     /// memory's.
     pub holds: &'a dyn Fn(&str, &str) -> Option<ValueType>,
@@ -48,7 +52,7 @@ pub struct Names<'a> {
 
 impl<'a> Names<'a> {
     /// A line of which nothing is known but the `things` of the game.
-    pub fn among(things: &'a dyn Fn(&str) -> Vec<String>) -> Names<'a> {
+    pub fn among(things: &'a dyn Fn(&str) -> ThingKeys) -> Names<'a> {
         Names {
             things,
             holds: &|_, _| None,
@@ -187,7 +191,7 @@ pub(crate) fn value_named(name: &str) -> Value {
 /// Whether a value may go by `name` in the lines of an `owner`'s script: one that reads as a name,
 /// and that no word of theirs goes by.
 pub(crate) fn may_name_a_value(name: &str, owner: Option<RunnerKind>) -> bool {
-    let things = |_: &str| Vec::new();
+    let things = |_: &str| Arc::default();
     let reads = |values: Vec<ValueHere>| {
         let names = Names {
             values: Some(values),

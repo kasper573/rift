@@ -2,6 +2,8 @@
 //! minds how it stands, whoever takes it back, and the quests that ask for it, each leading to its
 //! page.
 
+use std::collections::BTreeSet;
+
 use engine::core::content::{ContentFile, table_of};
 use engine::systems::quest::QuestDef;
 use ui::egui::{self, Align, Layout, Ui};
@@ -14,7 +16,6 @@ use crate::forms::PageHeading;
 use crate::landing::PagePlace;
 use crate::project::Project;
 use crate::project::files::content_holding;
-use crate::usages::ContentUsage;
 use crate::widgets;
 
 /// One of the things a quest runs through.
@@ -86,20 +87,16 @@ fn stops(project: &Project, key: &str) -> Vec<QuestStop> {
             stops.push(stop);
         }
     };
-    let quests = project.reader();
-    for quest in quests.scope().paths_named(QuestDef::TABLE) {
-        let mut asked = project.places_naming(quest).into_iter();
-        if quest != key && asked.any(|usage| asks_for(&usage) && usage.file == key) {
-            add(QuestStop {
-                at: PagePlace {
-                    file: quest.clone(),
-                    pointer: String::new(),
-                },
-                thing: quest.clone(),
-                said: "asked for by this quest".to_owned(),
-                part: QuestPart::ComesBefore,
-            });
-        }
+    for quest in asked_for(project, key) {
+        add(QuestStop {
+            at: PagePlace {
+                file: quest.clone(),
+                pointer: String::new(),
+            },
+            thing: quest,
+            said: "asked for by this quest".to_owned(),
+            part: QuestPart::ComesBefore,
+        });
     }
     for usage in project.places_naming(key) {
         let Some(thing) = content_holding(&usage.file) else {
@@ -137,7 +134,15 @@ fn stops(project: &Project, key: &str) -> Vec<QuestStop> {
     stops
 }
 
-/// Whether a thing names another in a field of its own, not in its script.
-fn asks_for(usage: &ContentUsage) -> bool {
-    does::node_around(&usage.pointer).is_none()
+/// The other quests the one at `key` names in fields of its own, not in its script.
+fn asked_for(project: &Project, key: &str) -> BTreeSet<String> {
+    let reader = project.reader();
+    let quests = reader.scope().files_named(QuestDef::TABLE);
+    let is_quest = |path: &str| quests.is_some_and(|quests| quests.id_at(path).is_some());
+    let named = project.usages.of_file(key);
+    named
+        .filter(|(pointer, _)| does::node_around(pointer).is_none())
+        .map(|(_, reference)| reference.value.clone())
+        .filter(|path| path != key && is_quest(path))
+        .collect()
 }

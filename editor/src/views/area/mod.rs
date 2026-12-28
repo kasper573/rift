@@ -735,7 +735,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     );
     if walk {
         overlay_walk(editor, &painter, view_key, &frame);
-        overlay_footprints(&painter, &frame);
+        overlay_footprints(editor, &painter, view_key, &frame);
     }
     if flow {
         overlays::overlay_flow(&painter, &frame);

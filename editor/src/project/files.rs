@@ -1104,6 +1104,12 @@ fn parts_under(path: &str) -> String {
     }
 }
 
+/// Every path that what is at may be made up of `file`, as [`ProjectFiles::files_of`] tells it.
+pub(super) fn held_by(file: &str) -> impl Iterator<Item = &str> {
+    let within = file.match_indices(['.', '/']).map(|(end, _)| &file[..end]);
+    within.chain([file])
+}
+
 /// The entry that keeps `folder` while nothing is in it.
 pub(crate) fn folder_entry(folder: &str) -> String {
     format!("{folder}/")

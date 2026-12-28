@@ -2,10 +2,13 @@
 //! threads follow from that, so what a view waits on never queues behind what judges the game.
 
 use std::sync::OnceLock;
+use std::sync::mpsc::{self, TryRecvError};
 use std::thread::JoinHandle;
 
 use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask};
 use rayon::ThreadPool;
+
+use crate::inbox::ChannelInbox;
 
 /// A kind of the editor's work that passes over so much that it runs on a pool.
 pub(crate) struct PooledWork {
@@ -50,6 +53,56 @@ impl PooledWork {
         make: impl FnOnce(&OffFrame) -> T + Send + 'static,
     ) -> JoinHandle<T> {
         work.thread(&self.kind, |off| (self.pool)().install(|| make(off)))
+    }
+}
+
+/// What a page shows that costs a frame too much to tell, made beside the frames as it is asked for:
+/// what was made last until then.
+pub(crate) struct MadeBeside<Asked, Made> {
+    asked: Option<Asked>,
+    made: Option<Made>,
+    making: Option<ChannelInbox<Option<Made>>>,
+}
+
+impl<Asked, Made> Default for MadeBeside<Asked, Made> {
+    fn default() -> Self {
+        MadeBeside {
+            asked: None,
+            made: None,
+            making: None,
+        }
+    }
+}
+
+impl<Asked: PartialEq, Made: Send + 'static> MadeBeside<Asked, Made> {
+    pub fn is_asked(&self, asked: &Asked) -> bool {
+        self.asked.as_ref() == Some(asked)
+    }
+
+    pub fn of(
+        &mut self,
+        (work, kind): (&Work, &'static WorkKind),
+        asked: Asked,
+        make: impl FnOnce() -> Option<Made> + Send + 'static,
+    ) -> Option<&mut Made> {
+        let ended = match self.making.as_ref().map(ChannelInbox::try_recv) {
+            Some(Ok(made)) => Some(made),
+            Some(Err(TryRecvError::Disconnected)) => Some(None),
+            Some(Err(TryRecvError::Empty)) | None => None,
+        };
+        if let Some(made) = ended {
+            self.making = None;
+            drop_in_background(std::mem::replace(&mut self.made, made));
+        }
+        if self.making.is_none() && !self.is_asked(&asked) {
+            self.asked = Some(asked);
+            let (sender, receiver) = mpsc::channel();
+            self.making = Some(ChannelInbox::new(receiver));
+            work.thread(kind, move |_| {
+                let _ = sender.send(make());
+            });
+        }
+        self.made.as_mut()
     }
 }
 

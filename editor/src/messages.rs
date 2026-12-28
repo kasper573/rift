@@ -2,6 +2,8 @@
 //! or what one left wrong elsewhere. An act whose outcome shows is never told of. The newest message
 //! shows with what can be done about it, the others that ask for something waiting behind it.
 
+use std::sync::Arc;
+
 use crate::app::Editor;
 use crate::deletion::{self, Deletion};
 use crate::keymap::EditorKey;
@@ -22,7 +24,7 @@ pub struct EditorMessage {
     /// The deletion that was refused, or that left what it tells of.
     pub deletion: Option<Deletion>,
     /// The things it tells of, each with what is wrong with it now.
-    pub places: Vec<MessagePlace>,
+    pub places: Arc<[MessagePlace]>,
     /// Whether the places it tells of show under the line.
     pub unfolded: bool,
     /// Whether it tells how things stand rather than of an act: it stays through what is done
@@ -47,7 +49,7 @@ impl EditorMessage {
             text: text.into(),
             actions,
             deletion: None,
-            places: Vec::new(),
+            places: Arc::default(),
             unfolded: false,
             standing: false,
         }
@@ -229,7 +231,7 @@ impl Editor {
             .chain(replace)
             .chain([MessageAction::Undo { applied }]);
         self.tell_message(EditorMessage {
-            places,
+            places: places.into(),
             deletion,
             ..EditorMessage::new(text, actions.collect())
         });

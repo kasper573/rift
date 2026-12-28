@@ -292,7 +292,7 @@ impl PageScript {
 
     /// What `tree`, which the node at `index` says, comes to.
     fn comes(&self, project: &Project, index: usize, tree: &Value) -> Comes {
-        let things = |table: &str| project.names_of(table);
+        let things = |table: &str| project.keys_of(table);
         let names = expression::Names {
             holds: &|table, key| held_in(project, table, key),
             values: Some(self.values_of(&self.nodes[index])),

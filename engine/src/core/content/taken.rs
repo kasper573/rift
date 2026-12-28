@@ -184,7 +184,12 @@ impl TakenIn {
     ) -> ListedNames {
         let changed: Vec<String> = self.changed.iter().cloned().collect();
         let known = ListedNames::in_scope(registry, &self.read().scope);
-        known.with(ListedNames::read_again(registry, folder, listing, &changed))
+        known.with(ListedNames::read_again(
+            registry,
+            (None, folder),
+            listing,
+            &changed,
+        ))
     }
 
     /// What the things of `folder` are called, as they were where their files stand.

@@ -1,5 +1,7 @@
 //! A formula typed on its line: what is offered as it is typed, and what is written of it.
 
+use std::sync::Arc;
+
 use editor::app::Editor;
 use editor::expression::{self, Comes, Names, ValueHere, ValueIs};
 use editor::schema::{self, Nearby, SchemaKind};
@@ -275,7 +277,7 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(support::game(), &scratch);
     let project = support::settled(&mut editor);
-    let things = |table: &str| vec![path(table, "sample")];
+    let things = |table: &str| Arc::new(vec![path(table, "sample")]);
     let value = |name: &str, is: ValueIs| ValueHere {
         name: name.to_owned(),
         is,

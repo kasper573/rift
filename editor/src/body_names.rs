@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::core::content::media::GltfInfos;
-use engine::core::content::{Content, ContentFile, ContentNames, RowCheck, SchemaMark};
+use engine::core::content::{Content, ContentFile, ContentNames, GameFact, RowCheck, SchemaMark};
 use engine::systems::actor::body::{BodyDef, BodyId, ENGINE_PLAYS, RESTING_PLAYS};
 use engine::systems::actor::look;
 use engine::systems::actor::model::Declared;
@@ -204,14 +204,16 @@ fn is_asked(name: &PlayName) -> bool {
 }
 
 /// The first name a move or a gesture can hold that some body plays.
-pub(crate) fn first_asked(content: &Content) -> Option<String> {
-    let bodies = content.table::<BodyDef>().iter();
-    let plays = bodies.flat_map(|(_, body)| body.every_play());
-    let names = plays.map(|(_, name, _)| name);
-    names
-        .filter(|name| is_asked(name))
-        .min()
-        .map(|name| name.as_str().to_owned())
+#[derive(Clone, PartialEq)]
+pub(crate) struct FirstAsked(pub Option<String>);
+
+impl GameFact for FirstAsked {
+    fn of(content: &Content) -> FirstAsked {
+        let bodies = content.table::<BodyDef>().iter();
+        let names = bodies.flat_map(|(_, body)| body.play_names());
+        let first = names.filter(|name| is_asked(name)).min();
+        FirstAsked(first.map(|name| name.as_str().to_owned()))
+    }
 }
 
 fn about(name: &str) -> &'static str {

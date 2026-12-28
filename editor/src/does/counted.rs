@@ -22,7 +22,7 @@ use super::boost::AmountUnit;
 use super::field::FieldLanguage;
 use super::wiring::{self, Wiring};
 use super::{Held, are_lasting, held, is_script, keyed, kinds_in, row, script, shape_of};
-use crate::expression::{self, Itself, Names};
+use crate::expression::{self, Itself, Names, ThingKeys};
 use crate::project::Project;
 use crate::relative::{is_relative, number_typed};
 use crate::rules;
@@ -419,7 +419,7 @@ impl CountedRow {
                 return Ok(word);
             }
         }
-        let things = |table: &str| project.names_of(table);
+        let things = |table: &str| project.keys_of(table);
         let names = self.names_among(project, (root, schema), &things);
         super::field::read_line(project, text, &names)
     }
@@ -433,7 +433,7 @@ impl CountedRow {
         thing: &Value,
         (id, typed, refused): (Id, &mut String, bool),
     ) -> Response {
-        let things = |table: &str| project.names_of(table);
+        let things = |table: &str| project.keys_of(table);
         let names = self.names_among(project, (root, schema), &things);
         let language = CellLanguage {
             line: FieldLanguage {
@@ -466,7 +466,7 @@ impl CountedRow {
         &self,
         project: &Project,
         (root, schema): (&Value, &Value),
-        things: &'a dyn Fn(&str) -> Vec<String>,
+        things: &'a dyn Fn(&str) -> ThingKeys,
     ) -> Names<'a> {
         Names {
             times: crate::day::times_of_the_game(project),

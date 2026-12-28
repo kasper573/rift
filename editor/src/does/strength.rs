@@ -26,11 +26,12 @@ use ui::field::{self, Beside, Choice};
 use ui::glyph::{self, Mark};
 use ui::{controls, face, ink, sheet};
 
-use super::ranks::{SkillUser, by_rank, scene};
+use super::ranks::{STANDING, SkillUser, by_rank, scene};
 use crate::expression::result_typed;
 use crate::forms::{self, FormAction, FormCx, Standing};
 use crate::landing::PagePlace;
 use crate::names::called;
+use crate::pools::MadeBeside;
 use crate::stage::live;
 
 const TITLE: &str = "How strong, how long";
@@ -38,22 +39,26 @@ const GIVER: f32 = 180.0;
 
 /// Those who give each status whose page was shown, as the game loaded last.
 #[derive(Default)]
-pub(crate) struct StatusGivers {
-    generation: u64,
-    of: BTreeMap<String, Givers>,
+pub(crate) struct StatusGivers(BTreeMap<String, GiversOf>);
+
+#[derive(Default)]
+struct GiversOf {
+    /// The path of the one picked, where one was.
+    picked: Option<String>,
+    givers: MadeBeside<(u64, Option<String>), Givers>,
 }
 
 struct Givers {
     all: Vec<Giver>,
     picked: usize,
+    /// What the one picked comes to.
+    told: Told,
 }
 
 struct Giver {
     path: String,
     step: ApplyStep,
     by_skill: bool,
-    /// What it comes to, once that was asked for.
-    comes_to: Option<Told>,
 }
 
 #[derive(Clone)]
@@ -80,33 +85,25 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx) {
     let Some(status) = content.by_path::<StatusEffectDef>(&key) else {
         return;
     };
-    let known = &mut cx.state.given;
-    if known.generation != cx.project.content_generation {
-        let picked = std::mem::take(&mut known.of);
-        known.generation = cx.project.content_generation;
-        known.of = picked
-            .into_iter()
-            .map(|(status, givers)| (status, givers.path_picked()))
-            .filter_map(|(path, picked)| {
-                let status = content.by_path::<StatusEffectDef>(&path)?;
-                Some((path, Givers::of(&content, status, picked.as_deref())))
-            })
-            .collect();
-    }
-    let givers = (known.of)
-        .entry(key)
-        .or_insert_with(|| Givers::of(&content, status, None));
-    let Some(giver) = givers.all.get_mut(givers.picked) else {
+    let StatusGivers(known) = &mut cx.state.given;
+    let of = known.entry(key).or_default();
+    let picked = of.picked.clone();
+    let asked = (cx.project.content_generation, picked.clone());
+    let givers = (of.givers).of((&cx.project.work, &STANDING), asked, move || {
+        Givers::of(&content, status, picked.as_deref())
+    });
+    let Some(givers) = givers else {
         return;
     };
-    let told = match &giver.comes_to {
-        Some(told) => told.clone(),
-        None => giver.told(&content, status),
+    let Some(giver) = givers.all.get(givers.picked) else {
+        return;
     };
-    giver.comes_to = Some(told.clone());
-    let (path, at) = (giver.path.clone(), givers.picked);
-    let names: Vec<String> = (givers.all.iter())
-        .map(|giver| called(cx.project, &giver.path))
+    let (told, path, at) = (givers.told.clone(), giver.path.clone(), givers.picked);
+    let paths: Vec<String> = (givers.all.iter())
+        .map(|giver| giver.path.clone())
+        .collect();
+    let names: Vec<String> = (paths.iter())
+        .map(|path| called(cx.project, path))
         .collect();
     let mut picked = None;
     let top = ui.cursor().min;
@@ -150,33 +147,26 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx) {
     let said = format!("{}: {whole}", names[at]);
     let told = (TITLE, &stands, "#given");
     forms::tell_field(ui, cx, told, Some(said), top, Beside::default());
+    let StatusGivers(known) = &mut cx.state.given;
     if let Some(picked) = picked
-        && let Some(givers) = cx
-            .row_key
-            .as_ref()
-            .and_then(|key| cx.state.given.of.get_mut(key))
+        && let Some(givers) = cx.row_key.as_ref().and_then(|key| known.get_mut(key))
     {
-        givers.picked = picked;
+        givers.picked = paths.into_iter().nth(picked);
     }
 }
 
 impl Givers {
     /// The skills and the items that give `status`, the one at the path `picked` picked where it
-    /// still does.
-    fn of(content: &Content, status: StatusEffectId, picked: Option<&str>) -> Givers {
+    /// still does: none where nothing gives it.
+    fn of(content: &Content, status: StatusEffectId, picked: Option<&str>) -> Option<Givers> {
         let mut all = giving::<SkillDef>(content, status, true);
         all.extend(giving::<ItemDef>(content, status, false));
         let picked = all
             .iter()
-            .position(|giver| Some(giver.path.as_str()) == picked);
-        Givers {
-            all,
-            picked: picked.unwrap_or_default(),
-        }
-    }
-
-    fn path_picked(&self) -> Option<String> {
-        self.all.get(self.picked).map(|giver| giver.path.clone())
+            .position(|giver| Some(giver.path.as_str()) == picked)
+            .unwrap_or_default();
+        let told = all.get(picked)?.told(content, status);
+        Some(Givers { all, picked, told })
     }
 }
 
@@ -194,7 +184,6 @@ fn giving<Row: BehavingRow>(
             path: row.path(content).to_owned(),
             step: steps.find(gives)?.clone(),
             by_skill,
-            comes_to: None,
         })
     })
     .collect()

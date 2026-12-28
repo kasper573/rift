@@ -1,7 +1,9 @@
 //! The areas a terrain, a liquid or a weather is used by, and how one of several takes a file of its
 //! own in its place.
 
-use engine::core::content::{ContentFile, fields_file, name_of, parent_of, table_of};
+use std::collections::BTreeSet;
+
+use engine::core::content::{ContentFile, default_file, fields_file, name_of, parent_of, table_of};
 use engine::systems::area::AreaDef;
 use ui::controls;
 use ui::egui::Ui;
@@ -92,9 +94,7 @@ fn naming<'u>(
         table_of(thing) == Some(AreaDef::TABLE) && scene_kept_in(&usage.file).is_none()
     });
     let usages: Vec<ContentUsage> = usages.collect();
-    let mut areas = project.names_of(AreaDef::TABLE);
-    areas.sort();
-    areas
+    reading(project, &usages)
         .into_iter()
         .filter_map(|area| {
             let laid = project.laid_json(&area)?;
@@ -103,4 +103,29 @@ fn naming<'u>(
             (!named.is_empty()).then_some((area, named))
         })
         .collect()
+}
+
+/// The areas that what stands at `usages` reaches: those whose own files hold it, those based on
+/// them, and every area where it is in what each starts with.
+fn reading(project: &Project, usages: &[ContentUsage]) -> BTreeSet<String> {
+    let holds = |usage: &ContentUsage| {
+        let thing = content_holding(&usage.file).unwrap_or(&usage.file);
+        thing.to_owned()
+    };
+    let mut next: Vec<String> = usages.iter().map(holds).collect();
+    if next.contains(&default_file(AreaDef::TABLE)) {
+        return project.names_of(AreaDef::TABLE).into_iter().collect();
+    }
+    let reader = project.reader();
+    let Some(files) = reader.scope().files_named(AreaDef::TABLE) else {
+        return BTreeSet::new();
+    };
+    let mut areas = BTreeSet::new();
+    while let Some(area) = next.pop() {
+        if files.id_at(&area).is_some() && !areas.contains(&area) {
+            next.extend(files.based_on(&area).map(str::to_owned));
+            areas.insert(area);
+        }
+    }
+    areas
 }

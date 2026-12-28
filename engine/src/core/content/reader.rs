@@ -219,7 +219,12 @@ impl FolderReader {
                 |path: &str, header: &Header| header.id.clone().unwrap_or(path.to_owned());
             (identity(one, header), one).cmp(&(identity(other, others), other))
         });
-        let named = ListedNames::read_again(self.registry, folder.as_ref(), listing, changed);
+        let named = ListedNames::read_again(
+            self.registry,
+            (Some(was), folder.as_ref()),
+            listing,
+            changed,
+        );
         let mut scope = was.without(&gone).followed_by(&stated).listing_rows(&named);
         scope.media(listing.media.clone());
         scope.calling_as_in(folder.clone(), changed)

@@ -12,6 +12,7 @@ pub mod start;
 pub(crate) mod top_bar;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use engine::systems::probe::EditorRegion;
@@ -298,24 +299,25 @@ pub(crate) fn pretty_path(path: &Path) -> String {
 /// The newest message, with what can be done about it, lying over the top of what the window shows
 /// in `under`, so nothing moves as one comes and goes. The places it tells of unfold under it.
 fn line(editor: &mut Editor, ctx: &Context, under: Rect) {
-    let Some(message) = editor.messages.newest().cloned() else {
+    let Some(message) = editor.messages.newest() else {
         return;
     };
     let actions = editor.message_actions();
     let buttons: Vec<LineButton> = actions
         .iter()
         .map(|action| LineButton {
-            label: action.label(&message),
+            label: action.label(message),
             key: action.key().map(EditorKey::cap),
             leads: action.opens_a_page(),
             refused: action.refused(editor),
         })
         .collect();
     let waiting = editor.messages.waiting();
+    let text = message.text.clone();
     let places = if message.unfolded {
         message.places.clone()
     } else {
-        Vec::new()
+        Arc::default()
     };
     let unfolded = match places.len() {
         0 => 0.0,
@@ -336,7 +338,7 @@ fn line(editor: &mut Editor, ctx: &Context, under: Rect) {
             shown::cover(ctx, whole);
             region(ui, EditorRegion::Line, whole);
             let line = MessageLine {
-                text: &message.text,
+                text: &text,
                 buttons: &buttons,
                 waiting,
             };
@@ -346,16 +348,17 @@ fn line(editor: &mut Editor, ctx: &Context, under: Rect) {
             (shown, places_left(editor, ui, &places))
         });
     let (output, (places, opened)) = shown.inner;
-    let labels = actions.iter().map(|action| action.label(&message));
+    let labels: Vec<&str> = buttons.iter().map(|button| button.label).collect();
     shown::line(
         ctx,
         ShownLine {
             buttons: labels
+                .into_iter()
                 .chain(["Close"])
                 .zip(&output.buttons)
                 .map(|(label, rect)| (label, *rect))
                 .collect(),
-            text: message.text.clone(),
+            text,
             waiting,
             places,
         },
