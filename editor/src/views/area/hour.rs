@@ -28,6 +28,7 @@ use ui::{controls, menu, theme};
 
 use super::{draw, shapes};
 use crate::app::Editor;
+use crate::doc::HeldPlace;
 use crate::keymap::EditorKey;
 use crate::project::IdPaths;
 
@@ -163,6 +164,7 @@ impl DayPreview {
 }
 
 /// The sky an area is shown under, for what follows it to ask what holds.
+#[derive(Clone)]
 pub struct ShownSky {
     content: Content,
     sky: Sky,
@@ -180,6 +182,11 @@ pub struct SkyFollowing {
 }
 
 impl ShownSky {
+    /// The game it is the sky of.
+    pub fn content(&self) -> &Content {
+        &self.content
+    }
+
     pub fn sky(&self) -> Sky {
         self.sky
     }
@@ -379,8 +386,8 @@ pub(super) fn seen_at_said(editor: &Editor, view_key: &str, spells: &[String]) -
             .and_then(|cycle| cycle.time_at(hour))
             .map_or_else(|| clock(hour), |time| time.name.0.clone())
     });
-    let spell =
-        (editor.views.area.view(view_key).shown_spell).and_then(|spell| spells.get(spell).cloned());
+    let spell = (editor.views.area.view(view_key).shown_spell)
+        .and_then(|spell| spells.get(spell.place()).cloned());
     let seen: Vec<String> = [hour, spell].into_iter().flatten().collect();
     if seen.is_empty() {
         "Seen at: As in play".to_owned()
@@ -441,8 +448,9 @@ pub(super) fn seen_at_menu(editor: &mut Editor, ui: &mut Ui, view_key: &str, spe
             .iter()
             .map(|title| Choice { title, about: None })
             .collect();
-        if let (_, Some(picked)) = field::kinds(ui, "Weather", &choices, view.shown_spell) {
-            view.shown_spell = Some(picked);
+        let shown = view.shown_spell.map(HeldPlace::place);
+        if let (_, Some(picked)) = field::kinds(ui, "Weather", &choices, shown) {
+            view.shown_spell = Some(HeldPlace::new(picked));
         }
         ui.separator();
     }

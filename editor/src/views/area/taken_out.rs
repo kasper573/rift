@@ -10,53 +10,54 @@ use engine::systems::area::scene::SceneNode;
 use engine::systems::build::Building;
 
 use super::handles::Fitting;
-use super::{AreaSnapshot, enclose, lay, nodes, placement};
+use super::{AreaSnapshot, PickedInside, enclose, lay, nodes, placement};
 use crate::app::Editor;
 use crate::doc::SceneEdit;
 
 /// Takes what is picked of the building the stage is inside of out of it, as one step named for
 /// it: whether something of it was picked. The building itself never goes with it.
 pub(super) fn picked(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) -> bool {
-    let Some(view) = editor.views.area.views.get(view_key) else {
+    let Some(inside) = frame.inside(editor) else {
         return false;
     };
-    let Some(inside) = view.inside.clone() else {
+    let Some(picked) = editor.views.area.view(view_key).picked_inside() else {
         return false;
     };
-    let here = |storey: Storey| storey == inside.storey;
-    let fitting = view.fitting.filter(|(storey, _)| here(*storey));
-    let room = view.room.filter(|(storey, _)| here(*storey));
-    if editor.selection.parts != [inside.building.clone()] || (fitting.is_none() && room.is_none())
-    {
+    if frame.selected_in_order(editor) != [inside.building.clone()] {
         return false;
     }
-    let Some(module @ AreaModule::Building(building)) = frame.module(&inside.building) else {
-        return false;
+    let Some(node) = frame.in_files(editor, &inside.building) else {
+        return true;
     };
-    let mut left = building.clone();
-    let taken = match (fitting, room) {
-        (Some((_, fitting)), _) => take_fitting(&mut left, inside.storey, fitting, frame),
-        (None, Some((storey, room))) => left
-            .remove_room(storey.index(), room)
-            .map(|()| "A room".to_owned()),
-        (None, None) => return false,
-    };
-    let what = match taken {
-        Ok(what) => what,
-        Err(why) => {
-            editor.warn(why);
-            return true;
-        }
-    };
-    let label = format!("{what} of {} deleted", frame.label(module));
+    let mut refused = None;
     let taken = nodes::change_scene(editor, &frame.bundle, |scene| {
-        *scene.module_mut(&inside.building)? = AreaModule::Building(left);
-        Some(label)
+        let module = scene.module_mut(&node)?;
+        let AreaModule::Building(building) = &mut *module else {
+            return None;
+        };
+        let taken = match picked {
+            PickedInside::Fitting(fitting) => {
+                take_fitting(building, inside.storey, fitting.places(), frame)
+            }
+            PickedInside::Room(room) => building
+                .remove_room(inside.storey.index(), room.place())
+                .map(|()| "A room".to_owned()),
+        };
+        match taken {
+            Ok(what) => Some(format!("{what} of {} deleted", frame.label(module))),
+            Err(why) => {
+                refused = Some(why);
+                None
+            }
+        }
     });
+    if let Some(why) = refused {
+        editor.warn(why);
+    }
     if taken {
         // With the building still selected, the key pressed once more would take all of it.
         editor.selection.parts.clear();
-        editor.views.area.view_mut(view_key).pick_inside(None, None);
+        editor.views.area.view_mut(view_key).pick_inside(None);
     }
     true
 }

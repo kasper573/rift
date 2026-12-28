@@ -94,11 +94,10 @@ fn inside(
     view_key: &str,
     snapshot: &AreaSnapshot,
 ) {
-    let Some(inside) = editor.views.area.view(view_key).inside.clone() else {
+    let Some(inside) = snapshot.inside(editor) else {
         return;
     };
     let Some(AreaModule::Building(building)) = snapshot.module(&inside.building) else {
-        editor.views.area.view_mut(view_key).inside = None;
         return;
     };
     let storeys = building.storeys.len().max(1);
@@ -112,8 +111,9 @@ fn inside(
     );
     row.label(ui, &said, theme::strong(&said));
     let on = |storey: usize| Inside {
-        building: inside.building.clone(),
+        building: snapshot.held(&inside.building),
         storey: Storey(u8::try_from(storey).unwrap_or(u8::MAX)),
+        picked: None,
     };
     let (down, up) = (
         inside.storey.index().checked_sub(1),
@@ -154,10 +154,6 @@ fn seen_at(
             .collect(),
         None => Vec::new(),
     };
-    let spell = editor.views.area.view(view_key).shown_spell;
-    if spell.is_some_and(|spell| spell >= spells.len()) {
-        editor.views.area.view_mut(view_key).shown_spell = None;
-    }
     let said = hour::seen_at_said(editor, view_key, &spells);
     let opened = row.menu(ui, (Some(Mark::Sun), &said), true, |ui| {
         hour::seen_at_menu(editor, ui, view_key, &spells)

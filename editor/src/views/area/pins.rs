@@ -22,6 +22,7 @@ use ui::theme;
 
 use super::{AreaFrame, AreaSnapshot, area_select, nodes, warps};
 use crate::app::{Editor, PlacePick};
+use crate::doc::{HeldValue, Unplaced};
 use crate::forms::metres;
 use crate::names::{Naming, owner_called};
 use crate::project::files::content_of;
@@ -41,10 +42,7 @@ pub struct ArrivalPin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PinHit {
     InitialSpawn,
-    Place {
-        file: String,
-        pointer: String,
-    },
+    Place(HeldValue),
     /// A slot of the character select screen, by its place among the area's.
     Slot(usize),
 }
@@ -55,15 +53,33 @@ impl PinHit {
         match self {
             PinHit::InitialSpawn => "The game's start".to_owned(),
             PinHit::Slot(slot) => format!("Slot {}", slot + 1),
-            PinHit::Place { file, pointer } => {
+            PinHit::Place(place) => {
+                let project = editor.project.as_ref();
+                let pointer = project.and_then(|project| place.place(project).ok());
                 let arrival = ArrivalPin {
-                    file: file.clone(),
-                    pointer: pointer.clone(),
+                    file: place.file().to_owned(),
+                    pointer: pointer.unwrap_or_default(),
                     at: Pos::new(0.0, 0.0),
                     initial_spawn: false,
                 };
                 chip_label(editor, names, &arrival)
             }
+        }
+    }
+
+    fn of(project: &Project, arrival: &ArrivalPin) -> PinHit {
+        if arrival.initial_spawn {
+            PinHit::InitialSpawn
+        } else {
+            PinHit::Place(HeldValue::new(project, &arrival.file, &arrival.pointer))
+        }
+    }
+
+    /// Goes on from where it stands in the files as they are.
+    pub(super) fn follow(&mut self, project: &Project) -> Result<(), Unplaced> {
+        match self {
+            PinHit::Place(place) => place.follow(project),
+            PinHit::InitialSpawn | PinHit::Slot(_) => Ok(()),
         }
     }
 }
@@ -215,16 +231,12 @@ pub(crate) fn draw_pins(
 ) {
     let canvas = &frame.canvas;
     let picked = editor.views.area.view(view_key).pin.clone();
+    let Some(project) = editor.project.as_ref() else {
+        return;
+    };
     for arrival in arrivals_at_hand(editor, &frame.bundle) {
         let at = canvas.to_screen(arrival.at);
-        let hit = if arrival.initial_spawn {
-            PinHit::InitialSpawn
-        } else {
-            PinHit::Place {
-                file: arrival.file.clone(),
-                pointer: arrival.pointer.clone(),
-            }
-        };
+        let hit = PinHit::of(project, &arrival);
         let lit = picked.as_ref() == Some(&hit);
         if arrival.initial_spawn {
             flag(painter, at, START_INK);
@@ -355,16 +367,9 @@ pub(crate) fn pins_shown(editor: &Editor, frame: &AreaFrame) -> Vec<(egui::Rect,
     };
     let arrivals = arrivals_at_hand(editor, &frame.bundle)
         .into_iter()
-        .map(|arrival| {
-            let pin = if arrival.initial_spawn {
-                PinHit::InitialSpawn
-            } else {
-                PinHit::Place {
-                    file: arrival.file,
-                    pointer: arrival.pointer,
-                }
-            };
-            (hit_at(arrival.at), pin)
+        .filter_map(|arrival| {
+            let pin = PinHit::of(editor.project.as_ref()?, &arrival);
+            Some((hit_at(arrival.at), pin))
         });
     let slots = slots(frame);
     let over = area_select::waiting_height(editor, frame);
@@ -383,10 +388,13 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut ui::egui::Ui, view_key: &str) 
     ui.add_space(4.0);
     match pin {
         PinHit::InitialSpawn | PinHit::Slot(_) => {}
-        PinHit::Place { file, pointer } => {
+        PinHit::Place(place) => {
             let link = ui::controls::button(ui, "Go to that warp");
-            if let Some(press) = ui::link::pressed(&link) {
-                editor.follow(press, |editor| go_to_warp(editor, &file, &pointer));
+            let project = editor.project.as_ref();
+            if let Some(press) = ui::link::pressed(&link)
+                && let Some(pointer) = project.and_then(|project| place.place(project).ok())
+            {
+                editor.follow(press, |editor| go_to_warp(editor, place.file(), &pointer));
             }
         }
     }
@@ -406,15 +414,9 @@ fn go_to_warp(editor: &mut Editor, file: &str, pointer: &str) {
     }
 }
 
-/// Moves the arrival at `pointer` of `file` to `at`, as one step. An arrival dropped inside a
-/// warp is refused, since whoever arrived would be sent on at once.
-pub(crate) fn move_pin(
-    editor: &mut Editor,
-    frame: &AreaFrame,
-    file: &str,
-    pointer: &str,
-    at: Pos<Meters>,
-) {
+/// Moves the arrival `place` to `at`, as one step. An arrival dropped inside a warp is refused, since
+/// whoever arrived would be sent on at once.
+pub(crate) fn move_pin(editor: &mut Editor, frame: &AreaFrame, place: &HeldValue, at: Pos<Meters>) {
     let in_a_warp = frame.doc.modules().any(|module| match module.module {
         AreaModule::Place(place) => {
             warps::is_warp(module.module, frame.reader.as_ref())
@@ -435,8 +437,13 @@ pub(crate) fn move_pin(
     let Some(project) = editor.project.as_ref() else {
         return;
     };
+    let Ok(pointer) = place.place(project) else {
+        return;
+    };
     let mut edit = ContentEdit::new(label);
-    if let Err(error) = edit.update_at(project, file, pointer, |place: &mut Place| place.at = at) {
+    if let Err(error) = edit.update_at(project, place.file(), &pointer, |place: &mut Place| {
+        place.at = at
+    }) {
         editor.warn(error);
         return;
     }

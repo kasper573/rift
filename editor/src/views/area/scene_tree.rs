@@ -24,7 +24,7 @@ use super::ground_shares::{GroundShare, KeptShares};
 use super::nodes::{self, Landing, Remap};
 pub use super::scene_outline::SceneRow;
 use super::scene_outline::{GROUND, Outline, RowId, parent_id};
-use super::shown_hours::KeptHours;
+use super::sky_marks::SkyMarks;
 use super::{AreaSnapshot, shapes, warps};
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
@@ -134,10 +134,8 @@ pub struct SceneSource<'a> {
     needle: String,
     holding: HashSet<String>,
     problems: Arc<HashMap<String, String>>,
-    /// What the sky the view is shown under makes of each module that follows it.
-    pub by_sky: Arc<super::SkyMarks>,
-    /// The times each module that shows only at times does.
-    pub hours: Arc<HashMap<String, String>>,
+    /// What the sky the view is shown under makes of the modules that follow it, where there is one.
+    pub(super) by_sky: Option<Arc<SkyMarks>>,
     gathered: Arc<Mutex<KeptGathered>>,
     read_only: Option<String>,
     can_paste: bool,
@@ -150,7 +148,6 @@ pub struct SceneKept {
     narrowed: Option<Arc<Narrowed>>,
     problems: Option<KeptProblems>,
     pub(super) shares: KeptShares,
-    pub(super) hours: KeptHours,
     gathered: Arc<Mutex<KeptGathered>>,
 }
 
@@ -166,7 +163,7 @@ struct GatheredFrom {
     made: u64,
     flags: Arc<SceneFlags>,
     problems: Arc<HashMap<String, String>>,
-    hours: Arc<HashMap<String, String>>,
+    by_sky: Option<Arc<SkyMarks>>,
 }
 
 /// What the nodes a fold or a storey gathers come to together.
@@ -182,10 +179,11 @@ struct Gathered {
 
 impl GatheredFrom {
     fn is_of(&self, source: &SceneSource) -> bool {
+        let by_sky = self.by_sky.as_ref().map(Arc::as_ptr);
         self.made == source.snapshot.made
             && Arc::ptr_eq(&self.flags, &source.snapshot.flags)
             && Arc::ptr_eq(&self.problems, &source.problems)
-            && Arc::ptr_eq(&self.hours, &source.hours)
+            && by_sky == source.by_sky.as_ref().map(Arc::as_ptr)
     }
 }
 
@@ -271,8 +269,7 @@ impl<'a> SceneSource<'a> {
             needle,
             holding: HashSet::new(),
             problems: found,
-            by_sky: Arc::default(),
-            hours: Arc::default(),
+            by_sky: None,
             gathered: kept.gathered.clone(),
             read_only: project.read_only.clone(),
             can_paste,
@@ -523,7 +520,7 @@ impl<'a> SceneSource<'a> {
                 made: self.snapshot.made,
                 flags: self.snapshot.flags.clone(),
                 problems: self.problems.clone(),
-                hours: self.hours.clone(),
+                by_sky: self.by_sky.clone(),
             });
         }
         if let Some(gathered) = kept.rows.get(id) {
@@ -539,7 +536,7 @@ impl<'a> SceneSource<'a> {
         let mut first = None;
         let (mut all_hidden, mut own) = (true, false);
         let mut problem: Option<&String> = None;
-        let mut shared: Option<Option<&String>> = None;
+        let mut shared: Option<Option<String>> = None;
         self.outline.each_gathered(id, |node| {
             count += 1;
             first.get_or_insert_with(|| node.to_owned());
@@ -547,10 +544,10 @@ impl<'a> SceneSource<'a> {
             all_hidden &= flag.on();
             own |= flag == Flag::Own;
             problem = problem.or_else(|| self.problems.get(node));
-            let hours = self.hours.get(node);
-            shared = Some(match shared {
+            let hours = self.hours(node);
+            shared = Some(match shared.take() {
                 None => hours,
-                Some(before) => before.filter(|before| Some(*before) == hours),
+                Some(before) => before.filter(|before| Some(before) == hours.as_ref()),
             });
         });
         Gathered {
@@ -562,8 +559,13 @@ impl<'a> SceneSource<'a> {
                 (true, false) => ToggleState::Inherited,
             },
             problem: problem.cloned(),
-            hours: shared.flatten().cloned(),
+            hours: shared.flatten(),
         }
+    }
+
+    /// The times the module at `id` is there at, where it shows only at times.
+    fn hours(&self, id: &str) -> Option<String> {
+        self.by_sky.as_ref()?.hours(id)
     }
 
     /// The row of the fold or the storey `id`, called `name`.
@@ -618,7 +620,7 @@ impl<'a> SceneSource<'a> {
                 },
                 disabled: self.read_only.is_some(),
             }),
-            detail: self.hours.get(id).cloned().unwrap_or_default(),
+            detail: self.hours(id).unwrap_or_default(),
             dim: flag.on()
                 || self
                     .narrowed
@@ -643,7 +645,8 @@ impl<'a> SceneSource<'a> {
                 }
             }
         }
-        if let Some(following) = self.by_sky.get(id) {
+        let by_sky = self.by_sky.as_ref();
+        if let Some(following) = by_sky.and_then(|marks| marks.following(id)) {
             row.dim |= following.away;
             let said = if following.away {
                 format!("Not there at the hour shown: {}", following.words)

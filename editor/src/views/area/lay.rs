@@ -478,9 +478,7 @@ fn plain_group(card: &GroupCard, kind: &Kind, gesture: &Gesture, cx: &DrawCx) ->
         .collect();
     let count = nodes::modules(&laid).len();
     if let Some(name) = grouped {
-        let siblings =
-            nodes::children_in(cx.scene.nodes(), cx.card.goes_into.as_deref().unwrap_or(""))
-                .unwrap_or_default();
+        let siblings = nodes::children_in(cx.scene.nodes(), &cx.within.folder).unwrap_or_default();
         laid = vec![SceneNode::Group(SceneGroup {
             name: Some(nodes::free_name(&name, siblings)),
             children: laid,
@@ -793,8 +791,7 @@ const PATH_STEP: f64 = 4.0;
 /// is inside of.
 fn click_length(gesture: &Gesture, cx: &DrawCx, length: f64) -> Result<[Pos<Meters>; 2], Refused> {
     let at = first(gesture)?;
-    let quarters = cx
-        .inside
+    let quarters = (cx.within.inside.as_deref())
         .and_then(|inside| match cx.module(inside) {
             Some(AreaModule::Building(building)) => Some(building.turn),
             _ => None,
@@ -919,7 +916,7 @@ fn wall(wall: WallId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     } else {
         [first(gesture)?, *gesture.points.last().ok_or_else(nothing)?]
     };
-    if let Some(inside) = cx.inside {
+    if let Some(inside) = &cx.within.inside {
         return partition(cx, inside, wall, gesture, ends, &name);
     }
     if gesture.take_away {
@@ -1255,7 +1252,7 @@ fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             Some((pointer, place, None))
         };
         let named = || {
-            let pointer = cx.card.adds_to.as_deref()?;
+            let pointer = cx.within.adds_to.as_deref()?;
             let (pointer, place) = places().find(|(at, _)| *at == pointer)?;
             Some((pointer, place, None))
         };
@@ -1403,7 +1400,7 @@ fn least_side(cx: &DrawCx, kind: BuildingId, storeys: usize) -> Option<i32> {
 fn building(kind_id: BuildingId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     let name = cx.name(kind);
-    if let Some(inside) = cx.inside {
+    if let Some(inside) = &cx.within.inside {
         return rooms(cx, inside, gesture, &name);
     }
     if gesture.take_away {

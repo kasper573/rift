@@ -7,7 +7,7 @@ use super::{nodes, warps};
 use engine::core::geometry::boxed;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters};
-use engine::systems::area::prop::Footprint;
+use engine::systems::area::prop::{Footprint, PropDef};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::soundscape::SoundOver;
 use engine::systems::area::{
@@ -283,18 +283,149 @@ pub(crate) fn draw_footprint(
     scale: f32,
     stroke: EStroke,
 ) {
-    let outlines = footprint.outlines(at, yaw, scale);
-    if outlines.is_empty() {
-        painter.add(egui::Shape::closed_line(canvas.circle(at, 0.25), stroke));
+    for line in footprint_lines(footprint, (at, yaw, scale), canvas.area().bodies.radius) {
+        let points = if line.kind.closes() {
+            canvas.closed(&line.points)
+        } else {
+            canvas.polyline(&line.points)
+        };
+        line.kind.draw(painter, points, stroke);
     }
-    let clear = EStroke::new(1.0, ui::ink::wash(stroke.color, 0.5));
-    for outline in outlines.iter().filter(|outline| outline.len() >= 3) {
-        painter.add(egui::Shape::closed_line(canvas.closed(outline), stroke));
-        let kept = field::kept_clear(outline, canvas.area().bodies.radius);
-        if !kept.is_empty() {
-            ui::paint::dashed_line(painter, &canvas.closed(&kept), clear, 4.0, 4.0);
+}
+
+/// What a module is marked with where it shows large enough: its lines on the ground, and the bulb
+/// of one that is only a light, by how high it is over where it stands.
+#[derive(Clone, Default)]
+pub(super) struct MarkShape {
+    pub lines: Vec<ShapeLine>,
+    pub bulb: Option<(Pos<Meters>, Meters)>,
+}
+
+#[derive(Clone)]
+pub(super) struct ShapeLine {
+    pub points: Vec<Pos<Meters>>,
+    pub kind: LineKind,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum LineKind {
+    Open,
+    /// Back to its start.
+    Closed,
+    /// Back to its start and fainter than the rest, in dashes this many pixels long and as far
+    /// apart.
+    Dashed(f32),
+}
+
+impl LineKind {
+    /// Whether the line leads back to its start.
+    pub fn closes(self) -> bool {
+        !matches!(self, LineKind::Open)
+    }
+
+    /// Draws the line that shows through `points`, its start among them again where it leads back
+    /// there.
+    pub fn draw(self, painter: &egui::Painter, points: Vec<egui::Pos2>, stroke: EStroke) {
+        match self {
+            LineKind::Open | LineKind::Closed => {
+                painter.add(egui::Shape::line(points, stroke));
+            }
+            LineKind::Dashed(dash) => {
+                let faint = EStroke::new(1.0, ui::ink::wash(stroke.color, 0.5));
+                ui::paint::dashed_line(painter, &points, faint, dash, dash);
+            }
         }
     }
-    let heading = at + yaw.rotate(engine::core::math::Offset::new(0.0, -0.5));
-    painter.add(egui::Shape::line(canvas.polyline(&[at, heading]), stroke));
+}
+
+impl MarkShape {
+    /// The shape of `module`, which takes `bounds` and stands as `prop`, on ground walked by bodies
+    /// of `radius`.
+    pub fn of(
+        module: &AreaModule,
+        bounds: Rect<Meters>,
+        prop: Option<&PropDef>,
+        radius: Meters,
+    ) -> MarkShape {
+        let closed = |points| ShapeLine {
+            points,
+            kind: LineKind::Closed,
+        };
+        let lines = match module {
+            AreaModule::Thing(thing) => match prop {
+                Some(def) if def.model.is_some() => {
+                    footprint_lines(&def.footprint, (thing.at, thing.turn, thing.scale), radius)
+                }
+                Some(PropDef {
+                    light: Some(light), ..
+                }) => {
+                    let reach = ShapeLine {
+                        points: ring(thing.at, light.radius.0),
+                        kind: LineKind::Dashed(6.0),
+                    };
+                    return MarkShape {
+                        lines: vec![reach],
+                        bulb: Some((thing.at, light.height)),
+                    };
+                }
+                _ => vec![closed(ring(thing.at, 0.25))],
+            },
+            AreaModule::Place(place) => place.outlines.iter().cloned().map(closed).collect(),
+            AreaModule::Life(life) if let Some((_, at)) = standing(life) => {
+                vec![closed(ring(at, 0.35)), heading(at, life.facing, 0.7)]
+            }
+            _ => vec![closed(ring(bounds.center(), 0.35))],
+        };
+        MarkShape { lines, bulb: None }
+    }
+}
+
+fn footprint_lines(
+    footprint: &Footprint,
+    (at, yaw, scale): (Pos<Meters>, Degrees, f32),
+    radius: Meters,
+) -> Vec<ShapeLine> {
+    let outlines = footprint.outlines(at, yaw, scale);
+    let mut lines = Vec::new();
+    if outlines.is_empty() {
+        lines.push(ShapeLine {
+            points: ring(at, 0.25),
+            kind: LineKind::Closed,
+        });
+    }
+    for points in outlines.into_iter().filter(|outline| outline.len() >= 3) {
+        let kept = field::kept_clear(&points, radius);
+        lines.push(ShapeLine {
+            points,
+            kind: LineKind::Closed,
+        });
+        if !kept.is_empty() {
+            lines.push(ShapeLine {
+                points: kept,
+                kind: LineKind::Dashed(4.0),
+            });
+        }
+    }
+    lines.push(heading(at, yaw, 0.5));
+    lines
+}
+
+/// The line that shows which way something at `at` turned by `yaw` faces.
+fn heading(at: Pos<Meters>, yaw: Degrees, long: f64) -> ShapeLine {
+    ShapeLine {
+        points: vec![at, at + yaw.rotate(Offset::new(0.0, -long))],
+        kind: LineKind::Open,
+    }
+}
+
+/// The points round a circle on the ground, close enough together to show round.
+pub(super) fn ring(center: Pos<Meters>, radius: f64) -> Vec<Pos<Meters>> {
+    let segments = ((radius * 8.0).ceil() as usize).clamp(16, 96);
+    let along = |step: usize| std::f64::consts::TAU * step as f64 / segments as f64;
+    (0..segments)
+        .map(|step| {
+            let (sin, cos) = along(step).sin_cos();
+            center + Offset::new(radius * cos, radius * sin)
+        })
+        .collect()
 }

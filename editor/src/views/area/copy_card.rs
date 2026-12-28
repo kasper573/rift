@@ -113,7 +113,7 @@ pub(super) fn leave_picked_out(editor: &mut Editor, view_key: &str, frame: &Area
 fn leave_out(
     editor: &mut Editor,
     frame: &AreaSnapshot,
-    picked: &placement::CopyPart,
+    picked: &placement::PartNow,
 ) -> Result<(), String> {
     let (Some(project), Some(read)) = (
         editor.project.as_ref(),
@@ -121,7 +121,10 @@ fn leave_out(
     ) else {
         return Ok(());
     };
-    let Some(AreaModule::Group(copy)) = frame.module(&picked.node) else {
+    let Some(node) = frame.in_files(editor, &picked.node) else {
+        return Ok(());
+    };
+    let Some(AreaModule::Group(copy)) = nodes::module(read.nodes(), &node) else {
         return Ok(());
     };
     let reader = project.reader();
@@ -144,7 +147,7 @@ fn leave_out(
     };
     let mut edit = ContentEdit::new(format!("Leave {label} out of {}", title_of_file(group)));
     read.write(&mut edit, project, &frame.bundle, |scene| {
-        if let Some(AreaModule::Group(copy)) = scene.module_mut(&picked.node) {
+        if let Some(AreaModule::Group(copy)) = scene.module_mut(&node) {
             copy.own.insert(name.clone(), Said::TakenOff);
         }
     })?;

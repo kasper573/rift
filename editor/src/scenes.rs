@@ -17,6 +17,7 @@ use strum::VariantNames;
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
 use crate::deletion;
+use crate::doc::HeldPlace;
 use crate::import::sheet::SheetPlace;
 use crate::landing::PagePlace;
 use crate::lists::{self, EditorSection, LISTS};
@@ -307,7 +308,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         }
         SceneStep::Spell { index } => {
             if let Some(bundle) = bundle_in_front(editor) {
-                editor.views.area.ensure_view(&bundle).shown_spell = Some(*index);
+                editor.views.area.ensure_view(&bundle).shown_spell = Some(HeldPlace::new(*index));
             }
         }
         SceneStep::Hour(hour) => editor.views.area.day.show_at(*hour),

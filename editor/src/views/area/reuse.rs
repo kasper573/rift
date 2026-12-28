@@ -1,6 +1,6 @@
 //! *Save for reuse…*: a saved group made of what is selected, whose first copy takes its place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use ui::egui::{self, RichText};
 use ui::input::InputField;
@@ -98,7 +98,7 @@ fn foot_of(editor: &Editor, frame: &AreaSnapshot) -> Option<Pos<Meters>> {
     let own = nodes::bundle_of(editor, &frame.bundle)?;
     let held = held_by(
         own.nodes(),
-        &selected_nodes(editor, &frame.bundle, own.nodes()),
+        &selected_nodes(&selected_in_files(editor, &frame.bundle), own.nodes()),
     );
     let middle = covered(&frame.content, &frame.reader, &held)?.center();
     Some(Pos::new(sixteenth(middle.x), sixteenth(middle.y)))
@@ -111,7 +111,7 @@ pub fn save_for_reuse(editor: &mut Editor, frame: &AreaSnapshot, name: &str) -> 
     let bundle = frame.bundle.clone();
     let gone = || GONE.to_owned();
     let own = nodes::bundle_of(editor, &bundle).ok_or_else(gone)?;
-    let selected = selected_nodes(editor, &bundle, own.nodes());
+    let selected = selected_nodes(&selected_in_files(editor, &bundle), own.nodes());
     let first = selected.first().cloned().ok_or_else(gone)?;
     let mut held = held_by(own.nodes(), &selected);
     let reader = frame.reader.clone();
@@ -158,7 +158,7 @@ pub fn save_for_reuse(editor: &mut Editor, frame: &AreaSnapshot, name: &str) -> 
 /// selected. None where nothing is.
 pub(crate) fn proposed_name(editor: &Editor, frame: &AreaSnapshot) -> Option<String> {
     let scene = frame.nodes();
-    match selected_nodes(editor, &frame.bundle, scene).as_slice() {
+    match selected_nodes(&frame.selected(editor), scene).as_slice() {
         [] => None,
         [only] => nodes::node(scene, only).map(|node| frame.node_label(node)),
         _ => Some(String::new()),
@@ -200,9 +200,14 @@ pub(super) fn ground_under(frame: &AreaSnapshot, foot: Pos<Meters>) -> Option<Me
     in_area.then(|| frame.area().heights.at_hand().height_at(foot))
 }
 
-/// The nodes of `bundle` selected, in tree order and without any held by another selected group.
-fn selected_nodes(editor: &Editor, bundle: &str, scene: &[SceneNode]) -> Vec<String> {
-    let selected = super::selected_parts(editor, bundle);
+/// What is selected of the scene of `bundle`, by where the files hold it.
+fn selected_in_files(editor: &Editor, bundle: &str) -> HashSet<String> {
+    let selected = super::selected_parts_of(editor, bundle).into_iter();
+    selected.cloned().collect()
+}
+
+/// The nodes of `scene` that are `selected`, in tree order and without any held by another selected group.
+fn selected_nodes(selected: &HashSet<String>, scene: &[SceneNode]) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     nodes::walk(scene, &mut |pointer, _| {
         let inside_found = found

@@ -30,9 +30,9 @@ use super::pour::Pour;
 use super::warps::{WarpCard, WarpLooks, WarpPlan};
 use super::{AreaFrame, AreaSnapshot, enclose, lay, shapes};
 use crate::app::Editor;
-use crate::doc::SceneDoc;
+use crate::doc::{HeldNode, SceneDoc, Unplaced};
 use crate::keymap::EditorKey;
-use crate::project::{ContentEdit, IdPaths, Project};
+use crate::project::{ContentEdit, IdPaths, Project, SceneVersion};
 use crate::views::snap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,16 +266,33 @@ pub struct CardSet {
     pub click_lays: Option<Size<Meters>>,
     /// The fields the next one has beside where it lies, as the panel set them.
     pub next: Option<AreaModule>,
-    /// The group what is laid goes into, by where it is written in the scene: the area itself
-    /// without one.
-    pub goes_into: Option<String>,
-    /// The place Shift adds a piece to where the drag touches none, by where it is written.
-    pub adds_to: Option<String>,
+    /// What of the scene what is laid goes into, where that was set.
+    pub goes_into: Option<GoesInto>,
+    /// The place Shift adds a piece to where the drag touches none.
+    pub adds_to: Option<HeldNode>,
     /// Where a warp leads and what marks it.
     pub warp: WarpCard,
 }
 
+/// What of a scene the things laid from a card go into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GoesInto {
+    /// The area or the saved group itself.
+    Scene,
+    Group(HeldNode),
+}
+
 impl CardSet {
+    /// Has the nodes it names go on to the version `version` of their scene.
+    pub(super) fn follow(&mut self, project: &Project, version: SceneVersion) {
+        let gone = |node: &mut HeldNode| node.follow(project, version) == Err(Unplaced::Gone);
+        self.adds_to.take_if(gone);
+        self.goes_into.take_if(|into| match into {
+            GoesInto::Scene => false,
+            GoesInto::Group(group) => gone(group),
+        });
+    }
+
     /// What the less and more keys set while the card of `kind` is held as it is set: none for a
     /// life in rounds, each of which says how many it brings.
     pub fn amount_of(
@@ -291,6 +308,49 @@ impl CardSet {
     }
 }
 
+/// What of a scene a card lays a gesture in, by where the scene has each.
+#[derive(Default)]
+pub struct LaysWithin {
+    /// The building the stage is inside of.
+    pub inside: Option<String>,
+    /// The group what is laid goes into, `""` the scene itself.
+    pub folder: String,
+    /// The place Shift adds a piece to where the drag touches none.
+    pub adds_to: Option<String>,
+}
+
+impl LaysWithin {
+    /// That of `card` in the scene as `frame` shows it, laid with the stage `inside` a building: the
+    /// group is the one set on the card, else the one the building stands in, else the scene itself.
+    pub(super) fn of(
+        editor: &Editor,
+        frame: &AreaSnapshot,
+        card: &CardSet,
+        inside: Option<&HeldNode>,
+    ) -> Result<LaysWithin, Unplaced> {
+        let project = editor.project.as_ref().ok_or(Unplaced::Gone)?;
+        let place = |node: &HeldNode| node.place(project, frame.version);
+        let kept = |node: &HeldNode| match place(node) {
+            Err(Unplaced::Gone) => Ok(None),
+            told => told.map(Some),
+        };
+        let is_group = |at: &String| nodes::node(frame.nodes(), at).is_some_and(nodes::is_group);
+        let inside = inside.map(place).transpose()?;
+        let folder = match &card.goes_into {
+            Some(GoesInto::Scene) => None,
+            Some(GoesInto::Group(group)) => kept(group)?,
+            None => {
+                (inside.as_deref().and_then(nodes::place_of)).map(|(folder, _)| folder.to_owned())
+            }
+        };
+        Ok(LaysWithin {
+            inside,
+            folder: folder.filter(is_group).unwrap_or_default(),
+            adds_to: card.adds_to.as_ref().map(kept).transpose()?.flatten(),
+        })
+    }
+}
+
 /// What a card lays a gesture on: the game, the area as it stands, the modules of the scene
 /// with where each is written, what is set on the card, and the building the stage is inside of.
 pub struct DrawCx<'a> {
@@ -303,7 +363,7 @@ pub struct DrawCx<'a> {
     /// The names players read, by the path of the file that carries each.
     pub names: &'a HashMap<String, String>,
     pub card: &'a CardSet,
-    pub inside: Option<&'a str>,
+    pub within: &'a LaysWithin,
     /// The hollow round where the gesture fills one with liquid, once it is found.
     pub hollow: Option<&'a Hollow>,
     /// What was copied, for the card that lays it again.
@@ -646,7 +706,7 @@ pub struct Laying {
     kind: Kind,
     gesture: Gesture,
     card: CardSet,
-    inside: Option<String>,
+    inside: Option<HeldNode>,
     copied: Option<Arc<[SceneNode]>>,
     /// Which dab of the hand it is, where it lays liquid.
     dab: Option<DabNumber>,
@@ -675,7 +735,7 @@ pub fn lay(
         kind: kind.clone(),
         gesture: gesture.clone(),
         card: view.drawing.set.clone(),
-        inside: view.inside.as_ref().map(|inside| inside.building.clone()),
+        inside: view.inside_of().cloned(),
         copied: view.drawing.copied.clone(),
         dab: matches!(kind, Kind::Liquid(_)).then(DabNumber::next),
     });
@@ -700,14 +760,22 @@ pub fn lay_waiting(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) ->
 }
 
 /// Lays `laying`, or gives it back where it reads ground not at hand yet, which is worked out
-/// beside the frames then.
+/// beside the frames then, or where `frame` doesn't show the scene as the files hold it.
 fn lay_now(
     editor: &mut Editor,
     view_key: &str,
     frame: &AreaSnapshot,
     laying: Laying,
 ) -> Result<(), Box<Laying>> {
-    let (kind, gesture, inside) = (&laying.kind, &laying.gesture, laying.inside.as_deref());
+    let (kind, gesture) = (&laying.kind, &laying.gesture);
+    let within = match LaysWithin::of(editor, frame, &laying.card, laying.inside.as_ref()) {
+        Ok(within) if frame.is_of_files(editor) => within,
+        Err(Unplaced::Gone) => {
+            laid_nothing(editor, view_key);
+            return Ok(());
+        }
+        _ => return Err(Box::new(laying)),
+    };
     let area = frame.area();
     let hollow = match fills(kind, gesture) {
         Some(at) => {
@@ -730,7 +798,7 @@ fn lay_now(
             scene: &frame.doc,
             names: &frame.names,
             card: &laying.card,
-            inside,
+            within: &within,
             hollow: hollow.as_deref(),
             copied: laying.copied.as_deref(),
             taken: &|| frame.object_names(),
@@ -748,12 +816,11 @@ fn lay_now(
             } else {
                 format!("{name} laid")
             };
-            let folder = goes_into(frame, &laying.card, inside);
-            let applied = apply(editor, &frame.bundle, lays.changes, &label, &folder);
+            let applied = apply(editor, &frame.bundle, lays.changes, &label, &within.folder);
             if applied {
                 // What was picked inside is named by its place in a list the edit may have changed.
                 if let Some(view) = editor.views.area.views.get_mut(view_key) {
-                    view.pick_inside(None, None);
+                    view.pick_inside(None);
                 }
                 super::catalogue::used(editor, laying.armed);
             }
@@ -765,11 +832,15 @@ fn lay_now(
         }
     };
     if !is_laid {
-        // What takes it back finds nothing of it to take.
-        let view = editor.views.area.view_mut(view_key);
-        view.taking_back = view.taking_back.saturating_sub(1);
+        laid_nothing(editor, view_key);
     }
     Ok(())
+}
+
+/// Takes in that a gesture laid nothing: what takes it back finds nothing of it to take.
+fn laid_nothing(editor: &mut Editor, view_key: &str) {
+    let view = editor.views.area.view_mut(view_key);
+    view.taking_back = view.taking_back.saturating_sub(1);
 }
 
 /// The size a click of the card of `kind` held in a view lays, for what has an extent.
@@ -780,6 +851,8 @@ pub(super) fn click_lays(
     kind: &Kind,
 ) -> Option<Size<Meters>> {
     let view = editor.views.area.view(view_key);
+    let set = &view.drawing.set;
+    let within = LaysWithin::of(editor, frame, set, view.inside_of()).ok()?;
     lay::click_lays(
         kind,
         &DrawCx {
@@ -790,31 +863,12 @@ pub(super) fn click_lays(
             scene: &frame.doc,
             names: &frame.names,
             card: &view.drawing.set,
-            inside: view.inside.as_ref().map(|inside| inside.building.as_str()),
+            within: &within,
             hollow: None,
             copied: view.drawing.copied(),
             taken: &|| frame.object_names(),
         },
     )
-}
-
-/// The group what a card lays goes into, by where it is written: the one set on the card while
-/// the scene still holds it, else the group the building the stage is inside of stands in, else
-/// the area itself.
-pub(super) fn goes_into(frame: &AreaSnapshot, card: &CardSet, inside: Option<&str>) -> String {
-    let is_group = |pointer: &str| nodes::node(frame.nodes(), pointer).is_some_and(nodes::is_group);
-    if let Some(set) = card.goes_into.as_deref() {
-        return if is_group(set) {
-            set.to_owned()
-        } else {
-            String::new()
-        };
-    }
-    inside
-        .and_then(nodes::place_of)
-        .map(|(folder, _)| folder.to_owned())
-        .filter(|folder| is_group(folder))
-        .unwrap_or_default()
 }
 
 /// Makes `changes` to `bundle` as one step labelled `label`, what is added going to the end of
@@ -1003,6 +1057,7 @@ fn would_lay_now(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<L
         view.liquid
             .hollow_found(frame.made, &frame.area().heights, at)
     });
+    let within = LaysWithin::of(editor, frame, &view.drawing.set, view.inside_of()).ok()?;
     Some(lay::of(
         &kind,
         &gesture,
@@ -1014,7 +1069,7 @@ fn would_lay_now(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<L
             scene: &frame.doc,
             names: &frame.names,
             card: &view.drawing.set,
-            inside: view.inside.as_ref().map(|inside| inside.building.as_str()),
+            within: &within,
             hollow: hollow.as_deref(),
             copied: view.drawing.copied(),
             taken: &|| frame.object_names(),

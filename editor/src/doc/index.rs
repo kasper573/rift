@@ -5,16 +5,16 @@ use engine::core::units::Meters;
 use super::NodeId;
 
 /// Nodes found by where they lie on the ground, each by the rectangle it takes there.
-pub struct NodeGrid<T> {
-    placed: Vec<(NodeId, Rect<Meters>, T)>,
+pub struct NodeGrid<T, K = NodeId> {
+    placed: Vec<(K, Rect<Meters>, T)>,
     index: SpatialIndex,
     /// Those too wide to file under every cell they cover, asked of by every query.
     wide: Vec<usize>,
 }
 
-impl<T> NodeGrid<T> {
-    pub fn new(placed: impl IntoIterator<Item = (NodeId, Rect<Meters>, T)>) -> NodeGrid<T> {
-        let placed: Vec<(NodeId, Rect<Meters>, T)> = placed.into_iter().collect();
+impl<T, K: Copy + Ord> NodeGrid<T, K> {
+    pub fn new(placed: impl IntoIterator<Item = (K, Rect<Meters>, T)>) -> NodeGrid<T, K> {
+        let placed: Vec<(K, Rect<Meters>, T)> = placed.into_iter().collect();
         let wide: Vec<usize> = placed
             .iter()
             .enumerate()
@@ -37,10 +37,7 @@ impl<T> NodeGrid<T> {
     }
 
     /// Every node whose rectangle meets `reach`, each once.
-    pub fn within(
-        &self,
-        reach: Rect<Meters>,
-    ) -> impl Iterator<Item = &(NodeId, Rect<Meters>, T)> + '_ {
+    pub fn within(&self, reach: Rect<Meters>) -> impl Iterator<Item = &(K, Rect<Meters>, T)> + '_ {
         self.index
             .within(reach)
             .filter(|&index| !is_wide(self.placed[index].1))
@@ -50,19 +47,19 @@ impl<T> NodeGrid<T> {
     }
 
     /// Every node whose rectangle holds `at`.
-    pub fn at(&self, at: Pos<Meters>) -> impl Iterator<Item = &(NodeId, Rect<Meters>, T)> + '_ {
+    pub fn at(&self, at: Pos<Meters>) -> impl Iterator<Item = &(K, Rect<Meters>, T)> + '_ {
         self.within(Rect::new(at, Size::new(0.0, 0.0)))
             .filter(move |(_, bounds, _)| bounds.contains(at))
     }
 
     /// What is filed of `id`, the nodes given in the order of their ids.
-    pub fn get(&self, id: NodeId) -> Option<&(NodeId, Rect<Meters>, T)> {
+    pub fn get(&self, id: K) -> Option<&(K, Rect<Meters>, T)> {
         let at = self.placed.binary_search_by_key(&id, |(id, ..)| *id).ok()?;
         self.placed.get(at)
     }
 
     /// Every node, in the order they were given.
-    pub fn iter(&self) -> impl Iterator<Item = &(NodeId, Rect<Meters>, T)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = &(K, Rect<Meters>, T)> + '_ {
         self.placed.iter()
     }
 }

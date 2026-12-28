@@ -5,6 +5,7 @@
 //! shows rather than walking the scene, and nothing copies the scene to look at it.
 
 mod edit;
+mod held;
 pub mod history;
 mod ids;
 mod index;
@@ -23,6 +24,7 @@ use crate::views::area::nodes::SceneBundle;
 use rayon::prelude::*;
 
 pub use edit::{NodesChanged, SceneChanges, SceneEdit, node_at, path_of, pointer_of};
+pub use held::{HeldNode, HeldPlace, HeldValue, Unplaced};
 pub use ids::NodeId;
 pub use index::NodeGrid;
 pub use matched::NodesMatched;

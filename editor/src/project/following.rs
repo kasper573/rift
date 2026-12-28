@@ -16,8 +16,9 @@ use engine::systems::area::{self, AreaDef, AreaId, AreaWork};
 
 use super::files::content_holding;
 use super::naming::{NamedFiles, SceneDone, scene_rows};
-use super::pictured::{PicturedScenes, SceneToPicture};
-use super::{Project, ProjectFiles, SPARE};
+use super::pictured::{FilesOfGame, PicturedScenes, SceneToPicture};
+use super::scene_files::scene_file;
+use super::{Project, ProjectFiles, SPARE, SceneVersion};
 use crate::pools::{PooledWork, drop_in_background};
 
 static FOLLOWING: PooledWork = PooledWork::awaited("Taking in the edit", WorkStep::Standing);
@@ -61,8 +62,9 @@ struct Bringing {
 enum BroughtFrom {
     /// A game some files have changed since.
     Before(Box<GameBefore>),
-    /// The game in hand, which is of the files: its content with the practice ground.
-    InHand(Content),
+    /// The game in hand, which is of the files but for those it holds otherwise: its content with the
+    /// practice ground.
+    InHand(Content, BTreeSet<String>),
 }
 
 struct GameBefore {
@@ -128,13 +130,13 @@ impl Project {
         let from = self.brought_from();
         let scenes = match &from {
             None => Vec::new(),
-            Some(BroughtFrom::InHand(_)) => self.to_picture(self.unpictured_in_sight()),
+            Some(BroughtFrom::InHand(..)) => self.to_picture(self.unpictured_in_sight()),
             Some(BroughtFrom::Before(_)) => {
                 self.to_picture(self.scenes_shown.iter().filter(|(_, shown)| shown.in_sight))
             }
         };
         let named = self.named_files();
-        if matches!(from, None | Some(BroughtFrom::InHand(_)))
+        if matches!(from, None | Some(BroughtFrom::InHand(..)))
             && scenes.is_empty()
             && self.files.changed_since(&named.files).is_empty()
         {
@@ -165,7 +167,8 @@ impl Project {
         let mut changed = self.files.changed_since(&held.files);
         if changed.is_empty() && !from_loaded {
             self.followed = Some(self.files.clone());
-            return self.staged.clone().map(BroughtFrom::InHand);
+            let staged = self.staged.clone()?;
+            return Some(BroughtFrom::InHand(staged, self.behind.clone()));
         }
         changed.extend(held.behind.iter().cloned());
         let reader = self.reader();
@@ -263,9 +266,10 @@ impl Project {
         if self.catching_up.is_some() || self.following() {
             return;
         }
-        let Some((content, staged)) = self.content.clone().zip(self.staged.clone()) else {
+        let Some((held, staged)) = self.game_held().zip(self.staged.clone()) else {
             return;
         };
+        let content = held.content;
         let areas: Vec<AreaId> = area::behind(&content).collect();
         let scenes = self.to_picture(self.unpictured());
         if areas.is_empty() && scenes.is_empty() {
@@ -276,13 +280,27 @@ impl Project {
             let of = staged;
             let staged = with_practice_ground(&content, off);
             CaughtUp {
-                pictured: PicturedScenes::of(&staged, scenes, off),
+                pictured: PicturedScenes::of(
+                    &staged,
+                    FilesOfGame {
+                        files: &held.files,
+                        behind: &held.behind,
+                    },
+                    scenes,
+                    off,
+                ),
                 game: (content, staged),
                 of,
             }
         };
         let task = CATCHING_UP.work_out(&self.work, caught_up);
         self.catching_up = Some(task);
+    }
+
+    /// The version of the scene of `bundle` the content in hand holds, where that is known.
+    pub(crate) fn scene_in_hand(&self, bundle: &str) -> Option<SceneVersion> {
+        let is_behind = self.behind.contains(&scene_file(bundle));
+        (self.followed.as_ref().filter(|_| !is_behind))?.scene_version(bundle)
     }
 
     fn game_held(&self) -> Option<GameHeld> {
@@ -329,7 +347,7 @@ impl Bringing {
         } = self;
         let named = named.followed(&reader, &files, &scenes_done);
         let mut area_work = AreaWork::default();
-        let (game, staged) = match from {
+        let (held, staged, in_hand) = match from {
             Some(BroughtFrom::Before(mut before)) => {
                 let was = before.held.content.clone();
                 let held = &before.held;
@@ -342,7 +360,7 @@ impl Bringing {
                     &named.usages,
                 );
                 before.read.extend(rows);
-                let mut held = before.followed(&reader, files, off);
+                let mut held = before.followed(&reader, files.clone(), off);
                 let in_sight = scenes.iter();
                 let in_sight =
                     in_sight.filter_map(|scene| held.content.by_path::<AreaDef>(&scene.bundle));
@@ -350,9 +368,9 @@ impl Bringing {
                 held.content = area::standing_again(&held.content, &in_sight, off);
                 area_work = area::work_since(&held.content, &was, &in_sight);
                 let staged = with_practice_ground(&held.content, off);
-                (Some(held), staged)
+                (Some(held), staged, BTreeSet::new())
             }
-            Some(BroughtFrom::InHand(staged)) => (None, staged),
+            Some(BroughtFrom::InHand(staged, behind)) => (None, staged, behind),
             None => {
                 return GameBrought {
                     named,
@@ -362,10 +380,14 @@ impl Bringing {
                 };
             }
         };
+        let of = FilesOfGame {
+            files: &files,
+            behind: held.as_ref().map_or(&in_hand, |held| &held.behind),
+        };
         GameBrought {
             named,
-            pictured: PicturedScenes::of(&staged, scenes, off),
-            game: game.map(|held| (held, staged)),
+            pictured: PicturedScenes::of(&staged, of, scenes, off),
+            game: held.map(|held| (held, staged)),
             area_work,
         }
     }

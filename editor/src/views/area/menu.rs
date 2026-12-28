@@ -29,9 +29,9 @@ pub(super) fn context_menu_at(editor: &mut Editor, view_key: &str, frame: &AreaF
     let selecting = !view.draws();
     if selecting
         && let Some(hit) = frame.hit(ground)
-        && !super::selected_parts(editor, &frame.bundle).contains(&hit)
+        && !frame.selected(editor).contains(&hit)
     {
-        nodes::select(editor, &frame.bundle, vec![hit]);
+        frame.select(editor, vec![hit]);
     }
     let view = editor.views.area.view_mut(view_key);
     open_menu(
@@ -87,9 +87,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
         return;
     };
     let mut action: Option<MenuAction> = None;
-    let mut selected: Vec<String> = super::selected_parts(editor, &frame.bundle)
-        .into_iter()
-        .collect();
+    let mut selected = frame.selected_in_order(editor);
     nodes::sort_in_scene_order(&mut selected);
     let one = match selected.as_slice() {
         [node] => Some(node.clone()),

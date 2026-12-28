@@ -37,7 +37,7 @@ use ui::link::{self, LinkPress};
 use ui::{chip, controls, field, form, list_row, menu, panel, sheet, theme};
 
 use super::brush::{LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
-use super::draw::CardInHand;
+use super::draw::{CardInHand, GoesInto, LaysWithin};
 use super::handles::Fitting;
 use super::kinds::{Armed, GroupCard, Kind, PlaceCard};
 use super::lay::{LIGHT_FOG, RIVER_WIDTH};
@@ -45,8 +45,9 @@ use super::life::from_npc;
 use super::nodes::SceneBundle;
 use super::over::{Whole, fields_over, typed_over};
 use super::warps::LeadsTo;
-use super::{AreaViewState, copy_card, nodes, placement, scene_tree};
+use super::{AreaViewState, PickedInside, copy_card, nodes, placement, scene_tree};
 use crate::app::Editor;
+use crate::doc::HeldNode;
 use crate::forms::{self, Beneath, FormAction, FormCx, PageTerms};
 use crate::keymap::EditorKey;
 use crate::names::{Naming, owner_called, title_of_file};
@@ -100,10 +101,7 @@ pub fn sidebar(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         return;
     }
     let selection = editor.selection.clone();
-    let parts: Vec<String> = super::selected_parts_of(editor, &snapshot.bundle)
-        .into_iter()
-        .cloned()
-        .collect();
+    let parts = snapshot.selected_in_order(editor);
     let node = |part: &String| nodes::node(snapshot.nodes(), part);
     match parts.as_slice() {
         [folder] if node(folder).is_some_and(nodes::is_group) => {
@@ -413,23 +411,25 @@ fn adds_to_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &supe
             _ => None,
         })
         .collect();
-    let view = editor.views.area.view_mut(view_key);
-    let chosen = (view.drawing.set.adds_to.as_ref())
-        .and_then(|chosen| places.iter().find(|(pointer, _)| pointer == chosen));
+    let set = &editor.views.area.view(view_key).drawing.set;
+    let mut adds_to = (set.adds_to.as_ref()).and_then(|node| snapshot.place_of(editor, node));
+    let before = adds_to.clone();
+    let chosen =
+        (before.as_ref()).and_then(|chosen| places.iter().find(|(pointer, _)| pointer == chosen));
     form::kv(ui, "Shift adds to", |ui| {
         controls::combo("adds-to")
             .selected_text(chosen.map_or("the one the drag touches", |(_, said)| said.as_str()))
             .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut view.drawing.set.adds_to,
-                    None,
-                    "the one the drag touches",
-                );
+                ui.selectable_value(&mut adds_to, None, "the one the drag touches");
                 for (pointer, said) in &places {
-                    ui.selectable_value(&mut view.drawing.set.adds_to, Some(pointer.clone()), said);
+                    ui.selectable_value(&mut adds_to, Some(pointer.clone()), said);
                 }
             });
     });
+    if adds_to != before {
+        let view = editor.views.area.view_mut(view_key);
+        view.drawing.set.adds_to = adds_to.map(|node| snapshot.held(&node));
+    }
 }
 
 /// *Goes into*: the group what is laid joins, the area itself with none.
@@ -442,25 +442,31 @@ fn goes_into_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &su
         })
         .collect();
     let area = snapshot.called(&snapshot.bundle);
-    let view = editor.views.area.view_mut(view_key);
-    let inside = view.inside.as_ref().map(|inside| inside.building.clone());
-    let into = super::draw::goes_into(snapshot, &view.drawing.set, inside.as_deref());
+    let view = editor.views.area.view(view_key);
+    let within = LaysWithin::of(editor, snapshot, &view.drawing.set, view.inside_of());
+    let into = within.map_or_else(|_| String::new(), |within| within.folder);
+    let mut chosen = into.clone();
     let said = (groups.iter().find(|(pointer, _)| *pointer == into))
         .map_or(area.as_str(), |(_, name)| name.trim_start());
     form::kv(ui, "Goes into", |ui| {
         controls::combo("goes-into")
             .selected_text(said)
             .show_ui(ui, |ui| {
-                let mut chosen = into.clone();
                 ui.selectable_value(&mut chosen, String::new(), &area);
                 for (pointer, name) in &groups {
                     ui.selectable_value(&mut chosen, pointer.clone(), name);
                 }
-                if chosen != into {
-                    view.drawing.set.goes_into = Some(chosen);
-                }
             });
     });
+    if chosen != into {
+        let goes_into = if chosen.is_empty() {
+            GoesInto::Scene
+        } else {
+            GoesInto::Group(snapshot.held(&chosen))
+        };
+        let view = editor.views.area.view_mut(view_key);
+        view.drawing.set.goes_into = Some(goes_into);
+    }
 }
 
 /// The fields of a warp's card: where it leads, what marks it, and where leaving a private
@@ -887,7 +893,8 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
             Ok(()) => {
                 if editor.apply(edit) && out.parted.is_some() {
                     let view = editor.views.area.view_mut(view_key);
-                    view.pick_inside(None, out.parted);
+                    let picked = (out.parted).map(|fitting| PickedInside::Fitting(fitting.held()));
+                    view.pick_inside(picked);
                 }
             }
             Err(error) => editor.warn(error),
@@ -1081,16 +1088,24 @@ fn module_inspector(
     let kind = module.kind();
     let shown_kind = schema::title(kind.tag());
     let name = super::shapes::label(module, reader.as_ref(), cx.project);
-    let room = view.as_deref().and_then(|view| {
-        let (storey, room) = view.room?;
-        let inside = view.inside.as_ref()?;
-        (inside.building == node && storey == inside.storey).then_some((storey.index(), room))
-    });
-    let fitting = view.as_deref().and_then(|view| {
-        let (storey, fitting) = view.fitting?;
-        let inside = view.inside.as_ref()?;
-        (inside.building == node && storey == inside.storey).then_some((storey.index(), fitting))
-    });
+    let version = cx.project.files.scene_version(bundle);
+    let place = |held: &HeldNode| held.place(cx.project, version?).ok();
+    let inside_here = (view.as_deref())
+        .and_then(|view| view.inside.as_ref())
+        .filter(|inside| place(&inside.building).as_deref() == Some(node));
+    let picked = inside_here.and_then(|inside| Some((inside.storey.index(), inside.picked?)));
+    let (room, fitting) = match picked {
+        Some((storey, PickedInside::Room(room))) => (Some((storey, room.place())), None),
+        Some((storey, PickedInside::Fitting(fitting))) => (None, Some((storey, fitting.places()))),
+        None => (None, None),
+    };
+    let copy_part = (view.as_deref())
+        .and_then(|view| view.copy_part.as_ref())
+        .filter(|part| place(&part.node).as_deref() == Some(node))
+        .and_then(|part| {
+            let version = cx.project.files.scene_version(part.part.bundle())?;
+            part.part.place(cx.project, version).ok()
+        });
     let inside = match module {
         AreaModule::Place(place) => cx.content.as_ref().and_then(|content| {
             let id = content.by_path::<AreaDef>(bundle)?;
@@ -1207,11 +1222,7 @@ fn module_inspector(
     }
     match module {
         AreaModule::Group(copy) => {
-            let picked = (view.as_ref())
-                .and_then(|view| view.copy_part.as_ref())
-                .filter(|part| part.node == node)
-                .map(|part| part.part.as_str());
-            changed |= copy_card::show(ui, cx, copy, out, node, &path, picked);
+            changed |= copy_card::show(ui, cx, copy, out, node, &path, copy_part.as_deref());
         }
         AreaModule::Life(life) => {
             let standing = super::shapes::standing(life);

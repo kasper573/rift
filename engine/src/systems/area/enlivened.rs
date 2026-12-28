@@ -1,5 +1,6 @@
 //! What of an area's scene comes to life as the world comes to hold its ground.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::grounds::PlayedHeights;
@@ -93,6 +94,16 @@ impl Area {
             .map(|placed| placed.key)
     }
 
+    /// The places among the area's placed modules of those that are or are brought by the node at
+    /// `path` in its scene, in order.
+    pub fn placed_by(&self, path: &str) -> Range<u32> {
+        // What a scene lays stands in the order of its nodes.
+        let to_node = |placed: &PlacedModule| steps(&placed.origin).cmp(steps(path));
+        let from = (self.placed).partition_point(|placed| to_node(placed).is_lt());
+        let brought = (self.placed[from..]).partition_point(|placed| to_node(placed).is_eq());
+        from as u32..(from + brought) as u32
+    }
+
     fn enlivened_by(&self, module: u32) -> Option<&Enlivens> {
         self.parts.brought::<Enlivens>(self.key_of(module)?).first()
     }
@@ -105,6 +116,11 @@ impl Area {
         let near = self.parts.near::<Enlivens>(ground).into_iter();
         near.filter_map(move |(by, brought)| Some((self.place_of(by.node)?, what(brought)?)))
     }
+}
+
+/// The place among its siblings of each node on the way to that at `path` in a scene.
+fn steps(path: &str) -> impl Iterator<Item = u32> {
+    path.split('/').filter_map(|step| step.parse().ok())
 }
 
 /// What a module brings to life on the ground it lies on.

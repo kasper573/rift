@@ -19,7 +19,6 @@ use engine::core::content::Content;
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{GroundCell, MeterSize, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep, WorkTask, off_frame};
-use engine::systems::area::prop::PropDef;
 use engine::systems::area::{
     Area, AreaClimb, AreaModule, AreaModuleKind, Pictured, PropPlacement, PropSource, StoodObject,
 };
@@ -27,10 +26,11 @@ use ui::egui::epaint::{Mesh, Tessellator};
 use ui::egui::{Color32, Id, LayerId, Order, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
 use super::camera::{AreaCanvas, WorkedFloor};
-use super::scene_map::{Footing, SceneMap};
-use super::{AreaFrame, Picked, SkyMarks, draw, handles, selected_parts, shapes};
+use super::scene_map::{Bent, Footing, SceneMap};
+use super::sky_marks::SkyMarks;
+use super::{AreaFrame, Picked, draw, handles, shapes};
 use crate::app::Editor;
-use crate::doc::{DocModule, NodeId, SceneDoc};
+use crate::doc::{DocModule, HeldNode, NodeId, SceneDoc};
 use crate::forms;
 use crate::pools::drop_in_background;
 use crate::project::IdPaths;
@@ -137,14 +137,15 @@ pub(super) fn overlay_walk(
             theme::BLOCKED,
         );
     }
-    for ground in area.safe_grounds(area.size.bounds()) {
+    let seen = frame.seen_ground();
+    for ground in area.safe_grounds(seen) {
         painter.add(egui::Shape::closed_line(
             canvas.closed(&ground.outline),
             EStroke::new(2.0, Color32::from_rgba_unmultiplied(80, 120, 220, 160)),
         ));
     }
     let link = EStroke::new(2.0, ink::wash(theme::ACCENT, 0.85));
-    for (_, climb) in area.parts.every::<AreaClimb>() {
+    for (_, climb) in area.parts.near::<AreaClimb>(seen) {
         if !canvas.sees(climb.bounds) {
             continue;
         }
@@ -365,12 +366,12 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
 }
 
 /// A set of outlines the viewport draws in its picture, numbered so it lays them again only when
-/// they change: around what stands of the modules at `standing`, wherever the picture shows it, in
+/// they change: around what stands of the modules `standing`, wherever the picture shows it, in
 /// `color`, and along the ground as the lines `runs`.
 #[derive(Clone, Default)]
 pub struct OutlineSet {
     pub revision: u64,
-    pub standing: Arc<HashSet<String>>,
+    pub standing: Arc<[HeldNode]>,
     pub color: Color32,
     pub runs: Arc<[GroundLine]>,
 }
@@ -509,8 +510,11 @@ struct LaidMarks<For> {
     laid_for: Option<For>,
     settled: bool,
     mesh: Arc<Mesh>,
+    /// The mesh of the marks before, laid in again once the last frame that drew it is.
+    before: Arc<Mesh>,
     dots: shapes::Dots,
     labels: Vec<AreaLabel>,
+    bending: Option<WorkTask<()>>,
 }
 
 impl<For> Default for LaidMarks<For> {
@@ -519,8 +523,10 @@ impl<For> Default for LaidMarks<For> {
             laid_for: None,
             settled: false,
             mesh: Arc::default(),
+            before: Arc::default(),
             dots: shapes::Dots::default(),
             labels: Vec::new(),
+            bending: None,
         }
     }
 }
@@ -528,16 +534,25 @@ impl<For> Default for LaidMarks<For> {
 impl<For: PartialEq> LaidMarks<For> {
     fn show(
         &mut self,
-        painter: &egui::Painter,
+        (work, painter): (&Work, &egui::Painter),
         frame: &AreaFrame,
         laid_for: For,
         lay: impl FnOnce(&mut MarksLaid),
     ) {
-        if !self.settled || self.laid_for.as_ref() != Some(&laid_for) {
-            self.settled = frame
-                .canvas
-                .settled(|| self.lay(painter, frame.pixels_per_point, lay));
+        if self.bending.as_mut().and_then(check_ready).is_some() {
+            self.bending = None;
+        }
+        let waits = self.bending.is_some();
+        if (!self.settled && !waits) || self.laid_for.as_ref() != Some(&laid_for) {
+            let mut unbent = Vec::new();
+            let is_known = frame.canvas.settled(|| {
+                unbent = self.lay(painter, frame.pixels_per_point, lay);
+            });
+            self.settled = is_known && unbent.is_empty();
             self.laid_for = Some(laid_for);
+            if !unbent.is_empty() && !waits {
+                self.bending = Some(bend(work, frame.picture.area.clone(), unbent));
+            }
         }
         if !self.mesh.is_empty() {
             painter.add(self.mesh.clone());
@@ -545,12 +560,14 @@ impl<For: PartialEq> LaidMarks<For> {
         frame.labels.again(&self.labels);
     }
 
+    /// Lays the marks anew: those of them yet to be bent over the ground as it is.
     fn lay(
         &mut self,
         painter: &egui::Painter,
         pixels_per_point: f32,
         lay: impl FnOnce(&mut MarksLaid),
-    ) {
+    ) -> Vec<Arc<Footing>> {
+        std::mem::swap(&mut self.mesh, &mut self.before);
         if Arc::get_mut(&mut self.mesh).is_none() {
             self.mesh = Arc::default();
         }
@@ -566,8 +583,10 @@ impl<For: PartialEq> LaidMarks<For> {
             dots: &mut self.dots,
             labels: AreaLabels::default(),
             pixels_per_point,
+            unbent: Vec::new(),
         };
         lay(&mut laid);
+        let unbent = laid.unbent;
         self.labels = laid.labels.labels.take();
         let ctx = painter.ctx();
         let drawn = ctx.graphics_mut(|layers| std::mem::take(layers.entry(layer)));
@@ -581,6 +600,7 @@ impl<For: PartialEq> LaidMarks<For> {
         for shape in drawn.all_entries() {
             tessellator.tessellate_shape(shape.shape.clone(), mesh);
         }
+        unbent
     }
 }
 
@@ -591,24 +611,30 @@ struct MarksLaid<'a> {
     dots: &'a mut shapes::Dots,
     labels: AreaLabels,
     pixels_per_point: f32,
+    unbent: Vec<Arc<Footing>>,
 }
 
 impl MarksLaid<'_> {
-    /// Marks `module` by its shape, or by a dot where it shows too small for one.
+    /// Marks what stands on `footing` by its shape, or by a dot where it shows too small for one.
     fn mark(
         &mut self,
         canvas: &AreaCanvas,
-        module: &AreaModule,
         footing: &Footing,
         (at, across): (Pos2, f32),
         stroke: EStroke,
     ) {
         if shapes::shows_shape(across) {
-            draw_shape(&self.painter, canvas, module, footing, stroke);
+            draw_shape(&self.painter, canvas, &footing.over(canvas.area()), stroke);
         } else {
             (self.dots).add(self.mesh, at, stroke.color, self.pixels_per_point);
         }
     }
+}
+
+/// Bends `unbent` over the terrain of `area` beside the frames.
+fn bend(work: &Work, area: Arc<Area>, unbent: Vec<Arc<Footing>>) -> WorkTask<()> {
+    let bent = off_frame(move |off| unbent.iter().for_each(|footing| footing.bend(&area, off)));
+    work.spawn(&OUTLINING, bent)
 }
 
 /// A set of outlines as last laid, for what it was laid for. A line shows from the first frame on:
@@ -662,7 +688,7 @@ impl LaidSet {
 struct PickedOutlines {
     /// The floor worked on, which the lines over it are lifted onto.
     floor: Option<WorkedFloor>,
-    standing: HashSet<String>,
+    standing: Vec<HeldNode>,
     color: Color32,
     outlined: Vec<Outlined>,
 }
@@ -687,8 +713,8 @@ impl PickedOutlines {
         static REVISION: AtomicU64 = AtomicU64::new(1);
         let mut runs = Vec::new();
         for outlined in &self.outlined {
-            let lines = outlined.footing.lines(area);
-            runs.extend(lines.iter().map(|points| GroundLine {
+            let bent = outlined.footing.over(area);
+            runs.extend(bent.outlines.iter().map(|points| GroundLine {
                 points: self.on_floor(points),
                 color: outlined.color,
                 bold: outlined.bold,
@@ -696,22 +722,21 @@ impl PickedOutlines {
         }
         let set = OutlineSet {
             revision: REVISION.fetch_add(1, Ordering::Relaxed),
-            standing: Arc::new(self.standing.clone()),
+            standing: self.standing.clone().into(),
             color: self.color,
             runs: runs.into(),
         };
-        let waits = (self.outlined.iter()).any(|outlined| !outlined.footing.is_bent());
+        let waits = (self.outlined.iter()).any(|outlined| outlined.footing.bent().is_none());
         (set, waits)
     }
 
     fn bend(&self, work: &Work, area: Arc<Area>) -> WorkTask<()> {
         let unbent: Vec<Arc<Footing>> = (self.outlined.iter())
             .map(|outlined| &outlined.footing)
-            .filter(|footing| !footing.is_bent())
+            .filter(|footing| footing.bent().is_none())
             .cloned()
             .collect();
-        let bent = off_frame(move |off| unbent.iter().for_each(|footing| footing.bend(&area, off)));
-        work.spawn(&OUTLINING, bent)
+        bend(work, area, unbent)
     }
 
     /// `points`, those over the floor worked on lifted onto it.
@@ -751,14 +776,15 @@ static OUTLINING: WorkKind = WorkKind::new("Outlining modules", WorkStep::Drawin
 /// Outlines each module that is away under the sky the view is shown under where it will be,
 /// so it can still be found, picked and moved.
 fn lay_away(laid: &MarksLaid, frame: &AreaFrame, marks: &SkyMarks) {
-    let map = &frame.map;
-    for (pointer, _) in marks.iter().filter(|(_, following)| following.away) {
-        let mark = (frame.doc.module_at(pointer))
-            .and_then(|node| map.doc().counterpart(&frame.doc, node.id))
-            .and_then(|id| map.mark(id));
-        let Some(mark) = mark.filter(|mark| mark.shown) else {
+    let following = frame.map.follow_sky.within(frame.drawn_ground());
+    for (id, ..) in following {
+        let Some((module, mark)) = frame.here(*id).zip(frame.map.mark(*id)) else {
             continue;
         };
+        let is_away = || (marks.following(module.pointer)).is_some_and(|following| following.away);
+        if !mark.shown || !is_away() {
+            continue;
+        }
         let room = mark.footing.bounds.inflate(0.4, 0.4);
         if !frame.canvas.sees(room) {
             continue;
@@ -783,7 +809,7 @@ pub(super) fn overlay_modules(
     frame: &AreaFrame,
 ) {
     let canvas = &frame.canvas;
-    let picked = frame.picked(&selected_parts(editor, &frame.bundle));
+    let picked = frame.picked(&frame.selected(editor));
     let marks = super::sky_marks(editor, frame);
     let view = editor.views.area.view(view_key);
     let row = view.hovered_row().map(str::to_owned);
@@ -825,15 +851,12 @@ pub(super) fn overlay_modules(
     (outlines.hovered).lay(&work, frame, laid_for.clone(), || {
         hovered_outlines(frame, &asked)
     });
-    (outlines.unasked).show(painter, frame, sight.clone(), |laid| {
-        lay_unasked(laid, frame)
-    });
-    (outlines.away).show(painter, frame, (sight, Same(marks.clone())), |laid| {
+    let by = (&work, painter);
+    (outlines.unasked).show(by, frame, sight.clone(), |laid| lay_unasked(laid, frame));
+    (outlines.away).show(by, frame, (sight, Same(marks.clone())), |laid| {
         lay_away(laid, frame, &marks);
     });
-    (outlines.held).show(painter, frame, laid_for, |laid| {
-        lay_held(laid, frame, &asked)
-    });
+    (outlines.held).show(by, frame, laid_for, |laid| lay_held(laid, frame, &asked));
     if let Some(before) = before.filter(|before| {
         !Arc::ptr_eq(&before.map, &frame.map) || !Arc::ptr_eq(before.canvas.area(), canvas.area())
     }) {
@@ -855,7 +878,13 @@ fn lay_unasked(laid: &mut MarksLaid, frame: &AreaFrame) {
             continue;
         };
         let stroke = EStroke::new(1.0, washed(module, false));
-        laid.mark(canvas, module, &mark.footing, glance, stroke);
+        if mark.footing.bent().is_none() {
+            laid.unbent.push(mark.footing.clone());
+            // Until its shape is bent it is a dot, which reads the ground at one point alone.
+            laid.mark(canvas, &mark.footing, (glance.0, 0.0), stroke);
+            continue;
+        }
+        laid.mark(canvas, &mark.footing, glance, stroke);
     }
 }
 
@@ -900,7 +929,7 @@ fn lay_held(laid: &mut MarksLaid, frame: &AreaFrame, asked: &Asked) {
         };
         if !on_ground && (held.selected || !is_marked()) {
             let width = if held.selected { 2.0 } else { 1.0 };
-            laid.mark(canvas, module, &footing, glance, EStroke::new(width, color));
+            laid.mark(canvas, &footing, glance, EStroke::new(width, color));
         }
         // What is selected bears its name over its box already.
         let tagged = held.selected && handles::tags(asked.picked.0.modules.len());
@@ -999,7 +1028,7 @@ impl PickedOutlines {
     fn on(frame: &AreaFrame, color: Color32) -> PickedOutlines {
         PickedOutlines {
             floor: frame.canvas.floor().cloned(),
-            standing: HashSet::new(),
+            standing: Vec::new(),
             color,
             outlined: Vec::new(),
         }
@@ -1013,7 +1042,7 @@ impl PickedOutlines {
         }
         let module = node.module;
         if stands_props(module) {
-            self.standing.insert(node.pointer.to_owned());
+            self.standing.push(frame.held(node.pointer));
         }
         if outlined_on_ground(&frame.content, &frame.reader, module)
             && let Some(footing) = frame.footing(node)
@@ -1042,67 +1071,20 @@ fn scatters(module: &AreaModule) -> bool {
     matches!(module, AreaModule::Place(place) if place.scatter.is_some())
 }
 
-/// A module drawn over the picture by its own shape.
-fn draw_shape(
-    painter: &egui::Painter,
-    canvas: &AreaCanvas,
-    module: &AreaModule,
-    footing: &Footing,
-    stroke: EStroke,
-) {
-    match module {
-        AreaModule::Thing(thing) => match footing.prop.as_deref() {
-            Some(def) if def.model.is_some() => shapes::draw_footprint(
-                painter,
-                canvas,
-                &def.footprint,
-                thing.at,
-                thing.turn,
-                thing.scale,
-                stroke,
-            ),
-            Some(PropDef {
-                light: Some(light), ..
-            }) => {
-                let foot = canvas.to_screen(thing.at);
-                let bulb = canvas.lifted(thing.at, light.height);
-                painter.line_segment(
-                    [foot, bulb],
-                    EStroke::new(stroke.width, ink::wash(stroke.color, 0.6)),
-                );
-                painter.circle_stroke(bulb, 5.0, stroke);
-                ui::paint::dashed_line(
-                    painter,
-                    &canvas.circle(thing.at, light.radius.0),
-                    EStroke::new(1.0, ink::wash(stroke.color, 0.5)),
-                    6.0,
-                    6.0,
-                );
-            }
-            _ => {
-                painter.add(egui::Shape::closed_line(
-                    canvas.circle(thing.at, 0.25),
-                    stroke,
-                ));
-            }
-        },
-        AreaModule::Place(place) => {
-            for outline in &place.outlines {
-                painter.add(egui::Shape::closed_line(canvas.polyline(outline), stroke));
-            }
-        }
-        AreaModule::Life(life) if let Some((_, at)) = shapes::standing(life) => {
-            painter.add(egui::Shape::closed_line(canvas.circle(at, 0.35), stroke));
-            let heading = at + life.facing.rotate(Offset::new(0.0, -0.7));
-            painter.add(egui::Shape::line(canvas.polyline(&[at, heading]), stroke));
-        }
-        _ => {
-            let center = footing.bounds.center();
-            painter.add(egui::Shape::closed_line(
-                canvas.circle(Pos::new(center.x, center.y), 0.35),
-                stroke,
-            ));
-        }
+/// Draws over the picture the shape of a module that lies as `bent` has it.
+fn draw_shape(painter: &egui::Painter, canvas: &AreaCanvas, bent: &Bent, stroke: EStroke) {
+    for (line, kind) in &bent.shape {
+        let points = line.iter().map(|&at| canvas.point_at(canvas.on_ground(at)));
+        kind.draw(painter, points.collect(), stroke);
+    }
+    if let Some((foot, height)) = bent.bulb {
+        let foot = canvas.on_ground(foot);
+        let bulb = canvas.point_at(foot + DVec3::Y * height.0);
+        painter.line_segment(
+            [canvas.point_at(foot), bulb],
+            EStroke::new(stroke.width, ink::wash(stroke.color, 0.6)),
+        );
+        painter.circle_stroke(bulb, 5.0, stroke);
     }
 }
 
@@ -1112,7 +1094,7 @@ pub(super) fn overlay_soundscape_reach(
     frame: &AreaFrame,
 ) {
     let canvas = &frame.canvas;
-    for part in selected_parts(editor, &frame.bundle) {
+    for part in frame.selected(editor) {
         let Some(AreaModule::Place(place)) = frame.module(&part) else {
             continue;
         };
@@ -1158,7 +1140,7 @@ struct AreaLabel {
 /// Where the name tag of the thing `node` stands on the screen.
 #[derive(Clone, Debug)]
 pub struct NameTag {
-    pub node: String,
+    pub node: HeldNode,
     pub rect: ERect,
 }
 
@@ -1196,7 +1178,7 @@ impl AreaLabels {
     }
 
     /// Draws the labels, and tells where the name of each thing tagged stands.
-    pub fn draw(&self, painter: &egui::Painter) -> Vec<NameTag> {
+    pub fn draw(&self, painter: &egui::Painter, held: impl Fn(String) -> HeldNode) -> Vec<NameTag> {
         let mut tags = Vec::new();
         let mut placed = Placed::default();
         let clip = painter.clip_rect();
@@ -1234,7 +1216,10 @@ impl AreaLabels {
                 label.color,
             );
             painter.galley(back.min + Vec2::new(9.0, 3.0), galley, theme::TEXT);
-            tags.extend(label.names.map(|node| NameTag { node, rect: back }));
+            tags.extend(label.names.map(|node| NameTag {
+                node: held(node),
+                rect: back,
+            }));
         }
         tags
     }

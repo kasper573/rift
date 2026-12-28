@@ -24,7 +24,7 @@ use super::select::{
     selected_nodes, snapped_delta,
 };
 use super::viewport::Ghost;
-use super::{AreaDrag, AreaFrame, Inside, lay, nodes, pins, shapes};
+use super::{AreaDrag, AreaFrame, lay, nodes, pins, shapes};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
 use crate::keymap::EditorKey;
@@ -500,8 +500,7 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
         return;
     };
     let area = frame.area();
-    let lying: Vec<&FogBank> = (frame.picture.placed.iter())
-        .filter(|placed| *placed.origin == **node)
+    let lying: Vec<&FogBank> = (frame.placed_by(node))
         .filter_map(|placed| match &placed.module {
             LaidModule::Fog(bank) => Some(bank),
             _ => None,
@@ -807,15 +806,17 @@ pub(super) fn change_amount(
     if selected.is_empty() {
         return;
     }
+    let Some(selected) = frame.all_in_files(editor, selected) else {
+        return;
+    };
     let (reader, names) = (frame.reader.clone(), frame.names.clone());
     let step = if more { 1.0 } else { -1.0 };
     let mut refused = None;
-    let mut moved = nodes::Remap::new();
-    let applied = nodes::change_scene(editor, &frame.bundle, |scene| {
+    nodes::change_scene(editor, &frame.bundle, |scene| {
         let mut changed = false;
         let mut lowered = false;
         let mut gone = Vec::new();
-        for node in selected {
+        for node in &selected {
             if !more && let Some(done) = super::taken_out::top_storey(scene, &reader, node) {
                 match done {
                     Ok(stood) => {
@@ -859,7 +860,7 @@ pub(super) fn change_amount(
         if !changed {
             return None;
         }
-        let what = shapes::nodes_label(scene, selected, reader.as_ref(), names.as_ref())?;
+        let what = shapes::nodes_label(scene, &selected, reader.as_ref(), names.as_ref())?;
         let did = match (more, lowered) {
             (true, _) => "more",
             (false, true) => "the top storey taken off",
@@ -870,22 +871,9 @@ pub(super) fn change_amount(
             return Some(step);
         }
         let with = format!("with the {} on it", words::counted(gone.len(), "thing"));
-        (_, moved) = nodes::restructure(scene, |tree| tree.remove(&gone));
+        nodes::restructure(scene, |tree| tree.remove(&gone));
         Some(format!("{step}, {with}"))
     });
-    if applied && !moved.is_empty() {
-        let now = |pointer: &String| nodes::remapped(&moved, pointer);
-        let view = editor
-            .views
-            .area
-            .views
-            .get_mut(&super::view_key(&frame.bundle));
-        if let Some(inside) = view.and_then(|view| view.inside.as_mut())
-            && let Some(building) = now(&inside.building)
-        {
-            inside.building = building;
-        }
-    }
     if let Some(why) = refused {
         editor.warn(why);
     }
@@ -895,6 +883,12 @@ pub(super) fn change_amount(
 /// steps is in hand, the storey it is drawn from.
 fn storey(editor: &mut Editor, view_key: &str, frame: &AreaFrame, up: bool) {
     let top = top_storey(frame);
+    let inside = frame.inside(editor);
+    let storeys = match inside.and_then(|inside| frame.module(&inside.building)) {
+        Some(AreaModule::Building(building)) => building.storeys.len(),
+        _ => 1,
+    };
+    let top_inside = u8::try_from(storeys.saturating_sub(1)).unwrap_or(u8::MAX);
     let view = editor.views.area.view_mut(view_key);
     let moved = |storey: Storey, top: u8| {
         if up {
@@ -903,17 +897,9 @@ fn storey(editor: &mut Editor, view_key: &str, frame: &AreaFrame, up: bool) {
             Storey(storey.0.saturating_sub(1))
         }
     };
-    if let Some(inside) = view.inside.clone() {
-        let storeys = match frame.module(&inside.building) {
-            Some(AreaModule::Building(building)) => building.storeys.len(),
-            _ => 1,
-        };
-        let top = u8::try_from(storeys.saturating_sub(1)).unwrap_or(u8::MAX);
-        view.inside = Some(Inside {
-            storey: moved(inside.storey, top),
-            ..inside
-        });
-        view.pick_inside(None, None);
+    if let Some(inside) = &mut view.inside {
+        inside.storey = moved(inside.storey, top_inside);
+        inside.picked = None;
         return;
     }
     let steps = (view.drawing.armed())
@@ -994,7 +980,7 @@ pub(super) fn pick_up_at(
     if let (Some(node), Some(AreaModule::Place(_)), Some(Kind::Place(_) | Kind::Scatter)) =
         (&hit, &module, held)
     {
-        view.drawing.set.adds_to = Some(node.clone());
+        view.drawing.set.adds_to = Some(frame.held(node));
         return;
     }
     let area = frame.area();
@@ -1056,9 +1042,12 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
     if turned.is_empty() {
         return;
     }
+    let Some(turned) = frame.all_in_files(editor, &turned) else {
+        return;
+    };
     let (reader, names) = (frame.reader.clone(), frame.names.clone());
     nodes::change_scene(editor, &frame.bundle, |scene| {
-        for node in &*turned {
+        for node in &turned {
             match scene.module_mut(node)? {
                 AreaModule::Thing(thing) => thing.turn = by(thing.turn),
                 AreaModule::Group(copy) => copy.turn = by(copy.turn),

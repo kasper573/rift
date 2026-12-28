@@ -15,7 +15,7 @@ use engine::systems::area::{AreaDef, AreaModule, GROUP_FOOT, GROUP_STAGE};
 use super::copy_names::Renamed;
 use crate::app::Editor;
 use crate::doc::ops::{Held, NodeMove, NodePath, follow_through};
-use crate::doc::{SceneEdit, node_at, path_of, pointer_of};
+use crate::doc::{HeldNode, SceneEdit, node_at, path_of, pointer_of};
 use crate::names::title_of_file;
 use crate::project::{ContentEdit, Project, RowSelection};
 
@@ -527,6 +527,13 @@ pub fn change_scene(
 pub fn select(editor: &mut Editor, bundle: &str, pointers: Vec<String>) {
     editor.selection =
         RowSelection::parts(table_of(bundle).unwrap_or(AreaDef::TABLE), bundle, pointers);
+}
+
+/// Where the files hold `node` as they are.
+pub(crate) fn place_in_files(editor: &Editor, node: &HeldNode) -> Option<String> {
+    let project = editor.project.as_ref()?;
+    let version = project.files.scene_version(node.bundle())?;
+    node.place(project, version).ok()
 }
 
 /// Where moved nodes land among what a folder holds.

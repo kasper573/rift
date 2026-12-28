@@ -1109,7 +1109,7 @@ fn last_round_named(life: &Life) -> usize {
 }
 
 /// What a preview of something stocked stands, and where.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct PreviewPlace {
     pub what: Spawns,
     pub at: Pos<Meters>,

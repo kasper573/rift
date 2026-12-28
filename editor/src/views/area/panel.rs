@@ -11,9 +11,7 @@ use ui::glyph::Mark;
 use super::kinds::Armed;
 use super::scene_outline::{GROUND, Outline, RowId, parent_id};
 use super::scene_tree::{self, SceneAction, SceneKept, SceneRow, SceneSource};
-use super::{
-    AreaSnapshot, AreaViewState, TakesKeys, catalogue, nodes, placement, select, shown_hours,
-};
+use super::{AreaSnapshot, AreaViewState, TakesKeys, catalogue, nodes, placement, select};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
@@ -156,7 +154,6 @@ fn scene_graph(
 ) {
     let mut shown = scene_tree::tree_view(editor, &snapshot.bundle);
     let by_sky = super::sky_marks(editor, snapshot);
-    let hours = shown_hours::hours(editor, view_key, snapshot, &by_sky);
     let selected = scene_tree::selected_ids(snapshot, &editor.selection);
     let Editor {
         project,
@@ -178,8 +175,7 @@ fn scene_graph(
         &mut panel.kept,
         clipboard.is_some(),
     );
-    source.by_sky = by_sky;
-    source.hours = hours;
+    source.by_sky = Some(by_sky);
     if panel.shown != selected {
         match source.rows_for(&selected, &shown.open).as_slice() {
             [one] => panel.tree.reveal(one),

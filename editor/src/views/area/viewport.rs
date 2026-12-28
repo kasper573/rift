@@ -4,8 +4,8 @@
 //! scenery when the picture changes, swaps the terrain while a brush stroke shapes it, and keeps
 //! the ghost of what is being placed and the cast of residents under the pointer.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Weak};
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraOutputMode, ClearColorConfig, RenderTarget};
@@ -70,7 +70,8 @@ use super::in_hand::{AskedAhead, AskedInHand, HELD, StandingInHand};
 use super::overlays::OutlineSet;
 use super::render_sync::{StagePick, StandingScene, Stands};
 use crate::app::Editor;
-use crate::project::FilesStep;
+use crate::doc::{HeldNode, Unplaced};
+use crate::project::{FilesStep, Project, SceneVersion};
 use crate::stage::live::{LivePop, LiveShown};
 use crate::tabs::EditorPage;
 use crate::views::area::camera::LENS;
@@ -104,9 +105,9 @@ pub struct Request {
     pub transform: Transform,
     /// What the view shows: a new picture stands the scenery again.
     pub picture: Arc<Picture>,
-    /// The change of the project's files the picture is of, and the one that wrote the stroke:
-    /// none where the view follows no files, or the stroke is not written yet.
-    pub pictured_step: Option<FilesStep>,
+    /// What of the project's files the picture is of, and the change that wrote the stroke: none
+    /// where the view follows no files, or the stroke is not written yet.
+    pub pictured_of: Option<PicturedOf>,
     pub stroke_step: Option<FilesStep>,
     /// Whether the terrain is shown as a stroke still shapes it, or until its files are written.
     pub stroking: bool,
@@ -144,6 +145,15 @@ pub struct Request {
     pub lifted: Option<HousedIn>,
     /// What the inside of that building is, where its kind says.
     pub indoors: Option<Indoors>,
+}
+
+/// The area or the saved group a picture is of, as of which change of the files, and which version of
+/// its scene it shows where that is known.
+#[derive(Clone)]
+pub struct PicturedOf {
+    pub bundle: String,
+    pub step: FilesStep,
+    pub scene: Option<SceneVersion>,
 }
 
 /// An effect a stage plays over and over: what it is drawn as, on what, and where in its run.
@@ -317,6 +327,8 @@ pub struct DrawnViewport {
 #[derive(Default)]
 pub struct Viewports {
     shown: HashMap<String, RenderedView>,
+    /// What the world last found under the pointer in the picture of each view.
+    picked: HashMap<String, StagePick>,
     requests: Vec<Request>,
     layers: Vec<usize>,
     /// The area whose liquids the world ripples.
@@ -388,7 +400,8 @@ struct RenderedView {
     awaited: &'static str,
     /// How many frames had been drawn when all it is of first stood in it.
     stood_at: Option<u64>,
-    picked: Option<StagePick>,
+    /// The pictures asked for from the one that stands on, each with what it is of.
+    asked: VecDeque<(Weak<Area>, PicturedOf)>,
     /// The ground its scenery was last drawn over.
     drawn_over: Option<Rect<Meters>>,
     shows: ShownStep,
@@ -432,7 +445,15 @@ impl Viewports {
 
     /// What the world last found under the pointer in the view `key`'s picture.
     pub fn picked(&self, key: &str) -> Option<&StagePick> {
-        self.shown.get(key)?.picked.as_ref()
+        self.picked.get(key)
+    }
+
+    /// Takes in what the world finds under the pointer in the view `key`'s picture.
+    pub fn found(&mut self, key: &str, pick: Option<StagePick>) {
+        match pick {
+            Some(pick) => drop(self.picked.insert(key.to_owned(), pick)),
+            None => drop(self.picked.remove(key)),
+        }
     }
 
     /// Whether every view asked for this frame tells positions from where `camera` does.
@@ -510,6 +531,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     for key in gone {
         if let Some(viewport) = viewports.shown.remove(&key) {
             viewports.layers.retain(|layer| *layer != viewport.layer);
+            viewports.picked.remove(&key);
             viewport.despawn(world);
         }
     }
@@ -575,7 +597,9 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         if weathered {
             ripple(world, &mut viewports.rippled, &request);
         }
-        viewport.draw(world, request, weathered);
+        let key = request.key.clone();
+        let pick = viewport.draw(world, editor.project.as_ref(), request, weathered);
+        viewports.found(&key, pick);
     }
     world
         .resource_mut::<Clearing>()
@@ -705,7 +729,7 @@ impl RenderedView {
             whole: false,
             awaited: AWAITING_GROUND,
             stood_at: None,
-            picked: None,
+            asked: VecDeque::new(),
             drawn_over: None,
             shows: ShownStep::default(),
             holding: None,
@@ -728,8 +752,15 @@ impl RenderedView {
         }
     }
 
-    /// Draws what `request` asks for, the rain falling over it where it is the view `weathered`.
-    fn draw(&mut self, world: &mut World, request: Request, weathered: bool) {
+    /// Draws what `request` asks for of the files of `project`, the rain falling over it where it is
+    /// the view `weathered`: what the world found under the pointer.
+    fn draw(
+        &mut self,
+        world: &mut World,
+        project: Option<&Project>,
+        mut request: Request,
+        weathered: bool,
+    ) -> Option<StagePick> {
         self.set_active(world, true);
         origin::move_origin(world, request.camera.origin());
         let lens = request.camera.lens();
@@ -754,10 +785,8 @@ impl RenderedView {
         }
         let area = request.picture.area.clone();
         let stands = self.scene.stand(world, &area, &request.content);
-        let scene = request
-            .pictured_step
-            .filter(|_| (self.scene.area()).is_some_and(|stood| Arc::ptr_eq(stood, &area)));
-        let scene = scene.or(self.shows.scene);
+        let stands_of = self.stands_of(&area, request.pictured_of.take());
+        let scene = stands_of.as_ref().map(|of| of.step).or(self.shows.scene);
         let ahead = AskedAhead::standing(&request.ahead, scene);
         let stood_for = ahead.and_then(|(_, stood_for)| stood_for);
         self.scene
@@ -898,10 +927,38 @@ impl RenderedView {
             }
             None => self.live.clear(world),
         }
+        let version = stands_of.as_ref().and_then(|of| of.scene);
+        let follows = project.zip(version);
         for (set, outlines) in request.outlines.iter().enumerate() {
-            self.scene.outline(world, set, outlines);
+            self.scene.outline(world, set, outlines, |node| {
+                let (project, version) = follows.ok_or(Unplaced::Gone)?;
+                node.place(project, version)
+            });
         }
-        self.picked = self.scene.pick(world, request.pointer);
+        let picked = self.scene.pick(world, request.pointer)?;
+        let held = |node| {
+            let of = stands_of.as_ref()?;
+            Some(HeldNode::new(&of.bundle, node, of.scene?))
+        };
+        Some(StagePick {
+            at: picked.at,
+            node: picked.node.and_then(held),
+        })
+    }
+
+    /// What the scene that stands now is of, `area` being pictured of `of`: a picture asked for a
+    /// while ago may stand before the latest does.
+    fn stands_of(&mut self, area: &Arc<Area>, of: Option<PicturedOf>) -> Option<PicturedOf> {
+        let is = |asked: &Weak<Area>, area: &Arc<Area>| asked.as_ptr() == Arc::as_ptr(area);
+        let of = of?;
+        match self.asked.back_mut() {
+            Some((last, known)) if is(last, area) => *known = of,
+            _ => self.asked.push_back((Arc::downgrade(area), of)),
+        }
+        let stood = self.scene.area()?;
+        let stands = (self.asked.iter()).position(|(asked, _)| is(asked, stood))?;
+        self.asked.drain(..stands);
+        Some(self.asked.front()?.1.clone())
     }
 
     /// Lays the terrain as the stroke shapes it, once per step of the stroke, and without its

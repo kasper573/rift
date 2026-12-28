@@ -1,9 +1,11 @@
 use std::time::Duration;
 
+use bevy::math::UVec2;
 use editor::app::Editor;
 use editor::shown::{self, ShownStage};
 use editor::views::area::draw::{DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Narrowing, ReadyCard, Shelf};
+use editor::views::area::render_sync::StagePick;
 use editor::views::area::show::ShowTick;
 use editor::views::area::{nodes, view_key};
 use engine::core::ground::{GroundSize, Heightfield};
@@ -608,6 +610,48 @@ fn a_click_takes_what_is_under_it_whenever_the_stage_is_worked_out() {
             assert_eq!(editor.selection.parts, ["/0"], "{case}, clicked after");
         }
     }
+}
+
+/// A click on a prop the picture shows takes what stands it, though the scene was edited since the
+/// picture was drawn.
+#[test]
+fn a_click_on_a_prop_shown_takes_what_stands_it_though_the_scene_changed_since() {
+    let barrel = |x: f64| json!({ "type": "thing", "prop": path("prop", "barrel"), "at": { "x": x, "y": 8.5 } });
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let game = field().edit_scene(support::AREA, |scene| {
+        *scene = json!([barrel(2.5), barrel(6.5), barrel(10.5)]);
+    });
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let bare = vec![Pos::new(20.0, 24.0)];
+    let stage = support::stage_told(&mut frames, &mut editor, &area(), bare, Vec::new());
+    let at = stage.spots[0].expect("the ground shows");
+    let shown = support::shown(&mut editor, &area());
+    let within = at - stage.rect.min;
+    let found = StagePick {
+        at: UVec2::new(within.x as u32, within.y as u32),
+        node: Some(shown.held("/1")),
+    };
+    (editor.views.area.viewports).found(&view_key(&area()), Some(found));
+
+    nodes::change_scene(&mut editor, &area(), |scene| {
+        nodes::restructure(scene, |tree| tree.remove(&["/0".to_owned()]));
+        Some("a barrel taken away".to_owned())
+    });
+    for events in support::click(at) {
+        support::frame_by_now(&mut frames, &mut editor, &area(), events);
+    }
+
+    let taken = support::scene(&editor, &area());
+    let [node] = editor.selection.parts.as_slice() else {
+        panic!("one is selected: {:?}", editor.selection.parts);
+    };
+    let Some(AreaModule::Thing(thing)) =
+        nodes::node(&taken, node).and_then(|node| node.as_module())
+    else {
+        panic!("a thing is selected: {node}");
+    };
+    assert_eq!(thing.at, Pos::new(6.5, 8.5), "{node} is selected");
 }
 
 /// The outline something lives in is drawn as it is, a corner taken out of it gone from the line

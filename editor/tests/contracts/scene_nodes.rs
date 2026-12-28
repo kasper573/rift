@@ -1,6 +1,7 @@
 use bevy::math::{DVec3, Vec3};
 use editor::app::Editor;
 use editor::import::sheet::SheetPlace;
+use editor::project::watch::FolderChange;
 use editor::project::{Project, RowSelection};
 use editor::schema::SchemaShapes;
 use editor::tabs::EditorPage;
@@ -8,12 +9,12 @@ use editor::{import, row_form};
 use std::collections::{BTreeMap, BTreeSet};
 
 use editor::views::area::camera::AreaCanvas;
-use editor::views::area::draw::{self, CardInHand, DrawShape, Gesture};
+use editor::views::area::draw::{self, CardInHand, DrawShape, Gesture, GoesInto};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::reuse::save_for_reuse;
 use editor::views::area::warps::LeadsTo;
 use editor::views::area::{
-    AreaAction, AreaSnapshot, Inside, automatic, nodes, run_action, view_key,
+    AreaAction, AreaSnapshot, Inside, PickedInside, automatic, nodes, run_action, view_key,
 };
 use engine::core::content::{Content, ContentFile};
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
@@ -714,6 +715,8 @@ fn joining_and_cutting_an_outline_does_what_its_kind_can_hold() {
                 .sum()
         };
         let lay = |editor: &mut Editor, gesture: Gesture, adds_to: Option<String>| {
+            let shown = support::shown(editor, &area());
+            let adds_to = adds_to.map(|node| shown.held(&node));
             let laid = support::lay(
                 editor,
                 &area(),
@@ -1484,7 +1487,8 @@ fn what_is_laid_goes_to_the_end_of_the_group_the_card_names_or_of_the_area() {
     );
 
     let pew = Armed::File(path("group", "pew"));
-    let into_pews = |set: &mut draw::CardSet| set.goes_into = Some("/0".to_owned());
+    let pews = GoesInto::Group(snapshot.held("/0"));
+    let into_pews = |set: &mut draw::CardSet| set.goes_into = Some(pews.clone());
     let held = support::scene(&editor, &area())[0].children().len();
     for at in [Pos::new(5.0, 1.0), Pos::new(5.0, 6.0)] {
         let click = Gesture::click(DrawShape::Spot, at);
@@ -1517,7 +1521,8 @@ fn what_is_laid_goes_to_the_end_of_the_group_the_card_names_or_of_the_area() {
     );
     assert!(!nodes::is_group(&scene[1]));
 
-    let gone = |set: &mut draw::CardSet| set.goes_into = Some("/7".to_owned());
+    let nothing = GoesInto::Group(support::shown(&mut editor, &area()).held("/7"));
+    let gone = |set: &mut draw::CardSet| set.goes_into = Some(nothing);
     let click = Gesture::click(DrawShape::Spot, Pos::new(2.0, 6.0));
     assert!(support::lay(&mut editor, &area(), &pew, gone, &click));
     assert_eq!(
@@ -1756,11 +1761,13 @@ fn house_of(editor: &Editor) -> Option<(String, build::Building)> {
 
 /// Goes inside the only house of the scene, on its lowest storey, with `card` in hand.
 fn inside_with(editor: &mut Editor, card: Option<&Armed>) {
-    let (building, _) = house_of(editor).expect("the house");
+    let (house, _) = house_of(editor).expect("the house");
+    let building = support::shown(editor, &area()).held(&house);
     let view = editor.views.area.ensure_view(&area());
     view.inside = Some(Inside {
         building,
         storey: Storey::GROUND,
+        picked: None,
     });
     if let Some(card) = card {
         view.drawing.arm(card.clone());
@@ -2051,4 +2058,276 @@ fn a_prop_of_a_fence_or_a_scatter_is_left_out_and_put_back() {
         let left = standing(&worked).len();
         assert_eq!(left, count - 1, "{kind}: one is gone from the stage");
     }
+}
+
+/// The stage stays inside its house and on the room picked there, whatever else of the scene goes,
+/// comes back or goes again.
+#[test]
+fn the_stage_stays_inside_its_house_as_the_scene_around_it_changes() {
+    let house = |name: &str, x: f64| {
+        json!({
+            "type": "building",
+            "name": name,
+            "building": path("building", "house"),
+            "at": { "x": x, "y": 30.0 },
+            "storeys": [{ "rooms": [[[-8, -6], [8, -6], [8, 6], [-8, 6]]] }],
+        })
+    };
+    let barrel = json!({
+        "type": "thing", "prop": path("prop", "barrel"), "at": { "x": 50.5, "y": 50.5 },
+    });
+    let game = town().edit_scene(support::AREA, |scene| {
+        *scene = json!([barrel, house("Mill", 12.0), house("Barn", 44.0)]);
+    });
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    nodes::select(&mut editor, &area(), vec!["/1".to_owned()]);
+    let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    for events in support::click(panel.at("Go inside")) {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+    let floor = vec![Pos::new(12.0, 30.0)];
+    let stage = support::stage_told(&mut frames, &mut editor, &area(), floor, Vec::new());
+    for events in support::click(stage.spots[0].expect("the floor shows")) {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+    let taken_away: fn(&mut Editor) = |editor| {
+        let removed = nodes::change_scene(editor, &area(), |scene| {
+            nodes::restructure(scene, |tree| tree.remove(&["/0".to_owned()]));
+            Some("barrel taken away".to_owned())
+        });
+        assert!(removed, "the barrel goes");
+    };
+    let acts = ["the barrel taken away", "it comes back", "it goes again"];
+    let make: [fn(&mut Editor); 3] = [taken_away, Editor::undo, Editor::redo];
+    for (act, make) in acts.into_iter().zip(make) {
+        make(&mut editor);
+        for caught_up in [false, true] {
+            if caught_up {
+                support::shown(&mut editor, &area());
+            }
+            let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+            assert!(
+                drawn.any(|text| text.starts_with("Inside: Mill")),
+                "{act}: {drawn:?}"
+            );
+            let view = editor.views.area.view(&view_key(&area()));
+            let picked = view.picked_inside();
+            assert!(
+                matches!(picked, Some(PickedInside::Room(room)) if room.place() == 0),
+                "{act}: the room stays picked, {picked:?}"
+            );
+        }
+    }
+}
+
+/// Leaving out a post of a fence picked on the stage changes that fence alone, whatever became of the
+/// scene since it was picked.
+#[test]
+fn a_post_picked_is_left_out_of_its_own_fence_alone() {
+    let fence = |y: f64| {
+        json!({
+            "type": "wall",
+            "wall": path("wall", "fence"),
+            "points": [{ "x": 20.0, "y": y }, { "x": 30.0, "y": y }],
+        })
+    };
+    let barrel = json!({
+        "type": "thing", "prop": path("prop", "barrel"), "at": { "x": 50.5, "y": 50.5 },
+    });
+    let fences = [fence(20.0), fence(40.0)];
+    let [picked, other] = fences.clone();
+    let before = json!([barrel, picked, other]);
+    let left_out = |editor: &Editor| -> Vec<usize> {
+        let laid = nodes::modules(&support::scene(editor, &area()));
+        let fences = laid.iter().filter_map(|placed| match &placed.module {
+            AreaModule::Wall(fence) => Some(fence.left_out.len()),
+            _ => None,
+        });
+        fences.collect()
+    };
+    for (change, picks_first, expected) in [
+        ("the barrel's deletion taken back", false, vec![1, 0]),
+        ("the barrel gone by another program", true, vec![1, 0]),
+    ] {
+        let game = town()
+            .prop("rail", json!([]))
+            .row(
+                "wall",
+                "fence",
+                json!({ "made_of": path("prop", "rail"), "apart": 2.0, "height": 1.0, "thick": 0.1 }),
+            )
+            .edit_scene(support::AREA, |scene| *scene = before.clone());
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let mut editor = support::open(game, &scratch);
+        if !picks_first {
+            nodes::change_scene(&mut editor, &area(), |scene| {
+                nodes::restructure(scene, |tree| tree.remove(&["/0".to_owned()]));
+                Some("barrel taken away".to_owned())
+            });
+        }
+        let shown = support::shown(&mut editor, &area());
+        let around = Rect::new(Pos::new(18.0, 14.0), Size::new(14.0, 12.0));
+        let post = automatic::worked_within(&shown, around)
+            .into_iter()
+            .nth(1)
+            .expect("the fence has posts");
+        let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+        support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        editor
+            .views
+            .area
+            .view_mut(&view_key(&area()))
+            .camera
+            .frame(around);
+        let at = vec![post.laid.middle()];
+        let stage = support::stage_told(&mut frames, &mut editor, &area(), at, Vec::new());
+        for events in support::click(stage.spots[0].expect("the post shows")) {
+            support::stage_told(&mut frames, &mut editor, &area(), Vec::new(), events);
+        }
+        let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        assert!(panel.rect("Leave it out").is_some(), "{change}: {panel:?}");
+
+        if picks_first {
+            written_outside(&mut editor, &json!(fences));
+        } else {
+            editor.undo();
+        }
+        support::shown(&mut editor, &area());
+        let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        if let Some(leave) = panel.rect("Leave it out") {
+            for events in support::click(leave.center()) {
+                support::area_frames(&mut frames, &mut editor, &area(), events);
+            }
+        }
+        assert_eq!(left_out(&editor), expected, "{change}: {panel:?}");
+    }
+}
+
+/// What a card in hand was set to lay in goes on being that group and that place, whatever changes the
+/// scene before the next one is laid.
+#[test]
+fn a_card_lays_in_the_group_and_adds_to_the_place_it_was_set_to_as_the_scene_changes() {
+    let group = |name: &str| json!({ "type": "group", "name": name, "children": [] });
+    let place = |name: &str, x: f64| {
+        let corners = [(x, 40.0), (x + 4.0, 40.0), (x + 4.0, 44.0), (x, 44.0)];
+        json!({
+            "type": "place", "name": name, "safe": true,
+            "outlines": [corners.map(|(x, y)| json!({ "x": x, "y": y }))],
+        })
+    };
+    let barrel = json!({
+        "type": "thing", "prop": path("prop", "barrel"), "at": { "x": 50.5, "y": 50.5 },
+    });
+    let scene = json!([
+        barrel,
+        group("Market"),
+        group("Harbour"),
+        place("quay", 10.0),
+        place("pier", 30.0),
+    ]);
+    let holds = |editor: &Editor| -> Vec<(String, usize)> {
+        let scene = support::scene(editor, &area());
+        let held = scene.iter().filter_map(|node| {
+            let holds = match node {
+                SceneNode::Group(group) => group.children.len(),
+                SceneNode::Module(module) => match module.as_ref() {
+                    AreaModule::Place(place) => place.outlines.len(),
+                    _ => return None,
+                },
+            };
+            Some((node.name()?.to_owned(), holds))
+        });
+        held.collect()
+    };
+    let into = Gesture::click(DrawShape::Spot, Pos::new(8.5, 8.5));
+    let onto = Gesture {
+        adds: true,
+        ..Gesture::click(DrawShape::Patch, Pos::new(20.0, 20.0))
+    };
+    for (card, gesture, expected) in [
+        (Armed::File(path("prop", "barrel")), into, [1, 0, 1, 1]),
+        (Armed::Ready(ReadyCard::Trigger), onto, [0, 0, 2, 1]),
+    ] {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let game = town().edit_scene(support::AREA, |stood| *stood = scene.clone());
+        let mut editor = support::open(game, &scratch);
+        let shown = support::shown(&mut editor, &area());
+        let drawing = &mut editor.views.area.ensure_view(&area()).drawing;
+        drawing.arm(card.clone());
+        drawing.set.goes_into = Some(GoesInto::Group(shown.held("/1")));
+        drawing.set.adds_to = Some(shown.held("/3"));
+        nodes::change_scene(&mut editor, &area(), |scene| {
+            nodes::restructure(scene, |tree| tree.remove(&["/0".to_owned()]));
+            Some("barrel taken away".to_owned())
+        });
+
+        let laid = support::lay_held(&mut editor, &area(), &gesture);
+
+        assert!(laid, "{card:?}: {}", support::told(&editor));
+        let names = ["Market", "Harbour", "quay", "pier"].map(str::to_owned);
+        let expected: Vec<(String, usize)> = names.into_iter().zip(expected).collect();
+        assert_eq!(holds(&editor), expected, "{card:?}");
+    }
+}
+
+/// A corner dragged as another program writes the scene moves the corner of its own fence or none:
+/// nothing else in the scene that program wrote is changed.
+#[test]
+fn a_corner_let_go_of_as_another_program_writes_the_scene_changes_its_own_fence_alone() {
+    let fence = |y: f64| {
+        json!({
+            "type": "wall",
+            "wall": path("wall", "plain"),
+            "points": [{ "x": 20.0, "y": y }, { "x": 30.0, "y": y }],
+        })
+    };
+    let before = json!([fence(20.0), fence(40.0)]);
+    let after = json!([fence(50.0), fence(20.0), fence(40.0)]);
+    for read_by_then in [false, true] {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let game = town().edit_scene(support::AREA, |scene| *scene = before.clone());
+        let mut editor = support::open(game, &scratch);
+        nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
+        let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+        let ends = vec![Pos::new(30.0, 20.0), Pos::new(34.0, 24.0)];
+        let stage = support::stage_told(&mut frames, &mut editor, &area(), ends, Vec::new());
+        let [from, to] = [stage.spots[0], stage.spots[1]].map(|at| at.expect("the end shows"));
+        let [drag @ .., release] = support::drag(from, to);
+        for events in drag {
+            support::area_frames(&mut frames, &mut editor, &area(), events);
+        }
+
+        written_outside(&mut editor, &after);
+        if read_by_then {
+            support::shown(&mut editor, &area());
+        }
+        support::frame_by_now(&mut frames, &mut editor, &area(), release);
+        support::shown(&mut editor, &area());
+
+        let ends: Vec<Vec<(f64, f64)>> = nodes::modules(&support::scene(&editor, &area()))
+            .iter()
+            .filter_map(|placed| match &placed.module {
+                AreaModule::Wall(run) => Some(run.points.iter().map(|at| (at.x, at.y)).collect()),
+                _ => None,
+            })
+            .collect();
+        let whole = |y: f64| vec![(20.0, y), (30.0, y)];
+        let moved = vec![(20.0, 20.0), (34.0, 24.0)];
+        assert!(
+            ends == [whole(50.0), whole(20.0), whole(40.0)]
+                || ends == [whole(50.0), moved, whole(40.0)],
+            "read by then: {read_by_then}, {ends:?}"
+        );
+    }
+}
+
+/// Another program writes `scene` for the scene of the area `editor` has open.
+fn written_outside(editor: &mut Editor, scene: &Value) {
+    let file = format!("{}/scene.json", area());
+    let project = editor.project.as_mut().expect("a project");
+    let written = serde_json::to_vec_pretty(scene).expect("written");
+    std::fs::write(project.root.join(&file), written).expect("saved");
+    project.outside_changes(FolderChange::Files(vec![file]));
 }

@@ -18,31 +18,94 @@ use ui::{controls, theme};
 use super::draw::{self, DrawnChange};
 use super::{AreaFrame, AreaSnapshot, nodes, scene_map};
 use crate::app::Editor;
+use crate::doc::HeldNode;
 
 /// A piece a module or the ground worked out, found on the stage, and what did.
 #[derive(Clone)]
 pub struct Worked {
     pub laid: LaidAutomatic,
     pub by: WorkedBy,
+    /// The snapshot it was found on.
+    seen: u64,
 }
 
 /// What worked a piece out.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum WorkedBy {
-    /// A module, by its place among the modules of the frame's picture.
-    Module(usize),
-    /// The ground, growing it on the terrain at this place among the area's.
-    Ground(usize),
+    /// What is written at a node, or what that brings: a strew a building is dressed with is brought
+    /// by its building. Where it comes through a copy, only the saved group at `through` changes it.
+    Node {
+        node: HeldNode,
+        through: Option<String>,
+    },
+    /// The ground, growing it on the terrain at this path.
+    Ground(String),
+}
+
+impl WorkedBy {
+    /// The `module`th of the picture of `frame`: none where it isn't known of which scene that is.
+    fn module(frame: &AreaSnapshot, module: usize) -> Option<WorkedBy> {
+        let placed = frame.picture.placed.get(module)?;
+        let through = placed.chain.first();
+        Some(WorkedBy::Node {
+            node: HeldNode::new(&frame.bundle, &*placed.origin, frame.pictured_in?),
+            through: through.map(|(group, _)| group.path(&frame.content).to_owned()),
+        })
+    }
 }
 
 /// Leaves `worked` out where it stands, as one step: whether the game took it. What a copy of a
 /// saved group brings is left out only in the group.
 pub fn leave_out(editor: &mut Editor, snapshot: &AreaSnapshot, worked: &Worked) -> bool {
-    let Some(change) = without(snapshot, worked) else {
-        return false;
-    };
     let label = "Leave out what was worked out here";
-    draw::apply(editor, &snapshot.bundle, vec![change], label, "")
+    let gone = LeftOut::new(worked.laid.middle(), worked.laid.piece);
+    match &worked.by {
+        WorkedBy::Ground(_) => {
+            let change = DrawnChange::LeaveOut(gone.at());
+            draw::apply(editor, &snapshot.bundle, vec![change], label, "")
+        }
+        WorkedBy::Node {
+            node,
+            through: None,
+        } => {
+            let Some(node) = nodes::place_in_files(editor, node) else {
+                return false;
+            };
+            nodes::change_scene(editor, &snapshot.bundle, |scene| {
+                match scene.module_mut(&node)? {
+                    AreaModule::Place(place) => place.left_out.push(gone.at()),
+                    module => module.left_out_mut()?.push(gone),
+                }
+                Some(label.to_owned())
+            })
+        }
+        WorkedBy::Node { .. } => false,
+    }
+}
+
+/// Lets go of the piece selected where what is worked out now has it no more.
+pub(super) fn settle(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot) {
+    let view = editor.views.area.view(view_key);
+    let Some(worked) = view
+        .worked
+        .as_ref()
+        .filter(|worked| worked.seen != snapshot.made)
+    else {
+        return;
+    };
+    let near = Rect::new(worked.laid.middle(), Default::default()).inflate(0.5, 0.5);
+    let is_known = match &worked.by {
+        WorkedBy::Node { .. } => true,
+        WorkedBy::Ground(_) => SceneryChunk::within(snapshot.area().size.bounds(), near)
+            .iter()
+            .all(|chunk| snapshot.area().grown_at_hand(chunk).is_some()),
+    };
+    if !is_known {
+        return;
+    }
+    let mut stands = worked_within(snapshot, near).into_iter();
+    let stands = stands.find(|now| now.laid == worked.laid);
+    editor.views.area.view_mut(view_key).worked = stands;
 }
 
 /// Draws the piece worked out that is selected dotted, and while nothing is in hand the one
@@ -72,7 +135,7 @@ pub(super) fn overlay(painter: &egui::Painter, editor: &Editor, view_key: &str, 
         draw_piece(painter, frame, &found.laid, Stroke::new(1.5, AUTOMATIC_INK));
         (frame.labels).chip(
             at + egui::vec2(14.0, -10.0),
-            said(frame, &found),
+            said(editor, frame, &found),
             AUTOMATIC_INK,
         );
     }
@@ -99,7 +162,7 @@ pub(super) fn under(frame: &AreaFrame, screen: Pos2) -> Option<Worked> {
 /// be told apart the line itself is what a click takes, and of those strewn over a place the
 /// nearest.
 pub(super) fn prop_under(frame: &AreaFrame, node: &str, screen: Pos2) -> Option<Worked> {
-    let index = (frame.picture.placed.iter()).position(|placed| *placed.origin == *node)?;
+    let index = frame.area().placed_by(node).next()? as usize;
     let off = |laid: &LaidAutomatic| {
         let placed = laid.prop.as_ref()?;
         let height = scene_map::model_height(&frame.content, placed.prop);
@@ -132,7 +195,8 @@ pub(super) fn prop_under(frame: &AreaFrame, node: &str, screen: Pos2) -> Option<
     }?;
     Some(Worked {
         laid,
-        by: WorkedBy::Module(index),
+        by: WorkedBy::module(frame, index)?,
+        seen: frame.made,
     })
 }
 
@@ -197,7 +261,7 @@ fn beside(frame: &AreaFrame, screen: Pos2) -> Option<Beside> {
 
 /// Selects `worked` in place of anything placed.
 pub(super) fn pick(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot, worked: Worked) {
-    nodes::select(editor, &frame.bundle, Vec::new());
+    frame.select(editor, Vec::new());
     editor.views.area.view_mut(view_key).worked = Some(worked);
 }
 
@@ -205,7 +269,7 @@ pub(super) fn pick(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot, wo
 pub(super) fn click(editor: &mut Editor, view_key: &str, frame: &AreaFrame) -> bool {
     match frame.pointer.and_then(|at| beside(frame, at)) {
         Some(Beside::Piece(worked)) => pick(editor, view_key, frame, worked),
-        Some(Beside::Fence(node)) => nodes::select(editor, &frame.bundle, vec![node]),
+        Some(Beside::Fence(node)) => frame.select(editor, vec![node]),
         None => return false,
     }
     true
@@ -218,19 +282,22 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Ar
         return;
     };
     ui.label(theme::strong(what(frame, &worked)));
-    if let Some(cause) = cause(frame, &worked) {
+    if let Some(cause) = cause(editor, frame, &worked) {
         ui.label(format!("Stands here because of {cause}"));
     }
-    if let Some(group) = through_copy(frame, &worked) {
-        ui.label(theme::muted(format!("From {group}")));
+    let through = match &worked.by {
+        WorkedBy::Node { through, .. } => through.as_deref(),
+        WorkedBy::Ground(_) => None,
+    };
+    if let Some(group) = through {
+        ui.label(theme::muted(format!("From {}", frame.called(group))));
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if controls::button(ui, "Go to it").clicked() {
             go_to(editor, view_key, frame, &worked);
         }
-        let gone = without(frame, &worked).is_some();
-        let left = ui.add_enabled_ui(gone, |ui| controls::button(ui, "Leave it out"));
+        let left = ui.add_enabled_ui(through.is_none(), |ui| controls::button(ui, "Leave it out"));
         if left.inner.clicked() {
             delete(editor, view_key, frame);
         }
@@ -244,7 +311,8 @@ pub(super) fn delete(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) 
         return false;
     };
     if leave_out(editor, frame, &worked)
-        && let Some((_, node)) = source(frame, &worked)
+        && let WorkedBy::Node { node, .. } = &worked.by
+        && let Some(node) = nodes::place_in_files(editor, node)
     {
         nodes::select(editor, &frame.bundle, vec![node]);
     }
@@ -254,15 +322,14 @@ pub(super) fn delete(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) 
 /// Turns the scatter at `node` into the things it strews, each a placed thing of its own in a
 /// group of the scatter's name, as one step.
 pub(super) fn make_separate(editor: &mut Editor, frame: &AreaSnapshot, node: &str) -> bool {
-    let Some(index) = (frame.picture.placed.iter()).position(|placed| *placed.origin == *node)
-    else {
+    let Some(index) = frame.area().placed_by(node).next() else {
         return false;
     };
     let Some(bounds) = frame.module_bounds(node) else {
         return false;
     };
     let things: Vec<SceneNode> = strewn_within(frame, bounds)
-        .filter(|(module, _)| *module as usize == index)
+        .filter(|(module, _)| *module == index)
         .map(|(_, placed)| {
             SceneNode::module(AreaModule::Thing(Thing {
                 turn: placed.yaw,
@@ -277,6 +344,9 @@ pub(super) fn make_separate(editor: &mut Editor, frame: &AreaSnapshot, node: &st
         return false;
     }
     let name = row_name(frame, node);
+    let Some(node) = frame.in_files(editor, node) else {
+        return false;
+    };
     let label = format!("Make {} separate things of {name}", things.len());
     let group = SceneNode::Group(SceneGroup {
         name: Some(name),
@@ -286,11 +356,11 @@ pub(super) fn make_separate(editor: &mut Editor, frame: &AreaSnapshot, node: &st
         editor,
         &frame.bundle,
         vec![
-            DrawnChange::Remove(node.to_owned()),
+            DrawnChange::Remove(node.clone()),
             DrawnChange::AddNodes(vec![group]),
         ],
         &label,
-        nodes::place_of(node).map_or("", |(folder, _)| folder),
+        nodes::place_of(&node).map_or("", |(folder, _)| folder),
     )
 }
 
@@ -346,9 +416,13 @@ pub fn worked_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
         let Some(module) = area.place_of(by.node) else {
             continue;
         };
+        let Some(by) = WorkedBy::module(frame, module as usize) else {
+            continue;
+        };
         found.extend(within.map(|laid| Worked {
             laid: laid.clone(),
-            by: WorkedBy::Module(module as usize),
+            by: by.clone(),
+            seen: frame.made,
         }));
     }
     // A prop is told from the next only from near. A reach over more ground than a chunk of
@@ -357,9 +431,12 @@ pub fn worked_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
     if rect.size.width.max(rect.size.height) > 2.0 * SceneryChunk::SIDE.0 {
         return found;
     }
-    found.extend(strewn_within(frame, rect).map(|(module, placed)| Worked {
-        laid: LaidAutomatic::prop(placed),
-        by: WorkedBy::Module(module as usize),
+    found.extend(strewn_within(frame, rect).filter_map(|(module, placed)| {
+        Some(Worked {
+            laid: LaidAutomatic::prop(placed),
+            by: WorkedBy::module(frame, module as usize)?,
+            seen: frame.made,
+        })
     }));
     for chunk in SceneryChunk::within(area.size.bounds(), rect).iter() {
         let grown = area.grown_at_hand(chunk);
@@ -367,10 +444,13 @@ pub fn worked_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
             if !rect.contains(grown.placed.at) {
                 continue;
             }
-            let terrain = grown.stand.slot;
+            let Some(terrain) = area.terrains.get(grown.stand.slot) else {
+                continue;
+            };
             found.push(Worked {
                 laid: LaidAutomatic::prop(grown.placed.clone()),
-                by: WorkedBy::Ground(terrain),
+                by: WorkedBy::Ground(terrain.path(&frame.content).to_owned()),
+                seen: frame.made,
             });
         }
     }
@@ -378,9 +458,9 @@ pub fn worked_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
 }
 
 /// What the pointer's label calls `worked`: what it is, and what it stands there because of.
-fn said(frame: &AreaSnapshot, worked: &Worked) -> String {
+fn said(editor: &Editor, frame: &AreaSnapshot, worked: &Worked) -> String {
     let what = what(frame, worked);
-    match cause(frame, worked) {
+    match cause(editor, frame, worked) {
         Some(cause) => format!("{what} · because of {cause}"),
         None => what,
     }
@@ -396,16 +476,10 @@ fn what(frame: &AreaSnapshot, worked: &Worked) -> String {
 }
 
 /// What `worked` stands there because of, as its row of the scene or its terrain is named.
-fn cause(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
-    match worked.by {
-        WorkedBy::Ground(terrain) => {
-            let terrain = frame.area().terrains.get(terrain)?;
-            Some(frame.called(terrain.path(&frame.content)))
-        }
-        WorkedBy::Module(_) => {
-            let (_, node) = source(frame, worked)?;
-            Some(row_name(frame, &node))
-        }
+fn cause(editor: &Editor, frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
+    match &worked.by {
+        WorkedBy::Ground(terrain) => Some(frame.called(terrain)),
+        WorkedBy::Node { node, .. } => Some(row_name(frame, &frame.place_of(editor, node)?)),
     }
 }
 
@@ -418,55 +492,13 @@ fn row_name(frame: &AreaSnapshot, node: &str) -> String {
 /// Goes to what `worked` stands there because of: selects the thing that laid it, or opens the
 /// page of the terrain that grows it.
 fn go_to(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot, worked: &Worked) {
-    match worked.by {
-        WorkedBy::Ground(terrain) => {
-            if let Some(terrain) = frame.area().terrains.get(terrain) {
-                let path = terrain.path(&frame.content).to_owned();
-                editor.open_path(&path);
-            }
-        }
-        WorkedBy::Module(_) => {
-            if let Some((_, node)) = source(frame, worked) {
+    match &worked.by {
+        WorkedBy::Ground(terrain) => editor.open_path(terrain),
+        WorkedBy::Node { node, .. } => {
+            if let Some(node) = frame.place_of(editor, node) {
                 editor.views.area.view_mut(view_key).worked = None;
-                nodes::select(editor, &frame.bundle, vec![node]);
+                frame.select(editor, vec![node]);
             }
         }
     }
-}
-
-/// The module that worked `worked` out, with the pointer of the node that is or brings it: a
-/// strew a building is dressed with is brought by its building.
-fn source(frame: &AreaSnapshot, worked: &Worked) -> Option<(usize, String)> {
-    let WorkedBy::Module(module) = &worked.by else {
-        return None;
-    };
-    let placed = frame.picture.placed.get(*module)?;
-    Some((*module, placed.origin.to_string()))
-}
-
-/// The name of the saved group `worked` comes from, where it comes through a copy: what only that
-/// group changes.
-fn through_copy(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
-    let (module, _) = source(frame, worked)?;
-    let placed = &frame.picture.placed[module];
-    let (group, _) = placed.chain.first()?;
-    Some(frame.called(group.path(&frame.content)))
-}
-
-/// What leaves `worked` out: the ground without it, or the node that laid it with that said. None
-/// for something a copy of a saved group brings.
-fn without(frame: &AreaSnapshot, worked: &Worked) -> Option<DrawnChange> {
-    let Worked { laid, by } = worked;
-    let gone = LeftOut::new(laid.middle(), laid.piece);
-    if let WorkedBy::Ground(_) = by {
-        return Some(DrawnChange::LeaveOut(gone.at()));
-    }
-    through_copy(frame, worked).is_none().then_some(())?;
-    let (_, node) = source(frame, worked)?;
-    let mut module = frame.module(&node)?.clone();
-    match &mut module {
-        AreaModule::Place(place) => place.left_out.push(gone.at()),
-        module => module.left_out_mut()?.push(gone),
-    }
-    Some(DrawnChange::Set(node, module))
 }

@@ -19,6 +19,7 @@ use engine::systems::area::{Area, AreaBuilding};
 use serde::{Deserialize, Serialize};
 use ui::egui::{self, PointerButton, Pos2, Rect as ERect, Response, Ui};
 
+use super::shapes::ring;
 use crate::keymap::EditorKey;
 
 /// The most tiles of the ground one view takes in at once, however much of the ground it sees.
@@ -423,6 +424,13 @@ impl AreaCanvas {
             .map(|floor| floor.height)
     }
 
+    /// `at`, a point on the ground, as the canvas has the ground: on the floor worked on, where it
+    /// lies over that.
+    pub(super) fn on_ground(&self, at: DVec3) -> DVec3 {
+        let floor = self.floor_at(Pos::new(at.x, at.z));
+        floor.map_or(at, |height| at.with_y(height.0))
+    }
+
     /// The area's heights read at hand: a canvas is asked many times a frame where the ground
     /// shows, and never holds the frame up to work the ground out.
     pub fn ground(&self) -> HeightReads<'_> {
@@ -716,16 +724,8 @@ impl AreaCanvas {
 
     /// A circle of `radius` round `center` on the ground, bent over the terrain.
     pub fn circle(&self, center: Pos<Meters>, radius: f64) -> Vec<Pos2> {
-        let segments = ((radius * 8.0).ceil() as usize).clamp(16, 96);
-        (0..segments)
-            .map(|step| {
-                let angle = std::f64::consts::TAU * step as f64 / segments as f64;
-                self.to_screen(Pos::new(
-                    center.x + radius * angle.cos(),
-                    center.y + radius * angle.sin(),
-                ))
-            })
-            .collect()
+        let points = ring(center, radius).into_iter();
+        points.map(|at| self.to_screen(at)).collect()
     }
 }
 

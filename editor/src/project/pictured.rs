@@ -13,7 +13,8 @@ use engine::systems::area::group::GroupDef;
 use engine::systems::area::{self, Area, AreaDef, Kept, Picture, Pictured};
 use rayon::prelude::*;
 
-use super::Project;
+use super::scene_files::scene_file;
+use super::{Project, ProjectFiles, SceneVersion};
 use crate::pools::drop_in_background;
 use crate::views::area::nodes::{SceneBundle, StagedGroup};
 use crate::views::area::placement::copy_bounds;
@@ -42,10 +43,19 @@ pub(super) struct SceneToPicture {
 /// The scene of a bundle as the views show it.
 pub struct PicturedScene {
     pub pictured: Pictured,
+    /// The version of the scene it shows, where it is known.
+    pub version: Option<SceneVersion>,
     pub picture: Arc<Picture>,
     /// What each copy of a saved group covers on the ground, by its node's pointer.
     pub copy_bounds: Arc<HashMap<String, Rect<Meters>>>,
     pub map: Arc<SceneMap>,
+}
+
+/// The files a game is of, with those of them it holds otherwise.
+#[derive(Clone, Copy)]
+pub(super) struct FilesOfGame<'a> {
+    pub files: &'a ProjectFiles,
+    pub behind: &'a BTreeSet<String>,
 }
 
 /// The scenes pictured of one game, by the bundle of each.
@@ -107,8 +117,13 @@ impl PicturedScenes {
         kept.is_some_and(|kept| kept.scene.is_none() || kept.hidden == shown.hidden)
     }
 
-    /// The pictures of `scenes` in `content`.
-    pub fn of(content: &Content, scenes: Vec<SceneToPicture>, off: &OffFrame) -> PicturedScenes {
+    /// The pictures of `scenes` in `content`, the game of `of`.
+    pub fn of(
+        content: &Content,
+        of: FilesOfGame,
+        scenes: Vec<SceneToPicture>,
+        off: &OffFrame,
+    ) -> PicturedScenes {
         let pictured = scenes.into_par_iter().map(|scene| {
             let SceneToPicture {
                 bundle,
@@ -116,7 +131,13 @@ impl PicturedScenes {
                 before,
             } = scene;
             let before = before.as_deref();
-            let scene = PicturedScene::of(content, &bundle, &hidden, before, off).map(Arc::new);
+            let version = if of.behind.contains(&scene_file(&bundle)) {
+                before.and_then(|before| before.version)
+            } else {
+                of.files.scene_version(&bundle)
+            };
+            let scene = PicturedScene::of(content, (&bundle, version), &hidden, before, off);
+            let scene = scene.map(Arc::new);
             (bundle, KeptPicture { hidden, scene })
         });
         PicturedScenes(pictured.collect())
@@ -137,7 +158,7 @@ impl PicturedScenes {
 impl PicturedScene {
     fn of(
         content: &Content,
-        bundle: &str,
+        (bundle, version): (&str, Option<SceneVersion>),
         hidden: &BTreeSet<String>,
         before: Option<&PicturedScene>,
         off: &OffFrame,
@@ -164,15 +185,16 @@ impl PicturedScene {
         };
         let picture = area::picture(content, pictured, kept, off)?;
         let before = before.map(|before| (&*before.picture.area, &before.map));
-        let shown = PicturedScene::shown(content, (pictured, scene), picture, hidden, before, off);
+        let scene = (pictured, scene, version);
+        let shown = PicturedScene::shown(content, scene, picture, hidden, before, off);
         Some(shown)
     }
 
-    /// `scene` of `content`, its ids those of the content, as `picture` shows it without the rows
+    /// `scene` of `content` in its version, its ids those of the content, as `picture` shows it without the rows
     /// `hidden`; mapped going on from the map `before` of the area it was of.
     pub(crate) fn shown(
         content: &Content,
-        (pictured, scene): (Pictured, SceneBundle),
+        (pictured, scene, version): (Pictured, SceneBundle, Option<SceneVersion>),
         picture: Picture,
         hidden: &BTreeSet<String>,
         before: Option<(&Area, &Arc<SceneMap>)>,
@@ -188,6 +210,7 @@ impl PicturedScene {
         };
         PicturedScene {
             pictured,
+            version,
             map: SceneMap::of(stood, before, off),
             copy_bounds: Arc::new(copy_bounds),
             picture: Arc::new(picture),

@@ -511,7 +511,7 @@ pub(crate) fn ask(
         live,
         camera,
         transform: camera.transform(picture.area.heights.at_hand()),
-        pictured_step: None,
+        pictured_of: None,
         stroke_step: None,
         stroking: false,
         dabbed: None,

@@ -18,6 +18,7 @@ use ui::{menu, theme, words};
 
 use super::{AreaFrame, AreaSnapshot, nodes, shapes};
 use crate::app::Editor;
+use crate::doc::HeldPlace;
 use crate::forms;
 use crate::names::Naming;
 
@@ -121,8 +122,7 @@ fn selected(
     snapshot: &AreaSnapshot,
     beside: f32,
 ) {
-    let parts = super::selected_parts(editor, &snapshot.bundle);
-    let picked = snapshot.picked(&parts);
+    let picked = snapshot.picked(&snapshot.selected(editor));
     let [pointer] = &*picked.modules else {
         if picked.modules.len() > 1 {
             let across = picked.covers.map_or_else(String::new, |bounds| {
@@ -139,10 +139,15 @@ fn selected(
     let Some(module) = snapshot.module(pointer) else {
         return;
     };
-    let mut changed: Option<AreaModule> = None;
+    let mut typed: Option<Typed> = None;
     let piece = editor.selection.piece();
     if let Some(corners) = corners_of(module, piece) {
-        let lit = editor.views.area.view(view_key).picked_point;
+        let lit = editor
+            .views
+            .area
+            .view(view_key)
+            .picked_point
+            .map(HeldPlace::place);
         let said = format!("{} corner{}", corners.len(), words::plural(corners.len()));
         menu::button(ui, said, |ui| {
             ui.set_min_width(200.0);
@@ -162,13 +167,7 @@ fn selected(
                             .widening()
                             .show(ui)
                         {
-                            let mut moved = module.clone();
-                            if let Some(point) =
-                                corners_mut(&mut moved, piece).and_then(|held| held.get_mut(nth))
-                            {
-                                *point = Pos::new(x, y);
-                            }
-                            changed = Some(moved);
+                            typed = Some(Typed::Corner(piece, nth, Pos::new(x, y)));
                         }
                     });
                 }
@@ -185,9 +184,7 @@ fn selected(
             .widening()
             .show(ui)
         {
-            let mut sized = module.clone();
-            shapes::resize(&mut sized, wide, deep);
-            changed = Some(sized);
+            typed = Some(Typed::Size(wide, deep));
         }
         ui.label(theme::muted("size").size(12.0));
     }
@@ -199,9 +196,7 @@ fn selected(
             .widening()
             .show(ui)
         {
-            let mut moved = module.clone();
-            moved.shift(x - at.x, y - at.y);
-            changed = Some(moved);
+            typed = Some(Typed::Spot(Pos::new(x, y)));
         }
         ui.label(theme::muted("at").size(12.0));
     }
@@ -210,12 +205,37 @@ fn selected(
         ui.set_max_width((room - beside).max(room / 2.0));
         ui.add(Label::new(theme::muted(snapshot.label(module)).size(12.0)).truncate());
     });
-    if let Some(module) = changed {
-        let label = format!("{} typed", snapshot.label(&module));
+    if let Some(typed) = typed
+        && let Some(node) = snapshot.in_files(editor, pointer)
+    {
         nodes::change_scene(editor, &snapshot.bundle, |scene| {
-            *scene.module_mut(pointer)? = module;
-            Some(label)
+            let module = scene.module_mut(&node)?;
+            typed.set(module)?;
+            Some(format!("{} typed", snapshot.label(module)))
         });
+    }
+}
+
+/// What was typed of the module selected alone.
+enum Typed {
+    /// Where a corner of its outline, of the piece where it has several, or a point of its line is.
+    Corner(Option<usize>, usize, Pos<Meters>),
+    Size(f64, f64),
+    Spot(Pos<Meters>),
+}
+
+impl Typed {
+    /// Has `module` be as typed: none where it lacks what was typed of it.
+    fn set(self, module: &mut AreaModule) -> Option<()> {
+        match self {
+            Typed::Corner(piece, nth, at) => *corners_mut(module, piece)?.get_mut(nth)? = at,
+            Typed::Size(wide, deep) => shapes::resize(module, wide, deep),
+            Typed::Spot(to) => {
+                let at = spot_of(module)?;
+                module.shift(to.x - at.x, to.y - at.y);
+            }
+        }
+        Some(())
     }
 }
 

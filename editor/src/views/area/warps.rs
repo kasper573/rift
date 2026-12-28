@@ -178,8 +178,7 @@ pub fn warp(gesture: &Gesture, cx: &DrawCx) -> Laid {
         None => None,
     };
     let size = (cx.card.click_lays).unwrap_or(Size::new(WARP_PLACE.0.0, WARP_PLACE.1.0));
-    let siblings = nodes::children_in(cx.scene.nodes(), cx.card.goes_into.as_deref().unwrap_or(""))
-        .unwrap_or_default();
+    let siblings = nodes::children_in(cx.scene.nodes(), &cx.within.folder).unwrap_or_default();
     let name = nodes::free_name(&format!("Warp to {there}"), siblings);
     let here = end_group(cx.content, name.clone(), at, turn, size, prop, None);
     let mut lays = Lays::one(

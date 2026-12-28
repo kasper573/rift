@@ -4,7 +4,7 @@
 //! and what it holds of a module is kept from scene to scene until the module, or what it stands on,
 //! is another.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use bevy::math::DVec3;
@@ -15,16 +15,19 @@ use engine::core::units::{MeterPos, Meters};
 use engine::core::work::OffFrame;
 use engine::systems::actor::Hitbox;
 use engine::systems::area::prop::{PropDef, PropId};
-use engine::systems::area::{Area, AreaModule, LaidModule, Picture, Thing};
+use engine::systems::area::{Area, AreaModule, Picture, Thing};
+use engine::systems::movement::Bodies;
 use engine::systems::npc::NpcDef;
 use rayon::prelude::*;
 use ui::egui::{Pos2, Rect as ERect};
 
 use super::camera::AreaCanvas;
+use super::cast::CastSpots;
 use super::flags::SceneFlags;
 use super::hour::DayPreview;
 use super::nodes::SceneBundle;
-use super::{overlays, shapes};
+use super::overlays;
+use super::shapes::{self, LineKind, MarkShape};
 use crate::doc::{DocModule, NodeGrid, NodeId, SceneDoc};
 use crate::project::IdPaths;
 
@@ -39,10 +42,10 @@ pub struct SceneMap {
     pub(super) outlined_unasked: NodeGrid<()>,
     /// How high the tallest of their bodies stands.
     pub(super) tallest: Meters,
-    /// The modules that are there or not, or are otherwise, by the sky they are shown under.
-    pub(super) follow_sky: Vec<NodeId>,
-    /// The same of what stands by itself, each by its place among the picture's modules.
-    pub(super) stand_by_sky: Vec<usize>,
+    /// Those that are there or not, or are otherwise, by the sky they are shown under.
+    pub(super) follow_sky: NodeGrid<()>,
+    /// Everyone and everything that may stand on it by itself.
+    pub(super) cast: CastSpots,
 }
 
 /// How the map marks a module and the pointer finds it. Of the ground it stands on it holds nothing
@@ -113,7 +116,11 @@ impl SceneMap {
                 let bounds = shapes::bounds(module.module, copy)?;
                 let footing = match &kept {
                     Some(kept) => kept.footing(content, module, bounds, off),
-                    None => Arc::new(Footing::of(content, content, module.module, bounds)),
+                    None => {
+                        let footing =
+                            Footing::of(content, content, module.module, bounds, &area.bodies);
+                        Arc::new(footing)
+                    }
                 };
                 let mark = Mark {
                     footing,
@@ -141,19 +148,16 @@ impl SceneMap {
             tallest: (marked.iter())
                 .map(|(_, mark)| mark.stands)
                 .fold(Meters(0.0), |a, b| if b.0 > a.0 { b } else { a }),
-            follow_sky: (modules.par_iter())
-                .filter(|module| sky.following(content, module.module).is_some())
-                .map(|module| module.id)
-                .collect(),
-            stand_by_sky: (picture.placed.iter().enumerate())
-                .filter(|(_, placed)| {
-                    matches!(
-                        placed.module,
-                        LaidModule::Resident(_) | LaidModule::Object(_)
-                    )
-                })
-                .map(|(index, _)| index)
-                .collect(),
+            follow_sky: {
+                let follows = |module: &AreaModule| sky.following(content, module).is_some();
+                let ids: HashSet<NodeId> = (marked.par_iter())
+                    .filter(|(module, _)| follows(module.module))
+                    .map(|(module, _)| module.id)
+                    .collect();
+                let marked = (marked.iter()).filter(|(module, _)| ids.contains(&module.id));
+                NodeGrid::new(marked.map(|(module, mark)| (module.id, mark.footing.bounds, ())))
+            },
+            cast: CastSpots::of(content, picture),
             marks: NodeGrid::new(
                 (marked.iter())
                     .map(|(module, mark)| (module.id, mark.footing.bounds, mark.clone())),
@@ -177,8 +181,8 @@ impl SceneMap {
                 .all(|((id, _, mark), (other_id, _, other))| id == other_id && mark.is(other))
             && ids(&self.drawn_unasked).eq(ids(&other.drawn_unasked))
             && ids(&self.outlined_unasked).eq(ids(&other.outlined_unasked))
-            && self.follow_sky == other.follow_sky
-            && self.stand_by_sky == other.stand_by_sky
+            && ids(&self.follow_sky).eq(ids(&other.follow_sky))
+            && self.cast.says_as(&other.cast)
     }
 
     /// The scene mapped, whose nodes its ids are of.
@@ -212,14 +216,16 @@ struct Kept<'a> {
 
 impl<'a> Kept<'a> {
     fn of(map: &'a SceneMap, area: &'a Area, was: &Area) -> Kept<'a> {
-        let (now, was) = (&area.heights, &was.heights);
-        let compares = now.size() == was.size() && now.relief() == was.relief();
+        let (now, was_heights) = (&area.heights, &was.heights);
+        let compares = now.size() == was_heights.size()
+            && now.relief() == was_heights.relief()
+            && area.bodies == was.bodies;
         let modules = map.doc.modules_by_id();
         Kept {
             map,
             by_module: modules.map(|(id, module)| (address(module), id)).collect(),
             area,
-            moved: compares.then(|| now.differing(was)),
+            moved: compares.then(|| now.differing(was_heights)),
         }
     }
 
@@ -241,17 +247,17 @@ impl<'a> Kept<'a> {
             });
         let (footing, shows) = match was {
             Some(was) if self.stays(bounds) => return was.clone(),
-            Some(was) => (was.unbent(), was.is_bent()),
+            Some(was) => (was.unbent(), was.bent().is_some()),
             None => {
                 let there = self.map.doc.id(module.pointer);
                 let before = there.and_then(|id| self.map.mark(id));
                 (
-                    Footing::of(content, content, module.module, bounds),
-                    before.is_none_or(|before| before.footing.is_bent()),
+                    Footing::of(content, content, module.module, bounds, &self.area.bodies),
+                    before.is_none_or(|before| before.footing.bent().is_some()),
                 )
             }
         };
-        if shows && overlays::outlined_on_ground(content, content, module.module) {
+        if shows {
             footing.bend(self.area, off);
         }
         Arc::new(footing)
@@ -271,8 +277,8 @@ fn address(module: &AreaModule) -> usize {
     std::ptr::from_ref(module).addr()
 }
 
-/// Where a module lies on the ground: its rectangle and the rectangle a glance at it measures (a
-/// prop's footprint).
+/// Where a module lies on the ground, whatever the ground's height there: its rectangle, the
+/// rectangle a glance at it measures (a prop's footprint), and the lines it is drawn with.
 pub(super) struct Footing {
     pub bounds: Rect<Meters>,
     pub glanced: Rect<Meters>,
@@ -280,12 +286,24 @@ pub(super) struct Footing {
     pub prop: Option<Arc<PropDef>>,
     /// The ways round it on the ground: those it was drawn with, else that round its rectangle.
     outlines: Vec<Vec<Pos<Meters>>>,
-    /// The outlines bent over the terrain, once they are drawn and it is at hand to its finest.
-    bent: OnceLock<Lines>,
+    shape: MarkShape,
+    /// All of it over the terrain, once it is drawn and the terrain is at hand to its finest.
+    bent: OnceLock<Arc<Bent>>,
 }
 
-/// Lines over the ground, each closed back to its start.
+/// Lines over the ground.
 pub(super) type Lines = Arc<[Arc<[DVec3]>]>;
+
+/// What a module is drawn with, over the ground as it lies.
+pub(super) struct Bent {
+    /// The middle of what a glance measures.
+    middle: DVec3,
+    /// The ways round it, each closed back to its start.
+    pub outlines: Lines,
+    pub shape: Vec<(Arc<[DVec3]>, LineKind)>,
+    /// Where the light of one that is only that stands, and how high over it its bulb is.
+    pub bulb: Option<(DVec3, Meters)>,
+}
 
 impl Footing {
     /// The footing of `module`, whose ids are among `ids`' files.
@@ -294,8 +312,10 @@ impl Footing {
         ids: &impl IdPaths,
         module: &AreaModule,
         bounds: Rect<Meters>,
+        walked_by: &Bodies,
     ) -> Footing {
         let prop = prop_of(content, ids, module).cloned();
+        let shape = MarkShape::of(module, bounds, prop.as_deref(), walked_by.radius);
         let glanced = match (module, &prop) {
             (AreaModule::Thing(thing), Some(prop)) => {
                 (prop.footprint).bounds(thing.at, thing.turn, thing.scale)
@@ -319,17 +339,18 @@ impl Footing {
             glanced: glanced.unwrap_or(bounds),
             prop,
             outlines,
+            shape,
             bent: OnceLock::new(),
         }
     }
 
     fn unbent(&self) -> Footing {
         Footing {
-            bounds: self.bounds,
-            glanced: self.glanced,
             prop: self.prop.clone(),
             outlines: self.outlines.clone(),
+            shape: self.shape.clone(),
             bent: OnceLock::new(),
+            ..*self
         }
     }
 
@@ -344,59 +365,87 @@ impl Footing {
     /// Where a glance at it falls on the screen of `canvas` and how many pixels across it shows there:
     /// none where nothing of it is in the window.
     pub fn glance(&self, canvas: &AreaCanvas) -> Option<(Pos2, f32)> {
-        let glanced = canvas.glance(self.glanced)?;
-        let (at, across) = glanced;
-        canvas.shows(at, across).then_some(glanced)
+        let glanced = match self.bent.get() {
+            Some(bent) => canvas.glance_from(canvas.on_ground(bent.middle), self.glanced),
+            None => canvas.glance(self.glanced),
+        };
+        glanced.filter(|(at, across)| canvas.shows(*at, *across))
     }
 
-    /// Whether its lines lie on the terrain as it is to its finest.
-    pub fn is_bent(&self) -> bool {
-        self.bent.get().is_some()
+    /// What it is drawn with, once that lies on the terrain as it is to its finest.
+    pub fn bent(&self) -> Option<&Arc<Bent>> {
+        self.bent.get()
     }
 
-    /// The outlines bent over the terrain of `area`, which a frame has at hand coarser than it is
-    /// until they are bent beside it.
-    pub fn lines(&self, area: &Area) -> Lines {
+    /// What it is drawn with over the terrain of `area`, which a frame has at hand coarser than it is
+    /// until it is bent beside it.
+    pub fn over(&self, area: &Area) -> Arc<Bent> {
         if let Some(bent) = self.bent.get() {
             return bent.clone();
         }
         let mut ground = area.heights.at_hand().reader();
-        let lines = self.over(&mut ground);
+        let bent = Arc::new(self.bent_over(&mut ground));
         if ground.makes_do() {
-            return lines;
+            return bent;
         }
-        self.bent.get_or_init(|| lines).clone()
+        self.bent.get_or_init(|| bent).clone()
     }
 
     pub fn bend(&self, area: &Area, off: &OffFrame) {
         self.bent
-            .get_or_init(|| self.over(&mut area.heights.whole(off).reader()));
+            .get_or_init(|| Arc::new(self.bent_over(&mut area.heights.whole(off).reader())));
     }
 
-    /// The outlines over `ground`, in pieces no longer than `BENT_STEP`.
-    fn over(&self, ground: &mut GroundReader<'_, GroundHeight>) -> Lines {
-        (self.outlines.iter())
-            .map(|corners| {
-                let mut round: Vec<DVec3> = (0..corners.len())
-                    .flat_map(|side| {
-                        let (from, to) = (corners[side], corners[(side + 1) % corners.len()]);
-                        let pieces = (from.distance(to).0 / BENT_STEP.0)
-                            .ceil()
-                            .clamp(1.0, MOST_PIECES) as usize;
-                        (0..pieces).map(move |piece| from.lerp(to, piece as f64 / pieces as f64))
-                    })
-                    .map(|at| DVec3::new(at.x, ground.height_at(at).0, at.y))
-                    .collect();
-                round.extend(round.first().copied());
-                round.into()
-            })
-            .collect()
+    fn bent_over(&self, ground: &mut GroundReader<'_, GroundHeight>) -> Bent {
+        let shape = self.shape.lines.iter();
+        let shape = shape.map(|line| {
+            (
+                line_over(ground, &line.points, line.kind.closes()),
+                line.kind,
+            )
+        });
+        let shape = shape.collect();
+        let outlines = self.outlines.iter();
+        Bent {
+            shape,
+            outlines: outlines
+                .map(|points| line_over(ground, points, true))
+                .collect(),
+            middle: on(ground, self.glanced.center()),
+            bulb: (self.shape.bulb).map(|(at, height)| (on(ground, at), height)),
+        }
     }
 
     /// The box on the screen around the rectangle.
     pub fn screen_box(&self, canvas: &AreaCanvas) -> ERect {
         canvas.rect(self.bounds)
     }
+}
+
+fn on(ground: &mut GroundReader<'_, GroundHeight>, at: Pos<Meters>) -> DVec3 {
+    DVec3::new(at.x, ground.height_at(at).0, at.y)
+}
+
+/// The line through `points` over `ground`, in pieces no longer than `BENT_STEP`, and back to its
+/// start where it `closes`.
+fn line_over(
+    ground: &mut GroundReader<'_, GroundHeight>,
+    points: &[Pos<Meters>],
+    closes: bool,
+) -> Arc<[DVec3]> {
+    let start = points.first().filter(|_| closes);
+    let mut line: Vec<DVec3> = (points.iter())
+        .zip(points[1.min(points.len())..].iter().chain(start))
+        .flat_map(|(from, to)| {
+            let pieces = (from.distance(*to).0 / BENT_STEP.0)
+                .ceil()
+                .clamp(1.0, MOST_PIECES) as usize;
+            (0..pieces).map(move |piece| from.lerp(*to, piece as f64 / pieces as f64))
+        })
+        .map(|at| on(ground, at))
+        .collect();
+    line.extend(start.or(points.last()).map(|&end| on(ground, end)));
+    line.into()
 }
 
 /// How long the pieces of a module's outline are at most, and how many a side takes at most: the

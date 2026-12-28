@@ -15,9 +15,10 @@ use ui::egui::Stroke as EStroke;
 use super::nodes::StagedGroup;
 use super::{AreaFrame, AreaSnapshot, copy_names, nodes, shapes};
 use crate::app::Editor;
+use crate::doc::HeldNode;
 use crate::findings::in_names;
 use crate::names::title_of_file;
-use crate::project::{ContentEdit, Project};
+use crate::project::{ContentEdit, Project, SceneVersion};
 
 /// What each copy of a scene covers on the map, by its node's pointer: the modules it brings, placed.
 pub(crate) fn copy_bounds(placed: &[PlacedModule]) -> HashMap<String, Rect<Meters>> {
@@ -95,24 +96,50 @@ pub(crate) fn placed_count(project: &Project, path: &str) -> String {
     )
 }
 
-/// A part of a copy of a saved group picked on the stage: the copy's node, and where the part is
-/// in the file of its group.
+/// A part of a copy of a saved group picked on the stage: the copy's node, and the part's in the
+/// scene of its group.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CopyPart {
+    pub node: HeldNode,
+    pub part: HeldNode,
+}
+
+/// A part of a copy picked, by where the scene has the copy and the picture's group the part.
+pub(crate) struct PartNow {
     pub node: String,
     pub part: String,
 }
 
 /// The part of the copy at `node` under `ground`, the smallest when several cover it.
-pub(crate) fn part_at(frame: &AreaSnapshot, node: &str, ground: Pos<Meters>) -> Option<CopyPart> {
+pub(crate) fn part_at(
+    editor: &Editor,
+    frame: &AreaSnapshot,
+    node: &str,
+    ground: Pos<Meters>,
+) -> Option<CopyPart> {
+    let (group, version) = group_pictured(editor, frame, node)?;
     part_bounds(frame, node)
         .into_iter()
         .filter(|(_, bounds)| bounds.contains(ground))
         .min_by(|(_, a), (_, b)| a.area().total_cmp(&b.area()))
         .map(|(part, _)| CopyPart {
-            node: node.to_owned(),
-            part,
+            node: frame.held(node),
+            part: HeldNode::new(&group, part, version),
         })
+}
+
+/// The group the copy at `node` is of, with the version of its scene the picture shows.
+fn group_pictured(
+    editor: &Editor,
+    frame: &AreaSnapshot,
+    node: &str,
+) -> Option<(String, SceneVersion)> {
+    let AreaModule::Group(copy) = frame.module(node)? else {
+        return None;
+    };
+    let group = frame.reader.path_of(copy.based_on)?;
+    let version = editor.project.as_ref()?.scene_in_hand(group)?;
+    Some((group.to_owned(), version))
 }
 
 /// The part picked of the copy that alone is selected in the view: none once the selection is
@@ -121,10 +148,15 @@ pub(crate) fn picked_part(
     editor: &Editor,
     view_key: &str,
     frame: &AreaSnapshot,
-) -> Option<CopyPart> {
-    let part = editor.views.area.view(view_key).copy_part.clone()?;
-    let selected = super::selected_parts(editor, &frame.bundle);
-    (selected.len() == 1 && selected.contains(&part.node)).then_some(part)
+) -> Option<PartNow> {
+    let picked = editor.views.area.view(view_key).copy_part.as_ref()?;
+    let node = frame.place_of(editor, &picked.node)?;
+    let (_, version) = group_pictured(editor, frame, &node)?;
+    let part = (picked.part)
+        .place(editor.project.as_ref()?, version)
+        .ok()?;
+    let selected = frame.selected(editor);
+    (selected.len() == 1 && selected.contains(&node)).then_some(PartNow { node, part })
 }
 
 /// Outlines the picked part of a copy where it stands.
@@ -152,8 +184,8 @@ pub(super) fn overlay_part(
 /// its group.
 fn part_bounds(frame: &AreaSnapshot, node: &str) -> Vec<(String, Rect<Meters>)> {
     let mut covers: Vec<(String, Rect<Meters>)> = Vec::new();
-    for placed in frame.picture.placed.iter() {
-        let (Some((_, part)), true) = (placed.chain.first(), *placed.origin == *node) else {
+    for placed in frame.placed_by(node) {
+        let Some((_, part)) = placed.chain.first() else {
             continue;
         };
         let Some(bounds) = shapes::laid_bounds(&placed.module) else {
@@ -222,24 +254,32 @@ fn bring(
 
 /// Makes a copy stand alone: a group of its name holding its things as they stand, as one step.
 pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
-    let Some(AreaModule::Group(copy)) = frame.module(node).cloned() else {
+    let Some(AreaModule::Group(copy)) = frame.module(node) else {
         return;
     };
     let (ground, foot) = (frame.area().heights.clone(), copy.at);
-    let (frame, node) = (frame.clone(), node.to_owned());
+    let (frame, node) = (frame.clone(), frame.held(node));
     editor.once_known(&ground, &[foot], move |editor| {
-        stand_alone(editor, &frame, &node, &copy);
+        stand_alone(editor, &frame, &node);
     });
 }
 
-fn stand_alone(editor: &mut Editor, frame: &AreaSnapshot, node: &str, copy: &GroupCopy) {
+fn stand_alone(editor: &mut Editor, frame: &AreaSnapshot, node: &HeldNode) {
     let bundle = frame.bundle.clone();
+    let Some((node, reader)) = nodes::place_in_files(editor, node).zip(editor.reader()) else {
+        return;
+    };
+    let read = nodes::bundle_of(editor, &bundle);
+    let copy = (read.as_ref()).and_then(|read| nodes::module(read.nodes(), &node));
+    let Some(AreaModule::Group(copy)) = copy else {
+        return;
+    };
     let Some((group, def)) = (editor.project.as_ref()).and_then(|project| group_of(project, copy))
     else {
         return;
     };
     let name = (copy.name.clone()).unwrap_or_else(|| title_of_file(&group));
-    let mut stood = match group::standing_alone(frame.reader.scope(), &def, copy) {
+    let mut stood = match group::standing_alone(reader.scope(), &def, copy) {
         Ok(stood) => stood,
         Err(errors) => {
             let why = errors
@@ -259,11 +299,11 @@ fn stand_alone(editor: &mut Editor, frame: &AreaSnapshot, node: &str, copy: &Gro
         nodes::raise(&mut stood.children, ground);
     }
     let applied = nodes::change_scene(editor, &bundle, |scene| {
-        scene.replace(node, SceneNode::Group(stood))?;
+        scene.replace(&node, SceneNode::Group(stood))?;
         Some(format!("{name} stands alone"))
     });
     if applied {
-        nodes::select(editor, &bundle, vec![node.to_owned()]);
+        nodes::select(editor, &bundle, vec![node]);
     }
 }
 
@@ -271,11 +311,14 @@ fn stand_alone(editor: &mut Editor, frame: &AreaSnapshot, node: &str, copy: &Gro
 /// it from there, but one that says something else there itself.
 pub fn change_for_every_copy(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     let bundle = frame.bundle.clone();
-    let Some(AreaModule::Group(copy)) = frame.module(node).cloned() else {
+    let Some(node) = frame.in_files(editor, node) else {
         return;
     };
     let (Some(project), Some(read)) = (editor.project.as_ref(), nodes::bundle_of(editor, &bundle))
     else {
+        return;
+    };
+    let Some(AreaModule::Group(copy)) = nodes::module(read.nodes(), &node).cloned() else {
         return;
     };
     let Some((group_path, def)) = group_of(project, &copy) else {
@@ -321,7 +364,7 @@ pub fn change_for_every_copy(editor: &mut Editor, frame: &AreaSnapshot, node: &s
     });
     let wrote = wrote.and_then(|()| {
         read.write_in(&mut edit, &reader, &bundle, |scene| {
-            if let Some(AreaModule::Group(copy)) = scene.module_mut(node) {
+            if let Some(AreaModule::Group(copy)) = scene.module_mut(&node) {
                 copy.own.clear();
             }
             gone.follow_in(scene, project, &group_path);
