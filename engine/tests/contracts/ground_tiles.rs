@@ -1,8 +1,9 @@
 use engine::core::ground::{
     GROUND_TILES, GroundGrid, GroundHeight, GroundSize, GroundValue, Groundwork, Groundworks,
-    Heightfield, LaidPaint, LiquidLevel, PaintMap, PaintedOver, Relief, TileKey, painted_over,
+    Heightfield, LaidPaint, LiquidLevel, PaintMap, PaintedOver, Relief, TILE_PIXELS, TileKey,
+    painted_over,
 };
-use engine::core::math::{Pos, Rng};
+use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::units::{Bytes, GROUND_ORIGIN, Meters};
 use engine::systems::area::{self, AreaDef};
 use serde_json::json;
@@ -45,6 +46,39 @@ fn the_grounds_a_process_reads_keep_no_more_of_their_tiles_than_the_pool_may_how
         kept,
         vec![0; fields.len()],
         "a ground nobody reads any longer keeps tiles past what the pool may hold"
+    );
+}
+
+/// What an edit says is kept at each level for the ground it covers there. Each level needs one small
+/// patch of its own, so what is held still grows by that much a level: what is bounded is that a small
+/// edit under a vast area holds less than one whole tile over all its levels together.
+#[test]
+fn an_edit_keeps_what_it_says_at_every_level_over_it_and_no_whole_tiles_of_them() {
+    let held = |width: u32| {
+        let size = GroundSize {
+            width,
+            height: width,
+        };
+        let mut ground = Heightfield::new(size, HEIGHTS);
+        ground.put_block(0, (700, 700), 40, 40, |column, row| {
+            Some(GroundHeight::of(Meters(f64::from(column % 5 + row % 3))))
+        });
+        let edited = Rect::new(
+            Pos::new(GROUND_ORIGIN.x + 350.0, GROUND_ORIGIN.y + 350.0),
+            Size::new(20.0, 20.0),
+        );
+        (ground.read_said_within(0, edited)).expect("nothing to read from files");
+        (size.top(), ground.held())
+    };
+    let tile = Bytes(u64::from(TILE_PIXELS + 1).pow(2) * size_of::<GroundHeight>() as u64);
+    let (levels, many) = held(4_000_000);
+    let (fewer, few) = held(4_000);
+    assert!(levels >= fewer + 8, "{levels} levels against {fewer}");
+    assert!(many.tiles > few.tiles, "every level over the edit is kept");
+    assert!(
+        many.bytes < tile,
+        "{levels} levels over an edit of 40 by 40 heights hold {:?}, a whole tile being {tile:?}",
+        many.bytes
     );
 }
 

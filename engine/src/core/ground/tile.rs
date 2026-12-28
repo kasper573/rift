@@ -1,28 +1,26 @@
 //! One tile of a level of the ground, and the PNG its file holds it as.
 
-use std::any::{Any, TypeId};
-use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 
 use super::values::{Channels, Value};
 use super::{PaintNames, TILE_PIXELS};
 use crate::core::content::ContentProblem;
 
-/// One tile's values row by row, `side` each way, with the file they came from while they are as
-/// it holds them. A tile whose values are all the same, as most of a large ground's liquid is,
-/// shares them with every other such tile of the same value.
+/// One tile's values, `side` each way, with the file they came from while they are as it holds
+/// them. They are kept in square patches: one whose values are all alike, as most of a coarse tile
+/// over a few fine ones is, is kept as that value, and one an edit leaves as it was is shared by
+/// the tile before and after it. So a tile costs what it says, and an edit of it what it changes.
 #[derive(Clone, Debug)]
 pub(super) struct Tile<T> {
-    pub(super) values: Arc<[T]>,
-    /// Whether `values` are the ones every tile all of that value shares.
-    uniform: bool,
-    /// How many of `values` say nothing, kept as they change so whether the tile says all of
+    patches: Arc<[Patch<T>]>,
+    /// How many of its values say nothing, kept as they change so whether the tile says all of
     /// itself is known at once.
     unsaid: usize,
     /// Which indices a tile of paint holds, once sought.
-    pub(super) names: OnceLock<PaintNames>,
+    names: OnceLock<PaintNames>,
     pub(super) encoded: Option<Arc<[u8]>>,
     /// Which values these are: no other tile, nor this one once a value changes, has the same,
     /// but for the tile itself let go of and read in again unchanged.
@@ -32,39 +30,152 @@ pub(super) struct Tile<T> {
     pub(super) made: bool,
 }
 
+#[derive(Clone, Debug)]
+enum Patch<T> {
+    Alike(T),
+    /// Row by row, as many as the patch holds within the tile.
+    Each(Arc<[T]>),
+}
+
+/// How many values a patch is across and down, but for the last of a tile's side.
+const PATCH: u32 = 64;
+
 impl<T: Value> Tile<T> {
     /// Values along a tile's side: one more for samples, whose tiles share their seams.
     pub(super) const SIDE: u32 = TILE_PIXELS + T::SAMPLED as u32;
+    const PATCHES: u32 = Self::SIDE.div_ceil(PATCH);
 
     pub(super) fn filled(value: T) -> Tile<T> {
-        let values = shared_all(value);
-        Tile {
-            names: T::names(&[value]).map_or_else(OnceLock::new, OnceLock::from),
-            unsaid: if value == T::UNSAID { values.len() } else { 0 },
-            values,
-            uniform: true,
-            encoded: None,
-            revision: next_revision(),
-            made: false,
-        }
+        let patches = (0..Self::PATCHES * Self::PATCHES).map(|_| Patch::Alike(value));
+        Tile::made_of(patches.collect())
     }
 
+    /// The tile of `values`, row by row.
     pub(super) fn of(values: Vec<T>) -> Tile<T> {
-        let first = values.first().copied();
-        let uniform = first.filter(|&first| values.iter().all(|&value| value == first));
-        Tile {
-            names: T::names(&values).map_or_else(OnceLock::new, OnceLock::from),
-            unsaid: values.iter().filter(|value| **value == T::UNSAID).count(),
-            values: uniform.map_or_else(|| Arc::from(values), shared_all),
-            uniform: uniform.is_some(),
+        let patches = (0..Self::PATCHES * Self::PATCHES).map(|index| {
+            let (columns, rows) = Self::span(index);
+            let row = |y: u32| {
+                let from = (y * Self::SIDE) as usize;
+                &values[from + columns.start as usize..from + columns.end as usize]
+            };
+            let first = row(rows.start)[0];
+            if rows
+                .clone()
+                .all(|y| row(y).iter().all(|&value| value == first))
+            {
+                return Patch::Alike(first);
+            }
+            Patch::Each(rows.flat_map(|y| row(y).iter().copied()).collect())
+        });
+        Tile::made_of(patches.collect())
+    }
+
+    fn made_of(patches: Arc<[Patch<T>]>) -> Tile<T> {
+        let unsaid = (0..).zip(patches.iter()).map(|(index, patch)| match patch {
+            Patch::Alike(value) if *value == T::UNSAID => {
+                let (columns, rows) = Self::span(index);
+                columns.len() * rows.len()
+            }
+            Patch::Alike(_) => 0,
+            Patch::Each(values) => values.iter().filter(|value| **value == T::UNSAID).count(),
+        });
+        let tile = Tile {
+            unsaid: unsaid.sum(),
+            patches,
+            names: OnceLock::new(),
             encoded: None,
             revision: next_revision(),
             made: false,
-        }
+        };
+        tile.names();
+        tile
+    }
+
+    /// The columns and the rows of the tile the patch at `index` holds.
+    fn span(index: u32) -> (Range<u32>, Range<u32>) {
+        let along = |at: u32| at * PATCH..((at + 1) * PATCH).min(Self::SIDE);
+        (along(index % Self::PATCHES), along(index / Self::PATCHES))
+    }
+
+    /// Which patch holds the value at `(column, row)`, and where in it.
+    fn place(column: u32, row: u32) -> (usize, usize) {
+        let across = PATCH.min(Self::SIDE - column / PATCH * PATCH);
+        (
+            (row / PATCH * Self::PATCHES + column / PATCH) as usize,
+            (row % PATCH * across + column % PATCH) as usize,
+        )
     }
 
     pub(super) fn at(&self, column: u32, row: u32) -> T {
-        self.values[(row * Self::SIDE + column) as usize]
+        let (patch, at) = Self::place(column, row);
+        match &self.patches[patch] {
+            Patch::Alike(value) => *value,
+            Patch::Each(values) => values[at],
+        }
+    }
+
+    /// Its values, row by row.
+    pub(super) fn values(&self) -> Vec<T> {
+        let mut values = vec![T::UNSAID; (Self::SIDE * Self::SIDE) as usize];
+        for (index, patch) in (0..).zip(self.patches.iter()) {
+            let (columns, rows) = Self::span(index);
+            for y in rows.clone() {
+                let from = (y * Self::SIDE) as usize;
+                let row = &mut values[from + columns.start as usize..from + columns.end as usize];
+                match patch {
+                    Patch::Alike(value) => row.fill(*value),
+                    Patch::Each(values) => {
+                        let at = (y - rows.start) as usize * columns.len();
+                        row.copy_from_slice(&values[at..at + columns.len()]);
+                    }
+                }
+            }
+        }
+        values
+    }
+
+    /// The first of its values `wanted` asks for.
+    pub(super) fn find(&self, wanted: impl Fn(T) -> bool) -> Option<T> {
+        (self.patches.iter()).find_map(|patch| match patch {
+            Patch::Alike(value) => wanted(*value).then_some(*value),
+            Patch::Each(values) => values.iter().copied().find(|value| wanted(*value)),
+        })
+    }
+
+    /// Whether it holds the very values `other` does.
+    pub(super) fn holds_as(&self, other: &Tile<T>) -> bool {
+        self.apart_from(other).is_none()
+    }
+
+    /// The first and last column and the first and last row between which its values are other
+    /// than `other`'s: none where they are the same.
+    pub(super) fn apart_from(&self, other: &Tile<T>) -> Option<[u32; 4]> {
+        if Arc::ptr_eq(&self.patches, &other.patches) {
+            return None;
+        }
+        let patches = self.patches.iter().zip(other.patches.iter());
+        let apart = (0..).zip(patches).filter_map(|(index, (mine, theirs))| {
+            let alike = match (mine, theirs) {
+                (Patch::Alike(mine), Patch::Alike(theirs)) => mine == theirs,
+                (Patch::Each(mine), Patch::Each(theirs)) => Arc::ptr_eq(mine, theirs),
+                _ => false,
+            };
+            if alike {
+                return None;
+            }
+            let (columns, rows) = Self::span(index);
+            let mut apart: Option<[u32; 4]> = None;
+            for y in rows {
+                let differs = |x: &u32| self.at(*x, y) != other.at(*x, y);
+                let Some(first) = columns.clone().find(differs) else {
+                    continue;
+                };
+                let last = columns.clone().rev().find(differs).unwrap_or(first);
+                apart = around(apart, [first, last, y, y]);
+            }
+            apart
+        });
+        apart.fold(None, around)
     }
 
     /// Sets the value at `(column, row)`, as a value of its own.
@@ -72,13 +183,12 @@ impl<T: Value> Tile<T> {
         self.set_many([(column, row, value)]);
     }
 
-    /// Sets each value at its `(column, row)`, as values of its own: the values copied once, for
-    /// however many are set.
+    /// Sets each value at its `(column, row)`, as values of its own: only the patches they lie in
+    /// are copied, once for however many are set.
     pub(super) fn set_many(&mut self, values: impl IntoIterator<Item = (u32, u32, T)>) {
         let mut changed = false;
         for (column, row, value) in values {
-            let at = (row * Self::SIDE + column) as usize;
-            let was = self.values[at];
+            let was = self.at(column, row);
             if was == value {
                 continue;
             }
@@ -87,18 +197,72 @@ impl<T: Value> Tile<T> {
             } else if value == T::UNSAID {
                 self.unsaid += 1;
             }
-            if !changed && (self.uniform || Arc::get_mut(&mut self.values).is_none()) {
-                self.values = Arc::from(&self.values[..]);
-                self.uniform = false;
-            }
             changed = true;
-            Arc::get_mut(&mut self.values).expect("values of the tile's own")[at] = value;
+            let (index, at) = Self::place(column, row);
+            let patch = &mut Arc::make_mut(&mut self.patches)[index];
+            if let Patch::Alike(alike) = *patch {
+                let (columns, rows) = Self::span(index as u32);
+                *patch = Patch::Each(Arc::from(vec![alike; columns.len() * rows.len()]));
+            }
+            if let Patch::Each(values) = patch {
+                Arc::make_mut(values)[at] = value;
+            }
         }
         if changed {
             self.encoded = None;
             self.revision = next_revision();
             self.names = OnceLock::new();
         }
+    }
+
+    /// What the level above holds of what it says, each value at its column and row among those
+    /// over this tile.
+    pub(super) fn over(&self) -> impl Iterator<Item = (u32, u32, T)> + '_ {
+        (0..)
+            .zip(self.patches.iter())
+            .filter(|(_, patch)| !matches!(patch, Patch::Alike(value) if *value == T::UNSAID))
+            .flat_map(|(index, _)| {
+                let (columns, rows) = Self::span(index);
+                let half = |span: Range<u32>| span.start / 2..span.end.div_ceil(2);
+                let columns = half(columns);
+                half(rows).flat_map(move |row| columns.clone().map(move |column| (column, row)))
+            })
+            .filter_map(|(column, row)| {
+                let (x, y) = (column * 2, row * 2);
+                let over = if T::SAMPLED {
+                    self.at(x, y)
+                } else {
+                    T::over([
+                        self.at(x, y),
+                        self.at(x + 1, y),
+                        self.at(x, y + 1),
+                        self.at(x + 1, y + 1),
+                    ])
+                };
+                (over != T::UNSAID).then_some((column, row, over))
+            })
+    }
+
+    /// The tile with what `finer` says over it, wherever that says anything.
+    pub(super) fn under(&self, finer: &Tile<T>) -> Tile<T> {
+        let mut tile = self.clone();
+        for (index, over) in finer.patches.iter().enumerate() {
+            match over {
+                Patch::Alike(value) if *value == T::UNSAID => {}
+                Patch::Each(values) if values.contains(&T::UNSAID) => {
+                    let (columns, rows) = Self::span(index as u32);
+                    let places =
+                        rows.flat_map(|row| columns.clone().map(move |column| (column, row)));
+                    let said = places.zip(values.iter());
+                    tile.set_many(
+                        said.filter(|(_, value)| **value != T::UNSAID)
+                            .map(|((column, row), value)| (column, row, *value)),
+                    );
+                }
+                whole => Arc::make_mut(&mut tile.patches)[index] = whole.clone(),
+            }
+        }
+        Tile::made_of(tile.patches)
     }
 
     /// What tells its values from any others in this program.
@@ -119,29 +283,30 @@ impl<T: Value> Tile<T> {
         if self.unsaid == 0 {
             return self;
         }
-        let values = self
-            .values
-            .iter()
-            .map(|&said| if said == T::UNSAID { value } else { said })
-            .collect();
         Tile {
             made: self.made,
-            ..Tile::of(values)
+            ..Tile::filled(value).under(&self)
         }
     }
 
-    /// The bytes the tile holds of its own: none for values it shares.
+    /// The bytes the tile holds: a patch it shares counted as its own, as the tile it shares it
+    /// with may be let go of before it.
     pub(super) fn bytes(&self) -> u64 {
-        if self.uniform {
-            return 0;
-        }
-        (self.values.len() * size_of::<T>()) as u64
+        let patches = self.patches.iter().map(|patch| match patch {
+            Patch::Alike(_) => 0,
+            Patch::Each(values) => size_of_val(&values[..]),
+        });
+        (size_of_val(&self.patches[..]) + patches.sum::<usize>()) as u64
     }
 
     pub(super) fn names(&self) -> PaintNames {
-        *self
-            .names
-            .get_or_init(|| T::names(&self.values).unwrap_or_default())
+        *self.names.get_or_init(|| {
+            let named = self.patches.iter().map(|patch| match patch {
+                Patch::Alike(value) => T::names(&[*value]),
+                Patch::Each(values) => T::names(values),
+            });
+            (named.map(Option::unwrap_or_default)).fold(PaintNames::default(), PaintNames::with)
+        })
     }
 
     /// The tile a file holds, refused unless it is a tile of `T`.
@@ -153,52 +318,36 @@ impl<T: Value> Tile<T> {
         Ok(tile)
     }
 
-    /// The tile's PNG: the file it came from while it is as it holds it, else encoded now.
     /// The tile as a picture kept on this machine alone, made fast rather than small.
     pub(super) fn kept_png(&self) -> Vec<u8> {
-        encode_png(
-            &T::encode(&self.values),
-            Self::SIDE,
-            Self::SIDE,
-            T::CHANNELS,
-            png::Compression::Fastest,
-        )
+        self.encode(png::Compression::Fastest)
     }
 
+    /// The tile's PNG: the file it came from while it is as it holds it, else encoded now.
     pub(super) fn png(&self) -> Arc<[u8]> {
         match &self.encoded {
             Some(bytes) => bytes.clone(),
-            None => Arc::from(encode_png(
-                &T::encode(&self.values),
-                Self::SIDE,
-                Self::SIDE,
-                T::CHANNELS,
-                png::Compression::Balanced,
-            )),
+            None => Arc::from(self.encode(png::Compression::Balanced)),
         }
+    }
+
+    fn encode(&self, compression: png::Compression) -> Vec<u8> {
+        let (side, values) = (Self::SIDE, T::encode(&self.values()));
+        encode_png(&values, side, side, T::CHANNELS, compression)
     }
 }
 
-/// A tile's values, all `value`, as every tile all of it shares them while any does.
-fn shared_all<T: Value>(value: T) -> Arc<[T]> {
-    static SHARED: OnceLock<Mutex<HashMap<TypeId, Box<dyn Any + Send>>>> = OnceLock::new();
-    let mut shared = SHARED
-        .get_or_init(Mutex::default)
-        .lock()
-        .expect("the shared tile values");
-    let of_type = shared
-        .entry(TypeId::of::<T>())
-        .or_insert_with(|| Box::new(BTreeMap::<T, Weak<[T]>>::new()))
-        .downcast_mut::<BTreeMap<T, Weak<[T]>>>()
-        .expect("shared values filed by their type");
-    if let Some(values) = of_type.get(&value).and_then(Weak::upgrade) {
-        return values;
-    }
-    of_type.retain(|_, values| values.strong_count() > 0);
-    let side = Tile::<T>::SIDE as usize;
-    let values: Arc<[T]> = Arc::from(vec![value; side * side]);
-    of_type.insert(value, Arc::downgrade(&values));
-    values
+/// The columns and rows round both `spans`.
+fn around(all: Option<[u32; 4]>, more: [u32; 4]) -> Option<[u32; 4]> {
+    let [left, right, top, bottom] = more;
+    Some(all.map_or(more, |all| {
+        [
+            all[0].min(left),
+            all[1].max(right),
+            all[2].min(top),
+            all[3].max(bottom),
+        ]
+    }))
 }
 
 pub(super) fn next_revision() -> u64 {

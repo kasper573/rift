@@ -758,7 +758,7 @@ impl<T: Value> GroundGrid<T> {
     /// to the level above.
     pub(super) fn said_of(&self, key: TileKey) -> Result<Vec<T>, ContentProblem> {
         Ok(match self.base(key)? {
-            Some(tile) => tile.values.to_vec(),
+            Some(tile) => tile.values(),
             None => vec![T::UNSAID; (Tile::<T>::SIDE * Tile::<T>::SIDE) as usize],
         })
     }
@@ -1162,7 +1162,7 @@ impl<T: Value> GroundGrid<T> {
     /// Whether the tile at `key` changed from `before`'s: the files of the two differ.
     pub fn changed(&self, before: &GroundGrid<T>, key: TileKey) -> bool {
         match (self.edits.get(&key), before.edits.get(&key)) {
-            (Some(now), Some(was)) => !Arc::ptr_eq(now, was) && now.values != was.values,
+            (Some(now), Some(was)) => !Arc::ptr_eq(now, was) && !now.holds_as(was),
             (Some(_), None) | (None, Some(_)) => !self.same_source(before, key),
             (None, None) => (self.says(key) || before.says(key)) && !self.same_source(before, key),
         }
@@ -1328,37 +1328,16 @@ impl<T: Value> GroundGrid<T> {
         // read for both, written over since the first was loaded.
         let both_say = self.says(key) && was.says(key);
         let alike = || both_say.then(|| key.rect(self.size));
-        if Arc::ptr_eq(&now.values, &before.values) {
-            return alike();
-        }
-        let side = Tile::<T>::SIDE as usize;
-        let mut differing: Option<[usize; 4]> = None;
-        let rows = now.values.chunks_exact(side);
-        for (row, (now, before)) in rows.zip(before.values.chunks_exact(side)).enumerate() {
-            // Most rows say the same, which bytes tell a run at a time.
-            if bytemuck::cast_slice::<T, u8>(now) == bytemuck::cast_slice::<T, u8>(before) {
-                continue;
-            }
-            let differs = |(now, before): (&T, &T)| now != before;
-            let Some(first) = now.iter().zip(before).position(differs) else {
-                continue;
-            };
-            let last = now.iter().zip(before).rposition(differs).unwrap_or(first);
-            differing = Some(match differing {
-                None => [first, last, row, row],
-                Some([left, right, top, _]) => [left.min(first), right.max(last), top, row],
-            });
-        }
-        let Some([left, right, top, bottom]) = differing else {
+        let Some([left, right, top, bottom]) = now.apart_from(&before) else {
             return alike();
         };
         let spacing = TileKey::spacing(key.level).0;
         let origin = key.whole_rect().origin;
-        let along = |from: f64, first: usize, last: usize| {
-            let low = from + (first as f64 - MADE_REACH) * spacing;
+        let along = |from: f64, first: u32, last: u32| {
+            let low = from + (f64::from(first) - MADE_REACH) * spacing;
             (
                 low,
-                (last - first + 1) as f64 * spacing + 2.0 * MADE_REACH * spacing,
+                f64::from(last - first + 1) * spacing + 2.0 * MADE_REACH * spacing,
             )
         };
         let (x, width) = along(origin.x, left, right);
@@ -1589,7 +1568,7 @@ impl<T: Value> GroundGrid<T> {
     /// The values of the tile at `key`, read into memory from its file or made from the level
     /// above where it isn't there, `TILE_PIXELS` across and down, and one more for samples.
     pub fn tile_values(&self, key: TileKey) -> Result<Arc<[T]>, ContentProblem> {
-        self.resolve(key).map(|tile| tile.values.clone())
+        self.resolve(key).map(|tile| Arc::from(tile.values()))
     }
 
     /// The `columns` × `rows` values of `level` from `first`, row by row, which may begin before
@@ -2144,7 +2123,7 @@ impl<T: Value> GroundGrid<T> {
         }
         let kept = self.kept_as(key);
         let store = derived::store();
-        let tile = Tile::of(self.said_within(key, &TileWindow::whole::<T>(), &OnceCell::new())?);
+        let tile = self.said_whole(key)?;
         if let (Some(store), Some(kept)) = (store, kept) {
             let tile = tile.clone();
             store.write_behind(kept, move || tile.kept_png());
@@ -2152,6 +2131,27 @@ impl<T: Value> GroundGrid<T> {
         let tile = Arc::new(tile);
         self.said.insert(key, tile.clone());
         Ok(Some(tile))
+    }
+
+    /// What the tile at `key` says with the tiles said under it. Its own file or edit is read only
+    /// where those leave a value of it unsaid.
+    fn said_whole(&self, key: TileKey) -> Result<Tile<T>, ContentProblem> {
+        let half = TILE_PIXELS / 2;
+        let mut said = Tile::filled(T::UNSAID);
+        for (index, child) in (0..).zip(key.children()) {
+            if let Some(below) = self.said_under(child)? {
+                let (left, upper) = (index % 2 * half, index / 2 * half);
+                let over = below.over();
+                said.set_many(over.map(|(x, y, value)| (left + x, upper + y, value)));
+            }
+        }
+        if said.is_said() {
+            return Ok(said);
+        }
+        Ok(match self.base(key)? {
+            Some(base) => base.under(&said),
+            None => said,
+        })
     }
 
     /// The values of `window` of what the tile at `key` says with the tiles said under it, row by
@@ -2211,9 +2211,10 @@ impl<T: Value> GroundGrid<T> {
             }
         };
         if let Some(base) = base {
-            for (value, at) in values.iter_mut().zip(window.places(Tile::<T>::SIDE)) {
+            let places = (rows.clone()).flat_map(|y| columns.clone().map(move |x| (x, y)));
+            for (value, (x, y)) in values.iter_mut().zip(places) {
                 if *value == T::UNSAID {
-                    *value = base.values[at];
+                    *value = base.at(x, y);
                 }
             }
         }
@@ -2899,7 +2900,7 @@ impl<T: Value> GroundGrid<T> {
                 // alike shares them; one written in part has those values set in it.
                 let tile = match (within, begun) {
                     (None, begun) => {
-                        let mut values = begun.map_or_else(unsaid, |tile| tile.values.to_vec());
+                        let mut values = begun.map_or_else(unsaid, |tile| tile.values());
                         for (x, y, value) in set {
                             values[(y * Tile::<T>::SIDE + x) as usize] = value;
                         }
@@ -2907,7 +2908,7 @@ impl<T: Value> GroundGrid<T> {
                     }
                     (Some(_), begun) => {
                         let mut tile =
-                            begun.map_or_else(|| Tile::of(unsaid()), |tile| (*tile).clone());
+                            begun.map_or_else(|| Tile::filled(T::UNSAID), |tile| (*tile).clone());
                         tile.set_many(set);
                         tile
                     }
@@ -3341,7 +3342,7 @@ impl<T: Value> GroundGrid<T> {
         let Some(tile) = self.base(key)? else {
             return Ok(());
         };
-        if let Some(outside) = tile.values.iter().find(|value| !value.within(self.relief)) {
+        if let Some(outside) = tile.find(|value| !value.within(self.relief)) {
             return Err(ContentProblem::new(
                 "outside the relief",
                 format!("{outside:?}"),
@@ -3518,7 +3519,7 @@ impl<T: Value> PartialEq for GroundGrid<T> {
         keys.into_iter().all(|key| {
             self.same_source(other, key)
                 || match (self.resolve(key), other.resolve(key)) {
-                    (Ok(a), Ok(b)) => Arc::ptr_eq(&a, &b) || a.values == b.values,
+                    (Ok(a), Ok(b)) => a.holds_as(&b),
                     _ => false,
                 }
         })
@@ -3749,7 +3750,7 @@ impl GroundGrid<u8> {
             .filter(|key| among(*key))
             .filter_map(|key| self.base(key).ok().flatten())
             .map(|tile| {
-                let said: Vec<u8> = (tile.values.iter().copied())
+                let said: Vec<u8> = (tile.values().into_iter())
                     .filter(|&value| value != u8::UNSAID)
                     .collect();
                 PaintNames::of(&said)

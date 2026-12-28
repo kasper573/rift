@@ -99,13 +99,17 @@ impl Hollow {
         let middle = stretch.index(stretch.middle.0, stretch.middle.1) as u32;
         let mut seen = vec![false; stretch.samples()];
         let mut open = BinaryHeap::from([Reverse((ground(middle), middle))]);
+        // What lies no higher than the level is filled in any order.
+        let mut filled = Vec::new();
         seen[middle as usize] = true;
         let mut level = ground(middle);
         let mut rim = middle;
         let mut farthest = 0;
         let mut reaches = Vec::new();
         let mut spill = None;
-        while let Some(Reverse((height, at))) = open.pop() {
+        while let Some((height, at)) =
+            (filled.pop().map(|at| (level, at))).or_else(|| Some(open.pop()?.0))
+        {
             let (column, row) = (at % stretch.columns, at / stretch.columns);
             if height > level {
                 reaches.push((level, stretch.meters(farthest)));
@@ -122,8 +126,14 @@ impl Hollow {
             farthest = farthest.max(away);
             for (next_column, next_row) in stretch.beside(column, row) {
                 let next = stretch.index(next_column, next_row);
-                if !std::mem::replace(&mut seen[next], true) {
-                    open.push(Reverse((ground(next as u32), next as u32)));
+                if std::mem::replace(&mut seen[next], true) {
+                    continue;
+                }
+                let lies = ground(next as u32);
+                if lies <= level {
+                    filled.push(next as u32);
+                } else {
+                    open.push(Reverse((lies, next as u32)));
                 }
             }
         }
