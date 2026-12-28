@@ -5,6 +5,7 @@ use engine::core::content::{
     ContentScope, RULES_FILE, SETTINGS_FILE, STARTER_DIR, fields_file, gltf, identified, media,
     name_of, parent_of, table_of,
 };
+use engine::systems::messages::MESSAGES_FILE;
 use engine::systems::registry;
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +56,9 @@ pub(crate) fn fixed_place(path: &str) -> Option<&'static str> {
     }
     if path == RULES_FILE {
         return Some("every game has its rules");
+    }
+    if path == MESSAGES_FILE {
+        return Some("every game has its words");
     }
     if registry().default_of(path).is_some() {
         return Some("every kind has its default");

@@ -46,6 +46,7 @@ use super::rows::{
     ListedNames, ReadListed, WORD, Worded, listed_by, lists_rows, no_word, read_references,
     read_rules, row_pointer, rules_json, rules_shape, word_twice,
 };
+use super::seen::SeenFolder;
 use super::stated_once::TWICE;
 use super::table::{
     Content, ContentBuilder, ContentFile, ListedRow, NamedContent, ReadRow, RowList, Table,
@@ -1272,6 +1273,7 @@ fn load_rows(
     (earlier, ids): (Option<Content>, Option<&ContentScope>),
     stance: Stance,
 ) -> Result<Content, Box<KeptFrom>> {
+    let seen = Arc::new(SeenFolder::of(folder.clone()));
     let paths = folder.paths_version();
     let (listing, errors) = timeline::time("load: list files", || {
         match earlier
@@ -1282,7 +1284,7 @@ fn load_rows(
             Some(listed) => (listed.listing.clone(), listed.errors.clone()),
             None => {
                 let (listing, errors) =
-                    super::files::list_files(folder.as_ref(), &registry.file_types());
+                    super::files::list_files(seen.as_ref(), &registry.file_types());
                 (Arc::new(listing), errors)
             }
         }
@@ -1303,7 +1305,7 @@ fn load_rows(
     let mut loading = Loading {
         errors,
         earlier,
-        ..Loading::of(folder.clone(), listing, unvouched, (purpose, stance))
+        ..Loading::of(seen.clone(), listing, unvouched, (purpose, stance))
     };
     if let Some(paths) = paths {
         loading.builder.built(ListedPaths {
@@ -1313,6 +1315,11 @@ fn load_rows(
         });
     }
     timeline::time("load: parse rows", || loading.parse(registry, ids));
+    // What is held against the rest from here on would tell of what went as if it had never been.
+    let gone = seen.gone();
+    if !gone.is_empty() {
+        return Err(kept_from(loading, gone));
+    }
     if !loading.gapped.is_empty() {
         let errors = std::mem::take(&mut loading.errors);
         return Err(kept_from(loading, distinct(errors)));
@@ -1342,6 +1349,10 @@ fn load_rows(
         loading.gapped = std::mem::take(&mut loading.unfinished);
         let errors = std::mem::take(&mut loading.errors);
         return Err(kept_from(loading, distinct(errors)));
+    }
+    let gone = seen.gone();
+    if !gone.is_empty() {
+        return Err(kept_from(loading, gone));
     }
     loading.found(version.clone());
     loading.found(LoadedFrom(folder.clone()));

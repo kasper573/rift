@@ -9,13 +9,14 @@ use editor::project::{ContentEdit, Project, RowSelection};
 use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::views::area::nodes;
-use engine::core::content::{ContentFile, RULES_FILE, default_file, fields_file};
+use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, default_file, fields_file};
 use engine::core::ground::RainMap;
 use engine::systems::area::AreaDef;
+use engine::systems::messages::MESSAGES_FILE;
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::EditorSaved;
 use serde_json::{Value, json};
-use testkit::{Game, chain, held_otherwise, path, script, told};
+use testkit::{Game, chain, held_otherwise, one_of_each, path, script, told};
 use ui::egui::{Key, Modifiers};
 use ui::field::FieldState;
 
@@ -1002,6 +1003,50 @@ fn an_act_is_judged_as_opening_the_game_judges_it() {
             as_opened(&mut editor, &scratch, &format!("{what}, then {then}"));
         }
     }
+}
+
+/// What the engine finds at a place of its own in every game stays there.
+#[test]
+fn what_every_game_has_is_not_deleted() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(one_of_each(), &scratch);
+    for file in [SETTINGS_FILE, RULES_FILE, MESSAGES_FILE] {
+        let told = support::delete(&mut editor, vec![file.to_owned()]);
+        let told = told.expect("it is told").text;
+        assert!(told.contains(" stays: every game has its "), "{told}");
+        assert!(support::files(&mut editor).contains(file), "{file} stays");
+    }
+}
+
+/// Another program may take a file away while the game is checked with an edit: that is told, and the
+/// edit stands and is written, since what the check met is none of its doing.
+#[test]
+fn an_edit_stands_though_a_file_goes_while_the_game_is_checked_with_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game_from(Game::new().sword()).npc("boar", 8.0, json!({}));
+    let mut editor = support::open(game, &scratch);
+    let rules = scratch.path().join("game").join(RULES_FILE);
+    let held = std::fs::read(&rules).expect("the rules");
+
+    std::fs::remove_file(&rules).expect("taken away");
+    name(&mut editor, "boar");
+    support::judged(&mut editor);
+    let project = editor.project.as_ref().expect("a project");
+    let report = project.report.as_ref().expect("it is told");
+    let told = report.errors.iter();
+    let told = told.filter(|error| error.problem.rule == "file gone");
+    let files: Vec<&str> = told.map(|error| error.file.as_str()).collect();
+    assert_eq!(files, [RULES_FILE]);
+    let boar = fields_file(&path("npc", "boar"));
+    let written = support::written(&mut editor);
+    assert_eq!(
+        written.files.json_owned(&boar).expect("the boar")["name"],
+        "Old boar"
+    );
+
+    std::fs::write(&rules, held).expect("put back");
+    written.outside_changes(FolderChange::Files(vec![RULES_FILE.to_owned()]));
+    assert!(written.loads(), "it loads again");
 }
 
 /// What another program saves while a deletion is being judged stands as it saved it, whatever becomes

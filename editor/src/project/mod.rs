@@ -35,9 +35,11 @@ pub(crate) use stated::StatedFile;
 pub use typed::IdPaths;
 
 use rayon::prelude::*;
+use std::any::Any;
 use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -48,10 +50,10 @@ use engine::core::content::check::RowError;
 use engine::core::content::files::with_fields;
 use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
-    BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentProblem, FieldsFile,
-    FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, LoadWarnings, MISSING_FILE,
-    MadeBefore, NEEDED, ReadSoFar, SETTINGS, SETTINGS_FILE, SpareDefault, Unreadable, Weight,
-    WholeRow, WrittenFiles, fields_file, identified, parent_of, table_of,
+    BundlePartLists, CheckedFiles, Content, ContentFile, ContentFolder, ContentId, ContentProblem,
+    FieldsFile, FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, LoadWarnings,
+    MISSING_FILE, MadeBefore, NEEDED, ReadSoFar, SETTINGS, SETTINGS_FILE, SpareDefault, Unreadable,
+    Weight, WholeRow, WrittenFiles, fields_file, identified, parent_of, table_of,
 };
 use engine::core::content::{gltf, media};
 use engine::core::par;
@@ -640,7 +642,7 @@ pub struct Project {
     scenes_done: Vec<SceneDone>,
     /// What names what among files no job has brought the usages to yet, where an act went by it.
     named_now: Mutex<Option<NamedFiles>>,
-    loading: Option<ChannelInbox<Result<Loaded, LoadReport>>>,
+    loading: Option<ChannelInbox<LoadEnded>>,
     /// The revision of the files the load under way is of.
     judging: u64,
     /// The edits no load has vouched for yet, those each load judges together after those the one
@@ -1193,7 +1195,12 @@ impl Project {
         }
     }
 
-    fn take(&mut self, outcome: Result<Loaded, LoadReport>) {
+    fn take(&mut self, ended: LoadEnded) {
+        let (outcome, judges) = match ended {
+            Ok(Err(report)) if report.is_of_files_gone() => (Err(report), false),
+            Ok(outcome) => (outcome, true),
+            Err(broke) => (Err(broken_off(&self.files, broke)), false),
+        };
         if let Ok(Loaded {
             vouched: Some(vouched),
             ..
@@ -1227,7 +1234,15 @@ impl Project {
                 self.install(loaded);
             }
             Err(_) if !judged => {}
-            Err(report) => self.judge(Arc::new(report), current),
+            Err(report) if judges => self.judge(Arc::new(report), current),
+            // It says nothing of the edits, so they stand: they are never lost to it, nor kept waiting.
+            Err(report) => {
+                let report = Arc::new(report);
+                if current {
+                    self.report = Some(report.clone());
+                }
+                self.vouched_for(Some(report));
+            }
         }
         if !current || !self.unverified.is_empty() {
             self.begin_load();
@@ -2149,7 +2164,7 @@ impl Project {
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
         self.work.thread(&CHECKING, move |off| {
-            let outcome = background().install(|| {
+            let load = || {
                 let reader = read_on((&reader, &were), &files);
                 let before = MadeBefore {
                     loaded,
@@ -2164,8 +2179,9 @@ impl Project {
                     Read::Whole,
                     off,
                 )
-            });
-            let _ = sender.send(outcome);
+            };
+            let ended = catch_unwind(AssertUnwindSafe(|| background().install(load)));
+            let _ = sender.send(ended);
         });
     }
 
@@ -2398,8 +2414,10 @@ impl Project {
         }
         let read = self.reading_disk(change).read(&Progress::default());
         let taken = self.take_outside(read);
-        if !taken.is_empty() {
+        if self.loading() {
             self.settle();
+        }
+        if !taken.is_empty() {
             self.reloaded_outside(taken.len());
         }
         taken
@@ -2461,6 +2479,10 @@ impl Project {
             let (saved, rest) = self.saved_over(&taken);
             self.history.forget(&rest);
             self.saved_outside(saved);
+        }
+        let of_files_gone = |report: &Arc<LoadReport>| report.is_of_files_gone();
+        // A file may be back as it was, which is no change, and be what the last load missed.
+        if !taken.is_empty() || self.report.as_ref().is_some_and(of_files_gone) {
             self.reload();
         }
         taken.into_iter().collect()
@@ -3147,8 +3169,37 @@ pub(crate) fn drop_in_background<T: Send + 'static>(value: T) {
     background().spawn(move || drop(value));
 }
 
+/// What a report says came of a load that refuses the folder.
+const NOT_LOADED: &str = "the folder did not load";
+
 /// What states the values the game's own default files lack.
 const SPARE: SpareDefault = crate::templates::starters_default;
+
+/// How a load beside the views ended: with what it made or refused, or by breaking off.
+type LoadEnded = std::thread::Result<Result<Loaded, LoadReport>>;
+
+/// What is told of a load of `files` that broke off as `broke` says, of the game as a whole.
+fn broken_off(files: &ProjectFiles, broke: Box<dyn Any + Send>) -> LoadReport {
+    let said = (broke.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| broke.downcast_ref::<&str>().copied());
+    let error = LoadError {
+        file: SETTINGS_FILE.to_owned(),
+        at: WholeFile,
+        problem: ContentProblem::new(
+            "check broke off",
+            said.unwrap_or("for no reason it gave"),
+            "a check of the game that comes to its end",
+        ),
+    };
+    let build = engine::core::content::version::build();
+    LoadReport::new(
+        ContentFolder::name(files),
+        build,
+        "",
+        NOT_LOADED,
+        vec![error],
+    )
+}
 
 pub fn load(files: &ProjectFiles) -> Result<(Content, Duration), LoadReport> {
     let before = MadeBefore::default();
@@ -3164,10 +3215,9 @@ fn load_for(
 ) -> Result<(Content, Duration), LoadReport> {
     let started = Instant::now();
     let folder = Arc::new(files.clone());
-    let outcome = "the folder did not load";
     let loaded = match read {
-        Read::Whole => systems::load_making(folder, outcome, purpose, before, SPARE),
-        Read::AroundFaults => systems::load_around(folder, outcome, purpose, SPARE),
+        Read::Whole => systems::load_making(folder, NOT_LOADED, purpose, before, SPARE),
+        Read::AroundFaults => systems::load_around(folder, NOT_LOADED, purpose, SPARE),
     };
     loaded.map(|content| (content, started.elapsed()))
 }

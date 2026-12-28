@@ -1,17 +1,26 @@
 use std::collections::BTreeMap;
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 use bevy::math::{Vec2, Vec3};
 use engine::core::content::gltf::placeholder_body;
-use engine::core::content::{Content, ErrorPlace, LoadReport, RULES_FILE, SETTINGS_FILE};
+use engine::core::content::{
+    Content, ContentFolder, ErrorPlace, FileVersion, FolderEntry, LoadPurpose, LoadReport,
+    MemoryFolder, RULES_FILE, SETTINGS_FILE,
+};
 use engine::core::ground::{GroundSize, PaintMap, TileKey};
 use engine::core::vfx::Stage;
 use engine::systems::actor::model::MAX_CHARACTER_TRIANGLES;
 use engine::systems::area::prop::MAX_PROP_TRIANGLES;
 use engine::systems::area::{self, AreaDef};
+use engine::systems::load_content;
+use rayon::prelude::*;
 use serde_json::{Value, json};
 use testkit::{
-    BoxedNode, Game, Map, ROCK, TURF, body_clips, chain, glb_of, named_boxes_glb, path, png, rig,
-    roof_glb, told,
+    BoxedNode, Game, Map, ROCK, TURF, body_clips, chain, glb_of, named_boxes_glb, one_of_each,
+    path, png, rig, roof_glb, told,
 };
 
 use crate::support::game;
@@ -1399,5 +1408,78 @@ fn a_whole_game_has_its_settings_and_something_in_every_slot_that_can_do_the_slo
     for (change, told) in cases {
         let report = settings(change);
         assert!(report.contains(told), "{told}\n{report}");
+    }
+}
+
+/// Another program may take a file away while the game loads, after the loader saw that it is there:
+/// the load tells of it then.
+#[test]
+fn a_file_that_goes_while_the_game_loads_is_told_of() {
+    let game = one_of_each().folder();
+    let files: Vec<&String> = game.files.keys().collect();
+    let wrong: Vec<String> = files
+        .par_iter()
+        .flat_map_iter(|file| (1..4).map(move |reads| (*file, reads)))
+        .filter_map(|(file, reads)| {
+            let folder = Arc::new(Going {
+                files: game.clone(),
+                going: file.clone(),
+                left: AtomicUsize::new(reads),
+                missed: AtomicBool::new(false),
+            });
+            let load = || load_content(folder.clone(), "it did not load", LoadPurpose::Check);
+            let loaded = catch_unwind(AssertUnwindSafe(load));
+            let came_to = match loaded {
+                Ok(_) if !folder.missed.load(Relaxed) => return None,
+                Ok(Ok(_)) => "loads".to_owned(),
+                Ok(Err(report)) if named(&report).iter().all(|(told, ..)| told == file) => {
+                    return None;
+                }
+                Ok(Err(report)) => report.to_string(),
+                Err(_) => "panics".to_owned(),
+            };
+            Some(format!("{file}, gone once read {reads} times: {came_to}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// The files of a game, one of which is gone once it was read so often.
+struct Going {
+    files: MemoryFolder,
+    going: String,
+    left: AtomicUsize,
+    /// Whether it was asked for since.
+    missed: AtomicBool,
+}
+
+impl Going {
+    fn is_gone(&self, file: &str) -> bool {
+        file == self.going && self.left.load(Relaxed) == 0
+    }
+}
+
+impl ContentFolder for Going {
+    fn name(&self) -> String {
+        self.files.name()
+    }
+
+    fn entries(&self, dir: &str) -> Vec<FolderEntry> {
+        self.files.entries(dir)
+    }
+
+    fn read(&self, file: &str) -> io::Result<Vec<u8>> {
+        if self.is_gone(file) {
+            self.missed.store(true, Relaxed);
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        if file == self.going {
+            self.left.fetch_sub(1, Relaxed);
+        }
+        self.files.read(file)
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        self.files.version(file).filter(|_| !self.is_gone(file))
     }
 }

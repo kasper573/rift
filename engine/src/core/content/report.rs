@@ -86,6 +86,9 @@ pub const BASED: &str = "based on";
 /// The rule a path breaks when nothing is at it.
 pub const MISSING_FILE: &str = "missing file";
 
+/// The rule a file breaks that went while the game loaded.
+const GONE: &str = "file gone";
+
 #[derive(Clone)]
 pub struct LoadReport {
     pub folder: String,
@@ -113,6 +116,11 @@ impl LoadReport {
         }
     }
 
+    /// Whether files went as the game loaded, so what it says is of no state the game was ever in.
+    pub fn is_of_files_gone(&self) -> bool {
+        self.errors.iter().any(|error| error.problem.rule == GONE)
+    }
+
     pub fn files(&self) -> usize {
         let mut files: Vec<&str> = self
             .errors
@@ -122,6 +130,21 @@ impl LoadReport {
         files.sort_unstable();
         files.dedup();
         files.len()
+    }
+}
+
+impl LoadError {
+    /// `file`, which the folder was seen to hold, isn't there once it is read.
+    pub(super) fn gone(file: &str) -> LoadError {
+        LoadError {
+            file: file.to_owned(),
+            at: ErrorPlace::WholeFile,
+            problem: ContentProblem::new(
+                GONE,
+                "taken away while the game loaded",
+                "a file that stays there as the game loads",
+            ),
+        }
     }
 }
 

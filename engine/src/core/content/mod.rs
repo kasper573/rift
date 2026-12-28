@@ -24,6 +24,7 @@ pub mod report;
 pub mod retarget;
 pub mod rows;
 pub mod saved;
+mod seen;
 pub mod serial;
 pub mod so_far;
 pub mod sound;
