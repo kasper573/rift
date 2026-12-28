@@ -11,7 +11,7 @@ use editor::tree::{DropAt, TreeDrop, TreeSource};
 use editor::views::area::flags::SceneFlags;
 use editor::views::area::kinds::Armed;
 use editor::views::area::nodes::{self, Landing, SceneTree};
-use editor::views::area::scene_tree::{self, SceneKept, SceneSource};
+use editor::views::area::scene_tree::{self, SceneKept, SceneRow, SceneSource};
 use editor::views::area::{AreaSnapshot, drop_gone, placement, view_key};
 use engine::core::content::{ContentFile, write};
 use engine::systems::area::scene::{self, SceneNode, scene_file};
@@ -20,6 +20,7 @@ use engine::systems::registry;
 use serde_json::{Value, json};
 use testkit::{Game, box_footprint, drawn_seed, path};
 use ui::egui;
+use ui::tree::RowKey;
 
 use crate::support::{self, Frames, area, group, names, thing};
 
@@ -327,7 +328,7 @@ fn neighbours_of_one_kind_fold_into_one_row() {
     let snapshot = support::shown(&mut editor, &area());
     let rows = source(&editor, &snapshot, "");
 
-    let lawn = rows.children("/0");
+    let lawn = children(&rows, "/0");
     let fold = lawn[0].clone();
     assert_eq!(
         lawn[1..],
@@ -335,11 +336,11 @@ fn neighbours_of_one_kind_fold_into_one_row() {
         "a named one splits the fold, and a lone one is a row of its own"
     );
     assert_eq!(
-        rows.children("/1"),
+        children(&rows, "/1"),
         ["/1/children/0"],
         "never across groups"
     );
-    assert_eq!(rows.children("")[2], "/2");
+    assert_eq!(children(&rows, "")[2], "/2");
     let row = rows.row(&fold);
     assert_eq!((row.name.as_str(), row.count), ("Tuft × 3", Some(3)));
     assert_eq!(rows.parent("/0/children/1"), fold);
@@ -351,7 +352,7 @@ fn neighbours_of_one_kind_fold_into_one_row() {
     );
     let found = source(&editor, &snapshot, "tuft");
     assert_eq!(
-        found.children("/0").len(),
+        children(&found, "/0").len(),
         5,
         "nothing folds while narrowed"
     );
@@ -427,17 +428,17 @@ fn a_building_opens_into_its_storeys_and_what_stands_on_them() {
     let rows = source(&editor, &snapshot, "");
 
     assert_eq!(
-        rows.children("")[..2],
+        children(&rows, "")[..2],
         ["/0", "/4"],
         "what stands inside is not listed twice"
     );
-    let storeys = rows.children("/0");
+    let storeys = children(&rows, "/0");
     let named: Vec<String> = storeys.iter().map(|storey| rows.row(storey).name).collect();
     assert_eq!(named, ["Storey 1", "Storey 2"]);
-    assert_eq!(rows.children(&storeys[0]), ["/3"]);
-    let upper = rows.children(&storeys[1]);
+    assert_eq!(children(&rows, &storeys[0]), ["/3"]);
+    let upper = children(&rows, &storeys[1]);
     assert_eq!(rows.row(&upper[0]).name, "Stool × 2");
-    assert_eq!(rows.children(&upper[0]), ["/1", "/2"]);
+    assert_eq!(children(&rows, &upper[0]), ["/1", "/2"]);
     assert_eq!(rows.parent(&upper[0]), storeys[1]);
     assert_eq!(rows.parent(&storeys[1]), "/0");
 }
@@ -501,10 +502,14 @@ fn a_scene_edited_in_a_run_is_listed_as_one_read_afresh() {
         let listed = |kept: &mut SceneKept| {
             let rows = source_kept(&editor, &snapshot, "", kept);
             let mut listed = Vec::new();
-            let mut under = rows.children("");
+            let mut under = children(&rows, "");
             while let Some(row) = under.pop() {
-                under.extend(rows.children(&row));
-                listed.push((rows.parent(&row), rows.is_folder(&row), row));
+                under.extend(children(&rows, &row));
+                listed.push((
+                    rows.parent(&row),
+                    SceneRow::named(&row).is_some_and(|row| rows.is_folder(&row)),
+                    row,
+                ));
             }
             listed
         };
@@ -604,7 +609,9 @@ fn opening_and_closing_rows_leaves_every_file_as_it_was() {
     assert!(shut.seen("Lawn").is_some() && shut.seen("Tuft × 2").is_none());
 
     let snapshot = support::shown(&mut editor, &area());
-    let fold = source(&editor, &snapshot, "").children("/0")[0].clone();
+    let fold = source(&editor, &snapshot, "").children("/0")[0]
+        .name()
+        .into_owned();
     for open in [true, false] {
         let tree = &mut editor.views.area.view_mut(&view_key(&area())).scene.tree;
         tree.set_open(["/0".to_owned(), fold.clone()], open);
@@ -785,6 +792,12 @@ fn east_of(node: &SceneNode) -> Option<f64> {
         AreaModule::Thing(thing) => Some(thing.at.x),
         _ => None,
     }
+}
+
+/// The rows inside the row `folder`, by their names.
+fn children(rows: &SceneSource, folder: &str) -> Vec<String> {
+    let rows = rows.children(folder);
+    rows.iter().map(|row| row.name().into_owned()).collect()
 }
 
 fn source<'a>(editor: &Editor, snapshot: &'a AreaSnapshot, filter: &str) -> SceneSource<'a> {

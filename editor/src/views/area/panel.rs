@@ -10,7 +10,7 @@ use ui::glyph::Mark;
 
 use super::kinds::Armed;
 use super::scene_outline::{GROUND, Outline, RowId, parent_id};
-use super::scene_tree::{self, SceneAction, SceneKept, SceneSource};
+use super::scene_tree::{self, SceneAction, SceneKept, SceneRow, SceneSource};
 use super::{
     AreaSnapshot, AreaViewState, TakesKeys, catalogue, nodes, placement, select, shown_hours,
 };
@@ -23,7 +23,7 @@ use ui::input;
 /// The scene's own state in the list panel between frames: the scene graph's tree and its filter.
 #[derive(Default)]
 pub struct ScenePanel {
-    pub tree: TreeState,
+    pub tree: TreeState<SceneRow>,
     pub filter: String,
     pub focus_filter: bool,
     /// The rows the tree last showed selected, to tell a pick on the map from one in the tree.
@@ -366,9 +366,7 @@ pub(super) fn act(
         SceneAction::OpenAll | SceneAction::CloseAll => {
             let open = matches!(action, SceneAction::OpenAll);
             let outline = Outline::of(snapshot.nodes(), &snapshot.reader, true);
-            let folders: Vec<String> = (outline.folders().cloned())
-                .chain([GROUND.to_owned()])
-                .collect();
+            let folders: Vec<String> = (outline.folders()).chain([GROUND.to_owned()]).collect();
             editor.remember(|game| {
                 let view = game.scene_trees.entry(snapshot.bundle.clone());
                 view.or_default().open = if open {

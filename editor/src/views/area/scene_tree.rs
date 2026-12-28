@@ -1,9 +1,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use ui::glyph::phosphor;
 use ui::menu;
 use ui::theme;
+use ui::tree::RowKey;
 use ui::words;
 
 use engine::core::content::{ContentFile, ErrorPlace, ThingRef, table_of};
@@ -18,10 +19,11 @@ use engine::systems::way::WayDef;
 use ui::egui::Ui;
 use ui::glyph::Mark;
 
-use super::flags::Flag;
+use super::flags::{Flag, SceneFlags};
 use super::ground_shares::{GroundShare, KeptShares};
 use super::nodes::{self, Landing, Remap};
-use super::scene_outline::{GROUND, Outline, RowId, parent_id, patch_id};
+pub use super::scene_outline::SceneRow;
+use super::scene_outline::{GROUND, Outline, RowId, parent_id};
 use super::shown_hours::KeptHours;
 use super::{AreaSnapshot, shapes, warps};
 use crate::app::Editor;
@@ -99,6 +101,7 @@ pub struct SceneSource<'a> {
     pub by_sky: Arc<super::SkyMarks>,
     /// The times each module that shows only at times does.
     pub hours: Arc<HashMap<String, String>>,
+    gathered: Arc<Mutex<KeptGathered>>,
     read_only: Option<String>,
     can_paste: bool,
 }
@@ -111,6 +114,42 @@ pub struct SceneKept {
     problems: Option<KeptProblems>,
     pub(super) shares: KeptShares,
     pub(super) hours: KeptHours,
+    gathered: Arc<Mutex<KeptGathered>>,
+}
+
+/// What the rows that gather others tell of them, kept while all it was found from stays: a row may
+/// gather a whole scene, and is drawn every frame.
+#[derive(Default)]
+struct KeptGathered {
+    from: Option<GatheredFrom>,
+    rows: HashMap<String, Gathered>,
+}
+
+struct GatheredFrom {
+    made: u64,
+    flags: Arc<SceneFlags>,
+    problems: Arc<HashMap<String, String>>,
+    hours: Arc<HashMap<String, String>>,
+}
+
+/// What the nodes a fold or a storey gathers come to together.
+#[derive(Clone)]
+struct Gathered {
+    count: usize,
+    first: Option<String>,
+    hidden: ToggleState,
+    problem: Option<String>,
+    /// The times they show at, where all of them share those.
+    hours: Option<String>,
+}
+
+impl GatheredFrom {
+    fn is_of(&self, source: &SceneSource) -> bool {
+        self.made == source.snapshot.made
+            && Arc::ptr_eq(&self.flags, &source.snapshot.flags)
+            && Arc::ptr_eq(&self.problems, &source.problems)
+            && Arc::ptr_eq(&self.hours, &source.hours)
+    }
 }
 
 /// The rows of the scene `doc` reads, neighbours of one kind folded where `folds`.
@@ -197,6 +236,7 @@ impl<'a> SceneSource<'a> {
             problems: found,
             by_sky: Arc::default(),
             hours: Arc::default(),
+            gathered: kept.gathered.clone(),
             read_only: project.read_only.clone(),
             can_paste,
         };
@@ -243,10 +283,9 @@ impl<'a> SceneSource<'a> {
                     Some(true) => continue,
                     Some(false) => false,
                     None => {
-                        let all = self
-                            .outline
-                            .gathered(&folder)
-                            .all(|member| selected.contains(member));
+                        let mut all = true;
+                        self.outline
+                            .each_gathered(&folder, |member| all &= selected.contains(member));
                         whole.insert(folder.clone(), all);
                         all
                     }
@@ -285,7 +324,7 @@ impl<'a> SceneSource<'a> {
                 } else {
                     members.first()
                 };
-                end.cloned()
+                end.map(|end| end.name().into_owned())
                     .ok_or_else(|| "Nothing to drop beside".to_owned())
             }
             RowId::Ground | RowId::Patch(_) => Err(GROUND_STAYS.to_owned()),
@@ -341,7 +380,8 @@ impl<'a> SceneSource<'a> {
         let mut shown = HashSet::new();
         let mut hits = HashSet::new();
         let mut stack = self.all_children("");
-        while let Some(id) = stack.pop() {
+        while let Some(row) = stack.pop() {
+            let id = row.name().into_owned();
             stack.extend(self.all_children(&id));
             let named = !matches!(RowId::of(&id), RowId::Storey { .. } | RowId::Ground);
             if !named || !self.name_of(&id).to_lowercase().contains(&self.needle) {
@@ -359,17 +399,15 @@ impl<'a> SceneSource<'a> {
         Narrowed { from, shown, hits }
     }
 
-    fn all_children(&self, id: &str) -> Vec<String> {
+    fn all_children(&self, id: &str) -> Vec<SceneRow> {
         if id == GROUND {
-            return (self.ground.iter())
-                .map(|share| patch_id(&share.path))
-                .collect();
+            let shares = self.ground.iter();
+            return (shares.map(|share| SceneRow::Patch(share.path.as_str().into()))).collect();
         }
-        let ground = (id.is_empty() && !self.ground.is_empty()).then(|| GROUND.to_owned());
-        (self.outline.rows(id).unwrap_or_default().iter())
-            .cloned()
-            .chain(ground)
-            .collect()
+        let ground = (id.is_empty() && !self.ground.is_empty()).then_some(SceneRow::Ground);
+        let mut rows = self.outline.rows(id).unwrap_or_default();
+        rows.extend(ground);
+        rows
     }
 
     /// What the row `id` is called.
@@ -379,8 +417,8 @@ impl<'a> SceneSource<'a> {
                 .map(|node| self.node_name(node))
                 .unwrap_or_default(),
             RowId::Fold => {
-                let first = self.outline.rows(id).and_then(<[String]>::first);
-                first.map(|first| self.name_of(first)).unwrap_or_default()
+                let first = self.first_gathered(id);
+                first.map(|first| self.node_name(first)).unwrap_or_default()
             }
             RowId::Storey { storey, .. } => format!("Storey {}", storey.number()),
             RowId::Ground => "Ground".to_owned(),
@@ -435,50 +473,85 @@ impl<'a> SceneSource<'a> {
         )
     }
 
-    /// The eye of a row gathering `nodes`: closed when all of them are hidden.
-    fn eye<'n>(&self, nodes: impl Iterator<Item = &'n str>) -> Option<Eye> {
-        let mut flags = nodes.map(|node| self.snapshot.flags.row(node));
-        let first = flags.next()?;
-        let (all, own) = flags.fold((first.on(), first == Flag::Own), |(all, own), flag| {
-            (all && flag.on(), own || flag == Flag::Own)
-        });
-        let hidden = match (all, own) {
-            (false, _) => ToggleState::Off,
-            (true, true) => ToggleState::Own,
-            (true, false) => ToggleState::Inherited,
-        };
-        Some(Eye {
-            hidden,
-            disabled: self.read_only.is_some(),
-        })
+    /// The first node the row `id`, a fold or a storey, gathers.
+    fn first_gathered(&self, id: &str) -> Option<&SceneNode> {
+        self.snapshot.scene_node(&self.gathered(id).first?)
     }
 
-    /// The hours at the end of a row gathering `nodes`, when they all share them.
-    fn hours_of<'n>(&self, nodes: impl Iterator<Item = &'n str>) -> String {
-        let mut hours = nodes.map(|node| self.hours.get(node));
-        match hours.next() {
-            Some(Some(first)) if hours.all(|other| other == Some(first)) => first.clone(),
-            _ => String::new(),
+    fn gathered(&self, id: &str) -> Gathered {
+        let mut kept = self.gathered.lock().unwrap_or_else(PoisonError::into_inner);
+        if !kept.from.as_ref().is_some_and(|from| from.is_of(self)) {
+            kept.rows.clear();
+            kept.from = Some(GatheredFrom {
+                made: self.snapshot.made,
+                flags: self.snapshot.flags.clone(),
+                problems: self.problems.clone(),
+                hours: self.hours.clone(),
+            });
+        }
+        if let Some(gathered) = kept.rows.get(id) {
+            return gathered.clone();
+        }
+        let gathered = self.gather(id);
+        kept.rows.insert(id.to_owned(), gathered.clone());
+        gathered
+    }
+
+    fn gather(&self, id: &str) -> Gathered {
+        let mut count = 0;
+        let mut first = None;
+        let (mut all_hidden, mut own) = (true, false);
+        let mut problem: Option<&String> = None;
+        let mut shared: Option<Option<&String>> = None;
+        self.outline.each_gathered(id, |node| {
+            count += 1;
+            first.get_or_insert_with(|| node.to_owned());
+            let flag = self.snapshot.flags.row(node);
+            all_hidden &= flag.on();
+            own |= flag == Flag::Own;
+            problem = problem.or_else(|| self.problems.get(node));
+            let hours = self.hours.get(node);
+            shared = Some(match shared {
+                None => hours,
+                Some(before) => before.filter(|before| Some(*before) == hours),
+            });
+        });
+        Gathered {
+            count,
+            first,
+            hidden: match (all_hidden, own) {
+                (false, _) => ToggleState::Off,
+                (true, true) => ToggleState::Own,
+                (true, false) => ToggleState::Inherited,
+            },
+            problem: problem.cloned(),
+            hours: shared.flatten().cloned(),
         }
     }
 
     /// The row of the fold or the storey `id`, called `name`.
     fn gathered_row(&self, id: &str, name: String) -> TreeRow {
-        let nodes = self.outline.gathered(id);
-        let count = nodes.clone().count();
-        let eye = self.eye(nodes.clone());
+        let Gathered {
+            count,
+            hidden,
+            problem,
+            hours,
+            ..
+        } = self.gathered(id);
+        let eye = (count > 0).then_some(Eye {
+            hidden,
+            disabled: self.read_only.is_some(),
+        });
         TreeRow {
             folder: true,
             spoken: Some(format!("{name}, {count} inside")),
             matched: tree::matched(&name, &self.needle),
             name,
             count: Some(count),
-            detail: self.hours_of(nodes.clone()),
+            detail: hours.unwrap_or_default(),
             dim: eye.is_some_and(|eye| eye.hidden != ToggleState::Off),
             eye,
-            problem: nodes
-                .clone()
-                .find_map(|node| self.problems.get(node).cloned()),
+            problem,
             holds_selected: self.holding.contains(id),
             tip: self.read_only.clone(),
             ..TreeRow::default()
@@ -494,7 +567,7 @@ impl<'a> SceneSource<'a> {
             name = format!("{name} × {count}");
         }
         let flag = self.snapshot.flags.row(id);
-        let folder = self.is_folder(id);
+        let folder = SceneRow::named(id).is_some_and(|row| self.is_folder(&row));
         let mut row = TreeRow {
             folder,
             matched: tree::matched(&name, &self.needle),
@@ -817,6 +890,7 @@ impl<'a> SceneSource<'a> {
 
 impl TreeSource for SceneSource<'_> {
     type Action = SceneAction;
+    type Row = SceneRow;
 
     fn listing(&self) -> u64 {
         let mut hasher = std::hash::DefaultHasher::new();
@@ -828,10 +902,10 @@ impl TreeSource for SceneSource<'_> {
         hasher.finish()
     }
 
-    fn children(&self, id: &str) -> Vec<String> {
+    fn children(&self, id: &str) -> Vec<SceneRow> {
         let mut children = self.all_children(id);
         if let Some(narrowed) = &self.narrowed {
-            children.retain(|child| narrowed.shown.contains(child));
+            children.retain(|child| narrowed.shown.contains(&*child.name()));
         }
         children
     }
@@ -844,8 +918,8 @@ impl TreeSource for SceneSource<'_> {
         }
     }
 
-    fn is_folder(&self, id: &str) -> bool {
-        id == GROUND || self.outline.rows(id).is_some()
+    fn is_folder(&self, row: &SceneRow) -> bool {
+        *row == SceneRow::Ground || self.outline.is_folder(row)
     }
 
     fn row(&self, id: &str) -> TreeRow {
@@ -854,11 +928,10 @@ impl TreeSource for SceneSource<'_> {
                 .map(|node| self.node_row(pointer, node))
                 .unwrap_or_default(),
             RowId::Fold => {
-                let count = self.outline.gathered(id).count();
+                let count = self.gathered(id).count;
                 let mut row = self.gathered_row(id, format!("{} × {count}", self.name_of(id)));
-                row.icon = (self.outline.gathered(id).next())
-                    .and_then(|first| self.snapshot.scene_node(first))
-                    .and_then(|first| self.icon_of(first));
+                let first = self.first_gathered(id);
+                row.icon = first.and_then(|first| self.icon_of(first));
                 row
             }
             RowId::Storey { .. } => {

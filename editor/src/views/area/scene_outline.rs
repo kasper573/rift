@@ -2,7 +2,9 @@
 //! folded into a row, and each building opened into its storeys with what stands on them inside it.
 //! It moves nothing in the scene.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use engine::core::content::FolderReader;
 use engine::core::geometry::inside_outline;
@@ -13,6 +15,7 @@ use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::{AreaModule, GroupId, LifeKind};
 use engine::systems::build::{BuildingId, FloorId, WallId};
 use engine::systems::way::WayId;
+use ui::tree::RowKey;
 
 use super::{enclose, nodes, warps};
 use crate::doc::ops::{NodeMove, NodePath};
@@ -72,12 +75,81 @@ pub(crate) fn parent_id(pointer: &str) -> String {
         .map_or_else(String::new, |at| pointer[..at].to_owned())
 }
 
+/// A row of the scene list as it is listed: the group its nodes are written in and which of them it
+/// is of, so that listing a scene's rows spells out the pointer of none.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SceneRow {
+    Node {
+        holder: Arc<str>,
+        index: usize,
+    },
+    /// Neighbours of one kind, from the node `first` on.
+    Fold {
+        holder: Arc<str>,
+        first: usize,
+    },
+    /// A storey of the building at `index`.
+    Storey {
+        holder: Arc<str>,
+        index: usize,
+        storey: u8,
+    },
+    Ground,
+    Patch(Arc<str>),
+}
+
+impl RowKey for SceneRow {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Owned(match self {
+            SceneRow::Node { holder, index } => nodes::child(holder, *index),
+            SceneRow::Fold { holder, first } => format!("{}{FOLD}", nodes::child(holder, *first)),
+            SceneRow::Storey {
+                holder,
+                index,
+                storey,
+            } => format!("{}{STOREY}{storey}", nodes::child(holder, *index)),
+            SceneRow::Ground => return Cow::Borrowed(GROUND),
+            SceneRow::Patch(path) => patch_id(path),
+        })
+    }
+
+    fn named(name: &str) -> Option<SceneRow> {
+        let place = |pointer: &str| {
+            let (holder, index) = nodes::place_of(pointer)?;
+            Some((Arc::<str>::from(holder), index))
+        };
+        Some(match RowId::of(name) {
+            RowId::Ground => SceneRow::Ground,
+            RowId::Patch(path) => SceneRow::Patch(path.into()),
+            RowId::Fold => {
+                let (holder, first) = place(name.strip_suffix(FOLD)?)?;
+                SceneRow::Fold { holder, first }
+            }
+            RowId::Storey { building, storey } => {
+                let (holder, index) = place(building)?;
+                SceneRow::Storey {
+                    holder,
+                    index,
+                    storey: storey.0,
+                }
+            }
+            RowId::Node(pointer) => {
+                let (holder, index) = place(pointer)?;
+                SceneRow::Node { holder, index }
+            }
+        })
+    }
+}
+
 /// The rows of a scene, by the folder row holding them.
 #[derive(Clone, Default)]
 pub(crate) struct Outline {
-    lists: HashMap<String, Vec<String>>,
+    /// What each folder but a fold holds, the scene itself under none.
+    lists: HashMap<Option<SceneRow>, Vec<SceneRow>>,
+    /// How many neighbours each fold holds.
+    folds: HashMap<SceneRow, usize>,
     /// The folder of each row that isn't listed in the group it is written in.
-    parents: HashMap<String, String>,
+    parents: HashMap<SceneRow, SceneRow>,
 }
 
 impl Outline {
@@ -89,42 +161,88 @@ impl Outline {
     }
 
     /// The rows inside the row `folder`, none for a row that holds none.
-    pub(crate) fn rows(&self, folder: &str) -> Option<&[String]> {
-        self.lists.get(folder).map(Vec::as_slice)
+    pub(crate) fn rows(&self, folder: &str) -> Option<Vec<SceneRow>> {
+        let folder = SceneRow::named(folder);
+        let members = folder.as_ref().and_then(|fold| self.members(fold));
+        if let Some(members) = members {
+            return Some(members.collect());
+        }
+        self.lists.get(&folder).cloned()
+    }
+
+    pub(crate) fn is_folder(&self, row: &SceneRow) -> bool {
+        self.folds.contains_key(row) || self.lists.contains_key(&Some(row.clone()))
     }
 
     pub(crate) fn parent(&self, id: &str) -> String {
-        self.parents
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| parent_id(id))
+        let row = SceneRow::named(id);
+        let held = row.as_ref().and_then(|row| self.parents.get(row));
+        match (held, row) {
+            (Some(folder), _) => folder.name().into_owned(),
+            (None, Some(SceneRow::Node { holder, .. } | SceneRow::Fold { holder, .. })) => {
+                holder.as_ref().to_owned()
+            }
+            (None, Some(SceneRow::Storey { holder, index, .. })) => nodes::child(&holder, index),
+            _ => String::new(),
+        }
     }
 
     /// Every row holding rows, but the list itself.
-    pub(crate) fn folders(&self) -> impl Iterator<Item = &String> {
-        self.lists.keys().filter(|folder| !folder.is_empty())
+    pub(crate) fn folders(&self) -> impl Iterator<Item = String> {
+        let lists = self.lists.keys().flatten();
+        lists
+            .chain(self.folds.keys())
+            .map(|row| row.name().into_owned())
     }
 
-    /// The nodes the row `id`, a fold or a storey, gathers.
-    pub(crate) fn gathered<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a str> + Clone {
-        let rows = self.rows(id).unwrap_or_default();
-        rows.iter().flat_map(|row| {
-            let folded = match RowId::of(row) {
-                RowId::Fold => self.rows(row),
-                _ => None,
-            };
-            let row = std::slice::from_ref(row);
-            folded.unwrap_or(row).iter().map(String::as_str)
-        })
+    /// Goes through the nodes the row `id`, a fold or a storey, gathers, by their pointers: spelt out
+    /// one at a time, since a row may gather a whole scene.
+    pub(crate) fn each_gathered(&self, id: &str, mut each: impl FnMut(&str)) {
+        let mut spelt = String::new();
+        let mut node = |row: SceneRow| {
+            if let SceneRow::Node { holder, index } = row {
+                spelt.clear();
+                nodes::spell_child(&mut spelt, &holder, index);
+                each(&spelt);
+            }
+        };
+        let row = SceneRow::named(id);
+        if let Some(members) = row.as_ref().and_then(|fold| self.members(fold)) {
+            members.for_each(&mut node);
+            return;
+        }
+        for row in self.lists.get(&row).into_iter().flatten() {
+            match self.members(row) {
+                Some(members) => members.for_each(&mut node),
+                None => node(row.clone()),
+            }
+        }
     }
 
     /// The nodes the row `id` stands for: itself, or those it gathers.
     pub(crate) fn nodes_of(&self, id: &str) -> Vec<String> {
         match RowId::of(id) {
             RowId::Node(pointer) => vec![pointer.to_owned()],
-            RowId::Fold | RowId::Storey { .. } => self.gathered(id).map(str::to_owned).collect(),
+            RowId::Fold | RowId::Storey { .. } => {
+                let mut nodes = Vec::new();
+                self.each_gathered(id, |node| nodes.push(node.to_owned()));
+                nodes
+            }
             RowId::Ground | RowId::Patch(_) => Vec::new(),
         }
+    }
+
+    /// The nodes `row` holds, where it is a fold.
+    fn members<'r>(&self, row: &'r SceneRow) -> Option<impl Iterator<Item = SceneRow> + use<'r>> {
+        let count = *self.folds.get(row)?;
+        let SceneRow::Fold { holder, first } = row else {
+            return None;
+        };
+        let members = *first..*first + count;
+        Some(members.map(|index| SceneRow::Node {
+            holder: holder.clone(),
+            index,
+        }))
     }
 
     /// Brings the rows of the scene `was` to those of `now`, which an edit left with `changed`
@@ -175,10 +293,21 @@ impl Outline {
 
     /// Lets go of the rows of the group `folder` of `was`, but not of those of the groups in it.
     fn forget(&mut self, folder: &str, was: &SceneDoc) {
-        for row in self.lists.remove(folder).unwrap_or_default() {
+        let listed = self.lists.remove(&SceneRow::named(folder));
+        let mut rows = listed.unwrap_or_default();
+        while let Some(row) = rows.pop() {
             self.parents.remove(&row);
-            if !matches!(was.at(&row), Some(SceneNode::Group(_))) {
-                self.forget(&row, was);
+            if let Some(members) = self.members(&row) {
+                rows.extend(members);
+                self.folds.remove(&row);
+                continue;
+            }
+            let listed = self.lists.contains_key(&Some(row.clone()));
+            let id = listed.then(|| row.name().into_owned());
+            if let Some(id) = id
+                && !matches!(was.at(&id), Some(SceneNode::Group(_)))
+            {
+                self.forget(&id, was);
             }
         }
     }
@@ -206,7 +335,7 @@ impl Outline {
 
     /// The rows of the group `folder`, which holds `nodes`, but not those of the groups in it.
     fn list(&mut self, folder: &str, nodes: &[SceneNode], paths: &FolderReader, folds: bool) {
-        let pointer = |index: usize| nodes::child(folder, index);
+        let holder: Arc<str> = folder.into();
         let buildings: Vec<(usize, Vec<Rooms>)> = nodes
             .iter()
             .enumerate()
@@ -233,52 +362,62 @@ impl Outline {
             (0..homes.len()).filter(move |&index| homes[index] == home)
         };
         let listed: Vec<usize> = at_home(None).collect();
-        let rows = self.fill(folder, &listed, &alike, &pointer, folds);
-        self.lists.insert(folder.to_owned(), rows);
+        let rows = self.fill(&holder, &listed, &alike, folds);
+        self.lists.insert(SceneRow::named(folder), rows);
         for (building, storeys) in &buildings {
-            let house = pointer(*building);
-            let opened: Vec<String> = (0..storeys.len())
+            let opened: Vec<SceneRow> = (0..storeys.len())
                 .map(|storey| {
-                    let id = format!("{house}{STOREY}{storey}");
+                    let row = SceneRow::Storey {
+                        holder: holder.clone(),
+                        index: *building,
+                        storey: u8::try_from(storey).unwrap_or(u8::MAX),
+                    };
                     let standing: Vec<usize> = at_home(Some((*building, storey))).collect();
-                    let rows = self.fill(&id, &standing, &alike, &pointer, folds);
-                    for row in &rows {
-                        self.parents.insert(row.clone(), id.clone());
+                    let rows = self.fill(&holder, &standing, &alike, folds);
+                    for held in &rows {
+                        self.parents.insert(held.clone(), row.clone());
                     }
-                    self.parents.insert(id.clone(), house.clone());
-                    self.lists.insert(id.clone(), rows);
-                    id
+                    self.lists.insert(Some(row.clone()), rows);
+                    row
                 })
                 .collect();
-            self.lists.insert(house, opened);
+            let house = SceneRow::Node {
+                holder: holder.clone(),
+                index: *building,
+            };
+            self.lists.insert(Some(house), opened);
         }
     }
 
-    /// The rows the folder `list` shows of the nodes at `indices` of a group.
+    /// The rows a folder shows of the nodes at `indices` of the group at `holder`.
     fn fill(
         &mut self,
-        list: &str,
+        holder: &Arc<str>,
         indices: &[usize],
         alike: &[Option<Alike>],
-        pointer: &impl Fn(usize) -> String,
         folds: bool,
-    ) -> Vec<String> {
+    ) -> Vec<SceneRow> {
         let neighbours = |a: &usize, b: &usize| {
             folds && *b == *a + 1 && alike[*a].is_some() && alike[*a] == alike[*b]
+        };
+        let node = |&index: &usize| SceneRow::Node {
+            holder: holder.clone(),
+            index,
         };
         let mut rows = Vec::new();
         for run in indices.chunk_by(neighbours) {
             let [first, _, ..] = run else {
-                rows.extend(run.iter().map(|&index| pointer(index)));
+                rows.extend(run.iter().map(node));
                 continue;
             };
-            let fold = format!("{}{FOLD}", pointer(*first));
-            let members: Vec<String> = run.iter().map(|&index| pointer(index)).collect();
-            for member in &members {
-                self.parents.insert(member.clone(), fold.clone());
+            let fold = SceneRow::Fold {
+                holder: holder.clone(),
+                first: *first,
+            };
+            for member in run {
+                self.parents.insert(node(member), fold.clone());
             }
-            self.parents.insert(fold.clone(), list.to_owned());
-            self.lists.insert(fold.clone(), members);
+            self.folds.insert(fold.clone(), run.len());
             rows.push(fold);
         }
         rows

@@ -5,7 +5,10 @@
 //! below them, and scrolling a row into view. What a row shows is drawn by the caller. As a list,
 //! its folders are the headings of groups, and its rows may stand side by side as cards.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::{Arc, OnceLock};
 
 use egui::style::ScrollAnimation;
 use egui::{
@@ -16,34 +19,70 @@ use egui::{
 use crate::glyph::Mark;
 use crate::{ink, keys, theme};
 
+/// What a listed row stands for, by which its tree finds it: cheap to copy where a tree lists many
+/// rows, since listing them copies each. Whoever holds on to a row holds its name.
+pub trait RowKey: Clone + Eq + Hash {
+    fn name(&self) -> Cow<'_, str>;
+    /// The key whose name is `name`, none where no row goes by it.
+    fn named(name: &str) -> Option<Self>;
+}
+
+impl RowKey for String {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+
+    fn named(name: &str) -> Option<String> {
+        Some(name.to_owned())
+    }
+}
+
+impl RowKey for Arc<str> {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+
+    fn named(name: &str) -> Option<Arc<str>> {
+        Some(name.into())
+    }
+}
+
 /// A row as the tree lists it: what it stands for, how many folders deep it lies, and whether it
 /// is a folder and open.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeLine {
-    pub id: String,
+pub struct TreeLine<K = String> {
+    pub id: K,
     pub depth: usize,
     pub folder: bool,
     pub open: bool,
 }
 
 /// The lines a tree lists, in order, each found by its id at once.
-#[derive(Clone, Debug, Default)]
-pub struct TreeList {
-    lines: Vec<TreeLine>,
-    at: HashMap<String, usize>,
+#[derive(Clone, Debug)]
+pub struct TreeList<K = String> {
+    lines: Vec<TreeLine<K>>,
+    /// Where each line lies, worked out once something asks.
+    at: OnceLock<HashMap<K, usize>>,
 }
 
-impl TreeList {
-    pub fn new(lines: Vec<TreeLine>) -> TreeList {
-        let at = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| (line.id.clone(), index))
-            .collect();
-        TreeList { lines, at }
+impl<K> Default for TreeList<K> {
+    fn default() -> TreeList<K> {
+        TreeList {
+            lines: Vec::new(),
+            at: OnceLock::new(),
+        }
+    }
+}
+
+impl<K: RowKey> TreeList<K> {
+    pub fn new(lines: Vec<TreeLine<K>>) -> TreeList<K> {
+        TreeList {
+            lines,
+            at: OnceLock::new(),
+        }
     }
 
-    pub fn lines(&self) -> &[TreeLine] {
+    pub fn lines(&self) -> &[TreeLine<K>] {
         &self.lines
     }
 
@@ -57,15 +96,21 @@ impl TreeList {
 
     /// Where the line of `id` lies among the lines.
     pub fn index_of(&self, id: &str) -> Option<usize> {
-        self.at.get(id).copied()
+        let at = self.at.get_or_init(|| {
+            let lines = self.lines.iter().enumerate();
+            lines
+                .map(|(index, line)| (line.id.clone(), index))
+                .collect()
+        });
+        at.get(&K::named(id)?).copied()
     }
 
-    pub fn get(&self, id: &str) -> Option<&TreeLine> {
+    pub fn get(&self, id: &str) -> Option<&TreeLine<K>> {
         self.index_of(id).map(|index| &self.lines[index])
     }
 
     /// The folder line `id` lies in, the nearest line above it one folder shallower.
-    pub fn parent_of(&self, id: &str) -> Option<&TreeLine> {
+    pub fn parent_of(&self, id: &str) -> Option<&TreeLine<K>> {
         let index = self.index_of(id)?;
         let depth = self.lines[index].depth.checked_sub(1)?;
         self.lines[..index]
@@ -185,10 +230,9 @@ pub struct TreeOutput {
 
 /// A tree over `list`, drawn by row: each `height` tall, a folder's rows deeper by `indent`, and
 /// below the rows `room` more rows' worth of empty room, whose menu is the tree's own.
-#[derive(Clone, Copy)]
-pub struct VirtualTree<'a> {
+pub struct VirtualTree<'a, K = String> {
     id: Id,
-    list: &'a TreeList,
+    list: &'a TreeList<K>,
     height: f32,
     indent: f32,
     room: usize,
@@ -212,8 +256,16 @@ pub struct ListCards {
     pub height: f32,
 }
 
-impl<'a> VirtualTree<'a> {
-    pub fn new(id: Id, list: &'a TreeList) -> VirtualTree<'a> {
+impl<K> Clone for VirtualTree<'_, K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K> Copy for VirtualTree<'_, K> {}
+
+impl<'a, K: RowKey> VirtualTree<'a, K> {
+    pub fn new(id: Id, list: &'a TreeList<K>) -> VirtualTree<'a, K> {
         VirtualTree {
             id,
             list,
@@ -253,7 +305,7 @@ impl<'a> VirtualTree<'a> {
     }
 
     /// Where the room `line`'s row gives what it shows starts, from the row's left edge.
-    pub fn content_left(&self, line: &TreeLine) -> f32 {
+    pub fn content_left(&self, line: &TreeLine<K>) -> f32 {
         match self.list_look {
             Some(look) if !line.folder => look.inset,
             _ => line.depth as f32 * self.indent + CARET,
@@ -266,7 +318,7 @@ impl<'a> VirtualTree<'a> {
         self,
         ui: &mut Ui,
         state: &mut TreeState,
-        mut row: impl FnMut(&mut Ui, &TreeLine),
+        mut row: impl FnMut(&mut Ui, &TreeLine<K>),
         mut menu: impl FnMut(&mut Ui, &[String]),
     ) -> TreeOutput {
         let VirtualTree {
@@ -338,19 +390,16 @@ impl<'a> VirtualTree<'a> {
                     let seen = ui.clip_rect();
                     for index in places.within(view.y_range()) {
                         let line = &list.lines()[index];
+                        let name = line.id.name();
                         let rect = places.rect(index, width).translate(origin.to_vec2());
-                        let response = ui.interact(
-                            rect,
-                            id.with(("row", &line.id)),
-                            Sense::CLICK | Sense::DRAG,
-                        );
+                        let response =
+                            ui.interact(rect, id.with(("row", &*name)), Sense::CLICK | Sense::DRAG);
                         let hovered =
                             hover.is_some_and(|at| rect.contains(at) && seen.contains(at));
                         let look = RowLook {
-                            selected: state.selected.contains(&line.id),
+                            selected: holds(&state.selected, &name),
                             hovered: hovered && state.drag.is_none(),
-                            cursor: out.focused
-                                && state.cursor.as_deref() == Some(line.id.as_str()),
+                            cursor: out.focused && state.cursor.as_deref() == Some(&*name),
                             barred: list_look.is_some(),
                         };
                         paint_row(ui, rect, look);
@@ -365,9 +414,9 @@ impl<'a> VirtualTree<'a> {
                                 .layout(Layout::left_to_right(Align::Center)),
                         );
                         row(&mut inside, line);
-                        let toggled = line.folder && caret_ui(ui, id, line, caret);
+                        let toggled = line.folder && caret_ui(ui, id, (&name, line.open), caret);
                         if toggled {
-                            out.opened.push((line.id.clone(), !line.open));
+                            out.opened.push((name.to_string(), !line.open));
                         } else {
                             let folds = line.folder && !caret_folds;
                             pressed(ui, id, &places, state, (line, folds), &response, &mut out);
@@ -375,7 +424,7 @@ impl<'a> VirtualTree<'a> {
                         if state
                             .key_menu
                             .as_ref()
-                            .is_some_and(|asked| asked.row == line.id)
+                            .is_some_and(|asked| asked.row == *name)
                         {
                             key_menu(ui, id, state, &response, &mut menu);
                         } else {
@@ -383,9 +432,9 @@ impl<'a> VirtualTree<'a> {
                             give_back_keys(ui, id, opened.is_some());
                         }
                         if hovered {
-                            out.hovered = Some(line.id.clone());
+                            out.hovered = Some(name.to_string());
                         }
-                        out.rows.push((line.id.clone(), rect));
+                        out.rows.push((name.into_owned(), rect));
                     }
                     let below = Rect::from_min_max(
                         origin + Vec2::new(0.0, under),
@@ -417,8 +466,8 @@ fn give_back_keys(ui: &Ui, id: Id, opened: bool) {
 
 /// Where a tree's lines stand in the room it scrolls: a row each, or as a list's cards, side by
 /// side under the heading of their group.
-struct Places<'a> {
-    list: &'a TreeList,
+struct Places<'a, K> {
+    list: &'a TreeList<K>,
     height: f32,
     cards: Option<CardPlaces>,
 }
@@ -435,8 +484,8 @@ struct CardRow {
     lines: std::ops::Range<usize>,
 }
 
-impl<'a> Places<'a> {
-    fn of(list: &'a TreeList, height: f32, cards: Option<ListCards>) -> Places<'a> {
+impl<'a, K: RowKey> Places<'a, K> {
+    fn of(list: &'a TreeList<K>, height: f32, cards: Option<ListCards>) -> Places<'a, K> {
         let cards = cards.map(|cards| {
             let mut rows: Vec<CardRow> = Vec::new();
             let mut row_of = Vec::with_capacity(list.len());
@@ -534,6 +583,10 @@ impl<'a> Places<'a> {
     }
 }
 
+fn holds(rows: &[String], name: &str) -> bool {
+    rows.iter().any(|row| row == name)
+}
+
 /// The room a folder's caret takes, left of what the row shows.
 const CARET: f32 = 16.0;
 const BAR: f32 = 3.0;
@@ -562,9 +615,9 @@ fn paint_row(ui: &Ui, rect: Rect, look: RowLook) {
 }
 
 /// Draws a folder's caret: whether it was clicked.
-fn caret_ui(ui: &mut Ui, id: Id, line: &TreeLine, caret: Rect) -> bool {
-    let response = ui.interact(caret, id.with(("caret", &line.id)), Sense::CLICK);
-    let mark = if line.open {
+fn caret_ui(ui: &mut Ui, id: Id, (name, open): (&str, bool), caret: Rect) -> bool {
+    let response = ui.interact(caret, id.with(("caret", name)), Sense::CLICK);
+    let mark = if open {
         Mark::CaretDown
     } else {
         Mark::CaretRight
@@ -586,16 +639,18 @@ fn caret_ui(ui: &mut Ui, id: Id, line: &TreeLine, caret: Rect) -> bool {
 /// the range from the anchor with shift; a plain click on a row that `folds` opens or closes it;
 /// a double click activates; a right click on a row not selected selects it alone; a drag starts
 /// dragging the selection, or the row alone when it isn't selected.
-fn pressed(
+fn pressed<K: RowKey>(
     ui: &Ui,
     id: Id,
-    places: &Places,
+    places: &Places<K>,
     state: &mut TreeState,
-    (line, folds): (&TreeLine, bool),
+    (line, folds): (&TreeLine<K>, bool),
     response: &Response,
     out: &mut TreeOutput,
 ) {
     let list = places.list;
+    let name = line.id.name();
+    let row = || name.to_string();
     let modifiers = ui.input(|input| input.modifiers);
     let pressed = response.clicked()
         || response.secondary_clicked()
@@ -605,7 +660,7 @@ fn pressed(
         ui.memory_mut(|memory| memory.request_focus(id));
     }
     if response.middle_clicked() && !line.folder {
-        out.apart = vec![line.id.clone()];
+        out.apart = vec![row()];
         return;
     }
     if response.double_clicked() {
@@ -613,22 +668,22 @@ fn pressed(
         return;
     }
     if response.clicked() {
-        let picked = picked(list, state, &line.id, modifiers);
+        let picked = picked(list, state, &name, modifiers);
         if modifiers.is_none() {
             if folds {
-                out.opened.push((line.id.clone(), !line.open));
+                out.opened.push((row(), !line.open));
             } else if !line.folder {
-                out.clicked = Some(line.id.clone());
+                out.clicked = Some(row());
             }
         }
-        changed(state, picked, &line.id, !modifiers.shift, out);
+        changed(state, picked, &name, !modifiers.shift, out);
     }
-    if response.secondary_clicked() && !state.selected.contains(&line.id) {
-        changed(state, vec![line.id.clone()], &line.id, true, out);
+    if response.secondary_clicked() && !holds(&state.selected, &name) {
+        changed(state, vec![row()], &name, true, out);
     }
     if response.drag_started() {
-        if !state.selected.contains(&line.id) {
-            changed(state, vec![line.id.clone()], &line.id, true, out);
+        if !holds(&state.selected, &name) {
+            changed(state, vec![row()], &name, true, out);
         }
         state.drag = Some(Drag {
             rows: state.selected.clone(),
@@ -639,7 +694,12 @@ fn pressed(
 }
 
 /// What a click on `id` with `modifiers` selects.
-fn picked(list: &TreeList, state: &TreeState, id: &str, modifiers: Modifiers) -> Vec<String> {
+fn picked<K: RowKey>(
+    list: &TreeList<K>,
+    state: &TreeState,
+    id: &str,
+    modifiers: Modifiers,
+) -> Vec<String> {
     if modifiers.shift
         && let Some(from) = state.anchor.as_deref().and_then(|from| list.index_of(from))
         && let Some(to) = list.index_of(id)
@@ -647,7 +707,7 @@ fn picked(list: &TreeList, state: &TreeState, id: &str, modifiers: Modifiers) ->
         let (low, high) = (from.min(to), from.max(to));
         return list.lines()[low..=high]
             .iter()
-            .map(|line| line.id.clone())
+            .map(|line| line.id.name().into_owned())
             .collect();
     }
     if modifiers.command {
@@ -689,8 +749,15 @@ fn changed(
 /// row the keys stand on or take it out; in a list, cancelling goes from several marked back to
 /// one, as clicking it does; shift and F10 open the menu of what is marked; confirming
 /// activates the selection, beside what is open with the command key.
-fn keys_ui(ui: &Ui, places: &Places, listed: bool, state: &mut TreeState, out: &mut TreeOutput) {
+fn keys_ui<K: RowKey>(
+    ui: &Ui,
+    places: &Places<K>,
+    listed: bool,
+    state: &mut TreeState,
+    out: &mut TreeOutput,
+) {
     let list = places.list;
+    let named = |line: &TreeLine<K>| line.id.name().into_owned();
     let pressed: Vec<(Key, Modifiers)> = ui.input(|input| {
         input
             .events
@@ -731,11 +798,11 @@ fn keys_ui(ui: &Ui, places: &Places, listed: bool, state: &mut TreeState, out: &
             Key::ArrowLeft => beside(-1).or_else(|| {
                 let line = &list.lines()[at?];
                 if line.folder && line.open {
-                    out.opened.push((line.id.clone(), false));
+                    out.opened.push((named(line), false));
                     None
                 } else {
-                    list.parent_of(&line.id)
-                        .and_then(|parent| list.index_of(&parent.id))
+                    list.parent_of(&line.id.name())
+                        .and_then(|parent| list.index_of(&parent.id.name()))
                 }
             }),
             Key::ArrowRight => beside(1).or_else(|| {
@@ -743,7 +810,7 @@ fn keys_ui(ui: &Ui, places: &Places, listed: bool, state: &mut TreeState, out: &
                 let line = &list.lines()[at];
                 match (line.folder, line.open) {
                     (true, false) => {
-                        out.opened.push((line.id.clone(), true));
+                        out.opened.push((named(line), true));
                         None
                     }
                     (true, true) => list
@@ -758,7 +825,7 @@ fn keys_ui(ui: &Ui, places: &Places, listed: bool, state: &mut TreeState, out: &
                 // What the page does with the same key is not asked for too.
                 ui.input_mut(|input| input.consume_key(Modifiers::SHIFT, Key::F10));
                 if let Some(at) = at {
-                    let row = list.lines()[at].id.clone();
+                    let row = named(&list.lines()[at]);
                     if !state.selected.contains(&row) {
                         changed(state, vec![row.clone()], &row, true, out);
                     }
@@ -772,7 +839,7 @@ fn keys_ui(ui: &Ui, places: &Places, listed: bool, state: &mut TreeState, out: &
             }
             Key::Space if modifiers.command => {
                 if let Some(at) = at {
-                    let id = list.lines()[at].id.clone();
+                    let id = named(&list.lines()[at]);
                     let marked = picked(list, state, &id, Modifiers::COMMAND);
                     changed(state, marked, &id, true, out);
                 }
@@ -806,18 +873,19 @@ fn keys_ui(ui: &Ui, places: &Places, listed: bool, state: &mut TreeState, out: &
         let Some(line) = to.and_then(|to| list.lines().get(to)) else {
             continue;
         };
+        let row = named(line);
         if modifiers.shift {
-            let mut range = picked(list, state, &line.id, Modifiers::SHIFT);
+            let mut range = picked(list, state, &row, Modifiers::SHIFT);
             if listed && range.len() > 1 {
                 range.retain(|id| list.get(id).is_some_and(|line| !line.folder));
             }
-            changed(state, range, &line.id, false, out);
+            changed(state, range, &row, false, out);
         } else if modifiers.command {
-            state.cursor = Some(line.id.clone());
+            state.cursor = Some(row.clone());
         } else {
-            changed(state, vec![line.id.clone()], &line.id, true, out);
+            changed(state, vec![row.clone()], &row, true, out);
         }
-        state.scroll_to = Some((line.id.clone(), None));
+        state.scroll_to = Some((row, None));
     }
 }
 
@@ -865,7 +933,7 @@ fn key_menu(
 
 /// Follows a drag: where the rows would land under the pointer, a closed folder opening once the
 /// drag rests on it, and the drop once the pointer lets go; cancelling calls the drag off.
-fn dragged(ui: &Ui, list: &TreeList, state: &mut TreeState, out: &mut TreeOutput) {
+fn dragged<K: RowKey>(ui: &Ui, list: &TreeList<K>, state: &mut TreeState, out: &mut TreeOutput) {
     let Some(drag) = state.drag.as_mut() else {
         return;
     };
@@ -916,7 +984,7 @@ fn dragged(ui: &Ui, list: &TreeList, state: &mut TreeState, out: &mut TreeOutput
 /// Where rows dropped at `pointer` land: before a row in its top quarter (half, for a row that
 /// isn't a folder), after it in its bottom one, into a folder between, and below every row in the
 /// room past them.
-fn spot_at(list: &TreeList, rows: &[(String, Rect)], pointer: Pos2) -> DropSpot {
+fn spot_at<K: RowKey>(list: &TreeList<K>, rows: &[(String, Rect)], pointer: Pos2) -> DropSpot {
     let Some((id, rect)) = rows
         .iter()
         .find(|(_, rect)| rect.y_range().contains(pointer.y) && rect.x_range().contains(pointer.x))

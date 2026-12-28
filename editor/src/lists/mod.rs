@@ -360,7 +360,7 @@ pub struct ListPanel {
 }
 
 struct ListState {
-    tree: TreeState,
+    tree: TreeState<Arc<str>>,
     folded: BTreeSet<String>,
     /// Folders made in the list to group things in, listed while they hold nothing yet.
     made_groups: BTreeSet<String>,
@@ -711,7 +711,7 @@ pub fn listed(editor: &mut Editor, group: &str) -> Vec<(String, TreeRow)> {
         .into_iter()
         .map(|id| {
             let row = rows.row(&id);
-            (id, row)
+            (id.to_string(), row)
         })
         .collect()
 }

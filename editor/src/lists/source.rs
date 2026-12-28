@@ -55,7 +55,7 @@ pub(super) struct Listing {
     from: u64,
     /// What stands in each group, in order; the groups themselves, and what stands in none, under
     /// [`TOP`].
-    rows: HashMap<String, Vec<String>>,
+    rows: HashMap<String, Vec<Arc<str>>>,
     /// How many things each group shows: all it holds, or what the filter leaves of them.
     held: HashMap<String, usize>,
     titles: HashMap<String, String>,
@@ -193,22 +193,22 @@ impl<'a> ListRows<'a> {
     pub(super) fn first(&self) -> Option<String> {
         self.with_listing(|listing| {
             let top = listing.rows.get(TOP)?;
-            top.iter().find_map(|id| match listing.rows.get(id) {
-                Some(held) => held.first().cloned(),
-                None => Some(id.clone()),
-            })
+            let first = top.iter().find_map(|id| match listing.rows.get(&**id) {
+                Some(held) => held.first(),
+                None => Some(id),
+            });
+            first.map(|id| id.to_string())
         })
     }
 
     pub(super) fn things(&self) -> Vec<String> {
         self.with_listing(|listing| {
-            let top = listing.rows.get(TOP).cloned().unwrap_or_default();
-            top.into_iter()
-                .flat_map(|id| match listing.rows.get(&id) {
-                    Some(held) => held.clone(),
-                    None => vec![id],
-                })
-                .collect()
+            let top = listing.rows.get(TOP).into_iter().flatten();
+            let things = top.flat_map(|id| match listing.rows.get(&**id) {
+                Some(held) => held.as_slice(),
+                None => std::slice::from_ref(id),
+            });
+            things.map(|id| id.to_string()).collect()
         })
     }
 
@@ -249,12 +249,12 @@ impl<'a> ListRows<'a> {
         if !self.list.is_fixed() {
             kept.sort_by(|(a, first), (b, second)| (a, first).cmp(&(b, second)));
         }
-        let mut rows: HashMap<String, Vec<String>> = HashMap::new();
+        let mut rows: HashMap<String, Vec<Arc<str>>> = HashMap::new();
         for (_, path) in kept {
             let folder = Some(parent_of(&path)).filter(|folder| held.contains_key(*folder));
             rows.entry(folder.unwrap_or_default().to_owned())
                 .or_default()
-                .push(path);
+                .push(path.into());
         }
         if self.narrowed() {
             for (group, count) in &mut held {
@@ -271,7 +271,8 @@ impl<'a> ListRows<'a> {
         for group in &groups {
             rows.entry(group.clone()).or_default();
         }
-        rows.entry(TOP.to_owned()).or_default().append(&mut groups);
+        let groups = groups.into_iter().map(Arc::from);
+        rows.entry(TOP.to_owned()).or_default().extend(groups);
         Listing {
             from: self.listed,
             rows,
@@ -286,6 +287,11 @@ impl<'a> ListRows<'a> {
         name.contains(&self.needle)
             && (!self.only_unused || unused.row(path).is_some() || unused.has_asset(path))
             && (self.only.as_ref()).is_none_or(|only| only.contains(path))
+    }
+
+    /// Whether the row `id` is one of a group.
+    fn is_group(&self, id: &str) -> bool {
+        self.with_listing(|listing| listing.held.contains_key(id))
     }
 
     /// What the row of `id` is called: the name players read, or its file's.
@@ -468,7 +474,7 @@ impl<'a> ListRows<'a> {
         {
             picked = Some(ListAction::Copy(paths.to_vec()));
         }
-        let groups = paths.iter().any(|path| self.is_folder(path));
+        let groups = paths.iter().any(|path| self.is_group(path));
         let duplicate = ui.add_enabled(
             !groups,
             widgets::shortcut_button(
@@ -521,6 +527,7 @@ fn with_article(one: &str) -> String {
 
 impl TreeSource for ListRows<'_> {
     type Action = ListAction;
+    type Row = Arc<str>;
 
     fn look(&self) -> TreeLook {
         self.look
@@ -530,24 +537,24 @@ impl TreeSource for ListRows<'_> {
         self.listed
     }
 
-    fn children(&self, id: &str) -> Vec<String> {
+    fn children(&self, id: &str) -> Vec<Arc<str>> {
         self.with_listing(|listing| listing.rows.get(id).cloned().unwrap_or_default())
     }
 
     fn parent(&self, id: &str) -> String {
-        if self.is_folder(id) {
+        if self.is_group(id) {
             return String::new();
         }
         let folder = parent_of(id);
-        if self.is_folder(folder) {
+        if self.is_group(folder) {
             folder.to_owned()
         } else {
             String::new()
         }
     }
 
-    fn is_folder(&self, id: &str) -> bool {
-        self.with_listing(|listing| listing.held.contains_key(id))
+    fn is_folder(&self, id: &Arc<str>) -> bool {
+        self.is_group(id)
     }
 
     fn row(&self, id: &str) -> TreeRow {
@@ -616,7 +623,7 @@ impl TreeSource for ListRows<'_> {
     fn menu(&self, ui: &mut Ui, ids: &[String]) -> Option<ListAction> {
         let picked = match ids {
             [] => self.list_menu(ui),
-            [one] if self.is_folder(one) => self.group_menu(ui, one),
+            [one] if self.is_group(one) => self.group_menu(ui, one),
             [one] if self.list.is_fixed() => [
                 ("Open", EditorKey::Confirm, ThingAction::Open),
                 (
@@ -654,7 +661,7 @@ impl TreeSource for ListRows<'_> {
         }
         let loose = self.with_listing(|listing| {
             (listing.rows.get(TOP).into_iter().flatten())
-                .any(|id| !listing.held.contains_key(id) && parent_of(id).is_empty())
+                .any(|id| !listing.held.contains_key(&**id) && parent_of(id).is_empty())
         });
         if drop.folder.is_empty() && !loose {
             return Err("drop it on a group".to_owned());
@@ -667,7 +674,7 @@ impl TreeSource for ListRows<'_> {
             .collect();
         let what = match moving.as_slice() {
             [] => return Err(format!("already in {into}")),
-            [one] if self.is_folder(one) => group_name(&self.index, self.list, one),
+            [one] if self.is_group(one) => group_name(&self.index, self.list, one),
             [one] => self.name(one),
             many => format!("{} things", many.len()),
         };
@@ -679,7 +686,7 @@ impl TreeSource for ListRows<'_> {
             return None;
         };
         let rows = self.rows_kept().filter(|rows| rows == table)?;
-        if self.is_folder(id) {
+        if self.is_group(id) {
             return None;
         }
         let row = rules::path_of(rows, key);

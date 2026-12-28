@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use engine::core::content::{
@@ -420,10 +421,15 @@ pub(crate) fn place_of(pointer: &str) -> Option<(&str, usize)> {
 
 /// The pointer of the node at `index` in `folder`, `""` for the top level.
 pub(crate) fn child(folder: &str, index: usize) -> String {
-    match folder {
-        "" => format!("/{index}"),
-        folder => format!("{folder}/children/{index}"),
-    }
+    let mut spelt = String::new();
+    spell_child(&mut spelt, folder, index);
+    spelt
+}
+
+/// Adds to `spelt` the pointer of the node at `index` in `folder`, `""` for the top level.
+pub(crate) fn spell_child(spelt: &mut String, folder: &str, index: usize) {
+    let within = if folder.is_empty() { "" } else { "/children" };
+    let _ = write!(spelt, "{folder}{within}/{index}");
 }
 
 /// The nodes of `folder`, `""` for the top level.

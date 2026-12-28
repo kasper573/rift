@@ -14,7 +14,9 @@ use ui::egui::{
 };
 use ui::face::TextRole;
 use ui::glyph::Mark;
-use ui::tree::{self as rows, DropSpot, ListCards, ListLook, TreeLine, TreeList, VirtualTree};
+use ui::tree::{
+    self as rows, DropSpot, ListCards, ListLook, RowKey, TreeLine, TreeList, VirtualTree,
+};
 
 use crate::icons::{self, IconTone, KindIcon, PictureTexture};
 use crate::keymap::EditorKey;
@@ -25,6 +27,7 @@ use crate::shown::{self, ShownRow, ShownTree};
 /// it; the tree brings the behaviour, the keys and the looks once.
 pub trait TreeSource {
     type Action;
+    type Row: RowKey;
     fn look(&self) -> TreeLook {
         TreeLook::Rows
     }
@@ -32,10 +35,10 @@ pub trait TreeSource {
     /// answer the same, so the tree keeps its rows rather than walk the source again.
     fn listing(&self) -> u64;
     /// The rows inside the folder `id` as they are shown, in order; the top of the tree is "".
-    fn children(&self, id: &str) -> Vec<String>;
+    fn children(&self, id: &str) -> Vec<Self::Row>;
     /// The folder holding `id`, "" at the top.
     fn parent(&self, id: &str) -> String;
-    fn is_folder(&self, id: &str) -> bool;
+    fn is_folder(&self, id: &Self::Row) -> bool;
     fn row(&self, id: &str) -> TreeRow;
     /// The menu on `ids`, or on empty space when there are none; the action picked.
     fn menu(&self, ui: &mut Ui, ids: &[String]) -> Option<Self::Action>;
@@ -161,8 +164,7 @@ pub enum DropAt {
 
 /// A tree's own state between frames: what is selected and open, the rows it lists, and what it
 /// was asked to do.
-#[derive(Default)]
-pub struct TreeState {
+pub struct TreeState<Row> {
     rows: rows::TreeState,
     /// The folders closed while the rows are narrowed, as narrowing opens every folder on what it
     /// holds; kept apart so a search never closes a folder.
@@ -172,7 +174,7 @@ pub struct TreeState {
     reveal: Option<Reveal>,
     renaming: Option<Renaming>,
     flash: Option<(String, f64)>,
-    listed: Option<Listed>,
+    listed: Option<Listed<Row>>,
 }
 
 /// A row to reveal. A row asked for before the source lists it, as one just renamed, is waited
@@ -190,15 +192,29 @@ struct Renaming {
 }
 
 /// The rows a tree lists, and what they were found from.
-struct Listed {
+struct Listed<Row> {
     listing: u64,
     narrowed: bool,
     open: BTreeSet<String>,
     narrowed_closed: HashSet<String>,
-    list: TreeList,
+    list: TreeList<Row>,
 }
 
-impl TreeState {
+impl<Row> Default for TreeState<Row> {
+    fn default() -> TreeState<Row> {
+        TreeState {
+            rows: rows::TreeState::default(),
+            narrowed_closed: HashSet::new(),
+            asked_open: Vec::new(),
+            reveal: None,
+            renaming: None,
+            flash: None,
+            listed: None,
+        }
+    }
+}
+
+impl<Row: RowKey> TreeState<Row> {
     pub fn selected(&self) -> &[String] {
         self.rows.selected()
     }
@@ -288,7 +304,7 @@ pub fn show<S: TreeSource>(
     ui: &mut Ui,
     name: &'static str,
     id: Id,
-    state: &mut TreeState,
+    state: &mut TreeState<S::Row>,
     source: &S,
     open: &mut BTreeSet<String>,
 ) -> (TreeResponse<S::Action>, bool) {
@@ -581,9 +597,9 @@ fn set_open(
 }
 
 /// The rows `source` lists, each folder open by `is_open` followed by what it holds.
-fn lines_of<S: TreeSource>(source: &S, is_open: &dyn Fn(&str) -> bool) -> TreeList {
+fn lines_of<S: TreeSource>(source: &S, is_open: &dyn Fn(&str) -> bool) -> TreeList<S::Row> {
     let mut lines = Vec::new();
-    let mut pending: Vec<(String, usize)> = source
+    let mut pending: Vec<(S::Row, usize)> = source
         .children("")
         .into_iter()
         .rev()
@@ -591,11 +607,11 @@ fn lines_of<S: TreeSource>(source: &S, is_open: &dyn Fn(&str) -> bool) -> TreeLi
         .collect();
     while let Some((id, depth)) = pending.pop() {
         let folder = source.is_folder(&id);
-        let open = folder && is_open(&id);
+        let open = folder && is_open(&id.name());
         if open {
             pending.extend(
                 source
-                    .children(&id)
+                    .children(&id.name())
                     .into_iter()
                     .rev()
                     .map(|child| (child, depth + 1)),
@@ -648,22 +664,23 @@ fn row_ui<S: TreeSource>(
     ui: &mut Ui,
     cx: &mut RowsCx,
     source: &S,
-    line: &TreeLine,
+    line: &TreeLine<S::Row>,
     look: TreeLook,
 ) {
-    let row = source.row(&line.id);
+    let id = &*line.id.name();
+    let row = source.row(id);
     match look {
         TreeLook::Rows => {}
-        TreeLook::List { .. } if line.folder => return heading_ui(ui, cx, line, &row),
+        TreeLook::List { .. } if line.folder => return heading_ui(ui, cx, (id, line.open), &row),
         TreeLook::List {
             columns: Some(_), ..
-        } => return card_ui(ui, cx, line, &row),
+        } => return card_ui(ui, cx, id, &row),
         TreeLook::List { columns: None, .. } => {
             let size = Vec2::new(LIST_PICTURE, ui.available_height());
             let (picture, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             paint_picture(ui, picture, LIST_PICTURE, &row);
             ui.add_space(4.0);
-            row_label(ui, cx, &line.id, &row, NameInk::list(&row));
+            row_label(ui, cx, id, &row, NameInk::list(&row));
             return;
         }
     }
@@ -678,22 +695,22 @@ fn row_ui<S: TreeSource>(
         UiBuilder::new()
             .max_rect(rest)
             .layout(Layout::left_to_right(Align::Center)),
-        |ui| row_label(ui, cx, &line.id, &row, NameInk::tree(&row, line.open)),
+        |ui| row_label(ui, cx, id, &row, NameInk::tree(&row, line.open)),
     );
 }
 
 /// A group's heading in a list: its name in small capitals, and at the right how many it holds.
-fn heading_ui(ui: &mut Ui, cx: &mut RowsCx, line: &TreeLine, row: &TreeRow) {
+fn heading_ui(ui: &mut Ui, cx: &mut RowsCx, (id, open): (&str, bool), row: &TreeRow) {
     let ink = NameInk {
         role: TextRole::Section,
         color: ink::RUBRIC,
-        inside: !line.open,
+        inside: !open,
     };
-    row_label(ui, cx, &line.id, row, ink);
+    row_label(ui, cx, id, row, ink);
 }
 
 /// A thing of a list as a card: its picture over its name.
-fn card_ui(ui: &mut Ui, cx: &mut RowsCx, line: &TreeLine, row: &TreeRow) {
+fn card_ui(ui: &mut Ui, cx: &mut RowsCx, id: &str, row: &TreeRow) {
     let room = ui.max_rect();
     let left = room.left() - LIST_INSET;
     let picture = Rect::from_min_max(
@@ -709,7 +726,7 @@ fn card_ui(ui: &mut Ui, cx: &mut RowsCx, line: &TreeLine, row: &TreeRow) {
         UiBuilder::new()
             .max_rect(name)
             .layout(Layout::left_to_right(Align::Center)),
-        |ui| row_label(ui, cx, &line.id, row, NameInk::list(row)),
+        |ui| row_label(ui, cx, id, row, NameInk::list(row)),
     );
 }
 
