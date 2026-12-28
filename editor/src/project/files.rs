@@ -13,7 +13,7 @@ use engine::core::content::{
     SETTINGS_FILE, entries_in, table_of,
 };
 use engine::core::par;
-use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::core::work::{Work, WorkStep};
 use engine::systems::registry;
 use imbl::ordmap::DiffItem;
 use imbl::{OrdMap, OrdSet};
@@ -21,6 +21,8 @@ use quick_cache::sync::Cache;
 use quick_cache::{Options, OptionsBuilder, Weighter};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use crate::pools::PooledWork;
 
 pub use super::index::FolderIndex;
 
@@ -500,7 +502,7 @@ impl ProjectFiles {
             .insert(stamp)
         {
             let (files, path) = (self.clone(), path.to_owned());
-            work.spawn_on(super::background(), &PARSING, move || {
+            PARSING.spawn(work, move || {
                 files.json(&path);
                 files
                     .cache
@@ -827,7 +829,7 @@ impl DiskCache {
 
 /// How much JSON parsed from files read from disk the files keep at most, by the size of its text.
 const BYTES_CACHED: u64 = 512 << 20;
-static PARSING: WorkKind = WorkKind::new("Parsing files", WorkStep::Loading);
+static PARSING: PooledWork = PooledWork::awaited("Parsing files", WorkStep::Loading);
 const ENTRIES_CACHED: usize = 1 << 16;
 
 /// How a cache weighed by bytes holds up to [`BYTES_CACHED`] of them. A cache admits nothing

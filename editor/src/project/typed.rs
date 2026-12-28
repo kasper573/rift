@@ -13,6 +13,7 @@ use engine::systems::{self, GameSettings};
 use serde_json::Value;
 
 use super::files::{FileStamp, ProjectFiles, content_holding};
+use crate::pools::drop_in_background;
 
 /// The project's files read as the types the game reads them as, each read only when asked for and
 /// again only once its files change or the folder's paths do: everything the editor knows of a
@@ -200,7 +201,7 @@ impl TypedFiles {
             let loaded = LoadedRows::read_by((&typed.reader, files), of.clone(), content);
             typed.loaded.replace(loaded)
         });
-        super::drop_in_background(replaced);
+        drop_in_background(replaced);
     }
 
     /// Keeps `rows`, each as `files` hold its files, as the reads of those, with what it names
@@ -316,7 +317,7 @@ impl TypedFiles {
                     .map(|loaded| {
                         LoadedRows::read_by((&reader, files), loaded.files, loaded.content)
                     });
-                super::drop_in_background((last, stale));
+                drop_in_background((last, stale));
                 at.insert(Typed {
                     files: files.clone(),
                     reader,

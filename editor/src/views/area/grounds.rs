@@ -49,7 +49,7 @@ impl StrokedGrounds {
             held -= oldest.bytes.0;
             gone.push(oldest);
         }
-        crate::project::drop_in_background(gone);
+        crate::pools::drop_in_background(gone);
     }
 }
 

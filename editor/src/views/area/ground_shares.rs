@@ -7,11 +7,12 @@ use engine::core::content::Content;
 use engine::core::ground::{Level, SAMPLES_PER_METER};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{GROUND_ORIGIN, Meters};
-use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::core::work::{Work, WorkStep};
 use engine::systems::area::Area;
 use ui::egui;
 
 use super::{AreaSnapshot, Pictured};
+use crate::pools::PooledWork;
 
 /// A terrain or a liquid of an area's ground.
 #[derive(Clone, Debug)]
@@ -67,7 +68,7 @@ impl KeptShares {
                 self.asked = Some((area.clone(), shares.clone()));
                 let (area, content, ctx) = (area.clone(), snapshot.content.clone(), ctx.clone());
                 // Among the passes a picture waits on, reading a whole area would hold it up.
-                work.spawn_on(crate::project::background(), &COUNTING, move || {
+                COUNTING.spawn(work, move || {
                     shares.get_or_init(|| count(&area, &content).into());
                     ctx.request_repaint();
                 });
@@ -77,7 +78,7 @@ impl KeptShares {
     }
 }
 
-static COUNTING: WorkKind = WorkKind::new("Measuring the ground", WorkStep::Refining);
+static COUNTING: PooledWork = PooledWork::behind("Measuring the ground", WorkStep::Refining);
 
 /// About how many samples of the ground are read for the shares, however large the area.
 const SAMPLES: u64 = 1 << 18;

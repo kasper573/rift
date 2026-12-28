@@ -46,6 +46,7 @@ use crate::names::title_of_file;
 use crate::naming::Naming;
 use crate::output_log::OutputLog;
 use crate::play::{self, PlayTest};
+use crate::pools;
 use crate::project::files::content_of;
 use crate::project::journal::HistoryRead;
 use crate::project::lent::LentModels;
@@ -712,7 +713,7 @@ impl Editor {
                     refusal.reason
                 ));
             }
-            project::drop_in_background(project);
+            pools::drop_in_background(project);
         }
         self.lock = None;
         self.closing = None;

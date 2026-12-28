@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use engine::core::content::ErrorPlace::WholeFile;
@@ -83,6 +83,7 @@ use crate::meant::KindReach;
 use crate::moves::PathMove;
 use crate::names::title_of_file;
 use crate::overview::{GameOverview, KeptOverview};
+use crate::pools::{PooledWork, drop_in_background};
 use crate::rules;
 use crate::schema::SchemaShapes;
 use crate::tabs::EditorPage;
@@ -2173,7 +2174,7 @@ impl Project {
         let (loaded, held) = (self.loaded.clone(), self.content.clone());
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
-        self.work.thread(&CHECKING, move |off| {
+        CHECKING.thread(&self.work, move |off| {
             let load = || {
                 let reader = read_on((&reader, &were), &files);
                 let before = MadeBefore {
@@ -2190,7 +2191,7 @@ impl Project {
                     off,
                 )
             };
-            let ended = catch_unwind(AssertUnwindSafe(|| background().install(load)));
+            let ended = catch_unwind(AssertUnwindSafe(load));
             let _ = sender.send(ended);
         });
     }
@@ -3131,53 +3132,12 @@ fn holds_alike(root: &Path, files: &ProjectFiles, path: &str) -> bool {
     })
 }
 
-static CHECKING: WorkKind = WorkKind::new("Checking the game", WorkStep::Loading);
+static CHECKING: PooledWork = PooledWork::behind("Checking the game", WorkStep::Loading);
 static KEEPING_MODELS: WorkKind = WorkKind::new("Keeping the models", WorkStep::Refining);
 static WRITING: WorkKind = WorkKind::new("Writing files", WorkStep::Refining);
 /// How long a write the disk refused waits before it is tried again.
 const WRITE_AGAIN_AFTER: Duration = Duration::from_secs(2);
 static READYING_FORMS: WorkKind = WorkKind::new("Readying the forms", WorkStep::Loading);
-
-/// The pool the editor works off the frame with while it is worked in, such as loading the folder
-/// or holding an area's ground, and what that work runs in parallel: at the lowest priority, and with as few workers as any pool beside a view has. A priority alone doesn't
-/// keep the frames first: a thread at work slows whatever shares its core and its cache,
-/// whatever their priorities, and with one on every core the frame's threads took two to three
-/// times as long while the pool worked.
-pub(crate) fn background() -> &'static rayon::ThreadPool {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    POOL.get_or_init(|| {
-        pool("background")
-            .start_handler(|_| {
-                // A thread left at the priority it had still works, only competing with frames.
-                let _ = thread_priority::set_current_thread_priority(
-                    thread_priority::ThreadPriority::Min,
-                );
-            })
-            .build()
-            .expect("a background pool")
-    })
-}
-
-/// The pool for what the editor waits on before it takes input again: at the priority of the
-/// frames, which only draw the wait meanwhile. At the lowest, those frames and whatever else keeps
-/// the computer busy would hold the work up for as long as they go on.
-pub(crate) fn awaited() -> &'static rayon::ThreadPool {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    POOL.get_or_init(|| pool("awaited").build().expect("a pool for what is awaited"))
-}
-
-fn pool(name: &'static str) -> rayon::ThreadPoolBuilder {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(engine::core::par::workers_beside_view())
-        .thread_name(move |index| format!("{name}-{index}"))
-}
-
-/// Lets go of `value` on the background pool: content let go of holds so much that freeing it
-/// would hold up a frame.
-#[allow(clippy::disallowed_methods)]
-pub(crate) fn drop_in_background<T: Send + 'static>(value: T) {
-    background().spawn(move || drop(value));
-}
 
 /// What a report says came of a load that refuses the folder.
 const NOT_LOADED: &str = "the folder did not load";

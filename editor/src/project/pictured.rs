@@ -13,7 +13,8 @@ use engine::systems::area::group::GroupDef;
 use engine::systems::area::{self, AreaDef, Kept, Picture, Pictured};
 use rayon::prelude::*;
 
-use super::{Project, drop_in_background};
+use super::Project;
+use crate::pools::drop_in_background;
 use crate::views::area::placement::copy_bounds;
 
 /// The scenes the views show, by the bundle of each.

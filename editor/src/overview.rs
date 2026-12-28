@@ -8,18 +8,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::core::content::{Content, FolderReader, LoadError, LoadReport};
 use engine::core::jobs::Handoff;
-use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask};
+use engine::core::work::{OffFrame, Work, WorkStep, WorkTask};
 
 use crate::does::FightRoutines;
 use crate::findings::{self, CountedFindings};
 use crate::meant::KindReaches;
 use crate::mentions::Mentions;
 use crate::names;
-use crate::project::{Project, ProjectFiles, awaited};
+use crate::pools::PooledWork;
+use crate::project::{Project, ProjectFiles};
 use crate::rules::RowsByName;
 use crate::usages::ContentUsages;
 
-static TELLING: WorkKind = WorkKind::new("Reading the names of the game", WorkStep::Loading);
+static TELLING: PooledWork =
+    PooledWork::awaited("Reading the names of the game", WorkStep::Loading);
 
 /// The game in one state of it, as a job can take it along.
 #[derive(Clone)]
@@ -177,7 +179,7 @@ impl StateOfGame {
 }
 
 fn begin(work: &Work, game: GameState) -> WorkTask<GameOverview> {
-    work.work_out_on(awaited(), &TELLING, move |off| GameOverview::of(&game, off))
+    TELLING.work_out(work, move |off| GameOverview::of(&game, off))
 }
 
 impl GameOverview {

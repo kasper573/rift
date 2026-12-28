@@ -9,10 +9,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bevy::platform::cell::SyncCell;
-use engine::core::work::{OffFrame, Work, WorkKind, WorkStep};
+use engine::core::work::{OffFrame, Work, WorkStep};
 use ui::egui::Context;
 
 use crate::app::Editor;
+use crate::pools::PooledWork;
 use crate::project::Project;
 
 /// The steps the editor waits on, in the order they finish.
@@ -241,7 +242,7 @@ pub(crate) fn show(editor: &Editor, ctx: &Context) {
 pub const SHOWN_AFTER: Duration = Duration::from_millis(300);
 
 /// A step's work off the frame, which the step tells of itself over the interface once it lasts.
-static STEP: WorkKind = WorkKind::new("Busy", WorkStep::Loading);
+static STEP: PooledWork = PooledWork::awaited("Busy", WorkStep::Loading);
 
 struct Step {
     label: String,
@@ -303,9 +304,7 @@ impl<T: Send + 'static> Wait for HandedOff<T> {
 
 fn start<T: Send + 'static>(work: &Work, job: Job<T>, progress: &Arc<Progress>) -> JoinHandle<T> {
     let progress = progress.clone();
-    work.thread(&STEP, move |off| {
-        crate::project::awaited().install(|| job(&progress, off))
-    })
+    STEP.thread(work, move |off| job(&progress, off))
 }
 
 /// What the thread `running` made, or its panic, carried on here.

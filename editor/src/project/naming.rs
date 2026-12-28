@@ -9,8 +9,9 @@ use engine::core::content::{Content, FolderReader, Reference, WholeRow, fields_f
 
 use super::files::{FileStamp, FilesStep};
 use super::scene_files::{self, SceneChange, keeps_area_scene, scene_file};
-use super::{Project, ProjectFiles, drop_in_background};
+use super::{Project, ProjectFiles};
 use crate::doc::NodesChanged;
+use crate::pools::drop_in_background;
 use crate::usages::ContentUsages;
 
 /// What a folder holds, and what names what in it.

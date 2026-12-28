@@ -33,6 +33,7 @@ use super::{AreaSnapshot, nodes};
 use crate::app::Editor;
 use crate::doc::SceneChanges;
 use crate::forms::name_of_thing;
+use crate::pools::PooledWork;
 use crate::project::{ContentEdit, FileBytes};
 
 pub const SMALLEST_RADIUS: Meters = Meters(0.5);
@@ -727,7 +728,7 @@ impl GroundReads {
             Some(Some(true)) | None => {
                 let done = Arc::new(OnceLock::new());
                 let finished = done.clone();
-                work.spawn_on(crate::project::background(), &READING_GROUND, move || {
+                READING_GROUND.spawn(work, move || {
                     let _ = finished.set(read());
                 });
                 self.0.insert(tile, done);
@@ -780,8 +781,8 @@ fn stamped(dabs: Vec<Dab>) -> Vec<Dab> {
 const DAB_SPACING: f64 = 0.25;
 
 static LAYING: WorkKind = WorkKind::new("Laying a stroke", WorkStep::Preparing);
-static READING_GROUND: WorkKind =
-    WorkKind::new("Reading the ground under a brush", WorkStep::Loading);
+static READING_GROUND: PooledWork =
+    PooledWork::awaited("Reading the ground under a brush", WorkStep::Loading);
 
 /// A number no stroke has had yet, so a viewport that drew one stroke's terrain never takes
 /// another's for it.

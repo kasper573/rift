@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use engine::core::content::{FolderReader, table_of};
-use engine::core::work::{WorkKind, WorkStep};
+use engine::core::work::WorkStep;
 use rayon::prelude::*;
 use ui::words;
 
@@ -16,12 +16,13 @@ use crate::app::Editor;
 use crate::landing::PagePlace;
 use crate::lists::{self, EditorList};
 use crate::names::title_of_file;
+use crate::pools::{PooledWork, drop_in_background};
 use crate::project::files::FolderIndex;
-use crate::project::{self, Project, ProjectFiles};
+use crate::project::{Project, ProjectFiles};
 use crate::rules;
 use crate::schema::{self, SchemaShapes};
 
-static READING: WorkKind = WorkKind::new("Reading what a search finds", WorkStep::Loading);
+static READING: PooledWork = PooledWork::behind("Reading what a search finds", WorkStep::Loading);
 
 /// What a search finds in the files of a game, as they stood at one moment.
 pub(super) struct GameIndex {
@@ -294,7 +295,7 @@ impl KeptIndex {
 
     fn put(&mut self, index: GameIndex) {
         if let Some(last) = self.now.replace(Arc::new(index)) {
-            project::drop_in_background(last);
+            drop_in_background(last);
         }
     }
 }
@@ -325,12 +326,10 @@ pub(super) fn keep_up(editor: &mut Editor) {
     kept.reading = Some(slot.clone());
     let (files, reader) = (project.files.clone(), project.reader());
     let (shapes, last) = (*shapes, kept.now.clone());
-    project
-        .work
-        .spawn_on(project::background(), &READING, move || {
-            let read = GameIndex::of(&files, &reader, shapes, last.as_deref());
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(read);
-        });
+    READING.spawn(&project.work, move || {
+        let read = GameIndex::of(&files, &reader, shapes, last.as_deref());
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(read);
+    });
 }
 
 /// Reads what changed since the index was read on this very frame, in place of any reading under

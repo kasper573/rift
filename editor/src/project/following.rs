@@ -10,17 +10,18 @@ use std::sync::Arc;
 use engine::core::content::{Content, FolderReader, Followed, WholeRow};
 use engine::core::jobs::Handoff;
 use engine::core::timeline;
-use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask};
+use engine::core::work::{OffFrame, WorkStep, WorkTask};
 use engine::systems::area::practice::with_practice_ground;
 use engine::systems::area::{self, AreaDef, AreaId, AreaWork};
 
 use super::files::content_holding;
 use super::naming::{NamedFiles, SceneDone, scene_rows};
 use super::pictured::{PicturedScenes, SceneShown, ScenesToPicture};
-use super::{Project, ProjectFiles, SPARE, awaited, background, drop_in_background};
+use super::{Project, ProjectFiles, SPARE};
+use crate::pools::{PooledWork, drop_in_background};
 
-static FOLLOWING: WorkKind = WorkKind::new("Taking in the edit", WorkStep::Standing);
-static CATCHING_UP: WorkKind = WorkKind::new("Standing the other areas", WorkStep::Refining);
+static FOLLOWING: PooledWork = PooledWork::awaited("Taking in the edit", WorkStep::Standing);
+static CATCHING_UP: PooledWork = PooledWork::behind("Standing the other areas", WorkStep::Refining);
 
 /// The content of the game with the files it holds the game of.
 #[derive(Clone)]
@@ -116,7 +117,7 @@ impl Project {
             && let Some(bringing) = self.next_bringing()
         {
             let brought = move |off: &OffFrame| bringing.brought(off);
-            self.bringing = Some(self.work.work_out_on(awaited(), &FOLLOWING, brought));
+            self.bringing = Some(FOLLOWING.work_out(&self.work, brought));
         }
     }
 
@@ -279,7 +280,7 @@ impl Project {
                 of,
             }
         };
-        let task = self.work.work_out_on(background(), &CATCHING_UP, caught_up);
+        let task = CATCHING_UP.work_out(&self.work, caught_up);
         self.catching_up = Some(task);
     }
 

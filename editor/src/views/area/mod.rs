@@ -1890,7 +1890,7 @@ impl AreaSnapshot {
                     scene,
                     snapshot: parts.clone(),
                 });
-                crate::project::drop_in_background(drawn);
+                crate::pools::drop_in_background(drawn);
                 parts
             }
         };

@@ -32,6 +32,7 @@ pub mod output_log;
 mod overview;
 mod picker;
 pub mod play;
+mod pools;
 pub mod probe;
 pub mod project;
 pub mod reaches;
