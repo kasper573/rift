@@ -11,7 +11,7 @@ use ui::field::{self, Choice, FieldAct, FieldRow, FieldState};
 use ui::fold::FoldCard;
 use ui::input::InputField;
 use ui::list_row::{self, ListRow, RowAct, RowMarks, RowShown, RowTable, TablePart};
-use ui::{chip, controls, face, glyph, theme, words};
+use ui::{chip, controls, face, glyph, panel, theme, words};
 
 use super::cells::{self, Cell, CellRoom};
 use super::standing::{Standing, name_in, name_of_thing, worded_in};
@@ -838,62 +838,75 @@ fn entry_card(
     place: &RowPlace,
     changed: &mut FormChange,
 ) -> EntryShown {
-    let variants = schema::tagged_variants(cx.root, item);
-    let kind = schema::variant_of(&variants, entry);
-    let owner = crate::does::lasts_with(cx, path);
-    let lasts = crate::does::lasting_said(cx.project, cx.root, item, entry, owner);
-    let line = cx.lines.get(path).cloned();
-    let sentence = line.unwrap_or_else(|| match lasts {
-        Some(_) => String::new(),
-        None => sentence(cx, item, entry),
-    });
-    let title = lasts.map(|said| words::clip(&said, SENTENCE));
-    let title = title.unwrap_or_else(|| match kind {
-        Some(variant) => schema::title(&variant.tag),
-        None => schema::title(&place.name),
-    });
-    let note = npc::note_of(cx, path);
     let folds = cx.folds_at(path);
     let open = cx.state.unfolded.contains(&folds);
+    let revision = cx.project.files.revision();
     let mut edit = None;
     let mut asked = None;
     let mut stand = RowMarks::default();
-    let shown = FoldCard {
-        id: place.id.with(place.index),
-        title: &title,
-        sentence: &sentence,
-        state: FieldState::Set { off: false },
-        said: None,
-        open,
-        marked: cx.is_page && list_row::is_held(ui, place.id, place.index),
-        room: cx.room,
-    }
-    .show(
-        ui,
-        |ui| {
-            if let Some(note) = note {
-                ui.label(face::small_faint(note));
-            }
-            edit = marks(ui, place, &mut stand);
-        },
-        |ui| {
-            error_line(ui, cx, path);
-            *changed |= match own {
-                Some(draws) => {
-                    let part = EntryPart::Whole;
-                    draws(ui, cx, entry, EntryAt { path, part })
+    let card = |ui: &mut Ui| {
+        let variants = schema::tagged_variants(cx.root, item);
+        let kind = schema::variant_of(&variants, entry);
+        let owner = crate::does::lasts_with(cx, path);
+        let lasts = crate::does::lasting_said(cx.project, cx.root, item, entry, owner);
+        let line = cx.lines.get(path).cloned();
+        let sentence = line.unwrap_or_else(|| match lasts {
+            Some(_) => String::new(),
+            None => sentence(cx, item, entry),
+        });
+        let title = lasts.map(|said| words::clip(&said, SENTENCE));
+        let title = title.unwrap_or_else(|| match kind {
+            Some(variant) => schema::title(&variant.tag),
+            None => schema::title(&place.name),
+        });
+        let note = npc::note_of(cx, path);
+        FoldCard {
+            id: place.id.with(place.index),
+            title: &title,
+            sentence: &sentence,
+            state: FieldState::Set { off: false },
+            said: None,
+            open,
+            marked: cx.is_page && list_row::is_held(ui, place.id, place.index),
+            room: cx.room,
+        }
+        .show(
+            ui,
+            |ui| {
+                if let Some(note) = note {
+                    ui.label(face::small_faint(note));
                 }
-                None => entry_fields(ui, cx, item, entry, path),
-            };
-            asked = npc::picks_basic_attack(ui, cx, path);
-        },
-    );
+                edit = marks(ui, place, &mut stand);
+            },
+            |ui| {
+                error_line(ui, cx, path);
+                *changed |= match own {
+                    Some(draws) => {
+                        let part = EntryPart::Whole;
+                        draws(ui, cx, entry, EntryAt { path, part })
+                    }
+                    None => entry_fields(ui, cx, item, entry, path),
+                };
+                asked = npc::picks_basic_attack(ui, cx, path);
+            },
+        )
+    };
+    // The fields of an open card are told of and come to while they are out of view too.
+    let (rect, turned) = if open {
+        let shown = card(ui);
+        (shown.rect, shown.turned)
+    } else {
+        let id = place.id.with(place.index).with("folded");
+        let shown = panel::in_view(ui, (id, revision), card);
+        let turned = shown.inner.is_some_and(|shown| shown.turned);
+        (shown.response.rect, turned)
+    };
     edit = edit.or(asked);
-    if shown.turned {
+    if turned {
         cx.state.turn(&folds, open);
     }
     if open {
-        list_row::hold_within(ui, place.id, place.index, shown.rect);
+        list_row::hold_within(ui, place.id, place.index, rect);
     }
     let answers = place.answers(ui, cx, false);
     let head = place.id.with(place.index).with("head");
@@ -908,7 +921,7 @@ fn entry_card(
         edit = edit.or_else(|| card_keys(ui, place));
     }
     EntryShown {
-        rect: shown.rect,
+        rect,
         edit: allowed(edit, place),
         open: Some(open),
         marks: stand,

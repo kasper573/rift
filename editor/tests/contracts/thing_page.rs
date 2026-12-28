@@ -1078,6 +1078,38 @@ fn a_row_of_a_list_is_moved_copied_and_taken_away_by_the_keys() {
 
         assert_eq!(page.file(&mut editor)["sells"], wares(left), "{pressed:?}");
     }
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let many = ["ore"].into_iter().chain(["coal"; 40]).collect::<Vec<_>>();
+    let game = ["coin", "ore", "coal"]
+        .into_iter()
+        .fold(support::game(), |game, item| game.resource(item, 100))
+        .row(
+            "shop",
+            "stall",
+            json!({ "name": "Stall", "sells": wares(&many) }),
+        );
+    let mut editor = support::open(game, &scratch);
+    let window = egui::vec2(1000.0, 500.0);
+    let mut page = Page::in_window(&mut editor, "shop", vec![path("shop", "stall")], window);
+    let first = |page: &Page| {
+        let mut lists = page.thing.lists.iter();
+        let sells = lists.find(|list| list.pointer == "/sells");
+        sells.expect("what it sells").rows[0].rect
+    };
+    let row = first(&page);
+    page.click(&mut editor, row.right_bottom() - egui::vec2(3.0, 3.0));
+    for _ in 0..3 {
+        page.run(&mut editor, wheel_down(egui::pos2(500.0, 250.0)));
+        page.settle(&mut editor);
+    }
+    assert!(!first(&page).is_positive(), "it is out of sight");
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(
+        page.file(&mut editor)["sells"],
+        wares(&many[1..]),
+        "the row pressed is the one taken away wherever the page is scrolled to"
+    );
 }
 
 #[test]

@@ -140,7 +140,7 @@ impl MenuTab for HistoryMenuTab {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     for row in &rows {
                         let id = ui.id().with(row.key());
-                        panel::in_view(ui, id, |ui| show_row(ui, world, row, clock));
+                        panel::in_view(ui, (id, 0), |ui| show_row(ui, world, row, clock));
                     }
                 });
         });

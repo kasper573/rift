@@ -5,7 +5,7 @@ use std::hash::Hash;
 use std::ops::RangeInclusive;
 
 use egui::{
-    Align, CursorIcon, Id, Layout, Pos2, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2,
+    Align, CursorIcon, Id, Key, Layout, Pos2, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 
 use crate::controls;
@@ -176,26 +176,55 @@ pub fn body<R>(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Draws `add` while it is in view. Out of view it only takes the room it took when last drawn at
-/// this width, as what a long list or form holds out of sight would otherwise cost every frame;
-/// `id` names what is drawn, so it must change when that does. While a widget holds focus or a
-/// popup is open everything is drawn, since they close once their widget goes undrawn.
-pub fn in_view<R>(ui: &mut Ui, id: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    let width = ui.available_width();
-    let busy = ui.memory(|memory| memory.focused().is_some()) || crate::menu::any_open(ui.ctx());
-    let held = ui.data(|data| data.get_temp::<(f32, Vec2)>(id));
-    if let Some((drawn_at, size)) = held
-        && drawn_at == width
-        && !busy
-        && !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size))
+/// this width, as what a long list or form holds out of sight would otherwise cost every frame.
+/// `id` names the place it is drawn at, and `version` is another once something else may be drawn
+/// there. While a popup is open everything is drawn, as is what the keyboard is in or may come to,
+/// since both are lost once their widget goes undrawn.
+pub fn in_view<R>(
+    ui: &mut Ui,
+    (id, version): (Id, u64),
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    let drawn_as = (version, ui.available_width());
+    let last = ui.data(|data| data.get_temp::<((u64, f32), Rect)>(id));
+    if let Some((last_as, last)) = last
+        && last_as == drawn_as
+        && !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, last.size()))
+        && !crate::menu::any_open(ui.ctx())
+        && !keys_may_reach(ui, last)
     {
-        ui.allocate_space(size);
-        return None;
+        let room = ui.allocate_response(last.size(), Sense::hover());
+        return egui::InnerResponse::new(None, room);
     }
     let drawn = ui.scope(add);
-    let size = drawn.response.rect.size();
-    ui.data_mut(|data| data.insert_temp(id, (width, size)));
-    Some(drawn.inner)
+    ui.data_mut(|data| data.insert_temp(id, (drawn_as, drawn.response.rect)));
+    egui::InnerResponse::new(Some(drawn.inner), drawn.response)
 }
+
+/// Whether the keyboard is in what was last drawn in `rect`, or may come to it in this pass: a key
+/// moves it, or it was given to something the pass before didn't draw.
+fn keys_may_reach(ui: &Ui, rect: Rect) -> bool {
+    let moves = |input: &egui::InputState| MOVES.iter().any(|&key| input.key_pressed(key));
+    if ui.input(moves) {
+        return true;
+    }
+    let Some(focused) = ui.memory(|memory| memory.focused()) else {
+        return false;
+    };
+    let drawn = ui
+        .ctx()
+        .viewport(|viewport| viewport.prev_pass.widgets.get(focused).map(|at| at.rect));
+    drawn.is_none_or(|drawn| rect.expand(1.0).contains_rect(drawn))
+}
+
+/// The keys that move the keyboard from one widget to another.
+const MOVES: [Key; 5] = [
+    Key::Tab,
+    Key::ArrowUp,
+    Key::ArrowDown,
+    Key::ArrowLeft,
+    Key::ArrowRight,
+];
 
 /// The body of a panel filling the room left in it, top down and clipped to it.
 pub fn rest<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
