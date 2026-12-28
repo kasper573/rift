@@ -153,16 +153,16 @@ impl RowNames {
 
     /// Whether a row that names these reads otherwise in `scope`, one of a folder where the files
     /// at `moved` came or went since.
-    pub(super) fn reads_otherwise(&self, scope: &ContentScope, moved: &HashSet<&str>) -> bool {
+    pub(super) fn reads_otherwise(&self, scope: &ContentScope, moved: &OrdSet<String>) -> bool {
         self.texts()
             .any(|(thing, read)| scope.read_as(thing) != *read)
             || self.waits_for(moved)
     }
 
     /// Whether a file that came to or went from one of the paths `moved` is one these await.
-    pub(super) fn waits_for(&self, moved: &HashSet<&str>) -> bool {
+    pub(super) fn waits_for(&self, moved: &OrdSet<String>) -> bool {
         let waits = |awaited: &String| {
-            moved.contains(awaited.as_str()) || moved.iter().any(|file| parent_of(file) == awaited)
+            moved.contains(awaited) || moved.iter().any(|file| parent_of(file) == awaited)
         };
         !moved.is_empty() && self.awaited().any(waits)
     }
@@ -302,7 +302,7 @@ impl RowsRead {
     pub fn reading_otherwise(
         &self,
         scope: &ContentScope,
-        moved: &HashSet<&str>,
+        moved: &OrdSet<String>,
     ) -> HashSet<FileKey> {
         let known_otherwise = scope.known_otherwise(&self.scope);
         let named_by = |names: &RowNames| {

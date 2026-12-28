@@ -656,6 +656,21 @@ impl ContentScope {
         apart
     }
 
+    /// Whether the content file `file` goes by the same id here and in `other`, and by the same identity.
+    pub(super) fn goes_alike(&self, other: &ContentScope, (table, path): &FileKey) -> bool {
+        let [files, others] = [self, other].map(|scope| scope.files_named(table));
+        if let (Some(files), Some(others)) = (files, others)
+            && Arc::ptr_eq(files, others)
+        {
+            return true;
+        }
+        let [known, others] = [files, others].map(|files| {
+            let files = files?;
+            Some((files.id_at(path)?, files.identity_at(path)?))
+        });
+        known == others
+    }
+
     pub(super) fn insert_table(&mut self, row_type: TypeId, table: ScopeTable) {
         Arc::make_mut(&mut self.tables).insert(row_type, table);
     }

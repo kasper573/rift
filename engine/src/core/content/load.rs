@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use imbl::OrdMap;
 use imbl::ordmap::DiffItem;
+use imbl::{OrdMap, OrdSet};
 use rayon::prelude::*;
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema};
@@ -1692,7 +1692,7 @@ pub(super) fn follow_files(
     let moved = changed.iter().filter(|file| {
         was.is_none_or(|was| is_there(&*was.0, file) != is_there(&*reader.folder, file))
     });
-    let moved: HashSet<&str> = moved.map(String::as_str).collect();
+    let moved: OrdSet<String> = moved.cloned().collect();
     // What stands in for a thing answers for the thing's own files and for which others there are.
     let stood_in = content.stood_in();
     let paths_differ =
@@ -1721,7 +1721,7 @@ pub(super) fn follow_files(
             .map(|row| (row.read.path.clone(), row))
             .collect(),
         changed,
-        moved: moved.iter().map(|file| (*file).to_owned()).collect(),
+        moved,
     };
     let mut left = BTreeSet::new();
     let mut completed = false;
@@ -1785,7 +1785,7 @@ struct Following<'f> {
     read: HashMap<String, WholeRow>,
     changed: BTreeSet<String>,
     /// The files that came or went.
-    moved: HashSet<String>,
+    moved: OrdSet<String>,
 }
 
 /// Why things can't be taken in as their files hold them.
@@ -1870,10 +1870,11 @@ impl Following<'_> {
     /// were: the things those are.
     fn read_otherwise(&mut self) -> Vec<String> {
         let (registry, scope) = (self.reader.registry, self.reader.scope());
-        let moved = self.moved.iter().map(String::as_str).collect();
         let was = self.content.try_built::<RowsRead>();
         let was = was.filter(|_| !self.reads_all_alike());
-        self.otherwise = was.map_or_else(HashSet::new, |was| was.reading_otherwise(scope, &moved));
+        self.otherwise = was.map_or_else(HashSet::new, |was| {
+            was.reading_otherwise(scope, &self.moved)
+        });
         let rows = self.otherwise.iter();
         let laid = rows.filter(|(table, _)| registry.shape_of(table) != Some(FileShape::Row));
         laid.map(|(_, path)| path.clone()).collect()

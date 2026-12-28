@@ -2,42 +2,33 @@
 //! changed is read again, and nothing that lies beside it.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use imbl::{OrdMap, OrdSet};
 
 use super::bundle::StoodRow;
 use super::files::{FileShape, RULES_FILE, table_of};
-use super::id::ContentScope;
-use super::load::{ContentRegistry, FileKey, LoadedFrom, TableLoader, WholeRow, contents_of};
-use super::named::{RowNames, RowsRead};
+use super::load::{FileKey, LoadedFrom, TableLoader, WholeRow};
+use super::named::RowNames;
 use super::reader::FolderReader;
 use super::rows::lists_rows;
 use super::table::{Content, ContentFile, ReadRow};
+use super::taken::{TakenIn, reads_alike};
 
 /// Rows read of a folder's files, each with the files of its thing that changed since. A row that
 /// reads otherwise though none of its files changed is none of them.
 #[derive(Clone, Default)]
 pub struct HeldRows {
     rows: OrdMap<FileKey, HeldRow>,
-    loaded: Option<HeldContent>,
+    /// Every row of the folder as it stood when it was loaded.
+    loaded: Option<TakenIn>,
 }
 
 #[derive(Clone)]
 struct HeldRow {
     whole: WholeRow,
     changed: OrdSet<String>,
-}
-
-/// Content that holds every row of the folder as it stood when it was loaded.
-#[derive(Clone)]
-struct HeldContent {
-    content: Content,
-    /// The files that changed since, by each thing read from them.
-    changed: OrdMap<String, OrdSet<String>>,
-    /// The files that came or went since.
-    moved: OrdSet<String>,
 }
 
 impl HeldRows {
@@ -63,19 +54,15 @@ impl HeldRows {
     /// These over every row of `content`, loaded from a folder that `reader`'s is but for the files
     /// at `changed`.
     pub fn over(&self, reader: &FolderReader, content: Content, changed: &[String]) -> HeldRows {
-        let held = HeldContent {
-            content,
-            changed: OrdMap::new(),
-            moved: OrdSet::new(),
-        };
-        let was = held.content.try_built::<LoadedFrom>();
+        let held = TakenIn::unchanged(content);
+        let was = held.earlier().try_built::<LoadedFrom>();
         let moved = changed.iter().filter(|file| {
             was.is_none_or(|was| was.0.holds(file.as_str()) != reader.folder.holds(file.as_str()))
         });
         let moved = moved.cloned().collect();
         let read = changed.iter().flat_map(|file| {
             let things = reader.read_from(file).into_iter();
-            let laid = things_read_from(&held.content, reader.registry, file);
+            let laid = held.read_from(reader.registry, file);
             things.chain(laid).map(move |thing| (thing, file))
         });
         let loaded = held.with_changed(read, moved);
@@ -94,7 +81,7 @@ impl HeldRows {
             let Some((loader, loaded)) = loader.zip(self.loaded.as_ref()) else {
                 continue;
             };
-            let row = loaded.held(reader, loader, path);
+            let row = held_in(loaded, reader, loader, path);
             if row.is_some_and(|row| row.changed.is_empty()) {
                 held.rows.remove(&(loader.name(), (*path).to_owned()));
             }
@@ -158,9 +145,9 @@ impl HeldRows {
         if changed.is_empty() || (self.rows.is_empty() && self.loaded.is_none()) {
             return self.clone();
         }
-        let moved: HashSet<&str> = (changed.iter())
+        let moved: OrdSet<String> = (changed.iter())
             .filter(|file| was.folder.holds(file.as_str()) != now.folder.holds(file.as_str()))
-            .map(String::as_str)
+            .cloned()
             .collect();
         let things = |file: &String| {
             let either = [was, now].map(|reader| reader.read_from(file));
@@ -170,14 +157,14 @@ impl HeldRows {
             .flat_map(|file| things(file).into_iter().map(move |thing| (thing, file)))
             .collect();
         let mut rows = self.rows.clone();
-        let numbered = numbered_otherwise(was.scope(), now.scope());
-        let called = !now.calls_alike(was.scope(), changed);
-        if !numbered.is_empty() || !moved.is_empty() || called {
-            let otherwise = rows.iter().filter(|(_, held)| {
-                let names = &held.whole.names;
-                names.files().any(|file| numbered.contains(file))
-                    || names.reads_otherwise(now.scope(), &moved)
-            });
+        let scopes = (was.scope(), now.scope());
+        let stand = scopes.0.same_ids(scopes.1)
+            && scopes.1.known_otherwise(scopes.0).is_empty()
+            && now.calls_alike(scopes.0, changed);
+        if !stand || !moved.is_empty() {
+            let otherwise = rows
+                .iter()
+                .filter(|(file, held)| !reads_alike(file, &held.whole.names, scopes, &moved));
             let otherwise: Vec<FileKey> = otherwise.map(|(file, _)| file.clone()).collect();
             for file in otherwise {
                 rows.remove(&file);
@@ -207,7 +194,6 @@ impl HeldRows {
                 held.changed.insert((*file).clone());
             }
         }
-        let moved = moved.into_iter().map(str::to_owned).collect();
         let read = read.iter().map(|(thing, file)| (thing.clone(), *file));
         HeldRows {
             rows,
@@ -245,83 +231,33 @@ impl HeldRows {
     fn held(&self, reader: &FolderReader, loader: &dyn TableLoader, path: &str) -> Option<HeldRow> {
         let file = (loader.name(), path.to_owned());
         let held = self.rows.get(&file).cloned();
-        held.or_else(|| self.loaded.as_ref()?.held(reader, loader, path))
+        held.or_else(|| held_in(self.loaded.as_ref()?, reader, loader, path))
     }
 }
 
-impl HeldContent {
-    fn with_changed<'f>(
-        &self,
-        read: impl IntoIterator<Item = (String, &'f String)>,
-        moved: OrdSet<String>,
-    ) -> HeldContent {
-        let mut changed = self.changed.clone();
-        for (thing, file) in read {
-            changed.entry(thing).or_default().insert(file.clone());
-        }
-        HeldContent {
-            content: self.content.clone(),
-            changed,
-            moved: self.moved.clone().union(moved),
-        }
+/// The row at `path` as `loaded` holds it, where that is read of its files as the folder of `reader`
+/// had them and not of what stood in for them.
+fn held_in(
+    loaded: &TakenIn,
+    reader: &FolderReader,
+    loader: &dyn TableLoader,
+    path: &str,
+) -> Option<HeldRow> {
+    if loaded.earlier().stood_in().contains(path) {
+        return None;
     }
-
-    fn held(&self, reader: &FolderReader, loader: &dyn TableLoader, path: &str) -> Option<HeldRow> {
-        let content = &self.content;
-        if content.stood_in().contains(path) {
-            return None;
-        }
-        let row = content.read_row(loader.row_type(), path)?;
-        let mut names = names_in(content, (loader.name(), path.to_owned()))?;
-        let changed = match loader.shape() {
-            FileShape::Row => self.changed.get(RULES_FILE),
-            FileShape::RowOf(lists) => {
-                let list = names.files().find(|(table, _)| *table == lists)?.clone();
-                let changed = self.changed.get(&list.1);
-                names = names_in(content, list)?;
-                changed
-            }
-            _ => self.changed.get(path),
-        };
-        let (was, now) = (ContentScope::of(content), reader.scope());
-        let moved = self.moved.iter().map(String::as_str).collect();
-        let alike = names
-            .files()
-            .all(|file| id_in(&was, file) == id_in(now, file))
-            && !names.reads_otherwise(now, &moved);
-        if !alike || (loader.shape().is_row() && changed.is_some()) {
-            return None;
-        }
-        let read = ReadRow {
-            path: path.to_owned(),
-            row_type: loader.row_type(),
-            row,
-        };
-        Some(HeldRow {
-            whole: WholeRow { read, names },
-            changed: changed.cloned().unwrap_or_default(),
-        })
-    }
-}
-
-fn names_in(content: &Content, file: FileKey) -> Option<Arc<RowNames>> {
-    content.try_built::<RowsRead>()?.names_of(&file)
-}
-
-fn id_in(scope: &ContentScope, (table, path): &FileKey) -> Option<u32> {
-    scope.files_named(table)?.id_at(path)
-}
-
-fn things_read_from(content: &Content, registry: &ContentRegistry, file: &str) -> Vec<String> {
-    let read = content.try_built::<RowsRead>();
-    read.map_or_else(Vec::new, |read| {
-        contents_of(registry, &read.listing, &read.scope, file)
+    let StoodRow {
+        row,
+        names,
+        changed,
+    } = loaded.stood(reader.scope(), loader, path)?;
+    let read = ReadRow {
+        path: path.to_owned(),
+        row_type: loader.row_type(),
+        row,
+    };
+    Some(HeldRow {
+        whole: WholeRow { read, names },
+        changed: changed.iter().cloned().collect(),
     })
-}
-
-fn numbered_otherwise(was: &ContentScope, now: &ContentScope) -> HashSet<FileKey> {
-    if was.same_ids(now) {
-        return HashSet::new();
-    }
-    was.numbered_apart(now)
 }

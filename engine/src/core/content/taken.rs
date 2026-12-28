@@ -1,16 +1,16 @@
-//! What a load takes in from the content an earlier load of the same folder made, so that it reads
-//! only the files that differ and what rests on them.
+//! What is taken in from the content an earlier load of the same folder made, so that only the files
+//! that differ are read again, and what rests on them.
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use imbl::{OrdSet, ordmap, ordset};
+use imbl::{OrdMap, OrdSet, ordmap, ordset};
 
 use super::bundle::StoodRow;
 use super::called::ThingNames;
-use super::files::{Listing, RULES_FILE, SETTINGS_FILE, default_file, fields_file};
+use super::files::{FileShape, Listing, RULES_FILE, SETTINGS_FILE, default_file, fields_file};
 use super::id::{ContentScope, with_content};
 use super::identity::{Header, read_header};
 use super::load::{
@@ -22,19 +22,32 @@ use super::rows::{ListedNames, row_lists};
 use super::table::Content;
 
 /// The content an earlier load of a folder made, beside what differs in the folder since.
+#[derive(Clone)]
 pub(super) struct TakenIn {
     earlier: Content,
     /// Every file that came, went or holds other bytes than it did, and each bundle that a part came
     /// to or went from.
-    changed: BTreeSet<String>,
-    /// The media files that came or went.
-    moved: BTreeSet<String>,
+    changed: OrdSet<String>,
+    /// Those of them that are read into each thing, its own or ones it is laid over.
+    apart: OrdMap<String, OrdSet<String>>,
+    /// The files that came or went.
+    moved: OrdSet<String>,
 }
 
 /// A row as an earlier load read it, and what it names.
 pub(super) type KeptRow = (Arc<dyn Any + Send + Sync>, Arc<RowNames>);
 
 impl TakenIn {
+    /// What `earlier` tells of the folder as it was made of.
+    pub fn unchanged(earlier: Content) -> TakenIn {
+        TakenIn {
+            earlier,
+            changed: OrdSet::new(),
+            apart: OrdMap::new(),
+            moved: OrdSet::new(),
+        }
+    }
+
     /// What `earlier` tells of the folder that holds `listing` now, where the bytes of the files at
     /// `differing` are others than it was made of. None where no load made it.
     pub fn of(
@@ -72,12 +85,78 @@ impl TakenIn {
             changed.insert(bundle.to_string());
         }
         Some(TakenIn {
-            earlier: earlier.clone(),
-            changed,
+            changed: changed.into_iter().collect(),
             moved: come_or_gone(Some(&was.media), Some(&listing.media))
                 .into_iter()
                 .collect(),
+            ..TakenIn::unchanged(earlier.clone())
         })
+    }
+
+    /// This once the files read into each thing `apart` changed too, and those `moved` came or went.
+    pub fn with_changed<'f>(
+        &self,
+        apart: impl IntoIterator<Item = (String, &'f String)>,
+        moved: OrdSet<String>,
+    ) -> TakenIn {
+        let mut taken = self.clone();
+        for (thing, file) in apart {
+            taken.changed.insert(file.clone());
+            taken.apart.entry(thing).or_default().insert(file.clone());
+        }
+        taken.moved = taken.moved.union(moved);
+        taken
+    }
+
+    /// The content that was made.
+    pub fn earlier(&self) -> &Content {
+        &self.earlier
+    }
+
+    /// The things that `file` was read into.
+    pub fn read_from(&self, registry: &ContentRegistry, file: &str) -> Vec<String> {
+        let read = self.earlier.try_built::<RowsRead>();
+        read.map_or_else(Vec::new, |read| {
+            contents_of(registry, &read.listing, &read.scope, file)
+        })
+    }
+
+    /// How the row at `path` stood, where all it names is what it was among the files of `scope`, with
+    /// the files read into it that changed since. None for one of a list that changed.
+    pub fn stood(
+        &self,
+        scope: &ContentScope,
+        loader: &dyn TableLoader,
+        path: &str,
+    ) -> Option<StoodRow<'static>> {
+        let file = (loader.name(), path.to_owned());
+        // How a row that a list keeps reads rests on all that the list names.
+        let (read_with, changed) = match loader.shape() {
+            FileShape::Row => (file, self.apart.get(RULES_FILE)),
+            FileShape::RowOf(_) => {
+                let names = self.earlier.try_built::<RowsRead>()?.names_of(&file)?;
+                let keeper = names.keeper(loader.shape())?.clone();
+                let changed = self.apart.get(&keeper.1);
+                (keeper, changed)
+            }
+            _ => (file, self.apart.get(path)),
+        };
+        if loader.shape().is_row() && changed.is_some() {
+            return None;
+        }
+        Some(StoodRow {
+            names: self.names(scope, &read_with)?,
+            row: self.earlier.read_row(loader.row_type(), path)?,
+            changed: Cow::Owned(changed.into_iter().flatten().cloned().collect()),
+        })
+    }
+
+    /// What the row of `file` names, where all of it is what it was among the files of `scope`.
+    fn names(&self, scope: &ContentScope, file: &FileKey) -> Option<Arc<RowNames>> {
+        let read = self.earlier.try_built::<RowsRead>()?;
+        let names = read.names_of(file)?;
+        let scopes = (&read.scope, scope);
+        reads_alike(file, &names, scopes, &self.moved).then_some(names)
     }
 
     fn read(&self) -> &RowsRead {
@@ -117,37 +196,44 @@ impl TakenIn {
 
     /// The rows that a load of `listing` in `scope` may take in.
     pub fn rows<'t>(
-        &'t self,
+        &self,
         registry: &ContentRegistry,
         listing: &Listing,
         scope: &'t ContentScope,
     ) -> KeptRows<'t> {
         let changed = self.changed.iter();
-        let apart = changed.flat_map(|file| contents_of(registry, listing, scope, file));
-        let was = &self.read().scope;
-        let mut otherwise = was.numbered_apart(scope);
-        otherwise.extend(scope.known_otherwise(was));
+        let apart = changed.flat_map(|file| {
+            let things = contents_of(registry, listing, scope, file).into_iter();
+            things.map(move |thing| (thing, file))
+        });
         KeptRows {
-            before: self,
+            before: self.with_changed(apart, OrdSet::new()),
             scope,
-            apart: apart.collect(),
-            otherwise,
-            moved: self.moved.iter().map(String::as_str).collect(),
         }
     }
 }
 
+/// Whether the row of `file`, which names `names`, reads as it did among the files of `was` once it is
+/// read among those of `now`, where those at `moved` came or went since: every reference in it, and
+/// what it is laid over, still names what it named by the same id, and each text reads as it read.
+pub(super) fn reads_alike(
+    file: &FileKey,
+    names: &RowNames,
+    (was, now): (&ContentScope, &ContentScope),
+    moved: &OrdSet<String>,
+) -> bool {
+    let based_on = now.base_of(file);
+    let mut rests_on = names.files().chain(based_on.as_ref());
+    rests_on.all(|file| was.goes_alike(now, file))
+        && !names.media().any(|file| moved.contains(file))
+        && !names.reads_otherwise(now, moved)
+}
+
 /// The rows a load takes in as they are: those whose own files, and those they are laid over, hold
-/// what the earlier load read, where every reference in them still names what it named by the same
-/// id, and each text reads as it read.
+/// what the earlier load read, and that read as they did.
 pub(super) struct KeptRows<'t> {
-    before: &'t TakenIn,
+    before: TakenIn,
     scope: &'t ContentScope,
-    /// The rows with a file that changed, its own or one it is laid over.
-    apart: HashSet<String>,
-    /// The content files that are gone, or go by another id or another identity.
-    otherwise: HashSet<FileKey>,
-    moved: HashSet<&'t str>,
 }
 
 impl KeptRows<'_> {
@@ -158,13 +244,12 @@ impl KeptRows<'_> {
 
     /// The row at `path`, where it stands.
     pub fn row(&self, loader: &dyn TableLoader, path: &str) -> Option<KeptRow> {
-        if self.apart.contains(path) {
-            return None;
-        }
-        let file = (loader.name(), path.to_owned());
-        let names = self.names(&file)?;
-        let row = self.before.earlier.read_row(loader.row_type(), path)?;
-        Some((row, names))
+        let StoodRow {
+            row,
+            names,
+            changed,
+        } = self.before.stood(self.scope, loader, path)?;
+        (changed.is_empty() && self.names_well(&names)).then_some((row, names))
     }
 
     /// Whether the earlier load told all that reading a row of `loader` anew does, where that holds it to
@@ -175,14 +260,9 @@ impl KeptRows<'_> {
 
     /// How the thing at `path`, a file of which changed, stood: none where reading the others anew
     /// tells something of them.
-    pub fn stood(&self, loader: &dyn TableLoader, path: &str) -> Option<StoodRow<'_>> {
-        let file = (loader.name(), path.to_owned());
-        let names = self.names(&file)?;
-        names.told.is_empty().then_some(StoodRow {
-            row: self.before.earlier.read_row(loader.row_type(), path)?,
-            names,
-            changed: Cow::Borrowed(&self.before.changed),
-        })
+    pub fn stood(&self, loader: &dyn TableLoader, path: &str) -> Option<StoodRow<'static>> {
+        let stood = self.before.stood(self.scope, loader, path)?;
+        (stood.names.told.is_empty() && self.names_well(&stood.names)).then_some(stood)
     }
 
     /// Every row the rules list, each with the name of its type and its word, where all of them stand.
@@ -228,7 +308,7 @@ impl KeptRows<'_> {
     /// The content that holds the settings as their file has them, and what they name, where they
     /// stand.
     pub fn settings(&self) -> Option<(&Content, Arc<RowNames>)> {
-        if self.apart.contains(SETTINGS_FILE) {
+        if self.before.apart.contains_key(SETTINGS_FILE) {
             return None;
         }
         Some((&self.before.earlier, self.names(&settings_key())?))
@@ -252,18 +332,15 @@ impl KeptRows<'_> {
 
     /// What the row of `file` names, where all of it is what it was.
     fn names(&self, file: &FileKey) -> Option<Arc<RowNames>> {
-        let names = self.before.read().names_of(file)?;
-        let based_on = self.scope.base_of(file);
-        let rests_on = names.files().chain(based_on.as_ref());
-        let reads_alike =
-            |(thing, read): (_, &String)| self.scope.called(thing) == (read.clone(), None);
-        let stands = !rests_on
-            .into_iter()
-            .any(|file| self.otherwise.contains(file))
-            && !names.waits_for(&self.moved)
-            && !names.media().any(|file| self.moved.contains(file.as_str()))
-            && names.texts().all(reads_alike);
-        stands.then_some(names)
+        let names = self.before.names(self.scope, file)?;
+        self.names_well(&names).then_some(names)
+    }
+
+    /// Whether every text of a row that names `names` tells of what is there: a load tells of any other
+    /// again.
+    fn names_well(&self, names: &RowNames) -> bool {
+        let mut things = names.texts().map(|(thing, _)| thing);
+        things.all(|thing| self.scope.called(thing).1.is_none())
     }
 }
 
