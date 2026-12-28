@@ -1,10 +1,11 @@
 use editor::app::Editor;
 use editor::landing::PagePlace;
 use editor::project::ContentEdit;
-use editor::search::{self, AnswerSort, SearchAnswer, SearchLead};
-use editor::shown;
+use editor::search::{self, AnswerSort, SearchAnswer, SearchGroup, SearchLead};
+use editor::shown::{self, ShownSearch};
 use editor::tabs::{EditorPage, page_in_front};
 use engine::core::content::{RULES_FILE, SETTINGS_FILE, default_file, fields_file};
+use engine::core::work::{WorkStep, wait_for};
 use engine::systems::area::scene::scene_file;
 use engine::systems::npc::NpcDef;
 use serde_json::json;
@@ -12,7 +13,7 @@ use testkit::{Game, path, png, script, told};
 use ui::egui::{self, Key, Modifiers};
 
 use crate::page::node;
-use crate::support::{self, Window, of_table};
+use crate::support::{self, Frames, Window, of_table};
 
 const MESSAGES: &str = "game.messages.json";
 
@@ -85,8 +86,12 @@ fn open(scratch: &tempfile::TempDir) -> Editor {
     editor
 }
 
-fn of_sort(editor: &mut Editor, sort: AnswerSort, text: &str) -> Vec<SearchAnswer> {
-    search::answers(editor, text)
+fn found(editor: &Editor, text: &str) -> Vec<SearchGroup> {
+    wait_for(|off| search::answers(editor, text, off))
+}
+
+fn of_sort(editor: &Editor, sort: AnswerSort, text: &str) -> Vec<SearchAnswer> {
+    found(editor, text)
         .into_iter()
         .filter(|group| group.sort == sort)
         .flat_map(|group| group.answers)
@@ -104,10 +109,40 @@ fn place(answer: &SearchAnswer) -> PagePlace {
     }
 }
 
+/// Draws a frame with `events`, whatever is still under way, and gives the answers it shows.
+fn drawn(
+    frames: &mut Frames,
+    editor: &mut Editor,
+    events: Vec<egui::Event>,
+) -> Option<ShownSearch> {
+    let mut shown = None;
+    frames.run(events, |ui| {
+        shown::begin(ui.ctx(), false, Vec::new());
+        editor::shell::show(editor, ui.ctx());
+        shown = shown::pass(ui.ctx()).search;
+    });
+    shown
+}
+
+/// Draws a frame with `events`, then as many as the answers take to come in, and gives them.
+fn answered(
+    frames: &mut Frames,
+    editor: &mut Editor,
+    events: Vec<egui::Event>,
+) -> Option<ShownSearch> {
+    drawn(frames, editor, events);
+    support::settle(editor, |editor| drawn(frames, editor, Vec::new()))
+}
+
+fn lit(shown: &ShownSearch) -> Option<&str> {
+    let mut lit = shown.answers.iter().filter(|answer| answer.lit);
+    lit.next().map(|answer| answer.name.as_str())
+}
+
 #[test]
 fn a_thing_is_found_by_its_name_and_its_kind_and_never_by_its_file_the_start_of_a_word_first() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = open(&scratch);
+    let editor = open(&scratch);
     for (typed, found) in [
         ("venom", vec!["Venom Vial", "Antivenom"]),
         ("VIAL venom", vec!["Venom Vial"]),
@@ -121,11 +156,11 @@ fn a_thing_is_found_by_its_name_and_its_kind_and_never_by_its_file_the_start_of_
         (&path("item", "flask"), vec![]),
         ("outcry", vec!["Outcry Far"]),
     ] {
-        let mut things = of_sort(&mut editor, AnswerSort::Things, typed);
+        let mut things = of_sort(&editor, AnswerSort::Things, typed);
         things.retain(|thing| thing.kind.as_deref() != Some("picture"));
         assert_eq!(names(&things), found, "{typed}");
     }
-    let by_identity = search::answers(&mut editor, "kiln");
+    let by_identity = found(&editor, "kiln");
     let found: Vec<&str> = by_identity
         .iter()
         .flat_map(|group| names(&group.answers))
@@ -172,7 +207,7 @@ fn a_setting_and_a_field_of_a_kind_open_at_that_field_marked() {
         ),
     ];
     for (typed, within, page, file, pointer) in cases {
-        let fields = of_sort(&mut editor, AnswerSort::Fields, typed);
+        let fields = of_sort(&editor, AnswerSort::Fields, typed);
         let field = fields
             .iter()
             .find(|field| field.said.as_deref() == Some(within))
@@ -218,7 +253,7 @@ fn every_text_is_found_by_a_word_in_it_and_after_an_edit_by_the_new_word_alone()
             "/interface/cancel",
         ),
     ] {
-        let texts = of_sort(&mut editor, AnswerSort::Words, typed);
+        let texts = of_sort(&editor, AnswerSort::Words, typed);
         let [text] = &texts[..] else {
             panic!("{typed} finds {:?}", names(&texts));
         };
@@ -228,7 +263,7 @@ fn every_text_is_found_by_a_word_in_it_and_after_an_edit_by_the_new_word_alone()
             (file, pointer)
         );
     }
-    let spoken = of_sort(&mut editor, AnswerSort::Words, "scorched");
+    let spoken = of_sort(&editor, AnswerSort::Words, "scorched");
     assert_eq!(
         (names(&spoken), spoken[0].detail.as_str()),
         (vec!["Old Tom"], "Creature · When talked to")
@@ -238,14 +273,14 @@ fn every_text_is_found_by_a_word_in_it_and_after_an_edit_by_the_new_word_alone()
         npc.name = "Young Ann".into();
         Ok(())
     });
-    let stale = of_sort(&mut editor, AnswerSort::Things, "old tom");
+    let stale = of_sort(&editor, AnswerSort::Things, "old tom");
     assert!(names(&stale).is_empty(), "nothing goes by a name it lost");
     search::read_now(&mut editor);
     assert_eq!(
-        names(&of_sort(&mut editor, AnswerSort::Things, "ann")),
+        names(&of_sort(&editor, AnswerSort::Things, "ann")),
         ["Young Ann"]
     );
-    let spoken = of_sort(&mut editor, AnswerSort::Words, "scorched");
+    let spoken = of_sort(&editor, AnswerSort::Words, "scorched");
     assert_eq!(
         names(&spoken),
         ["Young Ann"],
@@ -257,7 +292,7 @@ fn every_text_is_found_by_a_word_in_it_and_after_an_edit_by_the_new_word_alone()
 fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = open(&scratch);
-    let uses = of_sort(&mut editor, AnswerSort::Rows, "embers");
+    let uses = of_sort(&editor, AnswerSort::Rows, "embers");
     let [burn] = &uses[..] else {
         panic!("{:?}", names(&uses));
     };
@@ -299,7 +334,7 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
     assert!(step.is_positive(), "in sight: {step}");
     assert!(marked.contains_rect(step), "{marked} is round {step}");
 
-    let stands = of_sort(&mut editor, AnswerSort::Rows, "oven thing");
+    let stands = of_sort(&editor, AnswerSort::Rows, "oven thing");
     let scene = scene_file(&support::area());
     let [stands] = &stands[..] else {
         panic!("{:?}", names(&stands));
@@ -313,7 +348,7 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
     );
     assert_eq!(editor.selection.parts, [place(stands).pointer]);
 
-    let runs = of_sort(&mut editor, AnswerSort::Rows, "wakes");
+    let runs = of_sort(&editor, AnswerSort::Rows, "wakes");
     let [runs] = &runs[..] else {
         panic!("{:?}", names(&runs));
     };
@@ -330,7 +365,7 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
     assert!(rect.is_some(), "the routine it runs is marked");
 
     let mut low = Window::low();
-    let spoken = of_sort(&mut editor, AnswerSort::Words, "scorched");
+    let spoken = of_sort(&editor, AnswerSort::Words, "scorched");
     search::follow(&mut editor, spoken[0].clone(), false);
     let stands = |editor: &Editor| {
         let marked = editor.form.landing.marked();
@@ -366,7 +401,7 @@ fn a_command_shows_only_when_it_matches_and_confirming_it_runs_it() {
         ("editor set", Some("Editor settings")),
         ("problems", Some("Problems")),
     ] {
-        let commands = of_sort(&mut editor, AnswerSort::Commands, typed);
+        let commands = of_sort(&editor, AnswerSort::Commands, typed);
         assert_eq!(names(&commands).first().copied(), found, "{typed}");
     }
     let mut window = Window::new(1600.0);
@@ -390,26 +425,12 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
     }
     let mut editor = support::open(game, &scratch);
     search::read_now(&mut editor);
-    let mut frames = support::Frames::new(ui::egui::vec2(1600.0, 900.0));
-    let mut pass = |editor: &mut Editor, events: Vec<ui::egui::Event>| {
-        let mut shown = None;
-        for events in [events, Vec::new()] {
-            frames.run(events, |ui| {
-                shown::begin(ui.ctx(), false, Vec::new());
-                editor::shell::show(editor, ui.ctx());
-                shown = shown::pass(ui.ctx()).search;
-            });
-        }
-        shown
-    };
+    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
+    let mut pass = |editor: &mut Editor, events| answered(&mut frames, editor, events);
     editor.search.open_for("vat");
     let shown = pass(&mut editor, Vec::new()).expect("answers");
     let things = &shown.groups[0];
     assert_eq!((things.title, things.count), ("Things", 6));
-    let lit = |shown: &shown::ShownSearch| {
-        let mut lit = shown.answers.iter().filter(|answer| answer.lit);
-        lit.next().map(|answer| answer.name.clone())
-    };
     assert_eq!(
         shown
             .answers
@@ -418,7 +439,7 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
             .count(),
         5
     );
-    assert_eq!(lit(&shown).as_deref(), Some("Vat 0"));
+    assert_eq!(lit(&shown), Some("Vat 0"));
     for _ in 0..5 {
         pass(&mut editor, support::key(Key::ArrowDown, Modifiers::NONE));
     }
@@ -431,11 +452,7 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
             .count(),
         6
     );
-    assert_eq!(
-        lit(&whole).as_deref(),
-        Some("Vat 5"),
-        "the first of the rest is lit"
-    );
+    assert_eq!(lit(&whole), Some("Vat 5"), "the first of the rest is lit");
     assert!(pass(&mut editor, support::key(Key::Enter, Modifiers::COMMAND)).is_none());
     assert_eq!(editor.tabs.len(), 1);
     assert_eq!(page_in_front(&editor), Some(of_table("damage_types")));
@@ -457,12 +474,45 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
 }
 
 #[test]
-fn a_default_file_is_no_answer() {
+fn a_text_is_answered_by_its_own_answers_alone_however_late_they_come() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = open(&scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
+    let typed = |text: &str| vec![egui::Event::Text(text.to_owned())];
+    editor.search.open_for("venom");
+    let venom = answered(&mut frames, &mut editor, Vec::new()).expect("answers");
+    assert_eq!(lit(&venom), Some("Venom Vial"));
+    let before = page_in_front(&editor);
+
+    let hold = editor.work.hold(WorkStep::Preparing);
+    let enter = support::key(Key::Enter, Modifiers::NONE);
+    for (events, text) in [
+        (typed("embers"), "embers"),
+        (enter, "embers"),
+        (typed(" vial"), "embers vial"),
+    ] {
+        let shown = drawn(&mut frames, &mut editor, events).expect("the last answers stand");
+        assert_eq!(editor.search.text, text);
+        assert_eq!(
+            shown.text, "venom",
+            "answers are told as those of their text"
+        );
+        assert_eq!(lit(&shown), None, "none of them answers {text}");
+        assert_eq!(page_in_front(&editor), before, "nothing opens yet");
+    }
+    drop(hold);
+    let left = answered(&mut frames, &mut editor, Vec::new());
+    assert!(left.is_none(), "what was confirmed is opened");
+    assert_eq!(page_in_front(&editor), Some(of_table("damage_types")));
+}
+
+#[test]
+fn a_default_file_is_no_answer() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let editor = open(&scratch);
     let file = default_file("item");
     for typed in ["default", "item", "price", &file] {
-        for group in search::answers(&mut editor, typed) {
+        for group in found(&editor, typed) {
             for answer in group.answers {
                 let at = match &answer.leads {
                     SearchLead::Page(page) => page.file(),

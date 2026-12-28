@@ -1049,6 +1049,7 @@ pub struct EditorSearchBox {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorSearch {
+    /// The text these answer, the one typed before while the answers to what is typed now are worked out.
     pub text: String,
     /// Every heading answers stand under, in their order.
     pub groups: Vec<EditorSearchGroup>,

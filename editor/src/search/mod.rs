@@ -2,6 +2,7 @@
 //! in groups.
 
 mod answers;
+mod asking;
 mod commands;
 mod entries;
 mod fields;
@@ -9,6 +10,7 @@ mod index;
 mod matching;
 mod popup;
 
+use engine::core::work::OffFrame;
 use ui::egui::{self, Align, Id, Layout, Rect, Ui};
 use ui::{controls, glyph, input, theme};
 
@@ -16,7 +18,9 @@ use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::shown::{self, ShownSearchBox};
 
+use answers::SearchedGame;
 pub use answers::{AnswerSort, SearchAnswer, SearchGroup, SearchLead};
+use asking::{KeptAnswers, PressedKeys};
 pub use commands::SearchCommand;
 pub use fields::SearchedField;
 use index::KeptIndex;
@@ -33,23 +37,9 @@ pub struct SearchBox {
     lit: Option<usize>,
     /// The group shown whole.
     whole: Option<AnswerSort>,
-    found: Option<FoundAnswers>,
+    answers: KeptAnswers,
     index: KeptIndex,
 }
-
-/// What a search found, kept until what is typed or the game changes.
-struct FoundAnswers {
-    text: String,
-    whole: Option<AnswerSort>,
-    files: u64,
-    generation: u64,
-    read: bool,
-    playing: bool,
-    groups: Vec<SearchGroup>,
-}
-
-/// How many answers a group shows until it is asked for all of them.
-const SHOWN: usize = 5;
 
 impl SearchBox {
     /// Puts the keys in the box, what was typed there last marked to type over.
@@ -61,12 +51,14 @@ impl SearchBox {
     pub fn open_for(&mut self, text: &str) {
         self.text = text.to_owned();
         self.start_over();
+        self.answers = KeptAnswers::default();
         self.reach();
     }
 
     fn start_over(&mut self) {
         self.lit = None;
         self.whole = None;
+        self.answers.waiting = PressedKeys::default();
     }
 
     /// Whether what answers the text shows under the box.
@@ -81,8 +73,9 @@ impl SearchBox {
 }
 
 /// Everything that answers `text`, in groups, the best of each first.
-pub fn answers(editor: &mut Editor, text: &str) -> Vec<SearchGroup> {
-    answers::all(editor, text, |_| usize::MAX)
+pub fn answers(editor: &Editor, text: &str, off: &OffFrame) -> Vec<SearchGroup> {
+    let game = SearchedGame::of(editor);
+    game.map_or_default(|game| game.answers(text, |_| usize::MAX, off))
 }
 
 /// Opens what `answer` leads to, `apart` in a tab of its own, or does what it names.
@@ -96,8 +89,13 @@ pub fn follow(editor: &mut Editor, answer: SearchAnswer, apart: bool) {
     }
 }
 
+/// Whether the game as it stands is all read and the box shows what answers it.
+pub fn is_settled(editor: &Editor) -> bool {
+    is_read(editor) && (!editor.search.is_answering() || asking::is_answered(editor))
+}
+
 /// Whether the game as it stands is all read, so whatever is typed is answered whole.
-pub fn is_ready(editor: &Editor) -> bool {
+fn is_read(editor: &Editor) -> bool {
     let project = editor.project.as_ref();
     project.is_none_or(|project| editor.search.index.is_whole(project))
 }
@@ -110,17 +108,22 @@ pub fn read_now(editor: &mut Editor) {
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, room: Rect) {
     index::keep_up(editor);
-    if !is_ready(editor) {
+    show_box(editor, ui, room);
+    if !is_settled(editor) {
         ui.ctx().request_repaint();
     }
+}
+
+fn show_box(editor: &mut Editor, ui: &mut Ui, room: Rect) {
     let field = Id::new("search everything");
     let focused = ui.memory(|memory| memory.has_focus(field));
     let mut keys = PressedKeys::default();
+    let mut left_box = false;
     if focused {
         let answered = editor.search.is_answering();
         ui.input_mut(|i| {
             if EditorKey::Cancel.consume(i) {
-                keys.left = !answered;
+                left_box = !answered;
                 editor.search.close();
             }
             if !answered {
@@ -129,7 +132,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, room: Rect) {
             let step = EditorKey::Move.arrow(i).map_or(0, |[_, step]| step);
             if step != 0 {
                 EditorKey::Move.take_arrow(i);
-                keys.step = step as isize;
+                keys.steps.push(step as isize);
             }
             if EditorKey::OpenInNewTab.consume(i) {
                 keys.confirmed = Some(true);
@@ -138,7 +141,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, room: Rect) {
             }
         });
     }
-    if keys.left {
+    if left_box {
         let came_from = editor.search.came_from.take();
         ui.memory_mut(|memory| {
             memory.surrender_focus(field);
@@ -157,10 +160,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, room: Rect) {
         },
     );
     if !editor.search.is_answering() {
+        editor.search.answers = KeptAnswers::default();
         return;
     }
-    let groups = found(editor);
-    let popup = popup::show(editor, ui, response.rect, &groups, keys);
+    let Some((answers, keys)) = asking::keep_up(editor, keys) else {
+        return;
+    };
+    let popup = popup::show(editor, ui, response.rect, &answers, keys.as_ref());
     if let Some((answer, apart)) = popup.opened {
         editor.search.close();
         ui.memory_mut(|memory| memory.surrender_focus(field));
@@ -176,16 +182,6 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, room: Rect) {
     if pressed_away {
         editor.search.close();
     }
-}
-
-/// What the keys asked of the answers this frame.
-#[derive(Clone, Copy, Default)]
-struct PressedKeys {
-    step: isize,
-    /// Whether the box was left for what had the keys before it.
-    left: bool,
-    /// Whether the lit answer was confirmed, and if so whether in a tab of its own.
-    confirmed: Option<bool>,
 }
 
 fn text_box(editor: &mut Editor, ui: &mut Ui, room: Rect, field: Id) -> egui::Response {
@@ -232,47 +228,8 @@ fn text_box(editor: &mut Editor, ui: &mut Ui, room: Rect, field: Id) -> egui::Re
         edit.cursor.set_char_range(Some(all));
         edit.store(ui.ctx(), field);
     }
-    if response.changed() {
-        editor.search.start_over();
-        editor.search.open = true;
-    }
-    if response.gained_focus() || response.clicked() {
+    if response.changed() || response.gained_focus() || response.clicked() {
         editor.search.open = true;
     }
     response
-}
-
-fn found(editor: &mut Editor) -> Vec<SearchGroup> {
-    let read = is_ready(editor);
-    let Some(project) = &editor.project else {
-        return Vec::new();
-    };
-    let (files, generation) = (project.files.revision(), project.generation);
-    let playing = editor.play.running.is_some();
-    let (text, whole) = (editor.search.text.clone(), editor.search.whole);
-    if let Some(found) = &editor.search.found
-        && (&found.text, found.whole) == (&text, whole)
-        && (found.files, found.generation) == (files, generation)
-        && (found.read, found.playing) == (read, playing)
-    {
-        return found.groups.clone();
-    }
-    let most = |sort| {
-        if whole == Some(sort) {
-            usize::MAX
-        } else {
-            SHOWN
-        }
-    };
-    let groups = answers::all(editor, &text, most);
-    editor.search.found = Some(FoundAnswers {
-        text,
-        whole,
-        files,
-        generation,
-        read,
-        playing,
-        groups: groups.clone(),
-    });
-    groups
 }

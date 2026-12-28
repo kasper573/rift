@@ -267,8 +267,12 @@ impl Work {
         work: impl FnOnce() + Send + 'static,
     ) {
         let guard = self.begin(kind);
+        let held = self.held_back(kind);
         pool.spawn(move || {
             let _guard = guard;
+            if let Some(held) = held {
+                let _ = held.recv_blocking();
+            }
             work();
         });
     }
@@ -288,9 +292,13 @@ impl Work {
         let (ends, ended) = async_channel::bounded(1);
         let wanted = Wanted::default();
         let given_up = Arc::clone(&wanted.given_up);
+        let held = self.held_back(kind);
         pool.spawn(move || {
             let _ends = ends;
             let _guard = guard;
+            if let Some(held) = held {
+                let _ = held.recv_blocking();
+            }
             if !given_up.load(Ordering::Acquire) {
                 let came_to = catch_unwind(AssertUnwindSafe(|| make(&OffFrame(()))));
                 *lock(&kept) = Some(came_to);
@@ -335,11 +343,10 @@ impl Work {
         let guard = self.begin(kind);
         let made = Arc::new(Mutex::new(None));
         let kept = Arc::clone(&made);
-        let held = lock(&self.1).clone();
-        let held = held.filter(|(step, _)| *step == kind.step);
+        let held = self.held_back(kind);
         let task = pool.spawn(async move {
             let _guard = guard;
-            if let Some((_, held)) = held {
+            if let Some(held) = held {
                 let _ = held.recv().await;
             }
             let came_to = work.await;
@@ -349,6 +356,13 @@ impl Work {
             handed: Handed::ToBevy(task),
             made,
         }
+    }
+
+    /// What ends once work of `kind` begun now is held back no more: none where nothing holds it.
+    fn held_back(&self, kind: &WorkKind) -> Option<async_channel::Receiver<()>> {
+        let held = lock(&self.1);
+        let held = held.as_ref().filter(|(step, _)| *step == kind.step);
+        held.map(|(_, let_go)| let_go.clone())
     }
 
     fn tallies<R>(&self, kind: &'static WorkKind, on: impl FnOnce(&mut Tally) -> R) -> R {

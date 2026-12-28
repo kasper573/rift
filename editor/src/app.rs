@@ -270,7 +270,7 @@ fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
         .project
         .as_ref()
         .is_some_and(|project| project.loading())
-        || !search::is_ready(editor);
+        || !search::is_settled(editor);
     if editor.shot.is_none() || editor.busy.is_busy() || applying {
         *stood_at = None;
         return;

@@ -6,8 +6,8 @@ use ui::face::{self, Face, TextRole};
 use ui::{glyph, ink, menu, theme, words};
 
 use super::answers::{AnswerSort, SearchAnswer, SearchGroup, SearchLead, called};
+use super::asking::{PressedKeys, StandingAnswers};
 use super::matching::{folded, marks};
-use super::{PressedKeys, is_ready};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
@@ -33,16 +33,17 @@ pub(super) fn show(
     editor: &mut Editor,
     ui: &Ui,
     under: Rect,
-    groups: &[SearchGroup],
-    keys: PressedKeys,
+    answers: &StandingAnswers,
+    keys: Option<&PressedKeys>,
 ) -> SearchPopup {
     let screen = ui.ctx().content_rect();
     let width = WIDTH.min(screen.width() - 24.0);
     let left = (under.center().x - width / 2.0).clamp(12.0, screen.right() - width - 12.0);
     let mut opened = None;
     let mut told = ShownSearch {
-        text: editor.search.text.clone(),
-        groups: groups
+        text: answers.question.text.clone(),
+        groups: answers
+            .groups
             .iter()
             .map(|group| ShownAnswerGroup {
                 title: group.sort.title(),
@@ -65,7 +66,7 @@ pub(super) fn show(
                     .max_height(height.max(TWO_LINES))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        opened = rows(editor, ui, groups, keys, &mut told);
+                        opened = rows(editor, ui, answers, keys, &mut told);
                     });
                 ui.add_space(4.0);
                 ui.separator();
@@ -91,17 +92,19 @@ enum AnswerRow<'a> {
     More(AnswerSort),
 }
 
+/// Draws the rows of `answers`, one of them lit where there are `keys` to walk them: the one
+/// chosen.
 fn rows(
     editor: &mut Editor,
     ui: &mut Ui,
-    groups: &[SearchGroup],
-    keys: PressedKeys,
+    answers: &StandingAnswers,
+    keys: Option<&PressedKeys>,
     told: &mut ShownSearch,
 ) -> Option<(SearchAnswer, bool)> {
-    let typed = editor.search.text.trim().to_owned();
-    let ready = is_ready(editor);
+    let StandingAnswers { question, groups } = answers;
+    let typed = question.text.trim();
     let nothing = groups.iter().all(|group| group.sort == AnswerSort::Nearest);
-    if nothing && ready {
+    if nothing && question.read {
         ui.add_space(4.0);
         ui.label(face::body(format!("Nothing holds '{typed}'.")));
         ui.add_space(4.0);
@@ -115,15 +118,18 @@ fn rows(
         .collect();
     let first = every
         .iter()
-        .position(|row| matches!(row, AnswerRow::Answer(answer) if called(answer, &typed)))
+        .position(|row| matches!(row, AnswerRow::Answer(answer) if called(answer, typed)))
         .unwrap_or(0);
     let last = every.len().saturating_sub(1);
     let before = editor.search.lit.unwrap_or(first).min(last);
-    let lit = before.saturating_add_signed(keys.step).min(last);
-    if keys.step != 0 {
-        editor.search.lit = Some(lit);
+    let step = |lit: usize, step: &isize| lit.saturating_add_signed(*step).min(last);
+    let lit = keys.map(|keys| keys.steps.iter().fold(before, step));
+    let walked = keys.is_some_and(|keys| !keys.steps.is_empty());
+    if walked {
+        editor.search.lit = lit;
     }
-    let marked: Vec<String> = folded(&typed)
+    let confirmed = keys.and_then(|keys| keys.confirmed);
+    let marked: Vec<String> = folded(typed)
         .split_whitespace()
         .map(str::to_owned)
         .collect();
@@ -133,7 +139,7 @@ fn rows(
         heading(ui, group);
         let more = usize::from(group.answers.len() < group.count);
         for row in &every[at..at + group.answers.len() + more] {
-            let is_lit = at == lit;
+            let is_lit = lit == Some(at);
             at += 1;
             let response = match row {
                 AnswerRow::Answer(answer) => {
@@ -153,26 +159,26 @@ fn rows(
                 }
                 AnswerRow::More(sort) => more_row(ui, *sort, group.count, is_lit),
             };
-            if is_lit && keys.step != 0 {
+            if is_lit && walked {
                 response.scroll_to_me(None);
             }
             let clicked = response.clicked() || response.middle_clicked();
             let apart = ui.input(|i| EditorKey::ToggleSelection.held(i));
             if clicked {
                 chosen = Some((row, apart || response.middle_clicked()));
-            } else if let (true, Some(apart)) = (is_lit, keys.confirmed) {
+            } else if let (true, Some(apart)) = (is_lit, confirmed) {
                 chosen = Some((row, apart));
             }
         }
     }
-    if !ready {
+    if !question.read {
         ui.add_space(6.0);
         ui.label(face::small_faint("Reading the game…"));
     }
     match chosen? {
         (AnswerRow::Answer(answer), apart) => Some(((*answer).clone(), apart)),
         (AnswerRow::More(sort), _) => {
-            editor.search.lit = Some(lit);
+            editor.search.lit = lit;
             editor.search.whole = Some(*sort);
             None
         }

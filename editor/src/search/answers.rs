@@ -2,8 +2,10 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use engine::core::content::{ContentFile, SETTINGS_FILE, parent_of};
+use engine::core::work::OffFrame;
 use engine::systems::messages::Messages;
 use ui::glyph::phosphor;
 
@@ -17,9 +19,10 @@ use crate::icons::{self, KindIcon};
 use crate::landing::PagePlace;
 use crate::lists;
 use crate::names::title_of_file;
-use crate::project::Project;
+use crate::project::ProjectFiles;
 use crate::project::files::FolderIndex;
 use crate::rules;
+use crate::schema::SchemaShapes;
 use crate::tabs::EditorPage;
 
 /// The groups answers stand in, in their order.
@@ -128,49 +131,62 @@ impl<'r, T> Ranked<'r, T> {
     }
 }
 
-/// What answers `text` in the open game as its files stand, at most `most` of each sort.
-pub(super) fn all(
-    editor: &mut Editor,
-    text: &str,
-    most: impl Fn(AnswerSort) -> usize,
-) -> Vec<SearchGroup> {
-    let Some(typed) = Typed::of(text) else {
-        return Vec::new();
-    };
-    let commands = commands(editor, &typed, most(AnswerSort::Commands));
-    let loaded = editor
-        .project
-        .as_ref()
-        .map(|project| project.overview().names.clone());
-    let Some(project) = &editor.project else {
-        return commands.into_iter().collect();
-    };
-    let folder = project.files.index();
-    let index = editor.search.index.get().map(|index| &**index);
-    // Until the game is read, its things are found by the names it loaded with.
-    let names = match index {
-        Some(index) => Names::Read(index),
-        None => Names::Loaded(loaded.unwrap_or_default()),
-    };
-    let asked = Asked {
-        project,
-        folder: &folder,
-        names: &names,
-        typed: &typed,
-        outrun: index.map_or_default(|index| index.outrun(&project.files)),
-    };
-    let mut groups = Vec::new();
-    groups.extend(asked.things(most(AnswerSort::Things)));
-    groups.extend(asked.fields(editor, most(AnswerSort::Fields)));
-    if let Some(index) = index {
-        groups.extend(asked.words(index, most(AnswerSort::Words)));
-        groups.extend(asked.rows(index, most(AnswerSort::Rows)));
+/// What a search is answered from: the open game and the commands, as they stood when it was asked.
+pub(super) struct SearchedGame {
+    files: ProjectFiles,
+    index: Option<Arc<GameIndex>>,
+    /// What the things of the game were called as it loaded, which they are found by until it is
+    /// read.
+    loaded: Arc<HashMap<String, String>>,
+    shapes: &'static SchemaShapes,
+    commands: Vec<(String, SearchCommand)>,
+}
+
+impl SearchedGame {
+    pub fn of(editor: &Editor) -> Option<SearchedGame> {
+        let project = editor.project.as_ref()?;
+        Some(SearchedGame {
+            files: project.files.clone(),
+            index: editor.search.index.get().cloned(),
+            loaded: project.overview().names.clone(),
+            shapes: editor.shapes,
+            commands: SearchCommand::every(editor),
+        })
     }
-    groups.extend(commands);
-    if groups.is_empty() {
-        groups.extend(asked.nearest());
+
+    /// What answers `text`, at most `most` of each sort.
+    pub fn answers(
+        self,
+        text: &str,
+        most: impl Fn(AnswerSort) -> usize,
+        _: &OffFrame,
+    ) -> Vec<SearchGroup> {
+        let Some(typed) = Typed::of(text) else {
+            return Vec::new();
+        };
+        let folder = self.files.index();
+        let index = self.index.as_deref();
+        let names = index.map_or(Names::Loaded(self.loaded), Names::Read);
+        let asked = Asked {
+            files: &self.files,
+            folder: &folder,
+            names: &names,
+            typed: &typed,
+            outrun: index.map_or_default(|index| index.outrun(&self.files)),
+        };
+        let mut groups = Vec::new();
+        groups.extend(asked.things(most(AnswerSort::Things)));
+        groups.extend(asked.fields(self.shapes, most(AnswerSort::Fields)));
+        if let Some(index) = index {
+            groups.extend(asked.words(index, most(AnswerSort::Words)));
+            groups.extend(asked.rows(index, most(AnswerSort::Rows)));
+        }
+        groups.extend(answering(self.commands, &typed, most(AnswerSort::Commands)));
+        if groups.is_empty() {
+            groups.extend(asked.nearest());
+        }
+        groups
     }
-    groups
 }
 
 /// Whether `command` is called `text`, typed whole.
@@ -178,9 +194,13 @@ pub(super) fn called(answer: &SearchAnswer, text: &str) -> bool {
     matches!(answer.leads, SearchLead::Command(_)) && folded(&answer.name) == folded(text.trim())
 }
 
-fn commands(editor: &Editor, typed: &Typed, most: usize) -> Option<SearchGroup> {
+fn answering(
+    commands: Vec<(String, SearchCommand)>,
+    typed: &Typed,
+    most: usize,
+) -> Option<SearchGroup> {
     let mut ranked = Ranked::new(AnswerSort::Commands);
-    for (name, command) in SearchCommand::every(editor) {
+    for (name, command) in commands {
         let plain = folded(&name);
         let starts = |word: &String| find(&plain, word) == Some(Found::Start);
         if typed.words.iter().all(starts) {
@@ -204,7 +224,7 @@ fn commands(editor: &Editor, typed: &Typed, most: usize) -> Option<SearchGroup> 
 /// What the things of the game are called: as their files say, once those are read.
 enum Names<'a> {
     Read(&'a GameIndex),
-    Loaded(std::sync::Arc<HashMap<String, String>>),
+    Loaded(Arc<HashMap<String, String>>),
 }
 
 impl Names<'_> {
@@ -244,7 +264,7 @@ impl Names<'_> {
 
 /// A search under way over the files as they stand.
 struct Asked<'a> {
-    project: &'a Project,
+    files: &'a ProjectFiles,
     folder: &'a FolderIndex,
     names: &'a Names<'a>,
     typed: &'a Typed,
@@ -328,7 +348,7 @@ impl Asked<'_> {
         };
         let leads = match listed {
             Some(place) => SearchLead::At(place),
-            None => SearchLead::Page(EditorPage::of_file(&self.project.files, path)?),
+            None => SearchLead::Page(EditorPage::of_file(self.files, path)?),
         };
         Some(SearchAnswer {
             name: self.names.of(path),
@@ -341,9 +361,9 @@ impl Asked<'_> {
         })
     }
 
-    fn fields(&self, editor: &Editor, most: usize) -> Option<SearchGroup> {
+    fn fields(&self, shapes: &'static SchemaShapes, most: usize) -> Option<SearchGroup> {
         let mut ranked = Ranked::new(AnswerSort::Fields);
-        for (at, entry) in every_field(editor.shapes).iter().enumerate() {
+        for (at, entry) in every_field(shapes).iter().enumerate() {
             let mut own = None;
             let answered = self.typed.words.iter().all(|word| {
                 let found = find(&entry.folded, word);
@@ -481,7 +501,7 @@ impl Asked<'_> {
         index: &'i GameIndex,
     ) -> impl Iterator<Item = (&'i str, &'i FileEntries)> {
         index
-            .standing(&self.project.files)
+            .standing(self.files)
             .filter(|(_, entries)| !self.outrun.contains(entries.thing.as_str()))
     }
 

@@ -459,6 +459,7 @@ pub struct ShownSearchBox {
 
 #[derive(Clone, Default)]
 pub struct ShownSearch {
+    /// The text these answer, the one typed before while the answers to what is typed now are worked out.
     pub text: String,
     pub groups: Vec<ShownAnswerGroup>,
     pub answers: Vec<ShownAnswer>,
