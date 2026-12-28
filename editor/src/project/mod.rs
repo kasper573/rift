@@ -32,8 +32,8 @@ use lent::LentModels;
 pub use pictured::{PicturedScene, SceneShown, ScenesShown};
 pub use scene_files::SceneChange;
 pub(crate) use scene_files::{file_pointer, keeps_area_scene, scene_file, scene_kept_in};
-pub(crate) use scene_versions::NodesFound;
 use scene_versions::SceneVersions;
+pub(crate) use scene_versions::{NodesFound, SceneFrom};
 pub use scene_versions::{NodesLed, NodesSince, SceneVersion};
 pub(crate) use stated::StatedFile;
 pub use typed::IdPaths;
@@ -1226,7 +1226,7 @@ impl Project {
     /// Waits out every pending load, so what is asked of the content is what loaded.
     pub fn settle(&mut self) {
         self.finish_loads();
-        self.scene_versions.finish_matching(&self.work);
+        self.finish_matching();
         self.finish_following();
         self.overview.finish(self);
     }

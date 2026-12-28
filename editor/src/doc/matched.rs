@@ -80,11 +80,11 @@ impl NodeTold {
 
     /// Where those `told` tells of, each by where it stood, stand among `nodes`: where it stood if
     /// the one there is told the same, else where the only one that is does, else where it stood if
-    /// the one there is of its kind and name.
+    /// the one there is of its kind and name. Each is given with what the one there is told by.
     pub(crate) fn find(
         told: &BTreeMap<NodePath, NodeTold>,
         (nodes, scope): (&[SceneNode], &ContentScope),
-    ) -> HashMap<NodePath, NodePath> {
+    ) -> HashMap<NodePath, (NodePath, NodeTold)> {
         let mut there: HashMap<NodePath, NodeTold> = HashMap::new();
         let mut alike: HashMap<NodeTold, Vec<NodePath>> = HashMap::new();
         with_content(scope.clone(), || {
@@ -95,17 +95,17 @@ impl NodeTold {
             });
         });
         let find = |(stood, node): (&NodePath, &NodeTold)| {
-            let there = there.get(stood);
+            let there_now = there.get(stood);
             let only = || match alike.get(node).map(Vec::as_slice) {
                 Some([only]) => Some(only),
                 _ => None,
             };
             let is_it = |there: &&NodeTold| there.kind == node.kind && there.name == node.name;
-            let stands = there.filter(|there| *there == node).map(|_| stood);
+            let stands = there_now.filter(|there| *there == node).map(|_| stood);
             let now = stands
                 .or_else(only)
-                .or_else(|| there.filter(is_it).map(|_| stood))?;
-            Some((stood.clone(), now.clone()))
+                .or_else(|| there_now.filter(is_it).map(|_| stood))?;
+            Some((stood.clone(), (now.clone(), there.get(now)?.clone())))
         };
         told.iter().filter_map(find).collect()
     }

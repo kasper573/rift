@@ -334,6 +334,9 @@ fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
 /// The extension a scene's picture is written under before it is moved into place.
 const WRITING: &str = "writing";
 
+/// The step the editor waits on as the game closes.
+pub(crate) const CLOSING: &str = "Closing the game";
+
 /// How the scenery of the views stands: stood once every view drawn shows all its sight does of the
 /// game as its files are, and no work a view waits on is under way. A view just opened has set no
 /// work going yet.
@@ -463,8 +466,8 @@ pub struct Editor {
     pub watcher: Option<FolderWatcher>,
     /// What the game is being closed for, while edits that can't be written keep it open.
     pub(crate) closing: Option<CloseThen>,
-    /// What the game is to be closed for once all that was laid in its areas is written.
-    pub(crate) closes_once_laid: Option<CloseThen>,
+    /// What the game is to be closed for once all that was asked of it is done.
+    pub(crate) closes_once_done: Option<CloseThen>,
     /// What the line says of a write that fails, while it does.
     write_failure: Option<String>,
     pub frame_rate: bool,
@@ -558,7 +561,7 @@ impl Editor {
             lock: None,
             watcher: None,
             closing: None,
-            closes_once_laid: None,
+            closes_once_done: None,
             write_failure: None,
             frame_rate: false,
             tabs: PageTabs::default(),
@@ -746,11 +749,14 @@ impl Editor {
 
     /// Closes the open game once everything done to it is on disk, or can't be for now.
     pub fn close_project(&mut self) {
-        self.when_written("Closing the game", Editor::let_go);
+        self.when_told(CLOSING, |editor| {
+            editor.when_written(CLOSING, |editor| {
+                editor.tell_kept_nodes(CLOSING, Editor::let_go)
+            });
+        });
     }
 
     fn let_go(&mut self) {
-        self.tell_kept_nodes();
         self.save_settings();
         self.play.running = None;
         self.views.close();
@@ -767,7 +773,7 @@ impl Editor {
         }
         self.lock = None;
         self.closing = None;
-        self.closes_once_laid = None;
+        self.closes_once_done = None;
         self.write_failure = None;
         self.tabs = PageTabs::default();
         self.messages = Messages::default();
@@ -1216,6 +1222,15 @@ impl Editor {
         });
     }
 
+    /// Whether something asked of the game is still to be done: a stroke to be laid, or an act that waits
+    /// for its nodes to be told apart or for the ground under it.
+    pub(crate) fn has_asked(&mut self) -> bool {
+        let project = self.project.as_ref();
+        project.is_some_and(|project| project.scene_places.has_asked())
+            || !self.awaiting_ground.is_empty()
+            || self.views.area.laying_last().is_some()
+    }
+
     fn poll_ground(&mut self) {
         while let Some(awaits) =
             (self.awaiting_ground).pop_front_if(|first| first.reading.is_finished())
@@ -1242,7 +1257,7 @@ impl Editor {
     /// scenes the views show, once they are drawn, what was laid in one no longer shown laid whole.
     pub fn follow_files(&mut self) {
         views::area::lay_out_of_sight(self);
-        shell::close_once_laid(self);
+        shell::close_once_done(self);
         let scenes = views::area::scenes_shown(self);
         if let Some(project) = &mut self.project {
             project.show_scenes(scenes);

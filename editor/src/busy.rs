@@ -132,6 +132,21 @@ impl Editor {
         self.once(label, WRITTEN, then);
     }
 
+    /// Runs `then` once it is told of every scene which of its nodes are which of those it held, and
+    /// what is kept of them and was asked of them has gone along: at once when it is and the editor
+    /// waits on nothing else, otherwise with the editor waiting for it.
+    pub(crate) fn when_told(
+        &mut self,
+        label: impl Into<String>,
+        then: impl FnOnce(&mut Editor) + Send + 'static,
+    ) {
+        self.once(label, TOLD, |editor| {
+            editor.follow_scenes();
+            editor.do_asked();
+            then(editor);
+        });
+    }
+
     /// Does `act` once every step the editor waits on is done, as [`Editor::when_idle`] runs it: what
     /// it refuses is given back when it runs at once, and told on the line when it has to wait.
     pub fn act_when_idle(
@@ -373,4 +388,13 @@ const WRITTEN: Awaited = Awaited {
         // What can't be written is told by whoever waits.
         let _ = project.write_out();
     },
+};
+
+const TOLD: Awaited = Awaited {
+    ready: |editor| {
+        let project = editor.project.as_ref();
+        project.is_none_or(|project| !project.is_matching_any())
+    },
+    waiting: "Telling the things of a scene apart",
+    block: Project::finish_matching,
 };

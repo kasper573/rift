@@ -142,13 +142,17 @@ struct SceneMatching {
     newest: SceneVersion,
 }
 
-enum SceneFrom {
+#[derive(Clone)]
+pub(crate) enum SceneFrom {
     /// What was held of the scene as it stood: its file may hold something else by now.
     Held(Arc<FolderReader>),
+    /// The files as they stand, which are read where nothing held them.
+    Files(Arc<FolderReader>),
     Read(SceneNodes),
 }
 
 /// The nodes of a scene, their ids among `scope`'s paths.
+#[derive(Clone)]
 pub(crate) struct SceneNodes {
     pub nodes: Arc<Vec<SceneNode>>,
     pub scope: ContentScope,
@@ -160,8 +164,12 @@ struct MatchEnded {
 }
 
 /// The nodes remembered of a scene, each by the place it is remembered at: where those it still has
-/// stand in the version they were looked for in, none where that doesn't read.
-pub(crate) type NodesFound = (SceneVersion, Option<HashMap<NodePath, NodePath>>);
+/// stand in the version they were looked for in and what they are told by in it, none where that
+/// doesn't read.
+pub(crate) type NodesFound = (
+    SceneVersion,
+    Option<HashMap<NodePath, (NodePath, NodeTold)>>,
+);
 
 static MATCHING: PooledWork = PooledWork::behind("Matching a scene's nodes", WorkStep::Loading);
 
@@ -169,6 +177,15 @@ impl Project {
     /// The nodes of `bundle`'s scene, where something read it since it was last written.
     pub(crate) fn nodes_held(&self, bundle: &str) -> Option<SceneNodes> {
         held_nodes(&self.holding_reader(), bundle)
+    }
+
+    /// The newest version of `bundle`'s scene that reads, as far as that is known, with what its nodes
+    /// are had from.
+    pub(crate) fn last_reading(&self, bundle: &str) -> Option<(SceneVersion, SceneFrom)> {
+        self.scene_versions.last_reading(bundle).or_else(|| {
+            let now = self.files.scene_version(bundle)?;
+            Some((now, SceneFrom::Files(Arc::new(self.holding_reader()))))
+        })
     }
 
     /// Finds, off the frame, those that `told` tells of among the nodes of `bundle`'s scene.
@@ -266,6 +283,17 @@ impl SceneVersions {
         matching.is_some_and(|matching| matching.under_way.is_some())
     }
 
+    /// Whether which nodes of any scene are which is being found.
+    pub fn any_under_way(&self) -> bool {
+        (self.matching.values()).any(|matching| matching.under_way.is_some())
+    }
+
+    /// The last version of the scene of `bundle` that read, where those since are still to be matched
+    /// with it.
+    fn last_reading(&self, bundle: &str) -> Option<(SceneVersion, SceneFrom)> {
+        self.matching.get(bundle)?.last.clone()
+    }
+
     /// Finds, off the frame, which nodes of the scene of `bundle` as `now` has it are which of those
     /// `was` has.
     pub fn match_nodes(&mut self, work: &Work, bundle: &str, was: SceneSide, now: SceneSide) {
@@ -314,7 +342,7 @@ impl SceneVersions {
 
     /// Waits until what is being matched is.
     pub fn finish_matching(&mut self, work: &Work) {
-        while (self.matching.values()).any(|matching| matching.under_way.is_some()) {
+        while self.any_under_way() {
             self.poll_matching(work, Handoff::NextFrame);
         }
     }
@@ -334,11 +362,19 @@ impl SceneMatching {
     }
 }
 
+impl SceneFrom {
+    /// The nodes of the scene of `bundle`, none where nothing held it or it doesn't read.
+    pub(crate) fn nodes(self, bundle: &str) -> Option<SceneNodes> {
+        match self {
+            SceneFrom::Held(reader) => held_nodes(&reader, bundle),
+            SceneFrom::Files(reader) => read_nodes(&reader, bundle),
+            SceneFrom::Read(nodes) => Some(nodes),
+        }
+    }
+}
+
 fn matched(bundle: &str, (version, from): (SceneVersion, SceneFrom), now: SceneSide) -> MatchEnded {
-    let was = match from {
-        SceneFrom::Read(nodes) => Some(nodes),
-        SceneFrom::Held(reader) => held_nodes(&reader, bundle),
-    };
+    let was = from.nodes(bundle);
     let Some(read) = read_nodes(&now.reader, bundle) else {
         let last = was.map_or(SceneFrom::Held(now.reader), SceneFrom::Read);
         return MatchEnded {

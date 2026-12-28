@@ -21,7 +21,7 @@ use ui::link::{self, LinkPress};
 use ui::message_line::{self, LineAnswer, LineButton, MessageLine};
 use ui::{controls, face, panel, rail, sheet, tab_strip, theme};
 
-use crate::app::Editor;
+use crate::app::{CLOSING, Editor};
 use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
 use crate::lists;
@@ -237,12 +237,12 @@ fn walk_regions(editor: &Editor, ctx: &Context) {
 /// with, which the line tells of.
 pub(crate) fn request_close(editor: &mut Editor, then: CloseThen) {
     editor.views.area.end_strokes();
-    if editor.views.area.laying_last().is_some() {
-        editor.closes_once_laid = Some(then);
+    if editor.has_asked() {
+        editor.closes_once_done = Some(then);
         return;
     }
     let taken_back = editor.taken_back;
-    editor.when_written("Closing the game", move |editor| {
+    editor.when_written(CLOSING, move |editor| {
         if editor.taken_back != taken_back && editor.project.is_some() {
             return;
         }
@@ -263,10 +263,10 @@ pub(crate) fn request_close(editor: &mut Editor, then: CloseThen) {
     });
 }
 
-/// Goes on closing the game where that waits for what is laid in its areas, once all of it is.
-pub(crate) fn close_once_laid(editor: &mut Editor) {
-    if editor.views.area.laying_last().is_none()
-        && let Some(then) = editor.closes_once_laid.take()
+/// Goes on closing the game where that waits for what was asked of it, once all of it is done.
+pub(crate) fn close_once_done(editor: &mut Editor) {
+    if !editor.has_asked()
+        && let Some(then) = editor.closes_once_done.take()
     {
         request_close(editor, then);
     }
@@ -276,7 +276,7 @@ pub(crate) fn finish_close(editor: &mut Editor, then: CloseThen) {
     match then {
         CloseThen::Quit => {
             editor.close_project();
-            editor.when_idle("Closing the game", |editor| editor.quit = true);
+            editor.when_idle(CLOSING, |editor| editor.quit = true);
         }
         CloseThen::Close => editor.close_project(),
         CloseThen::Open(folder) => editor.open_folder(&folder),

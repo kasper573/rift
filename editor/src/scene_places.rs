@@ -15,7 +15,9 @@ use crate::forms::node_and_field;
 use crate::modal::{ModalDialog, PickRowThen};
 use crate::project::history::PickedPiece;
 use crate::project::scene_files::scene_file;
-use crate::project::{NodesFound, NodesSince, Project, RowSelection, SceneVersion, file_pointer};
+use crate::project::{
+    NodesFound, NodesSince, Project, RowSelection, SceneFrom, SceneVersion, file_pointer,
+};
 use crate::tabs::EditorPage;
 use crate::views::area::view_key;
 
@@ -61,6 +63,34 @@ struct KeptPlaces {
     open: Vec<GoneRow>,
 }
 
+/// What the nodes of a scene are told by, each by its place.
+type NodesTold = BTreeMap<String, NodeTold>;
+
+/// The nodes of a scene that rows are kept of, to be told from what `from` gives.
+struct Untold {
+    bundle: String,
+    nodes: BTreeSet<String>,
+    from: SceneFrom,
+    /// What leads from the version `nodes` stand in to the one `from` gives.
+    since: NodesSince,
+    /// What was told of them before, which stands where `from` gives nothing.
+    known: NodesTold,
+}
+
+impl Untold {
+    fn told(self) -> (String, NodesTold) {
+        let Some(scene) = self.from.nodes(&self.bundle) else {
+            return (self.bundle, self.known);
+        };
+        let told = self.nodes.into_iter().filter_map(|stood| {
+            let now = path_of(&self.since.place(&stood)?)?;
+            let told = NodeTold::of(node_at(&scene.nodes, &now)?, &scene.scope);
+            Some((stood, told))
+        });
+        (self.bundle, told.collect())
+    }
+}
+
 impl KeptPlaces {
     fn of(version: SceneVersion) -> KeptPlaces {
         KeptPlaces {
@@ -78,6 +108,11 @@ struct GoneRow {
 }
 
 impl ScenePlaces {
+    /// Whether something asked of nodes waits for them to be told apart.
+    pub fn has_asked(&self) -> bool {
+        !self.asked.is_empty()
+    }
+
     /// Forgets the rows of `bundle`'s scene hidden as their nodes went.
     pub fn shows_everything(&mut self, bundle: &str) {
         if let Some(kept) = self.kept.get_mut(bundle) {
@@ -326,8 +361,10 @@ impl Editor {
                 if !told.contains(pointer) {
                     return Some(row.clone());
                 }
-                follow_by(&|path| nodes.get(path).cloned(), row)
+                follow_by(&|path| Some(nodes.get(path)?.0.clone()), row)
             };
+            let stand = nodes.values();
+            let stand = stand.map(|(now, told)| (pointer_of(now), told.clone()));
             self.remember(|game| {
                 if let Some(rows) = game.scene_rows.get_mut(&bundle) {
                     rows.hidden = rows.hidden.iter().filter_map(follow).collect();
@@ -335,40 +372,75 @@ impl Editor {
                 if let Some(tree) = game.scene_trees.get_mut(&bundle) {
                     tree.open = tree.open.iter().filter_map(follow).collect();
                 }
+                game.scene_nodes.insert(bundle.clone(), stand.collect());
             });
             places.kept.insert(bundle, KeptPlaces::of(version));
         }
     }
 
     /// Remembers what the node of each row hidden or open in the scenes is told by, so that it is found
-    /// again whatever is done to its scene while the game isn't open.
-    pub(crate) fn tell_kept_nodes(&mut self) {
+    /// again whatever is done to its scene while the game isn't open, then does `then`: at once where
+    /// no row is kept, else with the editor waiting for the nodes to be told.
+    pub(crate) fn tell_kept_nodes(
+        &mut self,
+        label: &str,
+        then: impl FnOnce(&mut Editor) + Send + 'static,
+    ) {
         let Some((project, game)) = self.project.as_ref().zip(self.remembered()) else {
-            return;
+            return then(self);
         };
         let bundles: BTreeSet<&String> = (game.scene_rows.keys())
             .chain(game.scene_trees.keys())
             .collect();
         let mut told = BTreeMap::new();
+        let mut untold = Vec::new();
         for bundle in bundles {
             let before = game.scene_nodes.get(bundle);
-            if !project.scene_places.kept.contains_key(bundle) {
+            let Some(kept) = project.scene_places.kept.get(bundle) else {
                 told.extend(before.map(|before| (bundle.clone(), before.clone())));
-                continue;
-            }
-            let Some(scene) = project.nodes_held(bundle) else {
                 continue;
             };
             let hidden = game.scene_rows.get(bundle).map(|rows| &rows.hidden);
             let open = game.scene_trees.get(bundle).map(|tree| &tree.open);
             let rows = hidden.into_iter().chain(open).flatten();
-            let nodes = rows.filter_map(|row| {
-                let pointer = row.split('#').next()?;
-                let node = node_at(&scene.nodes, &path_of(pointer)?)?;
-                Some((pointer.to_owned(), NodeTold::of(node, &scene.scope)))
-            });
-            told.insert(bundle.clone(), nodes.collect::<BTreeMap<_, _>>());
+            let nodes = rows.filter_map(|row| row.split('#').next());
+            let nodes: BTreeSet<String> = (nodes.filter(|node| !node.is_empty()))
+                .map(str::to_owned)
+                .collect();
+            let before = before.cloned().unwrap_or_default();
+            let known = before
+                .into_iter()
+                .filter(|(node, _)| nodes.contains(node))
+                .collect::<BTreeMap<_, _>>();
+            match project.last_reading(bundle) {
+                Some((version, from)) => untold.push(Untold {
+                    bundle: bundle.clone(),
+                    since: project.nodes_between(kept.version, version),
+                    nodes,
+                    from,
+                    known,
+                }),
+                None => drop(told.insert(bundle.clone(), known)),
+            }
         }
+        if untold.is_empty() {
+            self.keep_told(told);
+            return then(self);
+        }
+        self.run_busy(
+            label,
+            move |_, _| {
+                told.extend(untold.into_iter().map(Untold::told));
+                told
+            },
+            |editor, told| {
+                editor.keep_told(told);
+                then(editor);
+            },
+        );
+    }
+
+    fn keep_told(&mut self, told: BTreeMap<String, NodesTold>) {
         if let Some(game) = self.remembered_mut() {
             game.scene_nodes = told;
         }

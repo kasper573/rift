@@ -27,7 +27,7 @@ use testkit::{Game, box_footprint, drawn_seed, path};
 use ui::egui;
 use ui::tree::RowKey;
 
-use crate::support::{self, Frames, area, group, names, thing};
+use crate::support::{self, Frames, Window, area, group, names, thing};
 
 fn thing_json(name: &str) -> Value {
     json!({ "type": "thing", "name": name, "at": { "x": 1.5, "y": 1.5 }, "use": {} })
@@ -350,6 +350,44 @@ fn an_act_on_a_row_waits_until_it_is_told_which_node_that_is() {
             assert_eq!(Vec::from_iter(hid), hidden, "{act}");
         }
     }
+}
+
+/// What was asked of a row that waits to be told apart is done before the game closes, and is in it when it
+/// is opened again.
+#[test]
+fn a_game_closed_right_after_an_act_on_a_row_holds_what_it_did() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = open(things_game(), &scratch);
+    editor.open_page(EditorPage::Area { key: area() });
+    let mut window = Window::new(1600.0);
+    window.frame(&mut editor, Vec::new());
+    let listed = support::shown(&mut editor, &area());
+    let row = names(listed.nodes()).iter().position(|name| name == "b");
+    let row = format!("/{}", row.expect("b is listed"));
+    let game = support::game_name(&scratch.path().join("game"));
+    window.click(&mut editor, &game);
+    let close = window
+        .frame(&mut editor, Vec::new())
+        .leftmost("Close this game");
+    written_elsewhere(&mut editor, &scratch, |rows| {
+        rows.insert(0, thing_json("new"));
+    });
+    let delete = SceneAction::Delete(vec![row]);
+    panel::act(&mut editor, &view_key(&area()), &listed, delete);
+    for events in support::click(close) {
+        window.pass(&mut editor, events);
+    }
+    support::come(&editor.work.clone(), "the game closed", || {
+        window.pass(&mut editor, Vec::new());
+        editor.poll_project();
+        editor.poll_busy();
+        editor.project.is_none().then_some(())
+    });
+    let reopened = support::reopen(&scratch);
+    assert_eq!(
+        names(&support::scene(&reopened, &area())),
+        ["new", "a", "c"]
+    );
 }
 
 /// A run of like things folded into one row stays open as its members come and go, whichever of them
@@ -1030,6 +1068,21 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
             assert_eq!(taken, [scene_file(&area())]);
         }
     };
+    let closed_unread = |editor: &mut Editor| {
+        from_disk(|rows| rows.insert(0, json!({ "type": "no such module" })))(editor);
+        support::settle(editor, Editor::poll_project);
+        support::close(editor);
+        written_beside(|rows| {
+            rows[0] = thing_json("mended");
+            rows.insert(0, thing_json("mended too"));
+        });
+        *editor = support::start(scratch);
+        support::settle(editor, Editor::poll_project);
+    };
+    let closed_untold = |editor: &mut Editor| {
+        written_elsewhere(editor, scratch, |rows| rows.insert(0, thing_json("late")));
+        while_closed(editor);
+    };
     // The disk's first change is matched only once an edit has been made of what it left.
     let by_turns = |name: &'static str, selects: bool| {
         move |editor: &mut Editor| {
@@ -1060,7 +1113,7 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
         let to = PathMove::new(area(), path("area", "harbour"));
         moves::apply(editor, &[to], "Move the area".to_owned()).expect("the area moves");
     };
-    let acts: [(&str, Act, &Names); 20] = [
+    let acts: [(&str, Act, &Names); 22] = [
         ("one before them deleted", &removes("/0"), &all),
         ("undone", &undo, &all),
         ("done again", &redo, &all),
@@ -1102,6 +1155,16 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
             "what was laid between the two selected",
             &by_turns("barrel", true),
             &laid,
+        ),
+        (
+            "closed as its scene didn't read, which was mended meanwhile",
+            &closed_unread,
+            &unselected,
+        ),
+        (
+            "closed before it was told what another program did",
+            &closed_untold,
+            &unselected,
         ),
     ];
     for (act, does, stay) in acts {
