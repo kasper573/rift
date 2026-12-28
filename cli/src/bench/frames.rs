@@ -7,9 +7,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use editor::app::{DrawnPass, EditsShown};
+use editor::app::{DrawnPass, EditsFollowed, EditsShown};
 use editor::project::FilesStep;
 use editor::views::area::viewport::ShownStep;
+use engine::core::parts::KindWork;
 use engine::core::units::{Bytes, Millis, Seconds};
 use engine::systems::probe::{
     FrameSample, MissingParts, ProbeFramePasses, ProbeMeasures, ProbeSlowFrame,
@@ -266,6 +267,9 @@ impl Window {
         let told: Vec<(u32, EditsShown)> = (self.passes.iter())
             .filter_map(|(frame, pass)| Some((*frame, pass.edits?)))
             .collect();
+        let followed: Vec<&EditsFollowed> = (self.passes.iter())
+            .filter_map(|(_, pass)| pass.follows.as_ref())
+            .collect();
         let holds =
             |step: Option<FilesStep>, made: FilesStep| step.is_some_and(|step| step >= made);
         let (Some(first), Some(last)) = (self.samples.first(), self.samples.last()) else {
@@ -305,6 +309,9 @@ impl Window {
                     },
                     settled: settled.map(|&(frame, _)| self.took(act, frame)),
                     overtaken: settled.is_some_and(|(_, edits)| edits.made > made),
+                    work: (followed.iter().find(|followed| followed.to >= made))
+                        .map(|followed| followed.work.clone())
+                        .unwrap_or_default(),
                 })
             })
             .collect()
@@ -723,7 +730,7 @@ pub struct InterfaceTimes {
 
 /// How long an edit took from the act: until the view showed the thing edited, and until all that
 /// follows from it stood, was drawn and was judged. None of what never came.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct EditTimes {
     /// The frame of the act.
     pub act: u32,
@@ -732,6 +739,10 @@ pub struct EditTimes {
     /// Whether another act came before all that follows from it had settled: the wait for that is
     /// then the later act's.
     pub overtaken: bool,
+    /// What each kind of part of the areas in sight took to follow it, with whatever acts they
+    /// followed along with it.
+    #[serde(default)]
+    pub work: BTreeMap<String, KindWork>,
 }
 
 impl EditTimes {
@@ -783,6 +794,14 @@ impl EditTimes {
         )
     }
 
+    /// The kind of part an edit of `edits` had most made again of, and what it took it.
+    fn most_made(edits: &[EditTimes]) -> Option<(&str, KindWork)> {
+        (edits.iter().flat_map(|edit| &edit.work))
+            .map(|(kind, work)| (kind.as_str(), *work))
+            .max_by_key(|(_, work)| work.made)
+            .filter(|(_, work)| work.made > 0)
+    }
+
     /// `edits` as a line of the log reads them: none where nothing was edited.
     pub fn summary(edits: &[EditTimes]) -> Option<String> {
         if edits.is_empty() {
@@ -794,8 +813,14 @@ impl EditTimes {
             })
         };
         let (seen, settled) = EditTimes::both(edits);
+        let made = EditTimes::most_made(edits).map_or(String::new(), |(kind, work)| {
+            format!(
+                ", the most made again {} of {} ({kind})",
+                work.made, work.nodes
+            )
+        });
         Some(format!(
-            "{} edits, the slowest seen in {} and settled in {}",
+            "{} edits, the slowest seen in {} and settled in {}{made}",
             edits.len(),
             said(seen),
             said(settled)

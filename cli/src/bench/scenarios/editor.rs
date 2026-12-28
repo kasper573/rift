@@ -59,6 +59,8 @@ struct Picks {
     prop: Option<Card>,
     creature: Option<Card>,
     terrain: Option<Card>,
+    /// Terrains with a picture that the area doesn't lay yet.
+    new_terrains: Vec<Card>,
     liquid: Option<Card>,
     floor: Option<Card>,
     way: Option<Card>,
@@ -97,6 +99,20 @@ impl Picks {
                 .in_order()
                 .first()
                 .map(|id| Card::of_file::<TerrainDef>(content, id.path(content))),
+            new_terrains: {
+                let mut paths: Vec<&str> = (content.table::<TerrainDef>().iter())
+                    .filter(|(id, terrain)| {
+                        terrain.picture.is_some()
+                            && !terrain.blocks
+                            && !def.terrains.in_order().contains(id)
+                    })
+                    .map(|(id, _)| id.path(content))
+                    .collect();
+                paths.sort_unstable();
+                (paths.into_iter())
+                    .map(|path| Card::of_file::<TerrainDef>(content, path))
+                    .collect()
+            },
             liquid: def
                 .liquids
                 .in_order()
@@ -258,6 +274,14 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                 fresh_strokes(driver, pass.get())
             })
         });
+    }
+    if !picks.new_terrains.is_empty() {
+        let terrains = picks.new_terrains;
+        let pass = Cell::new(0);
+        scenarios.push(scenario("editor-paint-new", Class::Busy, move |driver| {
+            let terrain = &terrains[pass.replace(pass.get() + 1) % terrains.len()];
+            first_stroke(driver, terrain)
+        }));
     }
     let land = DryLand {
         content: content.clone(),
@@ -587,6 +611,25 @@ fn fresh_strokes(driver: &mut EditorDriver, pass: u32) -> Result<(), Failure> {
     let shift = (pass as f32 * PASS_SHIFT) % PASS_SHIFTS_WITHIN;
     let middle = driver.stage()?.viewport.center() + Offset::new(0.0, shift);
     strokes_at(driver, middle, STROKE)
+}
+
+/// A stroke of `terrain`, which the area doesn't lay yet, begun as soon as its card is in hand, and
+/// taken back again.
+fn first_stroke(driver: &mut EditorDriver, terrain: &Card) -> Result<(), Failure> {
+    let first = driver.snapshot()?.undoable;
+    arm(driver, terrain)?;
+    let middle = driver.stage()?.viewport.center();
+    hands::drag(
+        driver,
+        Button::Left,
+        &KeyModifiers::default(),
+        middle - Offset::new(STROKE, 0.0),
+        middle + Offset::new(STROKE, 0.0),
+    )?;
+    if !driver.edited_since(first)? {
+        return Err(refused(driver, "a stroke left the area as it was"));
+    }
+    take_back(driver, first)
 }
 
 /// Where a click of the armed liquid floods a hollow on dry land round the stage's middle, as many

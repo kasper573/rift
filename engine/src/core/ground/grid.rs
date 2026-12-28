@@ -87,9 +87,6 @@ struct Earlier<T: Value> {
     /// only what differs in one is then worked out again.
     said: Lent<T>,
     drawn: Lent<T>,
-    /// What the files say themselves of the tiles handed on in `said`, where it was read to work
-    /// those out again: every edit under one of them reads it once more.
-    bases: Mutex<HashMap<TileKey, Arc<Tile<T>>>>,
 }
 
 type Lent<T> = Mutex<HashMap<TileKey, WorkedEarlier<T>>>;
@@ -100,7 +97,6 @@ impl<T: Value> Default for Earlier<T> {
             kept: ArcSwapOption::default(),
             said: Mutex::default(),
             drawn: Mutex::default(),
-            bases: Mutex::default(),
         }
     }
 }
@@ -885,10 +881,11 @@ impl<T: Value> GroundGrid<T> {
                 Some(TileSource::Worked(was_tile)) if !kept.from.edits.contains_key(key) => {
                     // Over said tiles, what is held in memory of the tile is what those say there
                     // too.
+                    let held = kept.from.said.get(*key);
                     let held = if kept.from.over_said.contains(key) {
-                        lock(&kept.from.earlier.bases).get(key).cloned()
+                        held.and_then(|said| said.own.clone())
                     } else {
-                        kept.from.said.get(*key)
+                        held
                     };
                     held.map(|held| begun(EarlierTile::Held(held)))
                         .or_else(|| lock(&was_tile.earlier).clone())
@@ -929,20 +926,26 @@ impl<T: Value> GroundGrid<T> {
             lock(lent).insert(key, earlier);
         };
         let lent_said = lock(&kept.from.earlier.said).clone();
-        let bases = lock(&kept.from.earlier.bases).clone();
-        lock(&self.earlier.bases)
-            .extend((bases.into_iter()).filter(|(key, _)| self.same_source(&kept.from, *key)));
+        let lend_said = |key: TileKey, mut earlier: WorkedEarlier<T>| {
+            if let EarlierTile::Held(tile) = &mut earlier.tile
+                && tile.own.is_some()
+                && !self.same_source(&kept.from, key)
+            {
+                Arc::make_mut(tile).own = None;
+            }
+            lend(&self.earlier.said, key, earlier);
+        };
         let unread = |key: &&TileKey| self.over_said.contains(*key) && !self.said.contains(**key);
         for &key in kept.tainted.iter().filter(unread) {
             let apart = kept.said_apart.clone();
             if let Some(tile) = kept.from.said.get(key) {
                 let tile = EarlierTile::Held(tile);
-                lend(&self.earlier.said, key, WorkedEarlier { tile, apart });
+                lend_said(key, WorkedEarlier { tile, apart });
             } else if let Some(was) = lent_said.get(&key) {
-                lend(&self.earlier.said, key, was.handed_on(apart));
+                lend_said(key, was.handed_on(apart));
             } else if let Some(stored) = kept.from.kept_as(key) {
                 let tile = EarlierTile::Stored(stored);
-                lend(&self.earlier.said, key, WorkedEarlier { tile, apart });
+                lend_said(key, WorkedEarlier { tile, apart });
             }
         }
         for (key, was) in lent_said {
@@ -953,7 +956,7 @@ impl<T: Value> GroundGrid<T> {
                 tile: EarlierTile::Held(tile),
                 apart: Vec::new(),
             });
-            lend(&self.earlier.said, key, held.unwrap_or(was));
+            lend_said(key, held.unwrap_or(was));
         }
         // What lies over a file or an edit held in memory alone is in no store either.
         let in_memory = (self.stored.iter()).filter(|(_, source)| source.held_in_memory());
@@ -963,7 +966,7 @@ impl<T: Value> GroundGrid<T> {
                 && let Some(tile) = kept.from.said.get(key)
             {
                 let (tile, apart) = (EarlierTile::Held(tile), Vec::new());
-                lend(&self.earlier.said, key, WorkedEarlier { tile, apart });
+                lend_said(key, WorkedEarlier { tile, apart });
             }
         }
         let drawn = |key: TileKey| -> Option<Vec<Rect<Meters>>> {
@@ -1134,9 +1137,7 @@ impl<T: Value> GroundGrid<T> {
         let lent: u64 = (lent.into_iter())
             .map(|lent| lock(lent).values().map(WorkedEarlier::bytes).sum::<u64>())
             .sum();
-        let bases = lock(&self.earlier.bases);
-        let bases: u64 = bases.values().map(|base| base.bytes()).sum();
-        Bytes(edits + top + lent + bases)
+        Bytes(edits + top + lent)
     }
 
     /// Whether `other` reads the very files and edits this ground does, as a copy of it does.
@@ -2112,7 +2113,7 @@ impl<T: Value> GroundGrid<T> {
                 tile.set_many(window.values(self.said_within(key, &window, &base)?));
             }
             if let Some(Some(base)) = base.into_inner() {
-                lock(&self.earlier.bases).insert(key, base);
+                tile.own = Some(base);
             }
             let tile = Arc::new(tile);
             self.said.insert(key, tile.clone());
@@ -2149,7 +2150,11 @@ impl<T: Value> GroundGrid<T> {
             return Ok(said);
         }
         Ok(match self.base(key)? {
-            Some(base) => base.under(&said),
+            Some(base) => {
+                let mut tile = base.under(&said);
+                tile.own = Some(base);
+                tile
+            }
             None => said,
         })
     }
@@ -2762,6 +2767,19 @@ impl<T: Value> GroundGrid<T> {
         let across = columns.1 - columns.0 + 1;
         let mut read_from = self.said_reader(from);
         let mut read_under = self.said_reader(level - 1);
+        let mut own: Option<(TileKey, Option<Arc<Tile<T>>>)> = None;
+        // What a tile says itself where nothing finer does, while that is in memory.
+        let mut read_own = |column: u32, row: u32| {
+            let (key, x, y) = self.locate(level, column, row);
+            if own.as_ref().is_none_or(|(at, _)| *at != key) {
+                if !self.base_at_hand(key) {
+                    return None;
+                }
+                own = Some((key, self.base(key).ok()?));
+            }
+            let (_, tile) = own.as_ref()?;
+            Some(tile.as_ref().map_or(T::UNSAID, |tile| tile.at(x, y)))
+        };
         let mut said: Vec<Option<T>> =
             Vec::with_capacity((across * (rows.1 - rows.0 + 1)) as usize);
         for row in rows.0..=rows.1 {
@@ -2774,14 +2792,14 @@ impl<T: Value> GroundGrid<T> {
                     for (said, (dx, dy)) in four.iter_mut().zip(under) {
                         *said = read_under(column * 2 + dx, row * 2 + dy)?;
                     }
-                    T::over(four)
+                    match T::over(four) {
+                        over if over == T::UNSAID => read_own(column, row)?,
+                        over => over,
+                    }
                 };
                 // Writing leaves nothing unsaid that was said, so a sample unsaid now is one the
                 // block left as it was.
-                if value == T::UNSAID && !T::SAMPLED {
-                    return None;
-                }
-                said.push((value != T::UNSAID).then_some(value));
+                said.push((!T::SAMPLED || value != T::UNSAID).then_some(value));
             }
         }
         let (tiles_across, tiles_down) = self.size.tiles_at(level);

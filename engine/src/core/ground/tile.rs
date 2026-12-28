@@ -28,6 +28,9 @@ pub(super) struct Tile<T> {
     /// Whether any of its values were made from the level above, rather than said by a file or
     /// an edit: what an edit of the level above may change.
     pub(super) made: bool,
+    /// What its own file or edit says, of a tile that says what finer tiles say over that: held
+    /// with it, for an edit under it asks for it again. It shares the patches nothing finer says.
+    pub(super) own: Option<Arc<Tile<T>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +38,16 @@ enum Patch<T> {
     Alike(T),
     /// Row by row, as many as the patch holds within the tile.
     Each(Arc<[T]>),
+}
+
+impl<T> Patch<T> {
+    /// The bytes it holds beside the table of patches.
+    fn bytes(&self) -> usize {
+        match self {
+            Patch::Alike(_) => 0,
+            Patch::Each(values) => size_of_val(&values[..]),
+        }
+    }
 }
 
 /// How many values a patch is across and down, but for the last of a tile's side.
@@ -86,6 +99,7 @@ impl<T: Value> Tile<T> {
             encoded: None,
             revision: next_revision(),
             made: false,
+            own: None,
         };
         tile.names();
         tile
@@ -292,11 +306,18 @@ impl<T: Value> Tile<T> {
     /// The bytes the tile holds: a patch it shares counted as its own, as the tile it shares it
     /// with may be let go of before it.
     pub(super) fn bytes(&self) -> u64 {
-        let patches = self.patches.iter().map(|patch| match patch {
-            Patch::Alike(_) => 0,
-            Patch::Each(values) => size_of_val(&values[..]),
+        let patches = self.patches.iter().map(Patch::bytes);
+        let shares = |(own, mine): &(&Patch<T>, &Patch<T>)| match (own, mine) {
+            (Patch::Each(own), Patch::Each(mine)) => Arc::ptr_eq(own, mine),
+            _ => false,
+        };
+        let own = self.own.iter().flat_map(|own| {
+            let own = own.patches.iter().zip(self.patches.iter());
+            own.filter(|patches| !shares(patches))
+                .map(|(own, _)| own.bytes())
         });
-        (size_of_val(&self.patches[..]) + patches.sum::<usize>()) as u64
+        let tables = size_of_val(&self.patches[..]) * (1 + usize::from(self.own.is_some()));
+        (tables + patches.chain(own).sum::<usize>()) as u64
     }
 
     pub(super) fn names(&self) -> PaintNames {

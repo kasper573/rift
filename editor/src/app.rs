@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::net::SocketAddr;
@@ -19,6 +19,7 @@ use engine::core::content::{Content, ContentFile, FolderReader, Unreadable};
 use engine::core::ground::{FINEST_STEP, Heightfield};
 use engine::core::gui::GuiHostPlugin;
 use engine::core::math::Pos;
+use engine::core::parts::KindWork;
 use engine::core::render::camera;
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::{DRAWN_FRAMES_AFTER, OnItsWay, frames_drawn};
@@ -208,6 +209,16 @@ pub struct DrawnPass {
     pub on_its_way: OnItsWay,
     /// How the area in front follows the edits made: none where no area is.
     pub edits: Option<EditsShown>,
+    /// What the areas in sight had made again to follow the edits, on the frame they had.
+    pub follows: Option<EditsFollowed>,
+}
+
+/// What each kind of part of the areas in sight took to follow the files to a change, which may
+/// take in several edits.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct EditsFollowed {
+    pub to: FilesStep,
+    pub work: BTreeMap<String, KindWork>,
 }
 
 /// How the area in front stands to the changes made to the files, each told by its number.
@@ -224,15 +235,19 @@ pub struct EditsShown {
 
 /// The passes of the frames whose samples haven't settled yet, by frame.
 #[derive(Resource, Default)]
-pub(crate) struct DrawnPasses(VecDeque<(u32, DrawnPass)>);
+pub(crate) struct DrawnPasses {
+    kept: VecDeque<(u32, DrawnPass)>,
+    /// The change the areas in sight were last told to have followed.
+    followed: Option<FilesStep>,
+}
 
 impl DrawnPasses {
     pub(crate) fn latest(&self) -> Option<&DrawnPass> {
-        self.0.back().map(|(_, pass)| pass)
+        self.kept.back().map(|(_, pass)| pass)
     }
 
     pub(crate) fn of(&self, frame: u32) -> Option<&DrawnPass> {
-        self.0
+        self.kept
             .iter()
             .find(|(drawn, _)| *drawn == frame)
             .map(|(_, pass)| pass)
@@ -352,6 +367,18 @@ fn edits_shown(world: &World) -> Option<EditsShown> {
     })
 }
 
+/// What the areas in sight had made again to follow the files past `told`.
+fn followed_since(world: &World, told: Option<FilesStep>) -> Option<EditsFollowed> {
+    let project = world.resource::<Editor>().project.as_ref()?;
+    let (to, work) = project.area_work()?;
+    (told != Some(to)).then(|| EditsFollowed {
+        to,
+        work: (work.iter())
+            .map(|(kind, work)| ((*kind).to_owned(), *work))
+            .collect(),
+    })
+}
+
 pub(crate) fn keep_pass(world: &mut World) {
     let Some(ctx) = primary_context(world) else {
         return;
@@ -359,6 +386,7 @@ pub(crate) fn keep_pass(world: &mut World) {
     let frame = world.resource::<FrameCount>().0;
     let shown = shown::pass(&ctx);
     let times = world.remove_resource::<PassTimes>().unwrap_or_default();
+    let told = world.resource::<DrawnPasses>().followed;
     let pass = DrawnPass {
         ui_ms: times.ui_ms,
         tree_ms: Millis(shown.tree_time.as_secs_f32() * 1000.0),
@@ -371,12 +399,14 @@ pub(crate) fn keep_pass(world: &mut World) {
         sceneries_standing: scenery::sceneries_standing(world),
         on_its_way: engine::core::render::world::on_its_way(world),
         edits: edits_shown(world),
+        follows: followed_since(world, told),
     };
     let mut passes = world.resource_mut::<DrawnPasses>();
-    if passes.0.len() == FRAMES_KEPT {
-        passes.0.pop_front();
+    if passes.kept.len() == FRAMES_KEPT {
+        passes.kept.pop_front();
     }
-    passes.0.push_back((frame, pass));
+    passes.followed = pass.follows.as_ref().map(|now| now.to).or(told);
+    passes.kept.push_back((frame, pass));
 }
 
 fn log_frames(world: &mut World) {

@@ -348,6 +348,7 @@ would, through the program's own bindings, confirming each input through the pro
 | `editor-undo` | Strokes of the brush undone, then done again. |
 | `editor-scene` | The scene's tree scrolled through, its folders opened and rows in them framed on the stage. |
 | `editor-paint` | Its ground painted with its first terrain. |
+| `editor-paint-new` | A stroke of a terrain it does not lay yet, begun as soon as its card is picked up, and taken back: of one terrain after another. |
 | `editor-liquid` | Hollows flooded with its first liquid, and taken back. |
 | `editor-draw` | A floor, a way and a house drawn on dry land, and taken back. |
 | `editor-drag-built` | A house dragged over the ground and back. |
@@ -358,6 +359,7 @@ A scenario the game has nothing to play with is left out: `walk` without open gr
 `crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
 `journey` without walkable ground, `ride` and `fly` without such a mount, `night` without a clock or
 a light to walk past, `editor-paint` and `editor-liquid` without a terrain or a liquid,
+`editor-paint-new` without a terrain the area does not lay,
 `editor-pack` without a creature, `editor-strew` without a prop, `editor-draw` without a floor, a
 way or a building, `editor-drag-built` without a building, `editor-switch` without another area.
 
