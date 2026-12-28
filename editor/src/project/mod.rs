@@ -3013,7 +3013,7 @@ impl PreparedEdit {
 
 /// The most bytes of content a check decodes on the frame: an edit whose check decodes more is taken
 /// at once, and the load after it vouches for it.
-const CHECKED_ON_THE_FRAME: usize = 256 << 10;
+const CHECKED_ON_THE_FRAME: usize = 64 << 10;
 
 /// Whether checking `touched` of `files` decodes no more than `budget` bytes of content: what it
 /// costs. Checking a part of a bundle reads the bundle whole, as the game does, however small the

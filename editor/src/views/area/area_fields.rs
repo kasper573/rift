@@ -17,7 +17,9 @@ use ui::input::NumberField;
 use ui::{controls, form, link, menu, sheet, theme, words};
 
 use super::area_start::{self, StartAs};
-use super::{area_parts, area_places, area_select, area_size, area_told, height_import, inspect};
+use super::{
+    area_parts, area_places, area_select, area_size, area_told, height_import, inspect, nodes,
+};
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx};
 use crate::landing::PagePlace;
@@ -57,6 +59,12 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             "Select nodes in the scene or on the stage, or arm a kind in the catalogue, to see \
              its fields here.",
         );
+        return;
+    }
+    let is_first = editor.views.area.view(view_key).cache.is_none();
+    let project = editor.project.as_ref();
+    if is_first && project.is_some_and(|project| !nodes::read_yet(project, &bundle)) {
+        ui.spinner();
         return;
     }
     let Some(area) = read(editor, &bundle) else {
