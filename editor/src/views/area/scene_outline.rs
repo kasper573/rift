@@ -171,17 +171,15 @@ impl Outline {
         fold.map_or_else(|| row.to_owned(), |fold| fold.name().into_owned())
     }
 
-    /// Where `follow` has the row `row` go: a fold goes with the first of its members that is left.
-    pub(crate) fn follow_row(
+    /// Where the fold `row` goes with the first of its members that `follow` has anywhere.
+    pub(crate) fn follow_fold(
         &self,
         row: &str,
         follow: impl Fn(&str) -> Option<String>,
     ) -> Option<String> {
-        follow(row).or_else(|| {
-            let fold = SceneRow::named(row)?;
-            let mut members = self.members(&fold)?;
-            members.find_map(|member| follow(&format!("{}{FOLD}", member.name())))
-        })
+        let fold = SceneRow::named(&self.fold_now(row))?;
+        let mut members = self.members(&fold)?;
+        members.find_map(|member| follow(&format!("{}{FOLD}", member.name())))
     }
 
     /// The rows inside the row `folder`, none for a row that holds none.

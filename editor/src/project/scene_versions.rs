@@ -249,6 +249,13 @@ impl SceneVersions {
         self.matching.contains_key(bundle)
     }
 
+    /// Whether which nodes of the scene of `bundle` are which is being found: of one that doesn't read,
+    /// it is found once it does.
+    pub fn is_under_way(&self, bundle: &str) -> bool {
+        let matching = self.matching.get(bundle);
+        matching.is_some_and(|matching| matching.under_way.is_some())
+    }
+
     /// Finds, off the frame, which nodes of the scene of `bundle` as `now` has it are which of those
     /// `was` has.
     pub fn match_nodes(&mut self, work: &Work, bundle: &str, was: SceneSide, now: SceneSide) {

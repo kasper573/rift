@@ -1319,6 +1319,8 @@ impl Deref for AreaFrame<'_> {
     }
 }
 
+const NOT_THERE: &str = "It isn't there any more";
+
 impl AreaSnapshot {
     /// The snapshot of an open view, made again when the files, the content or the view's flags
     /// change. Its picture is drawn again only when the content or what's hidden changes, and its
@@ -1503,6 +1505,37 @@ impl AreaSnapshot {
         (nodes.iter())
             .map(|node| self.in_files(editor, node))
             .collect()
+    }
+
+    /// Where the files hold `node`, of the scene as this shows it, or why that isn't told.
+    pub(crate) fn stands(&self, editor: &Editor, node: &str) -> Result<String, &'static str> {
+        let project = editor.project.as_ref().ok_or(NOT_THERE)?;
+        let version = project.files.scene_version(&self.bundle).ok_or(NOT_THERE)?;
+        let stands = self.held(node).place(project, version);
+        stands.map_err(|unplaced| match unplaced {
+            Unplaced::Gone => NOT_THERE,
+            Unplaced::Untold => "Its scene doesn't read: mend the file first",
+        })
+    }
+
+    /// Where the files hold each of `nodes`, of the scene as this shows it: where they lack one, its user
+    /// is told.
+    pub(crate) fn filed(&self, editor: &mut Editor, nodes: &[String]) -> Option<Vec<String>> {
+        let stand: Result<Vec<String>, _> = (nodes.iter())
+            .map(|node| self.stands(editor, node))
+            .collect();
+        stand.map_err(|why| editor.warn(why)).ok()
+    }
+
+    /// Has `act`, on nodes by where this shows them, done once it is told where the files have them.
+    pub(crate) fn once_told(
+        &self,
+        editor: &mut Editor,
+        act: impl FnOnce(&mut Editor, &AreaSnapshot) + Send + Sync + 'static,
+    ) {
+        let listed = self.clone();
+        let act = move |editor: &mut Editor| act(editor, &listed);
+        editor.once_told(&self.bundle, self.version, act);
     }
 
     /// Whether this shows the scene as the files hold it.

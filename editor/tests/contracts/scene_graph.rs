@@ -15,8 +15,9 @@ use editor::tree::{DropAt, TreeDrop, TreeSource};
 use editor::views::area::flags::SceneFlags;
 use editor::views::area::kinds::Armed;
 use editor::views::area::nodes::{self, Landing, SceneTree};
-use editor::views::area::scene_tree::{self, SceneKept, SceneRow, SceneSource};
-use editor::views::area::{AreaSnapshot, placement, view_key};
+use editor::views::area::panel;
+use editor::views::area::scene_tree::{self, SceneAction, SceneKept, SceneRow, SceneSource};
+use editor::views::area::{AreaAction, AreaSnapshot, placement, run_action, view_key};
 use engine::core::content::{ContentFile, write};
 use engine::systems::area::scene::{self, SceneNode, scene_file};
 use engine::systems::area::{AreaDef, AreaModule, AreaModuleKind};
@@ -289,6 +290,71 @@ fn an_act_on_a_row_listed_before_the_scene_was_written_again_takes_the_node_it_l
     }
 }
 
+/// What is asked of a row of the scene list while the editor still tells which of its nodes are which, the
+/// scene having been written elsewhere, is done to the node it lists once that is told.
+#[test]
+fn an_act_on_a_row_waits_until_it_is_told_which_node_that_is() {
+    let asks = |action: fn(String) -> SceneAction| {
+        move |editor: &mut Editor, _: &AreaSnapshot| {
+            let key = view_key(&area());
+            let listed = AreaSnapshot::for_bundle(editor, &area()).expect("the scene is listed");
+            let row = names(listed.nodes()).iter().position(|name| name == "b");
+            let row = format!("/{}", row.expect("b is listed"));
+            editor.views.area.view_mut(&key).scene.queued = Some(action(row));
+            panel::unshown(editor, &key);
+        }
+    };
+    type Asks<'a> = &'a dyn Fn(&mut Editor, &AreaSnapshot);
+    let whole = ["new", "a", "b", "c"];
+    let acts: [(&str, Asks, &[&str], &[&str]); 4] = [
+        (
+            "deleted from the stage",
+            &|editor, listed| run_action(editor, listed, AreaAction::Delete),
+            &["new", "a", "c"],
+            &[],
+        ),
+        (
+            "deleted in the list",
+            &asks(|row| SceneAction::Delete(vec![row])),
+            &["new", "a", "c"],
+            &[],
+        ),
+        (
+            "grouped",
+            &asks(|row| SceneAction::Group(vec![row])),
+            &["new", "a", "New group", "b", "c"],
+            &[],
+        ),
+        (
+            "hidden",
+            &asks(|row| SceneAction::Hide(vec![row])),
+            &whole,
+            &["b"],
+        ),
+    ];
+    for (act, asks, left, hidden) in acts {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let mut editor = open(things_game(), &scratch);
+        editor.open_page(EditorPage::Area { key: area() });
+        let listed = support::shown(&mut editor, &area());
+        editor.select_nodes(&area(), vec!["/1".to_owned()]);
+        editor.poll_project();
+        written_elsewhere(&mut editor, &scratch, |rows| {
+            rows.insert(0, thing_json("new"));
+        });
+        asks(&mut editor, &listed);
+        assert_eq!(names(&support::scene(&editor, &area())), whole, "{act}");
+
+        support::settled(&mut editor);
+        editor.poll_project();
+        assert_eq!(names(&support::scene(&editor, &area())), left, "{act}");
+        if !hidden.is_empty() {
+            let [_, hid, _] = kept_of(&editor);
+            assert_eq!(Vec::from_iter(hid), hidden, "{act}");
+        }
+    }
+}
+
 /// A run of like things folded into one row stays open as its members come and go, whichever of them
 /// leads it.
 #[test]
@@ -338,11 +404,20 @@ fn an_open_fold_stays_open_while_any_of_its_members_is_left() {
             Some("A tuft laid before them".to_owned())
         }));
     };
-    let acts: [(&str, Act, &str); 4] = [
+    let two_from_the_first = |editor: &mut Editor| {
+        delete("/0")(editor);
+        delete("/0")(editor);
+    };
+    let acts: [(&str, Act, &str); 5] = [
         ("the first deleted", &delete("/1"), "Tuft × 3"),
         ("that undone", &undo, "Tuft × 4"),
         ("one laid before them", &lay_before, "Tuft × 5"),
         ("another before the run deleted", &delete("/0"), "Tuft × 5"),
+        (
+            "the first two deleted, one after the other, before it is listed again",
+            &two_from_the_first,
+            "Tuft × 3",
+        ),
     ];
     for (act, does, told) in acts {
         does(&mut editor);
@@ -891,20 +966,15 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
         support::judged(editor);
         assert!(names(&support::scene(editor, &area())).contains(&"Quay".to_owned()));
     };
-    let written_beside = |change: fn(&mut Vec<Value>)| {
-        let file = scratch.path().join("game").join(scene_file(&area()));
-        let bytes = std::fs::read(&file).expect("the scene");
-        let mut rows: Vec<Value> = serde_json::from_slice(&bytes).expect("rows");
-        change(&mut rows);
-        std::fs::write(&file, json!(rows).to_string()).expect("written");
-    };
+    let scratch = &scratch;
+    let written_beside = |change: fn(&mut Vec<Value>)| write_beside(scratch, change);
     let while_closed = |editor: &mut Editor| {
         support::close(editor);
         written_beside(|rows| {
             rows.insert(0, thing_json("newer"));
             rows.rotate_right(1);
         });
-        *editor = support::start(&scratch);
+        *editor = support::start(scratch);
         support::settle(editor, Editor::poll_project);
     };
     let from_disk = |change: fn(&mut Vec<Value>)| {
@@ -925,13 +995,7 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
             editor.select_nodes(&area(), vec![fence]);
             editor.poll_project();
             let mut laid = Vec::new();
-            support::written(editor);
-            support::settled(editor);
-            written_beside(|rows| rows.insert(0, thing_json("newest")));
-            let project = editor.project.as_mut().expect("a project");
-            let change = FolderChange::Files(vec![scene_file(&area())]);
-            let read = project.reading_disk(change).read(&Progress::default());
-            assert_eq!(project.take_outside(read), [scene_file(&area())]);
+            written_elsewhere(editor, scratch, |rows| rows.insert(0, thing_json("newest")));
             assert!(nodes::change_scene(editor, &area(), |scene| {
                 laid = SceneTree::new(scene).append(vec![support::thing(name)]);
                 Some(format!("{name} laid"))
@@ -1004,6 +1068,31 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
 }
 
 type Act<'a> = &'a dyn Fn(&mut Editor);
+
+/// Another program writes the area's scene as `change` leaves it.
+fn write_beside(scratch: &tempfile::TempDir, change: fn(&mut Vec<Value>)) {
+    let file = scratch.path().join("game").join(scene_file(&area()));
+    let bytes = std::fs::read(&file).expect("the scene");
+    let mut rows: Vec<Value> = serde_json::from_slice(&bytes).expect("rows");
+    change(&mut rows);
+    std::fs::write(&file, json!(rows).to_string()).expect("written");
+}
+
+/// Another program writes the area's scene as `change` leaves it, and `editor` takes that in without
+/// being told yet which node is which.
+fn written_elsewhere(
+    editor: &mut Editor,
+    scratch: &tempfile::TempDir,
+    change: fn(&mut Vec<Value>),
+) {
+    support::written(editor);
+    support::settled(editor);
+    write_beside(scratch, change);
+    let project = editor.project.as_mut().expect("a project");
+    let changed = FolderChange::Files(vec![scene_file(&area())]);
+    let read = project.reading_disk(changed).read(&Progress::default());
+    assert_eq!(project.take_outside(read), [scene_file(&area())]);
+}
 
 /// The row of the scene list that holds the ground, which is none of the scene's nodes.
 const GROUND: &str = "#ground";

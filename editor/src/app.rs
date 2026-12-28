@@ -1231,6 +1231,7 @@ impl Editor {
             project.poll();
             self.tell_of_load();
             self.follow_scenes();
+            self.do_asked();
         }
         if let Some(project) = &mut self.project {
             project.poll_bringing();

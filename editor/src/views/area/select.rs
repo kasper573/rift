@@ -464,7 +464,9 @@ pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy
 
 pub(crate) fn copy_selection(editor: &mut Editor, frame: &AreaSnapshot) {
     let ids = frame.selected_in_order(editor);
-    scene_tree::copy_rows(editor, frame, &ids);
+    frame.once_told(editor, move |editor, frame| {
+        scene_tree::copy_rows(editor, frame, &ids);
+    });
 }
 
 /// Picks up what was copied as a card, to be laid where a click puts it.
@@ -523,12 +525,16 @@ pub(super) fn pasted(editor: &mut Editor, clip: &SceneClip) -> Option<Vec<SceneN
 
 pub(crate) fn duplicate_selection(editor: &mut Editor, frame: &AreaSnapshot) {
     let ids = frame.selected_in_order(editor);
-    scene_tree::duplicate_rows(editor, frame, &ids);
+    frame.once_told(editor, move |editor, frame| {
+        scene_tree::duplicate_rows(editor, frame, &ids);
+    });
 }
 
 pub(crate) fn delete_selection(editor: &mut Editor, frame: &AreaSnapshot) {
     let ids = frame.selected_in_order(editor);
-    scene_tree::delete_rows(editor, frame, &ids);
+    frame.once_told(editor, move |editor, frame| {
+        scene_tree::delete_rows(editor, frame, &ids);
+    });
 }
 
 /// Selects every module of the scene the map lets the pointer at, or inside a building what

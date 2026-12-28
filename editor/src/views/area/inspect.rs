@@ -761,9 +761,12 @@ fn group_card(
             super::run_action(editor, snapshot, super::AreaAction::SaveForReuse);
         }
         Some(GroupAction::Ungroup) => {
-            if let Some(group) = snapshot.in_files(editor, pointer) {
-                scene_tree::ungroup(editor, &bundle, &[group]);
-            }
+            let group = [pointer.to_owned()];
+            snapshot.once_told(editor, move |editor, snapshot| {
+                if let Some(group) = snapshot.filed(editor, &group) {
+                    scene_tree::ungroup(editor, &bundle, &group);
+                }
+            });
         }
         None => {}
     }

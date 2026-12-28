@@ -26,6 +26,14 @@ pub(crate) struct ScenePlaces {
     /// The scenes whose rows remembered from before the game opened are being found among their nodes,
     /// or that don't read in the version these were last looked for in.
     finding: HashMap<String, Finding>,
+    /// What was asked of nodes that are still to be told where they went, in the order it was asked.
+    asked: Vec<AskedOfNodes>,
+}
+
+struct AskedOfNodes {
+    bundle: String,
+    version: SceneVersion,
+    act: Box<dyn FnOnce(&mut Editor) + Send + Sync>,
 }
 
 /// What the user has selected. Only an [`Editor`] changes it, so that no part of it is taken for one
@@ -131,6 +139,49 @@ impl Editor {
             }
         });
         self.follow_scenes();
+    }
+
+    /// Has `act`, on nodes of the scene of `bundle` by where its version `version` has them, done once
+    /// it is told where they are in the files: at once where it is.
+    pub(crate) fn once_told(
+        &mut self,
+        bundle: &str,
+        version: SceneVersion,
+        act: impl FnOnce(&mut Editor) + Send + Sync + 'static,
+    ) {
+        let asked = AskedOfNodes {
+            bundle: bundle.to_owned(),
+            version,
+            act: Box::new(act),
+        };
+        match &mut self.project {
+            Some(project) if !asked.is_next(project, &project.scene_places.asked) => {
+                project.scene_places.asked.push(asked);
+            }
+            _ => (asked.act)(self),
+        }
+    }
+
+    /// Does what was asked of nodes that are told of by now.
+    pub(crate) fn do_asked(&mut self) {
+        while let Some(project) = &mut self.project {
+            let asked = &project.scene_places.asked;
+            let mut each = asked.iter().enumerate();
+            let next = each.position(|(at, one)| one.is_next(project, &asked[..at]));
+            let Some(next) = next else {
+                return;
+            };
+            let asked = project.scene_places.asked.remove(next);
+            (asked.act)(self);
+        }
+    }
+
+    /// The version of the scene of `bundle` that what is kept and asked of its nodes is of.
+    pub(crate) fn places_of(&self, bundle: &str) -> Option<SceneVersion> {
+        let project = self.project.as_ref()?;
+        let kept = project.scene_places.kept.get(bundle);
+        let kept = kept.map(|kept| kept.version);
+        kept.or_else(|| project.files.scene_version(bundle))
     }
 
     pub fn select(&mut self, rows: RowSelection) {
@@ -348,11 +399,18 @@ impl Editor {
             return;
         };
         let view = self.views.area.views.get(&view_key(bundle));
-        let listed = view.and_then(|view| view.scene.kept.outline_of(kept.version));
-        let follow_row = |row: &str| match listed {
-            Some(listed) => listed.follow_row(row, |row| follow(since, row)),
-            None => follow(since, row),
+        let listed = view.and_then(|view| view.scene.kept.outline());
+        let listed = listed.map(|(listed_in, outline)| {
+            let back = project.nodes_between(kept.version, listed_in);
+            (back, project.nodes_since(bundle, listed_in), outline)
+        });
+        // Which rows a fold holds is known of the scene as it was listed last, which more than one change
+        // may have followed.
+        let follow_fold = |row: &str| {
+            let (back, since, outline) = listed.as_ref()?;
+            outline.follow_fold(&follow(back, row)?, |row| follow(since, row))
         };
+        let follow_row = |row: &str| follow(since, row).or_else(|| follow_fold(row));
         let follow_all = |rows: Option<&BTreeSet<String>>, gone: &mut Vec<GoneRow>| {
             let mut now = BTreeSet::new();
             for back in std::mem::take(gone) {
@@ -442,6 +500,21 @@ impl Editor {
             asks.options = folders.iter().map(|(label, _)| label.clone()).collect();
             !ids.is_empty()
         });
+    }
+}
+
+impl AskedOfNodes {
+    /// Whether it is done now, `before` being what was asked before it: once its nodes are told of, and
+    /// so are the places kept in their scene.
+    fn is_next(&self, project: &Project, before: &[AskedOfNodes]) -> bool {
+        let is_told = |version| {
+            let since = project.nodes_since(&self.bundle, version);
+            !matches!(since, NodesSince::Unknown) || !project.is_matching_nodes(&self.bundle)
+        };
+        let kept = project.scene_places.kept.get(&self.bundle);
+        !before.iter().any(|before| before.bundle == self.bundle)
+            && is_told(self.version)
+            && kept.is_none_or(|kept| is_told(kept.version))
     }
 }
 

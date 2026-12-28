@@ -13,6 +13,7 @@ use super::scene_outline::{GROUND, Outline, RowId, parent_id};
 use super::scene_tree::{self, SceneAction, SceneKept, SceneRow, SceneSource};
 use super::{AreaSnapshot, AreaViewState, TakesKeys, catalogue, nodes, placement, select};
 use crate::app::Editor;
+use crate::doc::HeldNode;
 use crate::keymap::EditorKey;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::tree::{self, DropAt, TreeSource, TreeState};
@@ -247,19 +248,19 @@ fn scene_graph(
     if let Some(row) = response.activated.into_iter().next() {
         act(editor, view_key, snapshot, SceneAction::Open(row));
     }
-    if let Some((nodes, landing)) = dropped
-        && let Err(error) =
-            scene_tree::move_rows(editor, snapshot, &nodes, &landing.folder, &landing.at)
-    {
-        editor.warn(error);
+    if let Some((nodes, landing)) = dropped {
+        snapshot.once_told(editor, move |editor, snapshot| {
+            let (folder, at) = (&landing.folder, &landing.at);
+            if let Err(error) = scene_tree::move_rows(editor, snapshot, &nodes, folder, at) {
+                editor.warn(error);
+            }
+        });
     }
     if let Some((id, typed)) = response.renamed {
         renamed(editor, view_key, snapshot, &id, &typed);
     }
-    if let Some(nodes) = toggled
-        && let Some(nodes) = snapshot.all_in_files(editor, &nodes)
-    {
-        scene_tree::toggle_hidden(editor, &snapshot.bundle, &nodes);
+    if let Some(nodes) = toggled {
+        act(editor, view_key, snapshot, SceneAction::Hide(nodes));
     }
     if let Some(action) = response.action {
         act(editor, view_key, snapshot, action);
@@ -302,10 +303,11 @@ fn renamed(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, id: &st
         .grouped
         .take()
         .filter(|(folder, _)| folder == id);
-    match grouped {
-        Some((_, step)) => scene_tree::rename_grouped(editor, snapshot, id, typed, &step),
-        None => scene_tree::rename(editor, snapshot, id, typed),
-    }
+    let (id, typed) = (id.to_owned(), typed.to_owned());
+    snapshot.once_told(editor, move |editor, snapshot| match grouped {
+        Some((_, step)) => scene_tree::rename_grouped(editor, snapshot, &id, &typed, &step),
+        None => scene_tree::rename(editor, snapshot, &id, &typed),
+    });
 }
 
 pub(super) fn act(
@@ -320,14 +322,22 @@ pub(super) fn act(
         editor.warn(reason);
         return;
     }
+    if !action.is_on_files() {
+        do_act(editor, view_key, snapshot, action);
+        return;
+    }
+    let view_key = view_key.to_owned();
+    snapshot.once_told(editor, move |editor, snapshot| {
+        do_act(editor, &view_key, snapshot, action);
+    });
+}
+
+fn do_act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: SceneAction) {
     let begin_rename = |editor: &mut Editor, id: &str, label: String| {
-        editor
-            .views
-            .area
-            .view_mut(view_key)
-            .scene
-            .tree
-            .begin_rename(id, &label);
+        let view = editor.views.area.views.get_mut(view_key);
+        if let Some(view) = view {
+            view.scene.tree.begin_rename(id, &label);
+        }
     };
     match action {
         SceneAction::Rename(id) => {
@@ -359,16 +369,18 @@ pub(super) fn act(
                 let label = nodes::bundle_of(editor, &snapshot.bundle)
                     .and_then(|made| nodes::node(made.nodes(), &id)?.name().map(str::to_owned));
                 begin_rename(editor, &id, label.unwrap_or_default());
-                editor.views.area.view_mut(view_key).scene.grouped = Some((id, step));
+                if let Some(view) = editor.views.area.views.get_mut(view_key) {
+                    view.scene.grouped = Some((id, step));
+                }
             }
         }
         SceneAction::Ungroup(ids) => {
-            if let Some(ids) = snapshot.all_in_files(editor, &ids) {
+            if let Some(ids) = snapshot.filed(editor, &ids) {
                 scene_tree::ungroup(editor, &snapshot.bundle, &ids);
             }
         }
         SceneAction::Hide(ids) => {
-            if let Some(ids) = snapshot.all_in_files(editor, &ids) {
+            if let Some(ids) = snapshot.filed(editor, &ids) {
                 scene_tree::toggle_hidden(editor, &snapshot.bundle, &ids);
             }
         }
@@ -498,6 +510,16 @@ fn move_to_dialog(editor: &mut Editor, snapshot: &AreaSnapshot, ids: Vec<String>
         ),
         many => format!("Move {} rows to…", many.len()),
     };
+    let Some(ids) = snapshot.filed(editor, &ids) else {
+        return;
+    };
+    let folders = folders
+        .into_iter()
+        .filter_map(|(label, folder)| match &*folder {
+            "" => Some((label, folder)),
+            row => Some((label, snapshot.in_files(editor, row)?)),
+        });
+    let folders: Vec<(String, String)> = folders.collect();
     editor.dialogs.push(ModalDialog::PickRow(PickRowDialog {
         title,
         table: String::new(),
@@ -512,7 +534,8 @@ fn move_to_dialog(editor: &mut Editor, snapshot: &AreaSnapshot, ids: Vec<String>
     }));
 }
 
-/// Moves the rows `ids` of the view of `bundle` into the folder labelled `picked` among `folders`.
+/// Moves the rows `ids` of the scene of `bundle`, by where what is asked of it has them, into the
+/// folder labelled `picked` among `folders`.
 pub(crate) fn move_into_picked(
     editor: &mut Editor,
     bundle: &str,
@@ -523,12 +546,30 @@ pub(crate) fn move_into_picked(
     let Some((_, folder)) = folders.iter().find(|(label, _)| label == picked) else {
         return;
     };
-    let Some(snapshot) = AreaSnapshot::for_bundle(editor, bundle) else {
+    let Some(version) = editor.places_of(bundle) else {
         return;
     };
-    if let Err(error) = scene_tree::move_rows(editor, &snapshot, ids, folder, &DropAt::End) {
-        editor.warn(error);
-    }
+    let held = |node: &String| HeldNode::new(bundle, node, version);
+    let ids: Vec<HeldNode> = ids.iter().map(held).collect();
+    let folder = Some(folder).filter(|folder| !folder.is_empty()).map(held);
+    let of = bundle.to_owned();
+    editor.once_told(bundle, version, move |editor| {
+        let snapshot = AreaSnapshot::for_bundle(editor, &of);
+        let moved = snapshot.ok_or_else(|| "It isn't there any more".to_owned());
+        let moved = moved.and_then(|snapshot| {
+            let place = |node: &HeldNode| {
+                let place = snapshot.place_of(editor, node);
+                place.ok_or_else(|| "It isn't there any more".to_owned())
+            };
+            let ids = ids.iter().map(place).collect::<Result<Vec<_>, _>>()?;
+            let folder = folder.as_ref().map(place).transpose()?;
+            let folder = folder.unwrap_or_default();
+            scene_tree::move_rows(editor, &snapshot, &ids, &folder, &DropAt::End)
+        });
+        if let Err(error) = moved {
+            editor.warn(error);
+        }
+    });
 }
 
 /// The scene list's keys, while the tree has the keys or the pointer.
@@ -610,7 +651,9 @@ fn keys(
         && x == 0
         && !selected.is_empty()
     {
-        scene_tree::reorder_rows(editor, snapshot, &selected, y);
+        snapshot.once_told(editor, move |editor, snapshot| {
+            scene_tree::reorder_rows(editor, snapshot, &selected, y);
+        });
         return;
     }
     if let Some(action) = action {

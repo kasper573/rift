@@ -107,6 +107,33 @@ impl SceneAction {
         }
     }
 
+    /// Whether it is done to nodes as the files have them.
+    pub(super) fn is_on_files(&self) -> bool {
+        match self {
+            SceneAction::Unpack(_)
+            | SceneAction::ReturnWarp(_)
+            | SceneAction::MoveTo(_)
+            | SceneAction::Group(_)
+            | SceneAction::Ungroup(_)
+            | SceneAction::Hide(_)
+            | SceneAction::Copy(_)
+            | SceneAction::Cut(_)
+            | SceneAction::Duplicate(_)
+            | SceneAction::SaveForReuse(_)
+            | SceneAction::Delete(_) => true,
+            SceneAction::Rename(_)
+            | SceneAction::GoTo(_)
+            | SceneAction::Open(_)
+            | SceneAction::OpenSavedGroup(_)
+            | SceneAction::Paste
+            | SceneAction::OpenAll
+            | SceneAction::CloseAll
+            | SceneAction::ShowEverything
+            | SceneAction::PickUp(_)
+            | SceneAction::FrameGround(_) => false,
+        }
+    }
+
     /// Whether it writes to the game folder, as opposed to only changing what the view shows.
     pub fn writes(&self) -> bool {
         !matches!(
@@ -178,10 +205,10 @@ struct Gathered {
 }
 
 impl SceneKept {
-    /// The rows of `version` of the scene, where that is the one listed last.
-    pub(crate) fn outline_of(&self, version: SceneVersion) -> Option<&Outline> {
-        let kept = self.outline.as_ref().filter(|kept| kept.of == version);
-        kept.map(|kept| &*kept.outline)
+    /// The rows of the scene as it was listed last, with its version then.
+    pub(crate) fn outline(&self) -> Option<(SceneVersion, &Outline)> {
+        let kept = self.outline.as_ref()?;
+        Some((kept.of, &kept.outline))
     }
 }
 
@@ -1245,7 +1272,7 @@ pub fn group(
     ids: &[String],
 ) -> Option<(String, String)> {
     let bundle = snapshot.bundle.clone();
-    let ids = &snapshot.all_in_files(editor, ids)?;
+    let ids = &snapshot.filed(editor, ids)?;
     let mut made = None;
     let mut step = String::new();
     nodes::change_scene(editor, &bundle, |scene| {
@@ -1283,8 +1310,12 @@ pub fn rename_grouped(
     }
     let typed = typed.trim();
     let bundle = snapshot.bundle.clone();
-    let Some(pointer) = snapshot.in_files(editor, id) else {
-        return;
+    let pointer = match snapshot.stands(editor, id) {
+        Ok(pointer) => pointer,
+        Err(why) => {
+            editor.warn(why);
+            return;
+        }
     };
     let Some(mut edit) = nodes::scene_edit(editor, &bundle, |scene| {
         let (folder, index) = nodes::place_of(&pointer)?;
@@ -1349,11 +1380,7 @@ pub fn move_rows(
         DropAt::Before(id) => Landing::Before(id.clone()),
         DropAt::After(id) => Landing::After(id.clone()),
     };
-    let in_files = |id: &str| {
-        snapshot
-            .in_files(editor, id)
-            .ok_or("It isn't there any more")
-    };
+    let in_files = |id: &str| snapshot.stands(editor, id);
     let landing = match landing {
         Landing::First | Landing::End => landing,
         Landing::Before(id) => Landing::Before(in_files(&id)?),
@@ -1424,8 +1451,10 @@ pub fn copy_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String]) {
     let bundle = snapshot.bundle.clone();
     let read = nodes::bundle_of(editor, &bundle);
     let scene = read.as_ref().map_or(&[][..], nodes::SceneBundle::nodes);
-    let ids = snapshot.all_in_files(editor, ids);
-    let copied: Vec<SceneNode> = topmost(&ids.unwrap_or_default())
+    let Some(ids) = snapshot.filed(editor, ids) else {
+        return;
+    };
+    let copied: Vec<SceneNode> = topmost(&ids)
         .iter()
         .filter_map(|pointer| nodes::node(scene, pointer).cloned())
         .collect();
@@ -1463,7 +1492,7 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
         return;
     }
     let bundle = snapshot.bundle.clone();
-    let Some(ids) = snapshot.all_in_files(editor, ids) else {
+    let Some(ids) = snapshot.filed(editor, ids) else {
         return;
     };
     let pointers = topmost(&ids);
@@ -1511,7 +1540,7 @@ pub fn delete_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String])
         return;
     }
     let bundle = snapshot.bundle.clone();
-    let Some(ids) = snapshot.all_in_files(editor, ids) else {
+    let Some(ids) = snapshot.filed(editor, ids) else {
         return;
     };
     let pointers = topmost(&ids);
@@ -1559,7 +1588,7 @@ pub(crate) fn reorder_rows(
         return;
     }
     let bundle = snapshot.bundle.clone();
-    let Some(pointers) = snapshot.all_in_files(editor, ids) else {
+    let Some(pointers) = snapshot.filed(editor, ids) else {
         return;
     };
     let mut remap = Remap::new();
@@ -1600,8 +1629,12 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
         return;
     }
     let bundle = snapshot.bundle.clone();
-    let Some(pointer) = snapshot.in_files(editor, id) else {
-        return;
+    let pointer = match snapshot.stands(editor, id) {
+        Ok(pointer) => pointer,
+        Err(why) => {
+            editor.warn(why);
+            return;
+        }
     };
     let mut refused = None;
     let edit = nodes::scene_edit(editor, &bundle, |scene| {

@@ -189,6 +189,11 @@ impl Project {
         self.scene_versions.is_matching(bundle)
     }
 
+    /// Whether which nodes of `bundle`'s scene are which of those it held is being found just now.
+    pub(crate) fn is_matching_nodes(&self, bundle: &str) -> bool {
+        self.scene_versions.is_under_way(bundle)
+    }
+
     /// The scenes `files` change that `told` says nothing of, each by its bundle, with the version it
     /// is of and what reads it so.
     pub(super) fn written_otherwise<'f>(
