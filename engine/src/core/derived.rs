@@ -9,13 +9,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::SystemTime;
 
 use bevy::log::warn;
 
 use crate::core::units::Bytes;
-use crate::core::work;
+use crate::core::work::{self, OffFrame};
 
 /// The folder this program keeps what it derives in, and the most it may hold.
 pub struct DerivedStore {
@@ -28,7 +28,7 @@ pub struct DerivedStore {
 /// What is done behind whoever asked for it, one after another.
 enum Behind {
     Write(Entry),
-    /// Drops it, which tells who waits on it that all before it is done.
+    /// Tells it that all before it is done.
     Tell(SyncSender<()>),
 }
 
@@ -69,7 +69,10 @@ pub fn install(folder: PathBuf, most: Bytes) {
                             store.write(&key, &bytes());
                         }
                     }
-                    Behind::Tell(waiting) => drop(waiting),
+                    Behind::Tell(asker) => {
+                        // It may have stopped listening.
+                        let _ = asker.send(());
+                    }
                 }
             }
         });
@@ -146,13 +149,13 @@ impl DerivedStore {
         }
     }
 
-    /// Waits until all that was asked to be written behind by now is written.
-    pub fn wait_for_written(&self) {
-        let (waiting, told) = std::sync::mpsc::sync_channel(0);
-        if self.behind.send(Behind::Tell(waiting)).is_ok() {
-            // Nothing is ever sent: it ends as the other side is dropped.
-            let _ = told.recv();
-        }
+    /// Tells once all that was asked to be written behind by now is written. Off the frame, since
+    /// where as much waits as may, asking waits for room.
+    pub fn once_written(&self, _: &OffFrame) -> Receiver<()> {
+        let (tell, told) = std::sync::mpsc::sync_channel(1);
+        // Where nothing is written behind any more, `tell` is dropped, which whoever listens hears.
+        let _ = self.behind.send(Behind::Tell(tell));
+        told
     }
 
     fn path_of(&self, key: &DerivedKey) -> PathBuf {

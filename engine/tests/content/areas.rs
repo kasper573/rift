@@ -2890,7 +2890,8 @@ fn ground_worked_out_by_an_earlier_relief_is_not_read_back_for_another() {
     };
     let smooth = highest(0);
     let store = engine::core::derived::store().expect("a store is installed");
-    store.wait_for_written();
+    let written = store.once_written(testkit::off()).recv();
+    written.expect("what the smooth ground was worked out as is written");
     assert!(
         highest(ROUGH) > smooth,
         "the rougher ground lies as the smooth did"
