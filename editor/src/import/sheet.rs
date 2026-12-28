@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::core::content::files::part_file;
-use engine::core::content::media::GltfInfos;
 use engine::core::content::{
     ContentFile, FolderReader, GameText, ImageRef, ModelRef, fields_file, parent_of,
 };
@@ -950,7 +949,7 @@ impl RigNames {
         let body = project.read::<BodyDef>(path).ok()?;
         let file = body.model.rig()?.as_str();
         let content = project.content.as_ref()?;
-        let info = content.built::<GltfInfos>().0.get(file)?;
+        let info = content.model(file)?;
         let named = |node: usize| info.tree.nodes[node].name.clone();
         Some(RigNames {
             nodes: info.tree.joints().map(named).collect(),

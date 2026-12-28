@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::sync::Arc;
 
+use engine::core::content::bundle::{Bundle, PartSpec};
 use engine::core::content::files::{SETTINGS, table_of};
 use engine::core::content::{
-    BundlePartLists, Content, ContentFolder, FileHash, FileHashes, FileShape, FileVersion,
-    FolderEntry, FolderReader, Followed, LoadError, LoadPurpose, LoadWarnings, MadeBefore,
-    MemoryFolder, RULES_FILE, SETTINGS_FILE, default_file, fields_file,
+    BundlePartLists, Content, ContentFile, ContentFolder, FileHash, FileHashes, FileShape,
+    FileVersion, FolderEntry, FolderReader, Followed, LoadError, LoadPurpose, LoadWarnings,
+    MadeBefore, MemoryFolder, RULES_FILE, SETTINGS_FILE, default_file, fields_file,
 };
 use engine::core::math::Rng;
 use engine::core::script::Scripts;
@@ -30,6 +31,7 @@ use testkit::{all_standing, drawn_seed, held_otherwise, one_of_each, path, png};
 /// and some are taken back. An edit is checked first and what that read is taken as it is, as an
 /// editor does; one taken back is read again. Whether a load takes an edit, all it tells of the game
 /// with it and all it reads of its files is what one that knows nothing of the game before comes to.
+/// The first edit of each type copies one of its things, since a load numbers those after it anew.
 #[test]
 fn content_that_follows_its_files_holds_what_a_load_of_them_does() {
     let files = one_of_each().folder();
@@ -39,15 +41,18 @@ fn content_that_follows_its_files_holds_what_a_load_of_them_does() {
     let empty: Vec<&str> = empty.map(|(name, _)| name).collect();
     assert!(empty.is_empty(), "the game holds none of {empty:?}");
     let edits = edits_of(&files);
-    let seed = drawn_seed();
     let tables = registry().shapes().tables.iter();
     let tables: Vec<&str> = tables
         .map(|shape| &*shape.table)
         .chain([SETTINGS])
         .collect();
-    let walks = tables.par_iter().enumerate().map(|(at, table)| {
+    let seeds = [KNOWN_SEED, drawn_seed()].into_iter();
+    let walks: Vec<(u64, usize)> = seeds
+        .flat_map(|seed| (0..tables.len()).map(move |at| (seed, at)))
+        .collect();
+    let walks = walks.into_par_iter().map(|(seed, at)| {
         let rng = Rng::for_world(seed, at as u64);
-        walk((&opened, files.clone()), (table, &edits), rng)
+        walk((&opened, files.clone()), (tables[at], &edits), rng)
     });
     let wrong: Vec<String> = walks.flatten().collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -187,6 +192,9 @@ fn what_stands_as_it_did_wears_what_it_did_whatever_others_gain() {
 /// How many edits of each type a load takes.
 const EDITS: usize = 3;
 
+/// The seed of the walks every run goes, beside those no run went before.
+const KNOWN_SEED: u64 = 3_613_176_537_125_108_194;
+
 /// What `opened`, the game of `files`, holds otherwise than as loaded after edits of the type
 /// `table`, and of any, picked from `edits`.
 fn walk(
@@ -200,13 +208,17 @@ fn walk(
         .iter()
         .filter(|edit| edit.table().as_deref() == Some(table));
     let mut of_it: Vec<&Edit> = of_it.collect();
+    let first = of_it.iter().position(|edit| matches!(edit, Edit::Copy(_)));
+    let mut first = first.map(|copy| of_it.swap_remove(copy));
     let mut taken = 0;
-    while taken < EDITS && !of_it.is_empty() {
-        let any = rng.rand_range(0..2) == 0;
-        let edit = if any {
-            rng.choose(edits).expect("edits")
-        } else {
-            of_it.swap_remove(rng.rand_range(0..of_it.len() as u32) as usize)
+    while taken < EDITS && (first.is_some() || !of_it.is_empty()) {
+        let (edit, any) = match first.take() {
+            Some(copy) => (copy, false),
+            None if rng.rand_range(0..2) == 0 => (rng.choose(edits).expect("edits"), true),
+            None => {
+                let at = rng.rand_range(0..of_it.len() as u32) as usize;
+                (of_it.swap_remove(at), false)
+            }
         };
         let ways = edit.ways(&files).into_iter();
         let made = ways.map(|way| (judged(&way, &in_hand, edit, &mut wrong), way));
@@ -293,7 +305,7 @@ fn followed(
 }
 
 /// A game whoever works on it has in hand.
-struct InHand {
+pub struct InHand {
     /// As it loaded when it last lacked nothing.
     whole: Content,
     /// As it loaded last.
@@ -399,7 +411,7 @@ fn told(load: &Result<Content, String>) -> Result<[Vec<String>; 3], String> {
 }
 
 /// The game `files` hold as a load has it for whoever has it `in_hand` as it was, or knows nothing of it.
-fn loaded(files: &MemoryFolder, in_hand: Option<&InHand>) -> Result<Content, String> {
+pub fn loaded(files: &MemoryFolder, in_hand: Option<&InHand>) -> Result<Content, String> {
     let files = files.clone();
     let folder: Arc<dyn ContentFolder> = match in_hand {
         Some(InHand { whole, .. }) => Arc::new(VouchedFolder {
@@ -424,7 +436,7 @@ fn loaded(files: &MemoryFolder, in_hand: Option<&InHand>) -> Result<Content, Str
 }
 
 #[derive(Clone, Debug)]
-enum Edit {
+pub enum Edit {
     /// The value at a place of a file, made another.
     Change(String, String),
     TakeOut(String, String),
@@ -436,9 +448,11 @@ enum Edit {
     Rename(String),
     /// A picture, made another.
     Repaint(String),
+    /// A tile of an area's ground, one of its values made another it holds, as a stroke lays one.
+    Stroke(String),
 }
 
-fn edits_of(folder: &MemoryFolder) -> Vec<Edit> {
+pub fn edits_of(folder: &MemoryFolder) -> Vec<Edit> {
     let mut edits = Vec::new();
     let mut things = BTreeSet::new();
     for (file, bytes) in &folder.files {
@@ -453,6 +467,9 @@ fn edits_of(folder: &MemoryFolder) -> Vec<Edit> {
         }
         if file.ends_with(".png") && table_of(file).is_none() {
             edits.push(Edit::Repaint(file.clone()));
+        }
+        if AreaDef::STREAMED.iter().any(|part| is_part(part, file)) {
+            edits.push(Edit::Stroke(file.clone()));
         }
         let thing = thing_of(file);
         if thing
@@ -469,6 +486,12 @@ fn edits_of(folder: &MemoryFolder) -> Vec<Edit> {
         edits.push(Edit::Rename(thing));
     }
     edits
+}
+
+/// Whether `file` is the part `part` of an area's bundle.
+pub fn is_part(part: &PartSpec, file: &str) -> bool {
+    let within = file.split_once(&format!(".{}/", AreaDef::TABLE));
+    within.is_some_and(|(_, file)| part.matches(file))
 }
 
 /// The thing `file` is of, a file of media going by itself: nothing where it is the settings', the
@@ -511,7 +534,7 @@ type Files = BTreeMap<String, Arc<[u8]>>;
 
 impl Edit {
     /// The type the edit is of, where it is of one.
-    fn table(&self) -> Option<String> {
+    pub fn table(&self) -> Option<String> {
         match self {
             Edit::Change(file, pointer)
             | Edit::TakeOut(file, pointer)
@@ -529,12 +552,13 @@ impl Edit {
                 table_of(&thing_of(thing).unwrap_or(thing.clone())).map(str::to_owned)
             }
             Edit::Repaint(_) => None,
+            Edit::Stroke(_) => Some(AreaDef::TABLE.to_owned()),
         }
     }
 
     /// The files after the edit, in each way it may be made of `folder` as it stands: none where
     /// what it is of is gone.
-    fn ways(&self, folder: &MemoryFolder) -> Vec<MemoryFolder> {
+    pub fn ways(&self, folder: &MemoryFolder) -> Vec<MemoryFolder> {
         let made = |edit: &dyn Fn(&mut Files)| {
             let mut now = folder.clone();
             edit(&mut now.files);
@@ -609,8 +633,38 @@ impl Edit {
                     })
                 }))
             }
+            Edit::Stroke(file) => {
+                let stroked = folder.files.get(file).and_then(|tile| stroked(tile));
+                Vec::from_iter(stroked.map(|tile| {
+                    made(&|files| {
+                        files.insert(file.clone(), tile.clone().into());
+                    })
+                }))
+            }
         }
     }
+}
+
+/// `tile` with the first of its inner values that differs from the one before it made that one: its
+/// edge stays, which meets the tiles beside it.
+fn stroked(tile: &[u8]) -> Option<Vec<u8>> {
+    let mut reader = png::Decoder::new(io::Cursor::new(tile)).read_info().ok()?;
+    let mut values = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut values).ok()?;
+    let size = info.color_type.samples() * info.bit_depth as usize / 8;
+    let (wide, high) = (info.width as usize, info.height as usize);
+    let inner = (1..high - 1).flat_map(|row| (2..wide - 1).map(move |column| row * wide + column));
+    let mut inner = inner.map(|at| at * size);
+    let at = inner.find(|&at| values[at..at + size] != values[at - size..at])?;
+    values.copy_within(at - size..at, at);
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, info.width, info.height);
+    encoder.set_color(info.color_type);
+    encoder.set_depth(info.bit_depth);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(&values).ok()?;
+    writer.finish().ok()?;
+    Some(bytes)
 }
 
 /// `folder` once `each` has each file of `thing` go by what it is once the thing is called

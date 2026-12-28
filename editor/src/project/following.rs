@@ -12,7 +12,7 @@ use engine::core::jobs::Handoff;
 use engine::core::timeline;
 use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask};
 use engine::systems::area::practice::with_practice_ground;
-use engine::systems::area::{self, AreaDef, AreaId};
+use engine::systems::area::{self, AreaDef, AreaId, AreaWork};
 
 use super::files::content_holding;
 use super::naming::{NamedFiles, SceneDone, scene_rows};
@@ -42,6 +42,8 @@ pub(super) struct GameBrought {
     game: Option<(GameHeld, Content)>,
     /// The scenes in sight that weren't pictured of it yet.
     pictured: PicturedScenes,
+    /// What it took the areas in sight to stand.
+    area_work: AreaWork,
 }
 
 /// What the views draw next is worked out from.
@@ -197,6 +199,7 @@ impl Project {
             named,
             game,
             pictured,
+            area_work,
         } = brought;
         self.name_as(named);
         let Some((held, staged)) = game else {
@@ -220,6 +223,7 @@ impl Project {
         if behind.is_empty() && !content.stands_in() {
             self.typed.loaded(&self.files, &files, content.clone());
         }
+        self.area_work = Some((files.step(), area_work));
         let replaced = (
             self.content.replace(content),
             self.staged.replace(staged),
@@ -322,8 +326,10 @@ impl Bringing {
             scenes,
         } = self;
         let (named, scenes_named) = named.followed(&reader, &files, &scenes_done);
+        let mut area_work = AreaWork::default();
         let (game, staged) = match from {
             Some(BroughtFrom::Before(mut before)) => {
+                let was = before.held.content.clone();
                 let held = &before.held;
                 let game = (&held.content, &held.behind);
                 let rows = scene_rows(game, (&held.files, &files), &scenes_done, &scenes_named);
@@ -332,8 +338,9 @@ impl Bringing {
                 let in_sight = scenes.iter();
                 let in_sight =
                     in_sight.filter_map(|(bundle, _)| held.content.by_path::<AreaDef>(bundle));
-                held.content =
-                    area::standing_again(&held.content, &in_sight.collect::<Vec<_>>(), off);
+                let in_sight: Vec<AreaId> = in_sight.collect();
+                held.content = area::standing_again(&held.content, &in_sight, off);
+                area_work = area::work_since(&held.content, &was, &in_sight);
                 let staged = with_practice_ground(&held.content, off);
                 (Some(held), staged)
             }
@@ -343,6 +350,7 @@ impl Bringing {
                     named,
                     game: None,
                     pictured: PicturedScenes::default(),
+                    area_work,
                 };
             }
         };
@@ -350,6 +358,7 @@ impl Bringing {
             named,
             pictured: PicturedScenes::of(&staged, scenes, off),
             game: game.map(|held| (held, staged)),
+            area_work,
         }
     }
 }

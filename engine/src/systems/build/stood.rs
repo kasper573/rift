@@ -854,24 +854,12 @@ pub struct TimedDoor {
 
 /// A building as it stands: what the engine builds of it, and the props set in its walls, each
 /// with the storey whose wall it is set in.
+#[derive(PartialEq)]
 pub struct StoodBuilding {
     pub pieces: Vec<BuiltPiece>,
     pub openings: Vec<StoodOpening>,
     /// The lengths of its ladders, each with the storey it leads up from.
     pub lengths: Vec<(Housed, PropPlacement)>,
-}
-
-impl StoodBuilding {
-    /// Whether `other` is built alike, on the same spot.
-    pub fn stands_as(&self, other: &StoodBuilding) -> bool {
-        let pieces = self.pieces.iter().zip(&other.pieces);
-        self.pieces.len() == other.pieces.len()
-            && pieces
-                .clone()
-                .all(|(piece, other)| piece.stands_as(other) && piece.housed == other.housed)
-            && self.openings == other.openings
-            && self.lengths == other.lengths
-    }
 }
 
 /// A prop set in a building's wall where it stands, with the storey whose wall it is set in and
@@ -893,7 +881,7 @@ pub struct DoorLeaf {
 
 /// A piece of a building where it stands: the shape built, its corner over `at` at `foot` high,
 /// turned by `yaw`, and the part of its building it is, none for what is laid by itself.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BuiltPiece {
     pub shape: Arc<BuiltShape>,
     pub at: Pos<Meters>,
@@ -917,7 +905,7 @@ impl BuiltPiece {
 
     /// Whether `other` is built alike, on the same spot.
     pub fn stands_as(&self, other: &BuiltPiece) -> bool {
-        self.shape.key == other.shape.key
+        (Arc::ptr_eq(&self.shape, &other.shape) || self.shape == other.shape)
             && self.at == other.at
             && self.yaw == other.yaw
             && self.foot == other.foot
@@ -954,6 +942,17 @@ pub(super) struct BuiltMass {
 pub struct BuiltKey(pub [u8; blake3::OUT_LEN]);
 
 impl BuiltKey {
+    /// What tells a model of the shape whose parts name `materials` by their ids, which the key
+    /// itself, going by what the files call them, is the same whichever they are.
+    pub fn drawn_in(self, materials: impl Iterator<Item = MaterialId>) -> BuiltKey {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.0);
+        for material in materials {
+            hasher.update(&material.raw().to_le_bytes());
+        }
+        BuiltKey(*hasher.finalize().as_bytes())
+    }
+
     /// The key's first half, which tells shapes apart as well as all of it does.
     pub fn short(self) -> u128 {
         let (half, _) = self.0.split_at(size_of::<u128>());
@@ -963,7 +962,7 @@ impl BuiltKey {
 
 /// Something the engine builds, in a space of its own: a storey of a building or its roof, or
 /// what is built where it is laid on an area.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BuiltShape {
     pub key: BuiltKey,
     pub(super) of: BuiltOf,
@@ -972,7 +971,7 @@ pub struct BuiltShape {
     pub high: Vec3,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum BuiltOf {
     /// One of a building's storeys, or after them its roof.
     Building {

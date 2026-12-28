@@ -2,7 +2,6 @@
 //! for that, or as something like it is held.
 
 use bevy::math::{EulerRot, Vec3};
-use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, NamedContent};
 use engine::core::units::{Degrees, Meters};
 use engine::systems::actor::skeleton::{LocalOffset, LocalTurn};
@@ -70,5 +69,5 @@ fn length_of(content: &Content, item: ItemId) -> Option<f32> {
 fn model_of(content: &Content, item: ItemId) -> Option<&engine::core::content::gltf::GltfInfo> {
     let prop = item.get(content).look(content)?;
     let model = prop.get(content).model.as_ref()?;
-    content.built::<GltfInfos>().0.get(model.as_str())
+    content.model(model.as_str())
 }

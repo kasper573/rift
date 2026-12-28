@@ -12,7 +12,7 @@ use engine::core::content::Content;
 use engine::core::content::ContentFile;
 use engine::core::content::files::part_file;
 use engine::core::content::gltf::{self, Triangle};
-use engine::core::content::media::{self, GltfInfos};
+use engine::core::content::media;
 use engine::core::math::Pos;
 use engine::core::units::{Meters, Radians};
 use engine::systems::area::Pictured;
@@ -373,10 +373,7 @@ pub(crate) fn model_bounds(
     let project = editor.project.as_ref()?;
     let content = project.content.as_ref()?;
     let row = project.read::<PropDef>(key).ok()?;
-    let info = content
-        .built::<GltfInfos>()
-        .0
-        .get(&row.model.as_ref()?.path())?;
+    let info = content.model(&row.model.as_ref()?.path())?;
     Some((info.bounds.min, info.bounds.max))
 }
 

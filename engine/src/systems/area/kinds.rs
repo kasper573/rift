@@ -7,13 +7,14 @@ use super::laid_scene::AreaModules;
 use super::snap::{RestedOn, SnapSurfaces};
 use super::stood_things::{
     BuildingOrder, CutSource, IsBuilding, Source, StoodGate, StoodHouse, StoodLight, StoodModule,
-    StoodObject, StoodUpon, TakenGround,
+    StoodObject, StoodUpon, StoodWorks, TakenGround,
 };
 use crate::core::parts::PartKinds;
 
 pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
     PartKinds::default()
         .field::<StoodUpon>()
+        .field::<StoodWorks>()
         .part::<StoodModule>()
         .part::<IsBuilding>()
         .setting::<BuildingOrder>()

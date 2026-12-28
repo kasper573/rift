@@ -295,10 +295,17 @@ fn slope_of(rests: &[DVec3]) -> Option<DVec2> {
 
 /// A prop placed in an area that something snapping may rest on: where it stands and its model seen
 /// from above.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(super) struct RestedOn {
     placed: PropPlacement,
     top: Arc<ModelTop>,
+}
+
+// A model's top is all its triangles, and nearly always the very same one.
+impl PartialEq for RestedOn {
+    fn eq(&self, other: &RestedOn) -> bool {
+        self.placed == other.placed && (Arc::ptr_eq(&self.top, &other.top) || self.top == other.top)
+    }
 }
 
 impl RestedOn {

@@ -394,26 +394,30 @@ impl Content {
         (Content(self.0.clone(), Some(record.clone())), record)
     }
 
-    fn note(&self, ask: ContentAsk) {
+    pub(super) fn record(&self) -> Option<&Arc<ContentRecord>> {
+        self.1.as_ref()
+    }
+
+    pub(super) fn note(&self, ask: impl FnOnce() -> ContentAsk) {
         if let Some(record) = &self.1 {
-            record.note(ask);
+            record.note(ask());
         }
     }
 
     pub fn table<Row: ContentFile>(&self) -> &Table<Row> {
-        self.note(ContentAsk::Table(TypeId::of::<Row>()));
+        self.note(|| ContentAsk::Table(TypeId::of::<Row>()));
         self.rows()
     }
 
     /// The table a row is asked of, noted as asked for that row alone.
     pub(super) fn table_for<Row: ContentFile>(&self, id: ContentId<Row>) -> &Table<Row> {
-        self.note(ContentAsk::Row(TypeId::of::<Row>(), id.raw()));
+        self.note(|| ContentAsk::Row(TypeId::of::<Row>(), id.raw()));
         self.rows()
     }
 
     /// The table that tells what the file of `id` goes by, noted as asked for that alone.
     pub(super) fn table_naming<Row: ContentFile>(&self, id: ContentId<Row>) -> &Table<Row> {
-        self.note(ContentAsk::Name(TypeId::of::<Row>(), id.raw()));
+        self.note(|| ContentAsk::Name(TypeId::of::<Row>(), id.raw()));
         self.rows()
     }
 
@@ -486,11 +490,14 @@ impl Content {
 
     /// What was built into this content as `T`, if it was: a build that failed leaves none.
     pub fn try_built<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.note(ContentAsk::Built(TypeId::of::<T>()));
-        self.0
-            .built
-            .get(&TypeId::of::<T>())
-            .and_then(|built| built.value.downcast_ref())
+        self.note(|| ContentAsk::Built(TypeId::of::<T>()));
+        self.at_hand()
+    }
+
+    /// [`Content::try_built`] for whoever notes itself what of it was asked for.
+    pub(super) fn at_hand<T: Any + Send + Sync>(&self) -> Option<&T> {
+        let built = self.0.built.get(&TypeId::of::<T>())?;
+        built.value.downcast_ref()
     }
 
     /// The pieces of everything built of the rows of this content, by what it is called.
@@ -506,23 +513,26 @@ impl Content {
     }
 
     pub fn built<T: Any + Send + Sync>(&self) -> &T {
-        self.try_built().unwrap_or_else(|| {
-            panic!(
-                "{} was never built into this content",
-                std::any::type_name::<T>()
-            )
-        })
+        self.try_built().unwrap_or_else(|| never_built::<T>())
+    }
+
+    /// What was built into this content as `T`, for whoever keeps it and nothing else of the content.
+    pub fn shared_built<T: Any + Send + Sync>(&self) -> Arc<T> {
+        self.note(|| ContentAsk::Built(TypeId::of::<T>()));
+        let built = self.0.built.get(&TypeId::of::<T>());
+        let shared = built.and_then(|built| built.value.clone().downcast().ok());
+        shared.unwrap_or_else(|| never_built::<T>())
     }
 
     pub fn has_built<T: Any + Send + Sync>(&self) -> bool {
-        self.note(ContentAsk::Built(TypeId::of::<T>()));
+        self.note(|| ContentAsk::IsBuilt(TypeId::of::<T>()));
         self.0.built.contains_key(&TypeId::of::<T>())
     }
 
     /// The row of type `row_type` of the file at `path`, shared with this content: none where
     /// no table of that type holds one.
     pub fn read_row(&self, row_type: TypeId, path: &str) -> Option<Arc<dyn Any + Send + Sync>> {
-        self.note(ContentAsk::Table(row_type));
+        self.note(|| ContentAsk::Table(row_type));
         self.0.tables.get(&row_type)?.read_row(path)
     }
 
@@ -537,7 +547,7 @@ impl Content {
     pub fn table_named(&self, name: &str) -> Option<&dyn AnyTable> {
         let mut tables = self.0.tables.iter();
         let (&row_type, table) = tables.find(|(_, table)| table.name() == name)?;
-        self.note(ContentAsk::Table(row_type));
+        self.note(|| ContentAsk::Table(row_type));
         Some(table.as_ref())
     }
 
@@ -622,13 +632,6 @@ impl ContentBuilder {
             .insert(TypeId::of::<T>(), BuiltValue::untold(value));
     }
 
-    /// Holds the very value `earlier` had built into it as `T`.
-    pub(super) fn built_as<T: Any>(&mut self, earlier: &Content) {
-        if let Some(value) = earlier.0.built.get(&TypeId::of::<T>()) {
-            self.built.insert(TypeId::of::<T>(), value.clone());
-        }
-    }
-
     /// Builds `value`, which is built of the rows the content holds.
     pub(super) fn built_of_rows<T: BuiltOfRows>(&mut self, value: T) {
         let told: PiecesOf = |value, content| {
@@ -681,4 +684,11 @@ impl ContentBuilder {
         };
         Content(Arc::new(loaded), None)
     }
+}
+
+fn never_built<T>() -> ! {
+    panic!(
+        "{} was never built into this content",
+        std::any::type_name::<T>()
+    )
 }

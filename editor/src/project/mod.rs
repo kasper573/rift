@@ -60,7 +60,7 @@ use engine::core::par;
 use engine::core::timeline;
 use engine::core::vfx::CompiledVfxShaders;
 use engine::core::work::{OffFrame, Work, WorkKind, WorkStep};
-use engine::systems::area::{self, AreaDef, AreaId};
+use engine::systems::area::{self, AreaDef, AreaId, AreaWork};
 use engine::systems::probe::EditorSaved;
 use engine::systems::{self, GameSettings};
 
@@ -625,6 +625,9 @@ pub struct Project {
     loaded_from: Option<ProjectFiles>,
     /// The files the content in hand holds the game of, but for those left `behind`.
     followed: Option<ProjectFiles>,
+    /// What bringing the areas in sight to the files last took, and the step of the files it brought
+    /// them to.
+    area_work: Option<(FilesStep, AreaWork)>,
     /// The files that hold something else than the content in hand does: those of a thing that
     /// doesn't read whole, or can't be built, as they stand.
     behind: BTreeSet<String>,
@@ -867,6 +870,7 @@ impl Project {
             loaded: None,
             loaded_from: None,
             followed: None,
+            area_work: None,
             behind: BTreeSet::new(),
             scenes_shown: ScenesShown::new(),
             pictured: PicturedScenes::default(),
@@ -2095,6 +2099,12 @@ impl Project {
     /// of it once this has come to the step that made it.
     pub fn content_step(&self) -> Option<FilesStep> {
         self.followed.as_ref().map(ProjectFiles::step)
+    }
+
+    /// What the job that last brought the areas in sight to an edit had each kind of their parts make
+    /// again, and the step of the files it brought them to, which may take in several edits.
+    pub fn area_work(&self) -> Option<(FilesStep, &AreaWork)> {
+        self.area_work.as_ref().map(|(step, work)| (*step, work))
     }
 
     /// The files the content in hand is made of, or those there are while there is none.

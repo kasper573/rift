@@ -67,14 +67,6 @@ impl<'a, S: PartScene> Asking<'a, S> {
         setting
     }
 
-    /// Something worked out before the parts and handed over whole. Nobody can tell what of it an edit
-    /// changed, so whoever asks for it is made again after each: a part of its own, or a field, is what
-    /// keeps an edit's cost to the edit.
-    pub fn given<T: Send + Sync + 'static>(&self) -> &'a T {
-        self.note(|asks| _ = asks.things.insert(AskedThing::Given(TypeId::of::<T>())));
-        self.seen.given.get()
-    }
-
     /// Parts are made off the frame alone, so what one reads may be worked out as it is read.
     pub fn off(&self) -> &'a OffFrame {
         self.off
@@ -162,7 +154,9 @@ impl<'a, S: PartScene> Laying<'a, S> {
         setting
     }
 
-    /// Something handed over whole. A field that reads it tells by itself where it is otherwise.
+    /// Something worked out before the parts and handed over whole. Nobody can tell what of it an edit
+    /// changed, so no part may ask for it: a field or a setting that holds it tells where it is
+    /// otherwise.
     pub fn given<T: Send + Sync + 'static>(&self) -> &'a T {
         self.seen.given.get()
     }

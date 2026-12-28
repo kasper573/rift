@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
@@ -26,7 +26,7 @@ use crate::core::ground::{
     PaintMap, RainMap, SAMPLES_PER_METER, StoodOn, UpperFloor, WarmthMap,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::parts::{NodeEdits, PartSet};
+use crate::core::parts::{KindWork, NodeEdits, PartSet};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::script::Scripts;
 use crate::core::spatial::SpatialIndex;
@@ -198,6 +198,45 @@ pub fn standing_again(content: &Content, areas: &[AreaId], off: &OffFrame) -> Co
         areas.0[id.index()] = Arc::new(standing);
     }
     content.with_built(areas)
+}
+
+/// What it took each kind of part of an area to stand, by the kind's name.
+pub type AreaWork = BTreeMap<&'static str, KindWork>;
+
+/// What it took `areas` to stand as `content` has them, those that stood otherwise in `was`.
+pub fn work_since(content: &Content, was: &Content, areas: &[AreaId]) -> AreaWork {
+    let mut work = AreaWork::new();
+    for &area in areas {
+        for (kind, again) in work_of(content, was, area) {
+            *work.entry(kind).or_default() += again;
+        }
+    }
+    work
+}
+
+fn work_of(content: &Content, was: &Content, area: AreaId) -> AreaWork {
+    let mut work = AreaWork::new();
+    let (now, was) = (standing(content, area), standing(was, area));
+    let laid = |standing: &Arc<AreaStanding>| standing.laid.clone();
+    let (laid, had) = (now.and_then(laid), was.and_then(laid));
+    if let Some(laid) = laid
+        && had.is_none_or(|had| !Arc::ptr_eq(&had, &laid))
+    {
+        work.extend(laid.work());
+    }
+    let stood = |standing: &Arc<AreaStanding>| standing.stood.as_ref()?.area.clone();
+    let (stood, had) = (now.and_then(stood), was.and_then(stood));
+    if let Some(stood) = stood
+        && had.is_none_or(|had| !Arc::ptr_eq(&had, &stood))
+    {
+        work.extend(stood.parts.work());
+    }
+    work
+}
+
+/// The kinds of part of `area` that would stand otherwise had all of it been made just now.
+pub fn stale(content: &Content, area: AreaId, off: &OffFrame) -> Vec<&'static str> {
+    loaded(content, area).map_or_else(Vec::new, |area| area.parts.stale(off))
 }
 
 /// Whether `area` is yet to stand as `content` has it.

@@ -56,7 +56,7 @@ impl BodyRig {
 
 /// The joints of a body's model and every clip its files hold, before it is known which are played.
 pub struct RigFiles<'i> {
-    infos: &'i HashMap<String, GltfInfo>,
+    infos: &'i HashMap<String, Arc<GltfInfo>>,
     model: ModelRef,
     retarget: Vec<BorrowedClips>,
     tree: Arc<NodeTree>,
@@ -70,7 +70,7 @@ impl<'i> RigFiles<'i> {
     /// which that file's own error tells of. What is wrong with them is said of `body`.
     pub fn read(
         body: &BodyDef,
-        infos: &'i HashMap<String, GltfInfo>,
+        infos: &'i HashMap<String, Arc<GltfInfo>>,
         cx: &mut RowCheck,
     ) -> Option<RigFiles<'i>> {
         let model = body.model.rig()?;
@@ -270,7 +270,7 @@ impl<'i> RigFiles<'i> {
     /// Every pair of joints is one of theirs and one of ours.
     fn check_borrowed(&self, cx: &mut RowCheck) {
         for (index, borrowed) in self.retarget.iter().enumerate() {
-            let infos: Vec<&GltfInfo> = borrowed
+            let infos: Vec<&Arc<GltfInfo>> = borrowed
                 .clips
                 .iter()
                 .filter_map(|file| self.infos.get(file.as_str()))

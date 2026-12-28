@@ -75,7 +75,6 @@ use ui::theme;
 use bevy::math::{DVec3, Vec3Swizzles};
 use bevy::prelude::UVec2;
 use bevy::tasks::futures::check_ready;
-use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, ContentFile, FolderReader, table_of};
 use engine::core::ground::{GroundHeight, GroundReader};
 use engine::core::math::{Offset, Pos, Rect, Size};
@@ -1389,11 +1388,8 @@ fn cast_spots(frame: &AreaFrame, by_sky: &BySky) -> Vec<CastSpot> {
         Some(Meters(body.height.0.max(body.radius.0 * 2.0)))
     };
     let model = |prop: PropId| {
-        let models = content.built::<GltfInfos>();
-        let bounds = models
-            .0
-            .get(&prop.get(content).model.as_ref()?.path())?
-            .bounds;
+        let model = prop.get(content).model.as_ref()?;
+        let bounds = content.model(&model.path())?.bounds;
         Some(Meters(f64::from((bounds.max - bounds.min).max_element())))
     };
     let mut spots = Vec::new();
@@ -2453,11 +2449,8 @@ fn flagged_rows(editor: &Editor, bundle: &str) -> SceneRows {
 
 /// How high the model of `prop` stands, in metres: none of a prop without one.
 fn model_height(content: &Content, prop: PropId) -> Option<f64> {
-    let infos = content.built::<GltfInfos>();
-    let bounds = infos
-        .0
-        .get(&prop.get(content).model.as_ref()?.path())?
-        .bounds;
+    let model = prop.get(content).model.as_ref()?;
+    let bounds = content.model(&model.path())?.bounds;
     Some(f64::from(bounds.max.y - bounds.min.y))
 }
 

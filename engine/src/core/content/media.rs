@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
+use super::asked::ContentAsk;
 use super::asset::AssetKind;
 use super::built::{BuiltOfRows, pieces_of};
 use super::gltf::{self, GltfImage, GltfInfo};
@@ -13,8 +14,17 @@ use crate::core::units::Seconds;
 
 pub struct ImageSizes(pub HashMap<String, (u32, u32)>);
 
-/// What the loader learnt of every model, by its path from the game folder.
-pub struct GltfInfos(pub HashMap<String, GltfInfo>);
+/// What the loader learnt of every model, by its path from the game folder. One whose file is the same
+/// after an edit is the very one it was.
+pub struct GltfInfos(pub HashMap<String, Arc<GltfInfo>>);
+
+impl Content {
+    /// What the loader learnt of the model at `path`.
+    pub fn model(&self, path: &str) -> Option<&GltfInfo> {
+        self.note(|| ContentAsk::Model(path.into()));
+        Some(self.at_hand::<GltfInfos>()?.0.get(path)?)
+    }
+}
 
 impl BuiltOfRows for ImageSizes {
     const KEEPS_MORE: bool = true;
@@ -40,7 +50,7 @@ type MediaCheck = Result<Decoded, MediaProblem>;
 enum Decoded {
     Plain,
     Image((u32, u32)),
-    Model(Box<GltfInfo>),
+    Model(Arc<GltfInfo>),
     Sound {
         lasts: Seconds,
         /// How loud it is at its loudest, where it was decoded whole: 1 is full.
@@ -73,7 +83,6 @@ pub fn check_media(loading: &mut Loading) {
             was.is_some() && was == hashes.get(path)
         })
     });
-    let same_files = anew.is_empty();
     let mut checked: Vec<(String, MediaCheck)> = match &passed {
         Some(earlier) => kept
             .into_iter()
@@ -83,7 +92,7 @@ pub fn check_media(loading: &mut Loading) {
                     earlier.built::<GltfInfos>().0.get(&path),
                 ) {
                     (Some(size), _) => Decoded::Image(*size),
-                    (_, Some(info)) => Decoded::Model(Box::new(info.clone())),
+                    (_, Some(info)) => Decoded::Model(info.clone()),
                     _ => Decoded::Plain,
                 };
                 (path, Ok(found))
@@ -132,7 +141,7 @@ pub fn check_media(loading: &mut Loading) {
                 for problem in image_problems(&path, &info, hashes) {
                     loading.file_error(path.clone(), ErrorPlace::WholeFile, problem);
                 }
-                models.insert(path, *info);
+                models.insert(path, info);
             }
             Ok(Decoded::Plain | Decoded::Sound { .. }) => {}
             Err(problem) => loading.file_error(
@@ -143,13 +152,7 @@ pub fn check_media(loading: &mut Loading) {
         }
     }
     loading.built(ImageSizes(sizes));
-    match passed.filter(|earlier| {
-        // Each was taken from there, so as many are the same ones.
-        same_files && earlier.built::<GltfInfos>().0.len() == models.len()
-    }) {
-        Some(earlier) => loading.built_as::<GltfInfos>(&earlier),
-        None => loading.built(GltfInfos(models)),
-    }
+    loading.built(GltfInfos(models));
 }
 
 /// Reads what the game needs of every media file that differs from what the content held, trusting
@@ -190,7 +193,7 @@ pub fn measure_again(loading: &mut Loading) {
                 sizes.insert(path, size);
             }
             Ok(Decoded::Model(info)) => {
-                models.insert(path, *info);
+                models.insert(path, info);
             }
             Ok(Decoded::Plain | Decoded::Sound { .. }) => {}
             Err(problem) => loading.file_error(
@@ -390,7 +393,7 @@ pub(super) fn sound_length(path: &str, hash: Option<&str>, bytes: &[u8]) -> Opti
 /// What the model at `path` of `bytes`, hashed `hash` when known, holds, when it reads.
 pub fn gltf_info(path: &str, hash: Option<&str>, bytes: &[u8]) -> Option<GltfInfo> {
     match decoded(path, hash, bytes)? {
-        Decoded::Model(info) => Some(*info),
+        Decoded::Model(info) => Some(Arc::unwrap_or_clone(info)),
         _ => None,
     }
 }
@@ -419,7 +422,7 @@ fn decode(path: &str, bytes: &[u8]) -> MediaCheck {
             })
             .map_err(unreadable_sound),
         Some(AssetKind::Model) => gltf::inspect(bytes)
-            .map(|info| Decoded::Model(Box::new(info)))
+            .map(|info| Decoded::Model(Arc::new(info)))
             .map_err(|found| MediaProblem {
                 rule: "unreadable model",
                 found,

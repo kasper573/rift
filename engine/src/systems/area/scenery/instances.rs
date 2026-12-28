@@ -840,19 +840,25 @@ impl BuiltRows {
         (content, area): (&Content, &Area),
         drawn: impl Fn(u32) -> bool,
     ) -> BuiltRows {
-        let wanted: HashSet<BuiltKey> = area.built.shapes().map(|shape| shape.key).collect();
+        let shapes_of = area.built.shapes().map(|shape| (shape.key, shape));
+        let wanted: HashMap<BuiltKey, &Arc<BuiltShape>> = shapes_of.collect();
         let mut rows = HashMap::default();
         let mut shapes = HashMap::default();
         let mut materials = HashMap::default();
         for (key, row) in &before.rows {
-            if (wanted.contains(key) || drawn(*row))
-                && let Some(shape) = before.shapes.get(row)
-                && let Some(drawn_in) = before.materials.get(row)
-            {
-                rows.insert(*key, *row);
-                shapes.insert(*row, shape.clone());
-                materials.insert(*row, drawn_in.clone());
-            }
+            let (Some(stood), Some(drawn_in)) = (before.shapes.get(row), before.materials.get(row))
+            else {
+                continue;
+            };
+            let (shape, drawn_in) = match wanted.get(key) {
+                Some(shape) if !Arc::ptr_eq(shape, stood) => (*shape, shape.materials(content)),
+                Some(_) => (stood, drawn_in.clone()),
+                None if drawn(*row) => (stood, drawn_in.clone()),
+                None => continue,
+            };
+            rows.insert(*key, *row);
+            shapes.insert(*row, shape.clone());
+            materials.insert(*row, drawn_in);
         }
         let mut free = 0;
         for shape in area.built.shapes() {
@@ -866,7 +872,7 @@ impl BuiltRows {
             shapes.insert(free, shape.clone());
             materials.insert(free, shape.materials(content));
         }
-        let of_area = rows.iter().filter(|(key, _)| wanted.contains(*key));
+        let of_area = rows.iter().filter(|(key, _)| wanted.contains_key(*key));
         BuiltRows {
             of_area: of_area.map(|(_, row)| *row).collect(),
             rows,
@@ -2982,14 +2988,12 @@ fn built_model(world: &mut World, streaming: &mut Streaming, row: u32) -> ModelK
     if let Some(made) = instances.built_models.get(&row) {
         return made.key;
     }
-    let shape = instances
-        .made
-        .built
-        .shapes
-        .get(&row)
+    let built = &instances.made.built;
+    let shape = (built.shapes.get(&row))
         .expect("a lot draws no built shape whose row was let go")
         .clone();
-    let hash = shape.key.short();
+    let drawn_in = built.materials.get(&row).into_iter().flatten();
+    let hash = shape.key.drawn_in(drawn_in.copied()).short();
     let work = world.resource::<Work>().clone();
     let content = streaming.content.clone();
     match world.get_resource_mut::<PropModels>() {

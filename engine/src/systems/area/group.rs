@@ -22,7 +22,7 @@ use crate::core::content::{
     with_content,
 };
 use crate::core::math::{Pos, Rect};
-use crate::core::units::{Degrees, Meters};
+use crate::core::units::{Degrees, Meters, Seconds};
 use crate::systems::GameSettings;
 
 pub type GroupId = ContentId<GroupDef>;
@@ -362,7 +362,7 @@ pub fn flatten_kept(
     keep: &dyn Fn(&[&str]) -> bool,
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
-    let mut laid = Laid::new(content, onto, errors);
+    let mut laid = Laid::new(content, (onto, respawn_of(content)), errors);
     let mut found = Vec::new();
     scene::walk(nodes, &mut |pointer, node, _| {
         if let SceneNode::Module(module) = node
@@ -381,15 +381,21 @@ pub fn flatten_kept(
     laid.flattening
 }
 
-/// What one module node lays by itself, every pointer told from the node on: the node's own is
-/// empty.
+/// How long after they fell the game has what lives somewhere back.
+pub(super) fn respawn_of(content: &Content) -> Option<Seconds> {
+    let settings = content.try_built::<GameSettings>()?;
+    Some(settings.respawn)
+}
+
+/// What one module node lays by itself in a game whose fallen are back after `respawn`, every pointer
+/// told from the node on: the node's own is empty.
 pub(super) fn flatten_node(
     content: &Content,
     module: &AreaModule,
-    onto: FlattenedOnto,
+    (onto, respawn): (FlattenedOnto, Option<Seconds>),
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
-    let mut laid = Laid::new(content, onto, errors);
+    let mut laid = Laid::new(content, (onto, respawn), errors);
     let check = laid_alone(module, "", onto.terrains);
     laid.node(module, String::new(), check, &|_| true);
     laid.flattening
@@ -409,7 +415,7 @@ pub fn flatten_group(
         bounds: Rect::zero(),
         terrains: None,
     };
-    let mut laid = Laid::new(content, onto, errors);
+    let mut laid = Laid::new(content, (onto, respawn_of(content)), errors);
     let copy = GroupCopy {
         name: None,
         based_on: group,
@@ -557,6 +563,7 @@ struct Copied<'a> {
 struct Laid<'a> {
     content: &'a Content,
     onto: FlattenedOnto<'a>,
+    respawn: Option<Seconds>,
     flattening: Flattening,
     errors: &'a mut Vec<FlattenError>,
 }
@@ -571,12 +578,13 @@ impl Flattened {
 impl<'a> Laid<'a> {
     fn new(
         content: &'a Content,
-        onto: FlattenedOnto<'a>,
+        (onto, respawn): (FlattenedOnto<'a>, Option<Seconds>),
         errors: &'a mut Vec<FlattenError>,
     ) -> Laid<'a> {
         Laid {
             content,
             onto,
+            respawn,
             flattening: Flattening::default(),
             errors,
         }
@@ -641,10 +649,7 @@ impl<'a> Laid<'a> {
                 }
             }
             AreaModule::Life(life) => {
-                let settings = content.try_built::<GameSettings>();
-                // How long after they fell the game has what lives somewhere back.
-                let respawn = settings.map(|settings| settings.respawn);
-                let laid = life.lowered(content, pointer, respawn, &mut check);
+                let laid = life.lowered(content, pointer, self.respawn, &mut check);
                 laid.into_iter().for_each(one);
             }
             AreaModule::Place(place) => {
@@ -681,7 +686,7 @@ impl<'a> Laid<'a> {
     fn expand(&mut self, copy: &GroupCopy, copied: &Copied) {
         let content = self.content;
         let group = copy.based_on;
-        let Some(def) = content.table::<GroupDef>().get(group) else {
+        let Some(def) = group.try_get(content) else {
             self.flattening.groups.push(group);
             return;
         };
@@ -841,7 +846,7 @@ impl<'a> Laid<'a> {
                 at: at.clone(),
             })
             .collect();
-        if let Some(def) = self.content.table::<GroupDef>().get(nested.based_on) {
+        if let Some(def) = nested.based_on.try_get(self.content) {
             for layer in &own {
                 self.check_named(nested.based_on, def, std::slice::from_ref(layer));
             }

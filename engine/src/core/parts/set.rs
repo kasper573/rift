@@ -1,9 +1,12 @@
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::AddAssign;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use imbl::OrdMap;
 use rayon::prelude::*;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use super::asking::{Asking, Seen};
 use super::index::{AskIndex, Asks, Mark};
@@ -60,15 +63,27 @@ impl GivenToParts {
 }
 
 /// What a change cost a kind.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KindWork {
     /// The nodes whose parts were made again.
     pub made: usize,
+    /// How many nodes there are to make parts of.
+    pub nodes: usize,
     /// How much was asked for by that, and how many parts were found.
     pub asked: usize,
     pub found: usize,
     /// How many parts came, went or are otherwise.
     pub changed: usize,
+}
+
+impl AddAssign for KindWork {
+    fn add_assign(&mut self, more: KindWork) {
+        self.made += more.made;
+        self.nodes += more.nodes;
+        self.asked += more.asked;
+        self.found += more.found;
+        self.changed += more.changed;
+    }
 }
 
 /// The parts of a scene as they stand. A copy shares all of them, and the set after a change shares
@@ -217,6 +232,25 @@ impl<S: PartScene> PartSet<S> {
         nodes.map(|(key, stood)| (*key, &stood.node)).collect()
     }
 
+    /// The kinds that would stand otherwise had every part been made just now: none, for as long as
+    /// each is made of nothing but what it asks for.
+    pub fn stale(&self, off: &OffFrame) -> Vec<&'static str> {
+        let nodes = self.nodes.iter();
+        let edits = NodeEdits {
+            gone: Vec::new(),
+            stand: nodes
+                .map(|(key, stood)| (*key, stood.rank, stood.node.clone()))
+                .collect(),
+        };
+        let handed = (&self.content, self.given.clone());
+        let anew = PartSet::standing(self.kinds, None, edits, handed, off);
+        let kinds = self.kinds.each().zip(&self.states);
+        kinds
+            .filter(|((_, kind), stands)| kind.is_stale(stands.as_ref(), &anew, off))
+            .map(|((name, _), _)| name)
+            .collect()
+    }
+
     /// What the change that led here cost each kind, by its name.
     pub fn work(&self) -> &BTreeMap<&'static str, KindWork> {
         &self.work
@@ -271,7 +305,7 @@ pub(super) struct Changing<'a, S: PartScene> {
 }
 
 impl<S: PartScene> Changing<'_, S> {
-    pub fn content_changed(&self, ask: ContentAsk) -> bool {
+    pub fn content_changed(&self, ask: &ContentAsk) -> bool {
         !self.content.answers_alike(self.was, ask)
     }
 }
@@ -355,7 +389,10 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
 
         let mut putting = Putting::<S> {
             mark: Mark::default(),
-            work: KindWork::default(),
+            work: KindWork {
+                nodes: changing.nodes.len(),
+                ..KindWork::default()
+            },
             sums,
         };
         for &gone in changing.gone {
@@ -383,6 +420,17 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
             parts.put(key, brought, &mut putting);
         }
         (parts, putting.mark, putting.work)
+    }
+
+    /// Whether every node brings the same in both, at the same place in the scene's order.
+    pub fn stands_as(&self, other: &PartsOf<S, P>) -> bool {
+        let same = |(node, brought): (&S::Key, &Brought<P>)| {
+            let others = other.held.get(node);
+            others.is_some_and(|others| {
+                brought.ranks_as(others) && brought.parts.as_slice() == others.parts.as_slice()
+            })
+        };
+        self.held.len() == other.held.len() && self.held.iter().all(same)
     }
 
     /// Holds what `node` brings now in place of what it brought, telling where the two differ.
@@ -501,6 +549,13 @@ impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
             looked_at.held.remove(&at);
         }
         LazyParts(Mutex::new(looked_at))
+    }
+
+    /// Every part looked at since it last changed.
+    pub fn looked_at(&self) -> Vec<(C::At, Arc<C>)> {
+        let looked_at = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = looked_at.held.iter();
+        held.map(|(at, part)| (*at, part.clone())).collect()
     }
 
     fn at_hand(&self, at: C::At) -> Option<Arc<C>> {

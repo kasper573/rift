@@ -48,6 +48,10 @@ pub struct PartKey<K> {
 /// A kind of part. Whoever adds one writes how it is made of one node and what it asks for, says the
 /// ground it lies on if others are to find it by place, and lists it among the scene's [`PartKinds`].
 /// Nothing else is needed: it is then made off the frame, and again only where an edit reaches it.
+///
+/// A part made again that equals the one standing leaves that one standing, and so what was made of
+/// it. Its equality is derived, so it tells apart all the part holds, the ids in it too: an id may
+/// stand for another thing in the next content, and a key made of names tells of the names alone.
 pub trait ScenePart<S: PartScene>: PartialEq + Send + Sync + Sized + 'static {
     /// What `node` brings of the kind, in order: nothing where it brings none.
     fn of(node: &Arc<S::Node>, asking: &Asking<S>) -> Vec<Self>;
@@ -79,7 +83,7 @@ pub trait SceneSetting<S: PartScene>: PartialEq + Send + Sync + Sized + 'static 
 
 /// A part of a place rather than of a node, made when someone first looks there. No other part may
 /// ask for one.
-pub trait LazyPart<S: PartScene>: Send + Sync + Sized + 'static {
+pub trait LazyPart<S: PartScene>: PartialEq + Send + Sync + Sized + 'static {
     type At: SceneKey;
 
     fn of(at: Self::At, asking: &Asking<S>) -> Self;

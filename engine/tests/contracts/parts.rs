@@ -4,8 +4,8 @@ use std::sync::{Arc, LazyLock};
 use engine::core::content::{ContentBuilder, ContentFile, ContentId, FileNames, Table};
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::parts::{
-    Asking, GivenToParts, Laying, LazyPart, NodeEdits, PartKinds, PartScene, PartSet, PartTally,
-    PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
+    Asking, GivenToParts, KindWork, Laying, LazyPart, NodeEdits, PartKinds, PartScene, PartSet,
+    PartTally, PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
 };
 use engine::core::units::Meters;
 use engine::core::work::wait_for;
@@ -308,6 +308,13 @@ fn told(stands: &PartSet<Garden>) -> impl PartialEq + std::fmt::Debug + use<> {
     )
 }
 
+/// What the last act on a garden had each kind do, whatever the garden holds beside it.
+fn done(garden: &Tended) -> Vec<(&'static str, KindWork)> {
+    let work = garden.stands.work().iter();
+    work.map(|(kind, work)| (*kind, KindWork { nodes: 0, ..*work }))
+        .collect()
+}
+
 /// Whatever is done to a scene, and in whatever order, its parts are those of the scene opened
 /// anew, made again for no more than the same acts take where nothing stands beside it.
 #[test]
@@ -339,7 +346,7 @@ fn parts_follow_every_edit_at_the_cost_of_the_edit() {
             beside_more.tend(act);
             assert_eq!(told(&garden.stands), told(&garden.opened_anew()));
             if !matches!(act, Act::Dim(_)) {
-                assert_eq!(garden.stands.work(), beside_more.stands.work());
+                assert_eq!(done(&garden), done(&beside_more));
             }
         }
         assert_eq!(told(&beside_more.stands), told(&beside_more.opened_anew()));

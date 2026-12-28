@@ -18,7 +18,6 @@ use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::world_serialization::WorldAssetRoot;
 use bevy_egui::EguiUserTextures;
 use engine::core::content::Content;
-use engine::core::content::media::GltfInfos;
 use engine::core::math::Pos;
 use engine::core::render::Look;
 use engine::core::render::camera::{self as world_camera};
@@ -295,7 +294,7 @@ impl Posed {
     /// `prop` at `place`, none for one without a model.
     fn of(content: &Content, prop: PropId, place: Transform) -> Option<Posed> {
         let path = prop.get(content).model.as_ref()?.path();
-        let model = content.built::<GltfInfos>().0.get(&path);
+        let model = content.model(&path);
         let bounds = model.map_or(UNKNOWN_BOUNDS, |info| (info.bounds.min, info.bounds.max));
         Some(Posed {
             model: PosedModel::Prop(prop),

@@ -2,7 +2,6 @@
 //! set right, what draws each of its materials, and the outline nobody walks inside.
 
 use engine::core::content::gltf::GltfInfo;
-use engine::core::content::media::GltfInfos;
 use engine::core::content::{ContentFile, locate};
 use engine::field;
 use engine::systems::area::prop::{MAX_PROP_MATERIALS, MAX_PROP_TRIANGLES, PropDef};
@@ -63,7 +62,7 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     let content = (editor.project.as_ref()).and_then(|project| project.content.as_ref());
     let measured = content
         .zip(whose.as_ref())
-        .and_then(|(content, whose)| content.built::<GltfInfos>().0.get(whose).cloned());
+        .and_then(|(content, whose)| content.model(whose).cloned());
     if whose.as_ref() != Some(&path) {
         let from = whose.map_or("none: it is only what else it has".to_owned(), |whose| {
             format!("from {}", title_of_file(&whose))

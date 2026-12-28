@@ -7,10 +7,12 @@ use super::automatic::{AutomaticPiece, LaidAutomatic};
 use super::carve::Carvings;
 use super::kinds::KINDS;
 use super::laid_scene::{AreaModules, ModuleKey};
+use super::recheck::covered;
 use super::shaped::Ground;
 use super::standing::{Area, Areas, LiquidAfoot, SceneToStand, Stood};
 use super::stood_things::{
-    CutSource, Source, StoodHouse, StoodLight, StoodModule, StoodObject, StoodUpon, StoodWorks,
+    CutSource, Source, StoodHouse, StoodLight, StoodModule, StoodObject, StoodUpon, StoodWork,
+    StoodWorks,
 };
 use super::{
     Flattened, LaidFog, LaidModule, PointLightDef, PropId, PropPlacement, SafeGround, SnapSurfaces,
@@ -105,14 +107,18 @@ pub(super) fn build_area(
     };
     let (mut works, laid_automatic) = works_of(&on, &modules, &decks);
     let stood_works = works.iter_mut().map(|(index, work)| {
-        let props = std::mem::take(&mut work.props);
-        (keys[*index], props)
+        let ground = covered(content, &modules[*index].module);
+        let work = StoodWork {
+            ground: ground.expect("what is laid lies somewhere"),
+            props: std::mem::take(&mut work.props),
+        };
+        (keys[*index], work)
     });
     let kept = content.without_built::<Areas>();
     let given = GivenToParts::default()
-        .with(Arc::new(StoodWorks(stood_works.collect())))
+        .with(Arc::new(StoodWorks(Arc::new(stood_works.collect()))))
         .with(Arc::new(StoodUpon {
-            content: kept.clone(),
+            hashes: content.shared_built(),
             files: (ground.under.as_ref())
                 .map_or(&ground.heights, |under| &under.files)
                 .clone(),
@@ -128,7 +134,7 @@ pub(super) fn build_area(
     let faults: Vec<(usize, LaidFault)> = faults.collect();
     let modules: Vec<Flattened> = (modules.into_iter().zip(stands))
         .map(|(laid, (_, stood))| Flattened {
-            module: stood.stands.module.clone(),
+            module: stood.module.stands.module.clone(),
             ..laid
         })
         .collect();

@@ -4,10 +4,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::asking::{Laying, Seen};
 use super::index::Mark;
-use super::set::{Changing, KindWork, LazyParts, PartsOf};
+use super::set::{Changing, KindWork, LazyParts, PartSet, PartsOf};
 use super::sums::PartSums;
 use super::{LazyPart, PartScene, SceneField, ScenePart, SceneSetting};
 use crate::core::content::ContentAsk;
+use crate::core::work::OffFrame;
 
 /// The kinds of a scene in the order they are made. A kind may ask only for those before it.
 pub struct PartKinds<S: PartScene>(Vec<(TypeId, &'static str, Box<dyn Kind<S>>)>);
@@ -65,6 +66,14 @@ pub(super) trait Kind<S: PartScene>: Send + Sync {
         changing: &Changing<S>,
         sums: &mut PartSums,
     ) -> KindAfter<S>;
+
+    /// Whether the kind, which `stands`, came out otherwise among the parts of the same nodes all made
+    /// `anew`.
+    fn is_stale(&self, stands: &Stands, anew: &PartSet<S>, off: &OffFrame) -> bool;
+}
+
+fn standing<T: 'static>(stands: &Stands) -> &T {
+    stands.downcast_ref().expect("a kind stands as itself")
 }
 
 pub(super) struct KindAfter<S: PartScene> {
@@ -90,6 +99,10 @@ impl<S: PartScene, P: ScenePart<S>> Kind<S> for OfParts<P> {
             work,
         }
     }
+
+    fn is_stale(&self, stands: &Stands, anew: &PartSet<S>, _: &OffFrame) -> bool {
+        !standing::<PartsOf<S, P>>(stands).stands_as(anew.parts::<P>())
+    }
 }
 
 struct OfLazy<C>(PhantomData<fn() -> C>);
@@ -107,6 +120,12 @@ impl<S: PartScene, C: LazyPart<S>> Kind<S> for OfLazy<C> {
             mark: Mark::default(),
             work: KindWork::default(),
         }
+    }
+
+    fn is_stale(&self, stands: &Stands, anew: &PartSet<S>, off: &OffFrame) -> bool {
+        let looked_at = standing::<LazyParts<S, C>>(stands).looked_at();
+        let mut looked_at = looked_at.into_iter();
+        looked_at.any(|(at, part)| *part != *anew.at::<C>(at, off))
     }
 }
 
@@ -131,7 +150,7 @@ impl<S: PartScene, F: SceneField<S>> Kind<S> for OfField<F> {
             let mut settings = was.settings.iter();
             let settings_alike = settings.all(|&setting| !changing.marks[setting].setting);
             let mut content = was.content.iter();
-            settings_alike && content.all(|&ask| !changing.content_changed(ask))
+            settings_alike && content.all(|ask| !changing.content_changed(ask))
         };
         let (content, record) = changing.content.recorded();
         let laying = Laying {
@@ -152,7 +171,7 @@ impl<S: PartScene, F: SceneField<S>> Kind<S> for OfField<F> {
         // What stands on from before was laid by what was asked then.
         if let Some(kept) = kept {
             settings.extend(&kept.settings);
-            content.extend(&kept.content);
+            content.extend_from_slice(&kept.content);
         }
         settings.sort_unstable();
         settings.dedup();
@@ -172,6 +191,11 @@ impl<S: PartScene, F: SceneField<S>> Kind<S> for OfField<F> {
             mark,
             work: KindWork::default(),
         }
+    }
+
+    fn is_stale(&self, stands: &Stands, anew: &PartSet<S>, _: &OffFrame) -> bool {
+        let stands = &standing::<Field<F>>(stands).field;
+        !stands.apart(anew.field::<F>()).is_empty()
     }
 }
 
@@ -204,6 +228,10 @@ impl<S: PartScene, T: SceneSetting<S>> Kind<S> for OfSetting<T> {
             mark,
             work: KindWork::default(),
         }
+    }
+
+    fn is_stale(&self, stands: &Stands, anew: &PartSet<S>, _: &OffFrame) -> bool {
+        standing::<Setting<T>>(stands).0 != *anew.setting::<T>()
     }
 }
 

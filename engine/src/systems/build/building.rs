@@ -676,7 +676,7 @@ impl Building {
             })
         });
         let openings = openings.collect();
-        let bodies_built = content.try_built::<Declared>().is_some();
+        let bodies_built = content.has_built::<Declared>();
         let flights = held
             .stairs
             .iter()

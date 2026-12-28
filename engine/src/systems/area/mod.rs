@@ -98,8 +98,8 @@ use skies::follow_skies;
 pub use snap::SnapSurfaces;
 pub use soundscape::{LaidSoundscape, SoundLoop};
 pub use standing::{
-    Area, Areas, LiquidLying, Obstacle, behind, is_behind, laid, load, loaded, modules, npcs,
-    objects, placed, residences, shared, standing_again, warping_objects,
+    Area, AreaWork, Areas, LiquidLying, Obstacle, behind, is_behind, laid, load, loaded, modules,
+    npcs, objects, placed, residences, shared, stale, standing_again, warping_objects, work_since,
 };
 use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing, warping_among};
 pub use storey::{AreaBuilding, AreaClimb, ReachEnd, Storeys};

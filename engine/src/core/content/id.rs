@@ -18,6 +18,7 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::SchemaMark;
+use super::asked::{ContentAsk, ContentRecord};
 use super::asset::AssetKind;
 use super::called::{NamedKind, ThingNames};
 use super::files::{FileShape, RULES_FILE, bundle_of, fields_file, name_of, parent_of, table_of};
@@ -55,6 +56,11 @@ impl<Row> ContentId<Row> {
 impl<Row: ContentFile> ContentId<Row> {
     pub fn get(self, content: &Content) -> &Row {
         content.table_for(self).row(self)
+    }
+
+    /// Its row where the content holds one.
+    pub fn try_get(self, content: &Content) -> Option<&Row> {
+        content.table_for(self).get(self)
     }
 
     pub fn path(self, content: &Content) -> &str {
@@ -489,6 +495,8 @@ pub struct ContentScope {
     names: Option<Arc<ThingNames>>,
     sets_aside: bool,
     leaves: Vec<Leaf>,
+    /// What is asked of a content that records it, where the scope is of one.
+    record: Option<Arc<ContentRecord>>,
 }
 
 impl ContentScope {
@@ -499,7 +507,14 @@ impl ContentScope {
     /// The scope content is read and written in, naming each file by its path.
     pub fn of(content: &Content) -> ContentScope {
         ContentScope {
-            names: content.try_built::<NamesRead>().map(|read| read.0.clone()),
+            record: content.record().cloned(),
+            ..ContentScope::unrecorded(content)
+        }
+    }
+
+    pub(super) fn unrecorded(content: &Content) -> ContentScope {
+        ContentScope {
+            names: content.at_hand::<NamesRead>().map(|read| read.0.clone()),
             ..ContentScope::naming(content.scope_tables(), NamedBy::Path)
         }
     }
@@ -507,7 +522,10 @@ impl ContentScope {
     /// The scope saves are read and written in, naming each file by its identity: only files of
     /// the types saves name, so a save naming any other names nothing.
     pub fn saves(content: &Content) -> ContentScope {
-        ContentScope::naming(content.saved_tables(), NamedBy::Identity)
+        ContentScope {
+            record: content.record().cloned(),
+            ..ContentScope::naming(content.saved_tables(), NamedBy::Identity)
+        }
     }
 
     fn naming(tables: Arc<ScopeTables>, named_by: NamedBy) -> ContentScope {
@@ -520,7 +538,45 @@ impl ContentScope {
             names: None,
             sets_aside: false,
             leaves: Vec::new(),
+            record: None,
         }
+    }
+
+    fn note(&self, ask: impl FnOnce() -> ContentAsk) {
+        if let Some(record) = &self.record {
+            record.note(ask());
+        }
+    }
+
+    /// Whether what the two know of every file and its name is the very same.
+    pub(super) fn knows_alike(&self, other: &ContentScope) -> bool {
+        let same_names = match (&self.names, &other.names) {
+            (Some(names), Some(others)) => Arc::ptr_eq(names, others),
+            (names, others) => names.is_none() && others.is_none(),
+        };
+        let same_files = |(row_type, table): (&TypeId, &ScopeTable)| {
+            let files = other.files_of_type(*row_type);
+            files.is_some_and(|files| Arc::ptr_eq(files, &table.files))
+        };
+        same_names && self.tables.len() == other.tables.len() && self.tables.iter().all(same_files)
+    }
+
+    /// Whether `path` names the same file of the type `row_type` in both, or no file of the very
+    /// same ones.
+    pub(super) fn finds_alike(&self, other: &ContentScope, row_type: TypeId, path: &str) -> bool {
+        match (self.files_of_type(row_type), other.files_of_type(row_type)) {
+            (Some(files), Some(others)) => {
+                let (found, was) = (files.id_at(path), others.id_at(path));
+                found == was && (found.is_some() || Arc::ptr_eq(files.paths(), others.paths()))
+            }
+            (files, others) => files.is_none() && others.is_none(),
+        }
+    }
+
+    /// Whether a text naming `thing` reads the same in both, with nothing wrong with it in either.
+    pub(super) fn reads_alike(&self, other: &ContentScope, thing: &ThingRef) -> bool {
+        let read = self.called(thing);
+        read.1.is_none() && read == other.called(thing)
     }
 
     /// This scope for reading what was saved under files that may since have gone: an entry of
@@ -533,17 +589,22 @@ impl ContentScope {
 
     /// Whether the scope's game has the file `id` stands for.
     pub fn holds<Row: ContentFile>(&self, id: ContentId<Row>) -> bool {
+        self.note(|| ContentAsk::Name(TypeId::of::<Row>(), id.raw()));
         self.files_of::<Row>()
             .is_some_and(|files| files.path(id.raw()).is_some())
     }
 
     /// The files this scope resolves content among, with no media checked against them.
     pub fn paths_only(&self) -> ContentScope {
-        ContentScope::naming(self.tables.clone(), self.named_by)
+        ContentScope {
+            record: self.record.clone(),
+            ..ContentScope::naming(self.tables.clone(), self.named_by)
+        }
     }
 
     /// Whether every id stands for the same file in this scope as in `other`.
     pub fn same_ids(&self, other: &ContentScope) -> bool {
+        self.note(|| ContentAsk::Names);
         Arc::ptr_eq(&self.tables, &other.tables)
             || (self.tables.len() == other.tables.len()
                 && self.tables.iter().all(|(row_type, table)| {
@@ -557,6 +618,7 @@ impl ContentScope {
     /// Every content file here that goes by another id in `other`, or isn't there, by its type's
     /// name and its path: a value that names none of them reads the same in both.
     pub fn numbered_apart(&self, other: &ContentScope) -> HashSet<FileKey> {
+        self.note(|| ContentAsk::Names);
         let mut apart = HashSet::new();
         for (row_type, table) in self.tables.iter() {
             let files = other.files_of_type(*row_type);
@@ -593,6 +655,7 @@ impl ContentScope {
 
     /// The names of the files of the type named `table`.
     pub fn files_named(&self, table: &str) -> Option<&Arc<FileNames>> {
+        self.note(|| ContentAsk::Names);
         self.tables
             .values()
             .find(|known| known.name == table)
@@ -807,6 +870,7 @@ impl ContentScope {
 
     /// What players read where a text holds `thing`, and what is wrong with naming it.
     pub(super) fn called(&self, thing: &ThingRef) -> (String, Option<LeafProblem>) {
+        self.note(|| ContentAsk::Called(Arc::new(thing.clone())));
         self.called_within(thing, &mut Vec::new())
     }
 
@@ -881,6 +945,7 @@ impl ContentScope {
 
     /// Everything a text can name, each of its forms and places by itself, with what players read.
     pub fn nameable(&self) -> Vec<(ThingRef, String)> {
+        self.note(|| ContentAsk::Names);
         let Some(names) = &self.names else {
             return Vec::new();
         };
@@ -920,6 +985,7 @@ impl ContentScope {
     /// Every file read for the names `text`, a file as it is written, holds references to, those
     /// the names themselves hold among them.
     pub fn names_read_from(&self, text: &str) -> BTreeSet<String> {
+        self.note(|| ContentAsk::Names);
         let mut from = BTreeSet::new();
         let mut met = BTreeSet::new();
         let things = references_in(text).into_iter().map(|(_, thing)| thing);
@@ -1102,12 +1168,13 @@ impl ContentScope {
         let Some(table) = table_of(text) else {
             return;
         };
-        if let Some((name, files)) = self
+        if let Some((row_type, name, files)) = self
             .tables
-            .values()
-            .find(|known| known.name == table && !known.shape.is_row())
-            .map(|known| (known.name, known.files.clone()))
+            .iter()
+            .find(|(_, known)| known.name == table && !known.shape.is_row())
+            .map(|(row_type, known)| (*row_type, known.name, known.files.clone()))
         {
+            self.note(|| ContentAsk::At(row_type, text.into()));
             let problem = (files.id_at(text).is_none()).then(|| LeafProblem::Unknown {
                 among: Some(Among::Named(files.paths().clone())),
             });
@@ -1124,11 +1191,13 @@ impl ContentScope {
 
     /// The path of the file `id` stands for in this scope.
     pub fn path_of<Row: ContentFile>(&self, id: ContentId<Row>) -> Option<&str> {
+        self.note(|| ContentAsk::Name(TypeId::of::<Row>(), id.raw()));
         self.files_of::<Row>()?.path(id.raw())
     }
 
     /// The id of the file at `path` in this scope, when a file of the type is there.
     pub fn id_of<Row: ContentFile>(&self, path: &str) -> Option<ContentId<Row>> {
+        self.note(|| ContentAsk::At(TypeId::of::<Row>(), path.into()));
         self.files_of::<Row>()?.id_at(path).map(ContentId::new)
     }
 
@@ -1140,6 +1209,7 @@ impl ContentScope {
 
     /// Every path of a file of the type, sorted bytewise.
     pub fn paths_of<Row: ContentFile>(&self) -> &[String] {
+        self.note(|| ContentAsk::Names);
         self.files_of::<Row>()
             .map_or(&[][..], |files| files.paths().as_slice())
     }
@@ -1150,6 +1220,7 @@ impl ContentScope {
 
     /// What `id` is written as in this scope.
     fn name<Row: ContentFile>(&self, id: u32) -> Option<String> {
+        self.note(|| ContentAsk::Name(TypeId::of::<Row>(), id));
         let files = self.files_of::<Row>()?;
         match self.named_by {
             NamedBy::Path => files.path(id).map(|path| self.written(path)),
@@ -1165,6 +1236,10 @@ impl ContentScope {
     }
 
     fn resolve<Row: ContentFile>(&mut self, name: String) -> ContentId<Row> {
+        self.note(|| match self.named_by {
+            NamedBy::Path => ContentAsk::At(TypeId::of::<Row>(), name.as_str().into()),
+            NamedBy::Identity => ContentAsk::Names,
+        });
         let files = self.files_of::<Row>();
         let found = files.and_then(|files| match self.named_by {
             NamedBy::Path => files.id_at(&name),

@@ -1,4 +1,3 @@
-use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -19,10 +18,9 @@ pub(super) struct Asks {
 }
 
 /// Something asked for by what it is rather than by where it lies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum AskedThing {
     Content(ContentAsk),
-    Given(TypeId),
     Setting(usize),
     /// What the same node brings of the kind of a turn.
     Own(usize),
@@ -76,8 +74,8 @@ impl<K: SceneKey> AskIndex<K> {
         if asks == Asks::default() {
             return;
         }
-        for &thing in &asks.things {
-            self.by_thing.entry(thing).or_default().insert(key);
+        for thing in &asks.things {
+            self.by_thing.entry(thing.clone()).or_default().insert(key);
         }
         for &(kind, asked) in &asks.places {
             self.by_place.entry(kind).or_default().put(key, asked);
@@ -104,8 +102,8 @@ impl<K: SceneKey> AskIndex<K> {
         }
     }
 
-    /// Everyone who asked for something that is otherwise now: of the content, which was `was`, of
-    /// what was handed over, or of the kinds before, each marked by what changed of it.
+    /// Everyone who asked for something that is otherwise now: of the content, which was `was`, or
+    /// of the kinds before, each marked by what changed of it.
     pub fn asked_for_change<M>(
         &self,
         (content, was): (&Content, &Content),
@@ -113,10 +111,9 @@ impl<K: SceneKey> AskIndex<K> {
     ) -> BTreeSet<K> {
         let mut askers = BTreeSet::new();
         for (thing, by) in &self.by_thing {
-            let changed = match *thing {
+            let changed = match thing {
                 AskedThing::Content(ask) => !content.answers_alike(was, ask),
-                AskedThing::Given(_) => true,
-                AskedThing::Setting(kind) => marks[kind].setting,
+                AskedThing::Setting(kind) => marks[*kind].setting,
                 AskedThing::Own(_) => false,
             };
             if changed {

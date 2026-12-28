@@ -581,7 +581,7 @@ fn check_drawn(
     base: Option<&BodyDef>,
     path: &str,
     tree: &NodeTree,
-    infos: &HashMap<String, GltfInfo>,
+    infos: &HashMap<String, Arc<GltfInfo>>,
     hashes: &FileHashes,
     cx: &mut RowCheck,
 ) {
@@ -852,7 +852,7 @@ impl ActorModel {
         pieces: &Pieces,
         rig: Arc<BodyRig>,
         moves: Moves,
-        infos: &HashMap<String, GltfInfo>,
+        infos: &HashMap<String, Arc<GltfInfo>>,
     ) -> ActorModel {
         let def = content.table::<BodyDef>().row(id);
         let of = |key| pieces.of(content, id, key);

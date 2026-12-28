@@ -10,7 +10,6 @@ use bevy::math::{DVec2, DVec3};
 use crate::core::carve::{self, CarveAxis};
 use crate::core::content::gltf::ModelTop;
 use crate::core::content::gltf::{self, GltfInfo, MeshBounds, Triangle};
-use crate::core::content::media::GltfInfos;
 use crate::core::content::{
     AssetKind, Bundle, Content, ContentFile, ContentId, ContentProblem, DATA_PART, ErrorPlace,
     FileShape, FileSize, FileWriter, Loading, ModelRef, PartSpec, Parts, RowCheck, SchemaMark,
@@ -488,7 +487,7 @@ impl PropDef {
     /// What its model holds: none for one that is only a light or a sound.
     pub fn info<'c>(&self, content: &'c Content) -> Option<&'c GltfInfo> {
         let model = self.model.as_ref()?;
-        content.built::<GltfInfos>().0.get(model.as_str())
+        content.model(model.as_str())
     }
 }
 

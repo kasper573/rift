@@ -1,7 +1,7 @@
 //! An area's scene as the content lays it: each node brought down to the modules it lays, and kept
 //! for as long as neither the node nor anything it is laid by is otherwise.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 
 use super::group::{self, FlattenError, Flattened, FlattenedOnto, Flattening, GroupId};
@@ -10,10 +10,10 @@ use super::{AreaDef, AreaModule, TerrainId};
 use crate::core::content::Content;
 use crate::core::math::Rect;
 use crate::core::parts::{
-    Asking, GivenToParts, Laying, NodeEdits, PartKinds, PartScene, PartSet, PartsChange, ScenePart,
-    SceneRank, SceneSetting,
+    Asking, GivenToParts, KindWork, Laying, NodeEdits, PartKinds, PartScene, PartSet, PartsChange,
+    ScenePart, SceneRank, SceneSetting,
 };
-use crate::core::units::{Degrees, Meters};
+use crate::core::units::{Degrees, Meters, Seconds};
 use crate::core::work::OffFrame;
 
 /// A module of an area, for as long as the node laying it stands: one of what the node lays.
@@ -54,6 +54,7 @@ impl LaidScene {
             bounds: def.size.bounds(),
             terrains: def.terrains.in_order(),
             noon: def.light.sun.map(|sun| sun.azimuth),
+            respawn: group::respawn_of(content),
         };
         let laid = PartSet::standing(
             &NODE_KINDS,
@@ -91,6 +92,11 @@ impl LaidScene {
             }
         }
         (errors, refused)
+    }
+
+    /// What laying it again cost each kind of what a node lays.
+    pub fn work(&self) -> &BTreeMap<&'static str, KindWork> {
+        self.laid.work()
     }
 
     /// Every group laid, at any depth.
@@ -159,13 +165,14 @@ fn laid_by(laid: &PartSet<SceneNodes>, node: SceneNodeKey) -> Option<&NodeLaid> 
     laid.brought::<LaidNode>(node).first().map(|laid| &*laid.0)
 }
 
-/// What of its area any node may be laid by.
+/// What of its area and its game any node may be laid by.
 #[derive(Clone, PartialEq)]
 struct LaidOnto {
     bounds: Rect<Meters>,
     terrains: Vec<TerrainId>,
     /// The way the sun stands at noon, under a sky that has one.
     noon: Option<Degrees>,
+    respawn: Option<Seconds>,
 }
 
 impl SceneSetting<SceneNodes> for LaidOnto {
@@ -199,7 +206,7 @@ impl ScenePart<SceneNodes> for LaidNode {
             terrains: Some(&onto.terrains),
         };
         let mut errors = Vec::new();
-        let mut laid = group::flatten_node(content, node, ground, &mut errors);
+        let mut laid = group::flatten_node(content, node, (ground, onto.respawn), &mut errors);
         laid.dress(content, onto.noon);
         let Flattening {
             modules,

@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 
 use engine::core::content::gltf;
-use engine::core::content::media::GltfInfos;
 use engine::core::units::Millis;
 use engine::systems::actor::body::{BodyDef, ClipMarks};
 use engine::systems::actor::skeleton::ClipName;
@@ -149,7 +148,7 @@ pub(crate) fn is_unsigned(editor: &Editor, path: &str) -> bool {
     };
     let loaded = (project.content.as_ref())
         .filter(|_| project.content_holds(path))
-        .and_then(|content| content.built::<GltfInfos>().0.get(path));
+        .and_then(|content| content.model(path));
     match loaded {
         Some(info) => !info.signed,
         None => (project.files.get(path)).is_some_and(|bytes| !gltf::is_signed(&bytes)),
