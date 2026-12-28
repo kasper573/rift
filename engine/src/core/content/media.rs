@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Seek};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use imbl::OrdMap;
@@ -478,16 +478,20 @@ fn unreadable_image(found: String) -> MediaProblem {
     }
 }
 
-/// How many bytes `bytes`, the file at `path`, take once decoded as a check reads them: an
-/// image's pixels, read off its header; any other file its own bytes.
-pub fn decoded_size(path: &str, bytes: &[u8]) -> usize {
+/// How many bytes the file at `path`, of `size` bytes that `held` reads, takes once decoded as a
+/// check reads it: an image's pixels, read off its header; any other file its own bytes.
+pub fn decoded_size<R: BufRead + Seek>(
+    path: &str,
+    size: usize,
+    held: impl FnOnce() -> Option<R>,
+) -> usize {
     let pixels = || {
-        let reader = png::Decoder::new(Cursor::new(bytes)).read_info().ok()?;
+        let reader = png::Decoder::new(held()?).read_info().ok()?;
         reader.output_buffer_size()
     };
     match AssetKind::of(path) {
-        Some(AssetKind::Image) => pixels().unwrap_or(bytes.len()),
-        _ => bytes.len(),
+        Some(AssetKind::Image) => pixels().unwrap_or(size),
+        _ => size,
     }
 }
 

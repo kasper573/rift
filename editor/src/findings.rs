@@ -1,7 +1,7 @@
 //! What is wrong with the game, thing by thing, in a designer's words: one sentence a thing, told
 //! from what the loader finds, and what would mend it where one thing would.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use engine::core::content::files::{FileShape, default_file};
 use engine::core::content::needed::DEFAULT;
@@ -144,6 +144,15 @@ pub fn of_thing(editor: &mut Editor, path: &str) -> Option<Finding> {
 pub(crate) struct CountedFindings {
     pub problems: usize,
     pub warnings: usize,
+}
+
+/// What the lists of the game's things mark as wrong.
+#[derive(Default)]
+pub(crate) struct ListedProblems {
+    /// What is wrong first with what a list shows at a path.
+    pub said: HashMap<String, String>,
+    /// Every thing with problems.
+    pub things: BTreeSet<String>,
 }
 
 pub(crate) fn counted(game: &GameState, _: &OffFrame) -> CountedFindings {
@@ -1099,11 +1108,32 @@ fn in_words(pointer: &str) -> String {
     steps.join(" ")
 }
 
-/// The things that have problems.
-pub(crate) fn with_problems(project: &Project) -> BTreeSet<String> {
-    let problems = problems_told(&FoundInGame::of(project));
-    let things = (problems.iter()).map(|error| thing_of(project, error, Weighs::Problem));
-    things.collect()
+/// What the lists mark as wrong with `game`.
+pub(crate) fn listed(game: &GameState, _: &OffFrame) -> ListedProblems {
+    let refused = game.found.report.iter().flat_map(|report| &report.errors);
+    let mut said: HashMap<String, String> = HashMap::new();
+    for error in refused.chain(game.found.gaps.iter()) {
+        said.entry(path_listed(&error.file))
+            .or_insert_with(|| error.problem.to_string());
+    }
+    for unknown in &game.files.index().unknown {
+        said.entry(unknown.clone())
+            .or_insert_with(|| "the game holds no kind of file by this name".to_owned());
+    }
+    let problems = problems_told(&game.found);
+    let thing = |error| thing_among(&game.reader, &game.usages, error, Weighs::Problem);
+    ListedProblems {
+        said,
+        things: problems.iter().map(thing).collect(),
+    }
+}
+
+/// The path a list shows a file of the game folder under: the bundle a part is of, or the file.
+fn path_listed(file: &str) -> String {
+    match content_holding(file) {
+        Some(path) => path.to_owned(),
+        None => file.trim_end_matches('/').to_owned(),
+    }
 }
 
 /// What the thing at `path` needs by what `laid` says it lacks, and by the parts it hasn't.

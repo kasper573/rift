@@ -3,6 +3,7 @@
 //! listed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
 
 use engine::core::card::CardStyleRow;
 use engine::core::content::{
@@ -49,9 +50,13 @@ pub(crate) fn kept_by(table: &str) -> Option<&'static str> {
 
 /// The type of the rows that each file of the type `lists` keeps a list of.
 pub(crate) fn kept_in(lists: &str) -> Option<&'static str> {
-    let mut types = registry().file_types().into_iter();
-    let of_these = |table: &&'static str| kept_by(table) == Some(lists);
-    types.find_map(|ty| Some(ty.table).filter(of_these))
+    static KEPT: LazyLock<BTreeMap<&'static str, &'static str>> = LazyLock::new(|| {
+        let types = registry().file_types().into_iter();
+        types
+            .filter_map(|ty| Some((kept_by(ty.table)?, ty.table)))
+            .collect()
+    });
+    KEPT.get(lists).copied()
 }
 
 /// The paths the rows of the list that `file` keeps are things by, in its order: none for a file

@@ -1,17 +1,18 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::io;
+use std::fs::File;
+use std::io::{self, BufReader, Cursor};
 use std::ops::{Bound, Deref};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
-use engine::core::content::files;
 use engine::core::content::{
     BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, RULES_FILE,
     SETTINGS_FILE, entries_in, is_hidden, table_of,
 };
+use engine::core::content::{files, media};
 use engine::core::par;
 use engine::core::work::{Work, WorkStep};
 use engine::systems::registry;
@@ -238,6 +239,13 @@ impl OnDisk {
     }
 }
 
+/// How large a file is once decoded.
+pub(crate) enum DecodedSize {
+    Known(usize),
+    /// Its bytes are still to be made.
+    NotMade,
+}
+
 #[derive(Clone)]
 enum Entry {
     /// The file as it stands on disk, read only when asked for.
@@ -359,6 +367,25 @@ impl ProjectFiles {
                 at_hand.or_else(|| self.read_disk(path))
             }
         }
+    }
+
+    /// How many bytes the file at `path` takes once decoded as a check reads it, told without
+    /// reading the file whole.
+    pub(crate) fn decoded_size(&self, path: &str) -> DecodedSize {
+        DecodedSize::Known(match self.entries.get(path) {
+            Some(Entry::Edited(edited)) => {
+                let Some(bytes) = edited.bytes.made() else {
+                    return DecodedSize::NotMade;
+                };
+                media::decoded_size(path, bytes.len(), || Some(Cursor::new(&**bytes)))
+            }
+            Some(Entry::OnDisk { file, .. }) => {
+                let size = usize::try_from(file.len).unwrap_or(usize::MAX);
+                let held = || Some(BufReader::new(File::open(self.root.join(path)).ok()?));
+                media::decoded_size(path, size, held)
+            }
+            Some(Entry::Folder) | None => 0,
+        })
     }
 
     /// The entry the file at `path` holds the same as: two files the same as one entry hold the

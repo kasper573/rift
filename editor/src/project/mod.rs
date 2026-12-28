@@ -69,7 +69,7 @@ use engine::systems::probe::EditorSaved;
 use engine::systems::{self, GameSettings};
 
 use self::clips::HeldClips;
-use self::files::{JudgedFiles, content_holding, content_of};
+use self::files::{DecodedSize, JudgedFiles, content_holding, content_of};
 use self::following::{BringingTask, CatchingUpTask};
 use self::journal::{HistoryKeeper, HistoryRead};
 use self::naming::{NamedFiles, SceneDone};
@@ -1014,9 +1014,14 @@ impl Project {
     /// What files name each content of `table` by, in order: the path of its file, or the word of
     /// its row in the rules.
     pub(crate) fn names_of(&self, table: &str) -> Vec<String> {
+        self.keys_of(table).to_vec()
+    }
+
+    /// Those of [`Self::names_of`], shared by all who ask while none comes or goes.
+    pub(crate) fn keys_of(&self, table: &str) -> Arc<Vec<String>> {
         let reader = self.reader();
         let named = reader.scope().files_named(table);
-        named.map_or_else(Vec::new, |names| names.paths().to_vec())
+        named.map_or_else(Arc::default, |names| names.paths().clone())
     }
 
     /// The game's settings as the game reads them, as the files stand now.
@@ -2032,8 +2037,8 @@ impl Project {
             let file = scene_file(&scene.bundle);
             let usages = LazyCell::new(|| self.usages_now());
             let read = crate::views::area::nodes::bundle_in(self, &scene.bundle)?;
-            let named = || Some(usages.of_file(&file).collect());
-            let read = scene_files::read_among(read, named, (&standing, &reader))?;
+            let named = || Some(&**usages);
+            let read = scene_files::read_among(read, &file, named, (&standing, &reader))?;
             let ops = scene_files::ops_among(&scene.ops, reader.scope())?;
             let mut nodes = read.nodes().to_vec();
             let changes = SceneChanges::made(&mut nodes, ops).ok()?;
@@ -2041,8 +2046,9 @@ impl Project {
             let changed = changed.ok()?;
             let read = {
                 let after = LazyCell::new(|| usages.after_scene(&reader, &changed, None));
-                let named = || Some(after.as_ref()?.of_file(&file).collect());
-                scene_files::read_among(changed.scene.clone(), named, (&reader, &left.reader))?
+                let scene = changed.scene.clone();
+                let named = || after.as_ref();
+                scene_files::read_among(scene, &file, named, (&reader, &left.reader))?
             };
             let changed =
                 SceneChange::of(&left.reader, &scene.bundle, read, changed.changes).ok()?;
@@ -3028,11 +3034,10 @@ fn checks_within(
     }
     let mut decoded = 0;
     for file in &read {
-        if let Some(bytes) = files.get(file) {
-            if touched.contains(file) && bytes.made().is_none() {
-                return false;
-            }
-            decoded += media::decoded_size(file, &bytes);
+        match files.decoded_size(file) {
+            DecodedSize::Known(size) => decoded += size,
+            DecodedSize::NotMade if touched.contains(file) => return false,
+            DecodedSize::NotMade => decoded += files.get(file).map_or(0, |bytes| bytes.len()),
         }
         if decoded > budget {
             return false;

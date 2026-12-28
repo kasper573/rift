@@ -15,7 +15,7 @@ use crate::lists;
 use crate::make;
 use crate::mentions;
 use crate::moves::{self, PathMove, file_name, fixed_place, free_path, free_path_among};
-use crate::names::{self, title_of_file};
+use crate::names::{self, NamesNow, title_of_file};
 use crate::project::files::{FolderIndex, folder_entry, holds_fields};
 use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles, scene_kept_in};
 use crate::rules::{self, ListHome};
@@ -425,15 +425,9 @@ fn copy_thing(
     path: &str,
     named: &mut HashSet<String>,
 ) -> Result<String, String> {
-    let index = project.files.index();
     let name = shown_name(project, table, path).map(|name| {
-        let taken: HashSet<String> = index
-            .paths_of(table)
-            .filter_map(|known| shown_name(project, table, known))
-            .map(|name| name.to_lowercase())
-            .chain(named.iter().cloned())
-            .collect();
-        next_free(&name, &taken)
+        let taken = NamesNow::of(project, table);
+        next_free(&name, |name| named.contains(name) || taken.holds(name))
     });
     named.extend(name.as_deref().map(str::to_lowercase));
     let stem = stem_for(name.as_deref().unwrap_or_default(), name_of(path));
@@ -465,12 +459,13 @@ pub(crate) fn shown_name(project: &Project, table: &str, path: &str) -> Option<S
     Some(name).filter(|name| !name.trim().is_empty())
 }
 
-/// `name` with the next number none of `taken`, names in lower case, has: *Wolf 2* after *Wolf*.
-fn next_free(name: &str, taken: &HashSet<String>) -> String {
+/// `name` with the next number that leaves it none of the `taken`, told in lower case: *Wolf 2* after
+/// *Wolf*.
+fn next_free(name: &str, taken: impl Fn(&str) -> bool) -> String {
     let base = moves::unnumbered(name, ' ');
     (2..)
         .map(|number| format!("{base} {number}"))
-        .find(|candidate| !taken.contains(&candidate.to_lowercase()))
+        .find(|candidate| !taken(&candidate.to_lowercase()))
         .expect("a free name")
 }
 

@@ -634,7 +634,7 @@ impl ContentScope {
             || (self.tables.len() == other.tables.len()
                 && self.tables.iter().all(|(row_type, table)| {
                     let other = other.files_of_type(*row_type);
-                    other.is_some_and(|other| table.files.paths() == other.paths())
+                    other.is_some_and(|other| table.files.same_paths(other))
                 }))
     }
 
@@ -648,10 +648,10 @@ impl ContentScope {
             if files.is_some_and(|files| Arc::ptr_eq(files, &table.files)) {
                 continue;
             }
-            let there = |path: &str| files.and_then(|files| files.id_at(path));
-            let paths = table.files.paths().iter();
-            let paths = paths.filter(|path| there(path) != table.files.id_at(path));
-            apart.extend(paths.map(|path| (table.name, path.clone())));
+            let nothing = FileNames::default();
+            let files = files.map_or(&nothing, |files| &**files);
+            let paths = table.files.numbered_apart(files);
+            apart.extend(paths.map(|path| (table.name, path.to_owned())));
         }
         apart
     }

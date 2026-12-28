@@ -149,12 +149,7 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Cont
     rewrite_models(project, &mut edit, &named, moves);
     let reader = project.reader();
     for step in moves {
-        let entries: Vec<String> = files
-            .entries()
-            .filter(|entry| step.moved(entry.trim_end_matches('/')).is_some())
-            .cloned()
-            .collect();
-        for entry in entries {
+        for entry in entries_of(files, step).cloned() {
             let Some(bytes) = edit.bytes_after(project, &entry) else {
                 continue;
             };
@@ -432,7 +427,9 @@ fn rewrite_models(
         moved.unwrap_or_else(|| path.to_owned())
     };
     let naming = named.iter().map(|(usage, ..)| usage.file.as_str());
-    let moving = (project.files.paths().map(String::as_str)).filter(|path| lands(path) != *path);
+    let moving = (moves.iter())
+        .flat_map(|step| entries_of(&project.files, step))
+        .map(String::as_str);
     let models: BTreeSet<&str> = naming.chain(moving).filter(|path| is_model(path)).collect();
     for model in models {
         let Some(bytes) = edit.pending_bytes(&project.files, model) else {
@@ -505,15 +502,26 @@ pub fn renamed(path: &str, name: &str) -> String {
     }
 }
 
+/// Every file and kept folder of `files` that goes with what `step` moves.
+fn entries_of<'f>(files: &'f ProjectFiles, step: &PathMove) -> impl Iterator<Item = &'f String> {
+    let entries = files.paths_under(&step.from);
+    entries.filter(|entry| step.moved(entry.trim_end_matches('/')).is_some())
+}
+
 /// Every reference to a path that moves, with that path and where it lands.
 fn named_inside(usages: &ContentUsages, moves: &[PathMove]) -> Vec<(ContentUsage, String, String)> {
     let mut named = Vec::new();
-    for (path, uses) in usages.content().chain(usages.media()) {
-        if let Some(to) = moves.iter().find_map(|step| step.moved(path)) {
-            named.extend(
-                uses.iter()
-                    .map(|usage| (usage, path.to_owned(), to.clone())),
-            );
+    let mut found: HashSet<&str> = HashSet::new();
+    for step in moves {
+        for (path, uses) in usages.of_all_under(&step.from) {
+            if let Some(to) = step.moved(path)
+                && found.insert(path)
+            {
+                named.extend(
+                    uses.iter()
+                        .map(|usage| (usage, path.to_owned(), to.clone())),
+                );
+            }
         }
     }
     named

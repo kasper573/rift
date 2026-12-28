@@ -562,7 +562,7 @@ pub(crate) fn move_to_dialog(editor: &mut Editor, paths: Vec<String>) {
         .find_map(|path| list_of(&index, path))
         .unwrap_or_else(|| open_list(editor));
     let (mut options, above) = {
-        let rows = ListRows::new(project, &editor.lists, list, Default::default());
+        let rows = ListRows::new(project, &editor.lists, list);
         let groups: Vec<String> = rows.groups().into_iter().collect();
         (groups, rows.folder_above_groups())
     };
@@ -702,9 +702,8 @@ pub fn listed(editor: &mut Editor, group: &str) -> Vec<(String, TreeRow)> {
     let Some(project) = project.as_ref() else {
         return Vec::new();
     };
-    let named = project.overview().names.clone();
     lists.state(list);
-    let rows = ListRows::new(project, lists, list, named);
+    let rows = ListRows::new(project, lists, list);
     rows.children(group)
         .into_iter()
         .map(|id| {

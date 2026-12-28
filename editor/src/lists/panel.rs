@@ -363,11 +363,10 @@ fn rows_of(
     let Some(project) = project.as_ref() else {
         return shown;
     };
-    let named = project.overview().names.clone();
     let filter = lists.filter.trim().to_owned();
     let (problems, unused) = (lists.only_with_problems, lists.only_unused);
     let folded = lists.state(list).folded.clone();
-    let mut rows = ListRows::new(project, lists, list, named).with_pictures(
+    let mut rows = ListRows::new(project, lists, list).with_pictures(
         ui.ctx(),
         &mut form.thumbnails,
         &mut form.renders,
@@ -549,10 +548,7 @@ fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
             let parent = editor
                 .project
                 .as_ref()
-                .map(|project| {
-                    ListRows::new(project, &editor.lists, list, Default::default())
-                        .folder_above_groups()
-                })
+                .map(|project| ListRows::new(project, &editor.lists, list).folder_above_groups())
                 .unwrap_or_default();
             match rows::new_folder(editor, &parent) {
                 Ok(group) => {
@@ -627,9 +623,7 @@ fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
             let groups = editor
                 .project
                 .as_ref()
-                .map(|project| {
-                    ListRows::new(project, &editor.lists, list, Default::default()).groups()
-                })
+                .map(|project| ListRows::new(project, &editor.lists, list).groups())
                 .unwrap_or_default();
             let state = editor.lists.state(list);
             state.folded = if fold { groups } else { BTreeSet::new() };
@@ -709,7 +703,7 @@ pub(crate) fn told(editor: &Editor, ctx: &egui::Context) -> Option<EditorListSho
     let head = shown::pass(ctx).list_head?;
     let at = |rect| gui::zoomed_window_rect(ctx, rect);
     let list = open_list(editor);
-    let rows = ListRows::new(project, &editor.lists, list, Default::default());
+    let rows = ListRows::new(project, &editor.lists, list);
     Some(EditorListShown {
         name: list.name().to_owned(),
         title: list.title.to_owned(),

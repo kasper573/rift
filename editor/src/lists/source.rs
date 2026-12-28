@@ -1,8 +1,7 @@
 //! The rows of a list: what it holds under the groups its folders make, narrowed by the filter.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
-use std::hash::{Hash, Hasher};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::core::content::{AssetKind, ContentFile, STARTER_DIR, parent_of, table_of};
@@ -14,19 +13,20 @@ use ui::theme;
 use ui::words;
 
 use super::{EditorList, ListPanel, ListedThings, PAGES, list_of_kind};
-use crate::findings;
+use crate::findings::ListedProblems;
 use crate::icons::{self, PictureTexture};
 use crate::keymap::EditorKey;
 use crate::moves::fixed_place;
 use crate::names::title_of_file;
 use crate::picker::Dragged;
 use crate::project::Project;
-use crate::project::files::{FolderIndex, content_holding};
+use crate::project::files::{FilesHeld, FolderIndex};
 use crate::rows::shown_name;
 use crate::rules;
 use crate::thing_menu::{MenuOn, ThingAction, ThingMenu};
 use crate::thumbs::{self, Renders, Thumbnails};
 use crate::tree::{self, TreeDrop, TreeLook, TreeRow, TreeSource};
+use crate::unused::UnusedContent;
 use crate::views::world;
 use crate::widgets;
 
@@ -52,7 +52,9 @@ const TOP: &str = "";
 
 /// What a list shows, kept until what it was found from changes.
 pub(super) struct Listing {
-    from: u64,
+    from: ListedFrom,
+    /// Another for every time the rows were found anew.
+    nth: u64,
     /// What stands in each group, in order; the groups themselves, and what stands in none, under
     /// [`TOP`].
     rows: HashMap<String, Vec<Arc<str>>>,
@@ -62,20 +64,33 @@ pub(super) struct Listing {
     above: String,
 }
 
+/// What the rows of a list are found from: they stay as they are while it does.
+#[derive(Clone)]
+struct ListedFrom {
+    paths_revision: u64,
+    names: Arc<HashMap<String, String>>,
+    nameless: Arc<HashSet<String>>,
+    unused: Option<Arc<UnusedContent>>,
+    only: Option<Arc<ListedProblems>>,
+    needle: String,
+    made_groups: BTreeSet<String>,
+    /// The things called what their own files state, with what those hold.
+    stated: Vec<(String, FilesHeld)>,
+}
+
 /// The things of one list as its rows.
 pub(super) struct ListRows<'a> {
     project: &'a Project,
     list: &'static EditorList,
     index: Arc<FolderIndex>,
     names: Arc<HashMap<String, String>>,
+    nameless: Arc<HashSet<String>>,
     listing: Arc<Mutex<Option<Listing>>>,
-    listed: u64,
     needle: String,
     only_unused: bool,
-    /// The things that lack something, where only they are listed.
-    only: Option<BTreeSet<String>>,
+    only_with_problems: bool,
     made_groups: BTreeSet<String>,
-    problems: HashMap<String, String>,
+    problems: Arc<ListedProblems>,
     copied: usize,
     pub(super) look: TreeLook,
     pictures: Option<RefCell<Pictures<'a>>>,
@@ -94,33 +109,19 @@ impl<'a> ListRows<'a> {
         project: &'a Project,
         panel: &ListPanel,
         list: &'static EditorList,
-        names: Arc<HashMap<String, String>>,
     ) -> ListRows<'a> {
         let index = project.files.index();
-        let mut problems: HashMap<String, String> = HashMap::new();
-        let refused = project.report.iter().flat_map(|report| &report.errors);
-        for error in refused.chain(project.gaps.iter()) {
-            problems
-                .entry(file_shown(&error.file))
-                .or_insert_with(|| error.problem.to_string());
-        }
-        for unknown in &index.unknown {
-            problems
-                .entry(unknown.clone())
-                .or_insert_with(|| "the game holds no kind of file by this name".to_owned());
-        }
+        let told = project.overview();
         let state = panel.lists.get(list.title);
-        let mut rows = ListRows {
+        ListRows {
             project,
             list,
-            names,
+            names: told.names.clone(),
+            nameless: told.nameless.clone(),
             listing: state.map(|state| state.listing.clone()).unwrap_or_default(),
-            listed: 0,
             needle: panel.filter.trim().to_lowercase(),
             only_unused: panel.only_unused,
-            only: panel
-                .only_with_problems
-                .then(|| findings::with_problems(project)),
+            only_with_problems: panel.only_with_problems,
             made_groups: state
                 .map(|state| {
                     (state.made_groups.iter())
@@ -130,7 +131,7 @@ impl<'a> ListRows<'a> {
                 })
                 .unwrap_or_default(),
             index,
-            problems,
+            problems: told.listed.clone(),
             copied: panel.copied.len(),
             look: TreeLook::List {
                 columns: None,
@@ -141,9 +142,7 @@ impl<'a> ListRows<'a> {
                 },
             },
             pictures: None,
-        };
-        rows.listed = rows.found_from();
-        rows
+        }
     }
 
     /// Draws the pictures of the things the rows stand for.
@@ -162,19 +161,20 @@ impl<'a> ListRows<'a> {
         self
     }
 
-    /// The rows are the same while this is.
-    fn found_from(&self) -> u64 {
-        let mut hasher = std::hash::DefaultHasher::new();
-        (
-            self.project.files.revision(),
-            self.project.generation,
-            &self.needle,
-            self.only_unused,
-            &self.only,
-            &self.made_groups,
-        )
-            .hash(&mut hasher);
-        hasher.finish()
+    /// Whether `from` is what the rows are found from still.
+    fn stands(&self, from: &ListedFrom) -> bool {
+        let unused = |unused: &Arc<_>| Arc::ptr_eq(unused, &self.project.unused);
+        let only = |only: &Arc<_>| Arc::ptr_eq(only, &self.problems);
+        from.paths_revision == self.project.files.paths_revision()
+            && Arc::ptr_eq(&from.names, &self.names)
+            && Arc::ptr_eq(&from.nameless, &self.nameless)
+            && from.unused.is_some() == self.only_unused
+            && from.unused.iter().all(unused)
+            && from.only.is_some() == self.only_with_problems
+            && from.only.iter().all(only)
+            && from.needle == self.needle
+            && from.made_groups == self.made_groups
+            && (from.stated.iter()).all(|(path, held)| self.project.files_held(path) == *held)
     }
 
     pub(super) fn holds_none(&self) -> bool {
@@ -218,16 +218,28 @@ impl<'a> ListRows<'a> {
 
     fn with_listing<R>(&self, read: impl FnOnce(&Listing) -> R) -> R {
         let mut kept = self.listing.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.as_ref().is_none_or(|kept| kept.from != self.listed) {
-            *kept = None;
-        }
-        read(kept.get_or_insert_with(|| self.find()))
+        let last = kept.take();
+        let nth = last.as_ref().map_or(0, |last| last.nth + 1);
+        let stands = last.filter(|last| self.stands(&last.from));
+        read(kept.insert(stands.unwrap_or_else(|| self.find(nth))))
     }
 
     /// Sorts everything the list holds into its groups, one a folder, or into none when all of it
     /// lies in one folder.
-    fn find(&self) -> Listing {
+    fn find(&self, nth: u64) -> Listing {
         let paths = self.list.rows(&self.index);
+        let stated = paths.iter().filter(|path| self.states_its_name(path));
+        let stated = stated.map(|path| (path.clone(), self.project.files_held(path)));
+        let from = ListedFrom {
+            paths_revision: self.project.files.paths_revision(),
+            names: self.names.clone(),
+            nameless: self.nameless.clone(),
+            unused: self.only_unused.then(|| self.project.unused.clone()),
+            only: self.only_with_problems.then(|| self.problems.clone()),
+            needle: self.needle.clone(),
+            made_groups: self.made_groups.clone(),
+            stated: stated.collect(),
+        };
         let mut held: HashMap<String, usize> = HashMap::new();
         for path in &paths {
             *held.entry(parent_of(path).to_owned()).or_default() += 1;
@@ -274,7 +286,8 @@ impl<'a> ListRows<'a> {
         let groups = groups.into_iter().map(Arc::from);
         rows.entry(TOP.to_owned()).or_default().extend(groups);
         Listing {
-            from: self.listed,
+            from,
+            nth,
             rows,
             held,
             titles,
@@ -286,12 +299,24 @@ impl<'a> ListRows<'a> {
         let unused = &self.project.unused;
         name.contains(&self.needle)
             && (!self.only_unused || unused.row(path).is_some() || unused.has_asset(path))
-            && (self.only.as_ref()).is_none_or(|only| only.contains(path))
+            && (!self.only_with_problems || self.problems.things.contains(path))
     }
 
     /// Whether the row `id` is one of a group.
     fn is_group(&self, id: &str) -> bool {
         self.with_listing(|listing| listing.held.contains_key(id))
+    }
+
+    /// Whether the thing at `id` goes by what its own file states, as the names told of the game
+    /// don't hold it.
+    fn states_its_name(&self, id: &str) -> bool {
+        let ListedThings::Kind(table) = self.list.holds else {
+            return false;
+        };
+        table_of(id) == Some(table)
+            && registry().name_field(table).is_some()
+            && !self.names.contains_key(id)
+            && !self.nameless.contains(id)
     }
 
     /// What the row of `id` is called: the name players read, or its file's.
@@ -313,11 +338,9 @@ impl<'a> ListRows<'a> {
         }
         // What the game in hand could not take in is unknown to it: such a thing is called what its
         // file states.
-        let stated = || {
-            let table = table_of(id).filter(|table| registry().name_field(table).is_some())?;
-            shown_name(self.project, table, id)
-        };
-        stated().unwrap_or_else(|| title_of_file(id))
+        let stated = table_of(id).filter(|_| self.states_its_name(id));
+        let stated = stated.and_then(|table| shown_name(self.project, table, id));
+        stated.unwrap_or_else(|| title_of_file(id))
     }
 
     /// The type of the rows each thing listed keeps a list of, where they do.
@@ -534,7 +557,7 @@ impl TreeSource for ListRows<'_> {
     }
 
     fn listing(&self) -> u64 {
-        self.listed
+        self.with_listing(|listing| listing.nth)
     }
 
     fn children(&self, id: &str) -> Vec<Arc<str>> {
@@ -581,7 +604,7 @@ impl TreeSource for ListRows<'_> {
             preview: self.picture(id),
             matched: tree::matched(&name, &self.needle),
             spoken: Some(format!("{name}, {}", self.list.one)),
-            problem: self.problems.get(id).cloned(),
+            problem: self.problems.said.get(id).cloned(),
             name,
             ..TreeRow::default()
         };
@@ -702,7 +725,7 @@ impl TreeSource for ListRows<'_> {
     }
 
     fn narrowed(&self) -> bool {
-        !self.needle.is_empty() || self.only_unused || self.only.is_some()
+        !self.needle.is_empty() || self.only_unused || self.only_with_problems
     }
 
     fn carried(&self, ids: &[String]) -> Option<Dragged> {
@@ -778,14 +801,6 @@ fn common_folder<'f>(folders: impl IntoIterator<Item = &'f String>) -> String {
         })
         .unwrap_or_default()
         .join("/")
-}
-
-/// The path a list shows a file of the game folder under: the bundle a part is of, or the file.
-fn file_shown(file: &str) -> String {
-    match content_holding(file) {
-        Some(path) => path.to_owned(),
-        None => file.trim_end_matches('/').to_owned(),
-    }
 }
 
 /// Whether the things of `list` have pictures worth showing larger, side by side.

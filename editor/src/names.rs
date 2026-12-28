@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use engine::core::content::{ContentFile, SETTINGS_FILE, parent_of, table_of};
@@ -10,17 +10,21 @@ use crate::app::Editor;
 use crate::forms::name_of_thing;
 use crate::lists::{self, list_of_kind};
 use crate::moves::file_name;
-use crate::overview::GameState;
+use crate::overview::{GameOverview, GameState};
 use crate::project::Project;
-use crate::project::files::{FolderIndex, content_of};
+use crate::project::files::{FolderIndex, ProjectFiles, content_of};
 use crate::rows::shown_name;
 use crate::rules;
 use ui::words;
 
-/// The names players read, by the path of the file that carries each, as `game` holds them.
-pub(crate) fn shown_in(game: &GameState, _: &OffFrame) -> HashMap<String, String> {
+/// The names players read, by the path of the file that carries each, as `game` holds them, and the
+/// things that could have one and don't.
+pub(crate) fn shown_in(
+    game: &GameState,
+    _: &OffFrame,
+) -> (HashMap<String, String>, HashSet<String>) {
     let Some(content) = &game.content else {
-        return HashMap::new();
+        return Default::default();
     };
     let (registry, reader) = (registry(), &game.reader);
     let kinds = registry.file_types();
@@ -34,12 +38,109 @@ pub(crate) fn shown_in(game: &GameState, _: &OffFrame) -> HashMap<String, String
         let name = registry.shown_name(reader.scope(), table, &reader.laid_json(path)?)?;
         Some((path.to_owned(), name))
     });
-    let mut by_path = whole
-        .chain(lacking)
-        .filter(|(_, name)| !name.trim().is_empty())
-        .collect();
+    let (nameless, named): (HashMap<String, String>, _) =
+        (whole.chain(lacking)).partition(|(_, name)| name.trim().is_empty());
+    let mut by_path = named;
     tell_testers_apart(&game.files.index(), &mut by_path);
-    by_path
+    let nameless = nameless.into_keys();
+    let nameless = nameless
+        .filter(|path| !by_path.contains_key(path))
+        .collect();
+    (by_path, nameless)
+}
+
+/// The names the things of each type go by, in lower case, as the overview last told them.
+#[derive(Default)]
+pub(crate) struct NamesTaken {
+    files: ProjectFiles,
+    by_table: HashMap<&'static str, TableNames>,
+}
+
+#[derive(Default)]
+struct TableNames {
+    /// How many things go by each name.
+    held: HashMap<String, usize>,
+    /// The things no name is told of.
+    untold: Vec<String>,
+}
+
+impl NamesTaken {
+    pub fn of(
+        (names, nameless): (&HashMap<String, String>, &HashSet<String>),
+        files: &ProjectFiles,
+        _: &OffFrame,
+    ) -> NamesTaken {
+        let kinds = registry().file_types().into_iter().map(|kind| kind.table);
+        let kinds = kinds.filter(|table| registry().name_field(table).is_some());
+        let index = files.index();
+        let by_table = kinds.map(|table| {
+            let mut taken = TableNames::default();
+            // Test characters alike are told apart by more than their names.
+            let as_told = table != TestCharacterDef::TABLE;
+            for path in index.paths_of(table) {
+                match names.get(path).filter(|_| as_told) {
+                    Some(name) => *taken.held.entry(name.to_lowercase()).or_default() += 1,
+                    None if nameless.contains(path) => {}
+                    None => taken.untold.push(path.to_owned()),
+                }
+            }
+            (table, taken)
+        });
+        NamesTaken {
+            files: files.clone(),
+            by_table: by_table.collect(),
+        }
+    }
+}
+
+/// The names the things of one type go by now, in lower case.
+pub(crate) struct NamesNow {
+    told: Arc<GameOverview>,
+    table: String,
+    /// How many fewer things go by each name than were told of.
+    left: HashMap<String, usize>,
+    since: HashSet<String>,
+}
+
+impl NamesNow {
+    pub fn of(project: &Project, table: &str) -> NamesNow {
+        let told = project.overview();
+        let changed = project.files.changed_since(&told.taken.files);
+        let changed = changed.iter().filter_map(|file| content_of(file));
+        let changed: BTreeSet<&str> = changed
+            .filter(|(of, _)| *of == table)
+            .map(|(_, path)| path)
+            .collect();
+        let mut left: HashMap<String, usize> = HashMap::new();
+        let as_told = table != TestCharacterDef::TABLE;
+        for name in changed
+            .iter()
+            .filter(|_| as_told)
+            .filter_map(|path| told.names.get(*path))
+        {
+            *left.entry(name.to_lowercase()).or_default() += 1;
+        }
+        let untold = told.taken.by_table.get(table);
+        let untold = untold.into_iter().flat_map(|names| &names.untold);
+        let read = changed.into_iter().chain(untold.map(String::as_str));
+        let since = read
+            .filter_map(|path| shown_name(project, table, path))
+            .map(|name| name.to_lowercase())
+            .collect();
+        NamesNow {
+            table: table.to_owned(),
+            left,
+            since,
+            told,
+        }
+    }
+
+    pub fn holds(&self, name: &str) -> bool {
+        let taken = self.told.taken.by_table.get(self.table.as_str());
+        let held = taken.and_then(|taken| taken.held.get(name)).copied();
+        let left = self.left.get(name).copied();
+        held.unwrap_or(0) > left.unwrap_or(0) || self.since.contains(name)
+    }
 }
 
 /// What calls the thing at a path by the name players read, or by its file's for a kind that

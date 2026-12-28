@@ -163,6 +163,49 @@ pub struct Listing {
     pub media: OrdSet<Arc<str>>,
     pub notes: OrdSet<Arc<str>>,
     pub other: OrdSet<Arc<str>>,
+    pub(super) cased: CasedNames,
+}
+
+/// Every file and folder whose own name holds a capital, by its path with that name in lower case:
+/// only what goes by one of these may clash with another.
+#[derive(Clone, Default)]
+pub(super) struct CasedNames(OrdMap<String, OrdSet<Arc<str>>>);
+
+impl CasedNames {
+    fn hold(&mut self, path: &str, there: bool) {
+        let lower = in_lower_case(path);
+        if lower == path {
+            return;
+        }
+        let mut alike = self.0.remove(&lower).unwrap_or_default();
+        held(&mut alike, path, there);
+        if !alike.is_empty() {
+            self.0.insert(lower, alike);
+        }
+    }
+
+    /// The clashes in `folder` of whatever goes by `lower` in lower case.
+    fn clashes(&self, folder: &dyn ContentFolder, lower: &str, errors: &mut Vec<LoadError>) {
+        let Some(cased) = self.0.get(lower) else {
+            return;
+        };
+        let itself = is_there(folder, lower).then_some(lower);
+        let mut alike = cased.iter().map(AsRef::as_ref).chain(itself);
+        let Some(first) = alike.next() else {
+            return;
+        };
+        errors.extend(alike.map(|path| clash(first, path)));
+    }
+}
+
+/// `path` with its last name alone in lower case.
+fn in_lower_case(path: &str) -> String {
+    join(parent_of(path), &name_in_folder(path).to_ascii_lowercase())
+}
+
+/// Whether `folder` holds a file at `path`, or any in it.
+fn is_there(folder: &dyn ContentFolder, path: &str) -> bool {
+    folder.holds(path) || !entries(folder, path).is_empty()
 }
 
 impl Listing {
@@ -231,27 +274,36 @@ impl Listing {
         changed: &[String],
         types: &[FileType],
     ) -> Option<(Listing, Vec<LoadError>)> {
-        let moved: BTreeSet<Entry> = (changed.iter())
+        let moved: Vec<(&str, Entry)> = (changed.iter())
             .filter(|file| was.holds(file) != folder.holds(file))
-            .filter_map(|file| Entry::of(file, types))
+            .filter_map(|file| Some((file.as_str(), Entry::of(file, types)?)))
             .collect();
         if moved.is_empty() {
             return None;
         }
-        let folders: BTreeSet<&str> = (moved.iter())
-            .flat_map(|entry| std::iter::successors(Some(entry.path()), |path| above(path)))
-            .filter_map(above)
-            .collect();
-        let told_again = |error: &&LoadError| {
-            moved.iter().any(|entry| entry.told(error))
-                || error.problem.rule == CASE_CLASH && folders.contains(parent_of(&error.file))
-        };
         let mut listing = self.clone();
+        let mut alike: BTreeSet<String> = BTreeSet::new();
+        for (file, entry) in &moved {
+            let up = std::iter::successors(Some(*file), |path| above(path));
+            for path in up.take_while(|path| !path.is_empty()) {
+                let is_cased = in_lower_case(path) != path;
+                (listing.cased).hold(path, is_cased && is_there(folder, path));
+                // What lies in a bundle is told of as the bundle is listed.
+                if !matches!(entry, Entry::Folder(bundle) if path.len() > bundle.len()) {
+                    alike.insert(in_lower_case(path));
+                }
+            }
+        }
+        let told_again = |error: &&LoadError| {
+            moved.iter().any(|(_, entry)| entry.told(error))
+                || error.problem.rule == CASE_CLASH && alike.contains(&in_lower_case(&error.file))
+        };
         let mut errors: Vec<LoadError> =
             (errors.iter().filter(|error| !told_again(error)).cloned()).collect();
-        for dir in folders {
-            clashes(dir, &entries(folder, dir), &mut errors);
+        for lower in &alike {
+            listing.cased.clashes(folder, lower, &mut errors);
         }
+        let moved: BTreeSet<Entry> = moved.into_iter().map(|(_, entry)| entry).collect();
         for entry in moved {
             listing.list(folder, &entry, types, &mut errors);
         }
@@ -272,7 +324,8 @@ impl Listing {
                 let there = !folder.entries(path).is_empty();
                 match classify(path, true, types) {
                     Ok(Some(GameFile::Content { table, .. })) => {
-                        let parts = there.then(|| bundle_parts(folder, path, types, errors));
+                        let parts = there
+                            .then(|| bundle_parts(folder, path, types, (&mut self.cased, errors)));
                         self.hold_parts(table, path, parts);
                     }
                     Err(problem) if there => errors.push(of_file(path, problem)),
@@ -742,7 +795,7 @@ fn walk(
     errors: &mut Vec<LoadError>,
 ) {
     let entries = entries(folder, dir);
-    clashes(dir, &entries, errors);
+    clashes(dir, &entries, &mut listing.cased, errors);
     let mut beside: BTreeMap<String, (&'static str, Vec<String>)> = BTreeMap::new();
     for entry in entries {
         let path = join(dir, &entry.name);
@@ -758,7 +811,7 @@ fn walk(
                 }
             }
             Ok(Some(GameFile::Content { table, .. })) if entry.dir => {
-                let parts = bundle_parts(folder, &path, types, errors);
+                let parts = bundle_parts(folder, &path, types, (&mut listing.cased, errors));
                 listing.hold_parts(table, &path, Some(parts));
             }
             Ok(Some(file)) => listing.hold(&path, file, true),
@@ -842,11 +895,11 @@ fn bundle_parts(
     folder: &dyn ContentFolder,
     path: &str,
     types: &[FileType],
-    errors: &mut Vec<LoadError>,
+    (cased, errors): (&mut CasedNames, &mut Vec<LoadError>),
 ) -> Vec<String> {
     let declared = type_of(path, types).map_or(&[][..], |ty| ty.parts);
     let mut files = Vec::new();
-    every_file(folder, path, "", &mut files, errors);
+    every_file(folder, path, "", &mut files, (cased, errors));
     if !files.iter().any(|file| file == CONFIG_FILE) {
         errors.push(LoadError {
             file: path.to_owned(),
@@ -884,35 +937,46 @@ fn every_file(
     bundle: &str,
     inner: &str,
     out: &mut Vec<String>,
-    errors: &mut Vec<LoadError>,
+    (cased, errors): (&mut CasedNames, &mut Vec<LoadError>),
 ) {
     let entries = entries(folder, &join(bundle, inner));
-    clashes(&join(bundle, inner), &entries, errors);
+    clashes(&join(bundle, inner), &entries, cased, errors);
     for entry in entries.into_iter().filter(|entry| !is_hidden(&entry.name)) {
         let path = join(inner, &entry.name);
         if entry.dir {
-            every_file(folder, bundle, &path, out, errors);
+            every_file(folder, bundle, &path, out, (cased, errors));
         } else {
             out.push(path);
         }
     }
 }
 
-fn clashes(dir: &str, entries: &[FolderEntry], errors: &mut Vec<LoadError>) {
+/// Takes the names of `entries`, all that `dir` holds, into `cased`, and tells which of them clash.
+fn clashes(
+    dir: &str,
+    entries: &[FolderEntry],
+    cased: &mut CasedNames,
+    errors: &mut Vec<LoadError>,
+) {
     let mut seen: HashMap<String, &FolderEntry> = HashMap::with_capacity(entries.len());
     for entry in entries {
+        cased.hold(&join(dir, &entry.name), true);
         let first = *seen.entry(entry.name.to_ascii_lowercase()).or_insert(entry);
         if !std::ptr::eq(first, entry) {
-            errors.push(LoadError {
-                file: join(dir, &entry.name),
-                at: ErrorPlace::WholeFile,
-                problem: ContentProblem::new(
-                    CASE_CLASH,
-                    format!("{} and {}", join(dir, &first.name), join(dir, &entry.name)),
-                    "names unique in their folder ignoring case",
-                ),
-            });
+            errors.push(clash(&join(dir, &first.name), &join(dir, &entry.name)));
         }
+    }
+}
+
+fn clash(first: &str, path: &str) -> LoadError {
+    LoadError {
+        file: path.to_owned(),
+        at: ErrorPlace::WholeFile,
+        problem: ContentProblem::new(
+            CASE_CLASH,
+            format!("{first} and {path}"),
+            "names unique in their folder ignoring case",
+        ),
     }
 }
 

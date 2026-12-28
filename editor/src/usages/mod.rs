@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::ops::Bound;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine::core::content::id::LeafKind;
@@ -446,17 +447,36 @@ impl ContentUsages {
             .any(|now| now.in_text.as_ref() == Some(thing))
     }
 
+    /// Where `file` names `value`, of `kind`, a pointer in it for each place.
+    pub(crate) fn pointers_in(
+        &self,
+        file: &str,
+        kind: LeafKind,
+        value: &str,
+    ) -> impl Iterator<Item = String> {
+        let names = self.by_file.get(file);
+        let places = self.places_in(file, &Named::of(kind, value));
+        (places.into_iter().flatten()).filter_map(move |place| {
+            let (part, reference) = names?.at(place)?;
+            let pointer = names?.pointer(part, reference);
+            (reference.kind == kind).then_some(pointer)
+        })
+    }
+
     /// Every place in `file` that names `named`.
     fn in_file(&self, file: &str, named: &Named) -> impl Iterator<Item = &Reference> {
+        let names = self.by_file.get(file);
+        let places = self.places_in(file, named);
+        (places.into_iter().flatten()).filter_map(move |place| Some(names?.at(place)?.1))
+    }
+
+    fn places_in<'u>(&'u self, file: &str, named: &Named) -> Option<&'u OrdSet<PlaceInFile>> {
         let all = if named.media {
             &self.media
         } else {
             &self.content
         };
-        let places = all.get(&named.path).and_then(|files| files.get(file));
-        let names = self.by_file.get(file);
-        let places = places.into_iter().flatten();
-        places.filter_map(move |place| Some(names?.at(place)?.1))
+        all.get(&named.path)?.get(file)
     }
 
     /// Every content file named anywhere, by its path, with where it is named.
@@ -469,6 +489,21 @@ impl ContentUsages {
     pub fn media(&self) -> impl Iterator<Item = (&str, PathUses<'_>)> {
         let media = self.media.iter();
         media.map(|(path, files)| (path.as_str(), self.uses(Some(files))))
+    }
+
+    /// Every path named anywhere that begins with `prefix`, content's before media's, with where it is
+    /// named.
+    pub(crate) fn of_all_under<'u>(
+        &'u self,
+        prefix: &'u str,
+    ) -> impl Iterator<Item = (&'u str, PathUses<'u>)> {
+        [&self.content, &self.media]
+            .into_iter()
+            .flat_map(move |places| {
+                let from = places.range::<_, str>((Bound::Included(prefix), Bound::Unbounded));
+                from.take_while(move |(path, _)| path.starts_with(prefix))
+                    .map(|(path, files)| (path.as_str(), self.uses(Some(files))))
+            })
     }
 
     pub(crate) fn of_content(&self, path: &str) -> PathUses<'_> {

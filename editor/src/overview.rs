@@ -3,7 +3,7 @@
 //! out off the frame, from one state of the game at a time, and a frame reads what was worked out
 //! last.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::core::content::{Content, FolderReader, LoadError, LoadReport};
@@ -11,10 +11,10 @@ use engine::core::jobs::Handoff;
 use engine::core::work::{OffFrame, Work, WorkStep, WorkTask};
 
 use crate::does::FightRoutines;
-use crate::findings::{self, CountedFindings};
+use crate::findings::{self, CountedFindings, ListedProblems};
 use crate::meant::KindReaches;
 use crate::mentions::Mentions;
-use crate::names;
+use crate::names::{self, NamesTaken};
 use crate::pools::PooledWork;
 use crate::project::{Project, ProjectFiles};
 use crate::rules::RowsByName;
@@ -48,10 +48,14 @@ pub(crate) struct FoundInGame {
 pub(crate) struct GameOverview {
     /// The names players read, by the path of the file that carries each.
     pub names: Arc<HashMap<String, String>>,
+    /// The things that could have a name and don't.
+    pub nameless: Arc<HashSet<String>>,
+    pub taken: NamesTaken,
     pub rows: RowsByName,
     pub mentions: Mentions,
     pub reaches: KindReaches,
     pub findings: CountedFindings,
+    pub listed: Arc<ListedProblems>,
     pub fights: FightRoutines,
 }
 
@@ -85,9 +89,10 @@ impl KeptOverview {
     /// Works out here what is told of the game as it is now.
     pub fn work_out(&self, project: &Project, off: &OffFrame) {
         let of = StateOfGame::of(project);
-        let told = Arc::new(GameOverview::of(&GameState::of(project), off));
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Kept {
-            told,
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = GameOverview::of(&GameState::of(project), &kept.told, off);
+        *kept = Kept {
+            told: Arc::new(told),
             of: Some(of),
             under_way: None,
         };
@@ -114,7 +119,8 @@ impl KeptOverview {
         let now = StateOfGame::of(project);
         let is_told = kept.of.as_ref().is_some_and(|of| of.is(&now));
         if kept.under_way.is_none() && !is_told && !project.following() {
-            kept.under_way = Some((now, begin(&project.work, GameState::of(project))));
+            let begun = begin(&project.work, GameState::of(project), kept.told.clone());
+            kept.under_way = Some((now, begun));
         }
         kept.told.clone()
     }
@@ -178,20 +184,35 @@ impl StateOfGame {
     }
 }
 
-fn begin(work: &Work, game: GameState) -> WorkTask<GameOverview> {
-    TELLING.work_out(work, move |off| GameOverview::of(&game, off))
+fn begin(work: &Work, game: GameState, last: Arc<GameOverview>) -> WorkTask<GameOverview> {
+    TELLING.work_out(work, move |off| GameOverview::of(&game, &last, off))
 }
 
 impl GameOverview {
-    fn of(game: &GameState, off: &OffFrame) -> GameOverview {
+    /// What is told of `game`, what stays as `last` told it being that still.
+    fn of(game: &GameState, last: &GameOverview, off: &OffFrame) -> GameOverview {
+        let (names, nameless) = names::shown_in(game, off);
+        let names = if names == *last.names {
+            last.names.clone()
+        } else {
+            Arc::new(names)
+        };
+        let nameless = if nameless == *last.nameless {
+            last.nameless.clone()
+        } else {
+            Arc::new(nameless)
+        };
         GameOverview {
-            names: Arc::new(names::shown_in(game, off)),
+            taken: NamesTaken::of((&names, &nameless), &game.files, off),
+            names,
+            nameless,
             rows: RowsByName::of(&game.reader, &game.files, off),
             mentions: Mentions::of(&game.reader, off),
             reaches: (game.content.as_ref())
                 .map(|content| KindReaches::of(content, off))
                 .unwrap_or_default(),
             findings: findings::counted(game, off),
+            listed: Arc::new(findings::listed(game, off)),
             fights: FightRoutines::of(game, off),
         }
     }

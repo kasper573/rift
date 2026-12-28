@@ -6,8 +6,8 @@ use std::sync::Arc;
 use engine::core::content::check::RowError;
 use engine::core::content::id::LeafKind;
 use engine::core::content::{
-    ContentFile, ContentScope, FileWriter, FolderReader, ReadRow, Reference, RowCheck, RowNames,
-    ThingRef, table_of, with_content,
+    ContentFile, ContentScope, FileWriter, FolderReader, ReadRow, RowCheck, RowNames, ThingRef,
+    table_of, with_content,
 };
 use engine::systems::area::AreaDef;
 use engine::systems::area::group::{CHILDREN, GroupDef};
@@ -245,10 +245,11 @@ fn json_of(change: &SceneChange, nodes: Vec<SceneNode>) -> Option<serde_json::Va
 }
 
 /// `scene`, read by `was`, as `now` reads it: what of an area's names a file that goes by another id
-/// there is read again, as `named` tells what its scene names, and a saved group's scene whole.
-pub(crate) fn read_among<'n>(
+/// there is read again, as `usages` tells of `file`, its scene's, and a saved group's scene whole.
+pub(crate) fn read_among<'u>(
     scene: SceneBundle,
-    named: impl FnOnce() -> Option<Vec<(String, &'n Reference)>>,
+    file: &str,
+    usages: impl FnOnce() -> Option<&'u ContentUsages>,
     (was, now): (&FolderReader, &FolderReader),
 ) -> Option<SceneBundle> {
     if was.scope().same_ids(now.scope()) {
@@ -258,13 +259,10 @@ pub(crate) fn read_among<'n>(
         return scene.read_among(was, now).ok();
     }
     let apart = was.scope().numbered_apart(now.scope());
-    let named = named()?;
-    let naming = named.iter().filter(|(_, reference)| match reference.kind {
-        LeafKind::Row(table) => apart.contains(&(table, reference.value.clone())),
-        _ => false,
-    });
-    let naming: BTreeSet<NodePath> = naming
-        .filter_map(|(pointer, _)| Some(node_of(pointer)?.0))
+    let usages = usages()?;
+    let naming: BTreeSet<NodePath> = (apart.iter())
+        .flat_map(|(table, path)| usages.pointers_in(file, LeafKind::Row(table), path))
+        .filter_map(|pointer| Some(node_of(&pointer)?.0))
         .collect();
     if naming.is_empty() {
         return Some(scene);
