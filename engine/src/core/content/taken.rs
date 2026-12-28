@@ -213,6 +213,9 @@ impl KeptRows<'_> {
         if names.is_some_and(|names| !names.alike(&was)) {
             return None;
         }
+        if let Some(keeper) = was.keeper(loader.shape()) {
+            self.names(keeper)?;
+        }
         let stood = self.before.earlier.read_row(loader.row_type(), &file.1)?;
         let written = |row: &dyn Any| loader.to_json(row).ok();
         let (alike, _) = with_content(self.scope.clone(), || {

@@ -17,9 +17,11 @@ use engine::core::script::Scripts;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::model::ActorModel;
 use engine::systems::actor::pieces::Pieces;
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::{self, AreaDef, TerrainDef};
 use engine::systems::emote::EmoteRow;
 use engine::systems::liquid::LiquidDef;
+use engine::systems::memory::MemoryDef;
 use engine::systems::{load_making, registry};
 use serde_json::{Value, json};
 use testkit::{all_standing, at_once, drawn_seed, during, held_otherwise, one_of_each, path, png};
@@ -216,6 +218,61 @@ fn a_deletion_taken_back_leaves_the_game_as_it_was() {
     });
     let wrong: Vec<String> = wrong.into_iter().flatten().collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a thing is called and what it is laid over are what the files say of it, whatever the game was
+/// before: a memory is called by what the thing its name tells of is called now, and a thing is based on
+/// nothing once the file that said so is gone.
+#[test]
+fn what_the_files_say_of_a_thing_holds_whatever_the_game_was_before() {
+    let mut files = one_of_each()
+        .item("tooth", json!({ "name": "Tooth", "category": "material" }))
+        .row(
+            "memories",
+            "got",
+            json!({ "name": format!("Got <ref>{}</ref>", path("item", "tooth")), "forgets": "never" }),
+        )
+        .folder();
+    let is_model = |file: &&String| file.ends_with(".prop.glb");
+    let model = files.files.keys().find(is_model).expect("a prop").clone();
+    let (base, kin) = (thing_of(&model).expect("a prop"), path("prop", "kin"));
+    let bytes = files.files[&model].clone();
+    files.files.insert(format!("{kin}.glb"), bytes);
+    let write = |files: &mut MemoryFolder, file: &str, fields: Value| {
+        let bytes = fields.to_string().into_bytes();
+        files.files.insert(file.to_owned(), bytes.into());
+    };
+    write(&mut files, &fields_file(&kin), json!({ "based_on": base }));
+    let before = loaded(&files, None).expect("the game loads");
+
+    let mut now = files.clone();
+    let tooth = fields_file(&path("item", "tooth"));
+    let mut fields: Value = serde_json::from_slice(&now.files[&tooth]).expect("json");
+    fields["name"] = json!("Fang");
+    write(&mut now, &tooth, fields);
+    now.files.remove(&fields_file(&kin));
+
+    let said = |content: &Content| {
+        let memories = content.table::<MemoryDef>().rows();
+        let called = memories.map(|memory| memory.name.to_string());
+        let props = content.table::<PropDef>();
+        let kin = props.id_of(&kin).expect("the kin");
+        let based_on = props
+            .based_on(kin)
+            .map(|base| base.path(content).to_owned());
+        (called.collect::<Vec<_>>(), based_on)
+    };
+    assert_eq!(said(&before).1.as_deref(), Some(&*base));
+    let anew = said(&loaded(&now, None).expect("it loads"));
+    assert!(anew.0.contains(&"Got Fang".to_owned()), "{anew:?}");
+    assert_eq!(anew.1, None);
+    let judged = loaded(&now, Some(&InHand::opened(&before))).expect("it loads");
+    assert_eq!(said(&judged), anew, "judged");
+    let again = loaded(&now, Some(&InHand::opened(&judged))).expect("it loads");
+    assert_eq!(said(&again), anew, "judged once more");
+    let Followed { content, left } = followed(&before, (&files, &now), false);
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(said(&content), anew, "followed");
 }
 
 /// How many edits of each type a load takes.

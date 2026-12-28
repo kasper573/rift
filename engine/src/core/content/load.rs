@@ -2021,10 +2021,15 @@ impl Following<'_> {
                 now.is_some() && now == written(stood.as_ref())
             });
             let (names, named) = (was.names_of(&file), taken.named.get(&file));
-            let names_alike = (names.zip(named)).is_some_and(|(was, now)| {
+            let keeper = names
+                .as_ref()
+                .and_then(|names| names.keeper(loader.shape()));
+            let mut rests_on = [Some(&file), keeper].into_iter().flatten();
+            let reads_otherwise = rests_on.any(|file| self.otherwise.contains(file));
+            let names_alike = (names.as_ref().zip(named)).is_some_and(|(was, now)| {
                 was.files().eq(now.files()) && was.media().eq(now.media())
             });
-            let leaves = alike && names_alike && !self.otherwise.contains(&file);
+            let leaves = alike && names_alike && !reads_otherwise;
             if leaves {
                 taken.named.remove(&file);
             }
@@ -2962,10 +2967,9 @@ impl Loading {
                 .map(|(file, index)| (file.clone(), index.clone()))
                 .collect();
         }
-        let differing = differing
-            .into_iter()
-            .map(|(file, _)| file.clone())
-            .collect();
+        let gone = hashes.keys().filter(|file| !folder.holds(file));
+        let differing = differing.into_iter().map(|(file, _)| file).chain(gone);
+        let differing = differing.cloned().collect();
         let before = TakenIn::of(&earlier, &self.listing, differing);
         let read = read.into_iter();
         self.hashed_early = read

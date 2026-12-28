@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use imbl::{OrdMap, OrdSet};
 
 use super::built::BuiltOfRows;
-use super::files::{Listing, parent_of, table_of};
+use super::files::{FileShape, Listing, parent_of, table_of};
 use super::id::{ContentScope, Leaf, LeafInText, LeafKind};
 use super::layers::Placed;
 use super::load::FileKey;
@@ -59,6 +59,15 @@ impl RowNames {
             },
             ..RowNames::default()
         }
+    }
+
+    /// The file that keeps the row, where rows of `shape` are kept by the files of another type: how
+    /// the row reads rests on what all of that names.
+    pub(super) fn keeper(&self, shape: FileShape) -> Option<&FileKey> {
+        let FileShape::RowOf(lists) = shape else {
+            return None;
+        };
+        self.files().find(|(table, _)| *table == lists)
     }
 
     /// Takes in what the fields of the row, read with `leaves`, name.
