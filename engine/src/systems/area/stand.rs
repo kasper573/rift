@@ -15,7 +15,9 @@ use bevy::platform::collections::{HashMap, HashSet};
 
 use crate::core::aged::{Aged, Kept};
 use crate::core::content::Content;
-use crate::core::ground::{ClumpField, Clumps, LaidGround, RankedNoise, SAMPLES_PER_METER};
+use crate::core::ground::{
+    ClumpField, Clumps, LaidGround, PaintNames, RankedNoise, SAMPLES_PER_METER,
+};
 use crate::core::math::{Pos, Rect, Rng};
 use crate::core::units::{Bytes, Degrees, Meters};
 use crate::core::work::OffFrame;
@@ -167,9 +169,15 @@ impl Stands {
         &self.grown
     }
 
-    /// Whether these grow on the first `terrains` of the area's what `before` grew on them.
-    pub fn alike_on(&self, terrains: usize, before: &Stands) -> bool {
-        self.on[..terrains] == before.on[..terrains]
+    /// Whether these grow what `before` grew on every terrain that goes by the number it did, which
+    /// those of `moved` don't.
+    pub fn alike_but_on(&self, moved: PaintNames, before: &Stands) -> bool {
+        let stays = |on: &StandsOn| u8::try_from(on.slot).is_ok_and(|slot| !moved.contains(slot));
+        let of = |stands: &Stands| -> Vec<StandsOn> {
+            let on = stands.on.iter().filter(|on| stays(on));
+            on.cloned().collect()
+        };
+        of(self) == of(before)
     }
 
     /// Every prop a stand grows, once each.

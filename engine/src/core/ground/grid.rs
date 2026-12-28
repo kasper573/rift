@@ -1893,13 +1893,6 @@ impl<T: Value> GroundGrid<T> {
         .collect()
     }
 
-    /// All the ground under the tiles whose files or edits differ from `before`'s, whether or not
-    /// they say otherwise.
-    pub fn retiled(&self, before: &GroundGrid<T>) -> Vec<Rect<Meters>> {
-        let tiles = self.changed_from(before).into_iter();
-        tiles.map(|key| key.rect(self.size)).collect()
-    }
-
     /// The tiles whose files or edits differ from `before`'s.
     fn changed_from(&self, before: &GroundGrid<T>) -> Vec<TileKey> {
         if Arc::ptr_eq(&self.edits, &before.edits) && Arc::ptr_eq(&self.stored, &before.stored) {
@@ -4331,6 +4324,35 @@ impl GroundGrid<u8> {
             }
             at = at.parent();
         }
+    }
+
+    /// The ground painted by one of `numbers` both here and in `was`, tile by tile: all a tile covers
+    /// where its pixels aren't in memory.
+    pub fn painted_in_both(&self, was: &GroundGrid<u8>, numbers: PaintNames) -> Vec<Rect<Meters>> {
+        if numbers.is_empty() {
+            return Vec::new();
+        }
+        // The first is what lies wherever nothing is painted.
+        if numbers.contains(u8::BLANK) {
+            return vec![self.size.bounds()];
+        }
+        let said: BTreeSet<TileKey> = self.sources().into_iter().chain(was.sources()).collect();
+        let in_both = |key: TileKey| {
+            let names = [self, was].map(|paint| paint.names_on_key(key));
+            if !names.iter().all(|names| names.meets(numbers)) {
+                return None;
+            }
+            let pixels = [self, was].map(|paint| paint.cache.with(key, |tile| tile.values()));
+            let [Some(now), Some(before)] = pixels else {
+                return Some(key.rect(self.size));
+            };
+            let window = TileWindow::whole::<u8>().around(|column, row| {
+                let at = (row * Tile::<u8>::SIDE + column) as usize;
+                now[at] == before[at] && numbers.contains(now[at])
+            })?;
+            window.ground(key).intersection(&self.size.bounds())
+        };
+        said.into_iter().filter_map(in_both).collect()
     }
 
     /// The pixel under `at`.

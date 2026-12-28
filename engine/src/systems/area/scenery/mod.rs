@@ -37,7 +37,7 @@ use covers::Covers;
 use grass::Grass;
 use instances::{Instances, Made, Outlasting};
 use looks::GroundLooks;
-use made_from::{MadeOtherwise, SceneryParts};
+use made_from::{MadeOtherwise, SceneryParts, renumbered};
 use plan::Plan;
 use props::Acts;
 use resting::Resting;
@@ -58,6 +58,7 @@ use bevy::tasks::futures::check_ready;
 use bevy::transform::TransformSystems;
 
 use super::cleared::StrewClearing;
+use super::grounds::otherwise_at;
 use super::grown::StrewnProp;
 use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
 use super::laid_scene::{AreaModules, ModuleKey};
@@ -76,7 +77,7 @@ use crate::core::aged::AgedHold;
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHashes};
 use crate::core::ground::{
-    HeightReads, Heightfield, HeldTiles, HousedIn, LiquidMap, LiquidSurface, PaintMap,
+    HeightReads, Heightfield, HeldTiles, HousedIn, LiquidMap, LiquidSurface, PaintMap, PaintNames,
 };
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb, Rng, Size};
@@ -841,19 +842,22 @@ impl Restand {
         let (liquid_map, filled) = liquid_map.keeping(&stood.liquid_map, |key| {
             tile_alike(&stood.liquid_map, liquid_map, key, hashes)
         });
-        let named = before.terrains.iter().map(|terrain| terrain.path(was));
-        let renumbered = (named.zip(terrains)).any(|(was, now)| was != now.path(content));
-        let laid_otherwise =
-            renumbered || warmth != before.warmth || made_terrains != before.made_terrains;
+        // Ground painted alike in both is another terrain's where the number is.
+        let moved = renumbered((was, before.terrains), (content, terrains));
+        let renamed = paint.painted_in_both(&stood.paint, moved);
+        let laid_otherwise = warmth != before.warmth || made_terrains != before.made_terrains;
         let relaid = laid_otherwise.then(|| size.bounds());
         let changed = [raised, painted, flooded, filled].into_iter().flatten();
-        let changed = changed.chain(relaid).map(as_wide_as_read).collect();
+        let changed = changed
+            .chain(relaid)
+            .chain(renamed)
+            .map(as_wide_as_read)
+            .collect();
         let props = &otherwise.props;
         let (apart, sourced) = sources_apart(&change, (&earlier.area, area), props);
-        // What grows on a terrain only one of the two has grows where the paint says otherwise.
-        let both = before.terrains.len().min(terrains.len());
+        // What grows on a terrain that goes by another number grows where the paint says otherwise.
         let stands = area.stands();
-        let grows_otherwise = !stands.alike_on(both, earlier.area.stands())
+        let grows_otherwise = !stands.alike_but_on(moved, earlier.area.stands())
             || stands.kinds().any(|prop| props.contains(&prop));
         let grown = grows_otherwise.then(|| size.bounds());
         let resting = Resting::of(content, area);
@@ -949,7 +953,7 @@ impl Restand {
             (scenery.sky_camera).and_then(|sky_camera| picture_of(world, sky_camera));
         lay_terrains(world, streaming, content, (area, &terrains));
         if !self.otherwise.covers.is_empty() {
-            lay_covers(world, streaming, content, area, &self.otherwise.covers);
+            lay_covers(world, streaming, content, area, &self.otherwise);
         }
         if self.otherwise.liquids || streaming.mirrored != mirrored {
             lay_liquids(world, streaming, content, &liquids);
@@ -2786,8 +2790,7 @@ pub fn lay_ground(world: &mut World, scenery: Scenery, ground: ShapedGround) {
     world.resource_scope(|world, mut streams: Mut<Streams>| {
         if let Some(streaming) = streams.0.get_mut(&scenery.root) {
             let content = streaming.content.clone();
-            let renumbered =
-                (streaming.terrains.iter().zip(ground.terrains)).any(|(was, now)| was != now);
+            let renumbered = otherwise_at(ground.terrains, &streaming.terrains);
             let area = streaming.area.clone();
             lay_terrains(world, streaming, &content, (&area, ground.terrains));
             if ground.liquids != streaming.liquids {
@@ -2852,19 +2855,18 @@ fn drop_past(world: &mut World, streaming: &mut Streaming) {
     }
 }
 
-/// Has the covers of the terrains at `slots` among `area`'s grow as `content` tells in place of how
-/// they grew, what they grew standing until what replaces it does.
+/// Has the covers of `area`'s terrains that grow `otherwise` do so as `content` tells, what they grew
+/// standing until what replaces it does: those of a terrain that goes by another number once the ground
+/// painted by it is laid.
 fn lay_covers(
     world: &mut World,
     streaming: &mut Streaming,
     content: &Content,
     area: &Area,
-    slots: &HashSet<usize>,
+    otherwise: &MadeOtherwise,
 ) {
-    let both = streaming.area.terrains.len().min(area.terrains.len());
-    let otherwise = slots.iter().any(|slot| *slot < both);
     let looks = streaming.looks.rows_of(content, &area.terrains);
-    let covers = (streaming.covers).following(world, content, (area, &looks), slots);
+    let covers = (streaming.covers).following(world, content, (area, &looks), &otherwise.covers);
     if let Some(mut draw) = world.get_mut::<GroundDraw>(streaming.terrain) {
         let kept = (draw.sheets.iter()).filter(|sheet| match sheet.over {
             SheetOver::Terrain(look) => !streaming.looks.rows().contains(&look),
@@ -2872,7 +2874,7 @@ fn lay_covers(
         });
         draw.sheets = covers.sheets().into_iter().chain(kept.cloned()).collect();
     }
-    (streaming.instances).copies_changed(covers.copies(), otherwise);
+    (streaming.instances).copies_changed(covers.copies(), otherwise.grows_in_place);
     let terrain = streaming.terrain;
     streaming.grass.follow(world, terrain, covers.grass());
     streaming.covers = covers;
@@ -2908,14 +2910,13 @@ fn lay_liquids(
     streaming.liquids = liquids.to_vec();
 }
 
-/// Lays `ground` as the ground `streaming` stands on: where the two read otherwise, which is all
-/// over the tiles painted anew once a number in the paint names another terrain (`renumbered`),
-/// since what they say alike means another then.
+/// Lays `ground` as the ground `streaming` stands on: where the two read otherwise, which ground painted
+/// alike does too by a number that names another terrain (`renumbered`).
 fn lay_streamed_ground(
     world: &mut World,
     streaming: &mut Streaming,
     ground: ShapedGround,
-    renumbered: bool,
+    renumbered: PaintNames,
 ) -> Vec<Rect<Meters>> {
     let was = ShapedGround {
         terrains: &streaming.terrains,
@@ -2926,10 +2927,8 @@ fn lay_streamed_ground(
         liquids: &streaming.liquids,
     };
     let mut changed = ground_changed(was, ground);
-    if renumbered {
-        let retiled = ground.paint.retiled(was.paint).into_iter();
-        changed.extend(retiled.map(as_wide_as_read));
-    }
+    let renamed = ground.paint.painted_in_both(was.paint, renumbered);
+    changed.extend(renamed.into_iter().map(as_wide_as_read));
     let area = streaming.area.clone();
     lay_changed_ground(world, streaming, (&area, ground), &changed);
     if !changed.is_empty() {

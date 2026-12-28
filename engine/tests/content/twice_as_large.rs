@@ -2,6 +2,7 @@
 //! that area with all that stands in it standing there again and again beside it, however large that
 //! makes it. Of another area it costs nothing where it only touches what one lays, or its ground.
 
+use std::any::type_name;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -16,12 +17,14 @@ use engine::core::ground::{
 };
 use engine::core::math::{Offset, Rng};
 use engine::core::parts::KindWork;
-use engine::core::units::{Celsius, Meters};
+use engine::core::units::{Celsius, MeterSize, Meters};
 use engine::core::work::wait_for;
 use engine::systems::area::scene::{SceneNode, scene_file};
-use engine::systems::area::{self, AreaDef, AreaId, AreaWork};
+use engine::systems::area::scenery::expand::SceneryChunk;
+use engine::systems::area::{self, AreaDef, AreaId, AreaWork, GrownChunk};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::movement::Bodies;
+use engine::systems::movement::field::{WalkChunk, WalkChunkAt};
 use engine::systems::registry;
 use serde_json::{Value, json};
 use testkit::{
@@ -397,14 +400,26 @@ fn grown_in(
             continue;
         };
         // A terrain that ways lay goes by its place after those the area lists, in the order they are laid,
-        // so once one before it comes or goes it is painted by another number wherever it lies.
-        let named_anew = numbers_moved(&stand[1].content, &many.now.content);
+        // so once one before it comes or goes it is painted by another number wherever it lies: what is
+        // kept of that ground is made again, however much of it there is, and of no other.
+        let renumbered = numbers_moved(&stand[1].content, &many.now.content);
+        let of_its_ground = |kind: &str, few_made: KindWork, many_made: KindWork| {
+            let [of_few, of_many] = [(&stand[0], &few), (&stand[1], &many)].map(|(was, edited)| {
+                squares_painted_otherwise(kind, &was.content, &edited.now.content)
+            });
+            let but_kept = |work: KindWork| KindWork { changed: 0, ..work };
+            but_kept(few_made) == but_kept(many_made)
+                && of_few > 0
+                && many_made.changed <= few_made.changed.div_ceil(of_few) * of_many
+        };
         // Every climb of an area is laid for the bodies that go up it.
         let bodies = |content: &Content| Bodies::of(content).map(|bodies| bodies.radius);
         let otherwise_bodied = bodies(&stand[0].content) != bodies(&few.now.content);
-        if few.way == many.way && !named_anew && !otherwise_bodied {
+        if few.way == many.way && !otherwise_bodied {
             for ((what, few), (_, many)) in few.costs.iter().zip(&many.costs) {
-                grown.extend(more_in(many, few).map(|(kind, few, many)| {
+                let more = more_in(many, few)
+                    .filter(|&(kind, few, many)| !renumbered || !of_its_ground(kind, few, many));
+                grown.extend(more.map(|(kind, few, many)| {
                     let cost = |work: KindWork| {
                         let KindWork {
                             made,
@@ -444,6 +459,40 @@ fn numbers_moved(was: &Content, now: &Content) -> bool {
     let (was, now) = (numbered(was), numbered(now));
     was.iter()
         .any(|(terrain, number)| now.get(terrain).is_some_and(|now| now != number))
+}
+
+/// How far past its own square what is kept of some ground reads the paint, in metres, at the most.
+const READ_ROUND: f64 = 6.0;
+
+/// How many of the squares that what is kept of the yard's ground as `kind` is made by read any ground
+/// painted otherwise in `now` than it `was`: none for what isn't kept by squares.
+fn squares_painted_otherwise(kind: &str, was: &Content, now: &Content) -> usize {
+    let side = if kind == type_name::<WalkChunk>() {
+        WalkChunkAt::SIDE
+    } else if kind == type_name::<GrownChunk>() {
+        SceneryChunk::SIDE
+    } else {
+        return 0;
+    };
+    let yard = |content: &Content| {
+        let yard = content.by_path::<AreaDef>(&path("area", YARD));
+        let yard = yard.expect("the yard");
+        area::loaded(content, yard)
+            .expect("the yard stands")
+            .clone()
+    };
+    let bounds = yard(now).size.bounds();
+    let differing = yard(now).paint.differing(&yard(was).paint);
+    let read = differing
+        .iter()
+        .filter_map(|rect| rect.inflate(READ_ROUND, READ_ROUND).intersection(&bounds));
+    let squares = read.flat_map(|rect| {
+        let along = |from: f64, to: f64| (from / side.0) as u32..(to / side.0).ceil() as u32;
+        let rows = along(rect.min_y(), rect.max_y());
+        along(rect.min_x(), rect.max_x())
+            .flat_map(move |column| rows.clone().map(move |row| (column, row)))
+    });
+    squares.collect::<BTreeSet<(u32, u32)>>().len()
 }
 
 /// `content`, made of the files `was`, brought to `now` with every area of it standing so, and what that

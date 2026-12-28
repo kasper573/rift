@@ -68,7 +68,8 @@ fn a_scenery_takes_in_what_its_area_is_made_of_edited() {
 
 /// A scenery takes in what its area is painted with as an edit leaves it: a terrain the area had
 /// none of, with all that grows on it, laid under a way and gone again, another taking its number
-/// or not, and what lays terrains by the lie of the land. Nothing else stands anew.
+/// or not, and what lays terrains by the lie of the land. Nothing else stands anew: where one that comes
+/// has another go by another number, no more is made again than as each of the two came.
 #[test]
 fn a_scenery_takes_in_the_terrains_that_come_to_its_area_and_go() {
     let thawed = with_ways(&[]).edit("area", "field", |area| {
@@ -92,6 +93,7 @@ fn a_scenery_takes_in_the_terrains_that_come_to_its_area_and_go() {
         ("the land lays none", with_ways(&[]), false),
     ];
     let mut wrong = Vec::new();
+    let mut again = BTreeMap::new();
     for (case, game, shown) in steps {
         let taken = (edited.take(game.folder())).unwrap_or_else(|why| panic!("{case}: {why}"));
         if taken.restood != Restood::Stood {
@@ -100,7 +102,17 @@ fn a_scenery_takes_in_the_terrains_that_come_to_its_area_and_go() {
         if shown && !taken.changed {
             wrong.push(format!("{case}: nothing shows it"));
         }
+        again.insert(case, taken.again);
         wrong.extend(taken.wrong(case));
+    }
+    let (renumbering, each) = (
+        again["it comes back before the other"],
+        [again["one comes"], again["another comes"]],
+    );
+    if renumbering > each.iter().sum::<u32>() {
+        wrong.push(format!(
+            "{renumbering} stood again, where {each:?} did as each came"
+        ));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -839,6 +851,8 @@ struct Taken {
     missing: u32,
     /// How many frames drew any of the ground in a look it has neither before nor after.
     miscolored: u32,
+    /// How much of what stands is made again.
+    again: u32,
 }
 
 impl Taken {
@@ -927,7 +941,8 @@ impl Edited {
         );
         assert!(followed.left.is_empty(), "{:?} stand", followed.left);
 
-        let (restood, missing, miscolored) = self.here.take_in(all_standing(&followed.content));
+        let (restood, missing, miscolored, again) =
+            self.here.take_in(all_standing(&followed.content));
         self.beside.stand_anew(loaded);
         let shown = self.beside.shown();
         let taken = Taken {
@@ -936,6 +951,7 @@ impl Edited {
             apart: self.here.shown().apart(&shown),
             missing,
             miscolored,
+            again,
         };
         self.shown = shown;
         Ok(taken)
@@ -992,9 +1008,9 @@ impl Viewed {
     }
 
     /// Takes in `content` where the scenery stands, or stands it anew where it can't be: how, and
-    /// how much that stood left the view meanwhile, and how many frames drew any of the ground in a
-    /// look it has neither before nor after.
-    fn take_in(&mut self, content: Content) -> (Restood, u32, u32) {
+    /// how much that stood left the view meanwhile, how many frames drew any of the ground in a
+    /// look it has neither before nor after, and how much that stands is made again.
+    fn take_in(&mut self, content: Content) -> (Restood, u32, u32, u32) {
         let before = self.handed.painted(&mut self.app, self.stood);
         let area = pictured(&content);
         hold(&mut self.app, &content);
@@ -1003,10 +1019,10 @@ impl Viewed {
         self.area = area.clone();
         if restood == Restood::Anew {
             self.stand_in_place(&area);
-            return (restood, 0, 0);
+            return (restood, 0, 0, 0);
         }
         self.app.update();
-        let missing = scenery::shortfalls(self.app.world()).total().missing;
+        let short = scenery::shortfalls(self.app.world()).total();
         let (handed, stood) = (&mut self.handed, self.stood);
         let mut frames = vec![handed.painted(&mut self.app, stood)];
         settle(&mut self.app, |app| {
@@ -1021,7 +1037,7 @@ impl Viewed {
             })
         };
         let miscolored = frames.iter().filter(miscolored).count() as u32;
-        (restood, missing, miscolored)
+        (restood, short.missing, miscolored, short.stale)
     }
 
     fn stand_anew(&mut self, content: Content) {

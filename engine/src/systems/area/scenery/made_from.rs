@@ -14,11 +14,12 @@ use crate::core::content::{
     Content, ContentFile, ContentId, ContentScope, FileHash, FileHashes, ImageRef,
 };
 use crate::core::ground::{
-    Heightfield, LiquidMap, LiquidSurface, MadeTerrains, PaintMap, WarmthMap,
+    Heightfield, LiquidMap, LiquidSurface, MadeTerrains, PaintMap, PaintNames, WarmthMap,
 };
 use crate::core::math::Size;
 use crate::core::units::Meters;
 use crate::core::vfx::shader::ShaderUse;
+use crate::systems::area::grounds::otherwise_at;
 use crate::systems::area::material::MaterialId;
 use crate::systems::area::prop::PropId;
 use crate::systems::area::terrain::{Litter, PieceShape, TerrainId};
@@ -110,6 +111,8 @@ pub(super) struct MadeOtherwise {
     pub materials: HashSet<MaterialId>,
     /// The terrains whose covers grow otherwise, come or go, by their place among the area's.
     pub covers: HashSet<usize>,
+    /// Whether any of those covers grows on a terrain that goes by the number it did.
+    pub grows_in_place: bool,
     pub liquids: bool,
     pub dome: bool,
     pub rain: bool,
@@ -171,12 +174,15 @@ impl MadeOtherwise {
                 });
                 !told.same_cover(was, now) || strewn.any(|prop| models.contains(&prop))
             })
-            .collect();
+            .collect::<HashSet<usize>>();
+        let moved = renumbered((was.0, before.terrains), (now.0, area.terrains));
+        let stays = |slot: &usize| u8::try_from(*slot).is_ok_and(|slot| !moved.contains(slot));
         let ((was_rain, was_snow), (rain, snow)) = (falling(before.weather), falling(area.weather));
         MadeOtherwise {
             props,
             models,
             materials,
+            grows_in_place: covers.iter().any(stays),
             covers,
             liquids: !told.same_liquids(before.liquids, area.liquids),
             dome: !told.same_drawing(before.light.dome_drawn(), area.light.dome_drawn()),
@@ -184,6 +190,19 @@ impl MadeOtherwise {
             snow: !told.same_fall(was_snow, snow),
         }
     }
+}
+
+/// The numbers a paint names another terrain by among `now`'s than among `was`'s, or only one of the two
+/// names any by.
+pub(super) fn renumbered(
+    was: (&Content, &[TerrainId]),
+    now: (&Content, &[TerrainId]),
+) -> PaintNames {
+    let paths = |(content, terrains): (&Content, &[TerrainId])| -> Vec<String> {
+        let paths = terrains.iter().map(|terrain| terrain.path(content));
+        paths.map(ToOwned::to_owned).collect()
+    };
+    otherwise_at(&paths(now), &paths(was))
 }
 
 /// What falls out of the sky as it is drawn: what draws it, on shells how far off the eye.
