@@ -30,9 +30,9 @@ impl<'a> InTheWay<'a> {
         let (at, over) = canvas.camera.eye(heights);
         let eye = DVec3::new(at.x, heights.height_at(at).0 + over.0, at.y);
         let near = ground.inflate(HIDES_WITHIN.0, HIDES_WITHIN.0);
-        let built = (area.built.stood())
-            .filter(|(_, piece)| near.contains(piece.at))
-            .map(|(_, piece)| TurnedBox::of_piece(piece));
+        let built = (area.pieces_over(near))
+            .filter(|piece| near.contains(piece.at))
+            .map(TurnedBox::of_piece);
         let props = area.props_within(near);
         let props = (props.iter())
             .filter_map(|prop| TurnedBox::of_prop(content, prop, heights.height_at(prop.at)));

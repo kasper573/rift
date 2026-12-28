@@ -35,7 +35,7 @@ use crate::core::work::{Work, WorkTask};
 use crate::systems::area::material::{MaterialDef, MaterialId};
 use crate::systems::area::prop::{PropDef, PropEffect, PropId};
 use crate::systems::area::sky::SkyNow;
-use crate::systems::area::{Area, reads};
+use crate::systems::area::{Area, PropPlacement, reads};
 use crate::systems::build::{BuiltPart, BuiltShape};
 use crate::systems::liquid::ripples::{RippleSource, RippleSpot};
 
@@ -259,16 +259,15 @@ struct Coated {
 }
 
 impl Acts {
-    /// How the prop at `index` of those of `area` that act does, as `now` tells it, the content
-    /// the world holds: a scenery may stand an area of the content before it, `was`, until it has
+    /// How `placed`, a prop of `area` that acts, does, as `now` tells it, the content the world
+    /// holds: a scenery may stand an area of the content before it, `was`, until it has
     /// worked out what the new one changed.
     pub(super) fn of(
         now: &Content,
         (was, area): (&Content, &Area),
         ground: (HeightReads<'_>, LiquidReads<'_>),
-        index: usize,
+        placed: &PropPlacement,
     ) -> Acts {
-        let placed = &area.acting[index];
         let prop = now.by_path::<PropDef>(placed.prop.path(was));
         let def = prop.map(|prop| prop.get(now));
         let info = def.and_then(|def| def.info(now));
@@ -282,7 +281,7 @@ impl Acts {
         // The arena draws the prop itself, so the model shown for it is only for coats to wrap.
         let coated = prop.filter(|_| vfx().any(|vfx| vfx.coats()));
         Acts {
-            stands: area.snap_surfaces.stand(ground, placed),
+            stands: area.snap_surfaces().stand(ground, placed),
             housed: reads::housing(&area.stood_on, ground.0, (placed.at, placed.rise)),
             extent: info.map_or(
                 SiteExtent {

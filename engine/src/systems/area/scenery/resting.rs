@@ -10,7 +10,7 @@ use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 use crate::systems::area::prop::PropId;
-use crate::systems::area::{Area, LaidModule};
+use crate::systems::area::{Area, PropSource};
 
 /// How far the widest of an area's props reaches from where it stands.
 #[derive(Clone, Copy, Debug)]
@@ -36,7 +36,7 @@ impl Resting {
             let Some(reach) = reach(prop, scale) else {
                 return;
             };
-            if area.snap_surfaces.snaps(prop) {
+            if area.snap_surfaces().snaps(prop) {
                 let widest = resting.snapping.map_or(reach, |widest| widest.0.max(reach));
                 resting.snapping = Some(Meters(widest));
             }
@@ -46,18 +46,17 @@ impl Resting {
                 resting.strewn = Meters(resting.strewn.0.max(within));
             }
         };
-        for source in area.prop_sources.iter() {
-            match source {
-                LaidModule::Prop(placed) => stands(placed.prop, placed.scale, false),
-                LaidModule::Strewn(strewn) => {
-                    for prop in &strewn.scatter.props {
-                        stands(*prop, strewn.scatter.size.max, true);
-                    }
+        for (_, source) in area.parts.every::<PropSource>() {
+            if let Some(placed) = source.placed() {
+                stands(placed.prop, placed.scale, false);
+            }
+            if let Some(strewn) = source.strewn() {
+                for prop in &strewn.scatter.props {
+                    stands(*prop, strewn.scatter.size.max, true);
                 }
-                _ => {}
             }
         }
-        for grown in area.stands.grown() {
+        for grown in area.stands().grown() {
             for kind in &grown.stand.props {
                 stands(kind.prop, grown.stand.size.max, true);
             }
@@ -122,7 +121,7 @@ impl Resting {
 /// The ground under every prop of `area` whose foot stands on the ground in `changed`.
 fn lifted(area: &Area, changed: &[Rect<Meters>]) -> Vec<Rect<Meters>> {
     (changed.iter())
-        .flat_map(|stretch| area.snap_surfaces.standing_on(*stretch))
+        .flat_map(|stretch| area.snap_surfaces().standing_on(*stretch))
         .collect()
 }
 

@@ -4,20 +4,17 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use super::area_def::AreaDef;
-use super::budget::BudgetCounts;
 use super::sources::region_defs;
 use super::standing::{Area, StandingArea, UPRIGHT};
-use super::{
-    AreaLight, Flattened, LaidModule, PropDef, TerrainId, Weather, WeatherDef, laid, scenery,
-};
+use super::{AreaLight, Flattened, LaidModule, TerrainId, Weather, WeatherDef, laid};
 use crate::core::content::{Content, ContentProblem, FileHash, FileHashes};
 use crate::core::ground::{
     Air, GroundGrid, GroundSize, GroundValue, Groundwork, Groundworks, Heightfield, KeptGround,
     LiquidMap, LiquidSurface, MadeTerrains, PaintMap, RainMap, Relief, TileKey, TileVersion,
     WarmthMap, painted_over,
 };
-use crate::core::math::{Pos, Rect};
-use crate::core::units::{Degrees, MeterSize, Meters};
+use crate::core::math::Pos;
+use crate::core::units::{Degrees, Meters};
 use crate::core::work::OffFrame;
 use crate::systems::liquid::LiquidId;
 use crate::systems::region::{RegionDef, Regions};
@@ -258,44 +255,6 @@ impl<'a> AreaBefore<'a> {
         take_in(now, was, self.hashes(content));
     }
 
-    /// Has `area`, the area in `content`, start with what its terrains grew lately before,
-    /// wherever they grow it by the same: on ground that reads the same, as clear of what stands.
-    pub(super) fn lends_grown(&self, content: &Content, area: &Area) {
-        let was = self.area;
-        let alike = area.size == was.size
-            && area.made_terrains == was.made_terrains
-            && scenery::same_paths::<PropDef>(self.content, content)
-            && area.stands == was.stands;
-        if !alike {
-            return;
-        }
-        let apart = [
-            self.apart(content, &was.heights, &area.heights),
-            self.apart(content, &was.paint, &area.paint),
-            self.apart(content, &was.liquid, &area.liquid),
-            self.apart(content, &was.warmth, &area.warmth),
-            area.strew_clearing
-                .changes_from(&was.strew_clearing)
-                .collect(),
-        ];
-        let apart = apart.into_iter().flatten().map(scenery::as_wide_as_read);
-        let apart: Vec<Rect<Meters>> = apart.collect();
-        let ground = area.size.bounds();
-        (area.grown_lately).take_in(&was.grown_lately, ground, &apart);
-    }
-
-    /// The ground `now`, a ground of the area in `content`, reads otherwise than `was`, the same
-    /// ground before.
-    pub(super) fn apart<T: GroundValue>(
-        &self,
-        content: &Content,
-        was: &GroundGrid<T>,
-        now: &GroundGrid<T>,
-    ) -> Vec<Rect<Meters>> {
-        let hashes = self.hashes(content);
-        now.apart_from(was, |key| tile_alike(was, now, key, hashes))
-    }
-
     /// The hashes of the files of the content the area was before, and of `content`'s.
     pub(super) fn hashes<'b>(
         &'b self,
@@ -311,15 +270,6 @@ impl<'a> AreaBefore<'a> {
     /// Its regions, where they are written as `defs` are.
     pub(super) fn regions(&self, defs: &[&RegionDef]) -> Option<Arc<Regions>> {
         (region_defs(self.modules) == defs).then(|| self.area.regions.clone())
-    }
-
-    /// How many props and lights the blocks of the area held as the load before read it: as that
-    /// load counted them, or as the derived store keeps them from a load of the same files, so
-    /// a load that counted nothing (one to play, or of a folder vouched for) is still counted
-    /// from.
-    pub(super) fn counted(&self, path: &str) -> Option<Arc<BudgetCounts>> {
-        let counted = self.area.counted.clone();
-        counted.or_else(|| BudgetCounts::kept(self.content, path).map(Arc::new))
     }
 }
 

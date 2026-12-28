@@ -820,10 +820,13 @@ fn ground_beside(editor: &Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) {
     let (area, grounding) = (area.clone(), grounding.clone());
     editor
         .work
-        .spawn(&GROUNDING, async move {
-            area.work_out_missed();
-            grounding.store(false, Ordering::Release);
-        })
+        .spawn(
+            &GROUNDING,
+            off_frame(move |off| {
+                area.work_out_missed(off);
+                grounding.store(false, Ordering::Release);
+            }),
+        )
         .detach();
 }
 

@@ -11,7 +11,7 @@ use engine::core::ground::SAMPLES_PER_METER;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::MeterSize;
 use engine::core::units::{GROUND_ORIGIN, Meters, Storey, StoreyPos};
-use engine::core::work::wait_for;
+use engine::core::work::{OffFrame, wait_for};
 use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::storey::ReachEnd;
@@ -303,7 +303,7 @@ impl Tile {
             column,
             row,
             lies: wait_for(|off| Lies::of(content, area.whole(off), rect)),
-            grows: grown_on(content, area, rect),
+            grows: wait_for(|off| grown_on(content, (area, off), rect)),
             walks: walks_on(area, rect, draughts),
         }
     }
@@ -405,7 +405,8 @@ fn footsteps(content: &Content, on: AreaReads, at: &[Pos<Meters>], storey: Store
 }
 
 fn footprints(content: &Content, area: &Area, rect: Rect<Meters>) -> Shares {
-    let mut taken: Vec<(&str, String)> = (area.footprints_within(rect).iter())
+    let mut taken: Vec<(&str, String)> = area
+        .footprints_within(rect)
         .filter(|taken| Rect::from_points(taken.outline.iter().copied()).intersects(&rect))
         .map(|taken| {
             (
@@ -457,11 +458,11 @@ fn raised(area: &Area, rect: Rect<Meters>) -> u8 {
 }
 
 /// What the ground of `area` grows on `rect`, by the path of each prop.
-fn grown_on(content: &Content, area: &Area, rect: Rect<Meters>) -> Vec<Grown> {
+fn grown_on(content: &Content, (area, off): (&Area, &OffFrame), rect: Rect<Meters>) -> Vec<Grown> {
     let mut stands: BTreeMap<&str, Vec<Vec<u8>>> = BTreeMap::new();
     let path = |prop: PropId| prop.path(content);
     for chunk in SceneryChunk::within(area.size.bounds(), rect).iter() {
-        for grown in area.grown_in(chunk).iter() {
+        for grown in &area.grown_in(chunk, off).props {
             let placed = &grown.placed;
             if !rect.contains(placed.at) {
                 continue;

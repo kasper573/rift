@@ -289,8 +289,9 @@ fn an_edit_of_a_thing_is_beside_its_page_before_the_game_has_loaded_with_it() {
             })
         },
         &|editor| {
-            let mut built = asked(editor).picture.area.built.shapes();
-            built.any(|shape| shape.high.y - shape.low.y > 5.0)
+            let area = &asked(editor).picture.area;
+            area.built_shapes()
+                .any(|shape| shape.high.y - shape.low.y > 5.0)
         },
     );
     let as_big_as = |size: f32| {

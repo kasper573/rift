@@ -43,7 +43,7 @@ impl Streaming {
             shortfalls,
             stood,
             // What it stood from, which all else follows.
-            area: _,
+            area,
             // What grows on the ground as it is told.
             grown: _,
             // Handed to the world to draw as they come to be.
@@ -52,7 +52,6 @@ impl Streaming {
             grass: _,
             // Where the view and the work for it have got to.
             work: _,
-            planner: _,
             sight: _,
             seen: _,
             planning: _,
@@ -81,7 +80,7 @@ impl Streaming {
             format!("{shortfalls:?}"),
         ];
         told.extend(stood.told());
-        told.extend(instances.told(content));
+        told.extend(instances.told(content, area));
         told
     }
 }
@@ -94,7 +93,9 @@ impl Stood {
         [("light", lights), ("acting", acting)]
             .into_iter()
             .flat_map(|(what, stands)| {
-                (stands.into_iter()).map(move |(at, told)| format!("{what} {at}: {told}"))
+                stands
+                    .into_iter()
+                    .map(move |told| format!("{what}: {told}"))
             })
             .collect()
     }

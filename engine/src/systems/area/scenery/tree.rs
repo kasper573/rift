@@ -5,23 +5,25 @@
 //! children's, and a view stands a bounded number of nodes of a bounded number of props however
 //! much the land holds and however far it reaches.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BinaryHeap;
 
 use bevy::platform::collections::HashMap;
 
 use super::distance_to;
-use super::expand::{ChunkSpan, SceneryChunk, SourcesByChunk};
+use super::expand::{self, ChunkSpan, SceneryChunk};
 use super::plan::Seen;
 use crate::core::ground::{HeightReads, LaidGround, TileKey};
 use crate::core::math::{Pos, Rect, Size};
+use crate::core::parts::PartKey;
 use crate::core::render::camera::Lens;
 use crate::core::render::world::gpu::arena::ModelSize;
 use crate::core::render::world::lod::{self, GRAIN_PIXELS, SPLIT_SHARE};
 use crate::core::units::Meters;
+use crate::core::work::OffFrame;
 use crate::systems::area::prop::{PropId, SizeRange};
 use crate::systems::area::stand::{GrownProp, GrownStand, PaintBlock, StandsShown};
-use crate::systems::area::{Area, LaidModule, PropPlacement};
+use crate::systems::area::{Area, ModuleKey, PropPlacement, PropSource};
 
 /// A node of the tree over an area's ground: at level 0 a chunk, and at each level above the
 /// four nodes under it, by its place among the nodes of its level across and down from the
@@ -429,13 +431,12 @@ pub fn ranked_share_shown(extent: f64, least: f64, grows_to: impl Fn(f64) -> f64
     high
 }
 
-/// A prop standing in a node: the place among the area's prop sources of the module standing
-/// it, none for one a stand grows, the share it draws, which a view thins it by, and how
+/// A prop standing in a node: its source, none for one a stand grows, the share it draws, which a view thins it by, and how
 /// crowded it stands: how many props a square metre its source strews that show at least as
 /// large as it, which a node's count keeps it by (none for a prop placed by itself).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShownProp {
-    pub source: Option<u32>,
+    pub source: Option<PartKey<ModuleKey>>,
     pub placed: PropPlacement,
     pub share: f64,
     pub crowd: f64,
@@ -463,27 +464,20 @@ fn seed_of(share: f64, crowd: f64, at: Pos<Meters>) -> u32 {
 /// How an area's props stand as nodes hold them, their models as large as `extents` says.
 pub struct Crowds<'a> {
     area: &'a Area,
-    filed: &'a SourcesByChunk,
     extents: &'a HashMap<PropId, ModelSize>,
     /// How wide each of a stand's kinds is, in the order the area's stands are grown.
     stood: Vec<Vec<f64>>,
-    /// How wide each prop a source strews is, by the source's place among the sources, once
-    /// a prop of it is asked about.
-    strewn: Vec<OnceCell<Vec<f64>>>,
+    /// How wide each prop a source strews is, once a prop of it is asked about.
+    strewn: RefCell<HashMap<PartKey<ModuleKey>, Vec<f64>>>,
 }
 
 impl<'a> Crowds<'a> {
-    pub fn new(
-        area: &'a Area,
-        filed: &'a SourcesByChunk,
-        extents: &'a HashMap<PropId, ModelSize>,
-    ) -> Crowds<'a> {
+    pub fn new(area: &'a Area, extents: &'a HashMap<PropId, ModelSize>) -> Crowds<'a> {
         let extent_of = |prop: PropId| extents.get(&prop).map_or(0.0, |size| size.extent.0);
         Crowds {
             area,
-            filed,
             extents,
-            stood: (area.stands.grown().iter())
+            stood: (area.stands().grown().iter())
                 .map(|stand| {
                     stand
                         .stand
@@ -493,39 +487,37 @@ impl<'a> Crowds<'a> {
                         .collect()
                 })
                 .collect(),
-            strewn: (0..filed.sources()).map(|_| OnceCell::new()).collect(),
+            strewn: RefCell::default(),
         }
     }
 
-    /// The prop `placed` the module at `source` among the sources places or strews, which draws
-    /// its share from where it stands.
-    pub fn sourced(&self, source: u32, placed: PropPlacement) -> ShownProp {
+    /// The prop `placed` that `source` stands or strews, which draws its share from where it stands.
+    pub fn sourced(&self, source: PartKey<ModuleKey>, placed: PropPlacement) -> ShownProp {
         let share = share_at(placed.at);
-        let crowd = match self.filed.module(source) {
-            LaidModule::Strewn(strewn) => {
-                let mix = &strewn.scatter;
-                let extents = self.strewn[source as usize].get_or_init(|| {
-                    (mix.props.iter())
-                        .map(|&prop| self.extent_of(prop))
-                        .collect()
-                });
-                let shows = shown_as(&placed, share, self.extent_of(placed.prop));
-                f64::from(mix.per_square_meter) * strewn_shown(extents, mix.size, shows)
-            }
-            _ => 0.0,
-        };
+        let stands = self.area.parts.part::<PropSource>(source);
+        let crowd = stands.and_then(PropSource::strewn).map(|strewn| {
+            let mix = &strewn.scatter;
+            let mut strewn = self.strewn.borrow_mut();
+            let extents = strewn.entry(source).or_insert_with(|| {
+                (mix.props.iter())
+                    .map(|&prop| self.extent_of(prop))
+                    .collect()
+            });
+            let shows = shown_as(&placed, share, self.extent_of(placed.prop));
+            f64::from(mix.per_square_meter) * strewn_shown(extents, mix.size, shows)
+        });
         ShownProp {
             source: Some(source),
             placed,
             share,
-            crowd,
+            crowd: crowd.unwrap_or(0.0),
         }
     }
 
     /// How many props a square metre the stand of `grown` grows that show at least as large as it:
     /// what [`ShownProp::crowd`] rounds up.
     fn crowd_in_stand(&self, grown: &GrownProp) -> f64 {
-        let stand = &self.area.stands.grown()[grown.stand];
+        let stand = &self.area.stands().grown()[grown.stand];
         let extent = self.extent_of(grown.placed.prop);
         let shows = shown_as(&grown.placed, grown.share, extent);
         let grows_to = |share: f64| f64::from(stand.grows_to(share));
@@ -535,7 +527,7 @@ impl<'a> Crowds<'a> {
 
     /// A prop a stand grows, which draws the share of its site.
     pub fn grown(&self, grown: GrownProp) -> ShownProp {
-        let stand = &self.area.stands.grown()[grown.stand];
+        let stand = &self.area.stands().grown()[grown.stand];
         let shows = shown_as(
             &grown.placed,
             grown.share,
@@ -607,8 +599,7 @@ fn seed_at(at: Pos<Meters>) -> u32 {
 /// under it there does, however many sources strew the same ground.
 pub fn node_props(
     area: &Area,
-    filed: &SourcesByChunk,
-    laid: LaidGround<'_>,
+    (laid, off): (LaidGround<'_>, &OffFrame),
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
@@ -618,27 +609,35 @@ pub fn node_props(
         |props: &[PropId]| -> Vec<f64> { props.iter().map(|&prop| extent_of(prop)).collect() };
     let shows_as =
         |placed: &PropPlacement, share: f64| shown_as(placed, share, extent_of(placed.prop));
-    let crowds = Crowds::new(area, filed, extents);
+    let crowds = Crowds::new(area, extents);
     let spacing = node.ground_spacing();
     let span = node.chunks(ground);
-    let sourced = filed.shown_props_within(
-        &span,
-        spacing,
-        |module| match module {
-            LaidModule::Prop(_) => Some(thinning.least_placed()),
-            LaidModule::Strewn(strewn) => thinning.least(
+    let mut least: HashMap<PartKey<ModuleKey>, Option<f64>> = HashMap::default();
+    let mut least_of = |source: PartKey<ModuleKey>| {
+        *least.entry(source).or_insert_with(|| {
+            let stands = area.parts.part::<PropSource>(source)?;
+            let Some(strewn) = stands.strewn() else {
+                return Some(thinning.least_placed());
+            };
+            thinning.least(
                 f64::from(strewn.scatter.per_square_meter),
                 &extents_of(&strewn.scatter.props),
                 strewn.scatter.size,
-            ),
-            _ => None,
-        },
-        |placed| shows_as(placed, share_at(placed.at)),
-    );
+            )
+        })
+    };
+    let sourced: Vec<(PartKey<ModuleKey>, PropPlacement)> =
+        (expand::sourced_props_within(area, &span).into_iter())
+            .filter(|(source, _, placed)| {
+                least_of(*source)
+                    .is_some_and(|least| shows_as(placed, share_at(placed.at)) >= least)
+            })
+            .map(|(source, _, placed)| (source, placed.clone()))
+            .collect();
     let stands = NodeStands {
-        grown: area.stands.grown(),
+        grown: area.stands().grown(),
         least: area
-            .stands
+            .stands()
             .grown()
             .iter()
             .map(|_| OnceCell::new())
@@ -646,7 +645,7 @@ pub fn node_props(
         thinning,
         extents,
     };
-    let shows_some = area.stands.grown().iter().any(|grown| {
+    let shows_some = area.stands().grown().iter().any(|grown| {
         let largest = stands.largest_of(grown) * f64::from(grown.grows_to(0.0));
         lod::share_drawn(largest / thinning.grain) > 0.0
     });
@@ -657,9 +656,9 @@ pub fn node_props(
             (node.first_chunk(), node.chunks_across()),
             node.ground_level(),
         );
-        area.stands.props_shown_in(
-            &paint,
-            &area.strew_clearing,
+        area.stands().props_shown_in(
+            (&paint, (laid.heights.whole(off), laid.liquid.whole(off))),
+            area.strew_clearing(),
             (ground, node.bounds(ground)),
             spacing,
             &stands,

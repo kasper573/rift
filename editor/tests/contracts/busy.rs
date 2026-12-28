@@ -27,23 +27,27 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
         |editor, ()| editor.warn("Pondered"),
     );
     let mut frames = Frames::new(egui::vec2(1280.0, 800.0));
-    let mut frame = |editor: &mut Editor, events: Vec<egui::Event>| {
+    let frame = |frames: &mut Frames, editor: &mut Editor, events: Vec<egui::Event>| {
         let drawn = frames.run(events, |ui| editor::shell::show(editor, ui.ctx()));
         editor.poll_busy();
         drawn
     };
 
-    let at_once = frame(&mut editor, Vec::new());
-    let undoing = frame(&mut editor, support::key(Key::Z, Modifiers::COMMAND));
-    std::thread::sleep(SHOWN_AFTER);
+    let at_once = frame(&mut frames, &mut editor, Vec::new());
+    let undoing = frame(
+        &mut frames,
+        &mut editor,
+        support::key(Key::Z, Modifiers::COMMAND),
+    );
+    frames.pass(SHOWN_AFTER);
     // The work starts whenever a thread of its pool is free.
     telling.recv().expect("the work says what it does");
     // A dialog takes its first frame to size itself, unseen.
-    frame(&mut editor, Vec::new());
-    let lasting = frame(&mut editor, Vec::new());
+    frame(&mut frames, &mut editor, Vec::new());
+    let lasting = frame(&mut frames, &mut editor, Vec::new());
     finish.send(()).expect("the work waits");
     editor.finish_busy();
-    let done = frame(&mut editor, Vec::new());
+    let done = frame(&mut frames, &mut editor, Vec::new());
 
     assert!(
         !at_once.any(|text| text == "Pondering"),

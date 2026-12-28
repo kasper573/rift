@@ -6,13 +6,14 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bevy::platform::cell::SyncCell;
 use engine::core::work::{OffFrame, Work, WorkStep};
 use ui::egui::Context;
 
-use crate::app::Editor;
+use crate::app::{AwaitsGround, Editor};
+use crate::drops::{HeldFiles, HeldReading};
 use crate::pools::PooledWork;
 use crate::project::Project;
 
@@ -20,8 +21,8 @@ use crate::project::Project;
 #[derive(Default)]
 pub struct Busy {
     steps: VecDeque<Step>,
-    /// Since when the editor has been waiting without a break.
-    since: Option<Instant>,
+    /// The interface's time as it first drew the editor waiting, without a break since.
+    since: Option<Duration>,
 }
 
 /// How far a step's work has come, as its work tells it.
@@ -78,7 +79,6 @@ impl Busy {
     }
 
     fn push(&mut self, step: Step) {
-        self.since.get_or_insert_with(Instant::now);
         self.steps.push_back(step);
     }
 }
@@ -208,28 +208,38 @@ impl Editor {
     /// Waits out every step the editor waits on, blocking: for what must hold before going on,
     /// such as a test's next step.
     pub fn finish_busy(&mut self) {
-        self.finish_held();
-        self.finish_ground();
-        while self.busy.is_busy() {
+        self.held = self.held.take().map(|held| HeldFiles {
+            paths: held.paths.clone(),
+            on_a_body: held.on_a_body,
+            reading: HeldReading::Read(held.finished()),
+        });
+        loop {
+            while let Some(AwaitsGround { reading, act }) = self.awaiting_ground.pop_front() {
+                reading.wait();
+                act(self);
+            }
+            if !self.busy.is_busy() {
+                return;
+            }
             if let Some(step) = self.busy.steps.front_mut() {
                 (step.wait.get()).block(&self.work, &step.progress, &mut self.project);
             }
             self.tell_of_load();
             self.poll_busy();
-            self.finish_ground();
         }
     }
 }
 
 /// Lays the busy veil over the interface while the editor waits: it takes every input, and once
 /// the wait outlasts [`SHOWN_AFTER`], says what the editor waits on.
-pub(crate) fn show(editor: &Editor, ctx: &Context) {
-    let (Some(since), Some(step)) = (editor.busy.since, editor.busy.steps.front()) else {
+pub(crate) fn show(editor: &mut Editor, ctx: &Context) {
+    let Some(step) = editor.busy.steps.front() else {
         return;
     };
+    let now = Duration::from_secs_f64(ctx.input(|input| input.time));
+    let since = *editor.busy.since.get_or_insert(now);
     ctx.request_repaint();
-    let waited = since.elapsed();
-    let shown = (waited >= SHOWN_AFTER).then(|| {
+    let shown = (now.saturating_sub(since) >= SHOWN_AFTER).then(|| {
         let (line, fraction) = step.progress.line();
         ui::dialog::Waiting {
             title: &step.label,

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
@@ -13,19 +13,17 @@ use crate::core::content::gltf::{self, GltfInfo, MeshBounds, Triangle};
 use crate::core::content::{
     AssetKind, Bundle, Content, ContentFile, ContentId, ContentProblem, DATA_PART, ErrorPlace,
     FileShape, FileSize, FileWriter, Loading, ModelRef, PartSpec, Parts, RowCheck, SchemaMark,
-    fields_file, pieces_of, serial, without_extension,
+    fields_file, serial, without_extension,
 };
 use crate::core::geometry::{Capsule, corners, inside_outline};
-use crate::core::ground::{HeightReads, Heightfield, LiquidReads, LiquidSurface};
-use crate::core::math::{Offset, Pos, Rect, Rgb, Rng, Size, smoothstep};
+use crate::core::math::{Offset, Pos, Rect, Rgb, Rng, smoothstep};
 use crate::core::render::world::gpu::arena::ColorVariety;
 use crate::core::script::behaviour::behaving;
 use crate::core::script::{Behaving, Bind, Facts, OwnerRow, ScriptSite, Vocabulary, owner_label};
-use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters, Seconds};
 use crate::core::vfx::VfxPlay;
-use crate::core::work::wait_for;
 use crate::systems::area::automatic::{SKIP_REACH, nearest_pieces};
+use crate::systems::area::cleared::{GrownOn, StrewClearing};
 use crate::systems::area::lighting::{self, PointLightDef};
 use crate::systems::area::material::MaterialId;
 use crate::systems::area::script::OBJECT_RUNNER;
@@ -1023,51 +1021,20 @@ impl Strewn {
         f64::from(self.scatter.per_square_meter)
     }
 
-    /// The props the patch strews, the same for the same seed on every machine, but for those
-    /// `clearing` leaves out: each is drawn all the same, so leaving one out moves no other.
+    /// The props the patch strews on the ground of `on`, the same for the same seed on every machine,
+    /// but for those `clearing` leaves out: each is drawn all the same, so leaving one out moves no
+    /// other.
     pub fn expand<'a>(
         &'a self,
+        content: &'a Content,
         clearing: &'a StrewClearing,
-    ) -> impl Iterator<Item = PropPlacement> + 'a {
-        let wades = Wades::new(self.scatter.wading, self.scatter.seed);
-        self.drawn()
-            .filter(move |placed| clearing.lets_grow(placed, &wades))
-    }
-
-    /// The props of [`Strewn::expand`] that `shows` takes: by the liquid and the ground read no
-    /// finer than `spacing`, or at their finest with none. A prop is asked about its ground only
-    /// once `shows` takes it, so a view from far off, which takes few, reads little.
-    pub fn expand_shown<'a>(
-        &'a self,
-        clearing: &'a StrewClearing,
-        spacing: Option<Meters>,
-        shows: impl Fn(&PropPlacement) -> bool + 'a,
+        on: GrownOn<'a>,
     ) -> impl Iterator<Item = PropPlacement> + 'a {
         let wades = Wades::new(self.scatter.wading, self.scatter.seed);
         self.drawn().filter(move |placed| {
-            shows(placed)
-                && match spacing {
-                    Some(spacing) => clearing.lets_grow_from_afar(placed, &wades, spacing),
-                    None => clearing.lets_grow(placed, &wades),
-                }
+            let footprint = &placed.prop.get(content).footprint;
+            clearing.lets_grow(on, (placed, footprint), &wades)
         })
-    }
-
-    /// Where the patch strews otherwise by `now` than by `before`, among the props it draws
-    /// `within`: each that one lets grow and the other doesn't, and whether it grows now.
-    pub fn grows_otherwise<'a>(
-        &'a self,
-        within: impl Fn(Pos<Meters>) -> bool + 'a,
-        now: &'a StrewClearing,
-        before: &'a StrewClearing,
-    ) -> impl Iterator<Item = (Pos<Meters>, bool)> + 'a {
-        let wades = Wades::new(self.scatter.wading, self.scatter.seed);
-        self.drawn()
-            .filter(move |placed| within(placed.at))
-            .filter_map(move |placed| {
-                let grows = now.lets_grow(&placed, &wades);
-                (grows != before.lets_grow(&placed, &wades)).then_some((placed.at, grows))
-            })
     }
 
     /// Every prop the patch draws, those the ground kept clear leaves out among them: drawn
@@ -1104,178 +1071,6 @@ impl Strewn {
                 rise: Meters::default(),
             })
         })
-    }
-}
-
-/// The ground an area's placed props and its objects stand on, which its strewn patches and its
-/// terrains' stands strew nothing on: a strewn prop is left out where it would stand, or its own
-/// footprint reach, within theirs.
-#[derive(Clone)]
-pub struct StrewClearing {
-    taken: Vec<Vec<Pos<Meters>>>,
-    index: SpatialIndex,
-    strewn: HashMap<PropId, Footprint>,
-    ground: Option<(Heightfield, LiquidSurface)>,
-    /// Where a prop the ground grows is left out, each just where it would stand.
-    left_out: Vec<Pos<Meters>>,
-}
-
-impl StrewClearing {
-    /// What it clears, told in an order of its own whatever ids its props go by.
-    pub(super) fn told(&self) -> String {
-        let StrewClearing {
-            taken,
-            index: _,
-            strewn,
-            // The area's own.
-            ground: _,
-            left_out,
-        } = self;
-        format!("{taken:?} {:?} {left_out:?}", pieces_of(strewn))
-    }
-}
-
-impl Default for StrewClearing {
-    fn default() -> StrewClearing {
-        StrewClearing {
-            taken: Vec::new(),
-            index: SpatialIndex::new(FOOTPRINT_CELL),
-            strewn: HashMap::new(),
-            ground: None,
-            left_out: Vec::new(),
-        }
-    }
-}
-
-impl StrewClearing {
-    /// The ground `placed` takes, and the outlines `laid` on it besides, clear of the props
-    /// `strewn`, over a patch or grown by a stand, over `heights` under `liquid`, where only what
-    /// wades grows.
-    pub fn of<'a>(
-        content: &Content,
-        placed: impl IntoIterator<Item = &'a PropPlacement>,
-        strewn: impl IntoIterator<Item = PropId>,
-        (heights, liquid): (HeightReads<'_>, LiquidReads<'_>),
-        laid: Vec<Vec<Pos<Meters>>>,
-    ) -> StrewClearing {
-        let taken: Vec<Vec<Pos<Meters>>> = placed
-            .into_iter()
-            .flat_map(|placed| {
-                let def = placed.prop.get(content);
-                def.footprint.outlines(placed.at, placed.yaw, placed.scale)
-            })
-            .chain(laid)
-            .collect();
-        let mut index = SpatialIndex::new(FOOTPRINT_CELL);
-        index.refile(
-            taken
-                .iter()
-                .map(|outline| Rect::from_points(outline.iter().copied())),
-        );
-        let strewn = strewn
-            .into_iter()
-            .map(|prop| (prop, prop.get(content).footprint.clone()))
-            .collect();
-        StrewClearing {
-            taken,
-            index,
-            strewn,
-            ground: (!liquid.grid().is_dry())
-                .then(|| (heights.grid().clone(), liquid.grid().clone())),
-            left_out: Vec::new(),
-        }
-    }
-
-    /// Leaves out the prop the ground grows standing just at each of `left_out`.
-    pub fn leave_out(&mut self, left_out: Vec<Pos<Meters>>) {
-        self.left_out = left_out;
-    }
-
-    /// Whether a prop strewn at `placed` grows there: clear of the ground taken, and where liquid
-    /// lies over the ground, only as `wades` lets it.
-    pub fn lets_grow(&self, placed: &PropPlacement, wades: &Wades) -> bool {
-        let depth = self.depth_at(|heights, liquid| {
-            let surface = liquid.surface_over(heights, placed.at)?;
-            Some(Meters(surface.0 - heights.height_at(placed.at).0))
-        });
-        wades.grows(placed.at, depth) && self.keeps_clear(placed)
-    }
-
-    /// [`StrewClearing::lets_grow`] by the liquid and the ground read no finer than `spacing`,
-    /// making no finer tile of either.
-    pub fn lets_grow_from_afar(
-        &self,
-        placed: &PropPlacement,
-        wades: &Wades,
-        spacing: Meters,
-    ) -> bool {
-        let depth = self.depth_at(|heights, liquid| {
-            let surface = liquid.surface_over_spacing(heights, placed.at, spacing)?;
-            Some(Meters(
-                surface.0 - heights.height_at_spacing(placed.at, spacing).0,
-            ))
-        });
-        wades.grows(placed.at, depth) && self.keeps_clear(placed)
-    }
-
-    /// How deep the liquid stands where something grows, as `read` reads it: whole, since what
-    /// grows is worked out once and kept, whoever first asks for it.
-    fn depth_at(
-        &self,
-        read: impl FnOnce(HeightReads<'_>, LiquidReads<'_>) -> Option<Meters>,
-    ) -> Option<Meters> {
-        let (heights, liquid) = self.ground.as_ref()?;
-        wait_for(|off| read(heights.whole(off), liquid.whole(off)))
-    }
-
-    /// The footprint of `prop`, where patches or stands strew it.
-    pub fn strewn_footprint(&self, prop: PropId) -> Option<&Footprint> {
-        self.strewn.get(&prop)
-    }
-
-    /// Whether a prop strewn at `placed` keeps clear of the ground taken: neither where
-    /// it stands nor any of its own footprint lies within it.
-    pub fn keeps_clear(&self, placed: &PropPlacement) -> bool {
-        if self.left_out.contains(&placed.at) {
-            return false;
-        }
-        let own = self
-            .strewn
-            .get(&placed.prop)
-            .map_or_else(Vec::new, |footprint| {
-                footprint.outlines(placed.at, placed.yaw, placed.scale)
-            });
-        let reach = Rect::from_points(own.iter().flatten().copied().chain([placed.at]));
-        self.index.within(reach).all(|taken| {
-            let taken = &self.taken[taken];
-            !inside_outline(taken, placed.at) && own.iter().all(|part| !outlines_meet(part, taken))
-        })
-    }
-
-    /// Where the ground taken differs from `before`'s: each outline one holds and the other
-    /// doesn't, by the box around it.
-    pub fn changes_from<'a>(
-        &'a self,
-        before: &'a StrewClearing,
-    ) -> impl Iterator<Item = Rect<Meters>> + 'a {
-        let around = |outline: &[Pos<Meters>]| Rect::from_points(outline.iter().copied());
-        let only_in = move |one: &'a StrewClearing, other: &'a StrewClearing| {
-            one.taken
-                .iter()
-                .map(move |outline| (outline, around(outline)))
-                .filter(|(outline, ground)| {
-                    let mut near = other.index.within(*ground);
-                    !near.any(|index| other.taken[index] == **outline)
-                })
-                .map(|(_, ground)| ground)
-        };
-        let left_out = (self.left_out.iter())
-            .filter(|at| !before.left_out.contains(at))
-            .chain((before.left_out.iter()).filter(|at| !self.left_out.contains(at)))
-            .map(|at| Rect::new(*at, Size::zero()));
-        only_in(before, self)
-            .chain(only_in(self, before))
-            .chain(left_out)
     }
 }
 
@@ -1419,7 +1214,7 @@ fn is_simple(points: &[Pos<Meters>]) -> bool {
 
 /// Whether two outlines share any ground: a corner of one lies within the other, or their edges
 /// cross.
-fn outlines_meet(a: &[Pos<Meters>], b: &[Pos<Meters>]) -> bool {
+pub(super) fn outlines_meet(a: &[Pos<Meters>], b: &[Pos<Meters>]) -> bool {
     a.iter().any(|&corner| inside_outline(b, corner))
         || b.iter().any(|&corner| inside_outline(a, corner))
         || edges(a).any(|(p1, p2)| edges(b).any(|(q1, q2)| segments_cross(p1, p2, q1, q2)))

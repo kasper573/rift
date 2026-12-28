@@ -154,8 +154,7 @@ fn a_wide_node_of_props_costs_the_same_however_large_its_area_and_far_out_the_no
         let before = held();
         let props = tree::node_props(
             forest,
-            &forest.sources_by_chunk,
-            forest.laid(),
+            (forest.laid(), testkit::off()),
             (ground, node),
             &extents,
             Thinning::of(NODE_LEVEL, Lens::new(1080.0, Degrees(60.0)), MOST),

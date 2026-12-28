@@ -6,9 +6,9 @@ use super::enlivened::Enlivens;
 use super::group::Flattened;
 use super::scenery::expand::SceneryChunk;
 use super::soundscape::SoundingProp;
-use super::stood_things::{StoodObject, TakenGround};
+use super::stood_things::{ActingProp, PropSource, StoodLight, StoodObject, TakenGround};
 use super::{Area, AreaDef, Areas, UnderLaid, standing};
-use crate::core::content::{BuiltOfRows, Content, pieces_of};
+use crate::core::content::{BuiltOfRows, Content};
 use crate::core::math::{Pos, Rect};
 use crate::core::units::{MeterSize, Meters};
 use crate::core::work::wait_for;
@@ -76,29 +76,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         weather,
         air,
         regions,
-        // Told by what they grow.
-        stands: _,
-        // What was grown lately, of what is told as grown.
-        grown_lately: _,
-        strew_clearing,
-        snap_surfaces,
-        prop_kinds,
-        prop_sources,
-        prop_brought_by,
-        prop_housing,
-        // `prop_sources` and what clears them, found by where they stand.
-        sources_by_chunk: _,
-        built,
-        // Counted by a thorough load alone, for the one after it.
-        counted: _,
-        prop_origins,
-        lights,
-        lit_by,
-        light_origins,
         automatic,
-        door_leaves,
-        acting,
-        acting_origins,
         underfoot,
         wading,
         afoot,
@@ -110,7 +88,6 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         laid_blocks,
         laid_faults,
         liquids_act,
-        carvings,
         // Where each of `laid_blocks` is found.
         laid_block_index: _,
         // Told by where they let a body walk.
@@ -118,6 +95,9 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         walk_cap,
         // Told by what they bring: a key is only for as long as its scene is held.
         modules: _,
+        origins: _,
+        // What a read at hand has yet to be given.
+        grown_missed: _,
         parts,
     } = area;
     let bounds: Rect<Meters> = size.bounds();
@@ -161,7 +141,23 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
             .collect()
     });
     let grown: Vec<_> = SceneryChunk::all(bounds)
-        .map(|chunk| area.grown_in(chunk).to_vec())
+        .map(|chunk| wait_for(|off| area.grown_in(chunk, off)))
+        .collect();
+    let grown: Vec<_> = grown.iter().map(|grown| &grown.props).collect();
+    let sources: Vec<_> = (parts.every::<PropSource>().iter())
+        .map(|(by, source)| {
+            let node = area.origin_of(by.node);
+            (
+                area.place_of(by.node),
+                by.nth,
+                node,
+                source.told(),
+                area.openings_in(*by),
+            )
+        })
+        .collect();
+    let strewn: Vec<_> = (area.strewn_within(bounds))
+        .map(|(by, placed)| (area.place_of(by), placed))
         .collect();
     let footprints: Vec<_> = (parts.every::<TakenGround>().iter())
         .map(|(_, taken)| &taken.0)
@@ -178,9 +174,20 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
     let sounding: Vec<_> = (parts.every::<SoundingProp>().iter())
         .map(|(_, sounding)| &sounding.placed)
         .collect();
+    let lights: Vec<_> = (parts.every::<StoodLight>().iter())
+        .map(|(by, light)| (area.place_of(by.node), &light.light))
+        .collect();
+    let acting: Vec<_> = (parts.every::<ActingProp>().iter())
+        .map(|(by, acting)| (area.place_of(by.node), &acting.0))
+        .collect();
+    let built: Vec<_> = area.pieces().collect();
     let steps = (underfoot, wading, deck_steps);
     // The area holds them by their ids, which each load hands out as it reads.
-    let mut props: Vec<_> = prop_kinds.iter().map(|kind| format!("{kind:?}")).collect();
+    let mut props: Vec<_> = area
+        .prop_kinds()
+        .iter()
+        .map(|kind| format!("{kind:?}"))
+        .collect();
     props.sort();
     vec![
         ("size", format!("{size:?}")),
@@ -201,26 +208,20 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         ("fogs", format!("{fogs:?}")),
         ("sounds", format!("{sounds:?}")),
         ("stood", format!("{objects:?}")),
-        ("clearing", strew_clearing.told()),
-        ("rested on", snap_surfaces.told()),
+        ("clearing", area.strew_clearing().told()),
+        ("rested on", area.snap_surfaces().told()),
         ("props", format!("{props:?}")),
-        ("prop sources", written(&**prop_sources)),
-        (
-            "brought by",
-            format!("{prop_brought_by:?} {prop_origins:?}"),
-        ),
-        ("housing", format!("{prop_housing:?}")),
+        ("prop sources", format!("{sources:?}")),
+        ("strewn", format!("{strewn:?}")),
         ("built", format!("{built:?}")),
-        ("lights", format!("{lights:?} {lit_by:?} {light_origins:?}")),
+        ("lights", format!("{lights:?}")),
         ("automatic", format!("{automatic:?}")),
         ("sounding", format!("{sounding:?}")),
-        ("doors", format!("{:?}", pieces_of(door_leaves.iter()))),
-        ("acting", format!("{acting:?} {acting_origins:?}")),
+        ("acting", format!("{acting:?}")),
         ("stood on", format!("{stood_on:?}")),
         ("storeys", format!("{storeys:?}")),
         ("blocks", format!("{laid_blocks:?}")),
         ("faults", format!("{laid_faults:?}")),
-        ("carvings", format!("{carvings:?}")),
         (
             "footprints",
             format!("{footprints:?} {:?}", area.strewn_reach()),

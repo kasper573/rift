@@ -21,9 +21,9 @@ use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::soundscape::SoundOver;
 use engine::systems::area::storey::AreaClimbKind;
 use engine::systems::area::{
-    self, Area, AreaBuilding, AreaClimb, AreaDef, AreaId, Flattened, LaidModule, LaidSoundscape,
-    ObjectDef, ObjectShape, PointLightDef, PropPlacement, PropSource, Resident, SnapSurfaces,
-    SoundingProp, StoodLight, StoodObject,
+    self, ActingProp, Area, AreaBuilding, AreaClimb, AreaDef, AreaId, Flattened, LaidModule,
+    LaidSoundscape, ObjectDef, ObjectShape, PointLightDef, PropPlacement, PropSource, Resident,
+    SnapSurfaces, SoundingProp, StoodLight, StoodObject, StrewnProp,
 };
 use engine::systems::population::LivedGround;
 use engine::systems::region::Regions;
@@ -505,7 +505,9 @@ impl Laid {
                     })
                     .collect::<Vec<_>>(),
             )?,
-            acting: counted(area.acting.iter().map(|prop| called(content, prop))),
+            acting: counted(
+                (area.parts.every::<ActingProp>().iter()).map(|(_, prop)| called(content, &prop.0)),
+            ),
             sounding: counted(
                 (area.parts.every::<SoundingProp>().iter())
                     .map(|(_, prop)| called(content, &prop.placed)),
@@ -759,13 +761,14 @@ fn standing_props(
             };
             standing.push((prop.clone(), brought));
         }
-        if let Some(strewn) = source.strewn() {
-            standing.extend(strewn.expand(&area.strew_clearing).map(|prop| {
+        if source.strewn().is_some() {
+            let strewn = area.parts.brought::<StrewnProp>(by.node).iter();
+            standing.extend(strewn.map(|StrewnProp(prop)| {
                 let brought = Brought {
                     node: node.clone(),
                     ..Brought::default()
                 };
-                (prop, brought)
+                (prop.clone(), brought)
             }));
         }
     }
@@ -775,7 +778,7 @@ fn standing_props(
 }
 
 fn pieces_of(content: &Content, area: &Area) -> Vec<(String, Piece)> {
-    let pieces: Vec<_> = area.built.stood().map(|(_, piece)| piece).collect();
+    let pieces: Vec<_> = area.pieces().collect();
     pieces
         .into_par_iter()
         .map(|piece| {
@@ -1161,7 +1164,7 @@ fn stood(content: &Content, id: AreaId, area: &Area) -> io::Result<Vec<Pos<Meter
         .chain(lights.map(|(_, lit)| lit.light.at))
         .chain(area::objects(placed).map(|(_, object)| object.shape.center()))
         .chain(residents)
-        .chain(area.built.stood().map(|(_, piece)| piece.at))
+        .chain(area.pieces().map(|piece| piece.at))
         .chain(laid.flat_map(|outline| along(outline)))
         .collect())
 }

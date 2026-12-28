@@ -504,16 +504,16 @@ pub struct Editor {
     /// The files another program holds over the window, where they need reading.
     pub(crate) held: Option<crate::drops::HeldFiles>,
     /// The acts that wait for the ground they read, in order.
-    awaiting_ground: VecDeque<AwaitsGround>,
+    pub(crate) awaiting_ground: VecDeque<AwaitsGround>,
     pub quit: bool,
 }
 
 static READING_GROUND: WorkKind = WorkKind::new("Reading the ground", WorkStep::Loading);
 
 /// An act that writes what it reads of a ground, once that is read whole.
-struct AwaitsGround {
-    reading: WorkTask<()>,
-    act: Box<dyn FnOnce(&mut Editor) + Send + Sync>,
+pub(crate) struct AwaitsGround {
+    pub reading: WorkTask<()>,
+    pub act: Box<dyn FnOnce(&mut Editor) + Send + Sync>,
 }
 
 /// What the page in front says of itself at its foot while it is worked on.
@@ -1194,14 +1194,6 @@ impl Editor {
             (self.awaiting_ground).pop_front_if(|first| first.reading.is_finished())
         {
             (awaits.act)(self);
-        }
-    }
-
-    /// Does every act that awaits the ground it reads, waiting for each read.
-    pub(crate) fn finish_ground(&mut self) {
-        while let Some(AwaitsGround { reading, act }) = self.awaiting_ground.pop_front() {
-            reading.wait();
-            act(self);
         }
     }
 

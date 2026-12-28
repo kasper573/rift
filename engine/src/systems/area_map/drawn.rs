@@ -15,6 +15,7 @@ use super::survey::{PropPlans, Survey};
 use crate::core::content::Content;
 use crate::core::derived::{self, DerivedKey};
 use crate::core::render::world::gpu::impostor::PlanFromAbove;
+use crate::core::work::OffFrame;
 use crate::systems::area::scenery::{PropKindAsked, PropKinds};
 use crate::systems::area::{self, AreaId, PropId, StoodObject};
 
@@ -93,7 +94,11 @@ impl Planning {
 /// The picture of `tile` as `survey` draws it: as the derived store keeps it under the square's
 /// key, or drawn and kept there unless the survey is provisional; and whether it is the picture
 /// the whole survey draws. None where its ground doesn't read.
-pub(super) fn picture(survey: &Survey, tile: super::pictures::MapTile) -> Option<(Pixels, bool)> {
+pub(super) fn picture(
+    survey: &Survey,
+    tile: super::pictures::MapTile,
+    off: &OffFrame,
+) -> Option<(Pixels, bool)> {
     let key = survey.key(tile);
     let kept = DerivedKey::of(KIND, [key.0.as_bytes()]);
     let store = derived::store();
@@ -104,7 +109,7 @@ pub(super) fn picture(survey: &Survey, tile: super::pictures::MapTile) -> Option
         return Some((pixels, true));
     }
     let pixels = survey
-        .draw(tile)
+        .draw(tile, off)
         .inspect_err(|problem| warn!("Couldn't draw the map's square {tile:?}: {problem}"))
         .ok()?;
     let whole = !survey.provisional();
@@ -117,7 +122,7 @@ pub(super) fn picture(survey: &Survey, tile: super::pictures::MapTile) -> Option
 /// Sees that the derived store keeps the picture of `tile` as `survey` draws it, drawing it where
 /// it doesn't yet, so whoever shows the square later reads it. Whether it is kept: not where it
 /// doesn't draw, nor in a program that keeps no store.
-pub(super) fn keep(survey: &Survey, tile: super::pictures::MapTile) -> bool {
+pub(super) fn keep(survey: &Survey, tile: super::pictures::MapTile, off: &OffFrame) -> bool {
     let Some(store) = derived::store() else {
         return false;
     };
@@ -125,7 +130,7 @@ pub(super) fn keep(survey: &Survey, tile: super::pictures::MapTile) -> bool {
     if store.read(&kept).is_some() {
         return true;
     }
-    match survey.draw(tile) {
+    match survey.draw(tile, off) {
         Ok(pixels) => {
             store.write(&kept, &encode(&pixels));
             true

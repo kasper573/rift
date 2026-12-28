@@ -14,7 +14,7 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
 use super::prop::PropId;
-use super::scenery::expand::SceneryChunk;
+use super::scenery::expand::{ChunkSpan, SceneryChunk, sourced_props_within};
 use super::soundscape;
 use super::weather::{Courses, FallSound, ServerSky, ThunderHeard};
 use super::{Area, AreaId, Rainfall, SnapSurfaces, Snowfall, Weather, WeatherRegion};
@@ -626,7 +626,7 @@ impl Shelters {
                 ))
             })
             .collect();
-        let grown = area.stands.grown().iter();
+        let grown = area.stands().grown().iter();
         let largest = grown
             .map(|grown| grown.stand.size.max)
             .fold(area.largest_scale(), f32::max);
@@ -687,17 +687,10 @@ impl Shelters {
             return found;
         }
         let area = &self.area;
-        let standing = area
-            .sources_by_chunk
-            .sourced_props_in(chunk)
-            .into_iter()
-            .map(|(_, placed)| placed)
-            .chain(
-                area.grown_in(chunk)
-                    .iter()
-                    .map(|grown| grown.placed.clone())
-                    .collect::<Vec<_>>(),
-            );
+        let sourced = sourced_props_within(area, &ChunkSpan::of(chunk)).into_iter();
+        let grown = area.grown_in(chunk, off);
+        let grown = grown.props.iter().map(|grown| &grown.placed);
+        let standing = sourced.map(|(_, _, placed)| placed).chain(grown);
         let on = area.whole(off);
         let found: Arc<[Sheltering]> = standing
             .filter_map(|placed| {
@@ -706,7 +699,7 @@ impl Shelters {
                     stance: area
                         .parts
                         .field::<SnapSurfaces>()
-                        .stand((on.heights, on.liquid), &placed),
+                        .stand((on.heights, on.liquid), placed),
                     low: model.low,
                     high: model.high,
                     top: model.top.clone(),

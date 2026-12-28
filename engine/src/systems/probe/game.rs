@@ -18,6 +18,7 @@ use crate::systems::GameSettings;
 use crate::systems::actor::stance::{self, StanceId};
 use crate::systems::actor::{BodyDef, BodyId};
 use crate::systems::area::Place;
+use crate::systems::area::scenery::expand::SceneryChunk;
 use crate::systems::area::terrain::TerrainId;
 use crate::systems::area::{
     self, AreaDef, AreaId, AreaReads, LaidModule, PropId, PropPlacement, SnapSurfaces, StoodLight,
@@ -805,12 +806,10 @@ fn standing(
         return None;
     }
     let area = area::load(content, id);
-    let grown = area.stands.props_within(
-        area.laid(),
-        &area.strew_clearing,
-        area.size.bounds(),
-        within,
-    );
+    let chunks = SceneryChunk::within(area.size.bounds(), within).into_iter();
+    let grown: Vec<_> = chunks.map(|chunk| area.grown_in(chunk, off)).collect();
+    let grown = grown.iter().flat_map(|grown| &grown.props);
+    let grown = grown.map(|grown| grown.placed.clone());
     let standing = area
         .props_within(within)
         .into_iter()

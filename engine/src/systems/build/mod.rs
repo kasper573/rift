@@ -27,7 +27,6 @@ pub mod laid;
 mod look;
 pub mod mesh;
 mod outline;
-pub mod pieces;
 mod pointed;
 mod roof;
 mod rooms;
@@ -47,7 +46,6 @@ pub use floor::Floor;
 pub use laid::{LaidFault, LaidOn, LaidProp, LaidShape, LaidWork};
 pub use look::{FacedWall, FloorLook, PostsLook, StepsLook, WallLook};
 pub use mesh::{BuiltModel, BuiltPart};
-pub use pieces::BuiltPieces;
 pub use pointed::{BuildingPart, TurnedBox, part_pointed_at};
 pub use run::{WallGap, WallRun};
 pub use stood::{

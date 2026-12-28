@@ -72,6 +72,20 @@ impl Area {
         Some(place.ok()? as u32)
     }
 
+    /// The path of the node in the area's scene that is `module` or brings it.
+    pub fn origin_of(&self, module: ModuleKey) -> Option<&str> {
+        let origin = self.origins.get(self.place_of(module)? as usize)?;
+        Some(origin)
+    }
+
+    /// The modules that are or are brought by a node at a path `at` takes.
+    pub fn written_at(&self, at: impl Fn(&str) -> bool) -> impl Iterator<Item = ModuleKey> {
+        let written = self.modules.iter().zip(&self.origins);
+        written
+            .filter(move |(_, origin)| at(origin))
+            .map(|(module, _)| *module)
+    }
+
     fn enlivened_by(&self, module: u32) -> Option<&Enlivens> {
         let module = self.modules.get(module as usize)?;
         self.parts.brought::<Enlivens>(*module).first()

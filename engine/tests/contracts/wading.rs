@@ -1,7 +1,7 @@
 use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::Rng;
 use engine::core::units::Meters;
-use engine::systems::area::{self, AreaDef, LaidModule, PropPlacement};
+use engine::systems::area::{self, AreaDef, PropPlacement, PropSource, StrewnProp};
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, path, round_footprint};
 
@@ -78,19 +78,16 @@ fn only_plants_that_wade_grow_in_liquid_in_clumps_that_thin_as_it_deepens() {
         .by_path::<AreaDef>(&path("area", "shore"))
         .expect("the shore loads");
     let shore = area::load(&content, id);
-    let scatters: Vec<_> = area::placed(&content, id)
-        .iter()
-        .filter_map(|placed| match &placed.module {
-            LaidModule::Strewn(scatter) => Some(scatter),
-            _ => None,
-        })
+    let scatters: Vec<_> = (shore.parts.every::<PropSource>().into_iter())
+        .filter(|(_, source)| source.strewn().is_some())
+        .map(|(by, _)| shore.parts.brought::<StrewnProp>(by.node))
         .collect();
     let strewn: Vec<Vec<PropPlacement>> = scatters
         .chunks(each)
         .map(|strew| {
             strew
                 .iter()
-                .flat_map(|scatter| scatter.expand(&shore.strew_clearing))
+                .flat_map(|strewn| strewn.iter().map(|StrewnProp(placed)| placed.clone()))
                 .collect()
         })
         .collect();

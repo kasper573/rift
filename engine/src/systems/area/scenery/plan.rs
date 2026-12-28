@@ -6,18 +6,16 @@
 //! its bearing says so, and is planned for that side alone.
 
 use std::f64::consts::{PI, TAU};
-use std::sync::Arc;
 
 use bevy::math::DVec3;
 use bevy::platform::collections::HashSet;
 
-use super::distance_to;
+use super::{AreaPart, distance_to};
 use crate::core::ground::HeightReads;
-use crate::core::math::{Pos, Rect};
+use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::camera::{CameraFraming, Lens};
-use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Meters, Radians};
-use crate::systems::area::Area;
+use crate::systems::area::{ActingProp, Area, StoodLight};
 
 /// Where a view may look from, as the scenery stands for it: the ground it looks at, how far
 /// around that ground the covers, props and lights stand, how far off it the far field's props
@@ -160,6 +158,12 @@ impl Sight {
         }
     }
 
+    /// The ground all that stands by itself for this sight lies on.
+    pub(super) fn kept(&self) -> Rect<Meters> {
+        let reach = self.reach.0 * KEEP_SHARE;
+        Rect::new(self.at, Size::zero()).inflate(reach, reach)
+    }
+
     /// Whether what stands by itself at `at` for this sight stands on.
     pub(super) fn keeps(&self, at: Pos<Meters>) -> bool {
         at.distance_to(self.at) <= self.reach.0 * KEEP_SHARE
@@ -234,6 +238,11 @@ impl Seen {
 
     pub(super) fn at(&self) -> Pos<Meters> {
         self.sight.at
+    }
+
+    /// How far around the cell's middle what stands by itself stays standing.
+    fn kept(&self) -> Meters {
+        Meters(self.reach.0 * KEEP_SHARE)
     }
 
     /// How much nearer than its eyes may come the plan takes them to come to the nodes it
@@ -370,59 +379,54 @@ impl Detail {
 /// detail.
 const NEAREST_GROUND: Meters = Meters(0.5);
 
-/// What a plan is made from that stays as long as the area stands: the area, its lights and
-/// the props of it that act of their own accord.
-pub(super) struct Planner {
-    pub area: Arc<Area>,
-    pub lights: SpatialIndex,
-    pub acting: SpatialIndex,
-}
-
 /// What the scenery stands for a sight: where it is seen from, and the lights.
 pub(super) struct Plan {
     pub seen: Seen,
     pub lights: NearPlan,
-    /// Of the area's props that act of their own accord, by their place among those.
+    /// Of the area's props that act of their own accord.
     pub acting: NearPlan,
 }
 
 /// The things of a kind the plan stands, nearest the view first, and those it keeps that stand
 /// already.
 pub(super) struct NearPlan {
-    pub near: Vec<usize>,
-    pub kept: HashSet<usize>,
+    pub near: Vec<AreaPart>,
+    pub kept: HashSet<AreaPart>,
 }
 
 /// How far past its reach the view keeps what stands, so pacing back and forth over the edge
 /// stands nothing twice.
 pub(super) const KEEP_SHARE: f64 = 1.25;
 
-impl Planner {
-    pub(super) fn plan(&self, sight: Sight, heights: HeightReads<'_>) -> Plan {
+impl Plan {
+    pub(super) fn of(area: &Area, sight: Sight, heights: HeightReads<'_>) -> Plan {
         let seen = Seen::of(sight, heights);
+        let kept = seen.kept();
+        let kept = Rect::new(seen.at(), Size::zero()).inflate(kept.0, kept.0);
+        let lights = area.parts.near::<StoodLight>(kept).into_iter();
+        let acting = area.parts.near::<ActingProp>(kept).into_iter();
         Plan {
-            lights: plan_near(&self.lights, &seen, |index| self.area.lights[index].at),
-            acting: plan_near(&self.acting, &seen, |index| self.area.acting[index].at),
+            lights: NearPlan::of(&seen, lights.map(|(part, lit)| (part, lit.light.at))),
+            acting: NearPlan::of(&seen, acting.map(|(part, acting)| (part, acting.0.at))),
             seen,
         }
     }
 }
 
-/// The things filed in `filed`, each standing where `at` has it, that `seen` stands and keeps.
-fn plan_near(filed: &SpatialIndex, seen: &Seen, at: impl Fn(usize) -> Pos<Meters>) -> NearPlan {
-    let eye = seen.at();
-    let apart = |index: usize| at(index).distance_to(eye);
-    let mut near: Vec<usize> = filed
-        .near(eye, seen.reach)
-        .filter(|&index| apart(index) <= seen.reach.0)
-        .collect();
-    near.sort_by(|&a, &b| apart(a).total_cmp(&apart(b)));
-    let keep = seen.reach.0 * KEEP_SHARE;
-    let kept = filed
-        .near(eye, Meters(keep))
-        .filter(|&index| apart(index) <= keep)
-        .collect();
-    NearPlan { near, kept }
+impl NearPlan {
+    /// Those of `things`, each standing where it says, that `seen` stands and keeps.
+    fn of(seen: &Seen, things: impl Iterator<Item = (AreaPart, Pos<Meters>)>) -> NearPlan {
+        let mut kept: Vec<(AreaPart, f64)> = things
+            .map(|(part, at)| (part, at.distance_to(seen.at())))
+            .filter(|(_, apart)| *apart <= seen.kept().0)
+            .collect();
+        kept.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+        let near = kept.iter().filter(|(_, apart)| *apart <= seen.reach.0);
+        NearPlan {
+            near: near.map(|(part, _)| *part).collect(),
+            kept: kept.iter().map(|(part, _)| *part).collect(),
+        }
+    }
 }
 
 /// `distance` taken down to the half octave below it, and to nothing from under the nearest

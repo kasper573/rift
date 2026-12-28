@@ -218,8 +218,7 @@ fn a_node_and_its_four_children_show_a_view_that_may_stand_either_the_same_props
     let held = |node: SceneryNode| -> Vec<InstanceRecord> {
         tree::node_props(
             forest,
-            &forest.sources_by_chunk,
-            forest.laid(),
+            (forest.laid(), testkit::off()),
             (ground, node),
             &extents,
             Thinning::of(node.level, lens, MOST),

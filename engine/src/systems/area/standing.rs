@@ -1,20 +1,18 @@
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, OnceLock};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 
 use super::area_def::AreaDef;
 use super::automatic::LaidAutomatic;
-use super::budget::BudgetCounts;
-use super::carve::Carvings;
+use super::grown::StrewnProp;
 use super::laid_scene::{self, AreaModules, LaidScene, ModuleKey};
 use super::shaped::{AreaBefore, Ground, UnderLaid, read_side_by_side};
 use super::sources::{build_area, region_defs};
-use super::stood_things::{StoodModule, TakenGround};
+use super::stood_things::{PropSource, StoodModule, TakenGround};
 use super::{
-    AreaId, AreaLight, AreaWalk, Flattened, LaidModule, ObjectDef, Place, PointLightDef, PropId,
-    PropPlacement, SnapSurfaces, StrewClearing, TerrainId, WalkLayer, WalksHeld, WeatherDef, said,
-    scenery, storey, walk,
+    AreaId, AreaLight, AreaWalk, Flattened, LaidModule, ObjectDef, Place, PropPlacement, TerrainId,
+    WalkLayer, WalksHeld, WeatherDef, said, storey, walk,
 };
 use crate::core::aged::AgedHold;
 use crate::core::audio::playback::SfxId;
@@ -25,14 +23,12 @@ use crate::core::ground::{
     PaintMap, RainMap, SAMPLES_PER_METER, StoodOn, UpperFloor, WarmthMap,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::parts::{KindWork, NodeEdits, PartSet};
-use crate::core::render::world::gpu::arena::Housed;
+use crate::core::parts::{KindWork, NodeEdits, PartKey, PartSet};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, GROUND_ORIGIN, MeterSize, Meters, Storey};
 use crate::core::work::OffFrame;
 use crate::systems::area::scenery::expand::SceneryChunk;
-use crate::systems::area::stand::{GrownLately, GrownProp, Stands};
-use crate::systems::build::{BuiltPieces, DoorLeaf, LaidFault};
+use crate::systems::build::LaidFault;
 use crate::systems::liquid::{Footing, LiquidDef, LiquidId};
 use crate::systems::movement::Bodies;
 use crate::systems::npc::NpcId;
@@ -370,51 +366,9 @@ pub struct Area {
     pub air: Option<Air>,
     /// The parts of it its makers named, as a tree.
     pub regions: Arc<Regions>,
-    /// What its terrains grow wherever they paint the ground, a chunk at a time as it is looked at.
-    pub stands: Stands,
-    /// What its stands grow on its ground in the chunks asked about lately.
-    pub(super) grown_lately: Arc<GrownLately>,
-    /// The ground the area's strewn patches strew nothing on, which every expansion of them
-    /// keeps clear of.
-    pub strew_clearing: Arc<StrewClearing>,
-    /// What its props that snap to the ground rest on.
-    pub snap_surfaces: SnapSurfaces,
-    /// Every prop the area's placed props, scatters and stands may stand, once each and in order.
-    pub prop_kinds: Arc<[PropId]>,
-    /// The modules that stand the area's props, placed and scattered, in the order of the scene:
-    /// what any chunk's props are worked out from alone.
-    pub prop_sources: Arc<[LaidModule]>,
-    /// The module that brings each of `prop_sources`, by its place among the placed modules.
-    pub prop_brought_by: Vec<u32>,
-    /// The part of a building each of `prop_sources` stands in or is set in the wall of.
-    pub prop_housing: Arc<[Housed]>,
-    /// Which of `prop_sources` reach each chunk of the area's ground.
-    pub sources_by_chunk: Arc<scenery::expand::SourcesByChunk>,
-    /// What its buildings build, each among `prop_sources` followed by the props set in its
-    /// walls.
-    pub built: Arc<BuiltPieces>,
-    /// How many props and lights each block of its ground holds, once a thorough load counted
-    /// them: what the load after it counts its own from.
-    pub(super) counted: Option<Arc<BudgetCounts>>,
-    /// Where each of `prop_sources` was written: the path of the node in the area's scene that is
-    /// the module or brings it.
-    pub prop_origins: Vec<String>,
-    /// The lights standing in it: those its scene places, and those the props it stands carry.
-    pub lights: Vec<PointLightDef>,
-    /// The module that brings each of `lights`, by its place among the placed modules.
-    pub lit_by: Vec<u32>,
-    /// Where each of `lights` was written, as `prop_origins` tells it of the props.
-    pub light_origins: Vec<String>,
     /// Each piece the area's modules worked out by themselves and laid, with the module that
     /// laid it, by its place among the placed modules.
     pub automatic: Vec<(u32, LaidAutomatic)>,
-    /// The doors bodies go through, by their place among the prop sources.
-    pub door_leaves: Arc<HashMap<u32, DoorLeaf>>,
-    /// The props, placed and scattered, that act of their own accord, playing vfx or sending
-    /// ripples over the liquid.
-    pub acting: Vec<PropPlacement>,
-    /// Where each of `acting` was written, as `prop_origins` tells it of the props.
-    pub acting_origins: Vec<String>,
     pub(super) underfoot: Vec<walk::Underfoot>,
     /// What a step in each of `liquids` sounds like.
     pub(super) wading: Vec<SfxId>,
@@ -438,13 +392,15 @@ pub struct Area {
     /// What its scene could not lay, each with the place among its modules of what lays it.
     pub(super) laid_faults: Vec<(usize, LaidFault)>,
     pub(super) liquids_act: bool,
-    /// The walls the gates set into them cut, in their models and on the ground.
-    pub carvings: Arc<Carvings>,
     pub(super) fields: walk::WalkFields,
     /// How long a walk the game lets one be, at the most.
     pub(super) walk_cap: Meters,
     /// Its placed modules, in their order.
     pub(super) modules: Vec<ModuleKey>,
+    /// The path of the node in the area's scene that each of `modules` is or is brought by.
+    pub(super) origins: Vec<String>,
+    /// The chunks a read at hand found nothing grown in yet.
+    pub(super) grown_missed: Mutex<BTreeSet<SceneryChunk>>,
     /// All of it that is worked out a module at a time.
     pub parts: PartSet<AreaModules>,
 }
@@ -453,23 +409,6 @@ impl Area {
     /// Its paint as it lies on its heights under its air: what reads which terrain lies where.
     pub fn laid(&self) -> LaidGround<'_> {
         self.laid_on(&self.heights, &self.paint, &self.liquid)
-    }
-
-    /// The props the area's stands grow in `chunk`, each with the share its site draws.
-    pub fn grown_in(&self, chunk: SceneryChunk) -> Arc<[GrownProp]> {
-        self.grown_on(&self.grown_lately, self.laid(), chunk)
-    }
-
-    /// The props the area's stands grow in `chunk` of the ground `laid` lays, `lately` keeping what
-    /// they grow on that ground.
-    pub(in crate::systems::area) fn grown_on(
-        &self,
-        lately: &GrownLately,
-        laid: LaidGround<'_>,
-        chunk: SceneryChunk,
-    ) -> Arc<[GrownProp]> {
-        let ground = self.size.bounds();
-        lately.grown_in(&self.stands, laid, &self.strew_clearing, ground, chunk)
     }
 
     /// `paint` as it lies on `heights` under `liquid` and the area's air: the area's ground as a
@@ -587,66 +526,40 @@ impl Area {
         held
     }
 
-    /// The part of a building the prop of the `source`th of the area's prop sources stands in,
-    /// none for one strewn or grown, which stands on the ground.
-    pub fn housing_of(&self, source: Option<u32>) -> Housed {
-        source
-            .and_then(|source| self.prop_housing.get(source as usize))
-            .copied()
-            .unwrap_or(Housed::NOWHERE)
-    }
-
     /// The props standing within `rect`, placed and scattered, in the order of the modules
     /// standing them.
     pub fn props_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
-        self.sourced_within(rect)
+        let ground = self.size.bounds();
+        (self.sourced_over(rect).into_iter())
             .map(|(_, placed)| placed)
+            .filter(|placed| rect.contains(placed.at))
+            .filter(|placed| SceneryChunk::at(ground, placed.at).is_some())
+            .cloned()
             .collect()
     }
 
-    /// The props the area's strewn patches strew within `rect`, each with the module that strews
-    /// it by its place among the placed modules, in the order of the patches.
-    pub fn strewn_by_module_within(&self, rect: Rect<Meters>) -> Vec<(u32, PropPlacement)> {
-        self.sourced_within(rect)
-            .filter(|(source, _)| {
-                matches!(self.prop_sources[*source as usize], LaidModule::Strewn(_))
-            })
-            .map(|(source, placed)| (self.prop_brought_by[source as usize], placed))
-            .collect()
-    }
-
-    /// The props the area's strewn patches strew within `rect`, in the order of the patches.
-    pub fn strewn_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
-        self.sourced_within(rect)
-            .filter(|(source, _)| {
-                matches!(self.prop_sources[*source as usize], LaidModule::Strewn(_))
-            })
-            .map(|(_, placed)| placed)
-            .collect()
+    /// The props placed over any of `rect` and those of every patch that strews over any of it, each
+    /// with its source and in their order in the scene.
+    pub(super) fn sourced_over(
+        &self,
+        rect: Rect<Meters>,
+    ) -> Vec<(PartKey<ModuleKey>, &PropPlacement)> {
+        let mut props = Vec::new();
+        for (source, stands) in self.parts.near::<PropSource>(rect) {
+            props.extend(stands.placed().map(|placed| (source, placed)));
+            if stands.strewn().is_some() {
+                let strewn = self.parts.brought::<StrewnProp>(source.node).iter();
+                props.extend(strewn.map(|strewn| (source, &strewn.0)));
+            }
+        }
+        props
     }
 
     /// The footprints of the props, placed and scattered, and of those the area's objects stand
     /// as, that reach into `rect`; some may lie a little outside it.
-    pub fn footprints_within(&self, rect: Rect<Meters>) -> Vec<Obstacle> {
-        let reach = self.strewn_reach().0;
-        let scattered = self
-            .strewn_within(rect.inflate(reach, reach))
-            .into_iter()
-            .flat_map(|placed| {
-                self.strew_clearing
-                    .strewn_footprint(placed.prop)
-                    .map(|footprint| footprint.outlines(placed.at, placed.yaw, placed.scale))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(move |outline| Obstacle {
-                        outline,
-                        placed: placed.clone(),
-                    })
-            });
-        (self.parts.near::<TakenGround>(rect).into_iter())
-            .map(|(_, taken)| taken.0.clone())
-            .chain(scattered)
-            .collect()
+    pub fn footprints_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = &Obstacle> {
+        let near = self.parts.near::<TakenGround>(rect).into_iter();
+        near.map(|(_, taken)| &taken.0)
     }
 
     /// Whether the top tiles of every ground of the area are in memory already.
@@ -676,20 +589,6 @@ impl Area {
 
     pub fn ground_size(&self) -> GroundSize {
         self.heights.size()
-    }
-
-    /// The props standing within `rect`, each with the place among `prop_sources` of the module
-    /// standing it.
-    fn sourced_within(
-        &self,
-        rect: Rect<Meters>,
-    ) -> impl Iterator<Item = (u32, PropPlacement)> + use<> {
-        let ground = self.size.bounds();
-        self.sources_by_chunk
-            .sourced_props_within(&scenery::expand::SceneryChunk::within(ground, rect))
-            .into_iter()
-            .filter(move |(_, _, placed)| rect.contains(placed.at))
-            .map(|(source, _, placed)| (source, placed))
     }
 
     /// How much of the ground within `reach` of `at` each of the area's terrains covers, 0 none
@@ -805,11 +704,14 @@ pub(super) fn stand_in_regions(
 ) -> Option<Stood> {
     let bodies = Bodies::of(content)?;
     let was = before.map(|before| &before.area.parts);
-    let stood = build_area(content, ground, bodies, scene, (was, regions), off);
-    if let Some(before) = before {
-        before.lends_grown(content, &stood.area);
-    }
-    Some(stood)
+    Some(build_area(
+        content,
+        ground,
+        bodies,
+        scene,
+        (was, regions),
+        off,
+    ))
 }
 
 /// Lays what copies of saved groups bring at the heights their files give, which count from the

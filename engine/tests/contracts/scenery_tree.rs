@@ -5,7 +5,7 @@ use engine::core::render::camera::Lens;
 use engine::core::render::world::gpu::arena::ModelSize;
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, PropId};
-use engine::systems::area::scenery::expand::SceneryChunk;
+use engine::systems::area::scenery::expand::{self, ChunkSpan, SceneryChunk};
 use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
 use engine::systems::area::{self, AreaDef, PropPlacement};
 use serde_json::json;
@@ -88,16 +88,11 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
     .collect();
     let lens = Lens::new(1080.0, Degrees(60.0));
     let in_leaf = |chunk: SceneryChunk| -> Vec<PropPlacement> {
-        forest
-            .sources_by_chunk
-            .sourced_props_in(chunk)
+        let grown = forest.grown_in(chunk, testkit::off());
+        expand::sourced_props_within(forest, &ChunkSpan::of(chunk))
             .into_iter()
-            .map(|(_, placed)| placed)
-            .chain(
-                forest
-                    .stands
-                    .props_in(forest.laid(), &forest.strew_clearing, ground, chunk),
-            )
+            .map(|(_, _, placed)| placed.clone())
+            .chain(grown.props.iter().map(|grown| grown.placed.clone()))
             .collect()
     };
     let in_node = |node: SceneryNode| -> Vec<PropPlacement> {
@@ -105,8 +100,7 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
             Some(chunk) => in_leaf(chunk),
             None => tree::node_props(
                 forest,
-                &forest.sources_by_chunk,
-                forest.laid(),
+                (forest.laid(), testkit::off()),
                 (ground, node),
                 &extents,
                 Thinning::of(node.level, lens, MOST),

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use ui::egui;
 
@@ -293,7 +294,7 @@ pub fn brought<T>(mut by_now: impl FnMut() -> Option<T>) -> T {
         if let Some(brought) = by_now() {
             return brought;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -423,7 +424,7 @@ pub fn lay_on(
     come(&editor.work.clone(), "the gesture laid", || {
         let mut laid = draw::lay_waiting(editor, &view, snapshot);
         while snapshot.area().missed_any() {
-            snapshot.area().work_out_missed();
+            snapshot.area().work_out_missed(testkit::off());
             laid = draw::lay_waiting(editor, &view, snapshot);
         }
         laid.then_some(())
@@ -623,6 +624,11 @@ impl Frames {
             let_go: Vec::new(),
             copied: None,
         }
+    }
+
+    /// Has the next frame drawn `time` later than it would be.
+    pub fn pass(&mut self, time: Duration) {
+        self.time += time.as_secs_f64();
     }
 
     /// Where what has the keys stands.

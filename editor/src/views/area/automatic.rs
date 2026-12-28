@@ -151,7 +151,17 @@ fn strewn_near(
     let leans = 1.0 / f64::from(frame.canvas.camera.pitch.0).tan();
     let reach = tallest * f64::from(scatter.size.max) * leans + ring;
     let near = Rect::new(ground, Default::default()).inflate(reach, reach);
-    Some(frame.area().strewn_by_module_within(near))
+    Some(strewn_within(frame, near).collect())
+}
+
+/// The props the patches of the picture strew within `rect`, each with the module that strews it.
+fn strewn_within(
+    frame: &AreaSnapshot,
+    rect: Rect<Meters>,
+) -> impl Iterator<Item = (u32, PropPlacement)> {
+    let area = frame.area();
+    let strewn = area.strewn_within(rect);
+    strewn.filter_map(|(by, placed)| Some((area.place_of(by)?, placed.clone())))
 }
 
 /// What a click where nothing placed is hit takes.
@@ -248,8 +258,7 @@ pub(super) fn make_separate(editor: &mut Editor, frame: &AreaSnapshot, node: &st
     let Some(bounds) = frame.module_bounds(node) else {
         return false;
     };
-    let strewn = frame.area().strewn_by_module_within(bounds);
-    let things: Vec<SceneNode> = (strewn.into_iter())
+    let things: Vec<SceneNode> = strewn_within(frame, bounds)
         .filter(|(module, _)| *module as usize == index)
         .map(|(_, placed)| {
             SceneNode::module(AreaModule::Thing(Thing {
@@ -335,18 +344,17 @@ pub fn worked_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
     if rect.size.width.max(rect.size.height) > 2.0 * SceneryChunk::SIDE.0 {
         return found;
     }
-    found.extend(
-        (area.strewn_by_module_within(rect).into_iter()).map(|(module, placed)| Worked {
-            laid: LaidAutomatic::prop(placed),
-            by: WorkedBy::Module(module as usize),
-        }),
-    );
+    found.extend(strewn_within(frame, rect).map(|(module, placed)| Worked {
+        laid: LaidAutomatic::prop(placed),
+        by: WorkedBy::Module(module as usize),
+    }));
     for chunk in SceneryChunk::within(area.size.bounds(), rect).iter() {
-        for grown in area.grown_in(chunk).iter() {
+        let grown = area.grown_at_hand(chunk);
+        for grown in grown.iter().flat_map(|grown| &grown.props) {
             if !rect.contains(grown.placed.at) {
                 continue;
             }
-            let terrain = area.stands.grown()[grown.stand].slot;
+            let terrain = area.stands().grown()[grown.stand].slot;
             found.push(Worked {
                 laid: LaidAutomatic::prop(grown.placed.clone()),
                 by: WorkedBy::Ground(terrain),

@@ -1,7 +1,6 @@
 //! Where the props that carve stand in the walls that take them: each wall a gate stands in is cut
 //! to the gate's outline round it, in its model and on the ground one walks over.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy::math::{DVec2, DVec3, Vec3Swizzles};
@@ -13,16 +12,6 @@ use crate::core::content::gltf::MeshBounds;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::{Degrees, MeterPos, Meters};
 use crate::systems::area::prop::{PropId, PropPlacement};
-
-/// The walls of an area cut by the gates set into them: each placed wall a gate stands in, by its
-/// place among the area's prop sources, and the cuts, one for each set of openings a wall's
-/// model is cut by, which walls cut alike share.
-#[derive(Clone, Debug, Default)]
-pub struct Carvings {
-    /// Which of the cuts each is drawn as.
-    by_source: BTreeMap<u32, usize>,
-    pub cuts: Vec<CutModel>,
-}
 
 /// A placed wall cut by the gates standing in it, and by what fits it where it is laid: the
 /// openings its model is cut by, in its own space, and the ground each gate opens through it, as
@@ -38,31 +27,6 @@ pub(super) struct Carved {
 pub struct CutModel {
     pub prop: PropId,
     pub openings: Arc<[Opening]>,
-}
-
-impl Carvings {
-    /// The walls of `carved`, each with its place among the area's prop sources.
-    pub(super) fn of<'a>(carved: impl Iterator<Item = (u32, PropId, &'a Carved)>) -> Carvings {
-        let mut carvings = Carvings::default();
-        for (source, prop, carved) in carved {
-            let alike = |cut: &CutModel| cut.prop == prop && *cut.openings == *carved.openings;
-            let cut = carvings.cuts.iter().position(alike);
-            let cut = cut.unwrap_or_else(|| {
-                carvings.cuts.push(CutModel {
-                    prop,
-                    openings: carved.openings.clone().into(),
-                });
-                carvings.cuts.len() - 1
-            });
-            carvings.by_source.insert(source, cut);
-        }
-        carvings
-    }
-
-    /// Which of the cuts the prop source `source` is drawn as, when a gate stands in it.
-    pub fn cut_of(&self, source: u32) -> Option<usize> {
-        self.by_source.get(&source).copied()
-    }
 }
 
 impl Carved {

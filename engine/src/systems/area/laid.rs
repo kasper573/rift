@@ -412,20 +412,19 @@ impl<'a> LaidWays<'a> {
             .collect()
     }
 
-    /// The ground the ways take that nothing is strewn on: every stretch of each lying dry on
-    /// `on`, and under each deck `decks` holds of them.
-    pub(super) fn cleared(&self, on: &LaidOn, decks: &LaidDecks) -> Vec<Vec<Pos<Meters>>> {
-        let dry = self.ways.iter().flat_map(|way| {
-            way.dry(|at| on.depth(at))
-                .into_iter()
-                .map(|section| way.taken(self.content, section))
-        });
-        let decked = decks
-            .of_ways
-            .iter()
-            .flatten()
-            .map(|laid| laid.deck.outline.clone());
-        dry.chain(decked).collect()
+    /// The ground each way takes that nothing is strewn on, in the order of the ways: every
+    /// stretch of it lying dry on `on`, and under each deck `decks` holds of it.
+    pub(super) fn cleared<'w>(
+        &'w self,
+        on: &'w LaidOn,
+        decks: &'w LaidDecks,
+    ) -> impl Iterator<Item = Vec<Vec<Pos<Meters>>>> + 'w {
+        self.ways.iter().zip(&decks.of_ways).map(|(way, decked)| {
+            let dry = way.dry(|at| on.depth(at)).into_iter();
+            let dry = dry.map(|section| way.taken(self.content, section));
+            let decked = decked.iter().map(|laid| laid.deck.outline.clone());
+            dry.chain(decked).collect()
+        })
     }
 }
 

@@ -2,6 +2,7 @@
 //! at hand on a frame, whole off it.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bevy_ecs::world::World;
 use bevy_math::{Vec3, Vec3Swizzles};
@@ -9,6 +10,7 @@ use bevy_math::{Vec3, Vec3Swizzles};
 use super::area_def::REGION_READS;
 use super::sky::SkyOver;
 use super::standing::{Area, LiquidLying};
+use super::stood_things::StoodPiece;
 use super::{
     ClimateRegion, PropId, PropPlacement, ReachEnd, RegionClimate, SnapSurfaces, WeatherRegion,
     rain, walk,
@@ -23,6 +25,7 @@ use crate::core::units::{
     CellPos, Celsius, Degrees, GridDims, GroundCell, MeterSize, Meters, Storey, StoreyPos,
 };
 use crate::core::work::{NoFrames, OffFrame};
+use crate::systems::build::{BuiltPiece, BuiltShape};
 use crate::systems::liquid::Footing;
 
 /// An area read a point at a time, through the door to its ground its reader took:
@@ -54,10 +57,32 @@ impl Area {
         }
     }
 
+    /// Every piece its buildings and its laid works are built of, where it stands.
+    pub fn pieces(&self) -> impl Iterator<Item = &BuiltPiece> {
+        let pieces = self.parts.every::<StoodPiece>().into_iter();
+        pieces.map(|(_, piece)| &piece.0)
+    }
+
+    /// The pieces standing over some of `stretch`.
+    pub fn pieces_over(&self, stretch: Rect<Meters>) -> impl Iterator<Item = &BuiltPiece> {
+        let near = self.parts.near::<StoodPiece>(stretch).into_iter();
+        near.map(|(_, piece)| &piece.0)
+    }
+
+    /// The shape of every piece, once for each piece built as it.
+    pub fn built_shapes(&self) -> impl Iterator<Item = &Arc<BuiltShape>> {
+        self.pieces().map(|piece| &piece.shape)
+    }
+
+    /// What its props that snap to the ground rest on.
+    pub fn snap_surfaces(&self) -> &SnapSurfaces {
+        self.parts.field()
+    }
+
     /// Every prop the area's placed props, scatters and stands may stand, once each and in order.
     pub fn prop_kinds(&self) -> BTreeSet<PropId> {
         let brought = self.parts.summed::<PropId>().copied();
-        brought.chain(self.stands.kinds()).collect()
+        brought.chain(self.stands().kinds()).collect()
     }
 
     /// Whether reads at hand of its ground found any missing that nobody has worked out yet.
@@ -67,16 +92,21 @@ impl Area {
             || self.liquid_map.missed_any()
             || self.rain.missed_any()
             || self.warmth.missed_any()
+            || !lock(&self.grown_missed).is_empty()
     }
 
     /// Works out what reads at hand of its ground found missing: for a thread beside the one that
     /// reads.
-    pub fn work_out_missed(&self) {
+    pub fn work_out_missed(&self, off: &OffFrame) {
         self.heights.work_out_missed();
         self.liquid.work_out_missed();
         self.liquid_map.work_out_missed();
         self.rain.work_out_missed();
         self.warmth.work_out_missed();
+        let grown = std::mem::take(&mut *lock(&self.grown_missed));
+        for chunk in grown {
+            self.grown_in(chunk, off);
+        }
     }
 }
 
@@ -281,7 +311,6 @@ impl<'a> AreaReads<'a> {
         let StoreyPos { pos: at, storey } = at;
         self.area
             .footprints_within(Rect::new(at, Size::zero()))
-            .into_iter()
             .filter(|obstacle| {
                 inside_outline(&obstacle.outline, at) && self.storey_of(&obstacle.placed) == storey
             })
@@ -409,4 +438,8 @@ fn floor_under<'a>(
     round
         .filter(|floor| floor.height.0 <= foot + STANDS_WITHIN)
         .max_by_key(|floor| floor.storey)
+}
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
 }

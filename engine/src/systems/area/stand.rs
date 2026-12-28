@@ -18,8 +18,11 @@ use crate::core::content::Content;
 use crate::core::ground::{ClumpField, Clumps, LaidGround, RankedNoise, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Rng};
 use crate::core::units::{Bytes, Degrees, Meters};
+use crate::core::work::OffFrame;
 use crate::systems::area::PropPlacement;
-use crate::systems::area::prop::{Footprint, PropId, StrewClearing, Wades};
+use crate::systems::area::cleared::{GrownOn, StrewClearing};
+use crate::systems::area::grown::GrownChunk;
+use crate::systems::area::prop::{Footprint, PropId, Wades};
 use crate::systems::area::scenery::expand::{SceneryChunk, SeedMix, mixed_seed};
 use crate::systems::area::scenery::tree::SceneryNode;
 use crate::systems::area::terrain::{GrowthLayer, KeepsTo, TerrainId};
@@ -181,28 +184,21 @@ impl Stands {
         self.footprints.keys().copied()
     }
 
-    /// The props the stands grow in `chunk` of `ground`, as `laid` lays it, clear of the ground
-    /// `clearing` keeps: the same, bit for bit and in the same order, on every machine.
-    pub fn props_in(
-        &self,
-        laid: LaidGround<'_>,
-        clearing: &StrewClearing,
-        ground: Rect<Meters>,
-        chunk: SceneryChunk,
-    ) -> Vec<PropPlacement> {
-        if self.is_empty() {
-            return Vec::new();
-        }
-        self.shared_props_in(laid, clearing, ground, chunk)
-            .into_iter()
-            .map(|grown| grown.placed)
-            .collect()
+    /// How far from where it stands the footprint of any prop they grow reaches.
+    pub(super) fn reach(&self) -> Meters {
+        let reaches = self.grown.iter().flat_map(|grown| {
+            let largest = f64::from(grown.stand.size.max);
+            grown.reaches.iter().map(move |reach| reach * largest)
+        });
+        Meters(reaches.fold(0.0, f64::max))
     }
 
-    /// The props of [`Stands::props_in`], each with the share its site draws.
-    pub fn shared_props_in(
+    /// The props the stands grow in `chunk` of `ground`, as `laid` lays it, clear of the ground
+    /// `clearing` keeps, each with the share its site draws: the same, bit for bit and in the same
+    /// order, on every machine.
+    pub fn props_in(
         &self,
-        laid: LaidGround<'_>,
+        (laid, off): (LaidGround<'_>, &OffFrame),
         clearing: &StrewClearing,
         ground: Rect<Meters>,
         chunk: SceneryChunk,
@@ -211,11 +207,12 @@ impl Stands {
             return Vec::new();
         }
         let paint = PaintBlock::under(laid, ground, chunk);
+        let on = (laid.heights.whole(off), laid.liquid.whole(off));
         self.grown_in(
             &paint,
             (ground, chunk.bounds(ground)),
             &AllShown,
-            |placed, wades| clearing.lets_grow(placed, wades),
+            |grown, wades| clearing.lets_grow(on, grown, wades),
         )
     }
 
@@ -228,7 +225,7 @@ impl Stands {
     /// ground it looks over.
     pub fn props_shown_in(
         &self,
-        paint: &PaintBlock,
+        (paint, on): (&PaintBlock, GrownOn<'_>),
         clearing: &StrewClearing,
         (ground, within): (Rect<Meters>, Rect<Meters>),
         spacing: Option<Meters>,
@@ -238,9 +235,9 @@ impl Stands {
             paint,
             (ground, within),
             shown,
-            |placed, wades| match spacing {
-                Some(spacing) => clearing.lets_grow_from_afar(placed, wades, spacing),
-                None => clearing.lets_grow(placed, wades),
+            |grown, wades| match spacing {
+                Some(spacing) => clearing.lets_grow_from_afar(on, grown, wades, spacing),
+                None => clearing.lets_grow(on, grown, wades),
             },
         )
     }
@@ -248,7 +245,7 @@ impl Stands {
     /// The props the stands grow in every chunk of `ground` that `rect` reaches into.
     pub fn props_within(
         &self,
-        laid: LaidGround<'_>,
+        (laid, off): (LaidGround<'_>, &OffFrame),
         clearing: &StrewClearing,
         ground: Rect<Meters>,
         rect: Rect<Meters>,
@@ -258,7 +255,8 @@ impl Stands {
         }
         SceneryChunk::within(ground, rect)
             .iter()
-            .flat_map(|chunk| self.props_in(laid, clearing, ground, chunk))
+            .flat_map(|chunk| self.props_in((laid, off), clearing, ground, chunk))
+            .map(|grown| grown.placed)
             .collect()
     }
 
@@ -268,7 +266,7 @@ impl Stands {
     /// keeps what one read lays for the next.
     pub fn props_shown_within(
         &self,
-        (laid, paints): (LaidGround<'_>, &NodePaints),
+        (laid, paints, off): (LaidGround<'_>, &NodePaints, &OffFrame),
         clearing: &StrewClearing,
         (ground, rect): (Rect<Meters>, Rect<Meters>),
         level: u8,
@@ -277,6 +275,7 @@ impl Stands {
         if self.is_empty() {
             return Vec::new();
         }
+        let on = (laid.heights.whole(off), laid.liquid.whole(off));
         SceneryNode::within(ground, SceneryNode::reading(level), rect)
             .flat_map(|node| {
                 let paint = paints.get(node).unwrap_or_else(|| {
@@ -290,7 +289,7 @@ impl Stands {
                     paint
                 });
                 self.props_shown_in(
-                    &paint,
+                    (&paint, on),
                     clearing,
                     (ground, node.bounds(ground)),
                     node.ground_spacing(),
@@ -315,7 +314,7 @@ impl Stands {
         paint: &PaintBlock,
         (ground, within): (Rect<Meters>, Rect<Meters>),
         shown: &impl StandsShown,
-        lets: impl Fn(&PropPlacement, &Wades) -> bool,
+        lets: impl Fn((&PropPlacement, &Footprint), &Wades) -> bool,
     ) -> Vec<GrownProp> {
         let mut props = Vec::new();
         let mut sites: Vec<Sites<'_>> = self.grown.iter().map(Sites::of).collect();
@@ -375,7 +374,7 @@ impl Stands {
                 };
                 let grows = shown.shows(index, &prop)
                     && stands(&mut sites, index, cell)
-                    && lets(&prop.placed, &wades);
+                    && lets((&prop.placed, &self.footprints[&prop.placed.prop]), &wades);
                 if grows {
                     props.push(prop);
                 }
@@ -887,10 +886,9 @@ impl<'a> Sites<'a> {
     }
 }
 
-/// What stands grow in the chunks of one ground asked about lately: whoever asks about a stretch of
-/// it (where bodies walk, what shelters it, what stands on it, what lies over it for the covers to
-/// grow round) asks about every chunk around it, and many ask about the same.
-pub struct GrownLately(quick_cache::sync::Cache<SceneryChunk, Arc<[GrownProp]>>);
+/// What stands grow in the chunks of a ground laid over an area's own asked about lately: what stands
+/// on it and what lies over it for the covers to grow round ask about the same.
+pub struct GrownLately(quick_cache::sync::Cache<SceneryChunk, Arc<GrownChunk>>);
 
 impl Default for GrownLately {
     fn default() -> GrownLately {
@@ -904,16 +902,14 @@ impl GrownLately {
     pub fn grown_in(
         &self,
         stands: &Stands,
-        laid: LaidGround<'_>,
+        laid: (LaidGround<'_>, &OffFrame),
         clearing: &StrewClearing,
         ground: Rect<Meters>,
         chunk: SceneryChunk,
-    ) -> Arc<[GrownProp]> {
-        if stands.is_empty() {
-            return Arc::default();
-        }
+    ) -> Arc<GrownChunk> {
         let Ok(grown) = self.0.get_or_insert_with(&chunk, || {
-            Ok::<_, Infallible>(stands.shared_props_in(laid, clearing, ground, chunk).into())
+            let props = stands.props_in(laid, clearing, ground, chunk);
+            Ok::<_, Infallible>(Arc::new(GrownChunk { props }))
         });
         grown
     }

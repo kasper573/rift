@@ -907,14 +907,6 @@ impl BuiltPiece {
         building::box_round(self.at, self.yaw, corners.into_iter().map(DVec2::from))
     }
 
-    /// Whether `other` is built alike, on the same spot.
-    pub fn stands_as(&self, other: &BuiltPiece) -> bool {
-        (Arc::ptr_eq(&self.shape, &other.shape) || self.shape == other.shape)
-            && self.at == other.at
-            && self.yaw == other.yaw
-            && self.foot == other.foot
-    }
-
     /// What of it stands solid on the ground, where it stands.
     pub fn masses(&self, content: &Content) -> Vec<StoodMass> {
         let stood = |mass: BuiltMass| StoodMass {

@@ -37,8 +37,8 @@ use covers::Covers;
 use grass::Grass;
 use instances::{Instances, Made, Outlasting};
 use looks::GroundLooks;
-use made_from::{MadeOtherwise, SceneryParts, Sources};
-use plan::{Plan, Planner};
+use made_from::{MadeOtherwise, SceneryParts};
+use plan::Plan;
 use props::Acts;
 use resting::Resting;
 
@@ -56,20 +56,21 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bevy::tasks::futures::check_ready;
 use bevy::transform::TransformSystems;
-use similar::DiffOp;
-use similar::algorithms::{Capture, myers};
 
-use super::carve::CutModel;
+use super::cleared::StrewClearing;
+use super::grown::StrewnProp;
 use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
+use super::laid_scene::{AreaModules, ModuleKey};
 use super::lighting::Grade;
 use super::material::MaterialDef;
 use super::prop::{PropDef, PropId, PropLight};
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
 use super::stand::GrownLately;
+use super::stood_things::{CutSource, PropSource, StoodLight, StoodPiece};
 use super::terrain::TerrainId;
 use super::{
-    Area, AreaLight, LaidFog, LaidModule, PlayedGround, Weather, WeatherDef, Wind, tile_alike,
+    Area, AreaLight, LaidFog, PlayedGround, SnapSurfaces, Weather, WeatherDef, Wind, tile_alike,
 };
 use crate::core::aged::AgedHold;
 use crate::core::chunk::{Chunk, ChunkSpan};
@@ -79,6 +80,7 @@ use crate::core::ground::{
 };
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb, Rng, Size};
+use crate::core::parts::{PartKey, PartsChange, ScenePart};
 use crate::core::render::camera::{ShownStoreys, WorldPicture};
 use crate::core::render::origin::{OriginFrame, OriginMoved, RenderOrigin};
 use crate::core::render::present::AreaGrade;
@@ -109,7 +111,6 @@ use crate::core::render::world::sky_picture::{self, Repainted, SkyPicture};
 use crate::core::render::world::terrain::{self, GroundLayer, PictureFile};
 use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn};
 use crate::core::render::{CameraRig, Look, View, camera};
-use crate::core::spatial::SpatialIndex;
 use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, MeterSize, Meters};
 use crate::core::vfx::board::ShaderBoardImage;
@@ -117,12 +118,11 @@ use crate::core::vfx::render as vfx_render;
 use crate::core::vfx::shader::ShaderUse;
 use crate::core::vfx::uniform::SiteUniform;
 use crate::core::work::{self, OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
+use crate::systems::area::ActingProp;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
 use crate::systems::build::Indoors;
-use crate::systems::build::{DoorLeaf, Floor, WallRun};
 use crate::systems::liquid::LiquidId;
-use crate::systems::way::Way;
 
 /// What a scenery stands for a sight planned.
 pub static PLANNING: WorkKind = WorkKind::new("Planning scenery", WorkStep::Standing);
@@ -260,7 +260,6 @@ pub fn spawn(
     }
     let grass = Grass::new(world, terrain, covers.grass());
     let work = world.resource::<Work>().clone();
-    let planner = planner_of(&work, area);
     lay_floor(world, root, area);
     let streaming = Streaming {
         work,
@@ -272,7 +271,7 @@ pub fn spawn(
         liquid_map: area.liquid_map.clone(),
         laid_over: None,
         aside: Aside::default(),
-        grown: area.grown_lately.clone(),
+        grown: Arc::default(),
         terrains: area.terrains.clone(),
         looks,
         places: None,
@@ -283,7 +282,6 @@ pub fn spawn(
         instances: Instances::new(world, content, area, covers.copies()),
         resting: Resting::of(content, area),
         covers,
-        planner,
         sight: None,
         seen: false,
         planning: None,
@@ -557,18 +555,14 @@ pub fn set_aside(world: &mut World, scenery: Scenery, nodes: &std::collections::
 struct Aside(std::collections::HashSet<String>);
 
 impl Aside {
-    fn holds(&self, origin: &str) -> bool {
-        !self.0.is_empty() && self.0.contains(origin)
-    }
-
-    /// Whether the thing at a place among those written at `origins` is of one of the nodes.
-    fn among(&self, origins: &[String]) -> impl Fn(u32) -> bool + use<> {
-        let at: Vec<bool> = if self.0.is_empty() {
-            Vec::new()
+    /// Whether what `area` stands is of one of the nodes, by the module that brings it.
+    fn among(&self, area: &Area) -> impl Fn(AreaPart) -> bool + use<> {
+        let aside: HashSet<ModuleKey> = if self.0.is_empty() {
+            HashSet::default()
         } else {
-            origins.iter().map(|origin| self.holds(origin)).collect()
+            area.written_at(|origin| self.0.contains(origin)).collect()
         };
-        move |place| at.get(place as usize).copied().unwrap_or_default()
+        move |source| aside.contains(&source.node)
     }
 }
 
@@ -765,8 +759,8 @@ struct Restand {
     made: Made,
     /// The ground under all that stands by itself near the view, which is stood on it on the frame.
     under_alone: AgedHold,
-    /// Where each of the prop sources stood stands among those to stand, where it stands alike.
-    moved: Vec<Option<u32>>,
+    /// The sources of its props that stand otherwise, come or go.
+    apart: HashSet<AreaPart>,
     touched: Vec<Rect<Meters>>,
     /// The ground something else lies over than before, which its covers grow round.
     covered: Vec<Rect<Meters>>,
@@ -795,20 +789,15 @@ impl Restand {
             liquid,
             liquid_map,
             warmth,
-            stands,
-            strew_clearing,
-            snap_surfaces,
-            sources,
-            built,
-            lights,
-            acting,
             stood_on,
             // What they are otherwise is told among what the two are made from.
             liquids: _,
             light: _,
             weather: _,
             prop_kinds: _,
+            built: _,
         } = now;
+        let change = PartsChange::between(Some(&earlier.area.parts), &area.parts);
         let alike = size == before.size
             && same_paths::<PropDef>(was, content)
             && same_paths::<MaterialDef>(was, content);
@@ -841,22 +830,28 @@ impl Restand {
         let changed = [raised, painted, flooded, filled].into_iter().flatten();
         let changed = changed.chain(relaid).map(as_wide_as_read).collect();
         let props = &otherwise.props;
-        let (moved, sourced) = sources_moved(before.sources, sources, props);
+        let (apart, sourced) = sources_apart(&change, (&earlier.area, area), props);
         // What grows on a terrain only one of the two has grows where the paint says otherwise.
         let both = before.terrains.len().min(terrains.len());
-        let grows_otherwise = !stands.alike_on(both, before.stands)
+        let stands = area.stands();
+        let grows_otherwise = !stands.alike_on(both, earlier.area.stands())
             || stands.kinds().any(|prop| props.contains(&prop));
         let grown = grows_otherwise.then(|| size.bounds());
         let resting = Resting::of(content, area);
         let decks = stood_on.changes_from(before.stood_on);
-        let floors = snap_surfaces.changes_from(before.snap_surfaces);
+        let floors = change.apart::<SnapSurfaces>();
         let mut touched = sourced;
-        touched.extend(built.changes_from(before.built));
+        touched.extend(change.places::<StoodPiece>());
         touched.extend(
-            strew_clearing
-                .changes_from(before.strew_clearing)
+            change
+                .places::<StrewnProp>()
+                .into_iter()
                 .map(as_wide_as_read),
         );
+        // What a stand grows is kept off the ground taken by its whole footprint.
+        let reach = stands.reach().0;
+        let cleared = change.apart::<StrewClearing>().into_iter();
+        touched.extend(cleared.map(|spot| as_wide_as_read(spot.inflate(reach, reach))));
         touched.extend(grown);
         let over: Vec<Rect<Meters>> = touched
             .iter()
@@ -868,12 +863,21 @@ impl Restand {
         touched.extend(resting.on_ground(area, &decks));
         let under_alone = earlier.sight.map(|sight| {
             let sight = sight.widened();
-            let near = alone_in(area).filter(|at| sight.keeps(*at));
+            let kept = sight.kept();
+            let lights = area.parts.near::<StoodLight>(kept).into_iter();
+            let acting = area.parts.near::<ActingProp>(kept).into_iter();
+            let near = (lights.map(|(_, light)| light.light.at))
+                .chain(acting.map(|(_, acting)| acting.0.at))
+                .filter(|at| sight.keeps(*at));
             resting.hold_under(near, (&heights, &liquid))
         });
+        let lights_alike =
+            change.went::<StoodLight>().is_empty() && change.came::<StoodLight>().is_empty();
+        let acting_alike =
+            change.went::<ActingProp>().is_empty() && change.came::<ActingProp>().is_empty();
         Some(Restand {
             under_alone: under_alone.unwrap_or_default(),
-            planned_alike: lights == before.lights && acting == before.acting,
+            planned_alike: lights_alike && acting_alike,
             covered: resting.lying_over(area, &over),
             resting,
             otherwise,
@@ -885,7 +889,7 @@ impl Restand {
                 liquid_map,
             },
             changed,
-            moved,
+            apart,
             touched,
             earlier,
         })
@@ -925,16 +929,13 @@ impl Restand {
             lay_liquids(world, streaming, content, &liquids);
         }
         streaming.liquids = liquids;
-        let grown = match laid_over {
+        match laid_over {
             Some(laid_over) if stays => {
                 let laid_over = laid_over.reaching(&self.changed);
-                let grown = GrownLately::default();
-                grown.take_in(&area.grown_lately, area.size.bounds(), &laid_over.apart);
                 streaming.laid_over = Some(LaidOver {
                     own: self.ground,
                     ..laid_over
                 });
-                Arc::new(grown)
             }
             laid_over => {
                 let mut changed = self.changed;
@@ -954,23 +955,21 @@ impl Restand {
                     liquids: &area.liquids,
                 };
                 lay_changed_ground(world, streaming, (area, ground), &changed);
-                area.grown_lately.clone()
             }
-        };
-        let moved = &self.moved;
+        }
+        let apart = &self.apart;
         streaming.instances.sources_changed(
             area.size.bounds(),
             self.made,
             &self.touched,
             &self.otherwise,
-            |source| moved.get(source as usize).copied().flatten(),
+            |source| !apart.contains(&source),
         );
         streaming
             .instances
             .lids_changed(area.size.bounds(), &self.covered);
         streaming.grass.ground_changed(&self.covered);
         if !self.planned_alike {
-            streaming.planner = planner_of(&streaming.work, area);
             streaming.planning = None;
             streaming.plan = None;
         }
@@ -981,7 +980,7 @@ impl Restand {
             std::mem::replace(&mut streaming.content, content.clone()),
             self.earlier,
         );
-        streaming.grown = grown;
+        streaming.grown = Arc::default();
         take_in_alone(world, streaming, scenery.root);
         work::drop_off_thread((replaced, self.under_alone));
         streaming.unsettle();
@@ -1156,7 +1155,7 @@ pub fn arena_props(world: &World, scenery: Scenery) -> u32 {
 pub fn origin_of(world: &World, scenery: Scenery, instance: u32) -> Option<String> {
     let streaming = world.resource::<Streams>().0.get(&scenery.root)?;
     let source = streaming.instances.source_of(instance)?;
-    streaming.area.prop_origins.get(source as usize).cloned()
+    streaming.area.origin_of(source.node).map(str::to_owned)
 }
 
 /// A number that changes each time the props standing in `scenery`'s arena do, and with it what
@@ -1171,12 +1170,9 @@ pub fn instances_of(world: &World, scenery: Scenery, outlined: impl Fn(&str) -> 
     let Some(streaming) = world.resource::<Streams>().0.get(&scenery.root) else {
         return Vec::new();
     };
-    let origins = &streaming.area.prop_origins;
-    streaming.instances.standing_for(|source| {
-        origins
-            .get(source as usize)
-            .is_some_and(|origin| outlined(origin))
-    })
+    let outlined: HashSet<ModuleKey> = streaming.area.written_at(outlined).collect();
+    let standing = &streaming.instances;
+    standing.standing_for(|source| outlined.contains(&source.node))
 }
 
 /// How many of the props `scenery` draws, near the view and far off it alike, stand for a module
@@ -1189,12 +1185,9 @@ pub fn props_standing_for(
     let Some(streaming) = world.resource::<Streams>().0.get(&scenery.root) else {
         return 0;
     };
-    let origins = &streaming.area.prop_origins;
-    streaming.instances.count_standing_for(|source| {
-        origins
-            .get(source as usize)
-            .is_some_and(|origin| outlined(origin))
-    })
+    let outlined: HashSet<ModuleKey> = streaming.area.written_at(outlined).collect();
+    let standing = &streaming.instances;
+    standing.count_standing_for(|source| outlined.contains(&source.node))
 }
 
 /// How many copies of its covers' pieces `scenery` holds in its arena on the GPU.
@@ -1266,7 +1259,8 @@ struct Streaming {
     laid_over: Option<LaidOver>,
     /// The nodes whose things it draws nothing of.
     aside: Aside,
-    /// What the area's stands grow on that ground in the chunks asked about lately.
+    /// What the area's stands grow on that ground in the chunks asked about lately, where it isn't
+    /// the area's own.
     grown: Arc<GrownLately>,
     /// The terrains of the ground it stands on, by their number in the paint: the area's, or those
     /// of a stroke laid over it.
@@ -1286,7 +1280,6 @@ struct Streaming {
     instances: Instances,
     /// How far what stands on the area's ground reads it.
     resting: Resting,
-    planner: Making<Arc<Planner>>,
     sight: Option<Sight>,
     /// Whether an eye looks at it now: a scenery kept while no view shows it goes on standing
     /// what it can, but its shortfall is no one's wait.
@@ -1379,16 +1372,16 @@ impl Streaming {
         ))
     }
 
-    /// How the prop at `index` of those that act does, as `content`, the one the world holds,
-    /// tells it, on as much of its ground as is at hand.
-    fn acts(&self, content: &Content, index: usize) -> Acts {
+    /// How `acting` acts, as `content`, the one the world holds, tells it, on as much of its ground
+    /// as is at hand.
+    fn acts(&self, content: &Content, acting: &ActingProp) -> Acts {
         let ground = (self.heights.at_hand(), self.liquid.at_hand());
-        Acts::of(content, (&self.content, &self.area), ground, index)
+        Acts::of(content, (&self.content, &self.area), ground, &acting.0)
     }
 
-    /// How the light at `index` stands, on as much of its ground as is at hand.
-    fn light(&self, index: usize) -> LightStands {
-        LightStands::of(&self.area, self.heights.at_hand(), index)
+    /// How `light` stands, on as much of its ground as is at hand.
+    fn light(&self, light: &StoodLight) -> LightStands {
+        LightStands::of(&self.area, self.heights.at_hand(), &light.light)
     }
 
     /// Whether a read of its ground at hand made do with less than there is, and what it lacked has
@@ -1409,12 +1402,14 @@ impl Streaming {
 #[derive(Default)]
 struct Stood {
     lights: StoodAlone<LightStands>,
-    /// What stands for each prop that acts of its own accord, by its place among those.
+    /// What stands for each prop that acts of its own accord.
     acting: StoodAlone<Acts>,
 }
 
-/// How placements are filed to be found near the view, and the side of the leaves of the
-/// quadtree the props stand over.
+/// A part of the area a scenery stands.
+type AreaPart = PartKey<ModuleKey>;
+
+/// The side of the leaves of the quadtree the props stand over.
 const PLACEMENT_CELL: Meters = Meters(32.0);
 const PARTS_TAKEN_DOWN_PER_FRAME: usize = 2000;
 
@@ -1443,11 +1438,12 @@ fn read_missed(world: &mut World, streaming: &mut Streaming) {
     if streaming.lacks_reads() {
         let (heights, liquid) = (streaming.heights.clone(), streaming.liquid.clone());
         let area = streaming.area.clone();
-        streaming.reading_missed = Some(streaming.work.spawn(&READING_TILES, async move {
+        let reading = off_frame(move |off| {
             heights.work_out_missed();
             liquid.work_out_missed();
-            area.work_out_missed();
-        }));
+            area.work_out_missed(off);
+        });
+        streaming.reading_missed = Some(streaming.work.spawn(&READING_TILES, reading));
     }
 }
 
@@ -1455,9 +1451,6 @@ fn read_missed(world: &mut World, streaming: &mut Streaming) {
 /// of a plan being made for a sight it has since left, and takes the plan once it is made.
 fn replan(world: &mut World, streaming: &mut Streaming) {
     let Some(sight) = streaming.sight.map(Sight::widened) else {
-        return;
-    };
-    let Some(planner) = streaming.planner.made().cloned() else {
         return;
     };
     if let Some((planned, task)) = streaming.planning.take()
@@ -1479,10 +1472,10 @@ fn replan(world: &mut World, streaming: &mut Streaming) {
     {
         return;
     }
-    let heights = streaming.heights.clone();
+    let (area, heights) = (streaming.area.clone(), streaming.heights.clone());
     let task = (streaming.work).spawn(
         &PLANNING,
-        off_frame(move |off| planner.plan(sight, heights.whole(off))),
+        off_frame(move |off| Plan::of(&area, sight, heights.whole(off))),
     );
     streaming.planning = Some((sight, task));
     if let Some(mut work) = world.get_resource_mut::<FrameWork>() {
@@ -1493,7 +1486,7 @@ fn replan(world: &mut World, streaming: &mut Streaming) {
 /// Stands what the plan takes in, as much as a frame's budget allows, and takes down what it
 /// left behind once what replaces it stands.
 fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
-    let (Some(_), Some(plan)) = (streaming.planner.made(), streaming.plan.clone()) else {
+    let Some(plan) = streaming.plan.clone() else {
         return;
     };
     if streaming.whole {
@@ -1624,31 +1617,32 @@ fn stream_lights(
     root: Entity,
 ) -> Shortfall {
     let mut rng = Rng::fork_of(world);
-    let mut light = |world: &mut World, light: &LightStands| light.stand(world, root, &mut rng);
+    let mut stand = |world: &mut World, light: &LightStands| light.stand(world, root, &mut rng);
     streaming.stood.lights.keep(world, &plan.lights.kept);
+    let area = streaming.area.clone();
     let mut waiting = Shortfall::default();
-    for index in streaming.stood.lights.outdated() {
-        if footing_at_hand(streaming, streaming.area.lights[index].at) {
-            let stands = streaming.light(index);
-            streaming
-                .stood
-                .lights
-                .stand(world, (index, stands), &mut light);
+    for part in streaming.stood.lights.outdated() {
+        let Some(light) = area.parts.part::<StoodLight>(part) else {
+            continue;
+        };
+        if footing_at_hand(streaming, light.light.at) {
+            let stands = streaming.light(light);
+            (streaming.stood.lights).stand(world, (part, stands), &mut stand);
         } else {
             waiting.stale += 1;
         }
     }
-    for &index in &plan.lights.near {
-        let aside = streaming.aside.holds(&streaming.area.light_origins[index]);
-        if aside || streaming.stood.lights.holds(index) {
+    let aside = streaming.aside.among(&area);
+    for &part in &plan.lights.near {
+        let Some(light) = area.parts.part::<StoodLight>(part) else {
+            continue;
+        };
+        if aside(part) || streaming.stood.lights.holds(part) {
             continue;
         }
-        if footing_at_hand(streaming, streaming.area.lights[index].at) {
-            let stands = streaming.light(index);
-            streaming
-                .stood
-                .lights
-                .stand(world, (index, stands), &mut light);
+        if footing_at_hand(streaming, light.light.at) {
+            let stands = streaming.light(light);
+            (streaming.stood.lights).stand(world, (part, stands), &mut stand);
         } else {
             waiting.missing += 1;
         }
@@ -1667,23 +1661,30 @@ fn stream_acting(
     let content = world.resource::<Content>().clone();
     let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
     streaming.stood.acting.keep(world, &plan.acting.kept);
+    let area = streaming.area.clone();
     let mut waiting = Shortfall::default();
-    for index in streaming.stood.acting.outdated() {
-        if footing_at_hand(streaming, streaming.area.acting[index].at) {
-            let stands = streaming.acts(&content, index);
-            streaming.stood.acting.stand(world, (index, stands), stand);
+    for part in streaming.stood.acting.outdated() {
+        let Some(acting) = area.parts.part::<ActingProp>(part) else {
+            continue;
+        };
+        if footing_at_hand(streaming, acting.0.at) {
+            let stands = streaming.acts(&content, acting);
+            streaming.stood.acting.stand(world, (part, stands), stand);
         } else {
             waiting.stale += 1;
         }
     }
-    for &index in &plan.acting.near {
-        let aside = streaming.aside.holds(&streaming.area.acting_origins[index]);
-        if aside || streaming.stood.acting.holds(index) {
+    let aside = streaming.aside.among(&area);
+    for &part in &plan.acting.near {
+        let Some(acting) = area.parts.part::<ActingProp>(part) else {
+            continue;
+        };
+        if aside(part) || streaming.stood.acting.holds(part) {
             continue;
         }
-        if footing_at_hand(streaming, streaming.area.acting[index].at) {
-            let stands = streaming.acts(&content, index);
-            streaming.stood.acting.stand(world, (index, stands), stand);
+        if footing_at_hand(streaming, acting.0.at) {
+            let stands = streaming.acts(&content, acting);
+            streaming.stood.acting.stand(world, (part, stands), stand);
         } else {
             waiting.missing += 1;
         }
@@ -1712,9 +1713,12 @@ fn renew_acting(world: &mut World) {
     world.resource_scope(|world, mut streams: Mut<Streams>| {
         for (&root, streaming) in streams.bypass_change_detection().0.iter_mut() {
             let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
-            for index in streaming.stood.acting.places() {
-                let stands = streaming.acts(&content, index);
-                streaming.stood.acting.stand(world, (index, stands), stand);
+            let area = streaming.area.clone();
+            for part in streaming.stood.acting.parts() {
+                if let Some(acting) = area.parts.part::<ActingProp>(part) {
+                    let stands = streaming.acts(&content, acting);
+                    streaming.stood.acting.stand(world, (part, stands), stand);
+                }
             }
             outdate_unread(streaming);
         }
@@ -1726,43 +1730,43 @@ fn renew_acting(world: &mut World) {
 fn outdate_unread(streaming: &mut Streaming) {
     let area = streaming.area.clone();
     let (lights, acting) = (
-        streaming.stood.lights.places(),
-        streaming.stood.acting.places(),
+        streaming.stood.lights.parts(),
+        streaming.stood.acting.parts(),
     );
-    let mut unread = |at: Pos<Meters>| !footing_at_hand(streaming, at);
-    let lights: HashSet<usize> = (lights.into_iter())
-        .filter(|index| unread(area.lights[*index].at))
+    let mut unread = |at: Option<Pos<Meters>>| at.is_some_and(|at| !footing_at_hand(streaming, at));
+    let lights: HashSet<AreaPart> = (lights.into_iter())
+        .filter(|part| unread(light_at(&area, *part)))
         .collect();
-    let acting: HashSet<usize> = (acting.into_iter())
-        .filter(|index| unread(area.acting[*index].at))
+    let acting: HashSet<AreaPart> = (acting.into_iter())
+        .filter(|part| unread(acting_at(&area, *part)))
         .collect();
     if lights.is_empty() && acting.is_empty() {
         return;
     }
-    streaming
-        .stood
-        .lights
-        .outdate(|index| lights.contains(&index));
-    streaming
-        .stood
-        .acting
-        .outdate(|index| acting.contains(&index));
+    (streaming.stood.lights).outdate(|part| lights.contains(&part));
+    (streaming.stood.acting).outdate(|part| acting.contains(&part));
     streaming.unsettle();
 }
 
 /// Has the lights and the props that act on the ground in `changed` stand as it lies now, once it
 /// is read.
 fn raise_alone(streaming: &mut Streaming, changed: &[Rect<Meters>]) {
-    let moved = |at: Pos<Meters>| changed.iter().any(|stretch| stretch.contains(at));
+    let moved = |at: Option<Pos<Meters>>| {
+        at.is_some_and(|at| changed.iter().any(|stretch| stretch.contains(at)))
+    };
     let Streaming { stood, area, .. } = streaming;
-    stood.lights.outdate(|index| moved(area.lights[index].at));
-    stood.acting.outdate(|index| moved(area.acting[index].at));
+    stood.lights.outdate(|part| moved(light_at(area, part)));
+    stood.acting.outdate(|part| moved(acting_at(area, part)));
 }
 
-/// Where all of `area` that stands by itself does: its lights and the props that act.
-fn alone_in(area: &Area) -> impl Iterator<Item = Pos<Meters>> {
-    let lights = area.lights.iter().map(|light| light.at);
-    lights.chain(area.acting.iter().map(|placed| placed.at))
+fn light_at(area: &Area, part: AreaPart) -> Option<Pos<Meters>> {
+    let light = area.parts.part::<StoodLight>(part);
+    light.map(|light| light.light.at)
+}
+
+fn acting_at(area: &Area, part: AreaPart) -> Option<Pos<Meters>> {
+    let acting = area.parts.part::<ActingProp>(part);
+    acting.map(|acting| acting.0.at)
 }
 
 /// Has the lights and the props that act stand as the area the scenery has come to stand has
@@ -1771,42 +1775,32 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let Some(sight) = streaming.sight.map(Sight::widened) else {
         return;
     };
-    let near = |at: Pos<Meters>| {
-        sight
-            .keeps(at)
-            .then(|| at.distance_to(sight.at) <= sight.reach.0)
-    };
+    let begins = |at: Pos<Meters>| at.distance_to(sight.at) <= sight.reach.0;
     let area = streaming.area.clone();
-    let lights = (area.lights.iter().enumerate()).filter_map(|(index, light)| {
-        let begins = near(light.at)?;
-        if streaming.aside.holds(&area.light_origins[index]) {
-            return None;
-        }
-        let stands = streaming.light(index);
-        Some(Near {
-            index,
-            stands,
-            begins,
+    let aside = streaming.aside.among(&area);
+    let kept = sight.kept();
+    let lights = area.parts.near::<StoodLight>(kept).into_iter();
+    let lights = lights
+        .filter(|(part, light)| sight.keeps(light.light.at) && !aside(*part))
+        .map(|(part, light)| Near {
+            part,
+            stands: streaming.light(light),
+            begins: begins(light.light.at),
         })
-    });
-    let lights = lights.collect();
+        .collect();
     let mut rng = Rng::fork_of(world);
     let light = |world: &mut World, light: &LightStands| light.stand(world, root, &mut rng);
     streaming.stood.lights.take_in(world, lights, light);
     let content = world.resource::<Content>().clone();
-    let acting = (area.acting.iter().enumerate()).filter_map(|(index, placed)| {
-        let begins = near(placed.at)?;
-        if streaming.aside.holds(&area.acting_origins[index]) {
-            return None;
-        }
-        let stands = streaming.acts(&content, index);
-        Some(Near {
-            index,
-            stands,
-            begins,
+    let acting = area.parts.near::<ActingProp>(kept).into_iter();
+    let acting = acting
+        .filter(|(part, acting)| sight.keeps(acting.0.at) && !aside(*part))
+        .map(|(part, acting)| Near {
+            part,
+            stands: streaming.acts(&content, acting),
+            begins: begins(acting.0.at),
         })
-    });
-    let acting = acting.collect();
+        .collect();
     let stand = |world: &mut World, acts: &Acts| acts.stand(world, root);
     streaming.stood.acting.take_in(world, acting, stand);
     outdate_unread(streaming);
@@ -3082,22 +3076,6 @@ fn light_by_sky(
     }
 }
 
-/// Plans what an area's scenery stands for each sight, its lights filed off the frame.
-fn planner_of(work: &Work, area: &Arc<Area>) -> Making<Arc<Planner>> {
-    let area = area.clone();
-    Making::Task(work.spawn(&PLANNING, async move {
-        let mut lights = SpatialIndex::new(PLACEMENT_CELL);
-        lights.refile_spots(area.lights.iter().map(|light| light.at));
-        let mut acting = SpatialIndex::new(PLACEMENT_CELL);
-        acting.refile_spots(area.acting.iter().map(|placed| placed.at));
-        Arc::new(Planner {
-            lights,
-            acting,
-            area,
-        })
-    }))
-}
-
 /// Whether every id of `Row` that both contents have names the same file in both: what only one
 /// has, nothing made of the other names.
 pub(in crate::systems::area) fn same_paths<Row: ContentFile>(a: &Content, b: &Content) -> bool {
@@ -3105,197 +3083,48 @@ pub(in crate::systems::area) fn same_paths<Row: ContentFile>(a: &Content, b: &Co
     (a.ids::<Row>().filter(|id| id.index() < both)).all(|id| id.path(a) == id.path(b))
 }
 
-/// Where each of the `old` prop sources stands among the `new` where it stands alike, however
-/// the sources before and after it changed, and the ground under every source of either that the
-/// other doesn't stand alike, as it doesn't one that stands any of the props `otherwise`.
-fn sources_moved(
-    old: Sources,
-    new: Sources,
+/// The sources of props that stand otherwise in `now` than in `was`, by the `change` between the two,
+/// or stand any of the props `otherwise`: with the ground under each, as either has it.
+fn sources_apart(
+    change: &PartsChange<AreaModules>,
+    (was, now): (&Area, &Area),
     otherwise: &HashSet<PropId>,
-) -> (Vec<Option<u32>>, Vec<Rect<Meters>>) {
-    fn keys<'a>(
-        sources: Sources<'a>,
-        otherwise: &HashSet<PropId>,
-        time: InTime,
-    ) -> Vec<SourceKey<'a>> {
-        (0..sources.modules.len())
-            .map(|source| SourceKey::of(sources, source, otherwise, time))
-            .collect()
-    }
-    let (old_keys, new_keys) = (
-        keys(old, otherwise, InTime::Earlier),
-        keys(new, otherwise, InTime::Later),
-    );
-    let (old, new) = (old.modules, new.modules);
-    let mut diff = Capture::new();
-    let Ok(()) = myers::diff(&mut diff, &old_keys, 0..old.len(), &new_keys, 0..new.len());
-    let mut moved = vec![None; old.len()];
-    let mut touched = Vec::new();
-    for op in diff.ops() {
-        match *op {
-            DiffOp::Equal {
-                old_index,
-                new_index,
-                len,
-            } => {
-                for at in 0..len {
-                    moved[old_index + at] = Some((new_index + at) as u32);
-                }
-            }
-            _ => touched.extend(
-                old[op.old_range()]
-                    .iter()
-                    .chain(&new[op.new_range()])
-                    .filter_map(stretch_of),
-            ),
-        }
-    }
-    (moved, touched)
-}
-
-/// A prop source as two areas' sources are told apart: equal to another standing alike.
-struct SourceKey<'a> {
-    module: &'a LaidModule,
-    /// The part of a building it stands in, the door it is, and how the gates standing in it cut
-    /// it, none of which it says itself.
-    housed: Housed,
-    door: Option<&'a DoorLeaf>,
-    cut: Option<&'a CutModel>,
-    /// Which of the two areas' it is, where the props it stands stand otherwise in one than in the
-    /// other.
-    only_in: Option<InTime>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InTime {
-    Earlier,
-    Later,
-}
-
-impl<'a> SourceKey<'a> {
-    fn of(
-        sources: Sources<'a>,
-        source: usize,
-        otherwise: &HashSet<PropId>,
-        time: InTime,
-    ) -> SourceKey<'a> {
-        let Sources {
-            modules,
-            housing,
-            door_leaves,
-            carvings,
-        } = sources;
-        let module = &modules[source];
-        let changed = match module {
-            LaidModule::Prop(prop) => otherwise.contains(&prop.prop),
-            LaidModule::Strewn(strewn) => {
-                (strewn.scatter.props.iter()).any(|prop| otherwise.contains(prop))
-            }
-            // What is built is told apart by its shapes, and the rest stand no props.
-            LaidModule::Building(_)
-            | LaidModule::Floor(_)
-            | LaidModule::Wall(_)
-            | LaidModule::Way(_)
-            | LaidModule::Climb(_) => false,
-            LaidModule::Object(_)
-            | LaidModule::Light(_)
-            | LaidModule::Fog(_)
-            | LaidModule::Spawner(_)
-            | LaidModule::Population(_)
-            | LaidModule::Resident(_)
-            | LaidModule::Does(_)
-            | LaidModule::Rounds(_)
-            | LaidModule::Region(_)
-            | LaidModule::Safe(_)
-            | LaidModule::Heard(_) => false,
+) -> (HashSet<AreaPart>, Vec<Rect<Meters>>) {
+    let came = change.came::<PropSource>();
+    let comes: HashMap<AreaPart, &PropSource> = came.iter().copied().collect();
+    // One that only stands at another place in the scene's order, or carries another light, looks
+    // as it did.
+    let alike: HashSet<AreaPart> = (change.went::<PropSource>().into_iter())
+        .filter(|(key, source)| comes.get(key).is_some_and(|now| now.looks_as(source)))
+        .map(|(key, _)| key)
+        .collect();
+    let changed = change.went::<PropSource>().into_iter().chain(came);
+    let changed = changed
+        .map(|(key, _)| key)
+        .filter(|key| !alike.contains(key));
+    let cut = change.went::<CutSource>().into_iter();
+    let cut = cut.chain(change.came::<CutSource>());
+    let mut apart: HashSet<AreaPart> = changed
+        .chain(cut.map(|(key, cut)| cut.source(key.node)))
+        .collect();
+    if !otherwise.is_empty() {
+        let stands_any = |source: &PropSource| {
+            let strewn = source.strewn().map(|strewn| &strewn.scatter.props);
+            let mut stands = source.placed().map(|placed| &placed.prop).into_iter();
+            stands.any(|prop| otherwise.contains(prop))
+                || strewn.is_some_and(|props| props.iter().any(|prop| otherwise.contains(prop)))
         };
-        let place = source as u32;
-        SourceKey {
-            module,
-            housed: housing.get(source).copied().unwrap_or(Housed::NOWHERE),
-            door: door_leaves.get(&place),
-            cut: carvings.cut_of(place).map(|cut| &carvings.cuts[cut]),
-            only_in: changed.then_some(time),
-        }
+        let every = now.parts.every::<PropSource>().into_iter();
+        apart.extend(
+            every
+                .filter(|(_, source)| stands_any(source))
+                .map(|(key, _)| key),
+        );
     }
-}
-
-impl PartialEq for SourceKey<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        let SourceKey {
-            module,
-            housed,
-            door,
-            cut,
-            only_in,
-        } = self;
-        *only_in == other.only_in
-            && *housed == other.housed
-            && *door == other.door
-            && *cut == other.cut
-            && same_module(module, other.module)
-    }
-}
-
-// Every kind of module an area takes props from stands alike as itself.
-impl Eq for SourceKey<'_> {}
-
-// Sources that stand alike are of one kind, which is all the diff hashes them by.
-impl std::hash::Hash for SourceKey<'_> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(self.module).hash(state);
-    }
-}
-
-fn same_module(a: &LaidModule, b: &LaidModule) -> bool {
-    match a {
-        LaidModule::Prop(a) => matches!(b, LaidModule::Prop(b) if a == b),
-        LaidModule::Strewn(a) => matches!(b, LaidModule::Strewn(b) if a == b),
-        LaidModule::Building(a) => matches!(b, LaidModule::Building(b) if a == b),
-        LaidModule::Floor(a) => matches!(b, LaidModule::Floor(b) if a == b),
-        LaidModule::Wall(a) => matches!(b, LaidModule::Wall(b) if a == b),
-        LaidModule::Way(a) => matches!(b, LaidModule::Way(b) if a == b),
-        LaidModule::Climb(a) => matches!(b, LaidModule::Climb(b) if a == b),
-        LaidModule::Object(_)
-        | LaidModule::Light(_)
-        | LaidModule::Fog(_)
-        | LaidModule::Spawner(_)
-        | LaidModule::Population(_)
-        | LaidModule::Resident(_)
-        | LaidModule::Does(_)
-        | LaidModule::Rounds(_)
-        | LaidModule::Region(_)
-        | LaidModule::Safe(_)
-        | LaidModule::Heard(_) => false,
-    }
-}
-
-/// The ground a prop source stands its props over, a little wider for a prop on a chunk's edge.
-fn stretch_of(source: &LaidModule) -> Option<Rect<Meters>> {
-    match source {
-        LaidModule::Prop(prop) => Some(Rect::new(prop.at, Size::new(0.0, 0.0))),
-        LaidModule::Strewn(strewn) => Some(strewn.bounds()),
-        LaidModule::Building(building) => Some(building.bounds()),
-        LaidModule::Floor(Floor {
-            outline: points, ..
-        })
-        | LaidModule::Wall(WallRun { points, .. })
-        | LaidModule::Way(Way { points, .. }) => Some(Rect::from_points(points.iter().copied())),
-        LaidModule::Climb(climb) => {
-            let aside = climb.width.0 / 2.0;
-            Some(Rect::from_points([climb.foot, climb.top]).inflate(aside, aside))
-        }
-        LaidModule::Object(_)
-        | LaidModule::Light(_)
-        | LaidModule::Fog(_)
-        | LaidModule::Spawner(_)
-        | LaidModule::Population(_)
-        | LaidModule::Resident(_)
-        | LaidModule::Does(_)
-        | LaidModule::Rounds(_)
-        | LaidModule::Region(_)
-        | LaidModule::Safe(_)
-        | LaidModule::Heard(_) => None,
-    }
-    .map(as_wide_as_read)
+    let ground = apart.iter().flat_map(|key| {
+        let either = [was, now].map(|area| area.parts.part::<PropSource>(*key));
+        either.into_iter().flatten().filter_map(PropSource::covers)
+    });
+    let ground = ground.map(as_wide_as_read).collect();
+    (apart, ground)
 }

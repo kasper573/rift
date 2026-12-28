@@ -616,9 +616,8 @@ fn terrain_at(content: &Content, yard: &Area, x: f64, y: f64) -> String {
 
 /// Every corner of everything the engine builds in `yard`, where it stands.
 fn corners(content: &Content, yard: &Area) -> Vec<Vec3> {
-    yard.built
-        .stood()
-        .flat_map(|(_, piece)| {
+    yard.pieces()
+        .flat_map(|piece| {
             let at = Vec3::new(piece.at.x as f32, piece.foot.0 as f32, piece.at.y as f32);
             let model = piece.shape.model(content);
             model

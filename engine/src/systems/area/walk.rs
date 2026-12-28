@@ -392,12 +392,15 @@ fn blocking(area: &Area, layer: WalkLayer, at: WalkChunkAt, off: &OffFrame) -> W
     };
     let (patches, mut outlines) = match layer {
         WalkLayer::Air { .. } => (Vec::new(), Vec::new()),
-        WalkLayer::Ground { .. } => (unwalked(on, near), taken_within(on, near, Storey::GROUND)),
+        WalkLayer::Ground { .. } => (
+            unwalked(on, near),
+            taken_within(on, near, Storey::GROUND, off),
+        ),
         WalkLayer::Liquid { draught } => (
             shallow(area, near, area.fields.draughts[draught]),
-            taken_within(on, near, Storey::GROUND),
+            taken_within(on, near, Storey::GROUND, off),
         ),
-        WalkLayer::Upper { storey, .. } => (Vec::new(), taken_within(on, near, storey)),
+        WalkLayer::Upper { storey, .. } => (Vec::new(), taken_within(on, near, storey, off)),
     };
     if matches!(
         layer,
@@ -516,13 +519,17 @@ pub(super) fn rails(ground: AreaReads<'_>, deck: usize) -> Vec<[Pos<Meters>; 2]>
 /// stands grow there, and the ground the walls of the area's scene stand on. On a storey over
 /// it: what the props placed on it take up, its walls, the wells in its floors and the steps
 /// that rise from it.
-fn taken_within(on: AreaReads<'_>, reach: Rect<Meters>, storey: Storey) -> Vec<BlockedOutline> {
+fn taken_within(
+    on: AreaReads<'_>,
+    reach: Rect<Meters>,
+    storey: Storey,
+    off: &OffFrame,
+) -> Vec<BlockedOutline> {
     let area = on.area();
     let placed = area
         .footprints_within(reach)
-        .into_iter()
         .filter(|footprint| on.storey_of(&footprint.placed) == storey)
-        .map(|footprint| footprint.outline);
+        .map(|footprint| footprint.outline.clone());
     if !storey.is_ground() {
         return placed
             .chain(area.storeys.blocks_within(storey, reach).cloned())
@@ -531,13 +538,13 @@ fn taken_within(on: AreaReads<'_>, reach: Rect<Meters>, storey: Storey) -> Vec<B
     }
     let grown = SceneryChunk::within(area.size.bounds(), reach)
         .iter()
-        .map(|chunk| area.grown_in(chunk));
+        .map(|chunk| area.grown_in(chunk, off));
     placed
         .chain(area.blocks_within(reach).cloned())
         .chain(grown.flat_map(|grown| {
-            let outlines = grown.iter().map(|grown| &grown.placed);
+            let outlines = grown.props.iter().map(|grown| &grown.placed);
             outlines
-                .flat_map(|placed| area.stands.outlines_of(placed))
+                .flat_map(|placed| area.stands().outlines_of(placed))
                 .collect::<Vec<_>>()
         }))
         .map(BlockedOutline::new)

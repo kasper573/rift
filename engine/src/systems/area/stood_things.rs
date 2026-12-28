@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use super::carve::{Carved, Gate};
 use super::group::Flattened;
+use super::grown::StrewnProp;
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::prop::PropLight;
 use super::recheck::covered;
@@ -22,7 +23,7 @@ use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{Asking, Laying, PartKey, PartTally, SceneField, ScenePart, SceneSetting};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Meters, Storey};
-use crate::systems::build::{DoorLeaf, LaidFault, LaidProp, StoodBuilding};
+use crate::systems::build::{BuiltPiece, DoorLeaf, LaidFault, LaidProp, StoodBuilding};
 
 /// The ground an area's things stand on, as it is worked out before any of them, and the decks over
 /// it.
@@ -59,11 +60,20 @@ impl StoodUpon {
         was: &StoodUpon,
         ground: impl Fn(&StoodUpon) -> &GroundGrid<T>,
     ) -> Vec<Rect<Meters>> {
-        let (now, before) = (ground(self), ground(was));
-        let files = (&was.hashes.0, &self.hashes.0);
-        let apart = now.apart_from(before, |key| tile_alike(before, now, key, files));
-        apart.into_iter().map(scenery::as_wide_as_read).collect()
+        reads_apart((&was.hashes, &self.hashes), (ground(was), ground(self)))
     }
+}
+
+/// The ground whoever reads the second of two grids reads otherwise than the first, each read from the
+/// files of its own hashes.
+pub(super) fn reads_apart<T: GroundValue>(
+    (was_files, files): (&FileHashes, &FileHashes),
+    (was, now): (&GroundGrid<T>, &GroundGrid<T>),
+) -> Vec<Rect<Meters>> {
+    let apart = now.apart_from(was, |key| {
+        tile_alike(was, now, key, (&was_files.0, &files.0))
+    });
+    apart.into_iter().map(scenery::as_wide_as_read).collect()
 }
 
 /// A module standing at its height: over the ground its copy's foot is on, and on the floor it
@@ -189,8 +199,8 @@ impl ScenePart<AreaModules> for StoodHouse {
     }
 }
 
-/// What the walls, the ways, the floors and the climbs of a scene stand, by the module that does,
-/// as it is worked out before any of the parts.
+/// What the walls, the ways, the floors and the climbs of a scene stand, build and clear, by the
+/// module that does, as it is worked out before any of the parts.
 #[derive(Clone)]
 pub(super) struct StoodWorks(pub Arc<HashMap<ModuleKey, StoodWork>>);
 
@@ -199,6 +209,9 @@ pub(super) struct StoodWork {
     /// The ground its module lies on.
     pub ground: Rect<Meters>,
     pub props: Vec<LaidProp>,
+    pub pieces: Vec<BuiltPiece>,
+    /// The ground a way, a climb or the flights of a building take, by its outlines.
+    pub cleared: Vec<Vec<Pos<Meters>>>,
 }
 
 impl SceneField<AreaModules> for StoodWorks {
@@ -216,6 +229,40 @@ impl SceneField<AreaModules> for StoodWorks {
     }
 }
 
+/// What the module of the parts lays by itself, where it is one that lays.
+pub(super) fn own_work<'a>(asking: &Asking<'a, AreaModules>) -> Option<&'a StoodWork> {
+    let ground = covered(asking.content(), &own_module(asking).module)?;
+    let works = &asking.field::<StoodWorks>(ground).0;
+    works.get(&asking.node()?)
+}
+
+/// A piece built where it stands, of a building or of what the scene lays.
+#[derive(PartialEq)]
+pub(super) struct StoodPiece(pub BuiltPiece);
+
+impl ScenePart<AreaModules> for StoodPiece {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StoodPiece> {
+        let pieces = match &own_module(asking).module {
+            LaidModule::Building(_) => {
+                let house = asking.own::<StoodHouse>().first();
+                house.map(|house| &house.stood.pieces)
+            }
+            LaidModule::Floor(_)
+            | LaidModule::Wall(_)
+            | LaidModule::Way(_)
+            | LaidModule::Climb(_) => own_work(asking).map(|work| &work.pieces),
+            _ => None,
+        };
+        let pieces = pieces.into_iter().flatten().cloned();
+        pieces.map(StoodPiece).collect()
+    }
+
+    fn covers(&self) -> Option<Rect<Meters>> {
+        let stands = self.0.ground();
+        Some(stands.union(&spot(self.0.at)))
+    }
+}
+
 /// One of what stands the area's props: the module itself, or a prop it stands besides.
 #[derive(PartialEq)]
 pub struct PropSource {
@@ -227,7 +274,7 @@ pub struct PropSource {
     takes_ground: bool,
     /// The light it carries.
     light: Option<PropLight>,
-    /// The ground under a placed prop.
+    /// The ground under a placed prop, or that a patch strews.
     over: Option<Rect<Meters>>,
     /// How far from where a patch strews its props their footprints reach.
     strewn_reach: Option<Upward>,
@@ -298,6 +345,16 @@ pub(super) enum SourceStands {
 }
 
 impl PropSource {
+    /// Whether it stands what `other` does and looks alike, whatever light the two carry.
+    pub fn looks_as(&self, other: &PropSource) -> bool {
+        // What a module lays or builds looks as its pieces do.
+        self.placed() == other.placed()
+            && self.strewn() == other.strewn()
+            && self.housed == other.housed
+            && self.door == other.door
+            && self.cut == other.cut
+    }
+
     pub fn placed(&self) -> Option<&PropPlacement> {
         match &self.stands {
             SourceStands::Prop(placed) => Some(placed),
@@ -315,16 +372,26 @@ impl PropSource {
         }
     }
 
-    pub(super) fn module(&self) -> LaidModule {
-        match &self.stands {
-            SourceStands::Prop(placed) => LaidModule::Prop(placed.clone()),
-            SourceStands::Module(module) => module.stands.module.clone(),
-        }
+    /// What it stands, told whatever ids its things go by.
+    pub(super) fn told(&self) -> String {
+        let stands = match &self.stands {
+            SourceStands::Prop(placed) => format!("{placed:?}"),
+            SourceStands::Module(module) => serde_json::to_string(&module.stands.module)
+                .unwrap_or_else(|error| error.to_string()),
+        };
+        format!("{stands} {:?} {:?}", self.housed, self.door)
+    }
+
+    /// How far from where they stand the footprints of the props it strews reach.
+    pub(super) fn strewn_reach(&self) -> Meters {
+        Meters(self.strewn_reach.map_or(0.0, |reach| reach.0))
     }
 
     fn itself(asking: &Asking<AreaModules>) -> PropSource {
+        let mut over = None;
         let strewn_reach = match &own_module(asking).module {
             LaidModule::Strewn(strewn) => {
+                over = Some(strewn.bounds());
                 let mix = &strewn.scatter;
                 let reaches = mix.props.iter().filter_map(|prop| {
                     let reach = prop.get(asking.content()).footprint.reach()?;
@@ -341,7 +408,7 @@ impl PropSource {
             cut: None,
             takes_ground: true,
             light: None,
-            over: None,
+            over,
             strewn_reach,
         }
     }
@@ -387,10 +454,7 @@ impl ScenePart<AreaModules> for PropSource {
             | LaidModule::Wall(_)
             | LaidModule::Way(_)
             | LaidModule::Climb(_) => {
-                let ground = covered(content, &module.module).expect("it lies somewhere");
-                let works = &asking.field::<StoodWorks>(ground).0;
-                let work = asking.node().and_then(|key| works.get(&key));
-                let props = work.into_iter().flat_map(|work| &work.props);
+                let props = own_work(asking).into_iter().flat_map(|work| &work.props);
                 let props = props.map(|laid| PropSource {
                     cut: laid.cut.clone(),
                     takes_ground: laid.takes_ground,
@@ -484,7 +548,8 @@ impl ScenePart<AreaModules> for StoodObject {
 fn ground_under(asking: &Asking<AreaModules>, placed: &PropPlacement) -> Rect<Meters> {
     let footprint = &placed.prop.get(asking.content()).footprint;
     let taken = footprint.bounds(placed.at, placed.yaw, placed.scale);
-    taken.unwrap_or_else(|| spot(placed.at))
+    let taken = taken.unwrap_or_else(|| spot(placed.at));
+    Rect::from_points([taken.min(), taken.max(), placed.at])
 }
 
 /// Every prop the module stands, each with its place among the module's sources where it is one.
@@ -504,12 +569,36 @@ pub struct StoodLight {
     pub from: LitFrom,
 }
 
+/// A prop standing in the area, placed or strewn, that acts of its own accord: it plays vfx, or
+/// sends ripples over the liquid.
+#[derive(PartialEq)]
+pub struct ActingProp(pub PropPlacement);
+
 /// What a light comes from. An area's lights are told the scene's own first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LitFrom {
     Scene,
     Prop,
     Object,
+}
+
+impl ScenePart<AreaModules> for ActingProp {
+    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<ActingProp> {
+        let content = asking.content();
+        let acts = |placed: &&PropPlacement| {
+            let def = placed.prop.get(content);
+            !def.effects.is_empty() || def.ripples.is_some()
+        };
+        let placed = asking.own::<PropSource>().iter();
+        let placed = placed.filter_map(PropSource::placed);
+        let strewn = asking.own::<StrewnProp>().iter().map(|strewn| &strewn.0);
+        let acting = placed.chain(strewn).filter(acts);
+        acting.map(|placed| ActingProp(placed.clone())).collect()
+    }
+
+    fn covers(&self) -> Option<Rect<Meters>> {
+        Some(spot(self.0.at))
+    }
 }
 
 impl ScenePart<AreaModules> for StoodLight {
@@ -574,7 +663,7 @@ impl SceneField<AreaModules> for SnapSurfaces {
     }
 
     fn apart(&self, was: &SnapSurfaces) -> Vec<Rect<Meters>> {
-        self.changes_from(was)
+        self.floors.apart_from(&was.floors)
     }
 }
 
@@ -609,6 +698,16 @@ impl ScenePart<AreaModules> for StoodGate {
 pub(super) struct CutSource {
     pub nth: usize,
     pub carved: Carved,
+}
+
+impl CutSource {
+    /// The source it cuts, of those `module` brings.
+    pub fn source(&self, module: ModuleKey) -> PartKey<ModuleKey> {
+        PartKey {
+            node: module,
+            nth: self.nth as u32,
+        }
+    }
 }
 
 impl ScenePart<AreaModules> for CutSource {
@@ -667,6 +766,16 @@ impl ScenePart<AreaModules> for TakenGround {
                 Some(cut) => cut.carved.opened(outlines),
                 None => outlines,
             };
+            taken.extend(outlines.into_iter().map(|outline| {
+                TakenGround(Obstacle {
+                    outline,
+                    placed: placed.clone(),
+                })
+            }));
+        }
+        for StrewnProp(placed) in asking.own::<StrewnProp>() {
+            let footprint = &placed.prop.get(asking.content()).footprint;
+            let outlines = footprint.outlines(placed.at, placed.yaw, placed.scale);
             taken.extend(outlines.into_iter().map(|outline| {
                 TakenGround(Obstacle {
                     outline,

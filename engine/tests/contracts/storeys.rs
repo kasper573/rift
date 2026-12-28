@@ -335,6 +335,7 @@ fn nothing_strewn_stands_in_the_way_of_a_climb() {
     let content = game.load();
     let town = standing_in(&content);
     let strewn = town.strewn_within(Rect::new(HOUSE, Size::new(8.0, 5.0)));
+    let strewn: Vec<_> = strewn.map(|(_, placed)| placed.at).collect();
     let flight = town
         .storeys
         .climbs
@@ -346,7 +347,7 @@ fn nothing_strewn_stands_in_the_way_of_a_climb() {
         !strewn.is_empty()
             && strewn
                 .iter()
-                .all(|placed| !inside_outline(&flight.taken(), placed.at)),
+                .all(|at| !inside_outline(&flight.taken(), *at)),
         "clutter is strewn in the room, and none of it on the flight or at its ends"
     );
 }
@@ -757,7 +758,7 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
         scale: 1.0,
         rise: Meters(STOREY_HIGH),
     });
-    let built: Vec<Housed> = town.built.stood().map(|(_, piece)| piece.housed).collect();
+    let built: Vec<Housed> = town.pieces().map(|piece| piece.housed).collect();
     let [downstairs, upstairs, roof] = [0, 1, 2].map(|storey| Housed::on(0, storey));
     assert!(
         [downstairs, upstairs, roof]

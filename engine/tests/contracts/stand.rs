@@ -36,8 +36,9 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
     let wood = area::load(&content, id);
     let bounds = wood.size.bounds();
     let grown = |area: &area::Area| -> Vec<PropPlacement> {
-        area.stands
-            .props_within(area.laid(), &area.strew_clearing, bounds, bounds)
+        (SceneryChunk::all(bounds))
+            .flat_map(|chunk| grown_in(area, chunk))
+            .collect()
     };
     let trees = grown(wood);
 
@@ -121,9 +122,9 @@ fn a_wood_sown_thick_grows_spaced_apart_in_groves_with_bushes_in_its_glades_and_
         .expect("the copse");
     let copse = area::load(&content, id);
     let bounds = copse.size.bounds();
-    let grown = copse
-        .stands
-        .props_within(copse.laid(), &copse.strew_clearing, bounds, bounds);
+    let grown: Vec<PropPlacement> = (SceneryChunk::all(bounds))
+        .flat_map(|chunk| grown_in(copse, chunk))
+        .collect();
     let of = |prop: &str| -> Vec<&PropPlacement> {
         grown
             .iter()
@@ -263,9 +264,9 @@ fn a_stand_grows_in_clumps_of_its_own_and_one_of_the_same_clumps_lies_round_it()
         .expect("the copse");
     let copse = area::load(&content, id);
     let bounds = copse.size.bounds();
-    let grown = copse
-        .stands
-        .props_within(copse.laid(), &copse.strew_clearing, bounds, bounds);
+    let grown: Vec<PropPlacement> = (SceneryChunk::all(bounds))
+        .flat_map(|chunk| grown_in(copse, chunk))
+        .collect();
     let of = |prop: &str| -> Vec<&PropPlacement> {
         grown
             .iter()
@@ -475,7 +476,7 @@ fn an_area_that_follows_an_edit_of_it_stands_as_one_loaded_with_it() {
         let wood = area::load(content, id(content));
         let bounds = wood.size.bounds();
         let grown: Vec<_> = (SceneryChunk::all(bounds))
-            .map(|chunk| wood.grown_in(chunk).to_vec())
+            .map(|chunk| grown_in(wood, chunk))
             .collect();
         let reads = (0..WIDE).step_by(3).flat_map(|x| {
             let down = (0..DEEP).step_by(3);
@@ -658,4 +659,13 @@ fn woodland() -> Game {
         })
         .tiles("wood", area::PAINT, &paint)
         .hero("wood", 4.0, 50.0)
+}
+
+fn grown_in(area: &area::Area, chunk: SceneryChunk) -> Vec<PropPlacement> {
+    let grown = area.grown_in(chunk, testkit::off());
+    grown
+        .props
+        .iter()
+        .map(|grown| grown.placed.clone())
+        .collect()
 }

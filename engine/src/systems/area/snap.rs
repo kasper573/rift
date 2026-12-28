@@ -30,7 +30,7 @@ use crate::systems::area::prop::{PropDef, PropId, PropPlacement, PropStance};
 pub struct SnapSurfaces {
     snapping: Arc<HashMap<PropId, Arc<ModelTop>>>,
     afloat: Arc<HashSet<PropId>>,
-    floors: HeldParts<AreaModules, RestedOn>,
+    pub(super) floors: HeldParts<AreaModules, RestedOn>,
     /// The decks laid over the area's ground, which a prop standing on one stands on.
     decks: StoodOn,
 }
@@ -133,12 +133,6 @@ impl SnapSurfaces {
     ) -> impl Iterator<Item = StoodModel> {
         (self.floors.near(stretch).into_iter())
             .map(move |(_, floor)| floor.stood(self.laid((heights, liquid), &floor.placed)))
-    }
-
-    /// The ground under every prop something snapping may rest on that stands here and not in
-    /// `before`, or there and not here.
-    pub fn changes_from(&self, before: &SnapSurfaces) -> Vec<Rect<Meters>> {
-        self.floors.apart_from(&before.floors)
     }
 
     /// Where the props reaching over `stretch` that a snapping prop may rest on stand themselves.

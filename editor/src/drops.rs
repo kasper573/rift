@@ -177,13 +177,13 @@ impl FileDrop {
 /// The files held over the window that need reading to know what they come in as, read beside the
 /// frames as the drag comes over it. Letting go of them takes in what was read then.
 pub struct HeldFiles {
-    paths: Vec<PathBuf>,
+    pub paths: Vec<PathBuf>,
     /// Whether they are held over the page of a body, which takes what nothing else does.
-    on_a_body: bool,
-    reading: HeldReading,
+    pub on_a_body: bool,
+    pub reading: HeldReading,
 }
 
-enum HeldReading {
+pub enum HeldReading {
     Under(JoinHandle<Arrival>),
     Read(Arrival),
 }
@@ -197,7 +197,7 @@ impl HeldFiles {
     }
 
     /// What was read, once it all is.
-    fn finished(self) -> Arrival {
+    pub fn finished(self) -> Arrival {
         match self.reading {
             HeldReading::Under(running) => busy::joined(running),
             HeldReading::Read(arrival) => arrival,
@@ -246,17 +246,6 @@ fn read_held(editor: &mut Editor, ctx: &Context) {
 }
 
 static READING_HELD: WorkKind = WorkKind::new("Reading files", WorkStep::Loading);
-
-impl Editor {
-    /// Waits until the files held over the window are read, blocking.
-    pub(crate) fn finish_held(&mut self) {
-        self.held = self.held.take().map(|held| HeldFiles {
-            paths: held.paths.clone(),
-            on_a_body: held.on_a_body,
-            reading: HeldReading::Read(held.finished()),
-        });
-    }
-}
 
 fn is_on_a_body(editor: &Editor) -> bool {
     matches!(page_in_front(editor), Some(EditorPage::Body { .. }))

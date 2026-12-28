@@ -5,8 +5,8 @@
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 
-use super::follow_sky;
 use super::told::written;
+use super::{AreaPart, follow_sky};
 use crate::core::ground::HeightReads;
 use crate::core::math::Rng;
 use crate::core::render::RenderOrigin;
@@ -24,11 +24,11 @@ pub(super) trait StandsAlone: PartialEq {
     fn only_raised_from(&self, was: &Self) -> bool;
 }
 
-/// What stands for the things of a kind, by their places among the area's.
+/// What stands for the things of a kind, by the parts of the area they are.
 pub(super) struct StoodAlone<T> {
-    standing: HashMap<usize, (T, Entity)>,
+    standing: HashMap<AreaPart, (T, Entity)>,
     /// Those standing as they did before what they stand on changed, until it is read.
-    outdated: HashSet<usize>,
+    outdated: HashSet<AreaPart>,
 }
 
 impl<T> Default for StoodAlone<T> {
@@ -40,67 +40,63 @@ impl<T> Default for StoodAlone<T> {
     }
 }
 
-/// A thing of an area near a view, by its place among the area's.
+/// A thing of an area near a view.
 pub(super) struct Near<T> {
-    pub index: usize,
+    pub part: AreaPart,
     pub stands: T,
     /// Whether it is near enough to stand where it doesn't yet, or only to stand on.
     pub begins: bool,
 }
 
 impl<T: StandsAlone> StoodAlone<T> {
-    pub(super) fn holds(&self, index: usize) -> bool {
-        self.standing.contains_key(&index)
+    pub(super) fn holds(&self, part: AreaPart) -> bool {
+        self.standing.contains_key(&part)
     }
 
-    /// What `tell` tells of each, by its place among the area's.
-    pub(super) fn each<Told>(&self, tell: impl Fn(&T) -> Told) -> Vec<(usize, Told)> {
-        let told = self
-            .standing
-            .iter()
-            .map(|(index, (stands, _))| (*index, tell(stands)));
-        told.collect()
+    /// What `tell` tells of each.
+    pub(super) fn each<Told>(&self, tell: impl Fn(&T) -> Told) -> Vec<Told> {
+        let standing = self.standing.values();
+        standing.map(|(stands, _)| tell(stands)).collect()
     }
 
-    pub(super) fn places(&self) -> Vec<usize> {
+    pub(super) fn parts(&self) -> Vec<AreaPart> {
         self.standing.keys().copied().collect()
     }
 
-    /// Has each that `otherwise` tells of, by its place, stood again once what it stands on is
-    /// read.
-    pub(super) fn outdate(&mut self, otherwise: impl Fn(usize) -> bool) {
+    /// Has each that `otherwise` tells of stood again once what it stands on is read.
+    pub(super) fn outdate(&mut self, otherwise: impl Fn(AreaPart) -> bool) {
         let standing = self.standing.keys().copied();
         self.outdated
-            .extend(standing.filter(|index| otherwise(*index)));
+            .extend(standing.filter(|part| otherwise(*part)));
     }
 
-    /// Those to stand again, by their places.
-    pub(super) fn outdated(&self) -> Vec<usize> {
+    /// Those to stand again.
+    pub(super) fn outdated(&self) -> Vec<AreaPart> {
         self.outdated.iter().copied().collect()
     }
 
-    pub(super) fn keep(&mut self, world: &mut World, kept: &HashSet<usize>) {
-        for (_, (_, entity)) in (self.standing).extract_if(|index, _| !kept.contains(index)) {
+    pub(super) fn keep(&mut self, world: &mut World, kept: &HashSet<AreaPart>) {
+        for (_, (_, entity)) in (self.standing).extract_if(|part, _| !kept.contains(part)) {
             world.despawn(entity);
         }
-        self.outdated.retain(|index| kept.contains(index));
+        self.outdated.retain(|part| kept.contains(part));
     }
 
-    /// Has the thing at `index` stand as `stands` tells, in place of how it stood, `stand` standing
+    /// Has the thing that is `part` stand as `stands` tells, in place of how it stood, `stand` standing
     /// it where it has to be stood anew.
     pub(super) fn stand(
         &mut self,
         world: &mut World,
-        (index, stands): (usize, T),
+        (part, stands): (AreaPart, T),
         stand: impl FnMut(&mut World, &T) -> Entity,
     ) {
-        let stood = self.standing.remove(&index);
-        self.outdated.remove(&index);
-        self.settle(world, (index, stands, stood), stand);
+        let stood = self.standing.remove(&part);
+        self.outdated.remove(&part);
+        self.settle(world, (part, stands, stood), stand);
     }
 
     /// Has the things of another area stand in place of those that stood: what stood alike stands
-    /// on, whatever its place among them has come to be, and `stand` stands the others.
+    /// on, whichever part it has come to be, and `stand` stands the others.
     pub(super) fn take_in(
         &mut self,
         world: &mut World,
@@ -110,22 +106,22 @@ impl<T: StandsAlone> StoodAlone<T> {
         let mut before = std::mem::take(&mut self.standing);
         self.outdated.clear();
         for Near {
-            index,
+            part,
             stands,
             begins,
         } in near
         {
             let alike = |was: &T| *was == stands || stands.only_raised_from(was);
-            let at = if before.get(&index).is_some_and(|(was, _)| alike(was)) {
-                Some(index)
+            let same = if before.get(&part).is_some_and(|(was, _)| alike(was)) {
+                Some(part)
             } else {
                 (before.iter())
                     .find(|(_, (was, _))| alike(was))
-                    .map(|(at, _)| *at)
+                    .map(|(same, _)| *same)
             };
-            let stood = at.and_then(|at| before.remove(&at));
+            let stood = same.and_then(|same| before.remove(&same));
             if begins || stood.is_some() {
-                self.settle(world, (index, stands, stood), &mut stand);
+                self.settle(world, (part, stands, stood), &mut stand);
             }
         }
         for (_, gone) in before.into_values() {
@@ -136,7 +132,7 @@ impl<T: StandsAlone> StoodAlone<T> {
     fn settle(
         &mut self,
         world: &mut World,
-        (index, stands, stood): (usize, T, Option<(T, Entity)>),
+        (part, stands, stood): (AreaPart, T, Option<(T, Entity)>),
         mut stand: impl FnMut(&mut World, &T) -> Entity,
     ) {
         let entity = match stood {
@@ -153,7 +149,7 @@ impl<T: StandsAlone> StoodAlone<T> {
                 stand(world, &stands)
             }
         };
-        self.standing.insert(index, (stands, entity));
+        self.standing.insert(part, (stands, entity));
     }
 }
 
@@ -166,8 +162,7 @@ pub(super) struct LightStands {
 }
 
 impl LightStands {
-    pub(super) fn of(area: &Area, heights: HeightReads<'_>, index: usize) -> LightStands {
-        let light = &area.lights[index];
+    pub(super) fn of(area: &Area, heights: HeightReads<'_>, light: &PointLightDef) -> LightStands {
         LightStands {
             ground: heights.height_at(light.at),
             housed: reads::housing(&area.stood_on, heights, (light.at, light.height)),

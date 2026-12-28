@@ -292,9 +292,10 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
     let area = frame.area();
     let size = area.ground_size();
     let seen = (frame.canvas).seen_tiles(size, |_, across| across < STREWN_TILE_PIXELS);
-    let scattered: Vec<PropPlacement> = (seen.iter())
+    let scattered: Vec<&PropPlacement> = (seen.iter())
         .filter(|key| key.level == 0)
         .flat_map(|key| area.strewn_within(key.rect(size)))
+        .map(|(_, placed)| placed)
         .collect();
     // One lying across two of the tiles is found on both.
     let mut placed: BTreeMap<_, &PropPlacement> = BTreeMap::new();
@@ -308,7 +309,7 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
     for prop in placed
         .into_values()
         .chain(objects.into_values())
-        .chain(&scattered)
+        .chain(scattered.iter().copied())
     {
         let def = prop.prop.get(&frame.content);
         let ground = def

@@ -40,7 +40,7 @@ fn a_building_stands_as_its_storeys_under_a_roof_its_walls_cut_for_what_is_set_i
     .load();
     let town = standing(&content);
 
-    let shapes: Vec<_> = town.built.shapes().collect();
+    let shapes: Vec<_> = town.built_shapes().collect();
     let models: Vec<BuiltModel> = shapes.iter().map(|shape| shape.model(&content)).collect();
     assert_eq!(
         shapes
@@ -158,8 +158,7 @@ fn roofs_that_meet_end_where_they_meet_and_a_wall_stands_under_only_the_ends_lef
     .load();
     let town = standing(&content);
     let gables: Vec<Vec<&str>> = town
-        .built
-        .shapes()
+        .built_shapes()
         .map(|shape| gable_walls(&content, &shape.model(&content)).0)
         .collect();
 
@@ -194,7 +193,7 @@ fn a_roof_takes_its_shape_from_its_kind_and_rises_as_high_as_it_is_set_to() {
         let content = town(json!([house]))
             .edit("building", "house", |kind| roof(&mut kind["roof"]))
             .load();
-        let shape = standing(&content).built.shapes().last().expect("a roof");
+        let shape = standing(&content).built_shapes().last().expect("a roof");
         let model = shape.model(&content);
         let walls = gable_walls(&content, &model);
         (model, walls)
@@ -314,8 +313,7 @@ fn a_roof_over_an_open_side_rests_on_posts_along_it() {
     );
     let along_the_open_side = |content: &Content| {
         let model = standing(content)
-            .built
-            .shapes()
+            .built_shapes()
             .next()
             .expect("the shed's ground storey")
             .model(content);
@@ -605,7 +603,7 @@ fn nothing_grows_up_through_what_is_built() {
     .load();
     let area = standing(&content);
     let bounds = area.size.bounds();
-    let masses = (area.built.over(bounds))
+    let masses = (area.pieces_over(bounds))
         .flat_map(|piece| piece.masses(&content))
         .collect();
     let lids = GroundLids::of(Vec::new(), masses, StoodOn::default());
@@ -679,9 +677,8 @@ fn a_building_is_dressed_by_its_kind_along_its_shaded_walls_and_by_its_door() {
     let strewn = |content: &Content, prop: &str| -> Vec<Pos<Meters>> {
         let town = standing(content);
         town.strewn_within(Rect::new(Pos::new(0.0, 0.0), Size::new(32.0, 32.0)))
-            .into_iter()
-            .filter(|placed| placed.prop.path(content) == path("prop", prop))
-            .map(|placed| placed.at)
+            .filter(|(_, placed)| placed.prop.path(content) == path("prop", prop))
+            .map(|(_, placed)| placed.at)
             .collect()
     };
     let content = dressed(json!([])).load();
@@ -762,7 +759,7 @@ fn gable_walls(content: &Content, model: &BuiltModel) -> (Vec<&'static str>, f32
 
 /// The box the `at`th of the area's built shapes fills.
 fn shapes_box(area: &Area, at: usize) -> (Vec3, Vec3) {
-    let shape = area.built.shapes().nth(at).expect("a built shape");
+    let shape = area.built_shapes().nth(at).expect("a built shape");
     (shape.low, shape.high)
 }
 
@@ -915,8 +912,7 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
 
     let counter = town(house(open(), across("counter", 8))).load();
     let hall_built = standing(&counter)
-        .built
-        .shapes()
+        .built_shapes()
         .next()
         .expect("the house's ground storey")
         .model(&counter);
@@ -1102,9 +1098,7 @@ fn what_is_in_hand_would_stand_as_it_does_once_laid() {
     let where_built = |piece: &BuiltPiece| (piece.shape.key, piece.at, piece.yaw, piece.foot);
     assert_eq!(
         held.pieces.iter().map(where_built).collect::<Vec<_>>(),
-        (laid.built.stood())
-            .map(|(_, piece)| where_built(piece))
-            .collect::<Vec<_>>(),
+        (laid.pieces()).map(where_built).collect::<Vec<_>>(),
         "its storeys, its roof and the lengths of wall either side of the way"
     );
     assert_eq!(
@@ -1180,8 +1174,7 @@ fn a_ray_at_a_building_in_its_picture_tells_which_part_it_meets() {
     assert_eq!(west, Some(BuildingPart::Gable));
     let strewn = picture.area.strewn_within(picture.area.size.bounds());
     let barrel = strewn
-        .iter()
-        .map(|placed| placed.at)
+        .map(|(_, placed)| placed.at)
         .max_by(|a, b| a.y.total_cmp(&b.y))
         .expect("a barrel by the door");
     assert_eq!(down(barrel.x, barrel.y), Some(BuildingPart::Dressing(0)));

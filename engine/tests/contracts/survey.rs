@@ -24,11 +24,14 @@ fn a_map_draws_each_terrain_the_liquid_and_every_prop_from_its_plan_where_they_l
     let survey = survey_of(&content, &hut_plans(&content));
     let square = |column| {
         survey
-            .draw(MapTile {
-                level: 0,
-                column,
-                row: 0,
-            })
+            .draw(
+                MapTile {
+                    level: 0,
+                    column,
+                    row: 0,
+                },
+                testkit::off(),
+            )
             .expect("the field's ground reads")
     };
     let (west, middle, east) = (square(0), square(1), square(2));
@@ -69,11 +72,14 @@ fn a_map_draws_each_terrain_the_liquid_and_every_prop_from_its_plan_where_they_l
         "a survey drawn while a plan comes stands in for the whole one"
     );
     let east = coming
-        .draw(MapTile {
-            level: 0,
-            column: 2,
-            row: 0,
-        })
+        .draw(
+            MapTile {
+                level: 0,
+                column: 2,
+                row: 0,
+            },
+            testkit::off(),
+        )
         .expect("the field's ground reads");
     let standing_in = pixel(&east, 2, 160.0, 32.0);
     let beside = pixel(&east, 2, 160.0, 54.0);
@@ -104,11 +110,14 @@ fn a_map_traces_an_even_slope_in_contour_lines_unbroken_across_a_picture() {
     let survey = Survey::new(&content, area, DETAIL, &PropPlans::new(), &HashSet::new());
 
     let picture = survey
-        .draw(MapTile {
-            level: 0,
-            column: 1,
-            row: 0,
-        })
+        .draw(
+            MapTile {
+                level: 0,
+                column: 1,
+                row: 0,
+            },
+            testkit::off(),
+        )
         .expect("the slope's ground reads");
 
     let (rows, _) = picture.as_chunks::<{ MAP_PICTURE_PIXELS as usize * 4 }>();

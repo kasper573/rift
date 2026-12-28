@@ -842,7 +842,8 @@ fn what_a_terrain_grows_goes_and_comes_as_its_ground_is_painted() {
         });
         let bounds = area.size.bounds();
         let laid = area.laid_on(&area.heights, paint, &area.liquid);
-        let grown = (area.stands).props_within(laid, &area.strew_clearing, bounds, bounds);
+        let (stands, clearing) = (area.stands(), area.strew_clearing());
+        let grown = stands.props_within((laid, testkit::off()), clearing, bounds, bounds);
         let stands = scenery::arena_props(app.world(), stood) as usize;
         assert_eq!(
             stands,

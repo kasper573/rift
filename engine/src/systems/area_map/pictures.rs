@@ -27,7 +27,7 @@ use crate::core::math::{Pos, Rect};
 use crate::core::render::transition::ActiveTransition;
 use crate::core::timeline;
 use crate::core::units::{MeterSize, Meters};
-use crate::core::work::{THREADS_BEHIND, Work, WorkKind, WorkStep, WorkTask};
+use crate::core::work::{THREADS_BEHIND, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use crate::systems::area::{self, Area, AreaId};
 
 /// The surveys the maps of an area are drawn from made.
@@ -658,14 +658,14 @@ fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
             continue;
         }
         let (survey, tile, pictured) = (survey.clone(), place.1, wanted.pictured());
-        let drawing = async move {
+        let drawing = off_frame(move |off| {
             if pictured {
-                drawn::picture(&survey, tile)
+                drawn::picture(&survey, tile, off)
                     .map(|(pixels, whole)| Drawn::Picture(mipmapped(pixels), whole))
             } else {
-                drawn::keep(&survey, tile).then_some(Drawn::Kept)
+                drawn::keep(&survey, tile, off).then_some(Drawn::Kept)
             }
-        };
+        });
         let task = match lane {
             Lane::Behind => jobs.behind(&DRAWING_AHEAD, drawing),
             Lane::Opened | Lane::Awaited | Lane::Beside => jobs.spawn(&DRAWING, drawing),

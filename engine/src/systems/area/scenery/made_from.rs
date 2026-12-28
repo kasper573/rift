@@ -3,8 +3,9 @@
 //! what is made of that thing, and by nothing else.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::ops::Bound;
+use std::sync::Arc;
 
 use bevy::platform::collections::HashSet;
 
@@ -16,23 +17,18 @@ use crate::core::ground::{
     Heightfield, LiquidMap, LiquidSurface, MadeTerrains, PaintMap, StoodOn, WarmthMap,
 };
 use crate::core::math::Size;
-use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::Meters;
 use crate::core::vfx::shader::ShaderUse;
-use crate::systems::area::carve::Carvings;
 use crate::systems::area::material::MaterialId;
-use crate::systems::area::prop::{PropId, PropPlacement, StrewClearing};
-use crate::systems::area::snap::SnapSurfaces;
-use crate::systems::area::stand::Stands;
+use crate::systems::area::prop::PropId;
 use crate::systems::area::terrain::{Litter, PieceShape, TerrainId};
 use crate::systems::area::weather::{Rainfall, Snowfall};
-use crate::systems::area::{Area, AreaLight, LaidModule, PointLightDef, WeatherDef};
-use crate::systems::build::{BuiltPieces, DoorLeaf};
+use crate::systems::area::{Area, AreaLight, WeatherDef};
+use crate::systems::build::BuiltShape;
 use crate::systems::liquid::LiquidId;
 
 /// All of an area its scenery is made from. Whatever else an area holds is for play alone, or is
 /// told the world each frame from the area itself.
-#[derive(Clone, Copy)]
 pub(super) struct SceneryParts<'a> {
     pub size: Size<Meters>,
     pub terrains: &'a [TerrainId],
@@ -45,24 +41,9 @@ pub(super) struct SceneryParts<'a> {
     pub warmth: &'a WarmthMap,
     pub light: &'a AreaLight,
     pub weather: &'a WeatherDef,
-    pub stands: &'a Stands,
-    pub strew_clearing: &'a StrewClearing,
-    pub snap_surfaces: &'a SnapSurfaces,
-    pub prop_kinds: &'a [PropId],
-    pub sources: Sources<'a>,
-    pub built: &'a BuiltPieces,
-    pub lights: &'a [PointLightDef],
-    pub acting: &'a [PropPlacement],
+    pub prop_kinds: BTreeSet<PropId>,
+    pub built: Vec<&'a Arc<BuiltShape>>,
     pub stood_on: &'a StoodOn,
-}
-
-/// The modules that stand an area's props, and what each stands as beside what it says itself.
-#[derive(Clone, Copy)]
-pub(super) struct Sources<'a> {
-    pub modules: &'a [LaidModule],
-    pub housing: &'a [Housed],
-    pub door_leaves: &'a HashMap<u32, DoorLeaf>,
-    pub carvings: &'a Carvings,
 }
 
 impl<'a> SceneryParts<'a> {
@@ -85,26 +66,7 @@ impl<'a> SceneryParts<'a> {
             weather,
             air: _,
             regions: _,
-            stands,
-            grown_lately: _,
-            strew_clearing,
-            snap_surfaces,
-            prop_kinds,
-            prop_sources,
-            prop_brought_by: _,
-            prop_housing,
-            // Files `prop_sources` by where they stand.
-            sources_by_chunk: _,
-            built,
-            counted: _,
-            prop_origins: _,
-            lights,
-            lit_by: _,
-            light_origins: _,
-            acting_origins: _,
             automatic: _,
-            door_leaves,
-            acting,
             underfoot: _,
             wading: _,
             afoot: _,
@@ -116,10 +78,11 @@ impl<'a> SceneryParts<'a> {
             laid_block_index: _,
             laid_faults: _,
             liquids_act: _,
-            carvings,
             fields: _,
             walk_cap: _,
             modules: _,
+            origins: _,
+            grown_missed: _,
             parts: _,
         } = area;
         SceneryParts {
@@ -134,19 +97,8 @@ impl<'a> SceneryParts<'a> {
             warmth,
             light,
             weather,
-            stands,
-            strew_clearing,
-            snap_surfaces,
-            prop_kinds,
-            sources: Sources {
-                modules: prop_sources,
-                housing: prop_housing,
-                door_leaves,
-                carvings,
-            },
-            built,
-            lights,
-            acting,
+            prop_kinds: area.prop_kinds(),
+            built: area.built_shapes().collect(),
             stood_on,
         }
     }
@@ -192,7 +144,7 @@ impl MadeOtherwise {
         let strewn = |content: &Content, terrains: &[TerrainId]| -> BTreeSet<PropId> {
             litters(content, terrains).flat_map(strewn_by).collect()
         };
-        let mut stood: BTreeSet<PropId> = before.prop_kinds.iter().copied().collect();
+        let mut stood = before.prop_kinds.clone();
         stood.extend(&held.props);
         stood.retain(|prop| told.was.row(*prop).is_some() && told.now.row(*prop).is_some());
         let grown = &strewn(was.0, before.terrains) & &strewn(now.0, area.terrains);
@@ -200,15 +152,15 @@ impl MadeOtherwise {
             .filter(|prop| !told.same_model(*prop))
             .collect();
         // Each area's shapes are of the kinds its own content has.
-        let built = |content: &Content, built: &BuiltPieces| -> BTreeSet<MaterialId> {
-            let shapes = built.shapes();
+        let built = |content: &Content, shapes: &[&Arc<BuiltShape>]| -> BTreeSet<MaterialId> {
+            let shapes = shapes.iter();
             shapes.flat_map(|shape| shape.materials(content)).collect()
         };
         let dressing = stood.iter();
         let dressing = dressing.flat_map(|prop| prop.get(now.0).materials.values().copied());
         let materials: HashSet<MaterialId> = dressing
-            .chain(built(was.0, before.built))
-            .chain(built(now.0, area.built))
+            .chain(built(was.0, &before.built))
+            .chain(built(now.0, &area.built))
             .chain(held.materials.iter().copied())
             .collect::<BTreeSet<_>>()
             .into_iter()

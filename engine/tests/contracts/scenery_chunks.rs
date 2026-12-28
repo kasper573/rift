@@ -6,11 +6,10 @@ use engine::core::ground::{
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
-use engine::systems::area::prop::{PropDef, Scatter, SizeRange, Strewn};
 use engine::systems::area::scenery::expand::{
-    LaidChunk, PaintChunk, SceneryChunk, StrewnCover, patch_strewn_in, strewn_in,
+    ChunkSpan, LaidChunk, PaintChunk, SceneryChunk, StrewnCover, sourced_props_within, strewn_in,
 };
-use engine::systems::area::{self, AreaDef, LaidModule, PropPlacement};
+use engine::systems::area::{self, AreaDef};
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, box_footprint, path, round_footprint};
 
@@ -18,7 +17,6 @@ const GROUND: GroundSize = GroundSize {
     width: 160,
     height: 160,
 };
-const SCATTERS: usize = 20;
 const PLACED: usize = 30;
 const AREA_SCATTERS: usize = 20;
 /// Where the hero stands, and how wide the strip beside it is that no drawn region reaches: the
@@ -26,9 +24,9 @@ const AREA_SCATTERS: usize = 20;
 const START: (f64, f64) = (1.0, 1.0);
 const CLEAR: u32 = 4;
 
-/// A chunk's scenery is worked out from the chunk alone: the props an area stands in a chunk, and
-/// those a scatter strews there clear of the ground the area's placed props take, come out the same, bit for bit and in order, as the whole area's
-/// or the whole scatter's that stand there, every prop in one chunk; and a cover's copies in a chunk
+/// A chunk's scenery is worked out from the chunk alone: the props an area stands in a chunk, placed
+/// and strewn, come out the same, bit for bit and in order, as the whole area's that stand there,
+/// every prop in one chunk; and a cover's copies in a chunk
 /// come out the same whatever the ground around the chunk holds, a piece that lies in drifts
 /// strewing them in its drifts alone.
 #[test]
@@ -72,32 +70,19 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         .expect("the field loads");
     let field = area::load(&content, id);
     let field_ground = field.size.bounds();
-    let modules = || {
-        area::placed(&content, id)
-            .iter()
-            .map(|placed| &placed.module)
-    };
-    let filed = &field.sources_by_chunk;
     let whole = SceneryChunk::within(field_ground, field_ground);
-    let over_the_whole = filed.sourced_props_within(&whole);
-    let expanded: Vec<PropPlacement> = modules()
-        .flat_map(|module| match module {
-            LaidModule::Prop(prop) => vec![prop.clone()],
-            LaidModule::Strewn(scatter) => scatter.expand(&field.strew_clearing).collect(),
-            _ => Vec::new(),
-        })
-        .collect();
+    let over_the_whole = sourced_props_within(field, &whole);
+    let stood = field.props_within(field_ground);
     let mut found = 0;
     for chunk in SceneryChunk::all(field_ground) {
-        let held: Vec<_> = expanded
+        let held: Vec<_> = stood
             .iter()
             .filter(|placed| chunk.holds(field_ground, placed.at))
             .cloned()
             .collect();
-        let from_filed: Vec<_> = filed
-            .sourced_props_in(chunk)
+        let from_filed: Vec<_> = sourced_props_within(field, &ChunkSpan::of(chunk))
             .into_iter()
-            .map(|(_, placed)| placed)
+            .map(|(_, _, placed)| placed.clone())
             .collect();
         assert_eq!(
             from_filed, held,
@@ -106,7 +91,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         let from_the_whole: Vec<_> = over_the_whole
             .iter()
             .filter(|(_, in_chunk, _)| *in_chunk == chunk)
-            .map(|(_, _, placed)| placed.clone())
+            .map(|(_, _, placed)| (*placed).clone())
             .collect();
         assert_eq!(
             from_the_whole, held,
@@ -116,50 +101,10 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     }
     assert_eq!(
         found,
-        expanded.len(),
+        stood.len(),
         "every prop of the field lies in one chunk (test seed {seed})"
     );
 
-    let prop = |name| {
-        content
-            .by_path::<PropDef>(&path("prop", name))
-            .expect("the prop loads")
-    };
-    let props = vec![prop("pine"), prop("rock")];
-    for _ in 0..SCATTERS {
-        let scatter = Strewn::over(
-            region(&mut rng, ground),
-            Scatter {
-                props: props.clone(),
-                per_square_meter: rng.rand_float() * 0.2,
-                size: SizeRange { min: 0.5, max: 2.0 },
-                wading: None,
-                seed: seed_of(&mut rng),
-            },
-        );
-        let whole: Vec<_> = scatter.expand(&field.strew_clearing).collect();
-        let mut found = 0;
-        for chunk in SceneryChunk::all(ground) {
-            let held: Vec<_> = whole
-                .iter()
-                .filter(|placed| chunk.holds(ground, placed.at))
-                .cloned()
-                .collect();
-            let worked_out = patch_strewn_in(&scatter, &field.strew_clearing, ground, chunk);
-            assert_eq!(
-                worked_out, held,
-                "the scatter seeded {} strews the same in chunk {chunk:?} (test seed {seed})",
-                scatter.scatter.seed
-            );
-            found += worked_out.len();
-        }
-        assert_eq!(
-            found,
-            whole.len(),
-            "every prop of the scatter seeded {} lies in one chunk (test seed {seed})",
-            scatter.scatter.seed
-        );
-    }
     let (across, down) = (
         (ground.size.width / SceneryChunk::SIDE.0).ceil() as u32,
         (ground.size.height / SceneryChunk::SIDE.0).ceil() as u32,

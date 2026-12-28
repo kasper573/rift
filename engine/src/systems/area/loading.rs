@@ -201,7 +201,7 @@ fn build_all_off(loading: &mut Loading, off: &OffFrame) {
         check_bounds(&content, ground.size, modules, &mut check);
         let stood = stand_in_regions(&content, &ground, scene, regions, before.as_ref(), off);
         let Some(Stood {
-            mut area,
+            area,
             placed: modules,
             faults,
         }) = stood
@@ -220,10 +220,7 @@ fn build_all_off(loading: &mut Loading, off: &OffFrame) {
         check_laid(&ground, &area, &modules, &mut check);
         let again = Rechecked::of(loading, &content, id, def, &modules);
         if !matches!(again, Rechecked::Nothing) {
-            let earlier = (&again, before.as_ref());
-            let counted = check_budgets(&content, (id, &area), &modules, earlier, &mut check);
-            counted.keep(&content, id);
-            area.counted = Some(Arc::new(counted));
+            check_budgets(&area, &modules, &mut check);
         }
         let tiles = again.clone().of_tiles(loading, &content, id, def);
         if tiles.anything() {

@@ -230,36 +230,6 @@ fn modules_differing(
         .collect()
 }
 
-/// The modules only one of two flattened scenes holds as it is written, by their places in
-/// each: those of `was` gone or changed, then those of `now` come or changed.
-pub(super) fn modules_apart(
-    (earlier, was): (&Content, &[Flattened]),
-    (content, now): (&Content, &[Flattened]),
-) -> (Vec<usize>, Vec<usize>) {
-    let was = written_modules(earlier, was);
-    let now = written_modules(content, now);
-    let mut more: HashMap<&str, i64> = HashMap::new();
-    for (text, _) in &now {
-        *more.entry(text).or_default() += 1;
-    }
-    for (text, _) in &was {
-        *more.entry(text).or_default() -= 1;
-    }
-    let only_in = |written: &[(&str, Option<Rect<Meters>>)], sign: i64| {
-        let mut left = more.clone();
-        let mut only = Vec::new();
-        for (index, (text, _)) in written.iter().enumerate() {
-            let count = left.entry(text).or_default();
-            if *count * sign > 0 {
-                *count -= sign;
-                only.push(index);
-            }
-        }
-        only
-    };
-    (only_in(&was, -1), only_in(&now, 1))
-}
-
 /// Each of `modules` as it is written, ids as the paths they name, with the ground the rules
 /// read it on.
 fn written_modules<'a>(

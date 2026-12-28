@@ -301,11 +301,10 @@ fn sowing(
     (piece, cell): (GrassPieceKey, GrassCell),
 ) -> impl Future<Output = SownCell> + Send + 'static {
     let (content, area) = (streaming.content.clone(), streaming.area.clone());
-    let filed = area.sources_by_chunk.clone();
     let pieces = streaming.grass.pieces.clone();
     let ground = ground.clone();
     off_frame(move |off| {
-        let lids = lids_over((&content, &area), &filed, &ground, cell.bounds(), off);
+        let lids = lids_over((&content, &area), &ground, cell.bounds(), off);
         let laid = GrassGround::of(cell, ground.laid(&area), off);
         SownCell::of(laid, &pieces[&piece], &lids)
     })

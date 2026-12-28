@@ -4,11 +4,13 @@ mod budget;
 pub mod carve;
 pub mod character_select;
 mod checks;
+mod cleared;
 pub mod climbs;
 mod enlivened;
 pub mod fog;
 pub mod ground_sound;
 pub mod group;
+mod grown;
 pub mod heavens;
 pub mod in_hand;
 mod keyed;
@@ -63,11 +65,13 @@ pub mod warp;
 pub mod weather;
 
 pub use area_def::{AreaDef, HEIGHT, LIQUID, LIQUID_MAP, PAINT, RAIN, ReliefLimits, WARMTH};
-pub use budget::{BUDGET_BLOCK, BlockLights, BudgetCounts};
+pub use budget::{BUDGET_BLOCK, BlockLights};
 pub use character_select::{CharacterPlace, CharacterPlaceIndex, Overlook};
+pub use cleared::{GrownOn, StrewClearing};
 pub use climbs::{ClimbStep, FoundWay, Goer};
 pub use fog::{FogBank, FogShafts, LaidFog};
 pub use group::{CopyKey, Flattened, GroupCopy, GroupDef, GroupId};
+pub use grown::{GrownChunk, StrewnProp};
 pub use in_hand::InHand;
 pub use keyed::SceneNodeKey;
 pub use laid_scene::{AreaModules, ModuleKey};
@@ -84,10 +88,7 @@ pub use pictured::{
     bare_stage, laying, painting, picture, picture_of, pictured_beds, pictured_out,
 };
 pub use place::{AreaPlace, PlaceFog, ShowsName};
-pub use prop::{
-    Footprint, PropDef, PropId, PropPlacement, PropStance, Scatter, SizeRange, StrewClearing,
-    Strewn,
-};
+pub use prop::{Footprint, PropDef, PropId, PropPlacement, PropStance, Scatter, SizeRange, Strewn};
 pub(crate) use reached::walk_reach;
 pub use reached::{IslandSite, check_islands, check_place, sixteenth, standable};
 pub use reads::AreaReads;
@@ -109,7 +110,7 @@ pub use standing::{
     standing_again, work_since,
 };
 use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing};
-pub use stood_things::{LitFrom, PropSource, StoodLight, StoodObject};
+pub use stood_things::{ActingProp, LitFrom, PropSource, StoodLight, StoodObject};
 pub use storey::{AreaBuilding, AreaClimb, ReachEnd, Storeys};
 pub use terrain::{TerrainDef, TerrainId};
 pub use thing::{StandsOn, Thing};

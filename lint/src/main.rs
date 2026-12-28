@@ -368,12 +368,10 @@ const WAITERS: &[Waiter] = &[
     waiter("engine", "systems/save/mod.rs", "hear", None),
     waiter("engine", "systems/save/mod.rs", "save_all", Some(3)),
     waiter("editor", "inbox.rs", "recv", Some(0)),
-    waiter("editor", "app.rs", "finish_ground", Some(0)),
     waiter("editor", "busy.rs", "joined", Some(1)),
     waiter("editor", "busy.rs", "block", None),
     waiter("editor", "busy.rs", "finish_busy", Some(0)),
     waiter("editor", "drops.rs", "finished", Some(0)),
-    waiter("editor", "drops.rs", "finish_held", Some(0)),
     waiter("editor", "schema.rs", "wait_for_missed", Some(0)),
     waiter("editor", "overview.rs", "finish", None),
     waiter("editor", FOLLOWING, "finish_following", Some(0)),
@@ -388,7 +386,6 @@ const WAITERS: &[Waiter] = &[
     waiter("engine", "systems/area/loading.rs", "bind_scripts", None),
     waiter("engine", "systems/area/loading.rs", "build_all", Some(1)),
     waiter("engine", "systems/area/walk.rs", "chunk", None),
-    waiter("engine", "systems/area/prop.rs", "depth_at", None),
 ];
 
 const CULL: &str = "core/render/world/gpu/cull.rs";

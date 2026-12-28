@@ -26,14 +26,18 @@ use crate::core::ground::{
     TileKey, WarmthMap,
 };
 use crate::core::math::{Pos, Rect};
+use crate::core::parts::PartSet;
 use crate::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::GROUND_ORIGIN;
 use crate::core::units::{Degrees, Meters};
-use crate::systems::area::prop::{Footprint, PropDef, StrewClearing, Strewn};
+use crate::core::work::OffFrame;
+use crate::systems::area::prop::{Footprint, PropDef, Strewn};
 use crate::systems::area::stand::{GrownProp, NodePaints, Stands, StandsShown};
 use crate::systems::area::terrain::TerrainDef;
-use crate::systems::area::{Area, PropId, PropSource, StoodObject};
+use crate::systems::area::{
+    Area, AreaModules, ModuleKey, PropId, PropSource, StoodObject, StrewClearing, StrewnProp,
+};
 use crate::systems::liquid::LiquidDef;
 
 /// Every prop's plan from above, as far as the impostors have come.
@@ -54,14 +58,14 @@ pub struct Survey {
     /// What each terrain's stand grows, by the terrain's place, its props by their place among
     /// `shapes`.
     stands: Vec<SurveyStand>,
-    /// The stands themselves, for the props they grow where the pictures outline them.
-    grown: Stands,
+    /// The area's parts, for the props its patches strew and its terrains grow where the pictures
+    /// outline them.
+    parts: PartSet<AreaModules>,
     /// The paint the stands grow by, node by node, as one picture lays it for the next.
     paints: Arc<NodePaints>,
     /// What each strewn patch strews, as the maps draw it, and the patches filed by their bounds.
     strews: Vec<SurveyStrewn>,
     strew_regions: SpatialIndex,
-    clearing: Arc<StrewClearing>,
     /// Where each of `placed` reaches over the ground, filed by its place among them.
     reaches: SpatialIndex,
     /// The files of the area that every square of it is drawn from, and the style it is drawn in.
@@ -96,17 +100,17 @@ impl Survey {
             .filter(|placed| !placed.prop.get(content).footprint.is_none())
             .collect();
         let drawn = |prop: &PropId| !prop.get(content).footprint.is_none();
-        let strewn: Vec<&Strewn> = (area.parts.every::<PropSource>().into_iter())
-            .filter_map(|(_, source)| source.strewn())
+        let strewn: Vec<(ModuleKey, &Strewn)> = (area.parts.every::<PropSource>().into_iter())
+            .filter_map(|(by, source)| Some((by.node, source.strewn()?)))
             .collect();
         let mut props: Vec<PropId> = placements
             .iter()
             .map(|placed| placed.prop)
-            .chain(area.stands.kinds().filter(drawn))
+            .chain(area.stands().kinds().filter(drawn))
             .chain(
                 strewn
                     .iter()
-                    .flat_map(|strewn| strewn.scatter.props.iter().copied())
+                    .flat_map(|(_, strewn)| strewn.scatter.props.iter().copied())
                     .filter(drawn),
             )
             .collect();
@@ -144,7 +148,7 @@ impl Survey {
             })
             .collect();
         let stands = area
-            .stands
+            .stands()
             .grown()
             .iter()
             .map(|grown| {
@@ -169,7 +173,7 @@ impl Survey {
             .collect();
         let strews: Vec<SurveyStrewn> = strewn
             .iter()
-            .map(|strewn| {
+            .map(|(by, strewn)| {
                 let mix = &strewn.scatter;
                 let (min, max) = (mix.size.min, mix.size.max);
                 SurveyStrewn {
@@ -181,6 +185,7 @@ impl Survey {
                     largest: max,
                     region: strewn.bounds(),
                     strewn: (*strewn).clone(),
+                    by: *by,
                 }
             })
             .collect();
@@ -255,11 +260,10 @@ impl Survey {
             group_fills,
             placed,
             stands,
-            grown: area.stands.clone(),
+            parts: area.parts.clone(),
             paints: NodePaints::new(&GROUND_BLOCK_AGES),
             strews,
             strew_regions,
-            clearing: area.strew_clearing.clone(),
             reaches,
             whole: whole.finalize(),
             prop_files,
@@ -344,7 +348,7 @@ impl Survey {
 
     /// The picture of `tile`, its pixels opaque; refused where a tile of the ground it shows
     /// doesn't read.
-    pub fn draw(&self, tile: MapTile) -> Result<Pixels, ContentProblem> {
+    pub fn draw(&self, tile: MapTile, off: &OffFrame) -> Result<Pixels, ContentProblem> {
         let rect = tile.rect(self.detail);
         let canvas = Canvas {
             origin: rect.origin,
@@ -357,7 +361,7 @@ impl Survey {
         shade_relief(&mut picture, &canvas, &grids.heights);
         trace_contours(&mut picture, &canvas, &grids.heights);
         self.fill_liquids(&mut picture, &canvas, &grids);
-        self.draw_props(&mut picture, &canvas, rect, &grids);
+        self.draw_props(&mut picture, &canvas, rect, (&grids, off));
         Ok(picture.take())
     }
 
@@ -433,7 +437,13 @@ impl Survey {
 
     /// The props reaching into `rect`: every one large enough to tell apart as its outline, the
     /// smaller ones gathered into stands under them where they grow close together.
-    fn draw_props(&self, picture: &mut Pixmap, canvas: &Canvas, rect: Rect<Meters>, grids: &Grids) {
+    fn draw_props(
+        &self,
+        picture: &mut Pixmap,
+        canvas: &Canvas,
+        rect: Rect<Meters>,
+        (grids, off): (&Grids, &OffFrame),
+    ) {
         let mut outlined: Vec<(&Placed, &PropShape)> = Vec::new();
         let mut stands: Vec<Option<Vec<f32>>> = vec![None; self.group_fills.len()];
         let mut grown_outlined = false;
@@ -479,7 +489,8 @@ impl Survey {
                 })
             };
             if strewn.props.iter().any(|&prop| outlines(prop)) {
-                scattered.extend(strewn.strewn.expand(&self.clearing).filter_map(|placed| {
+                let props = self.parts.brought::<StrewnProp>(strewn.by).iter();
+                scattered.extend(props.filter_map(|StrewnProp(placed)| {
                     let prop = *self.index.get(&placed.prop)?;
                     Some(Placed {
                         at: placed.at,
@@ -510,10 +521,10 @@ impl Survey {
         }
         let grown: Vec<Placed> = if grown_outlined {
             let outlined = Outlined::of(self, canvas.pixel);
-            self.grown
+            (self.parts.setting::<Stands>())
                 .props_shown_within(
-                    (self.ground.laid(), &self.paints),
-                    &self.clearing,
+                    (self.ground.laid(), &self.paints, off),
+                    self.parts.field::<StrewClearing>(),
                     (self.size.bounds(), reached(rect)),
                     level_drawn(self.size, rect),
                     &outlined,
@@ -667,8 +678,8 @@ struct SurveyStand {
 
 /// What a patch strews, as the maps draw it: its props by their place among the survey's
 /// shapes, how many of each a square metre of it holds, the mean of the squares of the scales it
-/// strews them at, and the largest; the ground it reaches over, and the patch itself, for the
-/// props it strews where the pictures outline them.
+/// strews them at, and the largest; the ground it reaches over, the patch itself, and the module it
+/// is of, for the props it strews where the pictures outline them.
 #[derive(Clone, Debug)]
 struct SurveyStrewn {
     props: Vec<u32>,
@@ -677,6 +688,7 @@ struct SurveyStrewn {
     largest: f32,
     region: Rect<Meters>,
     strewn: Strewn,
+    by: ModuleKey,
 }
 
 /// A prop's plan as the maps draw it: its outline in its own metres about its origin, at its
@@ -752,7 +764,7 @@ impl Outlined {
                 Some((prop, (shape.diameter, shape.outlined_from())))
             })
             .collect();
-        let grown = survey.grown.grown();
+        let grown = survey.parts.setting::<Stands>().grown();
         let largest: Vec<Option<(f32, f32)>> = grown
             .iter()
             .map(|stand| {

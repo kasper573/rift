@@ -49,9 +49,10 @@ pub fn part_pointed_at(
         let local = LocalRay::of(building, building.foot(area.heights.at_hand()), ray);
         met(&BuildingPlan::of(content, building), local)
     });
-    let strewn = area.strewn_by_module_within(area.size.bounds());
-    let dressed = strewn.iter().filter_map(|(module, prop)| {
-        let index = picture.placed.get(*module as usize)?.dressing?;
+    let strewn = area.strewn_within(area.size.bounds());
+    let dressed = strewn.filter_map(|(by, prop)| {
+        let module = area.place_of(by)?;
+        let index = picture.placed.get(module as usize)?.dressing?;
         let ground = area.heights.at_hand().height_at(prop.at);
         let along = TurnedBox::of_prop(content, prop, ground)?.entered_by(ray)?;
         Some((along, BuildingPart::Dressing(index)))
