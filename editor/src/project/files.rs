@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use engine::core::content::files;
 use engine::core::content::{
     BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, RULES_FILE,
-    SETTINGS_FILE, entries_in, table_of,
+    SETTINGS_FILE, entries_in, is_hidden, table_of,
 };
 use engine::core::par;
 use engine::core::work::{Work, WorkStep};
@@ -1062,7 +1062,10 @@ pub(crate) fn list(
             }
             children.retain(|child| {
                 child.as_ref().map_or(true, |child| {
-                    child.file_name().to_str().is_none_or(|name| !hidden(name))
+                    child
+                        .file_name()
+                        .to_str()
+                        .is_none_or(|name| !is_hidden(name))
                 })
             });
         });
@@ -1103,13 +1106,7 @@ pub(crate) fn list(
 pub(crate) fn empty_folder(path: &Path) -> io::Result<bool> {
     Ok(std::fs::read_dir(path)?
         .filter_map(Result::ok)
-        .all(|entry| entry.file_name().to_str().is_some_and(hidden)))
-}
-
-/// Whether a file or folder of that name is kept out of the game folder's content: dotfiles, and
-/// the temporary files saving writes.
-pub fn hidden(name: &str) -> bool {
-    name.starts_with('.') || name.ends_with(".tmp")
+        .all(|entry| entry.file_name().to_str().is_some_and(is_hidden)))
 }
 
 /// The folder-relative, slash-separated name of a file under `root`.

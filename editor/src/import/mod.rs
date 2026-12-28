@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::files::{FileType, GameFile, classify, part_file, without_extension};
-use engine::core::content::{AssetKind, ContentFile, fields_file, table_of};
+use engine::core::content::{AssetKind, ContentFile, fields_file, is_hidden, table_of};
 use engine::systems::area::prop::PropDef;
 use engine::systems::registry;
 use ui::egui::{self, Context, Ui};
@@ -610,7 +610,7 @@ fn is_prop(model: &Model) -> bool {
 /// Why the file at `path` is never imported: the game would read it as content or settings, or
 /// refuse its name, or never see it.
 fn refusal(path: &str, types: &[FileType]) -> Option<String> {
-    if path.split('/').any(|part| part.starts_with('.')) {
+    if is_hidden(path) {
         return Some("hidden: the game never sees it".to_owned());
     }
     let is_clip = without_extension(path).is_some() && AssetKind::of(path).is_some();

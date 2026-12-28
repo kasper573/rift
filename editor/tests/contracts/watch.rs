@@ -14,6 +14,8 @@ fn reading_a_watched_folder_is_no_change_and_writing_one_is() {
         folder.path().join("hat.item.json"),
         folder.path().join("cap.item.json"),
     );
+    let kept_beside = folder.path().join(".git").join("index");
+    std::fs::create_dir(folder.path().join(".git")).expect("made");
     std::fs::write(&read, b"{}").expect("written");
     std::fs::write(&written, b"{}").expect("written");
     let mut watcher = FolderWatcher::on(folder.path(), QUIET);
@@ -22,6 +24,7 @@ fn reading_a_watched_folder_is_no_change_and_writing_one_is() {
     std::fs::read_dir(folder.path())
         .expect("listed")
         .for_each(drop);
+    std::fs::write(&kept_beside, b"staged").expect("written");
     std::fs::write(&written, b"{ \"name\": \"Cap\" }").expect("rewritten");
 
     match settled(&mut watcher) {

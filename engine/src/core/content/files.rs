@@ -114,6 +114,12 @@ pub fn part_file(path: &str, part: &str) -> String {
     }
 }
 
+/// Whether the game never looks at what lies at `path` in its folder: a dotfile, or anything a
+/// folder so named holds.
+pub fn is_hidden(path: &str) -> bool {
+    path.split('/').any(|part| part.starts_with('.'))
+}
+
 /// What a file is, told from its name and where it sits alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameFile {
@@ -348,7 +354,7 @@ impl<'p> Entry<'p> {
     fn of(file: &'p str, types: &[FileType]) -> Option<Entry<'p>> {
         for (end, _) in file.match_indices('/') {
             let dir = &file[..end];
-            if name_in_folder(dir).starts_with('.') {
+            if is_hidden(name_in_folder(dir)) {
                 return None;
             }
             if !matches!(classify(dir, true, types), Ok(None)) {
@@ -400,7 +406,7 @@ pub fn classify(
     types: &[FileType],
 ) -> Result<Option<GameFile>, ContentProblem> {
     let name = name_in_folder(path);
-    if name.starts_with('.') {
+    if is_hidden(name) {
         return Ok(None);
     }
     let (stem, rest) = name
@@ -882,10 +888,7 @@ fn every_file(
 ) {
     let entries = entries(folder, &join(bundle, inner));
     clashes(&join(bundle, inner), &entries, errors);
-    for entry in entries
-        .into_iter()
-        .filter(|entry| !entry.name.starts_with('.'))
-    {
+    for entry in entries.into_iter().filter(|entry| !is_hidden(&entry.name)) {
         let path = join(inner, &entry.name);
         if entry.dir {
             every_file(folder, bundle, &path, out, errors);
@@ -917,7 +920,7 @@ fn entries(folder: &dyn ContentFolder, dir: &str) -> Vec<FolderEntry> {
     let mut entries: Vec<FolderEntry> = folder
         .entries(dir)
         .into_iter()
-        .filter(|entry| !entry.name.starts_with('.'))
+        .filter(|entry| !is_hidden(&entry.name))
         .collect();
     entries.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
     entries

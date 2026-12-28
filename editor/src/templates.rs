@@ -1,13 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use engine::core::content::{FilesystemFolder, FolderReader, SETTINGS_FILE, default_file};
+use engine::core::content::{
+    FilesystemFolder, FolderReader, SETTINGS_FILE, default_file, is_hidden,
+};
 use engine::systems::{GameSettings, registry};
 use include_dir::{Dir, include_dir};
 use walkdir::WalkDir;
 
 use crate::busy::Progress;
-use crate::project::files::hidden;
 
 static TEMPLATES: Dir = include_dir!("$CARGO_MANIFEST_DIR/templates");
 
@@ -131,9 +132,12 @@ fn write_name(folder: &Path, name: &str) -> Result<(), String> {
 }
 
 fn copy_dir(from: &Path, to: &Path, progress: &Progress) -> Result<(), String> {
-    let entries = WalkDir::new(from)
-        .into_iter()
-        .filter_entry(|entry| entry.file_name().to_str().is_none_or(|name| !hidden(name)));
+    let entries = WalkDir::new(from).into_iter().filter_entry(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_none_or(|name| !is_hidden(name))
+    });
     for entry in entries {
         let entry = entry.map_err(|error| error.to_string())?;
         let target = to.join(

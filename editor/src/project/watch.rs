@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
+use engine::core::content::is_hidden;
 use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
@@ -92,6 +93,5 @@ fn changes_content(kind: &EventKind) -> bool {
 }
 
 fn relative(root: &Path, path: &Path) -> Option<String> {
-    let name = path.file_name()?.to_str()?;
-    (!files::hidden(name)).then(|| files::folder_file(root, path))?
+    files::folder_file(root, path).filter(|file| !is_hidden(file))
 }

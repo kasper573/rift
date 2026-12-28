@@ -5527,9 +5527,10 @@ impl FileWriter {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let temp = path.with_extension(format!(
-            "{}.tmp",
-            path.extension().and_then(|e| e.to_str()).unwrap_or("")
+        // Hidden, so the game never takes a file being written for one of its own.
+        let temp = path.with_file_name(format!(
+            ".{}.tmp",
+            path.file_name().unwrap_or_default().display()
         ));
         std::fs::write(&temp, bytes)?;
         std::fs::rename(&temp, &path)?;
