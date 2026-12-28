@@ -20,16 +20,20 @@ fn a_file_reads_as_its_type_with_its_bundles_parts_and_each_path_it_names_as_an_
     {
         let game = game().body("hero", 1.0);
         let reader = reader(&game);
-        let hero: BodyDef = reader.read(&path("body", "hero")).expect("reads");
+        let hero = reader
+            .read::<BodyDef>(&path("body", "hero"))
+            .expect("reads");
 
-        let model = hero.model.own.expect("the model beside it");
+        let model = hero.model.own.as_ref().expect("the model beside it");
         assert_eq!(model.as_str(), "hero.body.glb");
     }
     {
         let step = path("sound", "step");
         let game = sand(game(), &step);
         let reader = reader(&game);
-        let sand: TerrainDef = reader.read(&path("terrain", "sand")).expect("reads");
+        let sand = reader
+            .read::<TerrainDef>(&path("terrain", "sand"))
+            .expect("reads");
 
         assert_eq!(reader.path_of(sand.footstep), Some(step.as_str()));
         assert_eq!(reader.id_of::<SfxDef>(&step), Some(sand.footstep));
@@ -106,16 +110,16 @@ fn a_file_writes_back_exactly_as_writing_the_whole_game_does() {
     };
 
     let area = path("area", "start");
-    let start: AreaDef = reader.read(&area).expect("reads");
-    let files = reader.write(&area, &start).expect("writes").files;
+    let start = reader.read::<AreaDef>(&area).expect("reads");
+    let files = reader.write(&area, &*start).expect("writes").files;
     assert!(files.contains_key(&format!("{area}/scene.json")));
     same_as_whole(files);
     let hero = path("body", "hero");
-    let body: BodyDef = reader.read(&hero).expect("reads");
-    same_as_whole(reader.write(&hero, &body).expect("writes").files);
+    let body = reader.read::<BodyDef>(&hero).expect("reads");
+    same_as_whole(reader.write(&hero, &*body).expect("writes").files);
     let hit = path("sound", "hit");
-    let sfx: SfxDef = reader.read(&hit).expect("reads");
-    same_as_whole(reader.write(&hit, &sfx).expect("writes").files);
+    let sfx = reader.read::<SfxDef>(&hit).expect("reads");
+    same_as_whole(reader.write(&hit, &*sfx).expect("writes").files);
     let settings: GameSettings = reader.settings().expect("reads");
     same_as_whole(reader.write_settings(&settings).expect("writes"));
 }
@@ -155,7 +159,7 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
         let hit = path("sound", "hit");
 
         let reader = reader(&game);
-        let sfx: SfxDef = reader.read(&hit).expect("reads");
+        let sfx = reader.read::<SfxDef>(&hit).expect("reads");
 
         let written = reader
             .rewritten(&hit, &renames(&[("elsewhere.npc.json", "moved.npc.json")]))
@@ -163,7 +167,7 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
 
         assert_eq!(
             written.files,
-            reader.write(&hit, &sfx).expect("writes").files
+            reader.write(&hit, &*sfx).expect("writes").files
         );
     }
     {

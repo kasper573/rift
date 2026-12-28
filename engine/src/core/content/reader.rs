@@ -1,4 +1,4 @@
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
@@ -12,19 +12,21 @@ use super::files::{
     DATA_PART, FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file,
     list_files, may_be_left_out, part_file, table_of, with_fields, without_extension,
 };
+use super::held::HeldRows;
 use super::id::{ContentId, ContentScope, with_content};
 use super::identity::{Filed, Header, Heads, apart, read_header};
 use super::layers::{LayerFile, Layers, Under};
 use super::load::{
-    CheckedFiles, ContentFolder, ContentRegistry, FileWriter, Followed, Laying, ParsedFile, Reads,
-    Reference, SettingsFile, Stated, States, TableLoader, Unvouched, WholeRow, check_files,
-    contents_of, follow_files, headed_files, listing_scope, parse_laid, parse_settings,
-    parse_value,
+    CheckedFiles, ContentFolder, ContentRegistry, FileWriter, Followed, Laying, ParsedFile,
+    ParsedRow, Reads, Reference, SettingsFile, Stated, States, TableLoader, Unvouched, WholeRow,
+    check_files, contents_of, follow_files, headed_files, listing_scope, parse_laid,
+    parse_settings, parse_value,
 };
 use super::making::SpareDefault;
+use super::named::RowNames;
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight};
-use super::rows::{ListedNames, arranged_rules, read_rules};
-use super::table::{Content, ContentFile};
+use super::rows::{ListedNames, ReadRules, arranged_rules, read_rules};
+use super::table::{Content, ContentFile, ReadRow};
 use super::text::with_references;
 use crate::core::work::OffFrame;
 
@@ -35,7 +37,9 @@ pub struct FolderReader {
     pub(super) registry: &'static ContentRegistry,
     pub(super) folder: Arc<dyn ContentFolder>,
     listed: Arc<Listed>,
-    unvouched: OnceLock<Unvouched>,
+    unvouched: Arc<OnceLock<Unvouched>>,
+    rules: Arc<OnceLock<ReadRules>>,
+    held: HeldRows,
 }
 
 /// What the folder's paths say it holds: worked out once for every reader of the same paths.
@@ -111,7 +115,8 @@ impl FolderReader {
 
     /// What reads `folder`, which holds this reader's folder's files but for those at `changed`:
     /// only what came or went is listed again, and only what changed is read for what it goes by.
-    /// Each file goes by the id it has here.
+    /// Each file goes by the id it has here, and what this reader holds of the files that stand is
+    /// held still.
     pub fn reading(&self, folder: Arc<dyn ContentFolder>, changed: &[String]) -> FolderReader {
         let was = &self.listed;
         let types = self.registry.file_types();
@@ -126,7 +131,9 @@ impl FolderReader {
             listing,
             errors,
         };
-        FolderReader::of_listed(self.registry, folder, Arc::new(listed))
+        let reader = FolderReader::of_listed(self.registry, folder, Arc::new(listed));
+        let held = self.held.following(self, &reader, changed);
+        reader.holding(held)
     }
 
     fn of_listed(
@@ -138,8 +145,27 @@ impl FolderReader {
             registry,
             folder,
             listed,
-            unvouched: OnceLock::new(),
+            unvouched: Arc::default(),
+            rules: Arc::default(),
+            held: HeldRows::default(),
         }
+    }
+
+    /// This reader, taking what its files hold still from `held`, rows read of them.
+    pub fn holding(&self, held: HeldRows) -> FolderReader {
+        FolderReader {
+            registry: self.registry,
+            folder: self.folder.clone(),
+            listed: self.listed.clone(),
+            unvouched: self.unvouched.clone(),
+            rules: self.rules.clone(),
+            held,
+        }
+    }
+
+    /// The rows read of its files that this reader takes from.
+    pub fn held(&self) -> &HeldRows {
+        &self.held
     }
 
     /// What reads the very folder this reader does.
@@ -211,13 +237,61 @@ impl FolderReader {
             (self.listed.listing.clone(), &self.listed.scope),
             &self.listed.errors,
             files,
+            &|loader, path| self.held.stood(self, loader, path),
         )
     }
 
     /// The content file at `path`, its fields and the parts of its bundle, when it reads whole:
     /// parsed, with every reference naming a file the folder holds.
-    pub fn read<Row: ContentFile>(&self, path: &str) -> Result<Row, Unreadable> {
-        self.read_in(path, &self.listed.scope)
+    pub fn read<Row: ContentFile>(&self, path: &str) -> Result<Arc<Row>, Unreadable> {
+        let row = self.read_named::<Row>(path)?.read.row;
+        Ok(row
+            .downcast::<Row>()
+            .expect("a file read by its own loader"))
+    }
+
+    /// The content file at `path` as [`FolderReader::read`] reads it, with what it names.
+    pub fn read_named<Row: ContentFile>(&self, path: &str) -> Result<WholeRow, Unreadable> {
+        let loader = self.loader_in::<Row>(path, &self.listed.scope)?;
+        if let Some(held) = self.held.whole(self, loader, path) {
+            return Ok(held);
+        }
+        let (row, names) = match loader.shape() {
+            FileShape::Row => {
+                let rules = self.rules.get_or_init(|| {
+                    read_rules(self.registry, self.folder.as_ref(), &self.listed.scope)
+                });
+                let mut rows = rules.rows.iter();
+                let listed = rows.find(|row| row.file.0 == Row::TABLE && row.file.1 == path);
+                let listed = listed.filter(|row| !row.faulty);
+                let read = listed.and_then(|listed| Some((listed.row.clone()?, &listed.named)));
+                let Some((row, names)) = read else {
+                    return Err(unread(rules.errors.clone(), RULES_FILE));
+                };
+                (row, names.clone())
+            }
+            FileShape::RowOf(lists) => {
+                let (row, names) =
+                    self.listed_in_file(lists, Row::TABLE, path, &self.listed.scope)?;
+                (Arc::from(row), names)
+            }
+            _ => {
+                let parsed = self.parse_own(loader, path, &self.listed.scope);
+                let names = parsed.names;
+                (
+                    Arc::from(read_whole(parsed.row, parsed.errors, path)?),
+                    names,
+                )
+            }
+        };
+        Ok(WholeRow {
+            read: ReadRow {
+                path: path.to_owned(),
+                row_type: loader.row_type(),
+                row,
+            },
+            names: Arc::new(names),
+        })
     }
 
     /// The content file at `path` read as `read` reads it, its references resolved among the
@@ -228,28 +302,45 @@ impl FolderReader {
         path: &str,
         scope: &ContentScope,
     ) -> Result<Row, Unreadable> {
+        let loader = self.loader_in::<Row>(path, scope)?;
+        let row = match loader.shape() {
+            FileShape::Row => return self.read_listed(path, scope),
+            FileShape::RowOf(lists) => {
+                let (row, _) = self.listed_in_file(lists, Row::TABLE, path, scope)?;
+                return whole(Some(row), Vec::new(), path);
+            }
+            _ => self.parse_own(loader, path, scope),
+        };
+        whole(row.row, row.errors, path)
+    }
+
+    fn loader_in<Row: ContentFile>(
+        &self,
+        path: &str,
+        scope: &ContentScope,
+    ) -> Result<&dyn TableLoader, Unreadable> {
         let Some(loader) = self.registry.loader_of::<Row>() else {
             return Err(vec![unknown_type(path, Row::TABLE)]);
         };
         if self.listed.scope.id_of::<Row>(path).is_none() || scope.id_of::<Row>(path).is_none() {
             return Err(vec![missing(path, Row::TABLE)]);
         }
-        match loader.shape() {
-            FileShape::Row => return self.read_listed(path, scope),
-            FileShape::RowOf(lists) => return self.read_in_list(lists, path, scope),
-            _ => {}
-        }
+        Ok(loader)
+    }
+
+    /// The content file at `path` parsed, where what it and its base both lack is told at the base
+    /// alone.
+    fn parse_own(&self, loader: &dyn TableLoader, path: &str, scope: &ContentScope) -> ParsedFile {
         let mut parsed = self.parse_in(loader, path, scope);
         if parsed.gapped
             && parsed.errors.is_empty()
             && let Some(base) = scope
-                .files_named(Row::TABLE)
+                .files_named(loader.name())
                 .and_then(|named| named.base_of(path))
         {
-            // What a thing and its base both lack is told at the base alone.
             parsed.errors = self.parse_in(loader, base, scope).errors;
         }
-        whole(parsed.row, parsed.errors, path)
+        parsed
     }
 
     /// `content`, made of this reader's folder as it stood before the files at `changed` did,
@@ -287,33 +378,31 @@ impl FolderReader {
             .rows
             .into_iter()
             .find(|row| row.file.0 == Row::TABLE && row.file.1 == word && !row.faulty)
-            .and_then(|row| row.row);
-        let errors = if row.is_some() {
-            Vec::new()
-        } else {
-            rules.errors
-        };
-        whole(row, errors, RULES_FILE)
+            .and_then(|row| Arc::into_inner(row.row?.downcast::<Row>().ok()?));
+        row.ok_or_else(|| unread(rules.errors, RULES_FILE))
     }
 
-    /// The row whose word is `word`, of the list a file of the type `lists` keeps.
-    fn read_in_list<Row: ContentFile>(
+    /// The row of `table` whose word is `word`, of the list a file of the type `lists` keeps, read
+    /// among the paths of `scope`, and what the whole list names.
+    fn listed_in_file(
         &self,
         lists: &str,
+        table: &str,
         word: &str,
         scope: &ContentScope,
-    ) -> Result<Row, Unreadable> {
-        let place = self.listed.scope.files_named(Row::TABLE).and_then(|names| {
+    ) -> Result<(ParsedRow, RowNames), Unreadable> {
+        let place = self.listed.scope.files_named(table).and_then(|names| {
             let place = names.listed_at(names.id_at(word)?)?;
             Some((self.registry.loader_named(lists)?, place))
         });
         let Some((loader, place)) = place else {
-            return Err(vec![missing(word, Row::TABLE)]);
+            return Err(vec![missing(word, table)]);
         };
         let parsed = self.parse_in(loader, &place.file, scope);
         let list = read_whole(parsed.row, parsed.errors, &place.file)?;
         let row = loader.rows_of(list.as_ref()).into_iter().nth(place.index);
-        whole(row.map(|(_, row)| row), Vec::new(), &place.file)
+        let row = row.ok_or_else(|| unread(Vec::new(), &place.file))?;
+        Ok((row.1, parsed.names))
     }
 
     /// `json` read as a `T`, its references resolved among the folder's paths: the fields of a file
@@ -655,12 +744,6 @@ impl FolderReader {
         was.calls_alike(&self.listed.scope, things.iter())
     }
 
-    /// The type the content file at `path` is read as.
-    pub fn row_type(&self, path: &str) -> Option<TypeId> {
-        let loader = self.registry.loader_named(table_of(path)?)?;
-        Some(loader.row_type())
-    }
-
     /// The paths every reference read here resolves among.
     pub fn scope(&self) -> &ContentScope {
         &self.listed.scope
@@ -935,7 +1018,10 @@ impl FolderReader {
             scope,
             under: &self.under(loader, path, scope),
         };
-        reads.file(loader, self.rechecks(loader.name(), path), path, None)
+        let own_scope = std::ptr::eq(scope, &self.listed.scope);
+        let stood = own_scope.then(|| self.held.stood(self, loader, path));
+        let thorough = self.rechecks(loader.name(), path);
+        reads.file(loader, thorough, path, stood.flatten())
     }
 
     /// What `layers` state, for a file about to be written with other fields than those it reads
@@ -1156,16 +1242,21 @@ fn read_whole(
     errors: Vec<LoadError>,
     path: &str,
 ) -> Result<Box<dyn Any + Send + Sync>, Unreadable> {
-    if !errors.is_empty() {
-        return Err(errors);
+    match row {
+        Some(row) if errors.is_empty() => Ok(row),
+        _ => Err(unread(errors, path)),
     }
-    row.ok_or_else(|| {
-        vec![LoadError {
-            file: path.to_owned(),
-            at: ErrorPlace::WholeFile,
-            problem: ContentProblem::new(MISSING_FILE, "no such file", "a file to read"),
-        }]
-    })
+}
+
+fn unread(errors: Vec<LoadError>, path: &str) -> Unreadable {
+    if !errors.is_empty() {
+        return errors;
+    }
+    vec![LoadError {
+        file: path.to_owned(),
+        at: ErrorPlace::WholeFile,
+        problem: ContentProblem::new(MISSING_FILE, "no such file", "a file to read"),
+    }]
 }
 
 /// What keeps a file from reading, in a line: its first problem and where.

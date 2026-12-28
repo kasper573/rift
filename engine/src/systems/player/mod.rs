@@ -12,6 +12,7 @@ pub mod test_character;
 
 use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use bevy_app::App;
 use bevy_ecs::bundle::Bundle;
@@ -262,14 +263,14 @@ pub fn stature(content: &Content) -> Meters {
 /// doesn't load whole, as when a footprint is fitted to a model that changed.
 pub fn stature_in_folder(reader: &FolderReader) -> Result<Meters, Unreadable> {
     let settings: GameSettings = reader.settings()?;
-    let class: ClassDef = read_referenced(reader, settings.player.first_class())?;
+    let class = read_referenced::<ClassDef>(reader, settings.player.first_class())?;
     let shared = match class.look.based_on {
-        Some(shared) => Some(read_referenced::<LookRow>(reader, shared)?.look),
+        Some(shared) => Some(read_referenced::<LookRow>(reader, shared)?.look.clone()),
         None => None,
     };
     let look = class.look.over(shared.as_ref());
     let look = look.expect("a class a game loads with has a look of a body");
-    let body: BodyDef = read_referenced(reader, look.body)?;
+    let body = read_referenced::<BodyDef>(reader, look.body)?;
     let size = look.size.unwrap_or_default();
     Ok(Meters(body.hitbox.height.0 * f64::from(size.0)))
 }
@@ -930,7 +931,7 @@ fn global_of_actor(world: &World, actor: Entity) -> Option<GlobalPlayerId> {
 fn read_referenced<Row: ContentFile>(
     reader: &FolderReader,
     id: ContentId<Row>,
-) -> Result<Row, Unreadable> {
+) -> Result<Arc<Row>, Unreadable> {
     let path = reader
         .path_of(id)
         .expect("a reference the reader resolved names a file it listed");

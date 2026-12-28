@@ -300,11 +300,11 @@ impl WarpPlan {
         let read = |path: &str| -> Result<nodes::SceneBundle, String> {
             match nodes::bundle_in(project, path) {
                 Some(read) => read.read_among(&reader, &after),
-                None => Ok(nodes::SceneBundle::Area(Arc::new(
+                None => Ok(nodes::SceneBundle::Area(
                     after
                         .read::<AreaDef>(path)
                         .map_err(|_| format!("{} doesn't read", title_of_file(path)))?,
-                ))),
+                )),
             }
         };
         let there_read = read(&there_path)?;

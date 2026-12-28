@@ -141,7 +141,7 @@ impl RowNames {
 
     /// Whether a row that names these reads otherwise in `scope`, one of a folder where the files
     /// at `moved` came or went since.
-    fn read_otherwise(&self, scope: &ContentScope, moved: &HashSet<&str>) -> bool {
+    pub(super) fn reads_otherwise(&self, scope: &ContentScope, moved: &HashSet<&str>) -> bool {
         let waits = |awaited: &String| {
             moved.contains(awaited.as_str()) || moved.iter().any(|file| parent_of(file) == awaited)
         };
@@ -288,7 +288,7 @@ impl RowsRead {
         };
         let rows = self.rows();
         let otherwise =
-            rows.filter(|(_, names)| names.read_otherwise(scope, moved) || named_by(names));
+            rows.filter(|(_, names)| names.reads_otherwise(scope, moved) || named_by(names));
         otherwise.map(|(file, _)| file.clone()).collect()
     }
 

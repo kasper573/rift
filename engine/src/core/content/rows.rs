@@ -190,7 +190,7 @@ pub(super) struct ReadRules {
 /// One row of the rules as it was read.
 pub(super) struct ReadListed {
     pub file: FileKey,
-    pub row: Option<Box<dyn Any + Send + Sync>>,
+    pub row: Option<Arc<dyn Any + Send + Sync>>,
     pub named: RowNames,
     /// Whether it read whole, naming only what is there.
     pub whole: bool,
@@ -307,7 +307,7 @@ fn read_row(
         let at = format!("{pointer}{}", error.at.pointer());
         error_at(index, &at, error.problem)
     }));
-    read.row = parsed.row;
+    read.row = parsed.row.map(Arc::from);
     read.named = parsed.names;
     read.named.placed = None;
     read.whole = parsed.whole;

@@ -3,6 +3,7 @@
 //! page of the body shows it as the game does; each line answered otherwise makes that step again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use engine::core::content::files::part_file;
 use engine::core::content::{
@@ -652,7 +653,8 @@ impl ImportSheet {
     ) -> Result<(), String> {
         let files = project.files.with(&edit.changes);
         let reader = project.reader_after(edit);
-        let mut body: BodyDef = reader.read(path).map_err(|_| "the body doesn't read")?;
+        let body = reader.read::<BodyDef>(path);
+        let mut body = Arc::unwrap_or_clone(body.map_err(|_| "the body doesn't read")?);
         let rig = body.model.rig().ok_or("the body has no joints")?.clone();
         let bytes = files.get(rig.as_str()).ok_or("the body's model is gone")?;
         let mut own = Model::read(&bytes)?;
@@ -731,7 +733,8 @@ impl ImportSheet {
     ) -> Result<(), String> {
         let files = project.files.with(&edit.changes);
         let reader = project.reader_after(edit);
-        let mut body: BodyDef = reader.read(path).map_err(|_| "the body doesn't read")?;
+        let body = reader.read::<BodyDef>(path);
+        let mut body = Arc::unwrap_or_clone(body.map_err(|_| "the body doesn't read")?);
         for piece in self.pieces(project, path) {
             if body.pieces().any(|(_, known, _)| *known == piece.key) {
                 return Err(format!("It has a piece called {} already", piece.key));
@@ -776,7 +779,8 @@ impl ImportSheet {
     ) -> Result<(), String> {
         let files = project.files.with(&edit.changes);
         let reader = project.reader_after(edit);
-        let mut body: BodyDef = reader.read(path).map_err(|_| "the body doesn't read")?;
+        let body = reader.read::<BodyDef>(path);
+        let mut body = Arc::unwrap_or_clone(body.map_err(|_| "the body doesn't read")?);
         for (name, bytes) in &self.pictures {
             let parts = masks::split(bytes)?;
             for (paint, mask) in self.paints.iter().zip(parts) {

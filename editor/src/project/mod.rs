@@ -1425,9 +1425,10 @@ impl Project {
                 errors: 1,
             }));
         }
+        let standing = Arc::new(self.holding_reader());
         let mut left = LeftFiles {
             files: self.files.clone(),
-            reader: self.reader(),
+            reader: standing.clone(),
         };
         self.take_stated(&mut edit, &mut left);
         let ContentEdit {
@@ -1506,13 +1507,16 @@ impl Project {
             {
                 Known::Found(checked.errors.iter().map(error_key).collect())
             }
-            _ => Known::Unchecked(self.reader()),
+            _ => Known::Unchecked(standing.clone()),
         };
         let mut next = self.files.with(&changes);
         for scene in scenes.iter().filter(|scene| !scene.changes.is_empty()) {
             scene_files::put_scene(&mut next, scene, None);
         }
         left.become_those(&next);
+        if !touched.is_empty() {
+            self.hold_scenes(&standing, &mut left, &scenes);
+        }
         Ok(Some(PreparedEdit {
             label,
             merge,
@@ -1695,7 +1699,6 @@ impl Project {
         for change in &mut changes {
             change.same_as = self.files.same_as(&change.file);
         }
-        let read = read.into_iter().map(|row| (row.read, Some(row.names)));
         self.typed.keep(&self.files, read);
         self.note_scenes(scenes, &were, &written_whole);
         let later = || LaterEdit {
@@ -1979,8 +1982,12 @@ impl Project {
             return None;
         }
         let mut next = self.files.with(changes);
-        let standing = self.reader();
-        let left = self.reader_of(&next);
+        let standing = Arc::new(self.holding_reader());
+        let mut left = LeftFiles {
+            files: self.files.clone(),
+            reader: standing.clone(),
+        };
+        left.become_those(&next);
         // A scene meets its changes among the paths of both sides: what it held may name a file
         // the step takes away, and what the changes put in it a file the step makes.
         let made_files: Vec<FileChange> = changes
@@ -2004,9 +2011,10 @@ impl Project {
             let read = {
                 let after = LazyCell::new(|| usages.after_scene(&reader, &changed, None));
                 let named = || Some(after.as_ref()?.of_file(&file).collect());
-                scene_files::read_among(changed.scene.clone(), named, (&reader, &left))?
+                scene_files::read_among(changed.scene.clone(), named, (&reader, &left.reader))?
             };
-            let changed = SceneChange::of(&left, &scene.bundle, read, changed.changes).ok()?;
+            let changed =
+                SceneChange::of(&left.reader, &scene.bundle, read, changed.changes).ok()?;
             let stood = self.files.same_as(&file);
             let same_as = match side {
                 StepSide::Before => scene.before,
@@ -2035,10 +2043,19 @@ impl Project {
             };
             kept.push(changed);
         }
-        let touched: Vec<String> = next.changed_since(&self.files);
-        let reader = Arc::new(self.reader_of(&next));
+        // What a scene names was read as the change to it was made.
+        let scene_files: HashSet<String> = (kept.iter())
+            .map(|scene| scene_file(&scene.bundle))
+            .collect();
+        let mut touched: Vec<String> = next.changed_since(&self.files);
+        touched.retain(|file| !scene_files.contains(file));
+        left.become_those(&next);
+        if !touched.is_empty() {
+            self.hold_scenes(&standing, &mut left, &kept);
+        }
+        let reader = left.reader;
         let problems = if checks_within((&reader, &next), &touched, CHECKED_ON_THE_FRAME) {
-            let before = problems_of(&self.reader(), &touched);
+            let before = problems_of(&standing, &touched);
             ProblemsChanged::between(&before, &reader.check(&touched).errors)
         } else {
             ProblemsChanged::default()

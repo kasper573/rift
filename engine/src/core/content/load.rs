@@ -1,4 +1,5 @@
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::io;
@@ -1427,7 +1428,7 @@ struct StandsIn(BTreeSet<String>);
 
 /// Built into content the loader made: the folder it was loaded from, which tells what each file
 /// states of its own.
-struct LoadedFrom(Arc<dyn ContentFolder>);
+pub(super) struct LoadedFrom(pub Arc<dyn ContentFolder>);
 
 /// What a game that loaded costs or leaves unseen, by the file each is about: the loader's warnings,
 /// the designer's to accept.
@@ -1506,12 +1507,17 @@ impl Content {
     }
 }
 
+/// The row of a content file that was read before, where what its files hold still may be taken from
+/// it.
+type StoodBy<'s> = dyn Fn(&dyn TableLoader, &str) -> Option<StoodRow<'static>> + Sync + 's;
+
 pub(super) fn check_files(
     registry: &ContentRegistry,
     folder: Arc<dyn ContentFolder>,
     (listing, scope): (Arc<Listing>, &ContentScope),
     listing_errors: &[LoadError],
     files: &[String],
+    stood: &StoodBy,
 ) -> CheckedFiles {
     let touches = |file: &str| {
         files.iter().any(|touched| {
@@ -1539,7 +1545,7 @@ pub(super) fn check_files(
             .collect(),
         ..Loading::of(folder, listing, Unvouched::only(files), purpose)
     };
-    loading.parse_in(registry, Some(&contents), scope);
+    loading.parse_in(registry, Some(&contents), scope, stood);
     let misread: HashSet<String> = loading
         .failed
         .iter()
@@ -2144,7 +2150,7 @@ impl Following<'_> {
         Some(StoodRow {
             row: self.content.read_row(loader.row_type(), path)?,
             names: self.content.try_built::<RowsRead>()?.names_of(&file)?,
-            changed: &self.changed,
+            changed: Cow::Borrowed(&self.changed),
         })
     }
 
@@ -2243,7 +2249,7 @@ impl RowsTaken {
         self.rows.push(ReadRow {
             path: listed.file.1.clone(),
             row_type: loader.row_type(),
-            row: Arc::from(row),
+            row,
         });
         self.take_named(listed.file, Arc::new(listed.named));
     }
@@ -2834,16 +2840,17 @@ impl Loading {
         let named = ListedNames::read(registry, folder.as_ref(), &self.listing);
         let scope = listing_scope(registry, &self.folder, &self.listing, headers, &named);
         let scope = ids.map_or_else(|| scope.clone(), |ids| scope.numbered_as(ids));
-        self.parse_in(registry, None, &scope);
+        self.parse_in(registry, None, &scope, &|_, _| None);
     }
 
     /// Parses every content file in `scope`, or only the content in `only` and the settings when it
-    /// holds them.
+    /// holds them, each taking what its files hold still from the row `stood` has of it.
     fn parse_in(
         &mut self,
         registry: &ContentRegistry,
         only: Option<&HashSet<String>>,
         scope: &ContentScope,
+        stood: &StoodBy,
     ) {
         if let Some(names) = scope.names_read() {
             self.builder.built(names);
@@ -2906,7 +2913,8 @@ impl Loading {
                         scope,
                         under: &under,
                     };
-                    FileRead::Parsed(Box::new(reads.file(loader, thorough, &path, None)))
+                    let stood = stood(loader, &path);
+                    FileRead::Parsed(Box::new(reads.file(loader, thorough, &path, stood)))
                 }
             };
             (index, path, read)
@@ -2986,7 +2994,7 @@ impl Loading {
                     .iter()
                     .position(|loader| loader.name() == listed.file.0);
                 if let (Some(loader), Some(row)) = (loader, listed.row) {
-                    rows[loader].push((listed.file.1.clone(), LoadedRow::Parsed(row)));
+                    rows[loader].push((listed.file.1.clone(), LoadedRow::Kept(row)));
                 }
                 let names = listed.named.files().cloned().collect();
                 self.names.insert(listed.file.clone(), names);

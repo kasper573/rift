@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -142,7 +143,7 @@ pub(super) struct StoodRow<'a> {
     pub row: Arc<dyn Any + Send + Sync>,
     pub names: Arc<RowNames>,
     /// The files that changed since it was read.
-    pub changed: &'a BTreeSet<String>,
+    pub changed: Cow<'a, BTreeSet<String>>,
 }
 
 /// The parts of one bundle as the loader found them, for its type to read with its fields.

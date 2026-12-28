@@ -184,7 +184,7 @@ fn a_list_is_read_and_written_with_its_rows() {
     let visits = reader.read::<MemoryDef>("visits").expect("by its word");
     assert_eq!(mill.memories.len(), 1);
     assert_eq!(visits.name, mill.memories[0].name);
-    let written = reader.to_json(&mill).expect("writes");
+    let written = reader.to_json(&*mill).expect("writes");
     let expected = json!([{ "word": "visits", "name": "Visits to the mill", "holds": "integer" }]);
     assert_eq!(written, kept("The mill", expected));
 }

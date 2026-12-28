@@ -163,7 +163,7 @@ pub(crate) fn writes_alike(
         Some(AreaDef::TABLE) => (reader.read::<AreaDef>(bundle).ok())
             .and_then(|area| nodes_written(bundle, &area.scene, reader.scope())),
         Some(GroupDef::TABLE) => (reader.read::<GroupDef>(bundle).ok())
-            .map(|group| StagedGroup::of(Arc::new(group)))
+            .map(StagedGroup::of)
             .and_then(|group| group_written(&reader, bundle, &group).ok()),
         _ => None,
     };

@@ -73,7 +73,7 @@ impl Folder {
 
     /// The prop at `prop`, with the path and the bytes of its model.
     fn model_of(&self, prop: &str) -> (PropDef, String, Vec<u8>) {
-        let row: PropDef = self
+        let row: Arc<PropDef> = self
             .reader
             .read(prop)
             .unwrap_or_else(|errors| panic!("{prop} does not read as a prop: {errors:?}"));
@@ -86,6 +86,6 @@ impl Folder {
             .files
             .read(&model)
             .unwrap_or_else(|error| panic!("{prop}'s model: {error}"));
-        (row, model, bytes)
+        (Arc::unwrap_or_clone(row), model, bytes)
     }
 }

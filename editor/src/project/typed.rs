@@ -2,22 +2,22 @@ use std::any::{Any, TypeId};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use engine::core::content::files::without_extension;
 use engine::core::content::{
-    AnyTable, Content, ContentFile, ContentId, ContentScope, FolderReader, RULES_FILE, ReadRow,
-    ReadSoFar, RowNames, SETTINGS, SETTINGS_FILE, Unreadable, WholeRow, default_file, fields_file,
-    table_of,
+    AnyTable, Content, ContentFile, ContentId, FolderReader, HeldRows, ReadRow, ReadSoFar,
+    RowNames, SETTINGS_FILE, Unreadable, WholeRow,
 };
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::{self, GameSettings};
 use serde_json::Value;
 
-use super::files::{FileStamp, ProjectFiles, content_holding};
+use super::files::ProjectFiles;
+use super::scene_files::{self, SceneChange};
 use crate::pools::drop_in_background;
+use crate::usages::ContentUsages;
 
 /// The project's files read as the types the game reads them as, each read only when asked for and
-/// again only once its files change or the folder's paths do: everything the editor knows of a
-/// file's fields comes from its type, so a field the game no longer has is one the editor can no
+/// again only once its files change or what it names reads otherwise: everything the editor knows of
+/// a file's fields comes from its type, so a field the game no longer has is one the editor can no
 /// longer name.
 #[derive(Default)]
 pub(super) struct TypedFiles {
@@ -27,67 +27,42 @@ pub(super) struct TypedFiles {
 struct Typed {
     /// The files the reader reads.
     files: ProjectFiles,
+    /// What reads them, holding none of `held`: whoever keeps it keeps no game of before alive.
     reader: Arc<FolderReader>,
-    read: HashMap<(TypeId, String), Kept>,
+    held: HeldRows,
+    /// The rows of scenes changed since what they name was told.
+    untold: HashMap<String, UntoldScene>,
+    /// The fields of things as they are laid, by path.
+    laid: HashMap<String, Option<Arc<Value>>>,
+    /// Reads that found no whole row, and what they made of it.
+    unfinished: HashMap<(TypeId, String), Read>,
+    settings: Option<Read>,
     /// Reads under way in the background, each until it is taken in as read.
-    reading: HashMap<(TypeId, String), Arc<OnceLock<Read>>>,
-    loaded: Option<LoadedRows>,
+    reading: HashMap<(TypeId, String), Reading>,
 }
 
-/// The content in hand, and the files it holds the game of: a file asked for whose files stand as
-/// they did then is read from it rather than from the file. Taken whole, it costs nothing however
-/// large the game.
-struct LoadedRows {
-    files: ProjectFiles,
-    content: Content,
-    /// Whether the ids its rows hold are those the reader reads files with.
-    same_ids: bool,
-    /// The files that call things otherwise since.
-    renaming: HashSet<String>,
-}
-
-impl LoadedRows {
-    fn read_by(
-        (reader, now): (&FolderReader, &ProjectFiles),
-        files: ProjectFiles,
-        content: Content,
-    ) -> LoadedRows {
-        let scope = ContentScope::of(&content);
-        LoadedRows {
-            same_ids: scope.same_ids(reader.scope()),
-            renaming: renaming(&scope, reader, now.changed_since(&files)),
-            files,
-            content,
-        }
-    }
+/// A bundle's row as the changes to its scene left it, and what it named before them.
+struct UntoldScene {
+    row: ReadRow,
+    before: Option<Arc<RowNames>>,
+    changes: Vec<Arc<SceneChange>>,
 }
 
 static READING: WorkKind = WorkKind::new("Reading files", WorkStep::Loading);
 
+/// A row being read, there once it was.
+type Reading = Arc<OnceLock<Result<WholeRow, Unreadable>>>;
+
 type Read = Result<Arc<dyn Any + Send + Sync>, Arc<Unreadable>>;
-
-/// A file a read depends on, and its version: none where there was no such file.
-type ReadFile = (String, Option<FileStamp>);
-
-/// A read, and the version of every file it was read from.
-struct Kept {
-    read: Read,
-    from: Vec<ReadFile>,
-    /// What the row read names, where what read it told.
-    names: Option<Arc<RowNames>>,
-}
-
-impl Kept {
-    fn holds(&self, files: &ProjectFiles) -> bool {
-        self.from
-            .iter()
-            .all(|(file, stamp)| files.stamp_of(file) == *stamp)
-    }
-}
 
 impl TypedFiles {
     pub(super) fn reader(&self, files: &ProjectFiles) -> Arc<FolderReader> {
         self.with(files, |typed| typed.reader.clone())
+    }
+
+    /// What reads `files`, taking what they hold still from the rows read of them already.
+    pub(super) fn holding_reader(&self, files: &ProjectFiles) -> FolderReader {
+        self.with(files, |typed| typed.reader.holding(typed.held.clone()))
     }
 
     pub(super) fn read<Row: ContentFile>(
@@ -95,7 +70,14 @@ impl TypedFiles {
         files: &ProjectFiles,
         path: &str,
     ) -> Result<Arc<Row>, Arc<Unreadable>> {
-        self.read_as(files, path, |reader| reader.read::<Row>(path))
+        let read = self.with(files, |typed| {
+            if let Some(read) = typed.read_already::<Row>(path) {
+                return read;
+            }
+            let read = typed.reader.holding(typed.held.clone());
+            typed.take_in::<Row>(path, read.read_named::<Row>(path))
+        });
+        read.map(|row| row.downcast::<Row>().expect("read as its own type"))
     }
 
     /// The file at `path`, which lacks a value, without the least in it that holds what lacks.
@@ -104,10 +86,17 @@ impl TypedFiles {
         files: &ProjectFiles,
         path: &str,
     ) -> Option<Arc<ReadSoFar<Row>>> {
-        self.read_as(files, path, |reader| {
-            reader.read_so_far::<Row>(path).ok_or_else(Vec::new)
-        })
-        .ok()
+        let read = self.with(files, |typed| {
+            let key = (TypeId::of::<ReadSoFar<Row>>(), path.to_owned());
+            let reader = &typed.reader;
+            let read = typed.unfinished.entry(key).or_insert_with(|| {
+                let read = reader.read_so_far::<Row>(path).ok_or_else(Vec::new);
+                kept_read(read)
+            });
+            read.clone()
+        });
+        let row = read.ok()?.downcast::<ReadSoFar<Row>>();
+        Some(row.expect("read as its own type"))
     }
 
     /// The file at `path` as the game reads it once it has been read: the first ask reads it in
@@ -119,32 +108,20 @@ impl TypedFiles {
         path: &str,
     ) -> Option<Result<Arc<Row>, Arc<Unreadable>>> {
         let read = self.with(files, |typed| {
-            let key = (TypeId::of::<Row>(), path.to_owned());
-            if let Some(kept) = typed.read.get(&key) {
-                return Some(kept.read.clone());
+            if let Some(read) = typed.read_already::<Row>(path) {
+                return Some(read);
             }
+            let key = (TypeId::of::<Row>(), path.to_owned());
             if let Some(reading) = typed.reading.get(&key) {
                 let read = reading.get()?.clone();
                 typed.reading.remove(&key);
-                typed.read.insert(
-                    key,
-                    Kept {
-                        read: read.clone(),
-                        from: stamps_of(&typed.reader, files, path),
-                        names: None,
-                    },
-                );
-                return Some(read);
-            }
-            if let Some(kept) = typed.read_loaded(files, key.0, path) {
-                let read = kept.read.clone();
-                typed.read.insert(key, kept);
-                return Some(read);
+                return Some(typed.take_in::<Row>(path, read));
             }
             let slot = Arc::new(OnceLock::new());
-            let (reader, path, filled) = (typed.reader.clone(), path.to_owned(), slot.clone());
+            let reader = typed.reader.holding(typed.held.clone());
+            let (path, filled) = (path.to_owned(), slot.clone());
             let reading = work.spawn(&READING, async move {
-                let _ = filled.set(kept_read(reader.read::<Row>(&path)));
+                let _ = filled.set(reader.read_named::<Row>(&path));
             });
             reading.detach();
             typed.reading.insert(key, slot);
@@ -157,40 +134,25 @@ impl TypedFiles {
         &self,
         files: &ProjectFiles,
     ) -> Result<Arc<GameSettings>, Arc<Unreadable>> {
-        self.read_as(files, SETTINGS_FILE, FolderReader::settings::<GameSettings>)
+        let read = self.with(files, |typed| {
+            let reader = &typed.reader;
+            let read = (typed.settings)
+                .get_or_insert_with(|| kept_read(reader.settings::<GameSettings>()));
+            read.clone()
+        });
+        read.map(|read| read.downcast().expect("read as the settings"))
     }
 
     /// The fields of the content file at `path`, or of the settings, laid over what is under them,
     /// where they lay.
     pub(super) fn laid_json(&self, files: &ProjectFiles, path: &str) -> Option<Arc<Value>> {
-        self.read_as(files, path, |reader| {
-            reader.laid_json(path).ok_or_else(Vec::new)
-        })
-        .ok()
-    }
-
-    fn read_as<T: Any + Send + Sync>(
-        &self,
-        files: &ProjectFiles,
-        path: &str,
-        read: impl FnOnce(&FolderReader) -> Result<T, Unreadable>,
-    ) -> Result<Arc<T>, Arc<Unreadable>> {
         self.with(files, |typed| {
-            let key = (TypeId::of::<T>(), path.to_owned());
-            if !typed.read.contains_key(&key) {
-                let kept = typed
-                    .read_loaded(files, key.0, path)
-                    .unwrap_or_else(|| Kept {
-                        read: kept_read(read(&typed.reader)),
-                        from: stamps_of(&typed.reader, files, path),
-                        names: None,
-                    });
-                typed.read.insert(key.clone(), kept);
+            if let Some(laid) = typed.laid.get(path) {
+                return laid.clone();
             }
-            typed.read[&key]
-                .read
-                .clone()
-                .map(|row| row.downcast::<T>().expect("read as its own type"))
+            let laid = typed.reader.laid_json(path).map(Arc::new);
+            typed.laid.insert(path.to_owned(), laid.clone());
+            laid
         })
     }
 
@@ -198,8 +160,9 @@ impl TypedFiles {
     /// are taken from where those stand as they did.
     pub(super) fn loaded(&self, files: &ProjectFiles, of: &ProjectFiles, content: Content) {
         let replaced = self.with(files, |typed| {
-            let loaded = LoadedRows::read_by((&typed.reader, files), of.clone(), content);
-            typed.loaded.replace(loaded)
+            let changed = files.changed_since(of);
+            let held = typed.held.over(&typed.reader, content, &changed);
+            std::mem::replace(&mut typed.held, held)
         });
         drop_in_background(replaced);
     }
@@ -208,33 +171,78 @@ impl TypedFiles {
     /// it holds them: what a view reads of its scene is then what its picture is of.
     pub(super) fn pictured<'s>(&self, files: &ProjectFiles, scenes: impl Iterator<Item = &'s str>) {
         let replaced = self.with(files, |typed| {
-            let reads = scenes.filter_map(|path| {
-                let key = (typed.reader.row_type(path)?, path.to_owned());
-                let names = typed.read.get(&key)?.names.clone();
-                let kept = typed.read_loaded(files, key.0, path)?;
-                typed.read.insert(key, Kept { names, ..kept })
+            let scenes: Vec<&str> = scenes.collect();
+            let held = typed.held.as_loaded(&typed.reader, &scenes);
+            let untold = scenes.iter().filter_map(|scene| {
+                let loaded = held.read(&typed.reader, scene)?;
+                let untold = typed.untold.remove(&loaded.read.path)?;
+                Some(untold)
             });
-            reads.collect::<Vec<_>>()
+            let untold: Vec<UntoldScene> = untold.collect();
+            (std::mem::replace(&mut typed.held, held), untold)
         });
         drop_in_background(replaced);
     }
 
-    /// Keeps `rows`, each as `files` hold its files, as the reads of those, with what it names
-    /// where that is known.
-    pub(super) fn keep(
-        &self,
-        files: &ProjectFiles,
-        rows: impl IntoIterator<Item = (ReadRow, Option<Arc<RowNames>>)>,
-    ) {
+    /// Keeps `rows`, each as `files` hold its files, as the reads of those.
+    pub(super) fn keep(&self, files: &ProjectFiles, rows: impl IntoIterator<Item = WholeRow>) {
         self.with(files, |typed| {
-            for (row, names) in rows {
-                let from = stamps_of(&typed.reader, files, &row.path);
-                typed.read.entry((row.row_type, row.path)).or_insert(Kept {
-                    read: Ok(row.row),
-                    from,
-                    names,
-                });
+            let rows: Vec<WholeRow> = rows.into_iter().collect();
+            for row in &rows {
+                typed.untold.remove(&row.read.path);
             }
+            typed.held = typed.held.with(&typed.reader, rows);
+        })
+    }
+
+    /// Keeps the row each of `changes`, done to a scene, left its bundle as, as `files` hold it.
+    pub(super) fn keep_scenes(&self, files: &ProjectFiles, changes: &[Arc<SceneChange>]) {
+        self.with(files, |typed| {
+            for change in changes {
+                let bundle = &change.bundle;
+                if typed.held.read(&typed.reader, bundle).is_some() {
+                    continue;
+                }
+                let row = scene_files::scene_read(change);
+                if let Some(scene) = typed.untold.get_mut(bundle) {
+                    scene.row = row;
+                    scene.changes.push(change.clone());
+                    continue;
+                }
+                let scene = UntoldScene {
+                    row,
+                    before: typed.held.names(&typed.reader, bundle),
+                    changes: vec![change.clone()],
+                };
+                typed.untold.insert(bundle.clone(), scene);
+            }
+        })
+    }
+
+    /// Has what each scene changed since names told by `named`, what names what in `files`.
+    pub(super) fn tell_scenes(&self, files: &ProjectFiles, named: impl Fn() -> Arc<ContentUsages>) {
+        let untold = self.with(files, |typed| {
+            let told = |(_, scene): (&String, &UntoldScene)| scene.before.is_some();
+            typed.untold.iter().any(told)
+        });
+        if !untold {
+            return;
+        }
+        let named = named();
+        self.with(files, |typed| {
+            let told = typed.untold.values().filter_map(|scene| {
+                let mut names = scene.before.clone()?;
+                for change in &scene.changes {
+                    names = Arc::new(scene_files::scene_names(&names, change, &named)?);
+                }
+                let read = scene.row.clone();
+                Some(WholeRow { read, names })
+            });
+            let told: Vec<WholeRow> = told.collect();
+            for row in &told {
+                typed.untold.remove(&row.read.path);
+            }
+            typed.held = typed.held.with(&typed.reader, told);
         })
     }
 
@@ -242,23 +250,16 @@ impl TypedFiles {
     /// `files` hold them, and are known by what they name.
     pub(super) fn held(&self, files: &ProjectFiles, things: &BTreeSet<String>) -> Vec<WholeRow> {
         self.with(files, |typed| {
-            let held = things.iter().filter_map(|path| {
-                let row_type = typed.reader.row_type(path)?;
-                let kept = typed.read.get(&(row_type, path.clone()))?;
-                Some(WholeRow {
-                    names: kept.names.clone()?,
-                    read: ReadRow {
-                        path: path.clone(),
-                        row_type,
-                        row: kept.read.clone().ok()?,
-                    },
-                })
-            });
+            let told = things
+                .iter()
+                .filter(|path| !typed.untold.contains_key(*path));
+            let held = told.filter_map(|path| typed.held.read(&typed.reader, path));
             held.collect()
         })
     }
 
-    /// Has `reader`, which reads `files`, read them from now on.
+    /// Has `reader`, which reads `files` on from what [`TypedFiles::holding_reader`] gave, read them
+    /// from now on.
     pub(super) fn read_by(&self, files: &ProjectFiles, reader: Arc<FolderReader>) {
         self.with_reader(files, Some(reader), |_| ());
     }
@@ -279,66 +280,18 @@ impl TypedFiles {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let typed = match at.take() {
             Some(typed) if typed.files.revision() == files.revision() => at.insert(typed),
-            mut last => {
-                let (reader, mut read) = match last.as_mut() {
-                    Some(last) => {
-                        let changed = files.changed_since(&last.files);
-                        let reader = reader.unwrap_or_else(|| {
-                            Arc::new(super::read_on((&last.reader, &last.files), files))
-                        });
-                        // What a read makes of a file of media hangs on whether it is there.
-                        let media_moved = changed.iter().any(|path| {
-                            content_holding(path).is_none()
-                                && files.contains(path) != last.files.contains(path)
-                        });
-                        let same_ids = reader.scope().same_ids(last.reader.scope());
-                        let mut read = if same_ids && !media_moved {
-                            std::mem::take(&mut last.read)
-                        } else {
-                            HashMap::new()
-                        };
-                        // A thing read before parts came or went read none of those it gained.
-                        read.retain(|(_, path), _| {
-                            !changed.iter().any(|file| {
-                                without_extension(file) == Some(path.as_str())
-                                    || file
-                                        .strip_prefix(path.as_str())
-                                        .is_some_and(|rest| rest.starts_with('/'))
-                            })
-                        });
-                        (reader, read)
-                    }
-                    None => {
-                        let folder = Arc::new(files.clone());
-                        let reader = reader.unwrap_or_else(|| {
-                            Arc::new(FolderReader::new(systems::registry(), folder))
-                        });
-                        (reader, HashMap::new())
-                    }
-                };
-                let renaming = last.as_ref().map_or_else(HashSet::new, |last| {
-                    let changed = files.changed_since(&last.files);
-                    renaming(last.reader.scope(), &reader, changed)
-                });
-                let stale: Vec<Kept> = read
-                    .extract_if(|(_, path), kept| {
-                        !kept.holds(files) || names_any(&reader, files, path, &renaming)
-                    })
-                    .map(|(_, kept)| kept)
-                    .collect();
-                let loaded = last
-                    .as_mut()
-                    .and_then(|last| last.loaded.take())
-                    .map(|loaded| {
-                        LoadedRows::read_by((&reader, files), loaded.files, loaded.content)
-                    });
-                drop_in_background((last, stale));
+            Some(last) => at.insert(last.following(files, reader)),
+            None => {
+                let new = || FolderReader::new(systems::registry(), Arc::new(files.clone()));
                 at.insert(Typed {
                     files: files.clone(),
-                    reader,
-                    read,
+                    reader: reader.unwrap_or_else(|| Arc::new(new())),
+                    held: HeldRows::default(),
+                    untold: HashMap::new(),
+                    laid: HashMap::new(),
+                    unfinished: HashMap::new(),
+                    settings: None,
                     reading: HashMap::new(),
-                    loaded,
                 })
             }
         };
@@ -347,19 +300,78 @@ impl TypedFiles {
 }
 
 impl Typed {
-    /// The read of the file at `path` as `row_type`, taken from the content loaded last where
-    /// it holds one and its files stand as they did then.
-    fn read_loaded(&self, files: &ProjectFiles, row_type: TypeId, path: &str) -> Option<Kept> {
-        let loaded = self.loaded.as_ref().filter(|loaded| loaded.same_ids)?;
-        let row = loaded.content.read_row(row_type, path)?;
-        let from = stamps_of(&self.reader, files, path);
-        let holds = stamps_of(&self.reader, &loaded.files, path) == from
-            && !names_any(&self.reader, files, path, &loaded.renaming);
-        holds.then_some(Kept {
-            read: Ok(row),
-            from,
-            names: None,
-        })
+    /// These for `files`, read by `reader` where that is given.
+    fn following(mut self, files: &ProjectFiles, reader: Option<Arc<FolderReader>>) -> Typed {
+        let changed = files.changed_since(&self.files);
+        let reader = reader.unwrap_or_else(|| {
+            let last = self.reader.holding(self.held.clone());
+            Arc::new(super::read_on((&last, &self.files), files))
+        });
+        let things: HashSet<String> = (changed.iter())
+            .flat_map(|file| [&self.reader, &reader].map(|reader| reader.read_from(file)))
+            .flatten()
+            .collect();
+        // What came or went, or is called otherwise, may be what a read without a row waits for.
+        let reads_alike = !(changed.iter())
+            .any(|file| files.contains(file) != self.files.contains(file))
+            && reader.calls_alike(self.reader.scope(), &changed);
+        let stands = |path: &str| reads_alike && !things.contains(path);
+        self.untold.retain(|path, _| stands(path));
+        let laid = self.laid.extract_if(|path, _| things.contains(path));
+        let laid: Vec<_> = laid.collect();
+        let unfinished = self.unfinished.extract_if(|(_, path), _| !stands(path));
+        let unfinished: Vec<_> = unfinished.collect();
+        let settings = self.settings.take();
+        let (settings, stale) = if stands(SETTINGS_FILE) {
+            (settings, None)
+        } else {
+            (None, settings)
+        };
+        let held = reader.held().clone();
+        let last = std::mem::take(&mut self.held);
+        drop_in_background((last, laid, unfinished, stale));
+        Typed {
+            files: files.clone(),
+            reader: Arc::new(reader.holding(HeldRows::default())),
+            held,
+            settings,
+            reading: HashMap::new(),
+            ..self
+        }
+    }
+
+    /// The content at `path` where it was read already.
+    fn read_already<Row: ContentFile>(&mut self, path: &str) -> Option<Read> {
+        let row_type = TypeId::of::<Row>();
+        let scene = self.untold.get(path);
+        if let Some(scene) = scene.filter(|scene| scene.row.row_type == row_type) {
+            return Some(Ok(scene.row.row.clone()));
+        }
+        if let Some(whole) = self.held.at_hand::<Row>(&self.reader, path) {
+            return Some(Ok(whole.read.row));
+        }
+        let unread = self.unfinished.get(&(row_type, path.to_owned()));
+        unread.cloned()
+    }
+
+    fn take_in<Row: ContentFile>(
+        &mut self,
+        path: &str,
+        read: Result<WholeRow, Unreadable>,
+    ) -> Read {
+        match read {
+            Ok(whole) => {
+                let row = whole.read.row.clone();
+                self.held = self.held.with(&self.reader, [whole]);
+                Ok(row)
+            }
+            Err(errors) => {
+                let read: Read = Err(Arc::new(errors));
+                let key = (TypeId::of::<Row>(), path.to_owned());
+                self.unfinished.insert(key, read.clone());
+                read
+            }
+        }
     }
 }
 
@@ -393,64 +405,4 @@ fn kept_read<T: Any + Send + Sync>(read: Result<T, Unreadable>) -> Read {
         Ok(row) => Ok(Arc::new(row)),
         Err(errors) => Err(Arc::new(errors)),
     }
-}
-
-/// `changed`, the files that differ since `was` was the scope of the project's paths, where any of
-/// them calls a thing otherwise than it did then: none where every text reads as it read.
-fn renaming(was: &ContentScope, reader: &FolderReader, changed: Vec<String>) -> HashSet<String> {
-    if changed.is_empty() || reader.calls_alike(was, &changed) {
-        return HashSet::new();
-    }
-    changed.into_iter().collect()
-}
-
-/// Whether a text of the content at `path` names a thing one of `files_renaming` says the name of.
-fn names_any(
-    reader: &FolderReader,
-    files: &ProjectFiles,
-    path: &str,
-    files_renaming: &HashSet<String>,
-) -> bool {
-    !files_renaming.is_empty()
-        && files_read(reader, files, path)
-            .into_iter()
-            .filter(|file| systems::registry().names_content(file))
-            .any(|file| {
-                let bytes = files.get(&file);
-                let text = bytes
-                    .as_ref()
-                    .and_then(|bytes| std::str::from_utf8(bytes).ok());
-                text.is_some_and(|text| {
-                    let named = reader.scope().names_read_from(text);
-                    named.iter().any(|file| files_renaming.contains(file))
-                })
-            })
-}
-
-/// The version of every file the content at `path` is read from.
-fn stamps_of(reader: &FolderReader, files: &ProjectFiles, path: &str) -> Vec<ReadFile> {
-    files_read(reader, files, path)
-        .into_iter()
-        .map(|file| {
-            let stamp = files.stamp_of(&file);
-            (file, stamp)
-        })
-        .collect()
-}
-
-/// Every file the content at `path` is read from, those it is laid over among them: the rules, for
-/// the word of a row they list.
-fn files_read(reader: &FolderReader, files: &ProjectFiles, path: &str) -> Vec<String> {
-    let table = match path {
-        SETTINGS_FILE => Some(SETTINGS),
-        path => table_of(path),
-    };
-    let base = table
-        .and_then(|table| reader.scope().files_named(table))
-        .and_then(|names| names.base_of(path));
-    let mut from = files.files_of(path);
-    from.extend(base.map(fields_file));
-    from.extend(table.map(default_file));
-    from.extend(table.is_none().then(|| RULES_FILE.to_owned()));
-    from
 }

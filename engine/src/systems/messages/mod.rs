@@ -45,7 +45,7 @@ pub fn of(content: &Content) -> &Messages {
 /// a client says while the game is still on its way.
 pub fn read_alone(folder: Arc<dyn ContentFolder>) -> Option<Messages> {
     let reader = FolderReader::new(crate::systems::registry(), folder);
-    let mut messages = reader.read::<Messages>(MESSAGES_FILE).ok()?;
+    let mut messages = Arc::unwrap_or_clone(reader.read::<Messages>(MESSAGES_FILE).ok()?);
     messages.sections_localize();
     Some(messages)
 }

@@ -7,6 +7,7 @@ mod called;
 pub mod check;
 pub mod files;
 pub mod gltf;
+mod held;
 pub mod id;
 pub mod identity;
 mod layers;
@@ -48,6 +49,7 @@ pub use files::{
     fields_file, fields_text, is_device, list_files, name_of, numbered, opening_comment, parent_of,
     part_file, shape_of, table_of, valid_name, without_extension,
 };
+pub use held::HeldRows;
 pub use id::{
     ContentId, ContentScope, EnteredContent, enter_content, nearest, rescoped, with_content,
     written_id,

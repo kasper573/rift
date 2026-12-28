@@ -320,7 +320,7 @@ impl<'a> DrawCx<'a> {
 
     /// The saved group `id` names, as its file reads: a copy of it is laid before the game has
     /// loaded with one just saved.
-    pub fn group(&self, id: GroupId) -> Option<GroupDef> {
+    pub fn group(&self, id: GroupId) -> Option<Arc<GroupDef>> {
         self.reader.read(self.reader.path_of(id)?).ok()
     }
 
@@ -1205,7 +1205,7 @@ fn copy_parts(
     changes: &[DrawnChange],
 ) -> Option<Vec<SceneModule>> {
     let group = frame.reader.path_of(copy.based_on)?;
-    let mut def = frame.reader.read::<GroupDef>(group).ok()?;
+    let mut def = Arc::unwrap_or_clone(frame.reader.read::<GroupDef>(group).ok()?);
     for change in changes {
         if let DrawnChange::NamePart(named) = change
             && let Some(name) =

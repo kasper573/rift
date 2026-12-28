@@ -11,7 +11,7 @@ use engine::systems;
 
 use super::files::{FileStamp, FilesStep};
 use super::scene_files::{self, SceneChange, keeps_area_scene, scene_file};
-use super::{Project, ProjectFiles};
+use super::{LeftFiles, Project, ProjectFiles};
 use crate::doc::NodesChanged;
 use crate::pools::drop_in_background;
 use crate::usages::ContentUsages;
@@ -112,10 +112,8 @@ impl Project {
         were: &ProjectFiles,
         written_whole: &HashSet<String>,
     ) {
-        let rows = scenes
-            .iter()
-            .map(|scene| (scene_files::scene_read(scene), None));
-        self.typed.keep(&self.files, rows);
+        let scenes: Vec<Arc<SceneChange>> = scenes.into_iter().map(Arc::new).collect();
+        self.typed.keep_scenes(&self.files, &scenes);
         for change in scenes {
             let file = scene_file(&change.bundle);
             if written_whole.contains(&file) {
@@ -125,8 +123,46 @@ impl Project {
                 from: were.stamp_of(&file),
                 was: were.step(),
                 files: self.files.clone(),
-                change: Arc::new(change),
+                change,
             });
+        }
+    }
+
+    /// What reads the files as they stand, taking what they hold still from all that was read of them
+    /// already: what an act is worked out and checked with, so that it reads what it touches alone.
+    pub(super) fn holding_reader(&self) -> FolderReader {
+        self.typed.tell_scenes(&self.files, || self.usages_now());
+        self.typed.holding_reader(&self.files)
+    }
+
+    /// Has `left` hold each of `scenes`, among the rows `standing` reads of the files as they stand,
+    /// as its change leaves it, so nothing reads it from its file.
+    pub(super) fn hold_scenes(
+        &self,
+        standing: &FolderReader,
+        left: &mut LeftFiles,
+        scenes: &[SceneChange],
+    ) {
+        let changed = left.files.changed_since(&self.files);
+        for scene in scenes.iter().filter(|scene| !scene.changes.is_empty()) {
+            let reader = &left.reader;
+            let names = || {
+                let before = standing.held().read(standing, &scene.bundle)?.names;
+                let after = self.usages_now().after_scene(reader, scene, None)?;
+                scene_files::scene_names(&before, scene, &after)
+            };
+            let Some(names) = names() else {
+                continue;
+            };
+            let whole = WholeRow {
+                read: scene_files::scene_read(scene),
+                names: Arc::new(names),
+            };
+            let file = scene_file(&scene.bundle);
+            let others = changed.iter().filter(|changed| **changed != file);
+            let others: Vec<String> = others.cloned().collect();
+            let held = (reader.held()).with_edited((standing, reader), whole, &others);
+            left.reader = Arc::new(reader.holding(held));
         }
     }
 

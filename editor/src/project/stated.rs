@@ -2,6 +2,7 @@
 //! where an act changes a few, so of one in hand only those are stated, and only they are read again.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use engine::core::content::{fields_file, with_content};
 use engine::systems::area::AreaDef;
@@ -210,9 +211,16 @@ impl Project {
         }
         let mut files = left.files.clone();
         put_scene(&mut files, &change, None);
-        let reader = read_on((reader, &left.files), &files);
-        let read = reader.read::<AreaDef>(area).ok()?;
-        change.scene = SceneBundle::Area(read.into());
+        let mut left = LeftFiles {
+            reader: Arc::new(read_on((reader, &left.files), &files)),
+            files,
+        };
+        self.hold_scenes(
+            &self.holding_reader(),
+            &mut left,
+            std::slice::from_ref(&change),
+        );
+        change.scene = SceneBundle::Area(left.reader.read::<AreaDef>(area).ok()?);
         Some(change)
     }
 

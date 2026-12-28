@@ -343,9 +343,9 @@ fn a_thing_is_written_back_as_what_it_says_itself_and_what_was_changed() {
     let written = |follower: Value, change: &dyn Fn(&mut NpcDef)| -> Value {
         let game = wolves(follower);
         let reader = FolderReader::new(game.registry(), Arc::new(game.folder()));
-        let mut row: NpcDef = reader.read(&dire).expect("reads");
-        change(&mut row);
-        let files = reader.write(&dire, &row).expect("writes").files;
+        let mut row = reader.read::<NpcDef>(&dire).expect("reads");
+        change(Arc::make_mut(&mut row));
+        let files = reader.write(&dire, &*row).expect("writes").files;
         serde_json::from_slice(&files[&dire]).expect("json")
     };
     let wolf = path("npc", "wolf");
