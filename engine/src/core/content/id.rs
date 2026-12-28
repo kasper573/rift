@@ -553,6 +553,15 @@ impl ContentScope {
         }
     }
 
+    /// Notes that the file of the type `row_type` at `path` was asked for and `found` or not: what is
+    /// told of one that isn't there is told by those that are.
+    fn note_at(&self, row_type: TypeId, path: &str, found: Option<u32>) {
+        self.note(|| ContentAsk::At(row_type, path.into()));
+        if found.is_none() {
+            self.note(|| ContentAsk::Paths(row_type));
+        }
+    }
+
     /// Whether what the two know of every file and its name is the very same.
     pub(super) fn knows_alike(&self, other: &ContentScope) -> bool {
         let same_names = match (&self.names, &other.names) {
@@ -566,16 +575,10 @@ impl ContentScope {
         same_names && self.tables.len() == other.tables.len() && self.tables.iter().all(same_files)
     }
 
-    /// Whether `path` names the same file of the type `row_type` in both, or no file of the very
-    /// same ones.
+    /// Whether `path` names the same file of the type `row_type` in both, or none in either.
     pub(super) fn finds_alike(&self, other: &ContentScope, row_type: TypeId, path: &str) -> bool {
-        match (self.files_of_type(row_type), other.files_of_type(row_type)) {
-            (Some(files), Some(others)) => {
-                let (found, was) = (files.id_at(path), others.id_at(path));
-                found == was && (found.is_some() || Arc::ptr_eq(files.paths(), others.paths()))
-            }
-            (files, others) => files.is_none() && others.is_none(),
-        }
+        let found = |scope: &ContentScope| scope.files_of_type(row_type)?.id_at(path);
+        found(self) == found(other)
     }
 
     /// Whether a text naming `thing` reads the same in both, with nothing wrong with it in either.
@@ -1179,8 +1182,9 @@ impl ContentScope {
             .find(|(_, known)| known.name == table && !known.shape.is_row())
             .map(|(row_type, known)| (*row_type, known.name, known.files.clone()))
         {
-            self.note(|| ContentAsk::At(row_type, text.into()));
-            let problem = (files.id_at(text).is_none()).then(|| LeafProblem::Unknown {
+            let found = files.id_at(text);
+            self.note_at(row_type, text, found);
+            let problem = (found.is_none()).then(|| LeafProblem::Unknown {
                 among: Some(Among::Named(files.paths().clone())),
             });
             self.leaves.push(Leaf {
@@ -1202,8 +1206,9 @@ impl ContentScope {
 
     /// The id of the file at `path` in this scope, when a file of the type is there.
     pub fn id_of<Row: ContentFile>(&self, path: &str) -> Option<ContentId<Row>> {
-        self.note(|| ContentAsk::At(TypeId::of::<Row>(), path.into()));
-        self.files_of::<Row>()?.id_at(path).map(ContentId::new)
+        let found = self.files_of::<Row>()?.id_at(path);
+        self.note_at(TypeId::of::<Row>(), path, found);
+        found.map(ContentId::new)
     }
 
     /// Every path of a file of the type named `table`, sorted bytewise.
@@ -1241,15 +1246,15 @@ impl ContentScope {
     }
 
     fn resolve<Row: ContentFile>(&mut self, name: String) -> ContentId<Row> {
-        self.note(|| match self.named_by {
-            NamedBy::Path => ContentAsk::At(TypeId::of::<Row>(), name.as_str().into()),
-            NamedBy::Identity => ContentAsk::Names,
-        });
         let files = self.files_of::<Row>();
         let found = files.and_then(|files| match self.named_by {
             NamedBy::Path => files.id_at(&name),
             NamedBy::Identity => files.id_known_as(&name),
         });
+        match self.named_by {
+            NamedBy::Path => self.note_at(TypeId::of::<Row>(), &name, found),
+            NamedBy::Identity => self.note(|| ContentAsk::Names),
+        }
         let (id, problem) = match found {
             Some(id) => (ContentId::new(id), None),
             None => (

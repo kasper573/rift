@@ -1,6 +1,6 @@
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bevy_ecs::prelude::Resource;
 use bevy_platform::collections::HashMap;
@@ -250,6 +250,9 @@ pub trait AnyTable: Any + Send + Sync {
     fn read_row(&self, path: &str) -> Option<Arc<dyn Any + Send + Sync>>;
     /// The row of `id`, shared with the table: none where the table holds none.
     fn row_of(&self, id: u32) -> Option<Arc<dyn Any + Send + Sync>>;
+    /// Every id whose row is another in `was`, or is held by one of the two alone: every row where there
+    /// `was` no table.
+    fn rows_apart(&self, was: Option<&dyn AnyTable>) -> Vec<u32>;
     /// The table holding no row at any of `paths`, every path kept so references still resolve.
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable>;
     /// The table of `files`, which are this one's but for those that are gone and any more after
@@ -317,6 +320,15 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
         Some(row)
     }
 
+    fn rows_apart(&self, was: Option<&dyn AnyTable>) -> Vec<u32> {
+        let was = was.and_then(|was| was.as_any().downcast_ref::<Table<Row>>());
+        let was = was.map_or(&[][..], |was| &was.rows);
+        let row = |rows: &[Option<Arc<Row>>], id: usize| rows.get(id)?.as_ref().map(Arc::as_ptr);
+        let ids = 0..self.rows.len().max(was.len());
+        let apart = ids.filter(|&id| row(&self.rows, id) != row(was, id));
+        apart.map(|id| id as u32).collect()
+    }
+
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable> {
         let mut rows = self.rows.clone();
         for id in paths.iter().filter_map(|path| self.id_of(path)) {
@@ -342,6 +354,7 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
 
 type Tables = HashMap<TypeId, Arc<dyn AnyTable>, NoOpHash>;
 type Built = HashMap<TypeId, BuiltValue, NoOpHash>;
+type Facts = HashMap<TypeId, Arc<dyn Any + Send + Sync>, NoOpHash>;
 
 /// A value built into content.
 #[derive(Clone)]
@@ -369,6 +382,8 @@ struct Loaded {
     scope: OnceLock<Arc<ScopeTables>>,
     /// Those of the tables saves name.
     saved: OnceLock<Arc<ScopeTables>>,
+    /// What each [`GameFact`] that was asked for tells of this content.
+    facts: Mutex<Facts>,
 }
 
 /// Whoever holds content last may hold it on a frame, which freeing a whole game would hold up.
@@ -377,6 +392,7 @@ impl Drop for Loaded {
         let held = (
             std::mem::take(&mut self.tables),
             std::mem::take(&mut self.built),
+            std::mem::take(&mut self.facts),
         );
         work::drop_off_thread(held);
     }
@@ -435,7 +451,19 @@ impl Content {
     /// What `F` tells of the game, noted as asked for that alone, whatever it goes over to tell it.
     pub fn fact<F: GameFact>(&self) -> F {
         self.note(|| ContentAsk::Fact(FactAsk::of_game::<F>()));
-        F::of(&self.unrecorded())
+        F::clone(&self.game_fact())
+    }
+
+    /// What `F` tells of the game, noted by nobody.
+    pub(super) fn game_fact<F: GameFact>(&self) -> Arc<F> {
+        let facts = || self.0.facts.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = facts().get(&TypeId::of::<F>()).cloned();
+        let fact = known.unwrap_or_else(|| {
+            // Working one out may ask for another.
+            let fact = Arc::new(F::of(&self.unrecorded()));
+            facts().entry(TypeId::of::<F>()).or_insert(fact).clone()
+        });
+        fact.downcast().expect("a fact is kept under its own type")
     }
 
     /// This content, with nothing noted of what is asked of it.
@@ -509,6 +537,7 @@ impl Content {
             built,
             scope: self.0.scope.clone(),
             saved: self.0.saved.clone(),
+            facts: Mutex::default(),
         };
         Content(Arc::new(loaded), None)
     }
@@ -583,6 +612,18 @@ impl Content {
 
     pub(super) fn any_built(&self, built: TypeId) -> Option<Arc<dyn Any + Send + Sync>> {
         Some(self.0.built.get(&built)?.value.clone())
+    }
+
+    /// The type of each value that is another in `was`, or was built into one of the two alone.
+    pub(super) fn built_apart<'c>(&'c self, was: &'c Content) -> impl Iterator<Item = TypeId> + 'c {
+        let value = |content: &Content, of: &TypeId| {
+            let built = content.0.built.get(of)?;
+            Some(Arc::as_ptr(&built.value).cast::<()>())
+        };
+        let built = self.0.built.keys().chain(was.0.built.keys());
+        built
+            .filter(move |of| value(self, of) != value(was, of))
+            .copied()
     }
 
     pub fn table_named(&self, name: &str) -> Option<&dyn AnyTable> {
@@ -722,6 +763,7 @@ impl ContentBuilder {
             built: self.built.clone(),
             scope: OnceLock::new(),
             saved: OnceLock::new(),
+            facts: Mutex::default(),
         };
         Content(Arc::new(loaded), None)
     }

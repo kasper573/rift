@@ -18,7 +18,7 @@ use super::{
 };
 use crate::core::aged::{Aged, AgedHold, Kept};
 use crate::core::budget::Taken;
-use crate::core::content::{Content, ContentAsk};
+use crate::core::content::{Content, ContentAsk, ContentChange};
 use crate::core::math::{Pos, Rect};
 use crate::core::units::{Bytes, Meters};
 use crate::core::work::OffFrame;
@@ -54,6 +54,8 @@ pub struct KindWork {
     /// How much was asked for by that, and how many parts were found.
     pub asked: usize,
     pub found: usize,
+    /// How many of the things asked for were held against what changed.
+    pub compared: usize,
     /// How many parts came, went or are otherwise.
     pub changed: usize,
 }
@@ -64,6 +66,7 @@ impl AddAssign for KindWork {
         self.nodes += more.nodes;
         self.asked += more.asked;
         self.found += more.found;
+        self.compared += more.compared;
         self.changed += more.changed;
     }
 }
@@ -143,11 +146,12 @@ impl<S: PartScene> PartSet<S> {
         }
         let mut sums = before.map_or_else(PartSums::default, |before| before.sums.clone());
         let mut work = BTreeMap::new();
+        let was = before.map_or(content, |before| &before.content);
         let mut changing = Changing {
             kinds,
             content,
             off,
-            was: before.map_or(content, |before| &before.content),
+            change: ContentChange::between(content, was),
             given: &given,
             nodes: &nodes,
             changed: &changed,
@@ -335,7 +339,7 @@ pub(super) struct Changing<'a, S: PartScene> {
     pub kinds: &'a PartKinds<S>,
     pub content: &'a Content,
     pub off: &'a OffFrame,
-    was: &'a Content,
+    change: ContentChange<'a>,
     pub given: &'a S::Given,
     nodes: &'a OrdMap<S::Key, StoodNode<S>>,
     changed: &'a BTreeSet<S::Key>,
@@ -348,7 +352,7 @@ pub(super) struct Changing<'a, S: PartScene> {
 
 impl<S: PartScene> Changing<'_, S> {
     pub fn content_changed(&self, ask: &ContentAsk) -> bool {
-        !self.content.answers_alike(self.was, ask)
+        self.change.answers_otherwise(ask)
     }
 }
 
@@ -408,8 +412,9 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
             lie: Places::default(),
             asked: AskIndex::default(),
         });
-        let content = (changing.content, changing.was);
-        let mut again = parts.asked.asked_for_change(content, &changing.marks);
+        let (mut again, compared) = parts
+            .asked
+            .asked_for_change(&changing.change, &changing.marks);
         for (kind, mark) in changing.marks.iter().enumerate() {
             again.extend(parts.asked.asked_of_own(kind, &mark.nodes));
         }
@@ -437,6 +442,7 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
             mark: Mark::default(),
             work: KindWork {
                 nodes: changing.nodes.len(),
+                compared,
                 ..KindWork::default()
             },
             sums,
@@ -624,8 +630,7 @@ impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
                 otherwise: Vec::new(),
             };
         };
-        let content = (changing.content, changing.was);
-        let mut marked = Marked::of(content, &changing.marks);
+        let mut marked = Marked::of(&changing.change, &changing.marks);
         let every = was.kept.every();
         let stood = every.len();
         let stand = every
@@ -635,7 +640,7 @@ impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
         let stand: HashSet<C::At> = stand.map(|(at, _)| at).collect();
         let rested_on = was.rested_on.read();
         let mut rested_on = rested_on.unwrap_or_else(PoisonError::into_inner).clone();
-        let otherwise = rested_on.asked_for_change(content, &changing.marks);
+        let (otherwise, _) = rested_on.asked_for_change(&changing.change, &changing.marks);
         for &at in &otherwise {
             rested_on.take(at);
         }

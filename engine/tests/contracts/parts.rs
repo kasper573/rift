@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use engine::core::aged::{Ages, Kept};
 use engine::core::budget::{Held, Pool};
-use engine::core::content::{ContentBuilder, ContentFile, ContentId, FileNames, Table};
+use engine::core::content::{
+    Content, ContentBuilder, ContentFile, ContentId, FileNames, GameFact, Table,
+};
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::parts::{
     Asking, KindWork, Laying, LazyPart, NodeEdits, PartKinds, PartScene, PartSet, PartTally,
@@ -238,7 +241,7 @@ type Hung = BTreeMap<u32, (SceneRank, Arc<Lantern>)>;
 #[derive(Clone)]
 struct Tended {
     lanterns: Hung,
-    makes: [Arc<Make>; 3],
+    makes: Vec<Arc<Make>>,
     dim: bool,
     stands: PartSet<Garden>,
     judged: PartSet<Garden>,
@@ -260,8 +263,9 @@ enum Act {
 }
 
 impl Tended {
-    fn opened(lanterns: Hung, reaches: [f64; 3]) -> Tended {
-        let makes = reaches.map(|reach| Arc::new(Make { reach }));
+    fn opened(lanterns: Hung, reaches: &[f64]) -> Tended {
+        let makes = reaches.iter().map(|&reach| Arc::new(Make { reach }));
+        let makes: Vec<Arc<Make>> = makes.collect();
         let [stands, judged] = [StoodTo::BeSeen, StoodTo::BeJudged]
             .map(|to| stood(to, None, all_of(&lanterns), (&makes, false)));
         Tended {
@@ -317,20 +321,23 @@ fn all_of(lanterns: &Hung) -> NodeEdits<Garden> {
     }
 }
 
+fn holding(makes: &[Arc<Make>]) -> Content {
+    let path = |nth: usize| format!("{nth:03}.make.json");
+    let names = FileNames::of_paths((0..makes.len()).map(path));
+    let mut table = Table::<Make>::of_files(Arc::new(names));
+    for (nth, make) in makes.iter().enumerate() {
+        table.keep(&path(nth), make.clone());
+    }
+    ContentBuilder::default().insert_table(table).build()
+}
+
 fn stood(
     to: StoodTo,
     before: Option<&PartSet<Garden>>,
     edits: NodeEdits<Garden>,
     (makes, dim): (&[Arc<Make>], bool),
 ) -> PartSet<Garden> {
-    let path = |nth: usize| format!("{nth}.make.json");
-    let names = FileNames::of_paths((0..makes.len()).map(path));
-    let mut table = Table::<Make>::of_files(Arc::new(names));
-    for (nth, make) in makes.iter().enumerate() {
-        table.keep(&path(nth), make.clone());
-    }
-    let mut content = ContentBuilder::default();
-    let content = content.insert_table(table).build();
+    let content = holding(makes);
     let handed = (&content, Arc::new(dim));
     match to {
         StoodTo::BeSeen => PartSet::standing(&KINDS, before, edits, handed, testkit::off()),
@@ -411,7 +418,7 @@ fn done(stands: &PartSet<Garden>) -> Vec<(&'static str, KindWork)> {
 fn parts_follow_every_edit_at_the_cost_of_the_edit() {
     let mut rng = Rng::from_entropy();
     for _ in 0..6 {
-        let reaches = [0, 1, 2].map(|_| f64::from(rng.rand_range(0..20)));
+        let mut reaches = [0; 3].map(|_| f64::from(rng.rand_range(0..20))).to_vec();
         let few: Hung = (0..12)
             .map(|key| {
                 (
@@ -420,16 +427,17 @@ fn parts_follow_every_edit_at_the_cost_of_the_edit() {
                 )
             })
             .collect();
-        let mut doubled = few.clone();
+        let mut garden = Tended::opened(few.clone(), &reaches);
+        let mut doubled = few;
         for nth in 0..200 {
             let mut beside = lantern(&mut rng);
             beside.at.x += FAR;
-            beside.make = ContentId::new(nth % 2);
+            beside.make = ContentId::new(reaches.len() as u32);
+            reaches.push(f64::from(rng.rand_range(0..20)));
             let rank = SceneRank(u64::from(20_000 + nth), 0);
             doubled.insert(BESIDE + nth, (rank, Arc::new(beside)));
         }
-        let mut garden = Tended::opened(few, reaches);
-        let mut beside_more = Tended::opened(doubled, reaches);
+        let mut beside_more = Tended::opened(doubled, &reaches);
         for round in 0..40 {
             let act = act(&mut rng, &garden, round);
             // What is made as someone looks there goes by whether anyone did, so all is looked at in both.
@@ -458,6 +466,32 @@ fn parts_follow_every_edit_at_the_cost_of_the_edit() {
     }
 }
 
+/// How far the makes of a game reach in all, told with how often that was worked out.
+#[derive(Clone, PartialEq)]
+struct ReachInAll(f64);
+
+static WORKED_OUT: AtomicUsize = AtomicUsize::new(0);
+
+impl GameFact for ReachInAll {
+    fn of(content: &Content) -> ReachInAll {
+        WORKED_OUT.fetch_add(1, Ordering::Relaxed);
+        let makes = content.table::<Make>().rows();
+        ReachInAll(makes.map(|make| make.reach).sum())
+    }
+}
+
+/// A fact told of a whole game is worked out once for it, however many ask.
+#[test]
+fn a_fact_of_the_game_is_worked_out_once() {
+    let makes = [3.0, 6.0].map(|reach| Arc::new(Make { reach }));
+    let content = holding(&makes);
+    for _ in 0..3 {
+        assert_eq!(content.fact::<ReachInAll>().0, 9.0);
+    }
+    assert_eq!(WORKED_OUT.load(Ordering::Relaxed), 1);
+    assert_eq!(holding(&makes[..1]).fact::<ReachInAll>().0, 3.0);
+}
+
 /// A part that asked and found nothing is made again once there is something to find.
 #[test]
 fn what_was_asked_in_vain_is_made_again_when_the_answer_comes() {
@@ -471,7 +505,7 @@ fn what_was_asked_in_vain_is_made_again_when_the_answer_comes() {
             },
         )
     };
-    let mut garden = Tended::opened(Hung::new(), [0.0, 0.0, 0.0]);
+    let mut garden = Tended::opened(Hung::new(), &[0.0, 0.0, 0.0]);
     garden.tend(hang(1, Pos::new(10.0, 10.0)));
     let alone = garden.stands.brought::<Sight>(1)[0].lit_by.clone();
     garden.tend(Act::Hang(
@@ -499,7 +533,7 @@ fn a_change_tells_what_went_and_what_came_since_any_standing() {
             (SceneRank(u64::from(key), 0), Arc::new(lantern(&mut rng))),
         )
     });
-    let mut garden = Tended::opened(hung.collect(), [3.0, 6.0, 0.0]);
+    let mut garden = Tended::opened(hung.collect(), &[3.0, 6.0, 0.0]);
     let was = garden.stands.clone();
     for round in 0..15 {
         let act = act(&mut rng, &garden, round);
@@ -543,7 +577,7 @@ fn a_part_of_a_place_stays_at_hand_for_as_long_as_someone_holds_it() {
             (SceneRank(u64::from(key), 0), Arc::new(lantern(&mut rng))),
         )
     });
-    let garden = Tended::opened(hung.collect(), [3.0, 6.0, 0.0]);
+    let garden = Tended::opened(hung.collect(), &[3.0, 6.0, 0.0]);
     let (held, let_go) = (vec![(0, 0), (1, 0)], (2, 0));
     let hold = wait_for(|off| {
         garden.stands.at::<Corner>(let_go, off);

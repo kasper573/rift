@@ -5,7 +5,7 @@ use imbl::{OrdMap, OrdSet};
 
 use super::places::Places;
 use super::{SceneKey, meet};
-use crate::core::content::{Content, ContentAsk};
+use crate::core::content::{AskSource, ContentAsk, ContentChange};
 use crate::core::math::Rect;
 use crate::core::units::{Bytes, Meters};
 
@@ -25,6 +25,26 @@ pub(super) enum AskedThing {
     /// What the setting of a turn lists at a place.
     Listed(usize, usize),
     /// What the same node brings of the kind of a turn.
+    Own(usize),
+}
+
+impl AskedThing {
+    fn source(&self) -> ThingSource {
+        match self {
+            AskedThing::Content(ask) => ThingSource::Content(ask.source()),
+            AskedThing::Setting(kind) => ThingSource::Setting(*kind),
+            AskedThing::Listed(kind, nth) => ThingSource::Listed(*kind, *nth),
+            AskedThing::Own(kind) => ThingSource::Own(*kind),
+        }
+    }
+}
+
+/// What a thing asked for rests on: nothing filed under another is otherwise with it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum ThingSource {
+    Content(AskSource),
+    Setting(usize),
+    Listed(usize, usize),
     Own(usize),
 }
 
@@ -59,13 +79,9 @@ impl<K> Default for Mark<K> {
     }
 }
 
-fn is_otherwise<K>(
-    thing: &AskedThing,
-    (content, was): (&Content, &Content),
-    marks: &[Mark<K>],
-) -> bool {
+fn is_otherwise<K>(thing: &AskedThing, change: &ContentChange, marks: &[Mark<K>]) -> bool {
     match thing {
-        AskedThing::Content(ask) => !content.answers_alike(was, ask),
+        AskedThing::Content(ask) => change.answers_otherwise(ask),
         AskedThing::Setting(kind) => marks[*kind].setting,
         AskedThing::Listed(kind, nth) => marks[*kind].listed.contains(nth),
         AskedThing::Own(_) => false,
@@ -74,16 +90,16 @@ fn is_otherwise<K>(
 
 /// What changed, to hold one after another's asks against: each thing is looked into once.
 pub(super) struct Marked<'a, K> {
-    content: (&'a Content, &'a Content),
+    change: &'a ContentChange<'a>,
     marks: &'a [Mark<K>],
     otherwise: BTreeMap<AskedThing, bool>,
 }
 
 impl<'a, K> Marked<'a, K> {
-    /// The content, and what it was before, with what changed of each kind.
-    pub fn of(content: (&'a Content, &'a Content), marks: &'a [Mark<K>]) -> Marked<'a, K> {
+    /// What changed of the content and of each kind.
+    pub fn of(change: &'a ContentChange<'a>, marks: &'a [Mark<K>]) -> Marked<'a, K> {
         Marked {
-            content,
+            change,
             marks,
             otherwise: BTreeMap::new(),
         }
@@ -92,11 +108,11 @@ impl<'a, K> Marked<'a, K> {
     /// Whether anything of `asks` is otherwise.
     pub fn meet(&mut self, asks: &Asks) -> bool {
         let mut things = asks.things.iter();
-        let (content, marks) = (self.content, self.marks);
+        let (change, marks) = (self.change, self.marks);
         things.any(|thing| match self.otherwise.get(thing) {
             Some(&known) => known,
             None => {
-                let otherwise = is_otherwise(thing, content, marks);
+                let otherwise = is_otherwise(thing, change, marks);
                 self.otherwise.insert(thing.clone(), otherwise);
                 otherwise
             }
@@ -107,11 +123,14 @@ impl<'a, K> Marked<'a, K> {
     }
 }
 
+/// Who asked for each of the things that rest on one source.
+type Askers<K> = BTreeMap<AskedThing, OrdSet<K>>;
+
 /// Who asked for what, so that who is to be made again is found from what changed.
 #[derive(Clone)]
 pub(super) struct AskIndex<K> {
     asks: OrdMap<K, Arc<Asks>>,
-    by_thing: OrdMap<AskedThing, OrdSet<K>>,
+    by_source: OrdMap<ThingSource, Arc<Askers<K>>>,
     by_place: BTreeMap<usize, Places<K>>,
 }
 
@@ -119,7 +138,7 @@ impl<K> Default for AskIndex<K> {
     fn default() -> AskIndex<K> {
         AskIndex {
             asks: OrdMap::new(),
-            by_thing: OrdMap::new(),
+            by_source: OrdMap::new(),
             by_place: BTreeMap::new(),
         }
     }
@@ -136,7 +155,9 @@ impl<K: SceneKey> AskIndex<K> {
             return;
         }
         for thing in &asks.things {
-            self.by_thing.entry(thing.clone()).or_default().insert(key);
+            let askers = self.by_source.entry(thing.source()).or_default();
+            let askers = Arc::make_mut(askers).entry(thing.clone());
+            askers.or_default().insert(key);
         }
         for &(kind, asked) in &asks.places {
             self.by_place.entry(kind).or_default().put(key, asked);
@@ -153,11 +174,18 @@ impl<K: SceneKey> AskIndex<K> {
             return;
         };
         for thing in &asks.things {
-            if let Some(askers) = self.by_thing.get_mut(thing) {
+            let source = thing.source();
+            let Some(things) = self.by_source.get_mut(&source).map(Arc::make_mut) else {
+                continue;
+            };
+            if let Some(askers) = things.get_mut(thing) {
                 askers.remove(&key);
                 if askers.is_empty() {
-                    self.by_thing.remove(thing);
+                    things.remove(thing);
                 }
+            }
+            if things.is_empty() {
+                self.by_source.remove(&source);
             }
         }
         for &(kind, asked) in &asks.places {
@@ -167,16 +195,28 @@ impl<K: SceneKey> AskIndex<K> {
         }
     }
 
-    /// Everyone who asked for something that is otherwise now: of the content, which was `was`, or
-    /// of the kinds before, each marked by what changed of it.
+    /// Everyone who asked for something that is otherwise now, of the content or of the kinds before, each
+    /// marked by what changed of it, and how many things that took holding against the change.
     pub fn asked_for_change<M>(
         &self,
-        (content, was): (&Content, &Content),
+        change: &ContentChange,
         marks: &[Mark<M>],
-    ) -> BTreeSet<K> {
-        let mut askers = BTreeSet::new();
-        for (thing, by) in &self.by_thing {
-            if is_otherwise(thing, (content, was), marks) {
+    ) -> (BTreeSet<K>, usize) {
+        let (mut askers, mut compared) = (BTreeSet::new(), 0);
+        let content = change.sources().cloned().map(ThingSource::Content);
+        let settings = marks.iter().enumerate().flat_map(|(kind, mark)| {
+            let listed = mark.listed.iter();
+            let listed = listed.map(move |&nth| ThingSource::Listed(kind, nth));
+            let whole = mark.setting.then_some(ThingSource::Setting(kind));
+            whole.into_iter().chain(listed)
+        });
+        let filed = content.chain(settings);
+        for (thing, by) in filed
+            .filter_map(|source| self.by_source.get(&source))
+            .flat_map(|things| things.iter())
+        {
+            compared += 1;
+            if is_otherwise(thing, change, marks) {
                 askers.extend(by);
             }
         }
@@ -189,12 +229,13 @@ impl<K: SceneKey> AskIndex<K> {
                 }));
             }
         }
-        askers
+        (askers, compared)
     }
 
     /// Those among `nodes` that asked for what they themselves bring of the kind of the turn `kind`.
     pub fn asked_of_own<'a>(&'a self, kind: usize, nodes: &'a [K]) -> impl Iterator<Item = K> + 'a {
-        let askers = self.by_thing.get(&AskedThing::Own(kind));
+        let things = self.by_source.get(&ThingSource::Own(kind));
+        let askers = things.and_then(|things| things.get(&AskedThing::Own(kind)));
         let asks = move |node: &&K| askers.is_some_and(|askers| askers.contains(*node));
         nodes.iter().filter(asks).copied()
     }

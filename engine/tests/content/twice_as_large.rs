@@ -186,14 +186,18 @@ fn is_of_a_tile(edit: &Edit) -> bool {
     matches!(edit, Edit::Delete(file) if is_tile(file))
 }
 
-/// Each kind that `many` made more of, looked further for or had more changed of than `few`.
+/// Each kind that `many` made more of, looked further for, compared more of or had more changed of than `few`.
 fn more_in(
     many: &AreaWork,
     few: &AreaWork,
 ) -> impl Iterator<Item = (&'static str, KindWork, KindWork)> {
     many.iter().filter_map(|(kind, &many)| {
         let few = few.get(kind).copied().unwrap_or_default();
-        let more = many.made > few.made || many.found > few.found || many.changed > few.changed;
+        let costs = |work: KindWork| [work.made, work.found, work.compared, work.changed];
+        let more = costs(many)
+            .iter()
+            .zip(costs(few))
+            .any(|(many, few)| *many > few);
         more.then_some((*kind, few, many))
     })
 }
@@ -291,10 +295,11 @@ fn grown_in(
                         made,
                         nodes,
                         found,
+                        compared,
                         changed,
                         ..
                     } = work;
-                    format!("{made} of {nodes} made, {found} found, {changed} changed")
+                    format!("{made} of {nodes} made, {found} found, {compared} compared, {changed} changed")
                 };
                 let (few, many) = (cost(few), cost(many));
                 (kind, format!("{edit:?}: {few}, to {many}"))

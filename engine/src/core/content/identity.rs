@@ -270,6 +270,12 @@ impl FileNames {
             && self.listed_at(id) == was.listed_at(id)
     }
 
+    /// Every id whose file goes by something else among `was`, or is there among one of the two alone.
+    pub(super) fn ids_apart<'n>(&'n self, was: &'n FileNames) -> impl Iterator<Item = u32> + 'n {
+        let ids = 0..self.len().max(was.len()) as u32;
+        ids.filter(|&id| !self.names_alike(was, id) || self.stands(id) != was.stands(id))
+    }
+
     /// Whether the file of `id` is there.
     fn stands(&self, id: u32) -> bool {
         matches!(self.places.get(id as usize), Some(IdPlace::At(_)))
