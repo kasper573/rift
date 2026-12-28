@@ -33,8 +33,9 @@ pub use behaviour::{
     ValueWires, has_trigger, routines_read,
 };
 pub use bind::{
-    BehavingRow, Bind, Binder, Conditions, LoweredNode, LoweredOwners, ScriptSite, error_at_step,
-    fault_problem, owner_label, owner_name, owner_site, saved_label, spawn_world_owners,
+    BehavingRow, Bind, Binder, BoundBehaviour, CompiledBehaviour, Conditions, LoweredNode,
+    LoweredOwners, ScriptSite, error_at_step, fault_problem, owner_label, owner_name, owner_site,
+    saved_label, spawn_world_owners,
 };
 pub use comes_to::{
     ComesTo, Gives, GroundFormula, InputsTaken, MovedFacingFormula, MovedToFormula, NumberFormula,
@@ -42,8 +43,8 @@ pub use comes_to::{
     WhoAnywhereOrPlaceInput, WhoOrInput, WhoOrPlaceInput, WhoOrSpot, WholeFormula, YesNoFormula,
 };
 pub use compile::{
-    Answered, Compiler, EffectCall, EffectLook, EffectStep, Eval, OwnerRow, Procedure, Reached,
-    RowValue, Scripts, StepIndex, compile_lowered,
+    Answered, Compiler, EffectCall, EffectLook, EffectStep, Eval, LaidKey, OwnerRow, Procedure,
+    Reached, RowValue, Scripts, StepIndex, compile_lowered,
 };
 pub use dialogue::{
     Choice, ChoiceOffer, ChoiceReveal, DialogueCamera, DialogueNode, DialogueView,

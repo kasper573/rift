@@ -20,11 +20,11 @@ use super::standing::{
     AreaStanding, Areas, SceneToStand, StandingArea, Stood, loaded, placed, stand_from_ground,
     stand_in_regions, standing,
 };
-use super::{AreaId, Flattened, GroupDef, GroupId, LaidModule, group, warp};
+use super::{AreaId, Flattened, GroupDef, GroupId, LaidModule, group, said};
 use crate::core::content::{Content, ContentProblem, Loading, RowCheck, fields_file};
 use crate::core::ground::{TILE_SIDE, TileAt};
 use crate::core::math::Pos;
-use crate::core::script::Scripts;
+use crate::core::script::Bind;
 use crate::core::work::{OffFrame, wait_for};
 use crate::systems::area::sky::SkyTable;
 use crate::systems::npc::NpcDef;
@@ -116,6 +116,11 @@ fn flatten_all_off(loading: &mut Loading, off: &OffFrame) {
         });
     }
     loading.built(Areas(areas));
+}
+
+/// Compiles what the scenes of the areas do, beside what `bind` holds of all else.
+pub(super) fn bind_scripts(loading: &mut Loading, content: &Content, bind: &mut Bind) {
+    wait_for(|off| said::bind(loading, content, bind, off));
 }
 
 /// Lays the scene of every area that may differ as it is to stand, the others standing as they do.
@@ -210,9 +215,7 @@ fn build_all_off(loading: &mut Loading, off: &OffFrame) {
                 fault.expected,
             );
         }
-        if let Some(scripts) = content.try_built::<Scripts>() {
-            area.warps = warp::warps_of(scripts, id, &modules);
-        }
+        area.warps = said::warps_of(&content, id);
         check_placed(&content, id, &modules, &mut check);
         check_laid(&ground, &area, &modules, &mut check);
         let again = Rechecked::of(loading, &content, id, def, &modules);

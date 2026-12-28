@@ -13,8 +13,8 @@ use super::{NpcDef, NpcId};
 use crate::core::content::{Content, ContentFile, Loading, RowCheck, SchemaMark, fields_file};
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::{
-    Arrow, Behaving, Bind, DialogueLine, DialogueNode, Expr, Facts, Node, ScriptEvent, ScriptSite,
-    owner_label,
+    Arrow, Behaving, Bind, DialogueLine, DialogueNode, Expr, Facts, LaidKey, Node, ScriptEvent,
+    ScriptSite, owner_label,
 };
 use crate::core::script::{OwnerRow, Procedure};
 use crate::core::units::{Degrees, Meters};
@@ -282,7 +282,7 @@ impl OwnerRow {
             kind: NPC_RUNNER,
             table: NpcDef::TABLE,
             row: npc.raw(),
-            object: Some(span.0),
+            object: Some(LaidKey(u64::from(span.0))),
         }
     }
 }
@@ -314,10 +314,7 @@ pub fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
                 OwnerRow::of_notice(id, *span),
                 &owner_label(key, Some("notice")),
                 nodes,
-                ScriptSite {
-                    file: fields_file(key),
-                    pointer: notice_pointer(*span),
-                },
+                ScriptSite::at(fields_file(key), notice_pointer(*span)),
             );
         }
     }

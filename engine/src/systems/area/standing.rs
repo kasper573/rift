@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
@@ -14,7 +14,7 @@ use super::stood_things::TakenGround;
 use super::{
     AreaId, AreaLight, AreaWalk, Flattened, LaidFog, LaidModule, LaidSoundscape, ObjectDef, Place,
     PointLightDef, PropId, PropPlacement, SafeGround, SnapSurfaces, StrewClearing, TerrainId,
-    WalkLayer, WalksHeld, WeatherDef, scenery, storey, walk, warp,
+    WalkLayer, WalksHeld, WeatherDef, said, scenery, storey, walk, warp,
 };
 use crate::core::aged::AgedHold;
 use crate::core::audio::playback::SfxId;
@@ -28,7 +28,6 @@ use crate::core::ground::{
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::parts::{KindWork, NodeEdits, PartSet};
 use crate::core::render::world::gpu::arena::Housed;
-use crate::core::script::Scripts;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, GROUND_ORIGIN, MeterSize, Meters, Storey};
 use crate::core::work::OffFrame;
@@ -124,9 +123,7 @@ impl AreaStanding {
             Some(Stood {
                 mut area, placed, ..
             }) => {
-                if let Some(scripts) = content.try_built::<Scripts>() {
-                    area.warps = warp::warps_of(scripts, id, &placed);
-                }
+                area.warps = said::warps_of(content, id);
                 (placed, Some(Arc::new(area)))
             }
             None => (laid.modules.clone(), None),
@@ -215,7 +212,7 @@ pub fn work_since(content: &Content, was: &Content, areas: &[AreaId]) -> AreaWor
 }
 
 fn work_of(content: &Content, was: &Content, area: AreaId) -> AreaWork {
-    let mut work = AreaWork::new();
+    let mut work = said::work_since(content, was, area).unwrap_or_default();
     let (now, was) = (standing(content, area), standing(was, area));
     let laid = |standing: &Arc<AreaStanding>| standing.laid.clone();
     let (laid, had) = (now.and_then(laid), was.and_then(laid));
@@ -254,6 +251,12 @@ pub fn laid(content: &Content, area: AreaId) -> &[Flattened] {
         Some(laid) => &laid.modules,
         None => placed(content, area),
     }
+}
+
+/// What each of the modules [`laid`] gives goes by.
+pub fn module_keys(content: &Content, area: AreaId) -> &[ModuleKey] {
+    let laid = standing(content, area).and_then(|standing| standing.laid.as_ref());
+    laid.map_or(&[], |laid| &laid.keys)
 }
 
 /// What the scene of `area` lays, standing on its ground, as it last stood: each at its place in
@@ -317,11 +320,16 @@ pub(super) fn warping_among<'m>(
     area: AreaId,
     modules: &'m [Flattened],
 ) -> Vec<(u32, &'m ObjectDef)> {
-    let Some(scripts) = content.try_built::<Scripts>() else {
-        return Vec::new();
-    };
-    warp::warps_among(scripts, area, modules)
-        .map(|(index, object, _)| (index, object))
+    let warps = said::warps(content, area).into_iter();
+    let warps: HashSet<ModuleKey> = warps.map(|(key, _)| key).collect();
+    let keyed = module_keys(content, area).iter().zip(modules);
+    keyed
+        .enumerate()
+        .filter(|(_, (key, _))| warps.contains(*key))
+        .filter_map(|(index, (_, placed))| match &placed.module {
+            LaidModule::Object(object) => Some((index as u32, object)),
+            _ => None,
+        })
         .collect()
 }
 

@@ -33,6 +33,7 @@ mod reached;
 mod reads;
 pub mod recheck;
 pub mod render;
+mod said;
 pub mod scene;
 pub mod scenery;
 pub mod script;
@@ -89,7 +90,7 @@ pub(crate) use reached::walk_reach;
 pub use reached::{IslandSite, check_islands, check_place, sixteenth, standable};
 pub use reads::AreaReads;
 pub use scene::SceneNode;
-pub use script::{AREA_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps};
+pub use script::{AREA_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps, owned};
 pub(super) use shaped::Ground;
 pub use shaped::PlayedGround;
 pub(crate) use shaped::tile_alike;
@@ -98,8 +99,9 @@ use skies::follow_skies;
 pub use snap::SnapSurfaces;
 pub use soundscape::{LaidSoundscape, SoundLoop};
 pub use standing::{
-    Area, AreaWork, Areas, LiquidLying, Obstacle, behind, is_behind, laid, load, loaded, modules,
-    npcs, objects, placed, residences, shared, stale, standing_again, warping_objects, work_since,
+    Area, AreaWork, Areas, LiquidLying, Obstacle, behind, is_behind, laid, load, loaded,
+    module_keys, modules, npcs, objects, placed, residences, shared, stale, standing_again,
+    warping_objects, work_since,
 };
 use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing, warping_among};
 pub use stood_things::{LitFrom, StoodLight, StoodObject};

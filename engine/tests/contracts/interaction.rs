@@ -176,6 +176,37 @@ fn a_name_said_in_a_copy_means_the_thing_of_that_copy_and_is_held_once_by_an_are
     assert!(refused.to_string().contains("duplicate name"), "{refused}");
 }
 
+/// A save tells a thing without a name apart by where it stands, so two that keep something of their
+/// players and stand at one place are refused until one is named.
+#[test]
+fn two_things_without_a_name_that_talk_at_one_place_are_refused() {
+    let sign = |change: Value| {
+        let mut sign = object("sign", 4.0, 4.0, board_read());
+        let fields = sign.as_object_mut().expect("fields");
+        fields.remove("name");
+        fields.extend(change.as_object().expect("fields").clone());
+        fields.retain(|_, field| !field.is_null());
+        sign
+    };
+    let beside = |other: Value| {
+        let nodes = json!([sign(json!({})), other]);
+        let game = Game::new().area("beach", &Map::open(16, 9), nodes);
+        let game = game.hero("beach", 8.0, 4.0).prop("look", json!([]));
+        game.try_load().err().map(|refused| refused.to_string())
+    };
+    let refused = beside(sign(json!({}))).expect("one place");
+    assert!(refused.contains("told apart by nothing"), "{refused}");
+    let told_apart = [
+        json!({ "name": "other" }),
+        json!({ "at": { "x": 5.0, "y": 4.0 } }),
+        json!({ "lift": 1.0 }),
+        json!({ "script": null, "use": null }),
+    ];
+    for change in told_apart {
+        assert_eq!(beside(sign(change.clone())), None, "{change}");
+    }
+}
+
 fn beach() -> Sim {
     let content = Game::new()
         .area(

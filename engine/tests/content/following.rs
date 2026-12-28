@@ -90,8 +90,8 @@ fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
         assert!(std::ptr::eq(was, is), "{}", body.path(&before));
     }
     let [was, is] = [&before, &after].map(|content| content.built::<Scripts>());
-    assert!(!was.0.is_empty());
-    for (owner, was) in was.0.iter() {
+    assert!(was.owners().next().is_some());
+    for (owner, was) in was.owners() {
         let is = is.of(*owner);
         let same = was.iter().zip(is).all(|(was, is)| Arc::ptr_eq(was, is));
         assert!(was.len() == is.len() && same, "{owner:?}");

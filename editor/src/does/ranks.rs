@@ -162,10 +162,7 @@ impl SkillUser {
         let behaving = Behaving {
             content,
             row: self.skill.row,
-            site: ScriptSite {
-                file: self.skill.file.clone(),
-                pointer: String::new(),
-            },
+            site: ScriptSite::of_file(&self.skill.file),
             label: String::new(),
             identity: String::new(),
             inputs: BTreeMap::new(),

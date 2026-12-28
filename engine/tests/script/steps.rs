@@ -8,7 +8,7 @@ use engine::core::script::{
 use engine::systems::item::steps::UsedUp;
 use engine::systems::skill::steps::{PreferredSkill, PreferredSkills};
 use engine::systems::skill::{Affects, Targeting};
-use engine::systems::spawner::SpawnerAt;
+use engine::systems::spawner::LifeOf;
 use serde_json::{Value, json};
 use testkit::{chain, path, told};
 
@@ -1381,17 +1381,17 @@ fn a_life_begins_its_script_as_its_rounds_come_and_are_cleared() {
         content(),
         "area",
         json!({ "script": nodes }),
-        Facts::default().with(SpawnerAt(0)),
+        Facts::default().with(LifeOf::default()),
         BTreeMap::new(),
     )
     .unwrap_or_else(|faults| panic!("{faults:#?}"));
     let expected = [
         json!({
-            "on": { "type": "on", "event": "round_started", "life": 0, "next": "a" },
+            "on": { "type": "on", "event": "round_started", "next": "a" },
             "a": { "type": "wake_life", "life": "raid" },
         }),
         json!({
-            "on": { "type": "on", "event": "round_cleared", "life": 0, "round": 2, "next": "a" },
+            "on": { "type": "on", "event": "round_cleared", "round": 2, "next": "a" },
             "a": {
                 "type": "spawn_object", "prop": path("prop", "fire"),
                 "at": { "type": "event", "event": "at" },
@@ -1442,7 +1442,7 @@ fn a_step_lacks_whom_it_is_for_until_it_says() {
     ];
     let faults = |step: Value| {
         let cleared = chain(json!({ "when_round_cleared": {} }), json!([step]));
-        let facts = Facts::default().with(SpawnerAt(0));
+        let facts = Facts::default().with(LifeOf::default());
         let script = json!({ "script": cleared });
         let lowered = lower(content(), "area", script, facts, BTreeMap::new());
         let faults = lowered.err().unwrap_or_default().into_iter();

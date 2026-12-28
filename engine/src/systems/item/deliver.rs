@@ -220,7 +220,7 @@ pub fn check(loading: &mut Loading, content: &Content, settings: &GameSettings) 
     for row in paying {
         let site = owner_site(content, row);
         let problem = unsent("a step that gives items");
-        loading.json_error(&site.file, &site.pointer, problem);
+        loading.json_error(&site.file, &site.pointer(content), problem);
     }
     let rewarding: Vec<(QuestId, &str)> = loading
         .rows::<QuestDef>(content)

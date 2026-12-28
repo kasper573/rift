@@ -6,12 +6,11 @@ use bevy_ecs::prelude::*;
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::Offset;
 use engine::core::script::{
-    Arrow, Behaving, Behaviour, EventDef, EventKind, Facts, Instances, Lowered, Node, Owner,
-    OwnerRow, Procedure, ScriptSite, StepFault, Variable, compile_lowered, lower_behaviour,
+    Arrow, Behaving, Behaviour, EventDef, EventKind, Facts, Instances, LaidKey, Lowered, Node,
+    Owner, OwnerRow, Procedure, ScriptSite, StepFault, Variable, compile_lowered, lower_behaviour,
 };
 use engine::systems::actor::BodyDef;
-use engine::systems::area::AreaDef;
-use engine::systems::area::PropDef;
+use engine::systems::area::{AreaDef, ModuleKey, PropDef};
 use engine::systems::command::{COMMAND_RUNNER, TerminalCommandDef};
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::ItemDef;
@@ -158,7 +157,7 @@ pub fn owner(content: &Content, kind: &str) -> OwnerRow {
         "quest" => of::<QuestDef>(content, "plea"),
         "recipe_book" => of::<RecipeBookDef>(content, "smithing"),
         "resource" => of::<PropDef>(content, "fire"),
-        "object" => return OwnerRow::of_object(field, 0),
+        "object" => return OwnerRow::of_object(field, ModuleKey::of_laid(LaidKey(0))),
         "area" => return OwnerRow::of_area(field),
         "command" => {
             return OwnerRow {
@@ -201,10 +200,7 @@ pub fn lower_read(
     let behaving = Behaving {
         content,
         row: owner(content, kind),
-        site: ScriptSite {
-            file: format!("test.{kind}.json"),
-            pointer: String::new(),
-        },
+        site: ScriptSite::of_file(format!("test.{kind}.json")),
         label: format!("test.{kind}.json"),
         identity: format!("test.{kind}.json"),
         inputs,
@@ -239,10 +235,8 @@ pub fn compiled(
     let lowered =
         lower(content, kind, behaviour, Facts::default(), BTreeMap::new()).map_err(|faults| {
             let told = |fault: &StepFault| {
-                format!(
-                    "{} at {}: {}",
-                    fault.rule, fault.site.pointer, fault.expected
-                )
+                let at = fault.site.pointer(content);
+                format!("{} at {at}: {}", fault.rule, fault.expected)
             };
             faults.iter().map(told).collect::<Vec<_>>()
         })?;

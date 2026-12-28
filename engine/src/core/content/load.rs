@@ -2673,6 +2673,14 @@ impl Loading {
             .is_none_or(|differing| differing.any(Row::TABLE))
     }
 
+    /// Every row, by its type's name and its id, whose like in what was built before no longer
+    /// stands: it is to be worked out again, or it is gone. None as a game loads, which builds all.
+    pub fn over(&self) -> Option<impl Iterator<Item = (&'static str, u32)>> {
+        let touched = &self.following.as_ref()?.touched;
+        let rows = touched.iter();
+        Some(rows.flat_map(|(table, rows)| rows.iter().map(|row| (*table, *row))))
+    }
+
     /// Whether what was built of the row `id` of `table` before no longer stands: it is to be
     /// worked out again, or it is gone.
     pub fn is_over(&self, table: &str, id: u32) -> bool {

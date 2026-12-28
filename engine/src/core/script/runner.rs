@@ -8,7 +8,7 @@ use crate::core::content::ContentFile;
 
 /// What kind of thing owns a script, which decides the events raised for it and the effects it
 /// may use. The mechanic that owns scripts declares its kind and registers it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RunnerKind(&'static str);
 
 /// What a registered kind of owner is.
@@ -19,6 +19,8 @@ pub struct RunnerSpec {
     pub starts_with_world: bool,
     /// Where in the game's files the owner's scripts are written.
     pub site: fn(&Content, OwnerRow) -> ScriptSite,
+    /// Which one of the things its row lays an owner is, counted in the order they are laid in.
+    pub laid_at: fn(&Content, OwnerRow) -> Option<usize>,
     /// What the file the owner's scripts run in is called, where it has a name of its own.
     pub name: fn(&Content, OwnerRow) -> Option<String>,
     /// Who it is to those its script runs about.
@@ -43,6 +45,7 @@ impl RunnerSpec {
         RunnerSpec {
             starts_with_world: false,
             site,
+            laid_at: |_, row| row.object.map(|laid| laid.0 as usize),
             name,
             stands: Stands::Nowhere,
             camera: DialogueCamera::default(),
@@ -62,6 +65,12 @@ impl RunnerSpec {
     /// The owner that is a file of `Row`, which has no name of its own.
     pub fn unnamed_row<Row: ContentFile>() -> RunnerSpec {
         RunnerSpec::at(row_site::<Row>, |_, _| None)
+    }
+
+    /// Owners laid by their row, which `laid_at` counts.
+    pub fn counted_by(mut self, laid_at: fn(&Content, OwnerRow) -> Option<usize>) -> RunnerSpec {
+        self.laid_at = laid_at;
+        self
     }
 
     pub fn standing(mut self, stands: Stands) -> RunnerSpec {
@@ -101,10 +110,7 @@ impl RunnerSpec {
 }
 
 fn row_site<Row: ContentFile>(content: &Content, row: OwnerRow) -> ScriptSite {
-    ScriptSite {
-        file: fields_file(row.id::<Row>().path(content)),
-        pointer: String::new(),
-    }
+    ScriptSite::of_file(fields_file(row.id::<Row>().path(content)))
 }
 
 impl RunnerKind {

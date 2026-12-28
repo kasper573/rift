@@ -900,8 +900,11 @@ fn shared(
     let scripts = content.built::<Scripts>();
     let heard = scripts.hearing::<StoodOn>();
     let mut lines = Vec::new();
-    for (index, _) in (area::laid(content, area).iter().enumerate()).filter(|(_, at)| brought(at)) {
-        let owner = OwnerRow::of_object(area, index as u32);
+    let keyed = area::laid(content, area)
+        .iter()
+        .zip(area::module_keys(content, area));
+    for (_, key) in keyed.filter(|(at, _)| brought(at)) {
+        let owner = OwnerRow::of_object(area, *key);
         let may = scripts.may_do(owner);
         for Remembers(memory) in may.reaching::<Remembers>() {
             lines.push(format!(

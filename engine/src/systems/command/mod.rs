@@ -460,10 +460,7 @@ fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
         let behaving = Behaving {
             content,
             row: OwnerRow::of_row(command),
-            site: ScriptSite {
-                file: fields_file(path),
-                pointer: String::new(),
-            },
+            site: ScriptSite::of_file(fields_file(path)),
             label: path.to_owned(),
             identity: command.identity(content).to_owned(),
             inputs,
@@ -554,7 +551,8 @@ fn check_compiles(
         Ok(procedures) => procedures,
         Err(refused) => {
             for (site, problem) in refused {
-                loading.json_error(site.file, &site.pointer, problem);
+                let pointer = site.pointer(content);
+                loading.json_error(site.file, &pointer, problem);
             }
             return false;
         }

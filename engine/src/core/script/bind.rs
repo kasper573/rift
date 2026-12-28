@@ -1,9 +1,11 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::Hash;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::Bound::{Excluded, Included};
 use std::sync::Arc;
 
 use super::behaviour::{Behaviour, Script};
-use super::compile::{Compiler, OwnerRow, Procedure, Scripts, compile_lowered, compile_nodes};
+use super::compile::{
+    ByOwner, Compiler, OwnerRow, Procedure, Scripts, compile_lowered, compile_nodes,
+};
 use super::formula::Formula;
 use super::handed::HandedOn;
 use super::lower::{
@@ -19,6 +21,7 @@ use crate::core::content::{
 };
 use bevy_ecs::prelude::Resource;
 use bevy_ecs::prelude::World;
+use imbl::OrdMap;
 use serde::Serialize;
 
 /// A kind of thing whose files say what it does.
@@ -47,7 +50,9 @@ impl OwnerRow {
     pub(super) fn told(&self, content: &Content) -> String {
         let table = content.table_named(self.table);
         let path = table.and_then(|table| table.files().path(self.row));
-        format!("{:?} of {path:?}, object {:?}", self.kind, self.object)
+        let object =
+            (self.object).map(|_| (Vocabulary::get().spec(self.kind).laid_at)(content, *self));
+        format!("{:?} of {path:?}, object {object:?}", self.kind)
     }
 }
 
@@ -62,10 +67,7 @@ impl<'a> Behaving<'a> {
         Behaving {
             content,
             row: OwnerRow::of_row(id),
-            site: ScriptSite {
-                file: fields_file(path),
-                pointer: String::new(),
-            },
+            site: ScriptSite::of_file(fields_file(path)),
             label: owner_label(path, None),
             identity: id.identity(content).to_owned(),
             inputs: BTreeMap::<String, Variable>::new(),
@@ -81,31 +83,122 @@ const UNREAD: &str = "a value something the node says reads, or no wire";
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ScriptSite {
     pub file: String,
-    pub pointer: String,
+    /// The thing laid in the file that the pointer is told from, where it has one: such a thing is
+    /// at another place in the file once others before it come or go.
+    within: Option<OwnerRow>,
+    pub(super) pointer: String,
+}
+
+impl ScriptSite {
+    pub fn of_file(file: impl Into<String>) -> ScriptSite {
+        ScriptSite::at(file, "")
+    }
+
+    pub fn at(file: impl Into<String>, pointer: impl Into<String>) -> ScriptSite {
+        ScriptSite {
+            file: file.into(),
+            within: None,
+            pointer: pointer.into(),
+        }
+    }
+
+    /// Where `laid`, a thing laid in `file`, is written, wherever in it that comes to be.
+    pub fn of_laid(file: impl Into<String>, laid: OwnerRow) -> ScriptSite {
+        ScriptSite {
+            within: Some(laid),
+            ..ScriptSite::of_file(file)
+        }
+    }
+
+    /// The place in the file, as the files of `content` hold it.
+    pub fn pointer(&self, content: &Content) -> String {
+        match self.within {
+            Some(laid) => {
+                let laid = owner_site(content, laid);
+                format!("{}{}", laid.pointer(content), self.pointer)
+            }
+            None => self.pointer.clone(),
+        }
+    }
+
+    pub(super) fn with_pointer(&self, pointer: String) -> ScriptSite {
+        ScriptSite {
+            file: self.file.clone(),
+            within: self.within,
+            pointer,
+        }
+    }
 }
 
 /// How a feature compiles what the things it owns do as the game loads.
 pub type Binder = fn(&mut Loading, &Content, &mut Bind);
 
+/// What a thing does, compiled apart from all else.
+#[derive(Default)]
+pub struct BoundBehaviour {
+    /// None where any of it was refused.
+    pub does: Option<CompiledBehaviour>,
+    pub refused: Vec<(ScriptSite, ContentProblem)>,
+}
+
+/// What was compiled does what no comparison can tell, so one compiled again is another.
+impl PartialEq for BoundBehaviour {
+    fn eq(&self, other: &BoundBehaviour) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+#[derive(Default)]
+pub struct CompiledBehaviour {
+    pub procedures: Vec<Arc<Procedure>>,
+    pub lowered: Vec<Arc<Lowered>>,
+}
+
+impl BoundBehaviour {
+    /// Lowers and compiles what `behaving` does.
+    pub fn of(behaving: &Behaving, behaviour: &Behaviour) -> BoundBehaviour {
+        let mut bind = Bind::default();
+        let lowered = bind.lower(behaving, behaviour);
+        let mut refused = bind.refused;
+        let does = lowered.and_then(|lowered| {
+            let told = BTreeMap::new();
+            let mut procedures = Vec::new();
+            for of_trigger in &lowered {
+                let (content, row) = (behaving.content, behaving.row);
+                match compile_lowered(content, row, &behaving.label, of_trigger, &told) {
+                    Ok(procedure) => procedures.push(procedure),
+                    Err(error) => refused.push(error_at_step(&behaving.site, of_trigger, error)),
+                }
+            }
+            (procedures.len() == lowered.len()).then_some(CompiledBehaviour {
+                procedures,
+                lowered,
+            })
+        });
+        BoundBehaviour { does, refused }
+    }
+}
+
 /// What was compiled so far as the game loads, and what refused to compile.
 #[derive(Default)]
 pub struct Bind {
-    all: HashMap<OwnerRow, Vec<Arc<Procedure>>>,
-    lowered: HashMap<OwnerRow, Vec<Arc<Lowered>>>,
-    conditions: HashMap<(OwnerRow, &'static str), Expr>,
+    all: ByOwner<Arc<Procedure>>,
+    lowered: ByOwner<Arc<Lowered>>,
+    conditions: AskedOfOwners,
     refused: Vec<(ScriptSite, ContentProblem)>,
 }
 
 /// What the script of every owner that has one was lowered to as the game loaded: its rows, and
 /// what each of its triggers leads to, in the order they are written in.
 #[derive(Resource, Clone, Default)]
-pub struct LoweredOwners(Arc<HashMap<OwnerRow, Vec<Arc<Lowered>>>>);
+pub struct LoweredOwners(ByOwner<Arc<Lowered>>);
 
 impl BuiltOfRows for LoweredOwners {
     fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
         let does = self.0.iter().filter(|(_, lowered)| !lowered.is_empty());
         let owners = does.map(|(owner, lowered)| {
-            let lowered: Vec<String> = lowered.iter().map(|lowered| told(lowered)).collect();
+            let lowered = lowered.iter().map(|lowered| told(content, lowered));
+            let lowered: Vec<String> = lowered.collect();
             (owner.told(content), lowered)
         });
         pieces_of(owners)
@@ -113,7 +206,7 @@ impl BuiltOfRows for LoweredOwners {
 }
 
 /// All that `lowered` says, each id as the path it stands for.
-fn told(lowered: &Lowered) -> String {
+fn told(content: &Content, lowered: &Lowered) -> String {
     let Lowered {
         label,
         identity,
@@ -140,7 +233,8 @@ fn told(lowered: &Lowered) -> String {
                     next,
                 } = run;
                 let hands = written(hands);
-                format!("{name}: {} {hands} {keeps:?} {next:?}", told(callee))
+                let callee = told(content, callee);
+                format!("{name}: {callee} {hands} {keeps:?} {next:?}")
             }
             node => format!("{name}: {}", written(node)),
         })
@@ -152,19 +246,30 @@ fn told(lowered: &Lowered) -> String {
             name,
             site,
         } = row;
-        format!("{} {identity} {name} {site:?}", written(effect))
+        let at = site_told(content, site);
+        format!("{} {identity} {name} {at}", written(effect))
     });
     let inputs = inputs.iter().map(|(name, input)| {
         let Variable { ty, table, default } = input;
         format!("{name}: {ty:?} {table:?} {}", written(default))
     });
+    let sites = sites
+        .iter()
+        .map(|(name, site)| (name, site_told(content, site)));
+    let unread = unread.iter().map(|site| site_told(content, site));
     format!(
         "{label} {identity} {camera:?} {nodes:?} {:?} {state:?} {locals:?} {:?} {} {called:?} \
-         {sites:?} {scope:?} {unread:?}",
+         {:?} {scope:?} {:?}",
         rows.collect::<Vec<_>>(),
         inputs.collect::<Vec<_>>(),
         written(values),
+        sites.collect::<Vec<_>>(),
+        unread.collect::<Vec<_>>(),
     )
+}
+
+fn site_told(content: &Content, site: &ScriptSite) -> String {
+    format!("{}{}", site.file, site.pointer(content))
 }
 
 pub(super) fn written(value: &impl Serialize) -> String {
@@ -218,7 +323,9 @@ pub struct LoweredNode<'l> {
 /// The conditions things state by themselves in a field of their own, apart from any script: each
 /// a formula asked of whoever stands for the thing, lowered as the game loads.
 #[derive(Resource, Clone, Default)]
-pub struct Conditions(Arc<HashMap<(OwnerRow, &'static str), Expr>>);
+pub struct Conditions(AskedOfOwners);
+
+type AskedOfOwners = OrdMap<(OwnerRow, &'static str), Expr>;
 
 impl BuiltOfRows for Conditions {
     fn pieces(&self, content: &Content) -> BTreeMap<String, String> {
@@ -239,27 +346,51 @@ impl Conditions {
 
 impl Bind {
     /// What `content` holds compiled of every owner whose row stands as it did: nothing as it loads.
-    /// The binders compile the rest, which is all of what [`Loading::rows`] gives of each type.
+    /// The binders compile the rest, which is all of what [`Loading::rows`] gives of each type, but
+    /// for the types whose binder tells by itself which of a row's things are otherwise.
     fn beside(loading: &Loading, content: &Content) -> Bind {
-        let stands = |owner: &OwnerRow| !loading.is_over(owner.table, owner.row);
-        fn kept<K: Clone + Eq + Hash, V: Clone>(
-            held: Option<&HashMap<K, V>>,
-            stands: impl Fn(&K) -> bool,
-        ) -> HashMap<K, V> {
-            let held = held.into_iter().flatten();
-            let held = held.filter(|(of, _)| stands(of));
-            held.map(|(of, compiled)| (of.clone(), compiled.clone()))
-                .collect()
-        }
-        let scripts = content.try_built::<Scripts>();
-        let lowered = content.try_built::<LoweredOwners>();
-        let conditions = content.try_built::<Conditions>();
-        Bind {
-            all: kept(scripts.map(|held| &*held.0), stands),
-            lowered: kept(lowered.map(|held| &*held.0), stands),
-            conditions: kept(conditions.map(|held| &*held.0), |(owner, _)| stands(owner)),
+        let Some(over) = loading.over() else {
+            return Bind::default();
+        };
+        let mut bind = Bind {
+            all: content.built::<Scripts>().0.clone(),
+            lowered: content.built::<LoweredOwners>().0.clone(),
+            conditions: content.built::<Conditions>().0.clone(),
             refused: Vec::new(),
+        };
+        let apart = Vocabulary::get().bound_apart();
+        for (table, row) in over.filter(|(table, _)| !apart.contains(table)) {
+            bind.forget_row(table, row);
         }
+        bind
+    }
+
+    /// Has nothing be compiled of the owners `row` of `table` is, or lays.
+    pub fn forget_row(&mut self, table: &'static str, row: u32) {
+        let first = |row| OwnerRow {
+            table,
+            row,
+            object: None,
+            kind: RunnerKind::new(""),
+        };
+        let (from, to) = (first(row), first(row + 1));
+        let owners = self.lowered.range(from..to).map(|(owner, _)| *owner);
+        let owners: BTreeSet<OwnerRow> = owners
+            .chain(self.all.range(from..to).map(|(owner, _)| *owner))
+            .collect();
+        for owner in owners {
+            self.forget(owner);
+        }
+        let asked = (Included((from, "")), Excluded((to, "")));
+        let asked = self.conditions.range(asked).map(|(asked, _)| *asked);
+        for asked in asked.collect::<Vec<_>>() {
+            self.conditions.remove(&asked);
+        }
+    }
+
+    pub fn forget(&mut self, owner: OwnerRow) {
+        self.all.remove(&owner);
+        self.lowered.remove(&owner);
     }
 
     /// Lowers the condition the thing `behaving` states in its field `field`, asked of whoever
@@ -309,10 +440,9 @@ impl Bind {
                 Ok(()) => Ok(tree),
                 Err(fault) => Err(vec![StepFault {
                     rule: fault.rule,
-                    site: ScriptSite {
-                        file: behaving.site.file.clone(),
-                        pointer: format!("{}{pointer}", behaving.site.pointer),
-                    },
+                    site: behaving
+                        .site
+                        .with_pointer(format!("{}{pointer}", behaving.site.pointer)),
                     expected: fault.expected,
                     lacking: false,
                 }]),
@@ -357,38 +487,29 @@ impl Bind {
     /// Lowers and compiles what `behaving` does. Tells whether it all compiled: a thing whose
     /// script doesn't has failed, so the rules about what it does leave it to its own errors.
     pub fn behave(&mut self, behaving: &Behaving, behaviour: &Behaviour) -> bool {
-        let Some(lowered) = self.lower(behaving, behaviour) else {
-            return false;
-        };
-        let told = BTreeMap::new();
-        let mut procedures = Vec::new();
-        let mut compiled = true;
-        for of_trigger in &lowered {
-            match compile_lowered(
-                behaving.content,
-                behaving.row,
-                &behaving.label,
-                of_trigger,
-                &told,
-            ) {
-                Ok(procedure) => procedures.push(procedure),
-                Err(error) => {
-                    compiled = false;
-                    self.refused
-                        .push(error_at_step(&behaving.site, of_trigger, error));
-                }
-            }
+        let bound = BoundBehaviour::of(behaving, behaviour);
+        for (site, problem) in bound.refused {
+            self.refuse(site, problem);
         }
-        if compiled {
-            self.all.entry(behaving.row).or_default().extend(procedures);
-            self.keep_lowered(behaving.row, lowered);
-        }
+        let compiled = bound.does.is_some();
+        self.keep(behaving.row, bound.does.iter());
         compiled
+    }
+
+    /// Has `row` do all that `does` says, and nothing else.
+    pub fn keep<'d>(&mut self, row: OwnerRow, does: impl Iterator<Item = &'d CompiledBehaviour>) {
+        let (mut procedures, mut lowered) = (Vec::new(), Vec::new());
+        for does in does {
+            procedures.extend(does.procedures.iter().cloned());
+            lowered.extend(does.lowered.iter().cloned());
+        }
+        self.all.insert(row, procedures);
+        self.keep_lowered(row, lowered);
     }
 
     /// Keeps what the script of `row` was lowered to, for whoever compiles or reads them later.
     pub fn keep_lowered(&mut self, row: OwnerRow, lowered: Vec<Arc<Lowered>>) {
-        self.lowered.entry(row).or_default().extend(lowered);
+        self.lowered.insert(row, lowered);
     }
 
     /// Tells of what is wrong with what is written at `site`, once however many things share it.
@@ -402,10 +523,7 @@ impl Bind {
     /// Tells where the layout of `script`, which `site` holds, is of nothing the script has.
     fn check_layout(&mut self, label: &str, site: &ScriptSite, script: Option<&Script>) {
         for stray in script.into_iter().flat_map(Script::stray_layout) {
-            let site = ScriptSite {
-                file: site.file.clone(),
-                pointer: format!("{}/script{stray}", site.pointer),
-            };
+            let site = site.with_pointer(format!("{}/script{stray}", site.pointer));
             let expected = "the layout of a node or a wire the script has";
             self.refuse(
                 site,
@@ -481,10 +599,7 @@ pub fn owner_name(content: &Content, row: OwnerRow) -> Option<String> {
 }
 
 pub(super) fn any_site(_: &Content, _: OwnerRow) -> ScriptSite {
-    ScriptSite {
-        file: fields_file(""),
-        pointer: String::new(),
-    }
+    ScriptSite::of_file(fields_file(""))
 }
 
 /// Registers the compiling of what every thing does as the game loads.
@@ -498,21 +613,19 @@ fn build_all(loading: &mut Loading) {
     let mut bind = Bind::beside(loading, &content);
     for (id, routine) in loading.rows::<RoutineDef>(&content) {
         let path = id.path(&content);
-        let site = ScriptSite {
-            file: fields_file(path),
-            pointer: String::new(),
-        };
+        let site = ScriptSite::of_file(fields_file(path));
         bind.check_layout(path, &site, routine.script.as_ref());
     }
     for binder in Vocabulary::get().binders() {
         binder(loading, &content, &mut bind);
     }
     for (site, problem) in bind.refused {
-        loading.thing_error(site.file, &site.pointer, problem);
+        let pointer = site.pointer(&content);
+        loading.thing_error(site.file, &pointer, problem);
     }
-    loading.built(Scripts(Arc::new(bind.all)));
-    loading.built(LoweredOwners(Arc::new(bind.lowered)));
-    loading.built(Conditions(Arc::new(bind.conditions)));
+    loading.built(Scripts(bind.all));
+    loading.built(LoweredOwners(bind.lowered));
+    loading.built(Conditions(bind.conditions));
 }
 
 /// What a step that can't be is told as.

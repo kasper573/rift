@@ -12,6 +12,7 @@ use crate::core::chunk::{CHUNK_SIDE, Chunk, InChunk};
 use crate::core::content::{Content, SchemaMark};
 use crate::core::geometry::corners;
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
+use crate::core::script::LaidKey;
 use crate::core::script::steps::plain_steps;
 use crate::core::script::{
     Arrow, Compiler, EffectCall, EffectDef, EffectStep, EventDef, EventKind, HandedOn, Hands,
@@ -205,6 +206,10 @@ impl Spawner {
 )]
 #[serde(transparent)]
 pub struct SpawnerAt(pub u32);
+
+/// The life a script of rounds is of, by what its area calls it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LifeOf(pub LaidKey);
 
 /// On whatever a spawner or a resident's place brought to life; removing it frees the entry.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -927,6 +932,9 @@ fn tell<E: RoundEvent>(world: &mut World, at: SpawnerAt, spawner: &Spawner, popu
                 .map(|bounds| StoreyPos::ground(bounds.center())),
         ),
     ];
+    let area = world.resource::<WorldArea>().0;
+    let keys = area::module_keys(world.resource::<Content>(), area);
+    let life = LifeOf(keys[at.0 as usize].as_laid());
     let mut instances = world.resource_mut::<Instances>();
     let kind = EventKind::of::<E>();
     for owner in instances.owners_answering(kind).to_vec() {
@@ -938,7 +946,7 @@ fn tell<E: RoundEvent>(world: &mut World, at: SpawnerAt, spawner: &Spawner, popu
             move |event: &ScriptEvent| {
                 event
                     .downcast_ref::<E>()
-                    .is_some_and(|event| event.is_of(at, population as u32 + 1))
+                    .is_some_and(|event| event.is_of(life, population as u32 + 1))
             },
         );
     }
@@ -1555,7 +1563,7 @@ const ROUND: &str = "round";
 
 trait RoundEvent: EventDef {
     /// Whether it is told of the round `round` of `life`, counted from 1.
-    fn is_of(&self, life: SpawnerAt, round: u32) -> bool;
+    fn is_of(&self, life: LifeOf, round: u32) -> bool;
 }
 
 macro_rules! round_events {
@@ -1563,7 +1571,9 @@ macro_rules! round_events {
         $(#[$doc])*
         #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
         pub struct $name {
-            pub life: SpawnerAt,
+            /// Told by the file that writes the script, never in it.
+            #[serde(skip)]
+            pub life: LifeOf,
             /// The round it is told of, counted from 1: any where it names none.
             pub round: Option<u32>,
         }
@@ -1583,7 +1593,7 @@ macro_rules! round_events {
         }
 
         impl RoundEvent for $name {
-            fn is_of(&self, life: SpawnerAt, round: u32) -> bool {
+            fn is_of(&self, life: LifeOf, round: u32) -> bool {
                 self.life == life && self.round.is_none_or(|told| told == round)
             }
         }
@@ -1621,7 +1631,7 @@ macro_rules! round_triggers {
             }
 
             fn is_of(owner: &ScriptOwner) -> bool {
-                owner.facts.get::<SpawnerAt>().is_some()
+                owner.facts.get::<LifeOf>().is_some()
             }
 
             fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
@@ -1632,7 +1642,7 @@ macro_rules! round_triggers {
             }
 
             fn event(&self, owner: &ScriptOwner) -> Result<ScriptEvent, NoTrigger> {
-                let life = owner.facts.get::<SpawnerAt>();
+                let life = owner.facts.get::<LifeOf>();
                 let life = *life.ok_or(NoTrigger::Needs("a life"))?;
                 Ok(ScriptEvent::new($event {
                     life,

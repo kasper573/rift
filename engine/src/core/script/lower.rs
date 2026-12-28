@@ -217,10 +217,7 @@ pub fn lower_condition(content: &Content, formula: &Formula) -> Result<Expr, Vec
             row: 0,
             object: None,
         },
-        site: ScriptSite {
-            file: String::new(),
-            pointer: String::new(),
-        },
+        site: ScriptSite::of_file(""),
         label: String::new(),
         identity: String::new(),
         inputs: BTreeMap::new(),
@@ -245,8 +242,7 @@ pub struct Lowering<'a> {
 /// What a piece of behaviour stands in: its script, its inputs and what it keeps for good.
 struct Scope<'a> {
     id: StateScope,
-    file: String,
-    pointer: String,
+    site: ScriptSite,
     label: String,
     identity: String,
     script: Option<&'a Script>,
@@ -935,10 +931,7 @@ impl<'a> Lowering<'a> {
 
     /// Where what is lowered is written.
     pub fn site(&self) -> ScriptSite {
-        ScriptSite {
-            file: self.scope().file.clone(),
-            pointer: self.here.pointer.clone(),
-        }
+        self.scope().site.with_pointer(self.here.pointer.clone())
     }
 }
 
@@ -1012,8 +1005,7 @@ impl<'a> Lowering<'a> {
         };
         self.stand_in(Scope {
             id: StateScope::Own,
-            file: behaving.site.file.clone(),
-            pointer: behaving.site.pointer.clone(),
+            site: behaving.site.clone(),
             label: behaving.label.clone(),
             identity: behaviour
                 .heard_as
@@ -1064,8 +1056,7 @@ impl<'a> Lowering<'a> {
         let outer = self.here.scope;
         Some(self.stand_in(Scope {
             id: StateScope::Routine(routine),
-            file: crate::core::content::fields_file(path),
-            pointer: String::new(),
+            site: ScriptSite::of_file(crate::core::content::fields_file(path)),
             label: path.to_owned(),
             identity: path.to_owned(),
             script: def.script.as_ref(),
@@ -1080,7 +1071,7 @@ impl<'a> Lowering<'a> {
         let scope = self.scopes.len() - 1;
         let outer = std::mem::replace(
             &mut self.here,
-            Here::of(scope, self.scopes[scope].pointer.clone()),
+            Here::of(scope, self.scopes[scope].site.pointer.clone()),
         );
         if let Some(script) = self.scopes[scope].script {
             self.check_script(script);
@@ -1200,7 +1191,7 @@ impl<'a> Lowering<'a> {
 
     fn pointer_of(&self, scope: usize, key: &NodeKey) -> String {
         let key = escape(key.as_str());
-        format!("{}/script/nodes/{key}", self.scopes[scope].pointer)
+        format!("{}/script/nodes/{key}", self.scopes[scope].site.pointer)
     }
 
     fn lower_part(&mut self, scope: usize, rows: &'a [WhileRow]) -> Vec<usize> {
@@ -1309,7 +1300,7 @@ impl<'a> Lowering<'a> {
         let draft = self.drafts.len() - 1;
         self.here = Here {
             draft,
-            ..Here::of(scope, self.scopes[scope].pointer.clone())
+            ..Here::of(scope, self.scopes[scope].site.pointer.clone())
         };
         draft
     }
@@ -2367,10 +2358,8 @@ impl Lowering<'_> {
             for name in node.iter().flat_map(|node| node.reads.keys()) {
                 if !draft.used.contains(&(key.clone(), name.clone())) {
                     let pointer = self.pointer_of(draft.scope, key);
-                    unread.push(ScriptSite {
-                        file: scope.file.clone(),
-                        pointer: format!("{pointer}/{READS}/{}", escape(name)),
-                    });
+                    let pointer = format!("{pointer}/{READS}/{}", escape(name));
+                    unread.push(scope.site.with_pointer(pointer));
                 }
             }
         }

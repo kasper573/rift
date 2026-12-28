@@ -1,22 +1,37 @@
 use super::area_def::AreaDef;
 use super::group::SceneOf;
-use super::{Flattened, GroupDef, LaidModule, PropDef, TerrainDef, group, laid, life};
+use super::sky::SkyCondition;
+use super::standing::standing;
+use super::{Flattened, GroupDef, LaidModule, PropDef, TerrainDef, group, life};
 use crate::core::content::{Content, Loading, RowCheck, RowError};
 use crate::core::math::Pos;
 use crate::systems::area::sky::SkyTable;
 use crate::systems::build::Climb;
 
-/// Follows the sky conditions of everything read again beside those followed already.
+/// Follows the sky conditions of everything read again beside those followed already: of an area,
+/// those of the modules it lays otherwise.
 pub(super) fn follow_skies(loading: &mut Loading) {
     let content = loading.content();
     let mut sky = content.built::<SkyTable>().clone();
+    sky.retry(&content);
     // What is wrong with any of them, a load tells.
+    let mut follow = |module: &Flattened| {
+        for (_, when) in whens(module) {
+            _ = sky.follow(&content, when);
+        }
+    };
+    let before = loading.followed();
     for (id, _) in loading.rows::<AreaDef>(&content) {
-        check_modules(&content, SceneOf::Area(id), laid(&content, id), &mut sky);
+        let laid = |content, id| standing(content, id)?.laid.as_deref();
+        let was = before.and_then(|before| laid(before, id));
+        let edits = laid(&content, id).map(|laid| laid.edits_since(was));
+        for (_, _, module) in edits.into_iter().flat_map(|edits| edits.stand) {
+            follow(&module);
+        }
     }
     for (id, _) in loading.rows::<GroupDef>(&content) {
         let alone = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut Vec::new());
-        check_modules(&content, SceneOf::Group(id), &alone.modules, &mut sky);
+        alone.modules.iter().for_each(&mut follow);
     }
     follow_things(loading, &content, &mut sky);
     loading.built(sky);
@@ -92,10 +107,7 @@ pub(super) fn check_modules(
             LaidModule::Floor(floor) => floor.check_made(content, &pointer, &mut check),
             _ => {}
         }
-        let light = placed.light.iter().filter_map(|light| light.when.as_ref());
-        let whens = (placed.module.whens().into_iter())
-            .chain(light.map(|when| ("/light/when".to_owned(), when)));
-        for (field, when) in whens {
+        for (field, when) in whens(placed) {
             if let Err(fault) = sky.follow(content, when) {
                 let lives = matches!(
                     placed.module,
@@ -118,4 +130,11 @@ pub(super) fn check_modules(
         found.extend(errors.map(|error| (file.clone(), error)));
     }
     found
+}
+
+/// Every sky condition `placed` follows, each by its field of the node.
+fn whens(placed: &Flattened) -> impl Iterator<Item = (String, &SkyCondition)> {
+    let light = placed.light.iter().filter_map(|light| light.when.as_ref());
+    let light = light.map(|when| ("/light/when".to_owned(), when));
+    placed.module.whens().into_iter().chain(light)
 }

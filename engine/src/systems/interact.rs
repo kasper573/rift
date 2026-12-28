@@ -403,7 +403,7 @@ pub fn check_used(loading: &mut Loading) {
             let site = owner_site(&content, heard.row);
             loading.json_error(
                 &site.file,
-                &site.pointer,
+                &site.pointer(&content),
                 ContentProblem::new(
                     "a use said twice",
                     heard.label.to_owned(),
@@ -428,7 +428,7 @@ pub fn check_marked(loading: &mut Loading) {
             let site = owner_site(&content, heard.row);
             loading.json_error(
                 &site.file,
-                &site.pointer,
+                &site.pointer(&content),
                 ContentProblem::new(
                     "unknown mark",
                     format!("{} in {}", word.0, heard.label),

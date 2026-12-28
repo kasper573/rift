@@ -1489,10 +1489,7 @@ impl PropDef {
 
 /// Where a prop says what it does.
 pub fn does_site(content: &Content, row: OwnerRow) -> ScriptSite {
-    ScriptSite {
-        file: fields_file(row.id::<PropDef>().path(content)),
-        pointer: String::new(),
-    }
+    ScriptSite::of_file(fields_file(row.id::<PropDef>().path(content)))
 }
 
 pub(super) fn scripting(vocabulary: &mut Vocabulary) {

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use bevy_platform::collections::HashMap;
+use imbl::OrdMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -154,24 +155,45 @@ pub struct Sky {
 /// Every distinct sky condition the game's content holds, each ready to be answered: built as the
 /// content loads, so however many lights or sounds follow one condition, it is kept once.
 #[derive(Clone, Default)]
-pub struct SkyTable(HashMap<Arc<str>, Arc<Eval>>);
+pub struct SkyTable {
+    answers: OrdMap<Arc<str>, Arc<Eval>>,
+    /// What couldn't be answered, which it may be once what it names is otherwise.
+    unanswered: OrdMap<Arc<str>, SkyCondition>,
+}
 
 impl BuiltOfRows for SkyTable {
     const KEEPS_MORE: bool = true;
 
     fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
-        pieces_of(self.0.keys().map(|asked| (asked, ())))
+        pieces_of(self.answers.keys().map(|asked| (asked, ())))
     }
 }
 
 impl SkyTable {
     /// Keeps `when`, or says what keeps it from being answered.
     pub fn follow(&mut self, content: &Content, when: &SkyCondition) -> Result<(), ScriptFault> {
-        if !self.0.contains_key(&when.text) {
-            let answer = Arc::new(when.answering(content)?);
-            self.0.insert(when.text.clone(), answer);
+        if self.answers.contains_key(&when.text) {
+            return Ok(());
         }
-        Ok(())
+        match when.answering(content) {
+            Ok(answer) => {
+                self.unanswered.remove(&when.text);
+                self.answers.insert(when.text.clone(), Arc::new(answer));
+                Ok(())
+            }
+            Err(fault) => {
+                self.unanswered.insert(when.text.clone(), when.clone());
+                Err(fault)
+            }
+        }
+    }
+
+    /// Asks again what couldn't be answered.
+    pub fn retry(&mut self, content: &Content) {
+        for when in self.unanswered.clone().values() {
+            // What still can't be is told where it is written.
+            _ = self.follow(content, when);
+        }
     }
 }
 
@@ -199,7 +221,7 @@ impl SkyNow {
             shares: content
                 .try_built::<SkyTable>()
                 .into_iter()
-                .flat_map(|table| &table.0)
+                .flat_map(|table| &table.answers)
                 .map(|(text, answer)| (text.clone(), share_of(answer, world)))
                 .collect(),
             answered: Some((content.clone(), now(world))),
@@ -210,7 +232,7 @@ impl SkyNow {
     /// were last answered in.
     fn answer_again(&mut self, world: &World) {
         let table = world.resource::<Content>().try_built::<SkyTable>();
-        for (text, answer) in table.into_iter().flat_map(|table| &table.0) {
+        for (text, answer) in table.into_iter().flat_map(|table| &table.answers) {
             if let Some(share) = self.shares.get_mut(text) {
                 *share = share_of(answer, world);
             }
@@ -260,7 +282,7 @@ pub fn share(world: &World, when: Option<&SkyCondition>) -> f32 {
         Some(answers) => answers.share(Some(when)),
         None => content
             .try_built::<SkyTable>()
-            .and_then(|table| table.0.get(&when.text))
+            .and_then(|table| table.answers.get(&when.text))
             .map_or(0.0, |answer| share_of(answer, world)),
     }
 }
@@ -618,7 +640,7 @@ pub fn check_times(loading: &mut Loading) {
             let site = owner_site(&content, row);
             loading.json_error(
                 &site.file,
-                &site.pointer,
+                &site.pointer(&content),
                 ContentProblem::new(fault.rule, label.to_owned(), fault.expected),
             );
         }

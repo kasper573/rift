@@ -790,7 +790,7 @@ pub(crate) fn check(loading: &mut Loading, content: &Content, settings: &GameSet
             "a step that opens the market",
             "market in the game's settings",
         );
-        loading.json_error(&site.file, &site.pointer, problem);
+        loading.json_error(&site.file, &site.pointer(content), problem);
     }
 }
 

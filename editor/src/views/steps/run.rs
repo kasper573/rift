@@ -214,7 +214,7 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
             match object {
                 Some((index, name)) => owner(
                     format!("{} › {name}", title_of_file(key)),
-                    OwnerRow::of_object(area, index),
+                    OwnerRow::of_object(area, area::module_keys(content, area)[index as usize]),
                 ),
                 None => owner(title_of_file(key), OwnerRow::of_area(area)),
             }
@@ -564,7 +564,9 @@ fn events_of(
                 continue;
             }
             let site = sites.and_then(|sites| sites.get(procedure.name(*at)));
-            let trigger = site.and_then(|site| does::row::says(site.pointer.rsplit('/').next()?));
+            let trigger = content.zip(site).and_then(|(content, site)| {
+                does::row::says(site.pointer(content).rsplit('/').next()?)
+            });
             let title = trigger.map_or_else(
                 || crate::schema::title(&name),
                 |trigger| trigger.name.to_owned(),
@@ -1129,9 +1131,8 @@ fn area_for(content: &Content, owner: &RunOwner) -> Option<(AreaId, Pos<Meters>)
         OBJECT_RUNNER if owner.row.object.is_none() => Some((spawn.area, spawn.at)),
         AREA_RUNNER | OBJECT_RUNNER => {
             let area: AreaId = owner.row.id();
-            let placed = area::laid(content, area);
             let near = match (owner.row.kind, owner.row.object) {
-                (OBJECT_RUNNER, Some(index)) => match &placed.get(index as usize)?.module {
+                (OBJECT_RUNNER, Some(_)) => match &area::owned(content, owner.row)?.1.module {
                     LaidModule::Object(object) => object.shape.bounds().center(),
                     _ => area::loaded(content, area)?.center(),
                 },
@@ -1159,12 +1160,15 @@ fn locate_owner(
         AREA_RUNNER => Owner::Row(AREA_RUNNER, area_id.raw()),
         OBJECT_RUNNER => {
             let entity = match owner.row.object {
-                Some(index) => world
-                    .query::<(Entity, &AreaObject)>()
-                    .iter(world)
-                    .find(|(_, object)| object.index == Some(index))
-                    .map(|(entity, _)| entity)
-                    .ok_or("the object is not in its area")?,
+                Some(_) => {
+                    let placed = area::owned(world.resource::<Content>(), owner.row);
+                    let index = placed.map(|(index, _)| index as u32);
+                    let mut objects = world.query::<(Entity, &AreaObject)>();
+                    let object = (objects.iter(world))
+                        .find(|(_, object)| index.is_some() && object.index == index);
+                    let (object, _) = object.ok_or("the object is not in its area")?;
+                    object
+                }
                 None => {
                     spawned::spawn(world, owner.row.id(), at).ok_or("nowhere near to stand it")?
                 }
@@ -1355,7 +1359,8 @@ impl StepsRun {
         let node = |step: &TraceStep| {
             let site = lowered.iter().find_map(|lowered| site_of(lowered, step))?;
             let here = file.is_none_or(|file| site.file == file);
-            here.then(|| does::step_at(&site.pointer)).flatten()
+            here.then(|| does::step_at(&site.pointer(content)))
+                .flatten()
         };
         self.visited.iter().rev().find_map(node)
     }
@@ -1370,9 +1375,12 @@ impl StepsRun {
         let content = self.world.resource::<Content>();
         let lowered = content.built::<LoweredOwners>().of(self.of.row);
         let site = lowered.iter().find_map(|lowered| site_of(lowered, step));
-        let Some((file, node)) =
-            site.and_then(|site| Some((site.file.clone(), does::node_around(&site.pointer)?)))
-        else {
+        let Some((file, node)) = site.and_then(|site| {
+            Some((
+                site.file.clone(),
+                does::node_around(&site.pointer(content))?,
+            ))
+        }) else {
             return;
         };
         let mut walks = self.walks.iter_mut();

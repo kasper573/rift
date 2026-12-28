@@ -1,33 +1,30 @@
 //! How areas and their objects own scripts, and what scripts may do with
 //! places.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::group::SceneOf;
-use super::prop::{self, PropDef, PropId};
+use super::prop::{self, PropDef};
 use super::query;
 use super::recheck::AreasRechecked;
 use super::scene::scene_file;
-use super::{AreaDef, AreaId, AreaObject, LaidModule};
-use crate::core::content::{
-    Content, ContentFile, ContentProblem, Loading, SchemaMark, fields_file,
-};
+use super::{AreaDef, AreaId, AreaObject, Flattened, ModuleKey, SceneNodeKey};
+use crate::core::content::{Content, ContentFile, ContentProblem, Loading, SchemaMark};
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::script::{
-    Behaving, Behaviour, Bind, EventDef, EventKind, Facts, Instances, Owner, OwnerRow, PlaceDef,
-    ReachDef, RunnerKind, RunnerSpec, ScriptSite, Scripts, Vocabulary, owner_label, owner_site,
-};
 use crate::core::script::{DialogueCamera, Stands};
+use crate::core::script::{
+    EventDef, EventKind, Instances, LaidKey, Owner, OwnerRow, PlaceDef, ReachDef, RunnerKind,
+    RunnerSpec, ScriptSite, Scripts, Vocabulary, owner_site,
+};
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, Storey};
 use crate::systems::WorldArea;
 use crate::systems::area_instance::EntersInstance;
 use crate::systems::npc::{NPC_RUNNER, Npc};
-use crate::systems::spawner::SpawnerAt;
 
 pub const AREA_RUNNER: RunnerKind = RunnerKind::new("area");
 /// Runs the scripts of a thing: one an area places, or a prop a script stood in the world, whose
@@ -170,12 +167,33 @@ impl OwnerRow {
         }
     }
 
-    pub fn of_object(area: AreaId, index: u32) -> OwnerRow {
+    /// The module of `area` that goes by `key`, which does something of its own.
+    pub fn of_module(area: AreaId, key: ModuleKey) -> OwnerRow {
+        OwnerRow {
+            object: Some(key.as_laid()),
+            ..OwnerRow::of_area(area)
+        }
+    }
+
+    /// The thing of `area` that goes by `key`.
+    pub fn of_object(area: AreaId, key: ModuleKey) -> OwnerRow {
         OwnerRow {
             kind: OBJECT_RUNNER,
-            table: AreaDef::TABLE,
-            row: area.raw(),
-            object: Some(index),
+            ..OwnerRow::of_module(area, key)
+        }
+    }
+}
+
+impl ModuleKey {
+    /// The module as a thing its area lays.
+    pub fn as_laid(self) -> LaidKey {
+        LaidKey(u64::from(self.node.0) << 32 | u64::from(self.nth))
+    }
+
+    pub fn of_laid(laid: LaidKey) -> ModuleKey {
+        ModuleKey {
+            node: SceneNodeKey((laid.0 >> 32) as u32),
+            nth: laid.0 as u32,
         }
     }
 }
@@ -189,6 +207,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .runner(
             OBJECT_RUNNER,
             RunnerSpec::at(object_site, object_name)
+                .counted_by(laid_at)
                 .standing(Stands::AsItself)
                 .seen_from(DialogueCamera::Participants),
         )
@@ -196,7 +215,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .place::<Place>();
     // Before the area's things, which do what their props do unless a prop's script failed.
     super::prop::scripting(vocabulary);
-    vocabulary.binder(bind);
+    vocabulary.binder_of_laid::<AreaDef>(super::loading::bind_scripts);
     super::object::scripting(vocabulary);
     super::warp::scripting(vocabulary);
     super::transition::scripting(vocabulary);
@@ -226,11 +245,12 @@ pub fn spawn_area(world: &mut World) {
     let scripts = world.resource::<Scripts>().clone();
     let area = world.resource::<WorldArea>().0;
     let owner = Owner::Row(AREA_RUNNER, area.raw());
-    let Some(procedures) = scripts.0.get(&OwnerRow::of_area(area)) else {
+    let procedures = scripts.of(OwnerRow::of_area(area)).to_vec();
+    if procedures.is_empty() {
         return;
-    };
+    }
     let mut instances = world.resource_mut::<Instances>();
-    instances.spawn_owner(owner, procedures.clone());
+    instances.spawn_owner(owner, procedures);
     instances.raise(owner, EventKind::of::<Started>(), None, Vec::new(), |_| {
         true
     });
@@ -284,7 +304,7 @@ fn report(
         let site = owner_site(content, row);
         loading.json_error(
             &site.file,
-            &site.pointer,
+            &site.pointer(content),
             ContentProblem::new(
                 problem.rule,
                 format!("{label} {does} {}", problem.found),
@@ -345,17 +365,26 @@ fn written(content: &Content, place: Place) -> (String, [u64; 2]) {
 
 fn area_site(content: &Content, row: OwnerRow) -> ScriptSite {
     let area: AreaId = row.id();
-    let laid = super::laid(content, area);
-    match row.object.and_then(|index| laid.get(index as usize)) {
-        Some(object) => {
-            let (file, pointer) = object.site(content, SceneOf::Area(area));
-            ScriptSite { file, pointer }
+    match owned(content, row) {
+        Some((_, module)) => {
+            let (file, pointer) = module.site(content, SceneOf::Area(area));
+            ScriptSite::at(file, pointer)
         }
-        None => ScriptSite {
-            file: scene_file(area.path(content)),
-            pointer: String::new(),
-        },
+        None => ScriptSite::of_file(scene_file(area.path(content))),
     }
+}
+
+/// The module that `row` stands for where it is a thing its area lays, and its place among them.
+pub fn owned(content: &Content, row: OwnerRow) -> Option<(usize, &Flattened)> {
+    let key = ModuleKey::of_laid(row.object?);
+    let index = super::module_keys(content, row.id())
+        .iter()
+        .position(|known| *known == key)?;
+    Some((index, super::laid(content, row.id()).get(index)?))
+}
+
+fn laid_at(content: &Content, row: OwnerRow) -> Option<usize> {
+    owned(content, row).map(|(index, _)| index)
 }
 
 fn object_site(content: &Content, row: OwnerRow) -> ScriptSite {
@@ -375,73 +404,4 @@ fn object_name(content: &Content, row: OwnerRow) -> Option<String> {
 fn area_name(content: &Content, row: OwnerRow) -> Option<String> {
     let area: AreaId = row.id();
     Some(area.get(content).name.to_string())
-}
-
-fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
-    let sound_props: HashSet<PropId> = (loading.standing::<PropDef>(content).into_iter())
-        .map(|(prop, _)| prop)
-        .collect();
-    for (id, _) in loading.rows::<AreaDef>(content) {
-        let key = id.path(content);
-        let placed = super::laid(content, id);
-        let whole_area = |site: ScriptSite| Behaving {
-            content,
-            row: OwnerRow::of_area(id),
-            site,
-            label: owner_label(key, None),
-            identity: id.identity(content).to_owned(),
-            inputs: BTreeMap::new(),
-            facts: Facts::default(),
-        };
-        for (index, laid) in placed.iter().enumerate() {
-            let (file, pointer) = laid.site(content, SceneOf::Area(id));
-            match &laid.module {
-                LaidModule::Does(behaviour) => {
-                    bind.behave(&whole_area(ScriptSite { file, pointer }), behaviour);
-                }
-                LaidModule::Rounds(script) => {
-                    let life = SpawnerAt(index as u32 - 1);
-                    let behaving = Behaving {
-                        facts: Facts::default().with(life),
-                        ..whole_area(ScriptSite { file, pointer })
-                    };
-                    let behaviour = Behaviour {
-                        script: Some(script.clone()),
-                        ..Behaviour::default()
-                    };
-                    bind.behave(&behaving, &behaviour);
-                }
-                LaidModule::Object(object) => {
-                    let name = object
-                        .name
-                        .as_deref()
-                        .or(object.title())
-                        .unwrap_or("object");
-                    let look = object.look.filter(|_| !object.does_its_own);
-                    // What a prop says wrongly is told of the prop, once.
-                    if look.is_some_and(|prop| !sound_props.contains(&prop)) {
-                        continue;
-                    }
-                    let called = object.name.as_deref().unwrap_or(&laid.origin);
-                    let behaving = Behaving {
-                        content,
-                        row: OwnerRow::of_object(id, index as u32),
-                        site: match look {
-                            Some(prop) => ScriptSite {
-                                file: fields_file(prop.path(content)),
-                                pointer: String::new(),
-                            },
-                            None => ScriptSite { file, pointer },
-                        },
-                        label: owner_label(key, Some(name)),
-                        identity: format!("{}#{called}", id.identity(content)),
-                        inputs: BTreeMap::new(),
-                        facts: Facts::default(),
-                    };
-                    bind.behave(&behaving, &object.behaviour);
-                }
-                _ => {}
-            }
-        }
-    }
 }

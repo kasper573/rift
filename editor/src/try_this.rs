@@ -492,10 +492,9 @@ fn offered(
         offers.iter().find_map(|(row, ..)| {
             let place = match (row.kind, row.object) {
                 (NPC_RUNNER, _) => home_of(content, row.id(), when)?,
-                (OBJECT_RUNNER, Some(index)) => {
-                    let area: AreaId = row.id();
-                    let placed = area::laid(content, area).get(index as usize)?;
-                    Place::ground(area, placed.module.anchor()?)
+                (OBJECT_RUNNER, Some(_)) => {
+                    let (_, placed) = area::owned(content, *row)?;
+                    Place::ground(row.id(), placed.module.anchor()?)
                 }
                 _ => return None,
             };

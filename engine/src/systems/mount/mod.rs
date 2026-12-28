@@ -784,10 +784,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 fn ridden_site(content: &Content, row: OwnerRow) -> ScriptSite {
-    ScriptSite {
-        file: fields_file(row.id::<BodyDef>().path(content)),
-        pointer: RIDDEN.to_owned(),
-    }
+    ScriptSite::at(fields_file(row.id::<BodyDef>().path(content)), RIDDEN)
 }
 
 /// Where a body's file says what makes it ridden.

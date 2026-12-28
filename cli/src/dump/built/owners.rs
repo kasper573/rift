@@ -422,8 +422,10 @@ impl<'c> Book<'c> {
             objects: Named::new(),
         };
         let mut objects = Vec::new();
+        let keys = area::module_keys(content, id);
         for (index, object) in area::objects(placed) {
-            let scripts = self.owned(OwnerRow::of_object(id, index), &BTreeSet::new())?;
+            let key = keys[index as usize];
+            let scripts = self.owned(OwnerRow::of_object(id, key), &BTreeSet::new())?;
             if !scripts.is_blank() {
                 let called = object.name.as_deref().or(object.title());
                 let at = object.shape.center();

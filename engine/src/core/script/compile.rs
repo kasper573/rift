@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy_ecs::prelude::*;
+use imbl::OrdMap;
 
 use super::dialogue::{DialogueNode, MAX_CHOICES, MAX_LINES, check_reveals_unique};
 use super::expr::{self, Expr};
@@ -41,14 +42,20 @@ pub enum EffectStep {
     Pause,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Whose script it is. Those of one row lie side by side in the order of owners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OwnerRow {
-    pub kind: RunnerKind,
     /// The type of content file whose row it is, or whose row lays it.
     pub table: &'static str,
     pub row: u32,
-    pub object: Option<u32>,
+    pub object: Option<LaidKey>,
+    pub kind: RunnerKind,
 }
+
+/// What a row that lays things calls one of them, for as long as it stands there: through every edit
+/// of it, and whatever comes and goes beside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LaidKey(pub u64);
 
 /// A row of a table, as a script variable names it, whichever table it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,9 +95,10 @@ pub struct Answered<'s, E> {
 }
 
 #[derive(Resource, Clone, Default)]
-pub struct Scripts(pub Arc<ByOwner>);
+pub struct Scripts(pub(super) ByOwner<Arc<Procedure>>);
 
-type ByOwner = HashMap<OwnerRow, Vec<Arc<Procedure>>>;
+/// What each owner has. A copy shares all of it, and one changed all but what was changed.
+pub(super) type ByOwner<T> = OrdMap<OwnerRow, Vec<T>>;
 
 impl BuiltOfRows for Scripts {
     fn pieces(&self, content: &Content) -> BTreeMap<String, String> {

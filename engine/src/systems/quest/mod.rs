@@ -49,7 +49,7 @@ use crate::core::text::LineText;
 use crate::core::time::{GameDay, UnixMillis, WallClock};
 use crate::systems::GameSettings;
 use crate::systems::area::PropDef;
-use crate::systems::area::{self, AreaId, AreaTag, Place};
+use crate::systems::area::{self, AreaId, AreaTag, LaidModule, Place};
 use crate::systems::attention::{AttentionId, AttentionMark};
 use crate::systems::combat::credit::KillCredited;
 use crate::systems::dialogue::Revealable;
@@ -946,10 +946,12 @@ fn party_of(
         }
         OBJECT_RUNNER => {
             let (name, at) = match owner.object {
-                Some(placed) => {
+                Some(_) => {
                     let area: AreaId = owner.id();
-                    let (_, object) = area::objects(area::laid(content, area))
-                        .find(|(index, _)| *index == placed)?;
+                    let (_, placed) = area::owned(content, owner)?;
+                    let LaidModule::Object(object) = &placed.module else {
+                        return None;
+                    };
                     let name = object
                         .title()
                         .map(str::to_owned)

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -8,7 +10,7 @@ use super::{AreaId, AreaTag, ObjectShape, Warps};
 use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, Vocabulary};
-use crate::core::script::{EffectCall, Expr, Fill, OwnerRow, Reach, Scripts};
+use crate::core::script::{EffectCall, Expr, Fill, MayDo, OwnerRow, Procedure, Reach, Scripts};
 use crate::core::text::LineText;
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, Storey};
@@ -23,7 +25,7 @@ use crate::systems::player::{self, SpawnPoint};
 use crate::systems::{WorldArea, area_instance, dialogue, held_ground, mount, movement, reach};
 
 /// An object that surely takes whoever steps onto it to `to`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WarpObject {
     pub name: String,
     pub shape: ObjectShape,
@@ -35,46 +37,18 @@ pub fn warp_objects(content: &Content, area: AreaId) -> &[WarpObject] {
     &super::load(content, area).warps
 }
 
-/// The warps among `modules`, the placed modules of `area`, as `scripts` say.
-pub(super) fn warps_of(
-    scripts: &Scripts,
-    area: AreaId,
-    modules: &[super::Flattened],
-) -> Vec<WarpObject> {
-    warps_among(scripts, area, modules)
-        .map(|(_, object, to)| WarpObject {
-            name: object.name.clone().unwrap_or_default(),
-            shape: object.shape.clone(),
-            to,
-        })
-        .collect()
+/// Where an object surely takes whoever steps onto it, if it is a warp.
+pub fn warp_by(scripts: &Scripts, object: OwnerRow) -> Option<Place> {
+    warp_of(scripts.of(object))
 }
 
-/// The objects among `modules`, the placed modules of `area`, that `scripts` make warps: each
-/// with its index among them and where it takes whoever steps onto it.
-pub(super) fn warps_among<'a>(
-    scripts: &'a Scripts,
-    area: AreaId,
-    modules: &'a [super::Flattened],
-) -> impl Iterator<Item = (u32, &'a super::ObjectDef, Place)> + 'a {
-    super::objects(modules).filter_map(move |(index, object)| {
-        Some((
-            index,
-            object,
-            warp_by(scripts, OwnerRow::of_object(area, index))?,
-        ))
-    })
-}
-
-/// Where an object surely takes whoever steps onto it, if it is a warp: an object whose
+/// Where an object that does as `procedures` say surely takes whoever steps onto it: an object whose
 /// script may only send someone off after a test or a question (a guard turning people back) is
 /// none.
-pub fn warp_by(scripts: &Scripts, object: OwnerRow) -> Option<Place> {
-    scripts
-        .may_do(object)
-        .surely_on::<Entered, Warps>()
-        .next()
-        .map(|warps| warps.0)
+pub(super) fn warp_of(procedures: &[Arc<Procedure>]) -> Option<Place> {
+    let may_do = MayDo::owned(procedures.iter().map(|procedure| &procedure.may_do));
+    let mut warps = may_do.surely_on::<Entered, Warps>();
+    warps.next().map(|warps| warps.0)
 }
 
 /// Moves an actor to a place, setting its spawn point.

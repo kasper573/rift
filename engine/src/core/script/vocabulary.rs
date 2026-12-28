@@ -1,5 +1,5 @@
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use bevy_ecs::prelude::*;
@@ -52,6 +52,7 @@ pub struct Vocabulary {
     players: Option<PlayerHost>,
     dialogue: Option<DialogueHost>,
     binders: Vec<Binder>,
+    bound_apart: HashSet<&'static str>,
     extensions: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
 }
 
@@ -156,6 +157,7 @@ impl Vocabulary {
             players: None,
             dialogue: None,
             binders: Vec::new(),
+            bound_apart: HashSet::new(),
             extensions: HashMap::new(),
         };
         vocabulary.event::<Run>("run");
@@ -400,6 +402,14 @@ impl Vocabulary {
         self
     }
 
+    /// Has `binder` compile the scripts of the things the rows of `Row` lay. It is handed what was
+    /// compiled of every row, and takes out what a row lays no more by itself, so an edit of a row
+    /// that lays many things compiles only those it changed.
+    pub fn binder_of_laid<Row: ContentFile>(&mut self, binder: Binder) -> &mut Vocabulary {
+        self.bound_apart.insert(Row::TABLE);
+        self.binder(binder)
+    }
+
     /// What a feature keeps beside the vocabulary for the nodes it registers: its own registry of
     /// what it says about them.
     pub fn extension<E: Default + Any + Send + Sync>(&mut self) -> &mut E {
@@ -610,6 +620,10 @@ impl Vocabulary {
         self.dialogue
             .as_ref()
             .expect("a feature registers how dialogue is shown")
+    }
+
+    pub(super) fn bound_apart(&self) -> &HashSet<&'static str> {
+        &self.bound_apart
     }
 
     pub(super) fn binders(&self) -> &[Binder] {

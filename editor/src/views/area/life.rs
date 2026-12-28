@@ -1047,10 +1047,11 @@ fn wakers(project: &Project, content: &Content, name: &str) -> BTreeMap<Waker, P
             continue;
         };
         if let Some(thing) = content_holding(&site.file) {
-            for waker in Waker::all_of(project, thing, &site.file, &site.pointer) {
+            let pointer = site.pointer(content);
+            for waker in Waker::all_of(project, thing, &site.file, &pointer) {
                 wakers.entry(waker).or_insert_with(|| PagePlace {
                     file: site.file.clone(),
-                    pointer: site.pointer.clone(),
+                    pointer: pointer.clone(),
                 });
             }
         }

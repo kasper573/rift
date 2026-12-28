@@ -377,7 +377,8 @@ pub fn spawn_placed(world: &mut World, index: u32) {
         rise: object.rise,
         warp: None,
     };
-    let owner = OwnerRow::of_object(zone, index);
+    let key = area::module_keys(&content, zone)[index as usize];
+    let owner = OwnerRow::of_object(zone, key);
     let stood = stand(world, standing, owner, object.used.as_ref());
     if let Some(shown) = &object.shown {
         world
@@ -889,7 +890,7 @@ pub fn check_named(loading: &mut Loading) {
             let lacks = format!("{} has no place {place}", area.get(&content).name);
             loading.json_error(
                 &site.file,
-                &site.pointer,
+                &site.pointer(&content),
                 ContentProblem::new(
                     "no such place",
                     format!("{lacks}, and {label} is there"),

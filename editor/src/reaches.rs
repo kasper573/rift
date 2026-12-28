@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use engine::core::content::Content;
 use engine::core::script::{OwnerRow, Reach, ReachDef, Scripts, owner_site};
-use engine::systems::area::{self, OBJECT_RUNNER};
+use engine::systems::area::{self, LaidModule, OBJECT_RUNNER};
 use engine::systems::item::ItemId;
 use engine::systems::item::effects::{Drops, Gives, Takes};
 use engine::systems::quest::{
@@ -148,15 +148,17 @@ pub(crate) fn who_does<R: ReachDef + Clone, Said: PartialEq>(
 fn doer(content: &Content, row: OwnerRow) -> Doer {
     let site = owner_site(content, row);
     let object = row.object.filter(|_| row.kind == OBJECT_RUNNER);
-    let object = object.and_then(|index| {
-        let (_, object) =
-            area::objects(area::laid(content, row.id())).find(|(at, _)| *at == index)?;
-        Some(object.display_name(index))
+    let object = object.and_then(|_| {
+        let (index, placed) = area::owned(content, row)?;
+        match &placed.module {
+            LaidModule::Object(object) => Some(object.display_name(index as u32)),
+            _ => None,
+        }
     });
     Doer {
         place: PagePlace {
+            pointer: site.pointer(content),
             file: site.file,
-            pointer: site.pointer,
         },
         object,
     }

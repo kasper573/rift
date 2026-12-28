@@ -13,7 +13,7 @@ use engine::core::script::{
 use engine::systems::area::AreaModuleKind;
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
 use engine::systems::skill::{AreaFrom, SkillDef, SkillTarget, Targeting};
-use engine::systems::spawner::SpawnerAt;
+use engine::systems::spawner::LifeOf;
 use engine::{field, field_name};
 use serde::Deserialize;
 use serde_json::Value;
@@ -727,7 +727,7 @@ pub(super) fn facts_of(table: &str, thing: &Value) -> Facts {
     }
     let is_life = TypeTag::of_json(thing).is_some_and(|kind| kind == AreaModuleKind::Life.tag());
     if is_life {
-        known.with(SpawnerAt(0))
+        known.with(LifeOf::default())
     } else {
         known
     }

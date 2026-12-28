@@ -89,7 +89,7 @@ pub fn sent_at<'c>(content: &'c Content, file: &str, step: &str) -> Option<&'c N
     let nodes = content.built::<LoweredOwners>().nodes();
     let mut written = nodes.iter().filter(|node| {
         node.site
-            .is_some_and(|site| site.file == file && site.pointer == step)
+            .is_some_and(|site| site.file == file && site.pointer(content) == step)
     });
     written.find_map(|lowered| match lowered.node {
         Node::Effect(effect) => effect.downcast_ref::<Notify>().map(|notify| &notify.notice),
