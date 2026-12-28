@@ -20,7 +20,7 @@ use crate::systems::worlds::WorldName;
 /// place to come back to. Every start goes through the entrance panel, where the player inserts
 /// what the area takes and chooses to go alone, or, leading a party, to gather it. Rewards with
 /// items are for a game that has messages, where what a bag has no room for is sent.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnterInstance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,7 +101,7 @@ impl EffectDef for EnterInstance {
 
 /// Sends a player out of the instance they are in, to where leaving it leads, for good. Nothing
 /// happens to one who is in none.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LeaveInstance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,7 +137,7 @@ impl EffectDef for LeaveInstance {
 
 /// Counts a task among the goals of the instance the script runs in as done. Nothing happens
 /// outside an instance, to a task done already, or to one the area does not ask for.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompleteGoal {
     pub task: GoalTask,

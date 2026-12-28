@@ -117,7 +117,7 @@ pub enum MoveWait {
 const ATTACK: &str = "attack";
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnimateStep {
     #[schemars(transform = SchemaMark::Lacked.with("a move or a gesture"))]
@@ -173,7 +173,7 @@ impl StepDef for AnimateStep {
 const CUT_SHORT: &[Failure] = &[(INTERRUPTED, UnableReason::Interruption)];
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoseStep {
     pub pose: Pose,
@@ -255,7 +255,7 @@ plain_steps! {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeLookStep {
     pub look: Option<LookDef>,
@@ -294,7 +294,7 @@ impl StepDef for ChangeLookStep {
 const CHANGED: &str = "changed";
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenLookChangeStep {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

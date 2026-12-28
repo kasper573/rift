@@ -57,7 +57,7 @@ pub fn register(app: &mut App) {
 /// Shows `slots` empty item slots until what was placed in them is submitted or the prompt is
 /// left, which it is at once where it can't be shown. What was submitted is told as the flow goes
 /// on; nothing leaves the bag until `take_offer` takes it.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ItemPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -120,7 +120,7 @@ impl EffectDef for ItemPrompt {
 }
 
 /// Takes what was offered from the bag of whoever offered it, all of it or nothing.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TakeOffer {
     pub offered: Expr,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]

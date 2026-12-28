@@ -156,7 +156,7 @@ plain_steps! {
 }
 
 /// How much is healed: a number of points, or all that is lacking.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum HealAmount {
     Full,
     Points(NumberFormula),

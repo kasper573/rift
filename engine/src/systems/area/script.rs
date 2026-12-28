@@ -39,7 +39,7 @@ pub const OBJECT_RUNNER: RunnerKind = RunnerKind::new("object");
 pub const PLACED_RUNNERS: &[RunnerKind] = &[OBJECT_RUNNER, NPC_RUNNER, AREA_RUNNER];
 
 /// The start of a world, or of what is placed in it: raised once, as the owner begins.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Started {}
 
 impl EventDef for Started {

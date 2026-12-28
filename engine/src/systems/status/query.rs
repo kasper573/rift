@@ -12,7 +12,7 @@ use crate::systems::requirement::{Describers, Describing};
 use crate::systems::status::{self, StatusEffectId, StatusFilter, effects};
 
 /// Whether an actor carries any of the statuses the filter means.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HasStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -44,7 +44,7 @@ impl QueryDef for HasStatus {
 }
 
 /// How many of the statuses the filter means an actor carries.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusCount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -55,7 +55,7 @@ pub struct StatusCount {
 
 /// Who put a status on an actor, while both are in the same world: the status named, or the one
 /// whose script asks.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -111,7 +111,7 @@ impl QueryDef for StatusSource {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusPower {}
 
 impl QueryDef for StatusPower {

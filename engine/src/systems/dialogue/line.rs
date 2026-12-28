@@ -9,7 +9,7 @@ use crate::systems::actor::skeleton::GestureName;
 use crate::systems::dialogue::text::ScriptText;
 use crate::systems::npc::NpcId;
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "LineRow", into = "LineRow")]
 pub struct ScriptLine {
     pub by: Speaker,

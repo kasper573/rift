@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use super::behaviour::{DiagramPos, NodeKey};
 use super::formula::UnableReason;
 use super::handed::{HandedOn, Hands};
-use super::kinds::{registered_kind, registered_row};
+use super::kinds::{SaysAlike, registered_kind, registered_row};
 use super::lower::{Entry, Facts, Lowering};
 use super::vocabulary::Vocabulary;
 use super::written::Stated;
@@ -47,7 +47,7 @@ impl Dot {
 /// What a thing does with its own body, as it turns or uses a skill, needs nobody named: the thing
 /// whose script it is does it unless the step says who. What is done to someone, as they are given
 /// an item or are hurt, always says to whom.
-pub trait StepDef: dyn_clone::DynClone + Any + Send + Sync {
+pub trait StepDef: dyn_clone::DynClone + SaysAlike + Any + Send + Sync {
     /// The kinds of owner the step is for; every kind when it names none.
     fn owners() -> &'static [RunnerKind]
     where
@@ -137,7 +137,7 @@ pub struct Spoken {
 }
 
 /// What happens for a script to begin, as the mechanic that tells of it declares it.
-pub trait TriggerDef: dyn_clone::DynClone + Any + Send + Sync {
+pub trait TriggerDef: dyn_clone::DynClone + SaysAlike + Any + Send + Sync {
     /// The kinds of owner that have the trigger: none where it only begins a part of a routine.
     fn owners() -> &'static [RunnerKind]
     where
@@ -194,7 +194,7 @@ pub enum NoTrigger {
 }
 
 /// What an owner holds for as long as its state lasts, as the mechanic it is about declares it.
-pub trait RowDef: dyn_clone::DynClone + Any + Send + Sync {
+pub trait RowDef: dyn_clone::DynClone + SaysAlike + Any + Send + Sync {
     /// The kinds of owner the row is for; every kind something lasts on when it names none.
     fn owners() -> &'static [RunnerKind]
     where
@@ -292,7 +292,7 @@ macro_rules! plain_steps {
         $(only for [$($owner:path),+])?
         => |$held:ident, $cx:ident| $effect:expr;)*) => {$(
         #[serde_with::skip_serializing_none]
-        #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
+        #[derive(schemars::JsonSchema, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct $step {
             $($(#[$on])* pub $field: $ty,)*
@@ -323,7 +323,7 @@ macro_rules! failing_steps {
         fails [$(($output:expr, $reason:expr)),+]
         => |$held:ident, $cx:ident| $effect:expr;)*) => {$(
         #[serde_with::skip_serializing_none]
-        #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
+        #[derive(schemars::JsonSchema, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct $step {
             $($(#[$on])* pub $field: $ty,)*
@@ -368,7 +368,7 @@ macro_rules! triggers {
         answers |$held:ident, $at:ident| $event:expr
         $(, hands on |$owner:ident| $handed:expr)?;)*) => {$(
         #[serde_with::skip_serializing_none]
-        #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
+        #[derive(schemars::JsonSchema, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct $trigger {
             $($(#[$on])* pub $field: $ty,)*

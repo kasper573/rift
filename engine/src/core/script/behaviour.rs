@@ -21,7 +21,7 @@ use super::{NEXT, RunnerKind};
 use crate::core::content::Content;
 use crate::core::content::locate::escape;
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Behaviour {
     /// What undoes itself as the state it lasts for ends.
@@ -96,7 +96,7 @@ macro_rules! behaving {
 pub(crate) use behaving;
 
 /// Shared behaviour an owner also has, with what it fills in of what the routine asks for.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoutineUse {
     /// The routine it has.
@@ -107,7 +107,7 @@ pub struct RoutineUse {
 }
 
 /// What a thing does: its triggers and the steps they lead to, each a node.
-#[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Script {
@@ -217,7 +217,7 @@ impl fmt::Display for NodeKey {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScriptNode {
     pub does: NodeDoes,
     /// What its designer calls it.
@@ -291,7 +291,7 @@ pub(super) fn with_asks(
 }
 
 /// A node is a trigger, which begins the script, or a step of it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NodeDoes {
     Trigger(Trigger),
     Step(Step),

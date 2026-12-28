@@ -60,7 +60,7 @@ pub(super) fn warp_of(procedures: &[Arc<Procedure>]) -> Option<Place> {
 }
 
 /// Moves an actor to a place, setting its spawn point.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Warp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -114,7 +114,7 @@ impl EffectDef for Warp {
 
 /// Moves an actor to their spawn point in the area they stand in: where they last arrived in it,
 /// and where they come back after a fall. It is a warp like any other.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReturnToSpawn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,7 +162,7 @@ impl EffectDef for ReturnToSpawn {
 }
 
 /// Moves an actor to where another stands, setting its spawn point.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WarpToActor {
     #[serde(default, skip_serializing_if = "Option::is_none")]

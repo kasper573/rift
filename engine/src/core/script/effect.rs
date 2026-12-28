@@ -1,10 +1,10 @@
 use std::any::Any;
 
-use super::kinds::registered_node;
+use super::kinds::{SaysAlike, registered_node};
 use super::{Arrow, Compiler, EffectCall, EffectLook, Reach, RunnerKind, ScriptFault};
 
 /// Something a script does to the game, as the mechanic it is about declares it.
-pub trait EffectDef: dyn_clone::DynClone + Any + Send + Sync {
+pub trait EffectDef: dyn_clone::DynClone + SaysAlike + Any + Send + Sync {
     /// The kinds of owner the effect is for; every kind when it names none.
     fn owners(&self) -> &'static [RunnerKind] {
         &[]

@@ -25,7 +25,7 @@ use crate::systems::stat;
 /// Asks the player whether to forget every learned rank and get the points back, and changes
 /// nothing: the answer picks the output, so a script charges what the reset costs before it
 /// reaches `reset_skills`, and whoever no longer pays gets no reset.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AskSkillReset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -38,7 +38,7 @@ pub struct AskSkillReset {
 
 /// Forgets every learned rank of the player; the points come back as their class level grants
 /// them.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResetSkills {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

@@ -49,7 +49,7 @@ pub fn register(app: &mut App) {
 
 /// A thing of an area with something of its own to it: a use, something it does, or hours it is
 /// there.
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct ObjectDef {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -797,26 +797,26 @@ impl Who {
 const CROSSED: &[RunnerKind] = &[OBJECT_RUNNER, super::AREA_RUNNER];
 
 /// Someone walked into an object's shape, or the area's.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Entered {
     pub by: Who,
 }
 
 /// Someone walked out of an object's shape, or the area's.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Left {
     pub by: Who,
 }
 
 /// Someone stands on the object named `object`: an npc's script watches it.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct StoodOn {
     pub by: Who,
     pub object: String,
 }
 
 /// Someone who stood on the object named `object` stepped off it: an npc watches it.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct SteppedOff {
     pub by: Who,
     pub object: String,

@@ -62,7 +62,7 @@ pub struct WieldedFor(FlowKey);
 
 /// Shows a prop in the first hand of a body until the run of the script that asked ends: no item
 /// of the body's own, and what it holds is put away for as long.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wield {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,7 +125,7 @@ pub struct ScriptedStance(pub StanceId);
 
 /// Fills the hands of the npc whose script this is with items to show, each placed in turn as
 /// equipping places it; what that puts back is left out.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetHeld {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemId>,

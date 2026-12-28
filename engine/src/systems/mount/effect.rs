@@ -17,7 +17,7 @@ use crate::systems::skill::using::SkillAim;
 
 /// Seats an actor on a mount of their own: where they stand, or for a mount that
 /// floats, on the liquid at the spot the skill that runs this was aimed at.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -76,7 +76,7 @@ impl EffectDef for Mount {
 }
 
 /// Takes an actor off what they ride, as stepping off does: onto ground within the mount's reach.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Dismount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

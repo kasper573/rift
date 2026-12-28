@@ -104,7 +104,7 @@ pub enum Gives {
 macro_rules! formulas {
     ($($(#[$on:meta])* $name:ident: $takes:expr;)*) => {$(
         $(#[$on])*
-        #[derive(Clone, Debug, Serialize, Deserialize)]
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(pub Formula);
 

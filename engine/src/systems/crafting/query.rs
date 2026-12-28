@@ -10,7 +10,7 @@ use crate::systems::crafting::RecipeKey;
 use crate::systems::requirement::Describers;
 
 /// Whether the character masters `recipe`: for good, or by a skill it knows.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MastersRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

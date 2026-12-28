@@ -17,7 +17,7 @@ use crate::systems::movement;
 use crate::systems::movement::Position;
 use crate::systems::requirement::Describers;
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Holding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -54,7 +54,7 @@ impl QueryDef for Holding {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FreeSlots {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -89,7 +89,7 @@ impl QueryDef for FreeSlots {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GroundItems {
     pub item: ItemId,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -552,7 +552,7 @@ messages! {
 }
 
 /// Plays a sound at the owner or the subject.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaySound {
     pub sfx: Fill<SfxId>,

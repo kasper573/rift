@@ -181,7 +181,7 @@ impl JsonSchema for Takes {
 }
 
 /// What an input is filled with: a formula, the path of a thing being a text, or a place.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Handed {
     Formula(Formula),
     Place(PlaceValue),

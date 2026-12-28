@@ -260,7 +260,7 @@ pub fn follow(world: &mut World, instances: &mut QueryState<(Entity, &VfxInstanc
 
 /// Plays an effect on whatever is named: each actor of a set, a point or an area; or on a path from
 /// the subject through the actors named, each nearest to the last. The subject deals it.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlayVfx {
     /// The effect that plays.
@@ -290,7 +290,7 @@ pub struct PlayVfx {
 
 /// A script's value for one of a vfx's parameters: a colour, as it is given, or what an
 /// expression yields for a number or a flag.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum VfxArg {
     Color(
@@ -301,7 +301,7 @@ pub enum VfxArg {
     Expr(Expr),
 }
 
-#[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VfxTarget {
     /// On each actor named, or on the area or point named.

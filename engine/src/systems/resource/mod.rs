@@ -722,7 +722,7 @@ fn raise(
 
 /// The resources standing within `within` of the point `from`, or of the owner without one, of
 /// the kind `resource` alone where one is named.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Resources {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource: Option<Fill<PropId>>,
@@ -782,7 +782,7 @@ impl QueryDef for Resources {
 
 /// Sets how many extractions each resource of `who` holds. One left with none runs out as the last
 /// extraction runs it out: its sound plays, its `ran_out` is raised, and it is gone.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetLeft {
     pub who: Expr,
     pub left: Expr,
@@ -830,14 +830,14 @@ pub fn put_away(remove: On<Remove<Working>>, world: &World, mut commands: Comman
 pub const RESOURCE_RUNNER: RunnerKind = RunnerKind::new("resource");
 
 /// A stack an extraction drops into its worker's bag: raised once for every stack.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Extracted {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,
 }
 
 /// The resource has nothing left to extract.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct RanOut {}
 
 impl EventDef for Extracted {

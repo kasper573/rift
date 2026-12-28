@@ -139,14 +139,14 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 /// A place of the area by its name.
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NamedPlace {
     pub place: String,
 }
 
 /// Where a step does something: a spot of an area, a place by its name, or what a formula gives.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Where<F> {
     Spot(Place),
     Named(NamedPlace),
@@ -236,7 +236,7 @@ impl<F: Deref<Target = Formula>> Where<F> {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectPlay {
     pub effect: VfxId,
@@ -247,7 +247,7 @@ pub struct EffectPlay {
     pub params: BTreeMap<String, PlayParam>,
 }
 
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PlayParam {
     Color(
@@ -305,7 +305,7 @@ failing_steps! {
 }
 
 /// Where someone is sent.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Destination {
     Where(Where<WhoAnywhereOrPlaceInput>),
     /// Where characters arrive.
@@ -367,7 +367,7 @@ impl JsonSchema for Destination {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendToStep {
     #[schemars(transform = SchemaMark::Lacked.with("a place"))]
@@ -470,7 +470,7 @@ triggers! {
 }
 
 /// A place of the area by its name, or an area by its path.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum PlaceOrArea {
     Place(String),
     Area(AreaId),

@@ -10,7 +10,7 @@ use crate::systems::requirement::Describers;
 use crate::systems::stat;
 use crate::systems::stat::StatKind;
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -46,7 +46,7 @@ impl QueryDef for Stat {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     #[schemars(extend("default" = {"type": "subject"}))]
     pub actor: Box<Expr>,

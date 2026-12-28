@@ -34,7 +34,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 /// Who says a line, where that is not the thing whose talk it is.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Copy, Debug)]
 #[serde(from = "SaidByRow", into = "SaidByRow")]
 #[schemars(with = "SaidByRow")]
 pub enum SaidBy {
@@ -80,7 +80,7 @@ impl From<SaidBy> for SaidByRow {
 
 /// Says a line, offers answers to it, or to the line said before, or both.
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DialogueStep {
     #[schemars(transform = SchemaMark::Blank.with("the line before"))]
@@ -97,7 +97,7 @@ pub struct DialogueStep {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OfferedAnswer {
     /// The words the player answers with.

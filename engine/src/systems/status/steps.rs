@@ -188,7 +188,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 
 /// Which statuses are meant: what is set must all hold.
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusesMeant {
     #[schemars(transform = SchemaMark::Blank.with("any"))]
@@ -222,7 +222,7 @@ fn meant(statuses: &Option<StatusesMeant>) -> StatusFilter {
 }
 
 /// How long a status is given for.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum LastsFor {
     Seconds(NumberFormula),
     UntilRemoved,
@@ -438,7 +438,7 @@ impl BoostedStat {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoostRow {
     pub stat: BoostedStat,
@@ -477,7 +477,7 @@ impl RowDef for BoostRow {
 }
 
 /// How much of a blow a row takes off.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum ResistedShare {
     Immune,
     Share(NumberFormula),
@@ -533,7 +533,7 @@ impl JsonSchema for ResistedShare {
 const WHEN: &str = "when";
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResistRow {
     #[schemars(transform = SchemaMark::Blank.with("every type"))]
@@ -581,7 +581,7 @@ pub enum EmpowerAgainst {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmpowerRow {
     #[schemars(transform = SchemaMark::Blank.with("every type"))]
@@ -627,7 +627,7 @@ impl RowDef for EmpowerRow {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WardRow {
     pub statuses: Option<StatusesMeant>,
@@ -646,7 +646,7 @@ impl RowDef for WardRow {
 }
 
 /// What a bearer may not do.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Act {
     Move,
@@ -659,14 +659,14 @@ pub enum Act {
 
 /// Which skills are meant: those of some types, or all but those.
 #[skip_serializing_none]
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ActSkills {
     pub of: Option<Vec<SkillTypeId>>,
     pub but: Option<Vec<SkillTypeId>>,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BanRow {
     pub acts: Vec<Act>,
@@ -697,7 +697,7 @@ impl RowDef for BanRow {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExemptRow {
     #[schemars(transform = SchemaMark::Lacked.with("what it is exempt from"))]
@@ -714,7 +714,7 @@ impl RowDef for ExemptRow {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PerceiveRow {
     #[schemars(transform = SchemaMark::Blank.with("any distance"))]
@@ -730,7 +730,7 @@ impl RowDef for PerceiveRow {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConcealRow {}
 

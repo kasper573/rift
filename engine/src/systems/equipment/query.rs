@@ -10,7 +10,7 @@ use crate::systems::item::ItemId;
 use crate::systems::mention::Mention;
 use crate::systems::requirement::Describers;
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Equipped {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

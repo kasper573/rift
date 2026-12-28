@@ -136,7 +136,7 @@ plain_steps! {
     };
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskSkillResetStep {
     #[schemars(transform = SchemaMark::Lacked.with("someone"))]
@@ -176,7 +176,7 @@ fn aims_at_user(content: &Content, skill: SkillId) -> bool {
 }
 
 /// Uses the first of the creature's skills that can be used.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UseSkillsStep {
     #[schemars(transform = SchemaMark::Lacked.with("someone to use the skills on"))]

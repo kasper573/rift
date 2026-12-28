@@ -11,7 +11,7 @@ use crate::systems::mention::Mention;
 use crate::systems::requirement::Describers;
 
 /// What was submitted to the prompt the flow just went on from.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JustOffered {}
 
 impl QueryDef for JustOffered {
@@ -36,7 +36,7 @@ impl QueryDef for JustOffered {
 }
 
 /// How many of `item` an offer holds; how many items in all, without one.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Offered {
     pub of: Box<Expr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

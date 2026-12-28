@@ -236,7 +236,7 @@ impl AreaModule {
 }
 
 /// What a module of a scene lays in its area: what stands, lives, lies and sounds there.
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub enum LaidModule {
     Object(ObjectDef),
     Prop(PropPlacement),
@@ -344,7 +344,7 @@ impl SafeGround {
 }
 
 /// An npc living at a spot of the area, facing a way and holding a pose there.
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct Resident {
     pub npc: NpcId,
     #[serde(serialize_with = "serial::pos")]

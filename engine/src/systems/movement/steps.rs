@@ -53,7 +53,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 /// How a step moves someone.
-#[derive(JsonSchema, Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MoveWay {
     Ground {
@@ -74,7 +74,7 @@ pub enum MoveWay {
 }
 
 /// The effect drawn along the way someone is moved, and how wide.
-#[derive(JsonSchema, Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveTrail {
     pub effect: VfxId,

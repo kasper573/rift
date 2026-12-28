@@ -402,7 +402,7 @@ pub fn connection(world: &World, character: Entity) -> Option<Entity> {
 }
 
 /// Tells an actor, in their terminal, the commands they may send.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListCommands {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -581,7 +581,7 @@ const REQUIRES: &str = "requires";
 pub const COMMAND_RUNNER: RunnerKind = RunnerKind::new("command");
 
 /// A player sent the command, with what they typed after it.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Invoked {}
 
 impl EventDef for Invoked {

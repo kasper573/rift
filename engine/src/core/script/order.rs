@@ -90,7 +90,7 @@ pub(super) fn scripting(vocabulary: &mut Vocabulary) {
         );
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IfStep {
     #[schemars(title = "Condition", transform = SchemaMark::Lacked.with("a condition"))]
@@ -113,12 +113,12 @@ impl StepDef for IfStep {
 pub const CHANCE_WAYS: RangeInclusive<usize> = 2..=8;
 
 /// Goes one of its ways, each as likely as its share.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 struct OneOfStep(Vec<ChanceWay>);
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChanceWay {
     share: u32,
@@ -168,7 +168,7 @@ impl StepDef for OneOfStep {
 /// before it too. A flow that goes anywhere else has left the repeat, and coming to it again begins
 /// the count anew.
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RepeatStep {
     times: Option<WholeFormula>,
@@ -223,7 +223,7 @@ impl StepDef for RepeatStep {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WaitStep {
     /// 0 is a moment: one tick.
@@ -253,7 +253,7 @@ impl StepDef for WaitStep {
 
 /// Hands a value on under a name: to the nodes it leads to, or for good to every node.
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeepStep {
     name: String,
@@ -296,7 +296,7 @@ impl StepDef for KeepStep {
 }
 
 /// Does a part of a routine, and goes on when that has come to an end.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunStep {
     routine: RoutineId,
@@ -368,7 +368,7 @@ impl RunStep {
 }
 
 /// Begins a part of a routine, which a step runs: nothing that happens does.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct WhenRun {}
 

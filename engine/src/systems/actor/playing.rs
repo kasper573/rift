@@ -132,7 +132,7 @@ pub enum Wait {
 /// Plays an action, or a move the actor's stance turns into a clip, waiting for its apex or end
 /// when asked. An actor on its way somewhere stops where it is to play it. Played on several,
 /// each plays it, and the wait is for the first of them.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Animate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -331,7 +331,7 @@ fn play_from(
 }
 
 /// Puts an actor in a stance with nothing in its hands, or out of the one a script put it in.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetStance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -374,7 +374,7 @@ impl EffectDef for SetStance {
 /// Puts the npc in a pose, or back to idling, through the clip it plays on the way into the new
 /// pose or out of the old one, waiting for that clip to play through when asked. A pose without such
 /// a clip is taken or left at once.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetPose {
     pub pose: Pose,
     #[schemars(extend("default" = false))]

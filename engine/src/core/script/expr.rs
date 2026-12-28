@@ -4,7 +4,7 @@ use strum::{EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use super::{QueryDef, ScriptQuery};
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize, EnumDiscriminants)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize, EnumDiscriminants)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[schemars(rename = "Expr")]
 #[strum_discriminants(

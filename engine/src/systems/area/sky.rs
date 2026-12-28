@@ -432,7 +432,7 @@ fn share_of(answer: &SkyAnswer, world: &World) -> f32 {
 }
 
 /// The day turned into the time of day. A world that starts within it hears nothing.
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimeBegan {
     pub time: TimeOfDayName,
 }
@@ -449,7 +449,7 @@ impl EventDef for TimeBegan {
 
 /// How hard rain falls on where someone or something stands, 0 none to 1 a cloudburst; none under
 /// what shelters from it.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rain {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -457,27 +457,27 @@ pub struct Rain {
 }
 
 /// The hour of the game's day, 0 to 24; noon in a game without a day.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hour {}
 
 /// Whether the time of day holds.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct During {
     pub time: TimeOfDayName,
 }
 
 /// How much of the time of day has come, 0 outside it to 1 within, easing between.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimeShare {
     pub time: TimeOfDayName,
 }
 
 /// How strongly the wind blows over the area, from calm at 0 to a gale at 1.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Wind {}
 
 /// How much of the area's sky is clouded over, 0 to 1.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Clouds {}
 
 impl QueryDef for Rain {

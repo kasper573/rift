@@ -142,7 +142,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 pub struct UsedUp;
 
 /// An item someone holds: the one whose steps these are, one named by its path, or an input.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Goods {
     This,
     Named(Named<ItemDef>),
@@ -238,7 +238,7 @@ plain_steps! {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TakenRow {
     pub item: Goods,
@@ -311,7 +311,7 @@ fn bag(who: Option<Expr>, take: Vec<ItemStackFill>, give: Vec<ItemStackFill>) ->
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DropLootStep {
     pub items: Vec<ItemStack>,
@@ -415,7 +415,7 @@ fn loot_spot(cx: &mut Lowering, at: &Option<Where<Who>>) -> Option<Spot> {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WhenUsed {
     #[schemars(extend("default" = false))]

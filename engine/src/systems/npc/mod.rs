@@ -860,13 +860,13 @@ pub fn clear_fallen(world: &mut World, fallen: &mut FallenNpcs) {
 pub const NPC_RUNNER: RunnerKind = RunnerKind::new("npc");
 
 /// Someone died in the area the script's owner is in.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct DiedHere {
     pub by: Who,
 }
 
 /// Someone came within `within` of the npc.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct CameNear {
     pub within: Meters,
     pub by: Who,
@@ -878,11 +878,11 @@ pub struct CameNear {
 }
 
 /// The npc was attacked.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Attacked {}
 
 /// The npc was defeated.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Defeated {}
 
 impl EventDef for DiedHere {

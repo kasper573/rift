@@ -15,7 +15,7 @@ use crate::systems::npc::Npc;
 use crate::systems::npc::body;
 use crate::systems::requirement::Describers;
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Present {
     #[schemars(extend("default" = {"type": "subject"}))]
     pub actor: Box<Expr>,
@@ -43,7 +43,7 @@ impl QueryDef for Present {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Distance {
     #[schemars(extend("default" = {"type": "subject"}))]
     pub actor: Box<Expr>,
@@ -84,7 +84,7 @@ impl QueryDef for Distance {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IsNpc {
     #[schemars(extend("default" = {"type": "subject"}))]
     pub actor: Box<Expr>,
@@ -116,7 +116,7 @@ impl QueryDef for IsNpc {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Walking {
     #[schemars(extend("default" = {"type": "subject"}))]
     pub actor: Box<Expr>,
@@ -146,7 +146,7 @@ impl QueryDef for Walking {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Subject {}
 
 impl QueryDef for Subject {
@@ -168,7 +168,7 @@ impl QueryDef for Subject {
 }
 
 /// The npc or object whose script this is.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Owner {}
 
 impl QueryDef for Owner {
@@ -189,7 +189,7 @@ impl QueryDef for Owner {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Target {}
 
 impl QueryDef for Target {

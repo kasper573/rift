@@ -20,7 +20,7 @@ use crate::systems::status::traits::Trait;
 /// pool of `by` points that takes blows before its health does, larger or smaller by the shield
 /// gain the subject holds as it is put on. Spent, it ends its status, unless `stays` keeps the
 /// status on for the rest of its time.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HoldShield {
     #[schemars(extend("default" = 10.0))]
     pub by: Expr,
@@ -34,7 +34,7 @@ pub struct HoldShield {
 
 /// Takes a share of every shield the actors hold, or with `share` off, points of them in the
 /// order blows spend them. It is not a blow: nothing lowers it and it takes no health.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StripShield {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -52,7 +52,7 @@ pub struct StripShield {
 /// A shield gain held on the subject for as long as the aspect whose script this is stays active
 /// on it: the shields it gains are larger by a share of them, or smaller by a negative one, down
 /// to none at -1. A shield it already holds keeps its size.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShieldGain {
     #[schemars(extend("default" = 0.25))]
     pub by: Expr,

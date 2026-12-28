@@ -1,4 +1,4 @@
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::fmt;
 
@@ -377,6 +377,18 @@ pub(super) fn defined_once(
     Schema::new_ref(reference)
 }
 
+/// What a thing held as one of many kinds is told from another by: alike are two of one kind that hold
+/// the same.
+pub trait SaysAlike {
+    fn says_as(&self, other: &dyn Any) -> bool;
+}
+
+impl<T: PartialEq + 'static> SaysAlike for T {
+    fn says_as(&self, other: &dyn Any) -> bool {
+        other.downcast_ref::<T>().is_some_and(|other| self == other)
+    }
+}
+
 /// Declares a box that holds any registered kind of one sort of script node: it clones, reads and
 /// writes as the kind it holds, and describes every registered kind in its schema.
 macro_rules! registered_node {
@@ -387,6 +399,12 @@ macro_rules! registered_node {
         $(#[$doc])*
         #[derive(Clone)]
         pub struct $wrapper(Box<dyn $def>);
+
+        impl PartialEq for $wrapper {
+            fn eq(&self, other: &$wrapper) -> bool {
+                (*self.0).says_as(&*other.0)
+            }
+        }
 
         impl $wrapper {
             pub fn new<C: $def>(kind: C) -> $wrapper {
@@ -484,6 +502,12 @@ macro_rules! registered_kind {
         $(#[$doc])*
         #[derive(Clone)]
         pub struct $wrapper(Box<dyn $def>);
+
+        impl PartialEq for $wrapper {
+            fn eq(&self, other: &$wrapper) -> bool {
+                (*self.0).says_as(&*other.0)
+            }
+        }
 
         impl $wrapper {
             pub fn new<C: $def>(kind: C) -> $wrapper {
@@ -656,6 +680,12 @@ macro_rules! registered_slot {
         $(#[$doc])*
         #[derive(Clone)]
         pub struct $wrapper(Box<dyn $def>);
+
+        impl PartialEq for $wrapper {
+            fn eq(&self, other: &$wrapper) -> bool {
+                (*self.0).says_as(&*other.0)
+            }
+        }
 
         impl $wrapper {
             pub fn new<C: $def>(held: C) -> $wrapper {

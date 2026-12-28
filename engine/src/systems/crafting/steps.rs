@@ -60,7 +60,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 
 /// A book whose recipes can be made: all of them, or those of some items.
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenedBook {
     pub book: RecipeBookId,

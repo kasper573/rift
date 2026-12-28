@@ -65,7 +65,7 @@ pub struct Spawner {
 }
 
 /// Wakes the lives of this world named `life` that wait: the first round of each begins at once.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WakeLife {
     pub life: String,
@@ -1569,7 +1569,7 @@ trait RoundEvent: EventDef {
 macro_rules! round_events {
     ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
         $(#[$doc])*
-        #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+        #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
         pub struct $name {
             /// Told by the file that writes the script, never in it.
             #[serde(skip)]
@@ -1618,7 +1618,7 @@ plain_steps! {
 macro_rules! round_triggers {
     ($($trigger:ident answers $event:ident;)*) => {$(
         #[skip_serializing_none]
-        #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+        #[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct $trigger {
             #[schemars(transform = SchemaMark::Blank.with("any round"))]

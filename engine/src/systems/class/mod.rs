@@ -325,7 +325,7 @@ pub fn check_all(loading: &mut Loading) {
 }
 
 /// Grants experience as kills do.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GrantXp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -392,7 +392,7 @@ pub struct GrantsXp;
 impl ReachDef for GrantsXp {}
 
 /// Someone reached a new level.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct LeveledUp {}
 
 impl EventDef for LeveledUp {

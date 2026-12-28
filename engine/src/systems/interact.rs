@@ -331,7 +331,7 @@ pub(crate) fn marks(
 pub struct MarkWord(pub String);
 
 /// A player used the owner: talked to it, opened it, read it.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Interacted {
     /// How an npc is spoken to. A thing's own use says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

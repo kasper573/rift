@@ -2000,15 +2000,15 @@ pub struct Decides(pub QuestId);
 impl ReachDef for Decides {}
 
 /// A player took the quest.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Accepted {}
 
 /// A player completed the quest.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Completed {}
 
 /// A player failed the quest.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Failed {}
 
 macro_rules! quest_events {

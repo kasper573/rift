@@ -15,7 +15,7 @@ use crate::systems::skill;
 use crate::systems::skill::SkillId;
 use crate::systems::skill::{ReadsStat, SkillStat};
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillRank {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -51,7 +51,7 @@ impl QueryDef for SkillRank {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillStatValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -90,7 +90,7 @@ impl QueryDef for SkillStatValue {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillTargets {}
 
 impl QueryDef for SkillTargets {
@@ -124,7 +124,7 @@ impl QueryDef for SkillTargets {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillArea {}
 
 impl QueryDef for SkillArea {
@@ -148,7 +148,7 @@ impl QueryDef for SkillArea {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AimedPoint {}
 
 impl QueryDef for AimedPoint {

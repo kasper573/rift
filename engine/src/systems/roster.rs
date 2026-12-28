@@ -383,7 +383,7 @@ impl<'w> Scan<'w> {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Nearest {
     pub among: Among,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,7 +418,7 @@ impl QueryDef for Nearest {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Count {
     pub among: Among,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -454,7 +454,7 @@ impl QueryDef for Count {
 }
 
 /// Everyone of `among` within `within` of the point `from`, or of the owner without one.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Around {
     pub among: Among,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -509,7 +509,7 @@ impl QueryDef for Around {
 }
 
 /// How many a query of several gives.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CountOf {
     pub of: Box<Expr>,
 }
@@ -577,7 +577,7 @@ pub fn around_whom(cx: &mut Lowering, from: Option<&SpotFormula>) -> Option<Box<
 /// How many there are of those a formula gives, of the goods someone offered, or of the statuses
 /// someone carries.
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CountWord {
     #[schemars(transform = ComesTo::one_of([ValueType::Actors, ValueType::Offer]).mark())]

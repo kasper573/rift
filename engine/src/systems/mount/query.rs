@@ -10,7 +10,7 @@ use crate::systems::mount;
 use crate::systems::requirement::Describers;
 
 /// Whether the character sits on a mount.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Riding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

@@ -31,7 +31,7 @@ use crate::systems::stat;
 use crate::systems::visibility::Presence;
 
 /// Hostile or friendly, until set again.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetAttitude {
     pub attitude: Attitude,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -39,7 +39,7 @@ pub struct SetAttitude {
 }
 
 /// Spawns a pack of npcs, in a ring around whom or where they appear.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpawnNpcs {
     pub npc: Fill<NpcId>,
     #[schemars(transform = SchemaMark::Count.with(true))]
@@ -57,7 +57,7 @@ pub struct SpawnNpcs {
 
 /// Whom or where spawned npcs appear around. A place in another area than the script runs in
 /// spawns nobody.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpawnNear {
     Owner,
@@ -70,7 +70,7 @@ pub enum SpawnNear {
 }
 
 /// Removes an npc that spawn_npcs made, or an object that spawn_object made.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Despawn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

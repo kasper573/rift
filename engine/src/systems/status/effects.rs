@@ -41,7 +41,7 @@ pub const WARDED: &str = "warded";
 /// Puts a status on actors, at a power and for a time; without seconds it holds until removed.
 /// A ward its target holds keeps the status off: when it took on nobody for that, the flow goes
 /// on along `warded` where that is wired.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApplyStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -62,7 +62,7 @@ pub struct ApplyStatus {
 /// Takes statuses off actors: one effect, those of some types, those of a category, or every
 /// status at all; with a count, no more than that many of each actor's, those soonest to end
 /// first.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoveStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -78,7 +78,7 @@ pub struct RemoveStatus {
 
 /// A ward held on the subject for as long as the aspect whose script this is stays active on it:
 /// no status the filter means can be put on it. What it already carries stays.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ward {
     #[serde(flatten)]
     pub statuses: StatusFilter,
@@ -91,7 +91,7 @@ pub struct Ward {
 
 /// Bans held on the subject for as long as the aspect whose script this is stays active on it:
 /// each act listed is one it cannot do of its own will.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BanActs {
     pub acts: Vec<Ban>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -100,7 +100,7 @@ pub struct BanActs {
 
 /// Exemptions held on the subject for as long as the aspect whose script this is stays active on
 /// it: each thing listed is one it is left out of.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Exempt {
     pub from: Vec<Exemption>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -110,7 +110,7 @@ pub struct Exempt {
 /// Concealment held on the subject for as long as the aspect whose script this is stays active
 /// on it: only itself, its party and those who perceive it see it, and the world it treads does
 /// not answer it. It ends at once when the subject is harmed or uses a skill.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Conceal {
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
@@ -118,7 +118,7 @@ pub struct Conceal {
 
 /// Perception held on the subject for as long as the aspect whose script this is stays active on
 /// it: it sees the concealed within a distance of it, or all of them when none is given.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Perceive {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<Meters>,
@@ -128,7 +128,7 @@ pub struct Perceive {
 
 /// A stat boost held on the subject for as long as the aspect whose script this is stays active
 /// on it: a status, a worn or carried item, a passive skill.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Boost {
     pub stat: StatKind,
     #[schemars(extend("default" = 1.0))]
@@ -147,7 +147,7 @@ pub struct Boost {
 /// A resistance held on the subject for as long as the aspect whose script this is stays active
 /// on it: blows of one damage type, or of every type when none is named, land for less by a
 /// share of them. A negative share is a weakness, and `immune` stops them whatever else is held.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Resist {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage: Option<DamageTypeId>,
@@ -161,7 +161,7 @@ pub struct Resist {
     pub next: Arrow,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ResistBy {
     Immune(Immunity),
@@ -169,7 +169,7 @@ pub enum ResistBy {
     Share(Expr),
 }
 
-#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Immunity {
     Immune,
@@ -179,7 +179,7 @@ pub enum Immunity {
 /// the blows it deals land for more by a share of them, or for less by a negative one. Those of
 /// one damage type, those of skills of one type, or all of them when neither is named; against
 /// the whole blow, or with `to: shields` only against what shields take of it.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Empower {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage: Option<DamageTypeId>,

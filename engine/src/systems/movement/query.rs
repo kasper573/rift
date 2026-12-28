@@ -19,7 +19,7 @@ use crate::systems::area::{self, ReachEnd};
 use crate::systems::requirement::Describers;
 
 /// Where an actor stands.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PositionOf {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,7 +29,7 @@ pub struct PositionOf {
 
 /// The point `by` metres from `from` in the direction of `toward`: past `toward` when that is
 /// nearer, and away from it when `by` is negative. Each is an actor or a point.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OffsetPoint {
     pub from: Box<Expr>,
@@ -39,7 +39,7 @@ pub struct OffsetPoint {
 
 /// The point `by` metres ahead of where an actor faces, the way it faces turned by `turned`:
 /// behind it when `by` is negative.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PointAhead {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,7 +53,7 @@ pub struct PointAhead {
 
 /// Whether the line of sight between two ends is clear: nothing as tall as the line stands under
 /// it. An actor's end is the top of its head, a point's the ground there.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClearLine {
     pub from: Box<Expr>,

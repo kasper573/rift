@@ -106,7 +106,7 @@ pub const HANDED_IN: &str = "handed_in";
 pub const NOT_YET: &str = "not_yet";
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OfferQuestStep {
     pub quest: QuestId,
@@ -169,7 +169,7 @@ impl StepDef for OfferQuestStep {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HandInStep {
     pub quest: QuestId,
@@ -211,7 +211,7 @@ impl StepDef for HandInStep {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinishTaskStep {
     pub task: String,

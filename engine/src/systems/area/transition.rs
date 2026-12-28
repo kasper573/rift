@@ -153,7 +153,7 @@ fn leave(
 }
 
 /// A character comes to an area they have not been in before.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct AreaDiscovered {}
 
 impl EventDef for AreaDiscovered {

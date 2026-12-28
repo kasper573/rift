@@ -12,7 +12,7 @@ use crate::systems::requirement::Describers;
 
 /// Whether the character struck someone or was struck within the time the game's claims
 /// last.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InCombat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -43,7 +43,7 @@ impl QueryDef for InCombat {
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hostile {
     #[schemars(extend("default" = {"type": "subject"}))]
     pub actor: Box<Expr>,

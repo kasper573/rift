@@ -39,7 +39,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 const HANDED_OVER: &str = "handed_over";
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskForItemsStep {
     pub title: GameText,

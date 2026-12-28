@@ -652,15 +652,15 @@ pub const ASPECTS: &[RunnerKind] = &[
 ];
 
 /// The aspect began to hold on someone.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Activated {}
 
 /// The aspect stopped holding on someone.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Deactivated {}
 
 /// Every `seconds` the aspect holds.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Interval {
     pub seconds: Seconds,
 }
@@ -670,21 +670,21 @@ pub const SHORTEST_INTERVAL: Seconds = Seconds(0.1);
 
 /// The aspect's actor took a blow that did something to it: one of the damage type named, or
 /// any.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Struck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage: Option<DamageTypeId>,
 }
 
 /// The aspect's actor dealt a blow that did something: one of the damage type named, or any.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Dealt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage: Option<DamageTypeId>,
 }
 
 /// The aspect's actor used a skill: one of those named, or any.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct SkillUsed {
     #[schemars(extend("default" = SkillSet::default()))]
     #[serde(default, skip_serializing_if = "SkillSet::is_all")]

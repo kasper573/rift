@@ -2171,7 +2171,7 @@ pub const USED_POINT: usize = 1;
 pub const USED_RANK: usize = 2;
 
 /// An item or a skill was used.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Used {}
 
 impl EventDef for Used {
@@ -2185,7 +2185,7 @@ impl EventDef for Used {
 }
 
 /// An item was picked up off the ground.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct PickedUp {}
 
 impl EventDef for PickedUp {

@@ -226,7 +226,7 @@ pub fn check_colours(
 
 /// Dresses the npc whose script this is in another look, in which it stands at its own size where the
 /// look says none.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetAppearance {
     /// The look it takes.
     pub look: LookDef,

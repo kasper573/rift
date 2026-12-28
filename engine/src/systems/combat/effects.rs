@@ -23,7 +23,7 @@ use crate::systems::status;
 use crate::systems::status::aspect::{Dealt, Struck};
 
 /// Restores health, or mana, up to its maximum.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Heal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -36,7 +36,7 @@ pub struct Heal {
     pub next: Arrow,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum HealBy {
     Full(Fully),
@@ -44,7 +44,7 @@ pub enum HealBy {
     Amount(Expr),
 }
 
-#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fully {
     Full,
@@ -53,7 +53,7 @@ pub enum Fully {
 /// Takes health as a blow, or mana, which is a blow to nobody. A blow is of the damage type `of`
 /// names, and is whose doing the flow says: an npc's own, the user's whose skill ran, or
 /// whoever put on the status whose script it is.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Damage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

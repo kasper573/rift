@@ -33,7 +33,7 @@ use crate::systems::visibility::Presence;
 
 /// Takes items, all or nothing, and pays what it gives: what has no room in the bag is sent as a
 /// message.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Items {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -50,7 +50,7 @@ pub struct Items {
 
 /// A stack of items: its item named outright or left to a variable, and as many of it as its
 /// count works out when the stack changes hands.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemStackFill {
     pub item: Fill<ItemId>,
@@ -116,7 +116,7 @@ impl Items {
 }
 
 /// Shows an actor the card of an item, as inspecting it would.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShowItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,7 +158,7 @@ impl EffectDef for ShowItem {
 }
 
 /// Puts an item on, swapping with the slot.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Equip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -171,7 +171,7 @@ pub struct Equip {
 }
 
 /// Takes an item off, from wherever it is worn.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Unequip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -184,7 +184,7 @@ pub struct Unequip {
 }
 
 /// Drops items to the ground at their feet.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DropItems {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -199,7 +199,7 @@ pub struct DropItems {
 }
 
 /// Scatters items as loot at a place or actor.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpawnGroundItems {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemStack>,
@@ -216,7 +216,7 @@ pub struct SpawnGroundItems {
 }
 
 /// Removes ground items in range.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClearGroundItems {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Spot>,
@@ -226,7 +226,7 @@ pub struct ClearGroundItems {
     pub next: Arrow,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Spot {
     Place(Place),

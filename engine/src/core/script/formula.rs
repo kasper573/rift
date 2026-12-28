@@ -11,7 +11,7 @@ use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
 use super::comes_to::{Gives, NumberFormula, ThingInput, Who, WholeFormula, YesNoFormula};
-use super::kinds::{Opened, defined_once};
+use super::kinds::{Opened, SaysAlike, defined_once};
 use super::lower::Lowering;
 use super::says::{WordForm, WordSays, binds};
 use super::vocabulary::Vocabulary;
@@ -22,7 +22,7 @@ use crate::core::content::{ContentFile, ContentId};
 const TYPE: &str = "type";
 
 /// A word of formulas, as the mechanic it asks about declares it.
-pub trait WordDef: dyn_clone::DynClone + Any + Send + Sync {
+pub trait WordDef: dyn_clone::DynClone + SaysAlike + Any + Send + Sync {
     fn lower(&self, cx: &mut Lowering) -> Expr;
 
     fn gives() -> Gives
@@ -66,7 +66,7 @@ pub trait WordDef: dyn_clone::DynClone + Any + Send + Sync {
 
 dyn_clone::clone_trait_object!(WordDef);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Formula {
     Whole(i64),
     Number(f64),
@@ -78,6 +78,12 @@ pub enum Formula {
 /// A word of any registered kind.
 #[derive(Clone)]
 pub struct Word(Box<dyn WordDef>);
+
+impl PartialEq for Word {
+    fn eq(&self, other: &Word) -> bool {
+        (*self.0).says_as(&*other.0)
+    }
+}
 
 impl Word {
     pub fn new<C: WordDef>(word: C) -> Word {
@@ -301,6 +307,16 @@ pub enum Named<Row> {
     Formula(Formula),
 }
 
+impl<Row> PartialEq for Named<Row> {
+    fn eq(&self, other: &Named<Row>) -> bool {
+        match (self, other) {
+            (Named::Thing(one), Named::Thing(other)) => one == other,
+            (Named::Formula(one), Named::Formula(other)) => one == other,
+            _ => false,
+        }
+    }
+}
+
 impl<Row> From<Formula> for Named<Row> {
     fn from(formula: Formula) -> Named<Row> {
         Named::Formula(formula)
@@ -439,7 +455,7 @@ pub(super) fn words(vocabulary: &mut Vocabulary) {
         .word::<Divide>("/", pair(binds::MULTIPLIED, "Divided by"));
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Each {}
 
@@ -454,7 +470,7 @@ impl WordDef for Each {
 }
 
 /// Asks `value` of someone else than the owner of the script.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct About {
     who: Who,
@@ -481,7 +497,7 @@ impl WordDef for About {
 }
 
 /// What a node before the one it stands in hands on, by the name the node reads it by.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ValueWord {
     value: String,
@@ -498,7 +514,7 @@ impl WordDef for ValueWord {
 }
 
 /// Whether what a node before the one it stands in hands on can be said to be `is`.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IsWord {
     value: String,
@@ -538,7 +554,7 @@ pub enum UnableReason {
 }
 
 /// A whole number from `a` to `b`, each as likely.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RandomWord {
     a: Box<WholeFormula>,
@@ -567,7 +583,7 @@ impl WordDef for RandomWord {
 /// Words that work one thing out of `of`.
 macro_rules! of_words {
     ($($word:ident of $of:ty, gives $gives:ident: |$cx:ident, $held:ident| $lowered:expr;)*) => {$(
-        #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+        #[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct $word {
             of: $of,
@@ -602,7 +618,7 @@ const HOLDS: Gives = Gives::Always(ValueType::Boolean);
 /// Words that compare `a` and `b`, or work a number out of them.
 macro_rules! pair_words {
     ($($word:ident of $of:ty, as $expr:ident, gives $gives:expr;)*) => {$(
-        #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+        #[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct $word {
             a: Box<$of>,
@@ -663,7 +679,7 @@ macro_rules! asking_words {
         $(shared $shared:literal)?
         => |$held:ident, $cx:ident, $of:ident| $asks:expr;)*) => {$(
         #[serde_with::skip_serializing_none]
-        #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
+        #[derive(schemars::JsonSchema, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct $word {
             $(pub $field: $ty,)*
@@ -700,7 +716,7 @@ macro_rules! plain_words {
         $(shared $shared:literal)?
         => |$held:ident, $cx:ident| $asks:expr;)*) => {$(
         #[serde_with::skip_serializing_none]
-        #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
+        #[derive(schemars::JsonSchema, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct $word {
             $(pub $field: $ty,)*
@@ -730,7 +746,7 @@ macro_rules! plain_words {
 /// Declares the words that name the one a script belongs to, each for its kinds of owner.
 macro_rules! owner_words {
     ($($word:ident for [$($owner:path),+];)*) => {$(
-        #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
+        #[derive(schemars::JsonSchema, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct $word {}
 

@@ -548,7 +548,7 @@ pub fn mastery_fault(content: &Content, key: &RecipeKey) -> Result<(), ScriptFau
 
 /// Has a character master a recipe for good: one that requires mastery, which they then make
 /// wherever its book is opened.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MasterRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -594,7 +594,7 @@ impl EffectDef for MasterRecipe {
 /// Opens a crafting prompt until it closes: an item prompt whose slots are matched against the
 /// recipes of `from`, crafting what they make as often as its player likes, each craft in the time
 /// its recipe takes. Its window lists every recipe it makes.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenCrafting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -1189,7 +1189,7 @@ pub struct Crafts(pub RecipeBookId);
 impl ReachDef for Crafts {}
 
 /// A player crafted what the recipe book makes, optionally only the item `item`.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct ItemCrafted {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,

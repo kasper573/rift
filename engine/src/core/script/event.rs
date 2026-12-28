@@ -4,14 +4,14 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::kinds::registered_node;
+use super::kinds::{SaysAlike, registered_node};
 use super::vocabulary::Vocabulary;
 use super::{RunnerKind, ScriptFault, ValueType};
 
 /// A cause that starts a flow: what happened, as the mechanic that raises it declares it. A
 /// script answers it with an `on` node holding one, whose fields say which of its kind it
 /// answers.
-pub trait EventDef: dyn_clone::DynClone + Any + Send + Sync {
+pub trait EventDef: dyn_clone::DynClone + SaysAlike + Any + Send + Sync {
     /// The kinds of owner the event is raised for.
     fn owners(&self) -> &'static [RunnerKind];
 
@@ -86,7 +86,7 @@ impl fmt::Debug for EventKind {
 }
 
 /// A script calling another starts the callee at its `run` event.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {}
 

@@ -22,7 +22,7 @@ use crate::systems::{WorldArea, messages};
 /// It stands as a thing of the area does, running its scripts, until a script despawns it, its
 /// time is up or nobody is anywhere near it any more. It keeps no ground, so whoever walks there
 /// walks through it, and it is not saved: a server that restarts starts without it.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpawnObject {
     /// The prop that stands there.
     pub prop: PropId,

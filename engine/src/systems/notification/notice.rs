@@ -23,7 +23,7 @@ use crate::systems::npc::{NPC_RUNNER, Npc, NpcDef, NpcId};
 const MOST_WORDS: usize = 30;
 
 /// What appears on a player's screen without being asked for.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Notice {
     /// What it says, in at most 30 words, a value counting as one.
@@ -39,7 +39,7 @@ pub struct Notice {
 }
 
 /// How a notice a script sends is drawn; the game itself raises others.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum NoticeLook {
     /// Told by nobody, under a heading.
@@ -244,7 +244,7 @@ fn check_speaker(cx: &Compiler, by: Option<NpcId>) -> Result<(), ScriptFault> {
 }
 
 /// Shows a notice.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notify {
     /// Who is shown it: the characters this names, one or several. Defaults to the subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]

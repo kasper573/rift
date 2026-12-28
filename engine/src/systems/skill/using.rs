@@ -89,7 +89,7 @@ pub enum SkillUseWay {
 }
 
 /// A script uses a skill as a player would: aimed, checked, walked into range and performed.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UseSkill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

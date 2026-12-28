@@ -55,7 +55,7 @@ plain_steps! {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WhenHarvested {
     #[schemars(transform = SchemaMark::Blank.with("anything"))]

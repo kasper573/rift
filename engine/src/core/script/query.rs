@@ -1,10 +1,10 @@
 use std::any::Any;
 
-use super::kinds::registered_node;
+use super::kinds::{SaysAlike, registered_node};
 use super::{Compiler, Eval, ScriptFault, ValueType};
 
 /// A question a script asks of the game, as the mechanic it is about declares it.
-pub trait QueryDef: dyn_clone::DynClone + Any + Send + Sync {
+pub trait QueryDef: dyn_clone::DynClone + SaysAlike + Any + Send + Sync {
     /// What the query yields, when its own kind says.
     fn static_type(&self) -> Option<ValueType>;
 

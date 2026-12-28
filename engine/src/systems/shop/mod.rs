@@ -311,7 +311,7 @@ impl BoughtSort {
 }
 
 /// Opens the shop until it closes.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenShop {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -1106,14 +1106,14 @@ const TRADE_FIELDS: &[(&str, ValueType)] =
     &[("item", ValueType::Integer), ("count", ValueType::Integer)];
 
 /// A player bought from the shop, optionally only the item `item`.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Bought {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,
 }
 
 /// A player sold to the shop, optionally only the item `item`.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Sold {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,
@@ -1121,7 +1121,7 @@ pub struct Sold {
 
 /// A player was turned away from a ware, optionally only the item `item`: they could not pay for
 /// it, or may not have it.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Turned {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,

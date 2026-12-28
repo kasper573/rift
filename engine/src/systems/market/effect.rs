@@ -10,7 +10,7 @@ use crate::systems::aim as effects;
 
 /// Opens the market for a player, in a window of its own: the script goes on at once. A market
 /// opened by a thing in the world closes as the player walks out of its reach.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenMarket {
     #[serde(default, skip_serializing_if = "Option::is_none")]

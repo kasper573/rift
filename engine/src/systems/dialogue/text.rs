@@ -22,7 +22,7 @@ use crate::systems::messages::{ArgumentKindOf, Phrase, Rich, Text};
 /// Words something says. Every `{name}` in them stands for a value said as text: as a file writes
 /// them, what is kept or given under that name where they are said, and once the step that says
 /// them is lowered, the value that name was lowered to.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct ScriptText {
     text: Phrase,
     values: BTreeMap<String, Expr>,

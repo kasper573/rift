@@ -35,7 +35,7 @@ pub fn register(app: &mut App) {
 
 /// Opens the subject's look for change in the model editor, until the window closes or a change
 /// is given.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenLookChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

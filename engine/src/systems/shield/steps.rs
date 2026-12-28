@@ -34,7 +34,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StripShieldStep {
     #[schemars(transform = SchemaMark::Share.with(true))]
@@ -65,7 +65,7 @@ impl StepDef for StripShieldStep {
 }
 
 #[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShieldRow {
     #[schemars(transform = SchemaMark::Lacked.with("an amount"))]

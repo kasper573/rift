@@ -204,7 +204,7 @@ impl VarValue {
     }
 }
 
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Fill<T> {
     Var { var: String },

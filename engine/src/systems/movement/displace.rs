@@ -78,7 +78,7 @@ pub const BLOCKED: &str = "blocked";
 const MOVED: (&str, ValueType) = ("moved", ValueType::Actor);
 
 /// Takes actors somewhere without their walking there.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Displace {
     /// Who moves: the subject, unless it says otherwise.

@@ -268,7 +268,7 @@ pub fn notice(channel: ChatChannel, text: &str) -> TerminalLine {
 }
 
 /// A chat line and a speech bubble from the owner.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Say {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<ScriptText>,
@@ -513,7 +513,7 @@ pub struct Says;
 impl ReachDef for Says {}
 
 /// A player said one of the `words` or phrases within `within` of the script's owner.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 pub struct Heard {
     pub words: Vec<String>,
     pub within: Meters,

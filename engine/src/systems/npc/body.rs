@@ -579,7 +579,7 @@ fn destination(
 
 /// Walks to a random spot within `leash` of the npc's home, the npc's own leash when none is
 /// given, or wherever it roams.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Wander {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leash: Option<Expr>,
@@ -590,7 +590,7 @@ pub struct Wander {
 }
 
 /// Walks to a place, an object or an actor.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WalkTo {
     pub to: WalkTarget,
     #[schemars(extend("default" = 1.0))]
@@ -608,7 +608,7 @@ pub struct WalkTo {
     pub interrupted: Arrow,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WalkTarget {
     #[schemars(title = "A place")]
@@ -620,7 +620,7 @@ pub enum WalkTarget {
 }
 
 /// Chases and swings at a target.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Attack {
     #[schemars(extend("default" = {"type": "subject"}))]
     pub target: Expr,
@@ -639,7 +639,7 @@ pub struct Attack {
 
 /// Turns an actor toward a place, an actor or a point: the owner when it is an actor such as an
 /// npc, else the subject, unless `who` names someone.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FaceToward {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("examples" = [{"type": "subject"}]))]
@@ -649,7 +649,7 @@ pub struct FaceToward {
     pub next: Arrow,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum FaceTarget {
     #[schemars(title = "A place")]

@@ -360,7 +360,7 @@ pub fn close(world: &mut World, flow: FlowKey, subject: Entity, ending: BoxEndin
 }
 
 /// A line said to whoever has something open with the one who says it, beside what is open.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Aside {
     pub line: ScriptLine,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
