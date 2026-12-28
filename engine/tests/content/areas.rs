@@ -681,7 +681,7 @@ fn ground_reads_in_blocks_and_its_coarser_levels_follow_its_edits_each_tile_vers
     assert_ne!(edited.version(east), read[1], "the tile set");
 
     assert_eq!(
-        edited.block_at(0, (-1, -1), 3, 3),
+        edited.whole(testkit::off()).block_at(0, (-1, -1), 3, 3),
         [
             [pixel(0, 0), pixel(0, 0), pixel(1, 0)],
             [pixel(0, 0), pixel(0, 0), pixel(1, 0)],
@@ -691,11 +691,14 @@ fn ground_reads_in_blocks_and_its_coarser_levels_follow_its_edits_each_tile_vers
         "from before the start, the nearest past the edge"
     );
     assert_eq!(
-        edited.block_at(0, (1023, 10), 3, 1),
+        edited.whole(testkit::off()).block_at(0, (1023, 10), 3, 1),
         [pixel(1023, 10); 3],
         "past the far edge"
     );
-    assert_eq!(edited.block_at(0, (595, 4), 3, 1), [pixel(595, 4), 9, 9]);
+    assert_eq!(
+        edited.whole(testkit::off()).block_at(0, (595, 4), 3, 1),
+        [pixel(595, 4), 9, 9]
+    );
     assert_eq!(
         edited.whole(testkit::off()).value_at(1, 298, 2),
         9,
@@ -1078,7 +1081,7 @@ fn ground_set_at_a_coarse_level_makes_the_finer_levels_under_it_but_where_they_s
         let mut ground = Heightfield::new(size, relief);
         ground.set_sample((first.0 << 4) + 37, (first.1 << 4) + 51, Meters(-7.0));
         for level in 0..=8 {
-            ground.block_at(
+            ground.whole(testkit::off()).block_at(
                 level,
                 (
                     i64::from(first.0 << 4 >> level),
@@ -1104,7 +1107,9 @@ fn ground_set_at_a_coarse_level_makes_the_finer_levels_under_it_but_where_they_s
         let read = |ground: &Heightfield| {
             let from = |at: u32| i64::from(at << 4 >> level) - 2;
             let wide = (side << 4 >> level) + 4;
-            ground.block_at(level, (from(first.0), from(first.1)), wide, wide)
+            ground
+                .whole(testkit::off())
+                .block_at(level, (from(first.0), from(first.1)), wide, wide)
         };
         assert_eq!(
             read(&at_once),
@@ -1155,7 +1160,9 @@ fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
         read(&from_above),
         "read at once, or after the levels above it were read"
     );
-    let block = ground().block_at(0, (250, 250), 12, 12);
+    let block = ground()
+        .whole(testkit::off())
+        .block_at(0, (250, 250), 12, 12);
     let one_by_one: Vec<GroundHeight> = (250..262)
         .flat_map(|row| (250..262).map(move |column| (column, row)))
         .map(|(column, row)| straight.whole(testkit::off()).value_at(0, column, row))
@@ -1192,6 +1199,7 @@ fn ground_made_on_a_steep_slope_is_carved_into_gullies_down_it_and_flat_ground_i
     let sample = TileKey::spacing(0).0;
     let line = |ground: &Heightfield, first: (i64, i64), columns: u32, rows: u32| -> Vec<f64> {
         ground
+            .whole(testkit::off())
             .block_at(0, first, columns, rows)
             .iter()
             .enumerate()
@@ -1269,8 +1277,12 @@ fn a_river_laid_on_a_coarse_level_wanders_through_the_levels_made_under_it_and_k
     let sample = TileKey::spacing(0).0;
     let (columns, rows) = (6000, 256);
     let first = (4000, (bed / sample) as i64 - i64::from(rows / 2));
-    let heights = ground.block_at(0, first, columns, rows);
-    let levels = liquid.block_at(0, first, columns, rows);
+    let heights = ground
+        .whole(testkit::off())
+        .block_at(0, first, columns, rows);
+    let levels = liquid
+        .whole(testkit::off())
+        .block_at(0, first, columns, rows);
     let courses: Vec<(f64, f64)> = (0..columns as usize)
         .map(|column| {
             let wet: Vec<f64> = (0..rows as usize)
@@ -1334,7 +1346,10 @@ fn liquid_said_at_a_fine_level_stands_only_where_it_is_said() {
     );
 
     let (first, side) = (middle - 4 * reach, 8 * reach + 1);
-    let levels = liquid.block_at(0, (i64::from(first), i64::from(first)), side, side);
+    let levels =
+        liquid
+            .whole(testkit::off())
+            .block_at(0, (i64::from(first), i64::from(first)), side, side);
     let in_pond = |at: u32| at.abs_diff(middle) <= reach;
     let (mut wet_in, mut wet_out) = (0, 0);
     for (index, level) in levels.iter().enumerate() {
@@ -1573,8 +1588,12 @@ fn a_gentle_shore_made_finer_on_rough_ground_wanders_and_leaves_islets() {
         let step = TileKey::spacing(level).0;
         let (across, down) = (600u32, 1000u32);
         let first = (((shore - 600.0) / step) as i64, (4000.0 / step) as i64);
-        let ground = heights.block_at(level, first, across, down);
-        let surface = liquid.block_at(level, first, across, down);
+        let ground = heights
+            .whole(testkit::off())
+            .block_at(level, first, across, down);
+        let surface = liquid
+            .whole(testkit::off())
+            .block_at(level, first, across, down);
         let wet: Vec<bool> = ground
             .iter()
             .zip(&surface)
@@ -2814,8 +2833,11 @@ fn tells_beside<T: GroundValue>(
     const ROUND: u32 = 200;
     let (left, upper) = (first.0 - ROUND, first.1 - ROUND);
     let across = side + 2 * ROUND;
-    let read =
-        |ground: &GroundGrid<T>| ground.block((i64::from(left), i64::from(upper)), across, across);
+    let read = |ground: &GroundGrid<T>| {
+        ground
+            .whole(testkit::off())
+            .block((i64::from(left), i64::from(upper)), across, across)
+    };
     let (before, after) = (read(was), read(now));
     let otherwise: Vec<(u32, u32)> = (0..across * across)
         .filter(|&at| before[at as usize] != after[at as usize])

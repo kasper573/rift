@@ -445,26 +445,28 @@ pub(super) fn snapped_delta(from: Pos<Meters>, to: Pos<Meters>, fine: bool) -> (
 }
 
 pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy: f64) {
-    let moved = selected_nodes(editor, frame);
-    if moved.is_empty() {
-        return;
-    }
-    let (reader, names) = (frame.reader.clone(), frame.names.clone());
-    let Some(moved) = frame.all_in_files(editor, &moved) else {
-        return;
-    };
-    nodes::change_scene(editor, &frame.bundle, |scene| {
-        for node in &moved {
-            scene.module_mut(node)?.shift(dx, dy);
-        }
-        let what = shapes::nodes_label(scene, &moved, reader.as_ref(), names.as_ref())?;
-        Some(format!("{what} moved"))
+    frame.once_selected(editor, move |editor, frame| {
+        let moved = selected_nodes(editor, frame);
+        let Some(moved) = frame
+            .filed(editor, &moved)
+            .filter(|moved| !moved.is_empty())
+        else {
+            return;
+        };
+        let (reader, names) = (frame.reader.as_ref(), frame.names.as_ref());
+        nodes::change_scene(editor, &frame.bundle, |scene| {
+            for node in &moved {
+                scene.module_mut(node)?.shift(dx, dy);
+            }
+            let what = shapes::nodes_label(scene, &moved, reader, names)?;
+            Some(format!("{what} moved"))
+        });
     });
 }
 
 pub(crate) fn copy_selection(editor: &mut Editor, frame: &AreaSnapshot) {
-    let ids = frame.selected_in_order(editor);
-    frame.once_told(editor, move |editor, frame| {
+    frame.once_selected(editor, |editor, frame| {
+        let ids = frame.selected_in_order(editor);
         scene_tree::copy_rows(editor, frame, &ids);
     });
 }
@@ -524,15 +526,15 @@ pub(super) fn pasted(editor: &mut Editor, clip: &SceneClip) -> Option<Vec<SceneN
 }
 
 pub(crate) fn duplicate_selection(editor: &mut Editor, frame: &AreaSnapshot) {
-    let ids = frame.selected_in_order(editor);
-    frame.once_told(editor, move |editor, frame| {
+    frame.once_selected(editor, |editor, frame| {
+        let ids = frame.selected_in_order(editor);
         scene_tree::duplicate_rows(editor, frame, &ids);
     });
 }
 
 pub(crate) fn delete_selection(editor: &mut Editor, frame: &AreaSnapshot) {
-    let ids = frame.selected_in_order(editor);
-    frame.once_told(editor, move |editor, frame| {
+    frame.once_selected(editor, |editor, frame| {
+        let ids = frame.selected_in_order(editor);
         scene_tree::delete_rows(editor, frame, &ids);
     });
 }

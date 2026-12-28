@@ -5,7 +5,7 @@ use ui::card::{
     DividerLook, HaloLook, LabelLineLook, NameBandLook, PaperLook,
 };
 use ui::controls::{RowHover, RowLook};
-use ui::face::{self, Face};
+use ui::face::{self, Face, TextRole};
 use ui::float::CoverPenalty;
 use ui::glyph::{CardKind, Icon, Mark, Weight};
 use ui::input::InputField;
@@ -33,6 +33,34 @@ fn pass(ctx: &Context, add: impl FnOnce(&mut egui::Ui)) {
         }
     });
     output.textures_delta.clear();
+}
+
+/// A page that first shows once the letters are drawn ahead shows its text without any being drawn
+/// for it, whichever of the interface's fonts it is written in.
+#[test]
+fn a_page_shown_after_its_letters_are_drawn_ahead_draws_none() {
+    let ctx = context();
+    let drawn = |ctx: &Context| ctx.fonts(|fonts| fonts.image());
+    pass(&ctx, |_| {});
+    let mut before = drawn(&ctx);
+    loop {
+        for _ in 0..100 {
+            pass(&ctx, |ui| ui::letters::draw_ahead(ui.ctx()));
+        }
+        let now = drawn(&ctx);
+        if now == before {
+            break;
+        }
+        before = now;
+    }
+    pass(&ctx, |ui| {
+        for role in TextRole::VARIANTS {
+            ui.label(role.rich(
+                "The quick brown fox (12) finds 34.5% of the lazy dogs off the raffled fjords",
+            ));
+        }
+    });
+    assert!(drawn(&ctx) == before, "the page drew letters of its own");
 }
 
 #[test]

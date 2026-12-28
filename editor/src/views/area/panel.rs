@@ -110,10 +110,13 @@ fn footer(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnaps
 
 /// Groups what is selected in a view, with the caret in the new group's name.
 pub(super) fn group_selected(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot) {
-    let ids = snapshot.selected_in_order(editor);
-    if !ids.is_empty() {
-        act(editor, view_key, snapshot, SceneAction::Group(ids));
-    }
+    let view_key = view_key.to_owned();
+    snapshot.once_selected(editor, move |editor, snapshot| {
+        let ids = snapshot.selected_in_order(editor);
+        if !ids.is_empty() {
+            act(editor, &view_key, snapshot, SceneAction::Group(ids));
+        }
+    });
 }
 
 fn filter_row(editor: &mut Editor, ui: &mut Ui, view_key: &str) {

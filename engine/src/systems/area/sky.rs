@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{DayCycle, PLACED_RUNNERS, TimeOfDay, TimeOfDayName, Weather};
 use crate::core::content::{
-    BuiltOfRows, Content, ContentProblem, Loading, SchemaMark, nearest, pieces_of,
+    BuiltOfRows, Content, ContentProblem, GameFact, Loading, SchemaMark, nearest, pieces_of,
 };
 use crate::core::script::condition::{self, unshared_read};
 use crate::core::script::{
@@ -107,8 +107,8 @@ impl SkyCondition {
                 let expected = format!("a yes or no, or a share from 0 to 1, not {}", given.said());
                 ScriptFault::new("wrong type", expected)
             })?;
-        let answer = Compiler::standalone(content).expr(&tree, want)?;
-        Ok(SkyAnswer(Arc::new(answer)))
+        let eval = Compiler::standalone(content).expr(&tree, want)?;
+        Ok(SkyAnswer(Arc::new(CompiledSky { tree, eval })))
     }
 }
 
@@ -163,13 +163,20 @@ pub struct SkyTable {
     unanswered: OrdMap<Arc<str>, SkyCondition>,
 }
 
-/// What answers a sky condition. What it does no comparison can tell, so one compiled again is another.
+/// What answers a sky condition.
 #[derive(Clone)]
-pub struct SkyAnswer(Arc<Eval>);
+pub struct SkyAnswer(Arc<CompiledSky>);
+
+struct CompiledSky {
+    tree: Expr,
+    eval: Eval,
+}
 
 impl PartialEq for SkyAnswer {
+    // The tree alone decides the answer: the sky's queries hold on to nothing of the content but the
+    // names in it, and read the rest from the world as they are asked.
     fn eq(&self, other: &SkyAnswer) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        self.0.tree == other.0.tree
     }
 }
 
@@ -394,16 +401,10 @@ pub fn time_share(world: &World, time: &TimeOfDayName) -> f32 {
 /// `time` when it is one of the game's times of day, for a query to hold on to; any time where the
 /// game's settings didn't load.
 pub fn known_time(content: &Content, time: &TimeOfDayName) -> Result<TimeOfDayName, ScriptFault> {
-    let Some(settings) = content.try_built::<GameSettings>() else {
+    let TimesOfDay(Some(names)) = content.fact() else {
         return Ok(time.clone());
     };
-    let names: Vec<&String> = settings
-        .daylight
-        .as_ref()
-        .into_iter()
-        .flat_map(|cycle| &cycle.times)
-        .map(|time| &time.name.0)
-        .collect();
+    let names: Vec<&String> = names.iter().map(|name| &name.0).collect();
     if names.contains(&&time.0) {
         return Ok(time.clone());
     }
@@ -415,6 +416,20 @@ pub fn known_time(content: &Content, time: &TimeOfDayName) -> Result<TimeOfDayNa
     ))
 }
 
+/// What the game calls its times of day: nothing where its settings didn't load.
+#[derive(Clone, PartialEq)]
+struct TimesOfDay(Option<Vec<TimeOfDayName>>);
+
+impl GameFact for TimesOfDay {
+    fn of(content: &Content) -> TimesOfDay {
+        let settings = content.try_built::<GameSettings>();
+        TimesOfDay(settings.map(|settings| {
+            let times = settings.daylight.iter().flat_map(|cycle| &cycle.times);
+            times.map(|time| time.name.clone()).collect()
+        }))
+    }
+}
+
 fn daylight(world: &World) -> Option<&DayCycle> {
     world
         .resource::<Content>()
@@ -424,7 +439,7 @@ fn daylight(world: &World) -> Option<&DayCycle> {
 }
 
 fn share_of(answer: &SkyAnswer, world: &World) -> f32 {
-    match (answer.0)(world, &FlowCx::nobody()) {
+    match (answer.0.eval)(world, &FlowCx::nobody()) {
         Value::Bool(holds) => f32::from(u8::from(holds)),
         Value::Num(share) => share.clamp(0.0, 1.0) as f32,
         _ => 0.0,

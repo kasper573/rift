@@ -1,7 +1,7 @@
 use std::io::{self, Cursor};
 
 use bevy::asset::io::Reader;
-use bevy::asset::{AssetLoader, LoadContext, RenderAssetUsages};
+use bevy::asset::{AssetLoader, AssetPath, AssetServer, LoadContext, RenderAssetUsages};
 use bevy::image::{Image, ImageLoaderSettings};
 use bevy::reflect::TypePath;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -33,6 +33,27 @@ impl AssetLoader for PngLoader {
     fn extensions(&self) -> &[&str] {
         AssetKind::Image.extensions()
     }
+}
+
+/// The picture at `path` among the game's assets, in sRGB, read and decoded here: for work off the
+/// frame that makes something else of it, which as an asset would first be copied out on the frame.
+pub async fn read_image(assets: &AssetServer, path: &str) -> Result<Image, String> {
+    let path = AssetPath::parse(path);
+    let unread = |problem: &dyn std::fmt::Display| format!("{path} did not read: {problem}");
+    let source = assets
+        .get_source(path.source())
+        .map_err(|problem| unread(&problem))?;
+    let mut reader = source
+        .reader()
+        .read(path.path())
+        .await
+        .map_err(|problem| unread(&problem))?;
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|problem| unread(&problem))?;
+    decode_png(&bytes, true, RenderAssetUsages::MAIN_WORLD).map_err(|problem| unread(&problem))
 }
 
 /// A PNG's pixels as an image of RGBA bytes, in sRGB when `srgb` and in linear light otherwise.

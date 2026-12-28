@@ -55,8 +55,9 @@ use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentFolder, ContentId, ContentProblem,
     FieldsFile, FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, LoadWarnings,
-    MISSING_FILE, MadeBefore, NEEDED, ReadSoFar, SETTINGS, SETTINGS_FILE, SpareDefault, Unreadable,
-    Weight, WholeRow, WrittenFiles, fields_file, identified, parent_of, table_of,
+    MISSING_FILE, MadeBefore, NEEDED, RULES_FILE, ReadSoFar, RuleLists, RuleRows, SETTINGS,
+    SETTINGS_FILE, SpareDefault, Unreadable, Weight, WholeRow, WrittenFiles, fields_file,
+    identified, parent_of, table_of,
 };
 use engine::core::content::{gltf, media};
 use engine::core::jobs::Handoff;
@@ -221,6 +222,52 @@ impl ContentEdit {
         update(&mut json)?;
         self.write_fields(files, file, &json);
         Some(())
+    }
+
+    /// Has `update` change the rows of `table` that `file` lists, the rules or a file that keeps a
+    /// list of them: nothing where it gives none.
+    pub(crate) fn update_rows(
+        &mut self,
+        files: &ProjectFiles,
+        file: &str,
+        table: &str,
+        update: impl FnOnce(&mut RuleRows) -> Option<()>,
+    ) -> Option<()> {
+        if file == RULES_FILE {
+            return self.update_rules(files, |rules| rules.change(table, update));
+        }
+        self.update_json(files, file, |lists| {
+            let lists = lists.as_object_mut()?;
+            let list = lists.get(table).cloned();
+            let mut rows =
+                RuleRows::of_json(list.unwrap_or_else(|| serde_json::Value::Array(Vec::new())))?;
+            update(&mut rows)?;
+            lists.insert(table.to_owned(), rows.to_json());
+            Some(())
+        })
+    }
+
+    /// Has `update` change the game's rules: nothing where it gives none, or where their file
+    /// doesn't read.
+    pub(crate) fn update_rules(
+        &mut self,
+        files: &ProjectFiles,
+        update: impl FnOnce(&mut RuleLists) -> Option<()>,
+    ) -> Option<()> {
+        let mut rules = (*self.pending_rules(files)?).clone();
+        update(&mut rules)?;
+        self.write(RULES_FILE, FileBytes::of_rules(Arc::new(rules)));
+        Some(())
+    }
+
+    /// The game's rules once this edit is applied, where their file reads.
+    fn pending_rules(&self, files: &ProjectFiles) -> Option<Arc<RuleLists>> {
+        let written = self.changes.iter().find(|change| change.file == RULES_FILE);
+        let rules = match written {
+            Some(change) => change.bytes.as_ref()?.rules().clone(),
+            None => files.rules(),
+        };
+        rules.reads().then_some(rules)
     }
 
     /// Changes the value at `pointer` in the content file `file` as a `T`, its ids among
@@ -1498,6 +1545,10 @@ impl Project {
             .into_iter()
             .filter(
                 |change| match (&change.bytes, self.files.get(&change.file)) {
+                    (Some(new), Some(_)) if change.file == RULES_FILE && new.made().is_none() => {
+                        let held = self.files.rules();
+                        !held.laid_out() || !new.rules().alike(&held)
+                    }
                     // What is only made once it is read is written because it changed.
                     (Some(new), Some(old)) => new.made().is_none() || new[..] != old[..],
                     (None, None) => false,
@@ -1605,6 +1656,11 @@ impl Project {
         }
         left.become_those(&self.files.with(changes));
         for change in changes.iter_mut().filter(|change| laid(change)) {
+            if change.file == RULES_FILE {
+                let written = left.reader.rules_as_written().map(Arc::new);
+                change.bytes = written.map(FileBytes::of_rules).or(change.bytes.take());
+                continue;
+            }
             match left.reader.as_written(&change.file) {
                 Some(FieldsFile::Holds(bytes)) => change.bytes = Some(FileBytes::from(bytes)),
                 Some(FieldsFile::Gone) => change.bytes = None,
@@ -2223,6 +2279,7 @@ impl Project {
         self.loading = Some(ChannelInbox::new(receiver));
         CHECKING.thread(&self.work, move |off| {
             let load = || {
+                reader.read_rules_ahead();
                 let reader = read_on((&reader, &were), &files);
                 let before = MadeBefore {
                     loaded,
@@ -3042,6 +3099,10 @@ fn checks_within(
     }
     let mut decoded = 0;
     for file in &read {
+        if file == RULES_FILE {
+            decoded += reader.rules_to_read();
+            continue;
+        }
         match files.decoded_size(file) {
             DecodedSize::Known(size) => decoded += size,
             DecodedSize::NotMade if touched.contains(file) => return false,
@@ -3121,11 +3182,10 @@ impl DiskReading {
             files,
             change,
         } = self;
-        let mut changes = Vec::new();
-        let mut look = |path: String, now: Option<OnDisk>, told: bool| {
+        let look = |path: String, now: Option<OnDisk>, may_look_alike: bool| {
             let otherwise = files.looks_otherwise(&path, now);
-            if !otherwise && !told {
-                return;
+            if !otherwise && !may_look_alike {
+                return None;
             }
             let alike = holds_alike(&root, &files, &path);
             let now = match now {
@@ -3137,16 +3197,16 @@ impl DiskReading {
                 now => now,
             };
             let holds = matches!(now, Some(OnDisk::File(_)));
-            if otherwise || (holds && !alike) {
-                changes.push(DiskChange { path, now, alike });
-            }
+            (otherwise || (holds && !alike)).then_some(DiskChange { path, now, alike })
         };
-        match change {
+        let changes = match change {
             FolderChange::Files(paths) => {
-                for path in held_by(&root, &files, paths) {
+                let paths = held_by(&root, &files, paths).into_iter();
+                let looked = paths.filter_map(|path| {
                     let now = OnDisk::at(&root.join(&path));
-                    look(path, now, true);
-                }
+                    look(path, now, true)
+                });
+                looked.collect()
             }
             FolderChange::Unknown => {
                 progress.doing("Listing the folder's files", None);
@@ -3156,12 +3216,22 @@ impl DiskReading {
                         .unwrap_or_default();
                 let mut all: BTreeSet<String> = listed.keys().cloned().collect();
                 all.extend(files.on_disk_under("").cloned());
-                for path in all {
+                let all: Vec<String> = all.into_iter().collect();
+                progress.doing("Reading the folder's files", Some(all.len()));
+                let looked = all.into_par_iter().filter_map(|path| {
                     let now = listed.get(&path).copied();
-                    look(path, now, false);
-                }
+                    // What was never read can't be held as it was.
+                    let was_read = match files.on_disk(&path) {
+                        Some(OnDisk::File(was)) => files.known_hash(&path, was).is_some(),
+                        _ => false,
+                    };
+                    let looked = look(path, now, was_read);
+                    progress.one_more();
+                    looked
+                });
+                looked.collect()
             }
-        }
+        };
         DiskRead { changes }
     }
 }

@@ -599,9 +599,7 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     let ink = super::overlays::module_color(AreaModuleKind::Place);
     for bank in &lying {
         let laid = area.fogs().find(|laid| laid.bank == **bank);
-        let lie = laid.and_then(|laid| {
-            laid.lie(&area.heights, &area.liquid, (&editor.work, Handoff::AsDone))
-        });
+        let lie = laid.and_then(|laid| laid.lie((&editor.work, Handoff::AsDone)));
         let Some(lie) = lie else {
             painter.ctx().request_repaint();
             continue;
@@ -803,19 +801,22 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     {
         super::select::open(editor, view_key, frame, node, None);
     }
-    if pressed(EditorKey::Delete)
-        && !super::handles::remove_point(editor, view_key, frame)
-        && !super::automatic::delete(editor, view_key, frame)
-        && !super::taken_out::picked(editor, view_key, frame)
-        && !super::copy_card::leave_picked_out(editor, view_key, frame)
-        && !super::handles::remove_piece(editor, frame)
-    {
-        match super::area_select::open_slot_of(editor, &frame.bundle) {
-            Some(slot) if editor.selection.parts.is_empty() => {
-                super::area_select::remove_slot(editor, &frame.bundle, slot);
-            }
-            _ => delete_selection(editor, frame),
-        }
+    if pressed(EditorKey::Delete) {
+        delete(editor, view_key, frame, |editor, view_key, frame| {
+            let slot = super::area_select::open_slot_of(editor, &frame.bundle);
+            super::handles::remove_point(editor, view_key, frame)
+                || super::automatic::delete(editor, view_key, frame)
+                || super::taken_out::picked(editor, view_key, frame)
+                || super::copy_card::leave_picked_out(editor, view_key, frame)
+                || super::handles::remove_piece(editor, frame)
+                || slot.is_some_and(|slot| {
+                    let is_alone = editor.selection.parts.is_empty();
+                    if is_alone {
+                        super::area_select::remove_slot(editor, &frame.bundle, slot);
+                    }
+                    is_alone
+                })
+        });
     }
     if pressed(EditorKey::NextHandle) {
         super::handles::step(editor, view_key, frame, !input.modifiers.shift);
@@ -824,9 +825,12 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     let cut = pressed(EditorKey::Cut) || event(|event| matches!(event, egui::Event::Cut));
     if cut || pressed(EditorKey::Copy) || event(|event| matches!(event, egui::Event::Copy)) {
         copy_selection(editor, frame);
-        if let Some(clip) = editor.clipboard.as_ref().and_then(Clipboard::scene) {
-            ui.ctx().copy_text(clip.nodes.text());
-        }
+        let ctx = ui.ctx().clone();
+        frame.once_told(editor, move |editor, _| {
+            if let Some(clip) = editor.clipboard.as_ref().and_then(Clipboard::scene) {
+                ctx.copy_text(clip.nodes.text());
+            }
+        });
         if cut {
             delete_selection(editor, frame);
         }
@@ -855,6 +859,27 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     }
 }
 
+/// Deletes what is selected, unless `part` takes away something picked in its place: once it is told
+/// where what is selected stands. A part picked that is gone by then takes nothing else with it.
+pub(super) fn delete(
+    editor: &mut Editor,
+    view_key: &str,
+    frame: &AreaSnapshot,
+    part: impl FnOnce(&mut Editor, &str, &AreaSnapshot) -> bool + Send + Sync + 'static,
+) {
+    let picks = |editor: &Editor, view_key: &str| {
+        editor.views.area.view(view_key).picks_a_part() || editor.selection.piece().is_some()
+    };
+    let (picked, view_key) = (picks(editor, view_key), view_key.to_owned());
+    frame.once_selected(editor, move |editor, frame| {
+        if picks(editor, &view_key) != picked {
+            editor.warn("It was changed meanwhile");
+        } else if !part(editor, &view_key, frame) {
+            delete_selection(editor, frame);
+        }
+    });
+}
+
 /// Less or more: the amount of the card in hand, a brush's ring among them, else of what is
 /// selected: a thing's size, a building's storeys, how many live, a floor's height, how thick a
 /// scatter lies.
@@ -878,23 +903,31 @@ fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
         }
         return;
     }
-    let selected = selected_nodes(editor, frame);
-    change_amount(editor, frame, &selected, more);
+    frame.once_selected(editor, move |editor, frame| {
+        let selected = selected_nodes(editor, frame);
+        change_amount(editor, frame, selected, more);
+    });
 }
 
 /// Less or more of each of the modules `selected`, as one step.
 pub(super) fn change_amount(
     editor: &mut Editor,
     frame: &super::AreaSnapshot,
-    selected: &[String],
+    selected: Arc<[String]>,
     more: bool,
 ) {
     if selected.is_empty() {
         return;
     }
-    let Some(selected) = frame.all_in_files(editor, selected) else {
-        return;
-    };
+    frame.once_told(editor, move |editor, frame| {
+        if let Some(selected) = frame.filed(editor, &selected) {
+            change_filed(editor, frame, &selected, more);
+        }
+    });
+}
+
+/// Less or more of each of the modules the files hold at `selected`.
+fn change_filed(editor: &mut Editor, frame: &super::AreaSnapshot, selected: &[String], more: bool) {
     let (reader, names) = (frame.reader.clone(), frame.names.clone());
     let step = if more { 1.0 } else { -1.0 };
     let mut refused = None;
@@ -902,7 +935,7 @@ pub(super) fn change_amount(
         let mut changed = false;
         let mut lowered = false;
         let mut gone = Vec::new();
-        for node in &selected {
+        for node in selected {
             if !more && let Some(done) = super::taken_out::top_storey(scene, &reader, node) {
                 match done {
                     Ok(stood) => {
@@ -946,7 +979,7 @@ pub(super) fn change_amount(
         if !changed {
             return None;
         }
-        let what = shapes::nodes_label(scene, &selected, reader.as_ref(), names.as_ref())?;
+        let what = shapes::nodes_label(scene, selected, reader.as_ref(), names.as_ref())?;
         let did = match (more, lowered) {
             (true, _) => "more",
             (false, true) => "the top storey taken off",
@@ -1115,7 +1148,7 @@ pub(super) fn pick_up_at(
 /// Turns what is laid next by a step while a card is held, else the selection: things, copies
 /// and whoever stands at a spot by the step, anything else a quarter.
 fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool) {
-    let by = |turn: Degrees| {
+    let by = move |turn: Degrees| {
         let step = if clockwise { TURN_STEP.0 } else { -TURN_STEP.0 };
         Degrees((turn.0 + step).rem_euclid(360.0))
     };
@@ -1124,25 +1157,27 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
         view.drawing.set.turn = by(view.drawing.set.turn);
         return;
     }
-    let turned = selected_nodes(editor, frame);
-    if turned.is_empty() {
-        return;
-    }
-    let Some(turned) = frame.all_in_files(editor, &turned) else {
-        return;
-    };
-    let (reader, names) = (frame.reader.clone(), frame.names.clone());
-    nodes::change_scene(editor, &frame.bundle, |scene| {
-        for node in &turned {
-            match scene.module_mut(node)? {
-                AreaModule::Thing(thing) => thing.turn = by(thing.turn),
-                AreaModule::Group(copy) => copy.turn = by(copy.turn),
-                AreaModule::Life(life) if life.at.is_some() => life.facing = by(life.facing),
-                module => shapes::turn(module, clockwise),
+    frame.once_selected(editor, move |editor, frame| {
+        let turned = selected_nodes(editor, frame);
+        let Some(turned) = frame
+            .filed(editor, &turned)
+            .filter(|turned| !turned.is_empty())
+        else {
+            return;
+        };
+        let (reader, names) = (frame.reader.clone(), frame.names.clone());
+        nodes::change_scene(editor, &frame.bundle, |scene| {
+            for node in &turned {
+                match scene.module_mut(node)? {
+                    AreaModule::Thing(thing) => thing.turn = by(thing.turn),
+                    AreaModule::Group(copy) => copy.turn = by(copy.turn),
+                    AreaModule::Life(life) if life.at.is_some() => life.facing = by(life.facing),
+                    module => shapes::turn(module, clockwise),
+                }
             }
-        }
-        let what = shapes::nodes_label(scene, &turned, reader.as_ref(), names.as_ref())?;
-        Some(format!("{what} turned"))
+            let what = shapes::nodes_label(scene, &turned, reader.as_ref(), names.as_ref())?;
+            Some(format!("{what} turned"))
+        });
     });
 }
 
@@ -1153,14 +1188,14 @@ fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
     let mut near = frame.on_ground_within(Rect::new(at, Size::zero()));
     let holder = near.find(|placed| {
         let work = match &placed.module {
-            LaidModule::Floor(floor) => floor.groundwork(content, ground),
+            LaidModule::Floor(floor) => floor.levels(content),
             LaidModule::Building(building) => building.groundwork(content, ground),
             LaidModule::Way(way) => way.groundwork(content, &way.dry(|_| 0.0)),
             _ => return false,
         };
         work.iter().any(|work| work.holds(at))
     })?;
-    let stands = frame.since_pictured(&holder.origin);
+    let stands = frame.since_pictured(frame.picture.placed.origin_of(holder));
     let module = stands.and_then(|stands| frame.module(&stands));
     let name = module.map_or_else(|| "Something".to_owned(), |module| frame.label(module));
     Some(format!(

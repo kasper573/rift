@@ -3,31 +3,23 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use super::area_def::{AreaDef, check_used};
-use super::broken::{Breach, JudgedArea, Thorough, check_made};
-use super::checks::{check_footing, check_laid, check_lived, module_pointer};
+use super::area_def::AreaDef;
+use super::broken::{Breach, JudgedArea, Thorough};
 use super::group::{FlattenAt, FlattenError, SceneOf};
 use super::laid_scene::LaidScene;
-use super::recheck::{AreasRechecked, Rechecked};
-use super::said::warps;
-use super::saved_groups::{LaidAlone, SavedGroups};
-use super::scene::scene_file;
-use super::shaped::AreaBefore;
-use super::skies::{check_skies, follow_scenes, follow_things};
+use super::said::scripts_of;
+use super::saved_groups::{GroupLaid, GroupsHeld, SavedGroups};
+use super::skies::{follow_scenes, follow_things};
 use super::standing::{
-    Area, AreaStanding, Areas, SceneToStand, StandingArea, Stood, stand, stand_from_ground,
-    standing,
+    Area, AreaStanding, Areas, SceneToStand, StandingArea, loaded, stand, standing,
 };
 use super::tiles_said::GroundBreaks;
-use super::{AreaId, GroupDef, GroupId, LaidModule, PlacedModule, group};
-use crate::core::content::{
-    Content, ContentFile, ContentProblem, Loading, RowCheck, RowError, fields_file,
-};
+use super::{AreaId, GroupId, group};
+use crate::core::content::{Content, ContentFile, ContentProblem, Loading, fields_file};
 use crate::core::ground::{TILE_SIDE, TileAt};
-use crate::core::math::Pos;
+use crate::core::parts::HeldParts;
 use crate::core::work::OffFrame;
 use crate::systems::area::sky::SkyTable;
-use crate::systems::build::Climb;
 use crate::systems::npc::NpcDef;
 use crate::systems::region;
 
@@ -44,7 +36,13 @@ pub(super) fn flatten_all(loading: &mut Loading, off: &OffFrame) {
     };
     let mut loaded: BTreeSet<GroupId> = BTreeSet::new();
     let groups = SavedGroups::of(loading, &content, off);
-    for (id, LaidAlone { errors, refused }) in groups.laid() {
+    for (
+        id,
+        GroupLaid {
+            errors, refused, ..
+        },
+    ) in groups.laid()
+    {
         if errors.is_empty() {
             loaded.insert(id);
         }
@@ -53,7 +51,7 @@ pub(super) fn flatten_all(loading: &mut Loading, off: &OffFrame) {
             tell(loading, site, error.problem.clone());
         }
     }
-    loading.found(groups);
+    loading.built(groups);
     for (id, def) in loading.rows::<AreaDef>(&content) {
         if loading.lays_unruly::<AreaDef, NpcDef>(&content, id) {
             loading.fail(id);
@@ -108,9 +106,12 @@ pub(super) fn flatten_all(loading: &mut Loading, off: &OffFrame) {
     loading.built(Areas(areas));
 }
 
-/// Lays the scene of every area that may differ as it is to stand, the others standing as they do.
+/// Lays the saved groups and the scene of every area that may differ as it is to stand, the others standing
+/// as they do.
 pub(super) fn stand_again(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
+    let groups = SavedGroups::of(loading, &content, off);
+    loading.built(groups);
     let unstood = content.without_built::<Areas>();
     let differing: HashSet<AreaId> = loading
         .rows_past::<AreaDef, NpcDef>(&content)
@@ -137,10 +138,10 @@ pub(super) fn stand_again(loading: &mut Loading, off: &OffFrame) {
 pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
     let earlier = loading.earlier().cloned();
+    let at_hand = loading.at_hand().cloned();
     // An area that can't be built still places what its scene lays, which the rules about what
     // an area holds judge it by.
     let mut areas: Vec<Arc<AreaStanding>> = content.built::<Areas>().0.clone();
-    let mut rechecked: Vec<Rechecked> = areas.iter().map(|_| Rechecked::Whole).collect();
     let mut broken: BTreeSet<(String, String, &'static str)> = BTreeSet::new();
     let mut sky = SkyTable::default();
     follow_scenes(loading, &content, &mut sky);
@@ -153,14 +154,16 @@ pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
             let was = standing(earlier, earlier.by_path::<AreaDef>(path)?)?;
             was.stood.as_deref()
         });
-        let before = last.and_then(|last| AreaBefore::of(path, last));
-        let mut scene = SceneToStand::of(&laid, before.as_ref().and(last));
-        stand_from_ground(def.heights.whole(off), &mut scene.modules);
-        let lies = scene.modules.iter().map(|placed| &placed.module);
-        let ground = def.ground(&content, lies, before.as_ref(), off);
+        let last = last.filter(|last| last.area.is_some());
+        let before = last.and_then(|last| last.area.as_deref());
+        let mut scene = SceneToStand::of(&laid, last);
+        scene.at_hand = at_hand.as_ref().and_then(|at_hand| {
+            let area = at_hand.by_path::<AreaDef>(path)?;
+            loaded(at_hand, area).map(Arc::as_ref)
+        });
         // What an earlier load held it to it stays held to, by what differs alone.
-        let was_thorough = before.as_ref().is_some_and(|before| {
-            let thorough = before.area.parts.setting_judged::<Thorough>();
+        let was_thorough = before.is_some_and(|before| {
+            let thorough = before.parts.setting_judged::<Thorough>();
             thorough.is_some_and(|thorough| thorough.0)
         });
         let thorough =
@@ -169,59 +172,31 @@ pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
             id,
             def: def.clone(),
             thorough,
-            warps: (warps(&content, id).into_iter())
-                .map(|(key, warp)| (key, warp.clone()))
-                .collect(),
+            warps: scripts_of(&content, id)
+                .map_or_else(HeldParts::default, |scripts| scripts.held()),
         });
-        let stood = stand(&content, &ground, scene, (before.as_ref(), judged), off);
-        let Some(Stood { area, faults }) = stood else {
+        let stood = stand(&content, def.bare(&content), scene, (before, judged), off);
+        let Some(area) = stood else {
             continue;
         };
-        let modules = area.placed.clone();
-        for (file, pointer, problem) in breaks_of(&content, id, &area, (&laid, &modules)) {
+        for (file, pointer, problem) in breaks_of(&content, id, &area, &laid) {
             if broken.insert((file.clone(), pointer.clone(), problem.rule)) {
                 loading.json_error(&file, &pointer, problem);
             }
-        }
-        let mut check = RowCheck::default();
-        for (index, fault) in faults {
-            check.error(
-                module_pointer(&modules[index], fault.field),
-                fault.rule,
-                fault.found,
-                fault.expected,
-            );
-        }
-        check_laid(&ground, &area, &modules, &mut check);
-        let again = Rechecked::of(loading, &content, id, def, &modules);
-        if again.anything() {
-            check_footing(&content, id, area.whole(off), &modules, &again, &mut check);
-            check_lived(&content, area.whole(off), &modules, &again, &mut check);
-            check_used(&content, area.whole(off), &modules, &again, &mut check);
-        }
-        rechecked[id.index()] = again;
-        let scene = scene_file(id.path(&content));
-        for error in check.into_errors() {
-            loading.json_error(&scene, &error.pointer, error.problem);
         }
         areas[id.index()] = Arc::new(AreaStanding::of(StandingArea {
             laid,
             area: Some(Arc::new(area)),
         }));
     }
-    for (id, _) in loading.rows::<GroupDef>(&content) {
-        if loading.lays_unruly::<GroupDef, NpcDef>(&content, id) {
-            continue;
-        }
-        let alone = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut Vec::new());
-        let followed = check_skies(&content, SceneOf::Group(id), &alone.modules, &mut sky);
-        let wrong = made_wrong(&content, id, &alone.modules);
-        for (file, error) in followed.into_iter().chain(wrong) {
-            if broken.insert((file.clone(), error.pointer.clone(), error.problem.rule)) {
-                loading.json_error(&file, &error.pointer, error.problem);
-            }
+    let groups = GroupsHeld::of(loading, &content, off);
+    groups.follow(loading, &mut sky);
+    for (file, error) in groups.wrong(&content) {
+        if broken.insert((file.clone(), error.pointer.clone(), error.problem.rule)) {
+            loading.json_error(&file, &error.pointer, error.problem);
         }
     }
+    loading.built(groups);
     follow_things(loading, &content, &mut sky);
     for area in &mut areas {
         if let Some(laid) = area.behind() {
@@ -232,17 +207,16 @@ pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
         }
     }
     loading.built(Areas(areas));
-    loading.found(AreasRechecked(rechecked));
     loading.built(sky);
 }
 
-/// What of the area at `id` breaks a rule, in the order of its scene, which lays `modules`: the file
-/// and the pointer each is told at.
+/// What of the area at `id`, laid as `laid`, breaks a rule, in the order of its scene: the file and the
+/// pointer each is told at.
 fn breaks_of(
     content: &Content,
     id: AreaId,
     area: &Area,
-    (laid, modules): (&LaidScene, &[PlacedModule]),
+    laid: &LaidScene,
 ) -> Vec<(String, String, ContentProblem)> {
     let breaches = area.parts.summed::<Breach>();
     let place = |breach: &Breach| laid.index_of(breach.of).expect("a module that stands");
@@ -250,7 +224,7 @@ fn breaks_of(
         breaches.map(|breach| (place(breach), breach)).collect();
     placed.sort_by_key(|(place, _)| *place);
     let told = placed.into_iter();
-    let told = told.map(|(place, breach)| breach.told_of(&modules[place], (content, id)));
+    let told = told.map(|(place, breach)| breach.told_of(&area.placed, place, (content, id)));
     let mut told: Vec<_> = told.collect();
     let ground = area.parts.setting::<GroundBreaks>().0.iter();
     told.extend(
@@ -258,27 +232,6 @@ fn breaks_of(
             .map(|(file, pointer, problem)| (file.clone(), (*pointer).to_owned(), problem.clone())),
     );
     told
-}
-
-/// What of `modules`, those of the saved group at `id` by itself, is made as no such thing is.
-fn made_wrong(content: &Content, id: GroupId, modules: &[PlacedModule]) -> Vec<(String, RowError)> {
-    let climbs = modules.iter().filter_map(|placed| match &placed.module {
-        LaidModule::Climb(climb) => Some(climb),
-        _ => None,
-    });
-    let climbs: Vec<&Climb> = climbs.collect();
-    let mut wrong = Vec::new();
-    for placed in modules {
-        let (file, pointer) = placed.site(content, SceneOf::Group(id));
-        let mut check = RowCheck::default();
-        check_made(content, placed, |_| climbs.clone(), &mut check);
-        let errors = check.into_errors().into_iter();
-        wrong.extend(errors.map(|error| {
-            let pointer = format!("{pointer}{}", error.pointer);
-            (file.clone(), RowError { pointer, ..error })
-        }));
-    }
-    wrong
 }
 
 pub(super) fn check_inside(loading: &mut Loading) {

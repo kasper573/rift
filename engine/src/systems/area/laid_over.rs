@@ -26,7 +26,7 @@ impl Area {
     pub fn fogs(&self) -> impl Iterator<Item = &LaidFog> {
         let every = self.parts.every::<LaidOver>().into_iter();
         every.filter_map(|(_, over)| match over {
-            LaidOver::Fog(fog) => Some(fog),
+            LaidOver::Fog(fog) => Some(fog.as_ref()),
             _ => None,
         })
     }
@@ -57,7 +57,7 @@ impl ScenePart<AreaModules> for SafeGround {
 /// What a module lays over the ground for whoever sees and hears it.
 #[derive(PartialEq)]
 pub(super) enum LaidOver {
-    Fog(LaidFog),
+    Fog(Box<LaidFog>),
     Heard(LaidSoundscape),
 }
 
@@ -65,10 +65,9 @@ impl ScenePart<AreaModules> for LaidOver {
     fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules, Self>) -> Vec<LaidOver> {
         let over = match &own_module(asking).module {
             LaidModule::Fog(bank) => {
-                // How a bank lies is worked out once it is seen, over the ground asked for here.
-                asking.field::<PlayedHeights>(bank.over.bounds());
-                asking.field::<PlayedLiquid>(bank.over.bounds());
-                LaidOver::Fog(bank.clone().laid())
+                let heights = asking.field::<PlayedHeights>(bank.reads());
+                let liquid = asking.field::<PlayedLiquid>(bank.reads());
+                LaidOver::Fog(Box::new(bank.clone().laid(heights, liquid)))
             }
             LaidModule::Heard(heard) => LaidOver::Heard(heard.clone()),
             _ => return Vec::new(),

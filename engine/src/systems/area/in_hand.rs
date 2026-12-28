@@ -1,8 +1,11 @@
 //! What things not laid on an area yet would stand there, by the code that stands them once they
 //! are: what a view shows of what is about to be laid.
 
+use std::sync::Arc;
+
 use super::group;
-use super::{AreaReads, LaidModule, PlacedModule, PropPlacement, SceneNode, stand_from_ground};
+use super::standing::from_foot;
+use super::{AreaReads, LaidModule, PlacedModule, PlacedModules, PropPlacement, SceneNode};
 use crate::core::content::Content;
 use crate::core::units::{MeterSize, Meters};
 use crate::systems::build::{BuiltPiece, LaidOn, LaidWork, WallGap};
@@ -23,10 +26,18 @@ pub struct InHand {
 
 impl AreaReads<'_> {
     /// The modules `nodes` would lay on the area as it lies.
-    pub fn laid_in_hand(self, content: &Content, nodes: &[SceneNode]) -> Vec<PlacedModule> {
+    pub fn laid_in_hand(self, content: &Content, nodes: &[SceneNode]) -> PlacedModules {
         let bounds = self.area().size.bounds();
         let mut laid = group::flatten(content, nodes, bounds, &mut Vec::new()).modules;
-        stand_from_ground(self.heights, &mut laid);
+        let files = self.area().shapes.files();
+        let files = (self.off).map_or_else(|| files.at_hand(), |off| files.whole(off));
+        for placed in laid.modules.iter_mut() {
+            if placed.foot.is_some() {
+                let stands = Arc::make_mut(&mut placed.laid);
+                from_foot(files, stands);
+                stands.foot = None;
+            }
+        }
         laid
     }
 
@@ -36,7 +47,7 @@ impl AreaReads<'_> {
         self,
         content: &Content,
         beside: impl Iterator<Item = &'a PlacedModule> + Clone,
-        laid: &[PlacedModule],
+        laid: &PlacedModules,
     ) -> InHand {
         let area = self.area();
         let on = LaidOn {

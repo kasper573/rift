@@ -4,12 +4,10 @@
 //! as wide as a continent costs what was asked of it lately, and what someone holds of it.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::Ordering as AtomicOrdering;
-use std::sync::{Arc, PoisonError};
-
-use rayon::prelude::*;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::grounds::{
     GoingBodies, GroundEnds, LiquidsAfoot, PlayedHeights, PlayedLiquid, PlayedLiquidMap,
@@ -25,10 +23,10 @@ use super::stood_things::TakenGround;
 use super::{Area, SafeGround};
 use crate::core::aged::{AgedHold, Ages};
 use crate::core::ground::{
-    Deck, HeightReads, LaidGround, LaidReads, LiquidMap, LiquidReads, StoodOn, TILE_SIDE, TileKey,
+    Deck, GroundReads, HeightReads, LaidReads, LiquidReads, StoodOn, TILE_SIDE, TileKey,
 };
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
-use crate::core::parts::{Asking, Laying, LazyPart, PartsAtHand, SceneSetting};
+use crate::core::parts::{Asking, KindOf, Laying, LazyPart, PartsAtHand, SceneSetting};
 use crate::core::units::{
     CellPos, Degrees, GridDims, GridSize, GroundCell, MeterPos, MeterSize, Meters, Storey,
 };
@@ -39,7 +37,7 @@ use crate::systems::liquid::Footing;
 use crate::systems::movement::Bodies;
 use crate::systems::movement::field::{
     BlockedOutline, CELL, WALK_FIELD_AGES, WalkBlocking, WalkChunk, WalkChunkAt, WalkChunkSource,
-    WalkDeck, WalkField, WalkFieldReach,
+    WalkDeck, WalkField, WalkFieldReach, WalkPasses,
 };
 
 /// One way of going about an area, each with a field of its own.
@@ -101,16 +99,101 @@ pub struct WalkPlace {
 /// One of an area's fields, to ask where its bodies go.
 #[derive(Clone)]
 pub struct AreaWalk<'a> {
-    on: AreaReads<'a>,
+    on: WalkedOn<'a>,
     layer: WalkLayer,
+}
+
+/// What a walk asks for the chunks it crosses.
+#[derive(Clone)]
+enum WalkedOn<'a> {
+    Area(AreaReads<'a>),
+    Asked(Arc<AskedChunks<'a>>),
+}
+
+/// The chunks a part asked for over a walk, each asked for once.
+struct AskedChunks<'a> {
+    asking: &'a dyn AsksForChunks,
+    got: Mutex<BTreeMap<WalkPlace, Arc<WalkChunk>>>,
 }
 
 impl WalkChunkSource for AreaWalk<'_> {
     fn chunk(&self, at: WalkChunkAt) -> Arc<WalkChunk> {
-        self.on.walked(WalkPlace {
-            layer: settled(self.on.area(), self.layer, at),
-            chunk: at,
-        })
+        match &self.on {
+            WalkedOn::Area(on) => on.walked(WalkPlace {
+                layer: settled(on.area(), self.layer, at),
+                chunk: at,
+            }),
+            WalkedOn::Asked(chunks) => chunks.walked(self.layer, at),
+        }
+    }
+
+    fn passes(&self, at: WalkChunkAt) -> Arc<WalkPasses> {
+        match &self.on {
+            WalkedOn::Area(_) => self.chunk(at).passes().clone(),
+            WalkedOn::Asked(chunks) => chunks.passed(self.layer, at),
+        }
+    }
+}
+
+/// What a part of any kind asks to walk over the area.
+trait AsksForChunks: Sync {
+    /// The bodies that walk, and how long a walk the game lets one be.
+    fn walkers(&self) -> (Bodies, Meters);
+
+    /// Whether a safe zone reaches `near`.
+    fn is_zoned(&self, near: Rect<Meters>) -> bool;
+
+    fn made(&self, place: WalkPlace) -> Arc<WalkChunk>;
+
+    fn passed(&self, place: WalkPlace) -> Arc<WalkPasses>;
+}
+
+impl<K: KindOf<AreaModules>> AsksForChunks for Asking<'_, AreaModules, K> {
+    fn walkers(&self) -> (Bodies, Meters) {
+        let (GoingBodies(bodies), LongestWalk(longest)) = (self.setting(), self.setting());
+        (*bodies, *longest)
+    }
+
+    fn is_zoned(&self, near: Rect<Meters>) -> bool {
+        !self.near::<SafeGround>(near).is_empty()
+    }
+
+    fn made(&self, place: WalkPlace) -> Arc<WalkChunk> {
+        self.at(place)
+    }
+
+    fn passed(&self, place: WalkPlace) -> Arc<WalkPasses> {
+        self.at(place)
+    }
+}
+
+impl AskedChunks<'_> {
+    fn walked(&self, layer: WalkLayer, chunk: WalkChunkAt) -> Arc<WalkChunk> {
+        let asked = WalkPlace { layer, chunk };
+        if let Some(known) = self.got().get(&asked) {
+            return known.clone();
+        }
+        // Nothing is held while a chunk is made: a thread that waits on what it shares out meanwhile
+        // may come by here again.
+        let made = self.asking.made(self.settled(asked));
+        self.got().insert(asked, made.clone());
+        made
+    }
+
+    /// How walks pass through a chunk, which the part that asks then rests on alone: not on what stands in
+    /// the chunk.
+    fn passed(&self, layer: WalkLayer, chunk: WalkChunkAt) -> Arc<WalkPasses> {
+        self.asking.passed(self.settled(WalkPlace { layer, chunk }))
+    }
+
+    fn settled(&self, WalkPlace { layer, chunk }: WalkPlace) -> WalkPlace {
+        let (bodies, _) = self.asking.walkers();
+        let layer = layer.settled(|| self.asking.is_zoned(near(bodies, chunk)));
+        WalkPlace { layer, chunk }
+    }
+
+    fn got(&self) -> MutexGuard<'_, BTreeMap<WalkPlace, Arc<WalkChunk>>> {
+        self.got.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -153,7 +236,10 @@ impl<'a> AreaReads<'a> {
     }
 
     fn over(self, layer: WalkLayer) -> AreaWalk<'a> {
-        AreaWalk { on: self, layer }
+        AreaWalk {
+            on: WalkedOn::Area(self),
+            layer,
+        }
     }
 
     /// The chunk at `place`. At hand, one nobody has worked out yet is noted as missed, as ground
@@ -200,6 +286,22 @@ impl Area {
 }
 
 impl<'a> AreaWalk<'a> {
+    /// Where bodies go by `layer`, for a part: it rests on the chunks its questions cross, and on no
+    /// others.
+    pub(super) fn asked(
+        asking: &'a Asking<'a, AreaModules, impl KindOf<AreaModules>>,
+        layer: WalkLayer,
+    ) -> AreaWalk<'a> {
+        let chunks = AskedChunks {
+            asking,
+            got: Mutex::default(),
+        };
+        AreaWalk {
+            on: WalkedOn::Asked(Arc::new(chunks)),
+            layer,
+        }
+    }
+
     /// Whether a body stands at `at`, with a way on from there.
     pub fn walkable(&self, at: Pos<Meters>) -> bool {
         self.field().walkable(at)
@@ -266,16 +368,6 @@ impl<'a> AreaWalk<'a> {
         self.field().random_point_within(rng, bounds, fits)
     }
 
-    /// A point anywhere in the area a body stands at that `fits`, drawn as
-    /// [`AreaWalk::random_point_within`] draws.
-    pub fn random_point(
-        &self,
-        rng: &mut Rng,
-        fits: impl Fn(Pos<Meters>) -> bool,
-    ) -> Option<Pos<Meters>> {
-        self.random_point_within(rng, self.on.area().size.bounds(), fits)
-    }
-
     /// Whether a body stands anywhere within `bounds`.
     pub fn covers(&self, bounds: Rect<Meters>) -> bool {
         self.field().covers(bounds)
@@ -306,6 +398,14 @@ impl<'a> AreaWalk<'a> {
         self.field().clear_points(at)
     }
 
+    /// How long a walk the game lets one be, at the most.
+    pub(super) fn longest(&self) -> Meters {
+        match &self.on {
+            WalkedOn::Area(on) => on.area().parts.setting::<LongestWalk>().0,
+            WalkedOn::Asked(chunks) => chunks.asking.walkers().1,
+        }
+    }
+
     fn field(&self) -> WalkField<'_, AreaWalk<'a>> {
         WalkField::of(self)
     }
@@ -313,8 +413,7 @@ impl<'a> AreaWalk<'a> {
     /// The ground a walk between `from` and `to` no longer than the game lets one be keeps
     /// within: no such walk strays farther from the two than half of what it has to spare.
     fn window(&self, from: Pos<Meters>, to: Pos<Meters>) -> Rect<Meters> {
-        let LongestWalk(longest) = *self.on.area().parts.setting();
-        let spare = (longest.0 - from.distance(to).0).max(0.0) / 2.0 + CELL.0;
+        let spare = (self.longest().0 - from.distance(to).0).max(0.0) / 2.0 + CELL.0;
         Rect::from_points([from, to]).inflate(spare, spare)
     }
 }
@@ -379,42 +478,8 @@ impl WalkReach {
     }
 }
 
-/// What a check asks of an area's ground.
-#[derive(Clone, Copy, Debug)]
-pub enum WalkQuestion {
-    /// Whether everyone walks at the point.
-    Walkable(Pos<Meters>),
-    /// Whether some ground within the bounds is walked: by the wild, or by everyone.
-    Covers { bounds: Rect<Meters>, wild: bool },
-    /// Whether liquid stands somewhere within the bounds, clear of every prop.
-    Wet(Rect<Meters>),
-}
-
-impl WalkQuestion {
-    /// The ground the question is about.
-    pub(super) fn bounds(&self) -> Rect<Meters> {
-        match *self {
-            WalkQuestion::Walkable(at) => Rect::new(at, Size::zero()),
-            WalkQuestion::Covers { bounds, .. } | WalkQuestion::Wet(bounds) => bounds,
-        }
-    }
-}
-
-/// The answers to `questions` about the area `on` reads, in their order, each worked out on a core
-/// of its own.
-pub(super) fn answer(on: AreaReads<'_>, questions: &[WalkQuestion]) -> Vec<bool> {
-    questions
-        .par_iter()
-        .map(|question| match *question {
-            WalkQuestion::Walkable(at) => on.walk().walkable(at),
-            WalkQuestion::Covers { bounds, wild } => on.walk_for(wild, false).covers(bounds),
-            WalkQuestion::Wet(bounds) => on.standing_liquid().covers(bounds),
-        })
-        .collect()
-}
-
 /// The least liquid there is: any at all.
-const ANY_LIQUID: Meters = Meters(0.0);
+pub(super) const ANY_LIQUID: Meters = Meters(0.0);
 
 /// The ground whatever blocks a point of the chunk at `at` lies within: the chunk, and as far
 /// round it as a body reaches and a point of the chunk is from the lattice point that joins it.
@@ -427,7 +492,7 @@ fn near(bodies: Bodies, at: WalkChunkAt) -> Rect<Meters> {
 #[derive(Clone, Copy)]
 struct WalkedGround<'a> {
     laid: LaidReads<'a>,
-    liquid_map: &'a LiquidMap,
+    liquid_map: GroundReads<'a, u8>,
     heights: HeightReads<'a>,
     liquid: LiquidReads<'a>,
     stood: &'a StoodOn,
@@ -482,7 +547,7 @@ impl<'a> WalkedGround<'a> {
         let area = on.area();
         WalkedGround {
             laid: on.laid(),
-            liquid_map: &area.liquid_map,
+            liquid_map: on.heights.beside(&area.liquid_map),
             heights: on.heights,
             liquid: on.liquid,
             stood: area.stood_on(),
@@ -505,7 +570,7 @@ impl<'a> WalkedGround<'a> {
                 .field::<PlayedPaint>(within)
                 .laid()
                 .whole(asking.off()),
-            liquid_map,
+            liquid_map: liquid_map.whole(asking.off()),
             heights: heights.whole(asking.off()),
             liquid: liquid.whole(asking.off()),
             stood: asking.field::<StoodUpon>(within).on(),
@@ -533,6 +598,19 @@ impl LazyPart<AreaModules> for WalkChunk {
     fn of(place: WalkPlace, asking: &Asking<AreaModules, Self>) -> WalkChunk {
         let GoingBodies(bodies) = *asking.setting();
         WalkChunk::build(place.chunk, blocking(asking, bodies, place), bodies.radius)
+    }
+}
+
+impl LazyPart<AreaModules> for WalkPasses {
+    type At = WalkPlace;
+
+    fn middle(at: WalkPlace) -> Pos<Meters> {
+        at.chunk.rect().center()
+    }
+
+    fn of(place: WalkPlace, asking: &Asking<AreaModules, Self>) -> WalkPasses {
+        let chunk = asking.at::<WalkChunk>(place);
+        WalkPasses::clone(chunk.passes())
     }
 }
 
@@ -722,7 +800,7 @@ fn unwalked(on: WalkedGround, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
         || {
             rayon::join(
                 || on.laid.dominant_in(origin, dims),
-                || on.laid.ground().heights.steepest_in(origin, dims),
+                || on.heights.steepest_in(origin, dims),
             )
         },
     );
@@ -739,7 +817,7 @@ fn unwalked_at(on: WalkedGround, at: Pos<Meters>) -> bool {
         on,
         liquids_in(on, origin, dims),
         on.laid.dominant_in(origin, dims),
-        on.laid.ground().heights.steepest_in(origin, dims),
+        on.heights.steepest_in(origin, dims),
     );
     under_no_deck(on, origin, dims, cells).contains(&true)
 }
@@ -753,7 +831,7 @@ pub(super) fn too_steep(on: AreaReads<'_>, rect: Rect<Meters>) -> Vec<(CellPos, 
     let Some((origin, dims)) = cells_within(on.bounds, rect) else {
         return Vec::new();
     };
-    let slopes = on.laid.ground().heights.steepest_in(origin, dims);
+    let slopes = on.heights.steepest_in(origin, dims);
     if slopes.iter().all(|slope| *slope <= steepest) {
         return Vec::new();
     }
@@ -773,13 +851,10 @@ pub(super) fn too_steep(on: AreaReads<'_>, rect: Rect<Meters>) -> Vec<(CellPos, 
 type LiquidsIn = Vec<Option<(Footing, Meters)>>;
 
 fn liquids_in(on: WalkedGround, origin: CellPos, dims: GridSize) -> LiquidsIn {
-    let LaidGround {
-        heights, liquid, ..
-    } = on.laid.ground();
-    if liquid.is_dry() {
+    if on.liquid.grid().is_dry() {
         return Vec::new();
     }
-    let depths = liquid.depths_in(heights, origin, dims).into_iter();
+    let depths = on.liquid.depths_in(on.heights, origin, dims).into_iter();
     let lying = on.liquid_map.dominant_in(origin, dims);
     let mut afoot = once_each(|lying| on.named.afoot(lying));
     let mut footing = |lying| afoot(lying).map_or(Footing::Barred, |liquid| liquid.footing);
@@ -875,11 +950,7 @@ fn shallow(on: WalkedGround, rect: Rect<Meters>, draught: Meters) -> Vec<Rect<Me
     };
     let lying = on.liquid_map.dominant_in(origin, dims);
     let mut floats = once_each(|lying| on.named.afoot(lying).is_some_and(|liquid| liquid.floats));
-    let depths = on
-        .laid
-        .ground()
-        .liquid
-        .depths_in(on.laid.ground().heights, origin, dims);
+    let depths = on.liquid.depths_in(on.heights, origin, dims);
     let cells: Vec<bool> = (depths.into_iter().zip(lying))
         .map(|(depth, lying)| depth <= Meters(0.0) || depth < draught || !floats(lying))
         .collect();

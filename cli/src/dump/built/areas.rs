@@ -591,7 +591,7 @@ impl Laid {
                     .into_iter()
                     .map(|(by, lit)| {
                         let by = area.place_of(by.node).expect("what shines is placed");
-                        let node = &placed[by as usize].origin;
+                        let node = placed.origin_of(&placed[by as usize]);
                         let light = Light::of(content, &lit.light, node)?;
                         Ok((place(lit.light.at), light))
                     })
@@ -758,7 +758,7 @@ fn standing_props(
         let module = area
             .place_of(by.node)
             .expect("what stands a prop is placed");
-        let node = Some(placed[module as usize].origin.to_string());
+        let node = Some(placed.origin_of(&placed[module as usize]).to_string());
         if let Some(prop) = source.placed() {
             let door = source.door.as_ref().map(|leaf| {
                 Ok::<_, io::Error>(Door {
@@ -885,12 +885,13 @@ fn borders_of(regions: &Regions) -> io::Result<Named<Border>> {
 
 /// Where the `module` of `area` is written, as the file of its scene and the place in it.
 fn written_at(content: &Content, area: AreaId, module: u32) -> String {
-    let placed = &area::placed(content, area)[module as usize];
-    let (file, node) = match placed.chain.last() {
+    let placed = area::placed(content, area);
+    let module = &placed[module as usize];
+    let (file, node) = match module.chain.last() {
         Some((group, node)) => (group.path(content).to_owned(), node.as_str()),
         None => (
             format!("{}/{SCENE_FILE}", area.path(content)),
-            &*placed.origin,
+            &**placed.origin_of(module),
         ),
     };
     format!("{file}#{}", node.trim_start_matches('/'))

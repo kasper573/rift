@@ -5,6 +5,7 @@
 mod panel;
 mod source;
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +15,7 @@ use engine::core::content::{
 };
 use engine::systems::area::prop::PropDef;
 use engine::systems::messages::Messages;
+use imbl::OrdSet;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 use ui::glyph::{Mark, phosphor};
@@ -261,26 +263,30 @@ impl EditorList {
     /// The rows of everything the list holds: each by its path, a page about the game by its own
     /// name.
     pub(crate) fn rows(&self, index: &FolderIndex) -> Vec<String> {
+        self.paths(index).map(Cow::into_owned).collect()
+    }
+
+    /// What [`EditorList::rows`] gives, one after another.
+    fn paths<'i>(&'i self, index: &'i FolderIndex) -> Box<dyn Iterator<Item = Cow<'i, str>> + 'i> {
+        let held = |paths: &'i OrdSet<String>| paths.iter().map(|path| Cow::from(path.as_str()));
         match self.holds {
-            ListedThings::Kind(SfxDef::TABLE) => (index.paths_of(SfxDef::TABLE))
-                .chain(index.letters())
-                .map(str::to_owned)
-                .collect(),
-            ListedThings::Kind(table) => index.paths_of(table).map(str::to_owned).collect(),
-            ListedThings::Media(kind) => index
-                .media
-                .iter()
-                .filter(|path| AssetKind::of(path) == Some(kind))
-                .cloned()
-                .collect(),
-            ListedThings::Notes => (index.notes.iter())
-                .chain(&index.other)
-                .chain(&index.unknown)
-                .cloned()
-                .collect(),
-            ListedThings::Rules => rules::TABLES.map(str::to_owned).to_vec(),
-            ListedThings::Pages => PAGES.iter().map(|(id, _)| (*id).to_owned()).collect(),
-            ListedThings::Defaults => defaults(index).collect(),
+            ListedThings::Kind(SfxDef::TABLE) => Box::new(
+                (index.paths_of(SfxDef::TABLE))
+                    .chain(index.letters())
+                    .map(Cow::from),
+            ),
+            ListedThings::Kind(table) => Box::new(index.paths_of(table).map(Cow::from)),
+            ListedThings::Media(kind) => {
+                Box::new(held(&index.media).filter(move |path| AssetKind::of(path) == Some(kind)))
+            }
+            ListedThings::Notes => Box::new(
+                held(&index.notes)
+                    .chain(held(&index.other))
+                    .chain(held(&index.unknown)),
+            ),
+            ListedThings::Rules => Box::new(rules::TABLES.into_iter().map(Cow::from)),
+            ListedThings::Pages => Box::new(PAGES.iter().map(|(id, _)| Cow::from(*id))),
+            ListedThings::Defaults => Box::new(defaults(index).map(Cow::from)),
         }
     }
 

@@ -28,6 +28,7 @@ mod groundwork;
 mod laid;
 mod limits;
 mod painted;
+mod pieces;
 mod ray;
 mod reads;
 mod shore;
@@ -47,10 +48,11 @@ pub use grid::{
     GroundGrid, GroundHeld, GroundWindow, HeldTiles, KeptGround, SaidTiles, TileEncode, TileVersion,
 };
 pub use groundwork::{
-    BedPoint, Channel, GROUNDWORK_REACH, Groundwork, Groundworks, LaysGroundwork,
+    BedPoint, Channel, GROUNDWORK_REACH, Groundwork, GroundworkChange, Groundworks, LaysGroundwork,
 };
 pub use laid::{Air, LaidGround, LaidReads, MadeTerrainRule, MadeTerrains};
-pub use painted::{LaidPaint, PaintedOver, painted_over};
+pub use painted::{LaidPaint, PaintPiece, PaintPieces, PaintedOver, painted_over};
+pub use pieces::{GroundPiece, GroundPieces, PieceOrder};
 pub use reads::{GroundReader, GroundReads, HeightReads, LiquidReads};
 pub use shore::shore_distances;
 pub use stood::{

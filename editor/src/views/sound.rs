@@ -25,6 +25,7 @@ use engine::systems::{GameSettings, registry};
 use ui::egui::Ui;
 
 use crate::app::Editor;
+use crate::doc::HeldNode;
 use crate::forms::{self, FieldOf, FormChange, FormCx};
 use crate::inbox::ChannelInbox;
 use crate::keymap::EditorKey;
@@ -46,11 +47,21 @@ pub struct ListeningPoint {
     pub at: StoreyPos,
     /// The sky the point was heard under.
     pub sky: Sky,
+    /// What it was heard in.
+    pub scene: HeardScene,
     /// What the building the point lies inside hushes of what sounds outside it.
     pub hush: Hush,
     pub heard: Vec<HeardZone>,
     /// The layer played alone, by its zone among those heard and its place in the zone.
     pub solo: Option<(usize, usize)>,
+}
+
+/// A scene as it was heard: what it sounds of is the same for as long as this is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct HeardScene {
+    /// The snapshot of the area.
+    pub made: u64,
+    pub content_generation: u64,
 }
 
 /// A zone as heard from a listening point, with what makes it sound.
@@ -74,7 +85,7 @@ pub struct HeardSource {
 #[derive(Clone)]
 pub enum SourcePick {
     /// The node of the area's scene that lays it.
-    Node(String),
+    Node(HeldNode),
     /// The content file that sounds, as a terrain's.
     File(String),
 }
@@ -83,7 +94,7 @@ pub enum SourcePick {
 /// picked by `pick`.
 pub fn listen(
     editor: &mut Editor,
-    content: &Content,
+    (content, scene): (&Content, HeardScene),
     area_id: AreaId,
     at: StoreyPos,
     sky: &ShownSky,
@@ -118,6 +129,7 @@ pub fn listen(
         area: area_id.path(content).to_owned(),
         at,
         sky: sky.sky(),
+        scene,
         hush,
         heard,
         solo: None,

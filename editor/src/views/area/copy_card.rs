@@ -113,55 +113,54 @@ struct CopyOf<'a> {
 
 /// Leaves the part picked on the stage out of its copy, as one step: whether a part was picked.
 pub(super) fn leave_picked_out(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) -> bool {
-    let Some(picked) = placement::picked_part(editor, view_key, frame) else {
+    if placement::picked_part(editor, view_key, frame).is_none() {
+        return false;
+    }
+    let Some(picked) = editor.views.area.view_mut(view_key).copy_part.take() else {
         return false;
     };
-    editor.views.area.view_mut(view_key).copy_part = None;
-    let left = leave_out(editor, frame, &picked);
-    if let Err(error) = left {
-        editor.warn(error);
-    }
+    let placement::CopyPart { node, part } = picked;
+    editor.once_placed(part.clone(), move |editor, _| {
+        let bundle = node.bundle().to_owned();
+        editor.once_placed(node, move |editor, node| {
+            let part = editor.stands(&part).map_err(str::to_owned);
+            if let Err(why) = part.and_then(|part| leave_out(editor, &bundle, &node, &part)) {
+                editor.warn(why);
+            }
+        });
+    });
     true
 }
 
-fn leave_out(
-    editor: &mut Editor,
-    frame: &AreaSnapshot,
-    picked: &placement::PartNow,
-) -> Result<(), String> {
-    let (Some(project), Some(read)) = (
-        editor.project.as_ref(),
-        nodes::bundle_of(editor, &frame.bundle),
-    ) else {
+fn leave_out(editor: &mut Editor, bundle: &str, node: &str, part: &str) -> Result<(), String> {
+    let (Some(project), Some(read)) = (editor.project.as_ref(), nodes::bundle_of(editor, bundle))
+    else {
         return Ok(());
     };
-    let Some(node) = frame.in_files(editor, &picked.node) else {
-        return Ok(());
-    };
-    let Some(AreaModule::Group(copy)) = nodes::module(read.nodes(), &node) else {
+    let Some(AreaModule::Group(copy)) = nodes::module(read.nodes(), node) else {
         return Ok(());
     };
     let reader = project.reader();
     let group = (reader.path_of(copy.based_on)).ok_or("The copy's group is gone")?;
     let def = (project.read::<GroupDef>(group)).map_err(|_| format!("{group} doesn't read"))?;
-    let part = (nodes::node(&def.children, &picked.part)).ok_or("The group has no such part")?;
-    let label = shapes::node_label(part, reader.as_ref(), project);
+    let left = (nodes::node(&def.children, part)).ok_or("The group has no such part")?;
+    let label = shapes::node_label(left, reader.as_ref(), project);
     let taken: HashSet<String> = def.names().into_iter().map(str::to_owned).collect();
-    let (name, named) = match part.name() {
+    let (name, named) = match left.name() {
         Some(name) => (name.to_owned(), Vec::new()),
         None => {
             let name = rows::free_name(&label, &taken);
             let named = vec![NamedPart {
                 group: group.to_owned(),
-                part: picked.part.clone(),
+                part: part.to_owned(),
                 name: name.clone(),
             }];
             (name, named)
         }
     };
     let mut edit = ContentEdit::new(format!("Leave {label} out of {}", title_of_file(group)));
-    read.write(&mut edit, project, &frame.bundle, |scene| {
-        if let Some(AreaModule::Group(copy)) = scene.module_mut(&node) {
+    read.write(&mut edit, project, bundle, |scene| {
+        if let Some(AreaModule::Group(copy)) = scene.module_mut(node) {
             copy.own.insert(name.clone(), Said::TakenOff);
         }
     })?;

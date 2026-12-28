@@ -10,7 +10,7 @@ use super::laid::{LaidBuilder, LaidLine, LaidOn, LaidWork, SUNK, WallStation, st
 use super::{FloorDef, FloorId, FloorLook, HIGHEST_STOREY, StandsAlong};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::{Content, RowCheck, SchemaMark, serial};
-use crate::core::ground::{Deck, Groundwork, HeightReads, LaysGroundwork, TileKey, UpperFloor};
+use crate::core::ground::{Deck, Groundwork, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::{Meters, Storey};
 use crate::systems::area::automatic::{AutomaticPiece, LaidAutomatic, LeftOut, hidden};
@@ -312,10 +312,10 @@ impl Floor {
     }
 }
 
-/// A floor that is the ground levels it inside its outline: ground that lay higher beside it
-/// comes back over the floor's skirt, and ground that lay lower is left as it lay.
-impl LaysGroundwork for Floor {
-    fn groundwork(&self, content: &Content, _floored: HeightReads<'_>) -> Vec<Groundwork> {
+impl Floor {
+    /// A floor that is the ground levels it inside its outline: ground that lay higher beside it
+    /// comes back over the floor's skirt, and ground that lay lower is left as it lay.
+    pub fn levels(&self, content: &Content) -> Vec<Groundwork> {
         let def = self.floor.get(content);
         if def.is_slab() || !self.storey.is_ground() {
             return Vec::new();

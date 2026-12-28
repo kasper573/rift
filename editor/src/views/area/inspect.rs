@@ -16,7 +16,7 @@ use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{
     Area, AreaBuilding, AreaDef, AreaModule, AreaModuleKind, AreaPlace, GroupCopy, LaidModule,
-    Life, PlacedModule, Thing,
+    Life, PlacedModules, Thing,
 };
 use engine::systems::build::{
     Building, BuildingDef, BuildingPartition, BuildingStairs, Floor, FloorDef, FloorId,
@@ -1568,28 +1568,24 @@ fn side_names(outline: &[engine::core::math::Pos<Meters>]) -> Vec<String> {
 fn fog_extras(
     ui: &mut Ui,
     work: &Work,
-    built: Option<(&[PlacedModule], &Area)>,
+    built: Option<(&PlacedModules, &Area)>,
     node: Option<&str>,
 ) {
     let laid = built.zip(node).and_then(|((placed, built), node)| {
-        let bank = placed.iter().find_map(|placed| match &placed.module {
-            LaidModule::Fog(bank) if *placed.origin == *node => Some(bank),
+        let bank = placed.iter().find_map(|one| match &one.module {
+            LaidModule::Fog(bank) if **placed.origin_of(one) == *node => Some(bank),
             _ => None,
         })?;
-        built
-            .fogs()
-            .find(|laid| laid.bank == *bank)
-            .map(|laid| (laid, built))
+        built.fogs().find(|laid| laid.bank == *bank)
     });
-    let lie =
-        laid.map(|(laid, built)| laid.lie(&built.heights, &built.liquid, (work, Handoff::AsDone)));
+    let lie = laid.map(|laid| laid.lie((work, Handoff::AsDone)));
     let working = matches!(lie, Some(None));
     match lie.flatten().map(|lie| lie.floor) {
         Some(floor) => form::hint(
             ui,
             &format!(
                 "Its top stands at {} m",
-                forms::metres(floor.0 + laid.map_or(0.0, |(laid, _)| laid.bank.depth.0)),
+                forms::metres(floor.0 + laid.map_or(0.0, |laid| laid.bank.depth.0)),
             ),
         ),
         None if working => ui.ctx().request_repaint(),

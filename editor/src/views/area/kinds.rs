@@ -82,6 +82,18 @@ impl Armed {
         }
     }
 
+    /// Goes along with the file it is a card of, where `moved` tells that went.
+    pub(super) fn follow(&mut self, moved: &dyn Fn(&str) -> Option<String>) {
+        match self {
+            Armed::File(path) | Armed::Harvest(path) | Armed::AreaGroup { area: path, .. } => {
+                if let Some(to) = moved(path) {
+                    *path = to;
+                }
+            }
+            Armed::Shape | Armed::Ready(_) | Armed::Copied => {}
+        }
+    }
+
     /// Whether the hotbar keeps it: every card but what was copied, which is gone with the next
     /// copy.
     pub fn kept(&self) -> bool {
@@ -860,8 +872,8 @@ fn shared_by_copies(
     let of_group = |placed: &PlacedModule| placed.chain.first().is_some_and(|(of, _)| *of == group);
     content.ids::<AreaDef>().find_map(|area| {
         let placed = area::laid(content, area);
-        let first = &placed.iter().find(|placed| of_group(placed))?.origin;
-        let brought = |placed: &PlacedModule| of_group(placed) && placed.origin == *first;
+        let first = placed.origin_of(placed.iter().find(|placed| of_group(placed))?);
+        let brought = |one: &PlacedModule| of_group(one) && placed.origin_of(one) == first;
         Some(shared(content, area, &brought, &|name| {
             !own.contains(&name)
         }))
@@ -882,8 +894,9 @@ fn shared_by_plain_copies(content: &Content, area: &str, name: &str) -> Option<V
     let (under, group) = found?;
     let mut own = Vec::new();
     super::nodes::walk(group.children(), &mut |_, node| own.extend(node.name()));
+    let laid = area::laid(content, area);
     let brought = |placed: &PlacedModule| {
-        placed.chain.is_empty() && placed.origin.starts_with(under.as_str())
+        placed.chain.is_empty() && laid.origin_of(placed).starts_with(under.as_str())
     };
     Some(shared(content, area, &brought, &|name| own.contains(&name)))
 }

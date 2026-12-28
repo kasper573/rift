@@ -1,17 +1,24 @@
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use jsonc_parser::ast::Value;
 use jsonc_parser::common::Ranged;
 use jsonc_parser::{CollectOptions, ParseOptions, parse_to_ast};
 
 use super::report::ErrorPlace;
+use super::rule_lists::RuleLists;
 
 /// Where each value and key of a JSON file sits, by JSON pointer. A file is only indexed once a
 /// place in it is asked for, which only a problem in it does.
 pub struct JsonIndex {
-    text: String,
+    text: IndexedText,
     values: OnceLock<Vec<IndexedValue>>,
     strings: OnceLock<Vec<IndexedValue>>,
+}
+
+enum IndexedText {
+    Read(String),
+    /// That of the rules, which place what is in them by themselves.
+    Rules(Arc<RuleLists>, OnceLock<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,8 +43,16 @@ impl IndexedValue {
 
 impl JsonIndex {
     pub fn of(text: &str) -> JsonIndex {
+        JsonIndex::of_text(IndexedText::Read(text.to_owned()))
+    }
+
+    pub(super) fn of_rules(rules: Arc<RuleLists>) -> JsonIndex {
+        JsonIndex::of_text(IndexedText::Rules(rules, OnceLock::new()))
+    }
+
+    fn of_text(text: IndexedText) -> JsonIndex {
         JsonIndex {
-            text: text.to_owned(),
+            text,
             values: OnceLock::new(),
             strings: OnceLock::new(),
         }
@@ -52,6 +67,9 @@ impl JsonIndex {
     }
 
     pub fn position(&self, pointer: &str) -> Option<(usize, usize)> {
+        if let IndexedText::Rules(rules, _) = &self.text {
+            return rules.position(pointer);
+        }
         let mut wanted = pointer.to_owned();
         loop {
             if let Some(value) = self
@@ -75,7 +93,7 @@ impl JsonIndex {
                     &mut strings,
                     &value,
                     &mut String::new(),
-                    &Lines::of(&self.text),
+                    &Lines::of(self.text()),
                 );
             }
             strings
@@ -98,14 +116,23 @@ impl JsonIndex {
         self.values.get_or_init(|| {
             let mut values = Vec::new();
             if let Some(value) = self.ast() {
-                visit(&mut values, &value, String::new(), &Lines::of(&self.text));
+                visit(&mut values, &value, String::new(), &Lines::of(self.text()));
             }
             values
         })
     }
 
+    fn text(&self) -> &str {
+        match &self.text {
+            IndexedText::Read(text) => text,
+            IndexedText::Rules(rules, text) => {
+                text.get_or_init(|| String::from_utf8(rules.to_bytes()).unwrap_or_default())
+            }
+        }
+    }
+
     fn ast(&self) -> Option<Value<'_>> {
-        let parsed = parse_to_ast(&self.text, &CollectOptions::default(), &strict_json());
+        let parsed = parse_to_ast(self.text(), &CollectOptions::default(), &strict_json());
         parsed.ok().and_then(|parsed| parsed.value)
     }
 }

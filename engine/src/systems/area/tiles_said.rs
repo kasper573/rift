@@ -8,13 +8,17 @@ use rayon::prelude::*;
 use super::grounds::Lying;
 use super::laid_scene::AreaModules;
 use super::numbered::Numbered;
+use super::scene::scene_file;
 use super::{HEIGHT, LIQUID};
 use crate::core::content::{ContentProblem, PartSpec, fields_file};
-use crate::core::ground::{GroundHeight, GroundValue, LiquidLevel, PaintNames, TileKey};
+use crate::core::ground::{
+    GroundHeight, GroundValue, LiquidLevel, MAX_TERRAINS, PaintNames, TileKey,
+};
 use crate::core::math::Rect;
 use crate::core::parts::{ByPlace, Laying, Lies, SceneField, SceneSetting};
 use crate::core::units::Meters;
 use crate::read_by_place;
+use crate::systems::liquid::MAX_LIQUIDS;
 
 read_by_place! {
     pub(super) struct TilesSaid {
@@ -121,6 +125,28 @@ impl SceneSetting<AreaModules> for GroundBreaks {
         let area = laying.given().judged();
         let (path, def) = (area.id.path(laying.content()), &area.def);
         let mut broken = Vec::new();
+        let ground = &laying.given().ground;
+        let (terrains, liquids) = (ground.terrains.len(), ground.liquids.len());
+        let too_many = [
+            (
+                terrains > MAX_TERRAINS,
+                ContentProblem::new(
+                    "too many terrains",
+                    format!("{terrains} terrains lie on the area"),
+                    format!("at most {MAX_TERRAINS}, those its floors and ways lay among them"),
+                ),
+            ),
+            (
+                liquids > MAX_LIQUIDS,
+                ContentProblem::new(
+                    "too many liquids",
+                    format!("{liquids} liquids lie on the area"),
+                    format!("at most {MAX_LIQUIDS}, those they freeze into among them"),
+                ),
+            ),
+        ];
+        let too_many = too_many.into_iter().filter(|(over, _)| *over);
+        broken.extend(too_many.map(|(_, problem)| (scene_file(path), "", problem)));
         let fields = || fields_file(path);
         for number in missing(&said.painted, &def.terrains) {
             broken.push((

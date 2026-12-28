@@ -10,7 +10,7 @@ use engine::systems::area::AreaModule;
 
 use crate::app::Editor;
 use crate::doc::ops::NodePath;
-use crate::doc::{NodeTold, node_at, path_of, pointer_of};
+use crate::doc::{HeldNode, NodeTold, Unplaced, node_at, path_of, pointer_of};
 use crate::forms::node_and_field;
 use crate::modal::{ModalDialog, PickRowThen};
 use crate::project::history::PickedPiece;
@@ -20,6 +20,9 @@ use crate::project::{
 };
 use crate::tabs::EditorPage;
 use crate::views::area::view_key;
+
+/// What the user is told of a node asked for that the files lack.
+pub(crate) const NOT_THERE: &str = "It isn't there any more";
 
 /// Which versions of the scenes the places kept in them are of.
 #[derive(Default)]
@@ -195,6 +198,52 @@ impl Editor {
             }
             _ => (asked.act)(self),
         }
+    }
+
+    /// Has `act` done with where the files hold `node`, once that is told: where they lack it, its user
+    /// is told.
+    pub(crate) fn once_placed(
+        &mut self,
+        node: HeldNode,
+        act: impl FnOnce(&mut Editor, String) + Send + Sync + 'static,
+    ) {
+        let (bundle, version) = (node.bundle().to_owned(), node.version());
+        self.once_told(&bundle, version, move |editor| match editor.stands(&node) {
+            Ok(stands) => act(editor, stands),
+            Err(why) => editor.warn(why),
+        });
+    }
+
+    /// Has `act`, on a part of `node` told by its place in that, done as [`Editor::once_placed`] does it:
+    /// a node that states anything else by then may hold another part there, so it is left as it is.
+    pub(crate) fn once_placed_as_it_was(
+        &mut self,
+        node: HeldNode,
+        act: impl FnOnce(&mut Editor, String) + Send + Sync + 'static,
+    ) {
+        self.once_placed(node.clone(), move |editor, stands| {
+            let files = editor.project.as_ref();
+            let is_as_it_was = files.is_some_and(|project| {
+                let version = project.files.scene_version(node.bundle());
+                version.is_some_and(|version| node.is_unchanged(project, version))
+            });
+            if is_as_it_was {
+                act(editor, stands);
+            } else {
+                editor.warn("It was changed meanwhile");
+            }
+        });
+    }
+
+    /// Where the files hold `node`, or why that isn't told.
+    pub(crate) fn stands(&self, node: &HeldNode) -> Result<String, &'static str> {
+        let project = self.project.as_ref().ok_or(NOT_THERE)?;
+        let version = project.files.scene_version(node.bundle());
+        let stands = node.place(project, version.ok_or(NOT_THERE)?);
+        stands.map_err(|unplaced| match unplaced {
+            Unplaced::Gone => NOT_THERE,
+            Unplaced::Untold => "Its scene doesn't read: mend the file first",
+        })
     }
 
     /// Does what was asked of nodes that are told of by now.

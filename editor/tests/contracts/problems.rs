@@ -7,7 +7,7 @@ use editor::project::watch::FolderChange;
 use editor::project::{ContentEdit, RowSelection};
 use editor::tabs::{EditorPage, page_in_front};
 use editor::views::area::view_key;
-use engine::core::content::{ContentScope, default_file, fields_file};
+use engine::core::content::{ContentScope, ErrorPlace, RULES_FILE, default_file, fields_file};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::scene::scene_file;
@@ -349,6 +349,23 @@ fn a_row_of_the_rules_lacking_a_value_is_told_by_its_name_and_the_rest_loads_wit
 
     findings::go_to(&mut editor, &finding);
     assert_eq!(page_in_front(&editor), Some(of_table("damage_types")));
+
+    let frost = format!("{RULES_FILE}/damage_types/frost");
+    support::delete(&mut editor, vec![frost]);
+    let project = editor.project.as_ref().expect("a project");
+    let text = project.files.text(RULES_FILE).expect("the rules");
+    let [gap] = &*project.gaps else {
+        panic!("{:?}", project.gaps);
+    };
+    let ErrorPlace::Json { line, column, .. } = gap.at else {
+        panic!("{gap:?}");
+    };
+    let told = text.lines().skip(line - 1).take(3).collect::<Vec<_>>();
+    assert_eq!(column, told[0].len(), "{told:?}");
+    assert!(
+        told[1].contains("\"ember\""),
+        "it is told where the row stands since: {told:?}"
+    );
 }
 
 #[test]

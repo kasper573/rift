@@ -12,9 +12,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::files::fields_file;
+use super::files::{RULES_FILE, fields_file};
 use super::load::{ContentFolder, ParseError};
 use super::mark::SchemaMark;
+use super::rule_lists::{RuleRow, RuleRows};
 
 /// What a content file states beside its type's own fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -162,12 +163,57 @@ impl FileNames {
         names
     }
 
-    /// The rows of a list by the word of each, in the list's order, with the header each states.
-    pub(super) fn in_order(rows: impl IntoIterator<Item = NamedInList>) -> FileNames {
+    /// The rows of a list of the rules by the word of each, in the list's order: none where there is
+    /// no list.
+    pub(super) fn in_order(rows: Option<&RuleRows>) -> FileNames {
+        let rows = rows.into_iter().flat_map(|rows| rows.iter()).enumerate();
         FileNames {
             in_one_list: true,
-            ..FileNames::of_rows(rows.into_iter().collect())
+            ..FileNames::of_rows(rows.map(NamedInList::of_rules).collect())
         }
+    }
+
+    /// These rows of the list `were` of the rules once it lists `now`, each going by the id it has:
+    /// only what changed is named anew. None where several rows go by one word or one identity, as
+    /// which of them it names rests on all before it.
+    pub(super) fn relisted(
+        self: &Arc<Self>,
+        were: &RuleRows,
+        now: &RuleRows,
+    ) -> Option<Arc<FileNames>> {
+        if !self.names_each(were) {
+            return None;
+        }
+        let (first, last) = were.stand_around(now);
+        let placed_as_before = if were.len() == now.len() { last } else { 0 };
+        let changed = first..now.len() - placed_as_before;
+        let gone = first..were.len() - placed_as_before;
+        if changed.is_empty() && gone.is_empty() {
+            return Some(self.clone());
+        }
+        let mut names = (**self).clone();
+        let places = self.rows.get(RULES_FILE);
+        for (_, id) in places
+            .into_iter()
+            .flat_map(|places| places.range(gone.clone()))
+        {
+            names.put(*id, self.by_id.get(id)?.gone());
+        }
+        let rows = now.iter().enumerate();
+        for row in rows.take(changed.end).skip(changed.start) {
+            let row = NamedInList::of_rules(row);
+            if names.id_at(&row.word).is_some() {
+                return None;
+            }
+            let id = names.id_was_at(&row.word);
+            names.put(id.unwrap_or(names.len() as u32), row.into());
+        }
+        names.names_each(now).then(|| Arc::new(names))
+    }
+
+    /// Whether these are `rows` of the rules, each of a word and an identity of its own.
+    pub(super) fn names_each(&self, rows: &RuleRows) -> bool {
+        self.at.len() == rows.len() && self.shared.is_empty()
     }
 
     /// The rows of all the lists of a type, whose order means nothing across them: each goes by the
@@ -594,6 +640,17 @@ pub(super) struct NamedInList {
 }
 
 impl NamedInList {
+    fn of_rules((index, row): (usize, &Arc<RuleRow>)) -> NamedInList {
+        NamedInList {
+            word: row.word().to_owned(),
+            id: row.id().map(str::to_owned),
+            place: RowPlace {
+                file: RULES_FILE.to_owned(),
+                index,
+            },
+        }
+    }
+
     fn identity(&self) -> &str {
         self.id.as_deref().unwrap_or(&self.word)
     }

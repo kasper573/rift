@@ -32,11 +32,11 @@ pub const SCENE: PartSpec = PartSpec::File {
 /// Groups of a scene nest at most this deep.
 pub const MAX_GROUP_DEPTH: usize = 16;
 
-/// One node of a scene. A group only sorts what it holds; every other node is a module, which the
-/// scenes an edit leads through share as long as none changes it.
+/// One node of a scene. A group only sorts what it holds; every other node is a module. The scenes an
+/// edit leads through share each of either as long as none changes it or what it holds.
 #[derive(Clone)]
 pub enum SceneNode {
-    Group(SceneGroup),
+    Group(Arc<SceneGroup>),
     Module(Arc<AreaModule>),
 }
 
@@ -47,6 +47,10 @@ pub struct SceneGroup {
 }
 
 impl SceneNode {
+    pub fn group(group: SceneGroup) -> SceneNode {
+        SceneNode::Group(Arc::new(group))
+    }
+
     pub fn module(module: AreaModule) -> SceneNode {
         SceneNode::Module(Arc::new(module))
     }
@@ -84,7 +88,7 @@ impl SceneNode {
     /// Its name, to change.
     pub fn name_mut(&mut self) -> &mut Option<String> {
         match self {
-            SceneNode::Group(group) => &mut group.name,
+            SceneNode::Group(group) => &mut Arc::make_mut(group).name,
             SceneNode::Module(module) => Arc::make_mut(module).name_mut(),
         }
     }
@@ -263,7 +267,7 @@ fn node_in(node: &RawValue, depth: usize) -> Option<SceneNode> {
             return None;
         }
         let children = group.children.into_iter();
-        return Some(SceneNode::Group(SceneGroup {
+        return Some(SceneNode::group(SceneGroup {
             name: group.name,
             children: children
                 .map(|node| node_in(node, depth + 1))
@@ -333,7 +337,7 @@ fn read_node(value: &Value, pointer: &str, read: &mut Read) {
                 Ok(GroupNode::Group(group)) => {
                     let inner = read_each(&group.children, &format!("{pointer}/children"));
                     read.problems.extend(inner.problems);
-                    read.nodes.push(SceneNode::Group(SceneGroup {
+                    read.nodes.push(SceneNode::group(SceneGroup {
                         name: group.name,
                         children: inner.nodes,
                     }));

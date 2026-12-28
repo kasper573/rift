@@ -1,11 +1,16 @@
 //! An area's scene as the content lays it: each node brought down to the modules it lays, and kept
 //! for as long as neither the node nor anything it is laid by is otherwise.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use imbl::Vector;
+
 use super::grounds::AreaGiven;
-use super::group::{self, FlattenError, Flattened, Flattening, GroupId, LaidBy, PlacedModule};
+use super::group::{
+    self, FlattenError, Flattened, Flattening, GroupId, PlacedModule, PlacedModules,
+};
 use super::keyed::{KeyedNodes, SceneNodeKey};
 use super::{AreaDef, AreaModule};
 use crate::core::content::Content;
@@ -15,7 +20,7 @@ use crate::core::parts::{
     Asking, KindWork, Laying, NodeEdits, PartKey, PartScene, PartSet, PartsChange, ScenePart,
     SceneRank, SceneSetting,
 };
-use crate::core::units::{Degrees, Meters, Seconds};
+use crate::core::units::{Degrees, Meters};
 use crate::core::work::OffFrame;
 use crate::part_kinds;
 
@@ -37,6 +42,13 @@ impl ModuleKey {
         node: SceneNodeKey(u32::MAX),
         nth: u32::MAX,
     };
+    /// What a module in hand goes by, which no node of a scene lays yet.
+    pub(super) fn in_hand(nth: u32) -> ModuleKey {
+        ModuleKey {
+            node: SceneNodeKey(u32::MAX),
+            nth,
+        }
+    }
 }
 
 impl From<ModuleKey> for BuildingKey {
@@ -67,7 +79,9 @@ pub(super) struct LaidScene {
     nodes: KeyedNodes,
     laid: PartSet<SceneNodes>,
     /// Every module, in the scene's order.
-    pub modules: Arc<[PlacedModule]>,
+    pub modules: PlacedModules,
+    /// How many modules were put in their places to tell them from those laid before.
+    put: usize,
 }
 
 impl LaidScene {
@@ -92,23 +106,83 @@ impl LaidScene {
             (content, Arc::new(onto)),
             off,
         );
-        let modules = nodes.in_order().flat_map(|(key, node)| {
-            let laid = laid_by(&laid, key).map_or(&[][..], |laid| &laid.modules);
-            group::placed_by(key, node.pointer.clone(), laid.iter().cloned())
-        });
-        LaidScene {
-            modules: modules.collect(),
+        let mut scene = LaidScene {
+            modules: PlacedModules::default(),
+            put: 0,
             nodes,
             laid,
+        };
+        (scene.modules, scene.put) = match before {
+            Some(before) => scene.in_place_of(before, &before.modules, |placed| placed),
+            None => {
+                let nodes = scene.nodes.in_order();
+                let modules: Vector<PlacedModule> =
+                    nodes.flat_map(|key| scene.modules_of(key)).collect();
+                let put = modules.len();
+                let paths = scene.nodes.paths().clone();
+                (PlacedModules { modules, paths }, put)
+            }
+        };
+        scene
+    }
+
+    /// `modules`, one for each that the scene laid as it `was`, with those of each node that is laid
+    /// otherwise now, or elsewhere, put as `standing` has them, and how many were: the rest stay as they
+    /// are.
+    pub fn in_place_of(
+        &self,
+        was: &LaidScene,
+        modules: &PlacedModules,
+        standing: impl Fn(PlacedModule) -> PlacedModule,
+    ) -> (PlacedModules, usize) {
+        let (mut modules, mut put) = (modules.modules.clone(), 0);
+        let apart = self.nodes_apart(was);
+        for node in &apart {
+            let Some(rank) = was.laid.rank(*node) else {
+                continue;
+            };
+            let had = laid_by(&was.laid, *node).map_or(0, |laid| laid.modules.len());
+            let rest = modules.split_off(place_of(&modules, rank, &was.laid));
+            modules.append(rest.skip(had));
         }
+        for node in &apart {
+            let Some(rank) = self.laid.rank(*node) else {
+                continue;
+            };
+            let rest = modules.split_off(place_of(&modules, rank, &self.laid));
+            let before = modules.len();
+            modules.extend(self.modules_of(*node).map(&standing));
+            put += modules.len() - before;
+            modules.append(rest);
+        }
+        let paths = self.nodes.paths().clone();
+        (PlacedModules { modules, paths }, put)
+    }
+
+    /// The nodes laid otherwise than in the scene as it `was`, moved in it, come to it or gone from it.
+    fn nodes_apart(&self, was: &LaidScene) -> BTreeSet<SceneNodeKey> {
+        let change = PartsChange::between(Some(&was.laid), &self.laid);
+        let (went, came) = (change.went::<LaidNode>(), change.came::<LaidNode>());
+        let laid = went.into_iter().chain(came).map(|(key, _)| key.node);
+        laid.chain(self.nodes.apart(&was.nodes)).collect()
+    }
+
+    fn modules_of(&self, key: SceneNodeKey) -> impl Iterator<Item = PlacedModule> {
+        let laid = laid_by(&self.laid, key).map_or(&[][..], |laid| &laid.modules);
+        group::placed_by(key, laid.iter().cloned())
+    }
+
+    /// How many modules were put in their places to tell them from those laid before.
+    pub fn put(&self) -> usize {
+        self.put
     }
 
     /// What is wrong with the scene by itself, each at its place in it: what keeps it from being
     /// laid, and then what breaks a rule its node keeps alone.
     pub fn faults(&self) -> (Vec<FlattenError>, Vec<FlattenError>) {
         let (mut errors, mut refused) = (Vec::new(), Vec::new());
-        for (key, node) in self.nodes.in_order() {
-            let in_scene = |error: &FlattenError| error.in_scene(&node.pointer);
+        for key in self.nodes.in_order() {
+            let in_scene = |error: &FlattenError| error.in_scene(&self.nodes.paths()[&key]);
             if let Some(laid) = laid_by(&self.laid, key) {
                 errors.extend(laid.errors.iter().map(in_scene));
                 refused.extend(laid.refused.iter().map(in_scene));
@@ -178,8 +252,33 @@ impl LaidScene {
     }
 }
 
+/// Where among `modules`, each of a node of `laid`, those of the node ranked `rank` begin, or would.
+fn place_of(modules: &Vector<PlacedModule>, rank: SceneRank, laid: &PartSet<SceneNodes>) -> usize {
+    begins(modules, |placed| {
+        laid.rank(placed.key.node).is_some_and(|other| other < rank)
+    })
+}
+
+/// Where among `modules` the first lies that isn't one `before`, which all those that are lie ahead of.
+pub(super) fn begins(
+    modules: &Vector<PlacedModule>,
+    before: impl Fn(&PlacedModule) -> bool,
+) -> usize {
+    let side = |placed: &PlacedModule| {
+        if before(placed) {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        }
+    };
+    modules.binary_search_by(side).unwrap_or_else(|place| place)
+}
+
 /// `modules` as those of a scene that stands once, to be looked at.
-pub(super) fn all_laid(modules: &[PlacedModule]) -> NodeEdits<AreaModules> {
+pub(super) fn all_laid<S>(modules: &Vector<PlacedModule>) -> NodeEdits<S>
+where
+    S: PartScene<Key = ModuleKey, Node = Flattened>,
+{
     let stand = modules.iter().map(|placed| {
         let ModuleKey { node, nth } = placed.key;
         (
@@ -207,7 +306,6 @@ part_kinds! {
     static NODE_KINDS: SceneNodes {
         setting OntoBounds,
         setting Noon,
-        setting Respawn,
         part LaidNode,
     }
 }
@@ -243,25 +341,6 @@ impl SceneSetting<SceneNodes> for Noon {
 }
 
 #[derive(PartialEq)]
-struct Respawn(Option<Seconds>);
-
-impl SceneSetting<SceneNodes> for Respawn {
-    fn of(laying: &Laying<SceneNodes, Self>) -> Respawn {
-        Respawn(group::respawn_of(laying.content()))
-    }
-}
-
-impl LaidBy for Asking<'_, SceneNodes, LaidNode> {
-    fn bounds(&self) -> Rect<Meters> {
-        self.setting::<OntoBounds>().0
-    }
-
-    fn respawn(&self) -> Option<Seconds> {
-        self.setting::<Respawn>().0
-    }
-}
-
-#[derive(PartialEq)]
 struct LaidNode(Arc<NodeLaid>);
 
 /// What a node lays, every pointer told from the node on.
@@ -276,12 +355,13 @@ struct NodeLaid {
 impl ScenePart<SceneNodes> for LaidNode {
     fn of(node: &Arc<AreaModule>, asking: &Asking<SceneNodes, Self>) -> Vec<LaidNode> {
         let content = asking.content();
+        let bounds = || asking.setting::<OntoBounds>().0;
         let mut errors = Vec::new();
         let Flattening {
             modules,
             groups,
             refused,
-        } = group::flatten_node(content, node, asking, &mut errors);
+        } = group::flatten_node(content, node, &bounds, &mut errors);
         vec![LaidNode(Arc::new(NodeLaid {
             modules: group::dressed(content, modules, &|| asking.setting::<Noon>().0),
             groups,

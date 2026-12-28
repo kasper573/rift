@@ -2,8 +2,10 @@ use std::collections::{BTreeSet, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use super::files::RULES_FILE;
 use super::load::{BundlePartLists, ContentFolder, FileHash, FileVersion, FolderEntry};
 use super::report::LoadError;
+use super::rule_lists::RuleLists;
 
 /// A folder as a load reads it, noting each file that went once the load had seen it there: what is
 /// made without one is of no state the folder was ever in.
@@ -58,6 +60,14 @@ impl ContentFolder for SeenFolder {
             Err(_) => {}
         }
         read
+    }
+
+    fn rules(&self) -> Arc<RuleLists> {
+        if self.folder.holds(RULES_FILE) {
+            held(&self.seen).insert(RULES_FILE.to_owned());
+            return self.folder.rules();
+        }
+        Arc::new(RuleLists::read(self.read(RULES_FILE)))
     }
 
     fn checked(&self, file: &str) -> Option<FileHash> {

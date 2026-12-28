@@ -20,11 +20,11 @@ use crate::core::geometry::inside_outline;
 use crate::core::ground::BuildingKey;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::time;
-use crate::core::units::{Meters, PerSquareKm, Seconds, Storey};
+use crate::core::units::{Meters, PerSquareKm, Seconds};
 use crate::core::work::{NoFrames, OffFrame};
 use crate::systems::area::PropId;
 use crate::systems::area::sky::{self, SkyCondition};
-use crate::systems::area::{self, Area, AreaId, AreaReads, TerrainId, Wild};
+use crate::systems::area::{self, Area, AreaId, AreaReads, LiquidLying, TerrainId, Wild};
 use crate::systems::liquid::LiquidId;
 use crate::systems::npc::{self, Npc, NpcId, Roams};
 use crate::systems::resource::{self, ResourceAfloat};
@@ -46,6 +46,20 @@ pub struct Population {
     /// How long the place of one that fell stays empty. Without one it is lived on again only
     /// once its ground is come to anew, and that of a round is never filled again.
     pub respawn: Option<Seconds>,
+}
+
+/// The land a population is put down on, as whoever puts it down reads it.
+pub trait LivedUpon {
+    /// The building whose ground floor holds `at`: none under the open sky.
+    fn housed_at(&self, at: Pos<Meters>) -> Option<BuildingKey>;
+
+    fn terrain_at(&self, at: Pos<Meters>) -> Option<TerrainId>;
+
+    /// The liquid lying at `at` and how deep it stands there: none on dry ground.
+    fn lying_at(&self, at: Pos<Meters>) -> Option<LiquidLying>;
+
+    /// Whether liquid that isn't walked on as ground is lies at `at`.
+    fn waded_at(&self, at: Pos<Meters>) -> bool;
 }
 
 /// The ground a population lives on.
@@ -197,32 +211,24 @@ impl Population {
         Some(ShareAt(at as u32))
     }
 
-    /// Whether one of it may be put down at `at` of `area`, where the terrain `terrain` of the
-    /// area's lies: on what it lives on, within `ground`, and in the building the ground was laid
-    /// in, or in none when it was laid under the open sky.
+    /// Whether one of it may be put down at `at`, where `terrain` tells what lies: on what it lives
+    /// on, within `ground`, and in the building the ground was laid in, or in none when it was laid
+    /// under the open sky.
     fn lives_at(
         &self,
-        on: AreaReads<'_>,
+        on: &impl LivedUpon,
         ground: &LivedGround,
         at: Pos<Meters>,
-        terrain: u8,
+        terrain: impl FnOnce() -> Option<TerrainId>,
     ) -> bool {
-        let area = on.area();
-        if !ground.holds(at) {
-            return false;
-        }
-        let housed = area
-            .building_at(at, Storey::GROUND)
-            .map(|building| building.key);
-        if housed != ground.home(area) {
+        if !ground.holds(at) || on.housed_at(at) != ground.home(on) {
             return false;
         }
         match &self.lives_on {
             None => true,
-            Some(LivesOn::Terrains(terrains)) => area
-                .terrains
-                .get(usize::from(terrain))
-                .is_some_and(|terrain| terrains.contains(terrain)),
+            Some(LivesOn::Terrains(terrains)) => {
+                terrain().is_some_and(|terrain| terrains.contains(&terrain))
+            }
             Some(LivesOn::Liquids(liquids)) => on
                 .lying_at(at)
                 .is_some_and(|lying| liquids.contains(&lying.liquid)),
@@ -230,10 +236,10 @@ impl Population {
         }
     }
 
-    /// Whether one of it may be put down at `at` of `area`, as [`Self::lives_at`] tells with the
-    /// terrain read there.
-    pub fn suits(&self, on: AreaReads<'_>, ground: &LivedGround, at: Pos<Meters>) -> bool {
-        self.lives_at(on, ground, at, on.laid().at(at))
+    /// Whether one of it may be put down at `at`: on what it lives on, within `ground`, and housed as
+    /// that is.
+    pub fn suits(&self, on: &impl LivedUpon, ground: &LivedGround, at: Pos<Meters>) -> bool {
+        self.lives_at(on, ground, at, || on.terrain_at(at))
     }
 }
 
@@ -329,21 +335,17 @@ impl LivedGround {
         }
     }
 
-    /// The building of `area` it was laid in: none for ground laid
-    /// under the open sky, or over more than a building holds.
-    fn home(&self, area: &Area) -> Option<BuildingKey> {
-        let housed = |at: Pos<Meters>| {
-            area.building_at(at, Storey::GROUND)
-                .map(|building| building.key)
-        };
+    /// The building it was laid in: none for ground laid under the open sky, or over more than a
+    /// building holds.
+    fn home(&self, on: &impl LivedUpon) -> Option<BuildingKey> {
         match &self.shape {
             LivedShape::All => None,
-            LivedShape::Spot(at) => housed(*at),
+            LivedShape::Spot(at) => on.housed_at(*at),
             LivedShape::Outline(outline) => {
-                let home = housed(*outline.first()?)?;
+                let home = on.housed_at(*outline.first()?)?;
                 outline
                     .iter()
-                    .all(|&corner| housed(corner) == Some(home))
+                    .all(|&corner| on.housed_at(corner) == Some(home))
                     .then_some(home)
             }
         }
@@ -446,7 +448,10 @@ pub fn ground_of(content: &Content, area_id: AreaId, chunk: Chunk, off: &OffFram
             let population = &laid.population;
             let lived = looks
                 .iter()
-                .filter(|look| population.lives_at(on, &laid.ground, look.at, look.terrain))
+                .filter(|look| {
+                    let terrain = || area.terrains.get(usize::from(look.terrain)).copied();
+                    population.lives_at(&on, &laid.ground, look.at, terrain)
+                })
                 .count();
             (lived > 0).then_some(Offered {
                 lives,
@@ -827,7 +832,7 @@ fn live(world: &mut World, area: &Area, chunk: Chunk, place: u32, watching: &[Po
     let waits = world.resource::<NoFrames>().clone();
     let on = area.whole(waits.off());
     let suits = |world: &World, at: Pos<Meters>| {
-        population.suits(on, &laid.ground, at)
+        population.suits(&on, &laid.ground, at)
             && match what {
                 Spawns::Resource { resource } => resource::room_at(world, resource, at, area_id),
                 Spawns::Npc { .. } => true,

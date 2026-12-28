@@ -11,9 +11,10 @@ use rayon::prelude::*;
 use super::broken::JudgedArea;
 use super::laid_scene::AreaModules;
 use super::laid_things::StoodUpon;
-use super::shaped::Ground;
+use super::played::GroundStands;
+use super::shaped::{Ground, take_in};
 use super::standing::LiquidAfoot;
-use super::{scenery, tile_alike};
+use super::{TerrainId, scenery, tile_alike};
 use crate::core::content::FileHashes;
 use crate::core::ground::{
     AirWarmth, GroundGrid, GroundHeight, GroundValue, HeightReads, LaidGround, LiquidLevel,
@@ -21,17 +22,21 @@ use crate::core::ground::{
 };
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{
-    Asking, KindOf, Laying, PlacesAsked, ReadByPlace, SceneField, SceneList, SceneSetting,
+    Asking, KindOf, Laying, PartScene, PlacesAsked, ReadByPlace, SceneField, SceneList,
+    SceneSetting,
 };
 use crate::core::units::{Degrees, MeterSize, Meters};
 use crate::read_by_place;
 use crate::systems::build::{GroundUnder, LaidUpon};
+use crate::systems::liquid::LiquidId;
 use crate::systems::movement::Bodies;
 
 /// The ground a scene is stood on, worked out before any of its parts, and what its area is where that
 /// is held to its rules.
 pub struct AreaGiven {
+    /// The ground as it is played, and what of the scene shapes it.
     pub(super) ground: Ground,
+    pub(super) shapes: GroundStands,
     pub(super) hashes: Arc<FileHashes>,
     pub(super) bodies: Bodies,
     pub(super) judged: Option<JudgedArea>,
@@ -53,15 +58,51 @@ pub(super) struct Lying<T: GroundValue> {
 
 impl<T: GroundValue> Lying<T> {
     pub fn of(grid: &GroundGrid<T>, given: &AreaGiven) -> Lying<T> {
+        Lying::reading(grid, &given.hashes)
+    }
+
+    pub fn reading(grid: &GroundGrid<T>, hashes: &Arc<FileHashes>) -> Lying<T> {
         Lying {
             grid: grid.clone(),
-            hashes: given.hashes.clone(),
+            hashes: hashes.clone(),
         }
     }
 
     /// Whether the files of this and of `was` say the same at `tile`.
     pub fn says_alike(&self, was: &Lying<T>, tile: TileKey) -> bool {
         tile_alike(&was.grid, &self.grid, tile, (&was.hashes.0, &self.hashes.0))
+    }
+
+    pub fn grid(&self) -> GroundGrid<T> {
+        self.grid.clone()
+    }
+
+    /// This, with all `before` has read and worked out where the two read the same: its very grid
+    /// where they do everywhere.
+    pub fn going_on(self, before: Option<&Lying<T>>) -> Lying<T> {
+        let Some(before) = before else {
+            return self;
+        };
+        let files = (&before.hashes.0, &self.hashes.0);
+        let (was, now) = (&before.grid, &self.grid);
+        let alike = |key| tile_alike(was, now, key, files);
+        let same = was.shares_sources(now)
+            || (was.sources() == now.sources() && now.sources().into_iter().all(alike));
+        if same && was.size() == now.size() && was.relief() == now.relief() {
+            return Lying {
+                grid: before.grid.clone(),
+                hashes: self.hashes,
+            };
+        }
+        take_in(now, was, files);
+        self
+    }
+
+    /// Takes in what `worked`, another ground of the same area, has read and worked out where the two
+    /// read the same.
+    pub fn take_in(&self, worked: &Lying<T>) {
+        let files = (&worked.hashes.0, &self.hashes.0);
+        take_in(&self.grid, &worked.grid, files);
     }
 
     /// The ground the tiles that say anything lie on.
@@ -107,9 +148,9 @@ impl Lying<u8> {
 /// Tile by tile, and as far round one as it is read from.
 impl<T: GroundValue> ReadByPlace for Lying<T> {
     fn apart(&self, was: &Lying<T>) -> Vec<Rect<Meters>> {
-        let apart = self
-            .grid
-            .apart_from(&was.grid, |tile| self.says_alike(was, tile));
+        // Two grounds are told apart by more of them than a part that holds them may read.
+        let [now, before] = [self, was].map(|lying| lying.grid.held_to(&PlacesAsked::default()));
+        let apart = now.apart_from(&before, |tile| self.says_alike(was, tile));
         apart.into_iter().map(scenery::as_wide_as_read).collect()
     }
 
@@ -141,9 +182,9 @@ macro_rules! ground_field {
         impl SceneField<AreaModules> for $name {
             fn after(_: Option<&$name>, laying: &Laying<AreaModules, Self>) -> $name {
                 let given = laying.given();
-                let of: fn(&Ground) -> &GroundGrid<$value> = $of;
+                let of: fn(&AreaGiven) -> &GroundGrid<$value> = $of;
                 $name {
-                    lying: Lying::of(of(&given.ground), given),
+                    lying: Lying::of(of(given), given),
                 }
             }
         }
@@ -160,23 +201,21 @@ macro_rules! ground_field {
 
 ground_field! {
     /// The heights as the files hold them.
-    FileHeights: GroundHeight = |ground| {
-        ground.under.as_ref().map_or(&ground.heights, |under| &under.files)
-    }
+    FileHeights: GroundHeight = |given| given.shapes.files()
 }
 
 ground_field! {
     /// The heights with the floors laid on the ground worked in, which a building stands on.
-    FlooredHeights: GroundHeight = Ground::built_on
+    FlooredHeights: GroundHeight = |given| given.shapes.floored()
 }
 
 ground_field! {
     /// The heights as they are played, with all that is laid on the ground worked in.
-    PlayedHeights: GroundHeight = |ground| &ground.heights
+    PlayedHeights: GroundHeight = |given| &given.ground.heights
 }
 
 ground_field! {
-    PlayedLiquid: LiquidLevel = |ground| &ground.liquid
+    PlayedLiquid: LiquidLevel = |given| &given.ground.liquid
 }
 
 read_by_place! {
@@ -308,6 +347,10 @@ read_by_place! {
 }
 
 impl PlayedPaint {
+    pub fn bounds(&self) -> Rect<Meters> {
+        self.paint.size().bounds()
+    }
+
     pub fn laid(&self) -> LaidGround<'_> {
         self.lie.over(&self.paint)
     }
@@ -339,6 +382,42 @@ impl SceneList<AreaModules> for WalkedTerrains {
     type Listed = bool;
 
     fn listed(&self) -> &[bool] {
+        &self.0
+    }
+}
+
+/// The terrains that lie on the area's ground, each at the number its paint names it by.
+#[derive(PartialEq)]
+pub(super) struct LyingTerrains(Vec<TerrainId>);
+
+impl SceneSetting<AreaModules> for LyingTerrains {
+    fn of(laying: &Laying<AreaModules, Self>) -> LyingTerrains {
+        LyingTerrains(laying.given().ground.terrains.clone())
+    }
+}
+
+impl SceneList<AreaModules> for LyingTerrains {
+    type Listed = TerrainId;
+
+    fn listed(&self) -> &[TerrainId] {
+        &self.0
+    }
+}
+
+/// The liquids that lie on the area's ground, each at the number its map names it by.
+#[derive(PartialEq)]
+pub(super) struct LyingLiquids(Vec<LiquidId>);
+
+impl SceneSetting<AreaModules> for LyingLiquids {
+    fn of(laying: &Laying<AreaModules, Self>) -> LyingLiquids {
+        LyingLiquids(laying.given().ground.liquids.clone())
+    }
+}
+
+impl SceneList<AreaModules> for LyingLiquids {
+    type Listed = LiquidId;
+
+    fn listed(&self) -> &[LiquidId] {
         &self.0
     }
 }
@@ -414,32 +493,26 @@ impl SceneSetting<AreaModules> for GoingBodies {
     }
 }
 
-/// The ground as it is played and what is stood on over it, asked for just where it is read: whoever
-/// lays something on it is made again where what it read there is otherwise, and nowhere else.
-pub(super) struct AskedGround<'q, 'a, K> {
-    asking: &'q Asking<'a, AreaModules, K>,
+/// Fields asked for just where they are read: whoever lays something on them is made again where what
+/// it read there is otherwise, and nowhere else.
+pub(super) struct AskedSpots<'q, 'a, S: PartScene, K> {
+    asking: &'q Asking<'a, S, K>,
     asked: Mutex<HashSet<(TypeId, i64, i64)>>,
-    heights: OnceLock<&'q PlayedHeights>,
-    liquid: OnceLock<&'q PlayedLiquid>,
-    stood: OnceLock<&'q StoodUpon>,
 }
 
 /// How far each stretch of ground runs that is asked for as one, so a line read at every step of it
 /// asks no more often than it need.
 const ASKED_SIDE: f64 = 4.0;
 
-impl<'q, 'a, K: KindOf<AreaModules>> AskedGround<'q, 'a, K> {
-    pub fn of(asking: &'q Asking<'a, AreaModules, K>) -> AskedGround<'q, 'a, K> {
-        AskedGround {
+impl<'q, 'a, S: PartScene, K: KindOf<S>> AskedSpots<'q, 'a, S, K> {
+    pub fn of(asking: &'q Asking<'a, S, K>) -> AskedSpots<'q, 'a, S, K> {
+        AskedSpots {
             asking,
             asked: Mutex::default(),
-            heights: OnceLock::new(),
-            liquid: OnceLock::new(),
-            stood: OnceLock::new(),
         }
     }
 
-    fn at<F: SceneField<AreaModules>>(&self, field: &OnceLock<&'q F>, at: Pos<Meters>) -> &'q F {
+    pub fn at<F: SceneField<S>>(&self, field: &OnceLock<&'q F>, at: Pos<Meters>) -> &'q F {
         let along = |at: f64| (at / ASKED_SIDE).floor();
         let (column, row) = (along(at.x), along(at.y));
         let key = (TypeId::of::<F>(), column as i64, row as i64);
@@ -455,18 +528,41 @@ impl<'q, 'a, K: KindOf<AreaModules>> AskedGround<'q, 'a, K> {
     }
 }
 
+/// The ground as it is played and what is stood on over it, as a part of the scene asks for it.
+pub(super) struct AskedGround<'q, 'a, K> {
+    spots: AskedSpots<'q, 'a, AreaModules, K>,
+    heights: OnceLock<&'q PlayedHeights>,
+    liquid: OnceLock<&'q PlayedLiquid>,
+    stood: OnceLock<&'q StoodUpon>,
+}
+
+impl<'q, 'a, K: KindOf<AreaModules>> AskedGround<'q, 'a, K> {
+    pub fn of(asking: &'q Asking<'a, AreaModules, K>) -> AskedGround<'q, 'a, K> {
+        AskedGround {
+            spots: AskedSpots::of(asking),
+            heights: OnceLock::new(),
+            liquid: OnceLock::new(),
+            stood: OnceLock::new(),
+        }
+    }
+}
+
 impl<K: KindOf<AreaModules>> GroundUnder for AskedGround<'_, '_, K> {
     fn heights(&self, at: Pos<Meters>) -> HeightReads<'_> {
-        self.at(&self.heights, at).whole(self.asking.off())
+        self.spots
+            .at(&self.heights, at)
+            .whole(self.spots.asking.off())
     }
 
     fn liquid(&self, at: Pos<Meters>) -> LiquidReads<'_> {
-        self.at(&self.liquid, at).whole(self.asking.off())
+        self.spots
+            .at(&self.liquid, at)
+            .whole(self.spots.asking.off())
     }
 }
 
 impl<K: KindOf<AreaModules>> LaidUpon for AskedGround<'_, '_, K> {
     fn stood(&self, at: Pos<Meters>) -> &StoodOn {
-        self.at(&self.stood, at).on()
+        self.spots.at(&self.stood, at).on()
     }
 }

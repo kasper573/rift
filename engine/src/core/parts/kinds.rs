@@ -215,8 +215,9 @@ impl<S: PartScene, C: LazyPart<S>> Kind<S> for OfLazy<C> {
                 ..Mark::default()
             },
             work: KindWork {
+                made: after.made,
                 compared: after.compared,
-                changed: after.went,
+                changed: after.changed,
                 ..KindWork::default()
             },
         }

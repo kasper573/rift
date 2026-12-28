@@ -2,17 +2,15 @@ use imbl::OrdMap;
 use rayon::prelude::*;
 
 use super::area_def::AreaDef;
-use super::standing::{Area, StandingArea, UPRIGHT};
-use super::{AreaLight, LaidModule, TerrainId, Weather, WeatherDef, laid};
+use super::standing::{Area, UPRIGHT};
+use super::{AreaLight, TerrainId, Weather, WeatherDef};
 use crate::core::content::{Content, ContentProblem, FileHash, FileHashes};
 use crate::core::ground::{
-    Air, GroundGrid, GroundSize, GroundValue, Groundwork, Groundworks, Heightfield, KeptGround,
-    LiquidMap, LiquidSurface, MadeTerrains, PaintMap, RainMap, Relief, TileKey, TileVersion,
-    WarmthMap, painted_over,
+    Air, GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, LiquidMap, LiquidSurface,
+    MadeTerrains, PaintMap, RainMap, Relief, TileKey, TileVersion, WarmthMap,
 };
 use crate::core::math::Pos;
 use crate::core::units::{Degrees, Meters};
-use crate::core::work::OffFrame;
 use crate::systems::liquid::LiquidId;
 
 /// An area's ground as it is played: its heights, which of `terrains` is painted where, the
@@ -25,6 +23,19 @@ pub struct PlayedGround {
     pub liquid: LiquidSurface,
     pub liquid_map: LiquidMap,
     pub liquids: Vec<LiquidId>,
+}
+
+impl From<Ground> for PlayedGround {
+    fn from(ground: Ground) -> PlayedGround {
+        PlayedGround {
+            terrains: ground.terrains,
+            heights: ground.heights,
+            paint: ground.paint,
+            liquid: ground.liquid,
+            liquid_map: ground.liquid_map,
+            liquids: ground.liquids,
+        }
+    }
 }
 
 impl PlayedGround {
@@ -70,16 +81,8 @@ pub(super) fn kept<T: GroundValue>(
     now
 }
 
-/// The heights of a ground under what is laid on it.
-#[derive(Clone)]
-pub(super) struct UnderLaid {
-    /// As the files hold them.
-    pub(super) files: Heightfield,
-    /// With the floors laid on the ground worked in, which a building stands on.
-    pub(super) floored: Heightfield,
-}
-
-/// The ground an area is built on: what its config and parts say before any module stands on it.
+/// The ground of an area: what its config and parts say of it, or as it is played with what its scene
+/// lays worked in.
 #[derive(Clone)]
 pub(super) struct Ground {
     pub(super) size: GroundSize,
@@ -87,9 +90,6 @@ pub(super) struct Ground {
     pub(super) terrains: Vec<TerrainId>,
     pub(super) liquids: Vec<LiquidId>,
     pub(super) made_terrains: MadeTerrains,
-    /// The heights under what is laid on the ground, where anything laid on it shapes it: `heights`
-    /// are those without.
-    pub(super) under: Option<UnderLaid>,
     pub(super) heights: Heightfield,
     pub(super) paint: PaintMap,
     pub(super) liquid: LiquidSurface,
@@ -112,7 +112,6 @@ impl Ground {
             terrains,
             liquids: Vec::new(),
             made_terrains: MadeTerrains::default(),
-            under: None,
             heights: Heightfield::flat(size, Relief::default()),
             paint: PaintMap::plain(size),
             liquid: LiquidSurface::dry(size, Relief::default()),
@@ -131,85 +130,6 @@ impl Ground {
         self.light = area.light.clone();
         self.weather = area.weather.get(content).clone();
     }
-
-    /// The heights a building stands on.
-    pub(super) fn built_on(&self) -> &Heightfield {
-        self.under
-            .as_ref()
-            .map_or(&self.heights, |under| &under.floored)
-    }
-
-    /// The ground with what `modules` lay on it worked in: levelled and graded by the floors, the
-    /// ways and the buildings, and painted with their terrains.
-    pub(super) fn with_laid<'a>(
-        mut self,
-        content: &Content,
-        modules: impl IntoIterator<Item = &'a LaidModule>,
-        before: Option<&AreaBefore>,
-        off: &OffFrame,
-    ) -> Ground {
-        let modules: Vec<&LaidModule> = modules.into_iter().collect();
-        // A way grades and paints only what lies dry of it.
-        let (heights, liquid) = (self.heights.whole(off), self.liquid.whole(off));
-        let depth = |at: Pos<Meters>| liquid.depth_at(heights, at).0;
-        let floor_levels: Vec<Groundwork> = modules
-            .iter()
-            .filter(|module| matches!(module, LaidModule::Floor(_)))
-            .flat_map(|module| laid::groundwork(content, heights, module, &depth))
-            .collect();
-        let floored = Groundworks::over(&self.heights, &floor_levels)
-            .map_or_else(|| self.heights.clone(), |worked| worked.heights());
-        if let Some(before) = before {
-            let was = before.area.under.as_ref();
-            let was = was.map_or(&before.def.heights, |under| &under.floored);
-            before.lends(content, was, &floored);
-        }
-        // A module reads the ground it lies on, and ground is worked out by whoever first reads
-        // it: what is said under the modules is worked out side by side first, and the modules
-        // then read side by side, so no tile waits for another to be worked out.
-        let lies = laid::places(modules.iter().copied());
-        let has_ways = modules
-            .iter()
-            .any(|module| matches!(module, LaidModule::Way(_)));
-        let read_floored = || floored.read_said_at(lies.iter().copied());
-        if has_ways {
-            read_side_by_side(&[
-                &read_floored,
-                &|| self.heights.read_said_at(lies.iter().copied()),
-                &|| self.liquid.read_said_at(lies.iter().copied()),
-            ]);
-        } else {
-            read_side_by_side(&[&read_floored]);
-        }
-        let shaped: Vec<_> = modules
-            .par_iter()
-            .map(|module| {
-                (
-                    laid::groundwork(content, floored.whole(off), module, &depth),
-                    laid::terrains(content, module, &depth),
-                )
-            })
-            .collect();
-        let mut groundwork = Vec::new();
-        let mut painted = Vec::new();
-        for (shapes, paints) in shaped {
-            groundwork.extend(shapes);
-            painted.extend(paints);
-        }
-        let painted = laid::paint(&mut self.terrains, painted);
-        let paint = painted_over(&self.paint, painted);
-        let worked = Groundworks::over(&self.heights, &groundwork);
-        if let Some(heights) = worked.map(|worked| worked.heights()) {
-            let files = std::mem::replace(&mut self.heights, heights);
-            self.under = Some(UnderLaid { files, floored });
-        }
-        self.paint = paint;
-        if let Some(before) = before {
-            before.lends(content, &before.area.heights, &self.heights);
-            before.lends(content, &before.area.paint, &self.paint);
-        }
-        self
-    }
 }
 
 /// Runs `reads` of an area's ground side by side, telling of what doesn't load.
@@ -217,46 +137,6 @@ pub(super) fn read_side_by_side(reads: &[&(dyn Fn() -> Result<(), ContentProblem
     let read: Vec<Result<(), ContentProblem>> = reads.par_iter().map(|read| read()).collect();
     for problem in read.into_iter().filter_map(Result::err) {
         bevy::log::warn!("the ground of an area doesn't load: {problem}");
-    }
-}
-
-/// An area as the load before made it.
-pub(super) struct AreaBefore<'a> {
-    pub(super) content: &'a Content,
-    pub(super) def: &'a AreaDef,
-    pub(super) area: &'a Area,
-}
-
-impl<'a> AreaBefore<'a> {
-    /// The area at `path` as it `stood`: none where it couldn't be built.
-    pub(super) fn of(path: &str, stood: &'a StandingArea) -> Option<AreaBefore<'a>> {
-        let area = stood.area.as_ref()?;
-        let content = area.parts.content();
-        Some(AreaBefore {
-            content,
-            def: content.by_path::<AreaDef>(path)?.get(content),
-            area,
-        })
-    }
-
-    /// Has `now`, a ground of the area in `content`, start with all that `was`, the same ground
-    /// before, read and worked out where the two still read the same.
-    pub(super) fn lends<T: GroundValue>(
-        &self,
-        content: &Content,
-        was: &GroundGrid<T>,
-        now: &GroundGrid<T>,
-    ) {
-        take_in(now, was, self.hashes(content));
-    }
-
-    /// The hashes of the files of the content the area was before, and of `content`'s.
-    pub(super) fn hashes<'b>(
-        &'b self,
-        content: &'b Content,
-    ) -> (&'b OrdMap<String, FileHash>, &'b OrdMap<String, FileHash>) {
-        let of = |content: &'b Content| &content.built::<FileHashes>().0;
-        (of(self.content), of(content))
     }
 }
 

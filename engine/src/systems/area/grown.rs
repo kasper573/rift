@@ -5,31 +5,19 @@
 use std::sync::{Arc, PoisonError};
 
 use super::cleared::{GrownOn, StrewClearing};
-use super::grounds::{LieOfLand, Lying};
+use super::grounds::{PlayedHeights, PlayedLiquid, PlayedPaint};
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::scenery::expand::SceneryChunk;
 use super::stand::{GrownProp, PaintBlock, Stands, StandsOn};
 use super::stood_things::{PropSource, own_module};
 use super::{Area, Flattened, LaidModule, PropPlacement, automatic, scenery};
 use crate::core::aged::Kept;
-use crate::core::ground::{GroundHeight, LaidGround, LiquidLevel};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::parts::{
-    Asking, Laying, LazyPart, PartKey, SceneField, SceneList, ScenePart, SceneSetting,
+    Asking, KindOf, Laying, LazyPart, PartKey, SceneList, ScenePart, SceneSetting,
 };
 use crate::core::units::{Bytes, MeterSize, Meters};
 use crate::core::work::OffFrame;
-use crate::read_by_place;
-
-read_by_place! {
-    /// The ground an area's terrains grow on, as it is played.
-    pub(super) struct GrownUpon {
-        paint: Lying<u8>,
-        heights: Lying<GroundHeight>,
-        liquid: Lying<LiquidLevel>,
-        lie: LieOfLand,
-    }
-}
 
 /// The places an area leaves out the prop it grows nearest each.
 #[derive(PartialEq)]
@@ -83,19 +71,7 @@ impl Area {
     }
 }
 
-impl GrownUpon {
-    fn bounds(&self) -> Rect<Meters> {
-        self.paint.size().bounds()
-    }
-
-    fn laid(&self) -> LaidGround<'_> {
-        self.lie.over(&self.paint)
-    }
-
-    fn whole<'a>(&'a self, off: &'a OffFrame) -> GrownOn<'a> {
-        (self.heights.whole(off), self.liquid.whole(off))
-    }
-
+impl PlayedPaint {
     /// Where the prop of `stands` nearest each of `skips` stands, among those `clearing` lets grow.
     pub fn places_left_out(
         &self,
@@ -120,19 +96,6 @@ impl GrownUpon {
             .into_iter()
             .map(|index| grown[index])
             .collect()
-    }
-}
-
-impl SceneField<AreaModules> for GrownUpon {
-    fn after(_: Option<&GrownUpon>, laying: &Laying<AreaModules, Self>) -> GrownUpon {
-        let given = laying.given();
-        let ground = &given.ground;
-        GrownUpon {
-            paint: Lying::of(&ground.paint, given),
-            heights: Lying::of(&ground.heights, given),
-            liquid: Lying::of(&ground.liquid, given),
-            lie: LieOfLand::of(given),
-        }
     }
 }
 
@@ -168,7 +131,7 @@ impl ScenePart<AreaModules> for StrewnProp {
         let source = asking.own::<PropSource>().first();
         let reach = source.map_or(0.0, |source| source.strewn_reach().0);
         let read = scenery::as_wide_as_read(strewn.bounds().inflate(reach, reach));
-        let on = asking.field::<GrownUpon>(read).whole(asking.off());
+        let on = grown_on(asking, read);
         let clearing = asking.field::<StrewClearing>(read);
         let strewn = strewn.expand(asking.content(), clearing, on);
         strewn.map(StrewnProp).collect()
@@ -177,6 +140,16 @@ impl ScenePart<AreaModules> for StrewnProp {
     fn covers(&self) -> Option<Rect<Meters>> {
         Some(Rect::new(self.0.at, Size::zero()))
     }
+}
+
+/// The heights and the liquid within `read`, whatever the ground there is painted with.
+fn grown_on<'q>(
+    asking: &'q Asking<'_, AreaModules, impl KindOf<AreaModules>>,
+    read: Rect<Meters>,
+) -> GrownOn<'q> {
+    let heights = asking.field::<PlayedHeights>(read);
+    let liquid = asking.field::<PlayedLiquid>(read);
+    (heights.whole(asking.off()), liquid.whole(asking.off()))
 }
 
 impl Kept for GrownChunk {
@@ -198,16 +171,16 @@ impl LazyPart<AreaModules> for GrownChunk {
             return grown;
         };
         let lies = chunk.bounds(Size::zero().bounds());
-        let upon = asking.field::<GrownUpon>(scenery::as_wide_as_read(lies));
-        let ground = upon.bounds();
-        let paint = PaintBlock::under(upon.laid().whole(asking.off()), ground, chunk);
+        let painted = asking.field::<PlayedPaint>(scenery::as_wide_as_read(lies));
+        let ground = painted.bounds();
+        let paint = PaintBlock::under(painted.laid().whole(asking.off()), ground, chunk);
         for stands in paint
             .slots()
             .filter_map(|slot| asking.listed::<Stands>(slot))
         {
             let reach = stands.reach().0;
             let within = scenery::as_wide_as_read(lies.inflate(reach, reach));
-            let upon = asking.field::<GrownUpon>(within).whole(asking.off());
+            let upon = grown_on(asking, within);
             let clearing = asking.field::<StrewClearing>(within);
             let grows = stands.props_in((&paint, upon), clearing, ground, chunk);
             grown.props.extend(grows);

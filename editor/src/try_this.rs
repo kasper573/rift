@@ -720,7 +720,7 @@ fn roamed(content: &Content, off: &OffFrame, area: AreaId, module: &LaidModule) 
     let on = laid.whole(off);
     let walk = on.walk();
     let lived_on = |at: &Pos<Meters>| {
-        bounds.contains(*at) && lives.population.suits(on, &ground, *at) && walk.walkable(*at)
+        bounds.contains(*at) && lives.population.suits(&on, &ground, *at) && walk.walkable(*at)
     };
     let found = LOOKS_ACROSS.iter().find_map(|&looks| {
         let apart = bounds.width().max(bounds.height()) / f64::from(looks);

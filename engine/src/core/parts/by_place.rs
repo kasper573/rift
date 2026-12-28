@@ -136,6 +136,12 @@ impl<T> WorkedOut<T> {
     }
 }
 
+impl<T> From<T> for WorkedOut<T> {
+    fn from(of_the_rest: T) -> WorkedOut<T> {
+        WorkedOut(OnceLock::from(of_the_rest))
+    }
+}
+
 impl<T> Default for WorkedOut<T> {
     fn default() -> WorkedOut<T> {
         WorkedOut(OnceLock::new())

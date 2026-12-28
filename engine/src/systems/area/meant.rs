@@ -3,7 +3,7 @@
 
 use bevy_ecs::prelude::*;
 
-use super::group::{CopyKey, PlacedModule};
+use super::group::{CopyKey, PlacedModules};
 use super::object::{AreaObject, StoodOn};
 use super::script::{AREA_RUNNER, OBJECT_RUNNER};
 use super::{AreaDef, AreaId, LaidModule};
@@ -28,9 +28,8 @@ pub fn brought_by(world: &World, entity: Entity) -> Option<CopyKey> {
         None => world.get::<Spawned>(entity)?.spawner.0,
     };
     let area = world.get_resource::<WorldArea>()?.0;
-    super::placed(world.get_resource::<Content>()?, area)
-        .get(index as usize)?
-        .copy()
+    let placed = super::placed(world.get_resource::<Content>()?, area);
+    placed.copy_of(placed.get(index as usize)?)
 }
 
 /// The copy `asker` came in, where it holds a module `is_it` takes: what `asker` calls it by name
@@ -42,9 +41,10 @@ pub fn own_copy(
 ) -> Option<CopyKey> {
     let copy = brought_by(world, asker?)?;
     let area = world.resource::<WorldArea>().0;
-    super::placed(world.resource::<Content>(), area)
+    let placed = super::placed(world.resource::<Content>(), area);
+    placed
         .iter()
-        .any(|placed| is_it(&placed.module) && placed.copy().as_ref() == Some(&copy))
+        .any(|one| is_it(&one.module) && placed.copy_of(one).as_ref() == Some(&copy))
         .then_some(copy)
 }
 
@@ -86,7 +86,7 @@ pub fn check_said(loading: &mut Loading) {
             });
             if let Some((_, label, _)) = sayer {
                 let of = super::group::SceneOf::Area(area);
-                let (file, pointer) = placed[*index as usize].site(&content, of);
+                let (file, pointer) = placed.site_of(&placed[*index as usize], &content, of);
                 loading.json_error(
                     &file,
                     &format!("{pointer}/name"),
@@ -103,7 +103,7 @@ pub fn check_said(loading: &mut Loading) {
 
 /// Whether what `row` owns runs in `area`, whose modules are `placed`: whatever belongs to no area
 /// runs in each.
-fn runs_in(row: OwnerRow, area: AreaId, placed: &[PlacedModule]) -> bool {
+fn runs_in(row: OwnerRow, area: AreaId, placed: &PlacedModules) -> bool {
     match row.kind {
         AREA_RUNNER => row.id::<AreaDef>() == area,
         OBJECT_RUNNER if row.object.is_some() => row.id::<AreaDef>() == area,

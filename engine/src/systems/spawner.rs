@@ -585,7 +585,8 @@ pub fn hold(world: &mut World, at: SpawnerAt, chunk: Chunk) {
             .resource_mut::<SpawnerEntries>()
             .keep(at, pack, kept_by.stocked(), now);
         if let Keeper::Stocked(Stocked { spawner, .. }) = kept_by {
-            let copy = area::placed(&content, area_id)[at.0 as usize].copy();
+            let placed = area::placed(&content, area_id);
+            let copy = placed.copy_of(&placed[at.0 as usize]);
             let woken = spawner.name.as_ref().is_some_and(|name| {
                 let woken = &world.resource::<SpawnerEntries>().woken;
                 (woken.iter())
@@ -734,9 +735,9 @@ pub fn wake(world: &mut World, name: &str, asker: Option<Entity>) {
         .kept
         .iter()
         .filter(|(at, kept)| {
-            let placed = &placed[at.0 as usize];
-            is_named(&placed.module)
-                && (within.is_none() || placed.copy() == within)
+            let spawner = &placed[at.0 as usize];
+            is_named(&spawner.module)
+                && (within.is_none() || placed.copy_of(spawner) == within)
                 && kept
                     .course
                     .as_ref()
@@ -1305,7 +1306,7 @@ fn time_now(world: &World) -> Option<TimeOfDayName> {
 /// the resident is back. Says whether none of them stays for anyone.
 fn keep_residents(
     world: &mut World,
-    placed: &[area::PlacedModule],
+    placed: &area::PlacedModules,
     homes: &[SpawnerAt],
     sessions: &mut dialogue::Sessions,
 ) -> bool {
@@ -1386,7 +1387,7 @@ fn spawn_drawn(
     let waits = world.resource::<NoFrames>().clone();
     let on = area.whole(waits.off());
     let bounds = stocked.ground.bounds;
-    let lives = |_: &World, at: Pos<Meters>| population.suits(on, &stocked.ground, at);
+    let lives = |_: &World, at: Pos<Meters>| population.suits(&on, &stocked.ground, at);
     let point =
         |world: &mut World, ground: &AreaWalk, suits: &dyn Fn(&World, Pos<Meters>) -> bool| {
             free_point(

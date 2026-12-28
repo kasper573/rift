@@ -154,6 +154,12 @@ pub struct AreaBuilding {
 }
 
 impl AreaBuilding {
+    /// Whether its rooms of `storey` hold `at`.
+    pub fn holds(&self, at: Pos<Meters>, storey: Storey) -> bool {
+        let held = self.storeys.get(storey.index());
+        held.is_some_and(|held| held.rooms.iter().any(|room| inside_outline(room, at)))
+    }
+
     /// `building`, which goes by `key` in its area, its ground floor lying `foot` high.
     pub(super) fn standing(
         content: &Content,
@@ -299,13 +305,9 @@ impl Area {
     /// The building whose rooms of `storey` hold `at`.
     pub fn building_at(&self, at: Pos<Meters>, storey: Storey) -> Option<&AreaBuilding> {
         let over = self.parts.near::<AreaBuilding>(Rect::from_points([at]));
-        let holds = |building: &AreaBuilding| {
-            let held = building.storeys.get(storey.index());
-            held.is_some_and(|held| held.rooms.iter().any(|room| inside_outline(room, at)))
-        };
         over.into_iter()
             .map(|(_, building)| building)
-            .find(|building| holds(building))
+            .find(|building| building.holds(at, storey))
     }
 
     /// The building whoever stands at `at` stands inside, as far as their picture shows it:

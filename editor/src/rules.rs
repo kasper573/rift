@@ -7,7 +7,8 @@ use std::sync::LazyLock;
 
 use engine::core::card::CardStyleRow;
 use engine::core::content::{
-    ContentFile, FileShape, FolderReader, RULES_FILE, Worded, row_pointer, table_of, word_for,
+    ContentFile, ContentFolder, FileShape, FolderReader, RULES_FILE, RuleRow, Worded, row_pointer,
+    table_of, word_for,
 };
 use engine::core::work::OffFrame;
 use engine::field;
@@ -217,6 +218,9 @@ fn row_among(
     word: &str,
 ) -> Option<Value> {
     let place = place_among(reader, table, word)?;
+    if place.file == RULES_FILE {
+        return Some(files.rules().row(table, word)?.fields().clone());
+    }
     let list = files.json(&place.file)?;
     list.pointer(&place.pointer).cloned()
 }
@@ -283,12 +287,8 @@ fn push(
         }
         (Some(_), None) => return Err(format!("no list to keep the {} in", one(table))),
     };
-    let added = edit.update_json(&project.files, &file, |lists| {
-        let lists = lists.as_object_mut()?;
-        let list = lists
-            .entry(table)
-            .or_insert_with(|| Value::Array(Vec::new()));
-        list.as_array_mut()?.push(row);
+    let added = edit.update_rows(&project.files, &file, table, |rows| {
+        rows.push(RuleRow::new(row));
         Some(())
     });
     added.ok_or_else(|| doesnt_read(&file))
@@ -526,11 +526,9 @@ pub(crate) fn repoint(
 pub(crate) fn remove(edit: &mut ContentEdit, project: &Project, path: &str) -> Option<()> {
     let (table, word) = row_of(path)?;
     let file = list_of(project, path)?;
-    edit.update_json(&project.files, &file, |lists| {
-        let list = lists.get_mut(table)?.as_array_mut()?;
-        let at = list.iter().position(|row| goes_by(row, word))?;
-        list.remove(at);
-        Some(())
+    edit.update_rows(&project.files, &file, table, |rows| {
+        let at = rows.index_of(word)?;
+        rows.remove(at).map(drop)
     })
 }
 
@@ -586,13 +584,12 @@ pub(crate) fn reorder(editor: &mut Editor, table: &str, from: usize, to: usize) 
         return;
     };
     let mut edit = ContentEdit::new(format!("Reorder the {}", title(table).to_lowercase()));
-    let moved = edit.update_json(&project.files, RULES_FILE, |rules| {
-        let list = rules.get_mut(table)?.as_array_mut()?;
-        if from.max(to) >= list.len() {
+    let moved = edit.update_rows(&project.files, RULES_FILE, table, |rows| {
+        if from.max(to) >= rows.len() {
             return None;
         }
-        let row = list.remove(from);
-        list.insert(to, row);
+        let row = rows.remove(from)?;
+        rows.insert(to, row);
         Some(())
     });
     if moved.is_some() {
@@ -627,17 +624,16 @@ pub(crate) fn duplicate(editor: &mut Editor, paths: &[String]) -> Result<Vec<Str
         let own = mentions::written_name(project, path).unwrap_or_default();
         let name = numbered_as(&own, moves::unnumbered(&read, '_'), &name, '_');
         let file = list_of(project, path).ok_or("it is in no list")?;
-        let copied = edit.update_json(&project.files, &file, |lists| {
-            let list = lists.get_mut(table)?.as_array_mut()?;
-            let at = list.iter().position(|row| goes_by(row, word))?;
-            let mut row = list[at].clone();
+        let copied = edit.update_rows(&project.files, &file, table, |rows| {
+            let at = rows.index_of(word)?;
+            let mut row = rows.get(at)?.fields().clone();
             let fields = row.as_object_mut()?;
             fields.insert(word_key().to_owned(), Value::String(copy.clone()));
             fields.shift_remove(id_key());
             if let Some(field) = registry().name_field(table) {
                 fields.insert(field.to_owned(), Value::String(name.clone()));
             }
-            list.insert(at + 1, row);
+            rows.insert(at + 1, RuleRow::new(row));
             Some(())
         });
         copied.ok_or_else(|| doesnt_read(&file))?;
@@ -679,10 +675,6 @@ fn id_key() -> &'static str {
     &field!(Worded<Map<String, Value>>, id)[1..]
 }
 
-fn goes_by(row: &Value, word: &str) -> bool {
-    row.get(word_key()).and_then(Value::as_str) == Some(word)
-}
-
 fn with_row(
     edit: &mut ContentEdit,
     project: &Project,
@@ -691,11 +683,11 @@ fn with_row(
     change: impl FnOnce(&mut Map<String, Value>),
 ) -> Result<(), String> {
     let place = place(project, table, word).ok_or("it is in no list")?;
-    let changed = edit.update_json(&project.files, &place.file, |lists| {
-        let list = lists.get_mut(table)?.as_array_mut()?;
-        let row = list.iter_mut().find(|row| goes_by(row, word))?;
+    let changed = edit.update_rows(&project.files, &place.file, table, |rows| {
+        let at = rows.index_of(word)?;
+        let mut row = rows.get(at)?.fields().clone();
         change(row.as_object_mut()?);
-        Some(())
+        rows.replace(at, RuleRow::new(row))
     });
     changed.ok_or_else(|| doesnt_read(&place.file))
 }

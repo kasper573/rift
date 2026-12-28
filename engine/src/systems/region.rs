@@ -3,14 +3,15 @@
 //! area may say which area (and which part of it) it lies in, so any spot reads as one name with
 //! the trail of names that leads to it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use geo::{
     Area as _, BooleanOps, Contains, Coord, Intersects, Line, LineString, MultiLineString,
     MultiPolygon, Polygon, RemoveRepeatedPoints,
 };
-use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -318,15 +319,29 @@ pub struct BorderStretch {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Shaped {
-    name: String,
+    region: Arc<RegionShape>,
     within: Option<RegionId>,
     children: Vec<RegionId>,
-    ground: MultiPolygon<f64>,
-    /// Its largest piece, by its place among those of its ground: where its name is set.
-    largest: usize,
-    bounds: Rect<Meters>,
+}
+
+/// A region with its border ready to ask what lies in it, whatever else the area holds.
+#[derive(Debug, PartialEq)]
+pub struct RegionShape {
+    pub name: String,
+    pub inside: Option<RegionInside>,
     map_indicator: MapIndicator,
-    /// The spot inside it farthest from its border, where its name is centred.
+    ground: MultiPolygon<f64>,
+    area: f64,
+    bounds: Rect<Meters>,
+    /// Where its name is set, but for one whose borders enclose no ground.
+    set: Option<NameSet>,
+}
+
+#[derive(Debug, PartialEq)]
+struct NameSet {
+    /// Its largest piece, by its place among those of its ground.
+    largest: usize,
+    /// The spot inside it farthest from its border.
     pole: Pos<Meters>,
     centre: Pos<Meters>,
     /// The way it runs longest, as an angle from the x axis.
@@ -343,212 +358,108 @@ pub struct Lettering {
     pub height: Meters,
 }
 
-impl Shaped {
-    fn main(&self) -> &Polygon<f64> {
-        &self.ground.0[self.largest]
+impl RegionShape {
+    pub fn of(def: &RegionDef) -> RegionShape {
+        let ground = ground(&def.borders);
+        let encloses = !def.borders.is_empty() && def.borders.iter().all(|border| encloses(border));
+        let set = encloses.then(|| {
+            let largest = largest_of(&ground);
+            let main = &ground.0[largest];
+            NameSet {
+                largest,
+                pole: pole(main),
+                centre: centre(&ground, main),
+                axis: axis(main),
+            }
+        });
+        RegionShape {
+            name: def.name.clone(),
+            inside: def.inside.clone(),
+            map_indicator: def.map_indicator,
+            area: ground.unsigned_area(),
+            bounds: bounds(&def.borders),
+            ground,
+            set,
+        }
     }
-}
 
-/// What is wrong with one region: the module it was written in, by its place among the regions
-/// given, the field of the place it is written as and the problem.
-pub struct RegionFault {
-    pub region: usize,
-    pub field: String,
-    pub problem: ContentProblem,
-}
-
-impl RegionDef {
-    /// The box round all its borders.
     pub fn bounds(&self) -> Rect<Meters> {
-        bounds(&self.borders)
+        self.bounds
+    }
+
+    /// Whether each of its borders is a ring round some ground that never crosses itself. What lies in
+    /// one that isn't, nothing can tell.
+    pub fn encloses(&self) -> bool {
+        self.set.is_some()
+    }
+
+    /// How much ground it holds against another, smaller first.
+    pub fn cmp_size(&self, other: &RegionShape) -> Ordering {
+        self.area.total_cmp(&other.area)
+    }
+
+    /// How many square metres of it lie past the border of `other`, where that is more than the two may
+    /// differ by along the line between them.
+    pub fn past(&self, other: &RegionShape) -> Option<f64> {
+        let past = self.ground.difference(&other.ground).unsigned_area();
+        (past > slack_area(&self.ground)).then_some(past)
+    }
+
+    /// Whether all of it lies in `holder`.
+    pub fn lies_in(&self, holder: &RegionShape) -> bool {
+        let slack = -2.0 * BORDER_SLACK.0;
+        (holder.bounds).contains_rect(&self.bounds.inflate(slack, slack))
+            && begins_in(&self.ground, &holder.ground)
+            && self.past(holder).is_none()
+    }
+
+    /// How many square metres it shares with `other`, where that is more than the two may along the line
+    /// between them.
+    pub fn shared_with(&self, other: &RegionShape) -> Option<f64> {
+        if !self.bounds.intersects(&other.bounds) {
+            return None;
+        }
+        let shared = self.ground.intersection(&other.ground).unsigned_area();
+        let slack = slack_area(&self.ground).min(slack_area(&other.ground));
+        (shared > slack).then_some(shared)
+    }
+
+    fn set(&self) -> &NameSet {
+        let set = self.set.as_ref();
+        set.expect("a region of a tree encloses some ground")
+    }
+
+    fn main(&self) -> &Polygon<f64> {
+        &self.ground.0[self.set().largest]
     }
 }
 
 impl Regions {
-    /// The tree of `defs`, and whatever about them breaks its rules. A region that breaks one is
-    /// left out, and so are the regions within it.
-    pub fn of(defs: &[&RegionDef]) -> (Regions, Vec<RegionFault>) {
-        let mut faults = Vec::new();
-        let mut fault = |region: usize, field: String, problem| {
-            faults.push(RegionFault {
-                region,
-                field,
-                problem,
-            })
+    /// The tree of `laid`, each with the place among them of the one it lies in. All of them enclose some
+    /// ground.
+    pub fn of(laid: Vec<(Arc<RegionShape>, Option<usize>)>) -> Regions {
+        let id = |index: usize| RegionId(index as u32);
+        let within: Vec<Option<RegionId>> =
+            (laid.iter()).map(|(_, within)| within.map(id)).collect();
+        let shaped = laid.into_iter().zip(&within);
+        let mut regions = Regions {
+            regions: shaped
+                .map(|((region, _), &within)| Shaped {
+                    region,
+                    within,
+                    children: Vec::new(),
+                })
+                .collect(),
+            ..Regions::default()
         };
-        let mut by_name: BTreeMap<&str, usize> = BTreeMap::new();
-        // The place that draws it is told what is wrong with an outline.
-        let mut sound: Vec<bool> = defs
-            .par_iter()
-            .map(|def| def.borders.iter().all(|border| encloses(border)))
-            .collect();
-        for (index, def) in defs.iter().enumerate() {
-            if by_name.insert(&def.name, index).is_some() {
-                fault(
-                    index,
-                    "/name".to_owned(),
-                    ContentProblem::new(
-                        "duplicate name",
-                        &def.name,
-                        "a name no other place on the map of this area has",
-                    ),
-                );
-                sound[index] = false;
-            }
-        }
-        let grounds: Vec<MultiPolygon<f64>> =
-            (defs.iter()).map(|def| ground(&def.borders)).collect();
-        let areas: Vec<f64> = grounds.iter().map(MultiPolygon::unsigned_area).collect();
-        let spans: Vec<Rect<Meters>> = defs.iter().map(|def| bounds(&def.borders)).collect();
-        let mut parents: Vec<Option<usize>> = vec![None; defs.len()];
-        for (index, def) in defs.iter().enumerate() {
-            let Some(RegionInside::Region(name)) = &def.inside else {
-                continue;
-            };
-            match by_name.get(name.as_str()) {
-                Some(&parent) => parents[index] = Some(parent),
-                None => {
-                    fault(
-                        index,
-                        "/inside".to_owned(),
-                        ContentProblem::new("unknown place", name, "Pick a place players know."),
-                    );
-                    sound[index] = false;
-                }
-            }
-        }
-        for (index, sound) in sound.iter_mut().enumerate() {
-            let mut at = index;
-            for _ in 0..defs.len() {
-                match parents[at] {
-                    Some(up) if up == index => {
-                        fault(
-                            index,
-                            "/inside".to_owned(),
-                            ContentProblem::new(
-                                "places within each other",
-                                &defs[at].name,
-                                "Each lies in the other.",
-                            ),
-                        );
-                        *sound = false;
-                        break;
-                    }
-                    Some(up) => at = up,
-                    None => break,
-                }
-            }
-        }
-        let past = |index: usize, parent: usize| {
-            grounds[index].difference(&grounds[parent]).unsigned_area()
-        };
-        let mut smallest_first: Vec<usize> = (0..defs.len()).collect();
-        smallest_first.sort_by(|&a, &b| areas[a].total_cmp(&areas[b]).then(b.cmp(&a)));
-        for index in 0..defs.len() {
-            if !sound[index] {
-                continue;
-            }
-            match (&defs[index].inside, parents[index]) {
-                (None, _) => {
-                    let place = smallest_first.iter().position(|&at| at == index);
-                    let larger = smallest_first
-                        .iter()
-                        .skip(place.map_or(0, |place| place + 1));
-                    parents[index] = larger.copied().find(|&holder| {
-                        sound[holder]
-                            && spans[holder].contains_rect(
-                                &spans[index].inflate(-2.0 * BORDER_SLACK.0, -2.0 * BORDER_SLACK.0),
-                            )
-                            && begins_in(&grounds[index], &grounds[holder])
-                            && past(index, holder) <= slack_area(&grounds[index])
-                    });
-                }
-                (Some(_), Some(parent)) if sound[parent] => {
-                    let outside = past(index, parent);
-                    if outside > slack_area(&grounds[index]) {
-                        fault(
-                            index,
-                            "/outlines".to_owned(),
-                            ContentProblem::new(
-                                "place outside what it lies in",
-                                format!("{outside:.1} m² past the border of {}", defs[parent].name),
-                                "outlines within those of the place it lies in",
-                            ),
-                        );
-                        sound[index] = false;
-                    }
-                }
-                _ => {}
-            }
-        }
-        for a in 0..defs.len() {
-            for b in a + 1..defs.len() {
-                if parents[a] != parents[b] || !sound[a] || !sound[b] {
-                    continue;
-                }
-                let (pa, pb) = (&grounds[a], &grounds[b]);
-                if !spans[a].intersects(&spans[b]) {
-                    continue;
-                }
-                let shared = pa.intersection(pb).unsigned_area();
-                if shared > slack_area(pa).min(slack_area(pb)) {
-                    fault(
-                        b,
-                        "/outlines".to_owned(),
-                        ContentProblem::new(
-                            "places overlap",
-                            format!("{shared:.1} m² shared with {}", defs[a].name),
-                            "Two places can't share ground. Say what this one lies in, or move it.",
-                        ),
-                    );
-                    sound[b] = false;
-                }
-            }
-        }
-        let kept = |index: usize| {
-            let mut at = Some(index);
-            while let Some(here) = at {
-                if !sound[here] {
-                    return false;
-                }
-                at = parents[here];
-            }
-            true
-        };
-        let mut ids: Vec<Option<RegionId>> = vec![None; defs.len()];
-        let mut regions = Regions::default();
-        for (index, def) in defs.iter().enumerate().filter(|(index, _)| kept(*index)) {
-            ids[index] = Some(RegionId(regions.regions.len() as u32));
-            let ground = &grounds[index];
-            let largest = largest_of(ground);
-            let main = &ground.0[largest];
-            regions.regions.push(Shaped {
-                name: def.name.clone(),
-                within: None,
-                children: Vec::new(),
-                ground: ground.clone(),
-                largest,
-                bounds: spans[index],
-                map_indicator: def.map_indicator,
-                pole: pole(main),
-                centre: centre(ground, main),
-                axis: axis(main),
-            });
-        }
-        for index in 0..defs.len() {
-            let Some(id) = ids[index] else {
-                continue;
-            };
-            match parents[index].and_then(|parent| ids[parent]) {
-                Some(parent) => {
-                    regions.regions[id.0 as usize].within = Some(parent);
-                    regions.regions[parent.0 as usize].children.push(id);
-                }
-                None => regions.roots.push(id),
+        for (index, within) in within.into_iter().enumerate() {
+            match within {
+                Some(within) => regions.regions[within.0 as usize].children.push(id(index)),
+                None => regions.roots.push(id(index)),
             }
         }
         regions.stretches = stretches(&regions);
-        (regions, faults)
+        regions
     }
 
     /// The borders of the regions `depth` deep, each stretch of them once.
@@ -581,8 +492,8 @@ impl Regions {
         );
         let holds = |id: &RegionId| {
             let shaped = &self.regions[id.0 as usize];
-            shaped.bounds.contains_rect(&rect)
-                && shaped.ground.iter().any(|piece| {
+            shaped.region.bounds.contains_rect(&rect)
+                && shaped.region.ground.iter().any(|piece| {
                     corners
                         .iter()
                         .all(|at| piece.contains(&Coord { x: at.x, y: at.y }))
@@ -607,7 +518,7 @@ impl Regions {
         let holding = |ids: &[RegionId]| {
             ids.iter().copied().find(|id| {
                 let shaped = &self.regions[id.0 as usize];
-                shaped.bounds.contains(at) && shaped.ground.intersects(&point)
+                shaped.region.bounds.contains(at) && shaped.region.ground.intersects(&point)
             })
         };
         let mut found = holding(&self.roots)?;
@@ -629,12 +540,12 @@ impl Regions {
     pub fn by_name(&self, name: &str) -> Option<RegionId> {
         self.regions
             .iter()
-            .position(|shaped| shaped.name == name)
+            .position(|shaped| shaped.region.name == name)
             .map(|index| RegionId(index as u32))
     }
 
     pub fn name(&self, region: RegionId) -> &str {
-        &self.regions[region.0 as usize].name
+        &self.shape(region).name
     }
 
     /// How many regions `region` lies within.
@@ -644,11 +555,11 @@ impl Regions {
 
     /// The pieces of ground `region` is made of.
     pub fn pieces(&self, region: RegionId) -> &[Polygon<f64>] {
-        &self.regions[region.0 as usize].ground.0
+        &self.shape(region).ground.0
     }
 
     pub fn bounds(&self, region: RegionId) -> Rect<Meters> {
-        self.regions[region.0 as usize].bounds
+        self.shape(region).bounds
     }
 
     pub fn within(&self, region: RegionId) -> Option<RegionId> {
@@ -661,28 +572,28 @@ impl Regions {
 
     /// A spot well inside `region`: the one of its largest piece farthest from its border.
     pub fn inside(&self, region: RegionId) -> Pos<Meters> {
-        self.regions[region.0 as usize].pole
+        self.shape(region).set().pole
     }
 
     pub fn map_indicator(&self, region: RegionId) -> MapIndicator {
-        self.regions[region.0 as usize].map_indicator
+        self.shape(region).map_indicator
     }
 
     /// The centre of `region`'s ground: where the map sets its dot.
     pub fn centre(&self, region: RegionId) -> Pos<Meters> {
-        self.regions[region.0 as usize].centre
+        self.shape(region).set().centre
     }
 
     /// The way `region` runs longest, as an angle from the x axis.
     pub fn axis(&self, region: RegionId) -> f64 {
-        self.regions[region.0 as usize].axis
+        self.shape(region).set().axis
     }
 
     /// The largest a name `aspect` times as wide as it is tall is set within `region`, along
     /// whichever of `angles` gives it most room, centred on whichever spot holds it larger: the
     /// spot farthest from the border, or the middle of the region along and across the name.
     pub fn lettering(&self, region: RegionId, aspect: f64, angles: &[f64]) -> Option<Lettering> {
-        let shaped = &self.regions[region.0 as usize];
+        let shaped = self.shape(region);
         let tallest = shaped.bounds.size.width.max(shaped.bounds.size.height);
         let fits = |at: Pos<Meters>, angle: f64, height: f64| {
             let (along, across) = (
@@ -724,11 +635,15 @@ impl Regions {
         angles
             .iter()
             .flat_map(|&angle| {
-                let centred = centred(shaped.main(), shaped.pole, angle, tallest);
-                [largest(shaped.pole, angle), largest(centred, angle)]
+                let centred = centred(shaped.main(), shaped.set().pole, angle, tallest);
+                [largest(shaped.set().pole, angle), largest(centred, angle)]
             })
             .filter(|lettering| lettering.height.0 > 0.0)
             .max_by(|a, b| a.height.0.total_cmp(&b.height.0))
+    }
+
+    fn shape(&self, region: RegionId) -> &RegionShape {
+        &self.regions[region.0 as usize].region
     }
 
     pub fn ids(&self) -> impl Iterator<Item = RegionId> + '_ {

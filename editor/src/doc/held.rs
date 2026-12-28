@@ -38,6 +38,11 @@ impl HeldNode {
         &self.bundle
     }
 
+    /// The version of its scene it stood in where it is known to.
+    pub fn version(&self) -> SceneVersion {
+        self.version
+    }
+
     /// Where it stands in the version `version` of its scene.
     pub fn place(&self, project: &Project, version: SceneVersion) -> Result<String, Unplaced> {
         if version == self.version {
@@ -113,6 +118,14 @@ impl HeldValue {
 
     pub fn file(&self) -> &str {
         &self.file
+    }
+
+    /// The node that states it: none where it is no node's.
+    pub fn node(&self) -> Option<&HeldNode> {
+        match &self.at {
+            ValueAt::File(_) => None,
+            ValueAt::Node(node, _) => Some(node),
+        }
     }
 
     /// Where it stands in its file as the files hold it.

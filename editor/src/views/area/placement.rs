@@ -39,9 +39,12 @@ pub(crate) fn copies_of(content: &Content, group: GroupId) -> Vec<(AreaId, usize
         .ids::<AreaDef>()
         .filter_map(|area| {
             let mut copies = BTreeSet::new();
-            for placed in area::laid(content, area) {
+            let laid = area::laid(content, area);
+            for placed in laid {
                 let through = placed.chain.iter().map(|(_, pointer)| pointer.as_str());
-                let path: Vec<&str> = std::iter::once(&*placed.origin).chain(through).collect();
+                let path: Vec<&str> = std::iter::once(&**laid.origin_of(placed))
+                    .chain(through)
+                    .collect();
                 for (depth, _) in
                     (placed.chain.iter().enumerate()).filter(|(_, (id, _))| *id == group)
                 {
@@ -255,13 +258,13 @@ pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     let (ground, foot) = (frame.area().heights.clone(), copy.at);
     let (frame, node) = (frame.clone(), frame.held(node));
     editor.once_known(&ground, &[foot], move |editor| {
-        stand_alone(editor, &frame, &node);
+        editor.once_placed(node, move |editor, node| stand_alone(editor, &frame, node));
     });
 }
 
-fn stand_alone(editor: &mut Editor, frame: &AreaSnapshot, node: &HeldNode) {
+fn stand_alone(editor: &mut Editor, frame: &AreaSnapshot, node: String) {
     let bundle = frame.bundle.clone();
-    let Some((node, reader)) = nodes::place_in_files(editor, node).zip(editor.reader()) else {
+    let Some(reader) = editor.reader() else {
         return;
     };
     let read = nodes::bundle_of(editor, &bundle);
@@ -294,7 +297,7 @@ fn stand_alone(editor: &mut Editor, frame: &AreaSnapshot, node: &HeldNode) {
         nodes::raise(&mut stood.children, ground);
     }
     let applied = nodes::change_scene(editor, &bundle, |scene| {
-        scene.replace(&node, SceneNode::Group(stood))?;
+        scene.replace(&node, SceneNode::group(stood))?;
         Some(format!("{name} stands alone"))
     });
     if applied {
@@ -306,14 +309,18 @@ fn stand_alone(editor: &mut Editor, frame: &AreaSnapshot, node: &HeldNode) {
 /// it from there, but one that says something else there itself.
 pub fn change_for_every_copy(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     let bundle = frame.bundle.clone();
-    let Some(node) = frame.in_files(editor, node) else {
-        return;
-    };
-    let (Some(project), Some(read)) = (editor.project.as_ref(), nodes::bundle_of(editor, &bundle))
+    editor.once_placed(frame.held(node), move |editor, node| {
+        change_group(editor, &bundle, &node);
+    });
+}
+
+/// Puts what the copy the files hold at `node` of `bundle` says of its own into its group's file.
+fn change_group(editor: &mut Editor, bundle: &str, node: &str) {
+    let (Some(project), Some(read)) = (editor.project.as_ref(), nodes::bundle_of(editor, bundle))
     else {
         return;
     };
-    let Some(AreaModule::Group(copy)) = nodes::module(read.nodes(), &node).cloned() else {
+    let Some(AreaModule::Group(copy)) = nodes::module(read.nodes(), node).cloned() else {
         return;
     };
     let Some((group_path, def)) = group_of(project, &copy) else {
@@ -358,13 +365,13 @@ pub fn change_for_every_copy(editor: &mut Editor, frame: &AreaSnapshot, node: &s
         gone = copy_names::Renamed::between(group.nodes(), scene.nodes(), scene.moves());
     });
     let wrote = wrote.and_then(|()| {
-        read.write_in(&mut edit, &reader, &bundle, |scene| {
-            if let Some(AreaModule::Group(copy)) = scene.module_mut(&node) {
+        read.write_in(&mut edit, &reader, bundle, |scene| {
+            if let Some(AreaModule::Group(copy)) = scene.module_mut(node) {
                 copy.own.clear();
             }
             gone.follow_in(scene, project, &group_path);
         })?;
-        gone.follow(&mut edit, project, &group_path, Some(&bundle))
+        gone.follow(&mut edit, project, &group_path, Some(bundle))
     });
     let done = match refused {
         Some(why) => Err(why),

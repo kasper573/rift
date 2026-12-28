@@ -246,7 +246,7 @@ impl Cast {
                 near.extend(stands.map(|stands| Near { module, stands }));
                 continue;
             };
-            let pointer = &*placed.origin;
+            let pointer = &**picture.placed.origin_of(placed);
             let now = frame.since_pictured(pointer);
             if now.is_some_and(|now| frame.flags.hidden(&now)) {
                 continue;
@@ -275,7 +275,7 @@ impl Cast {
             let of = picture.clone();
             let unplaced = move || {
                 let stocked = unplaced.into_iter().filter_map(|(module, holds)| {
-                    let origin = of.placed[module as usize].origin.clone();
+                    let origin = of.placed.origin_of(&of.placed[module as usize]).clone();
                     Some((origin, of.area.stocked(module)?.clone(), holds))
                 });
                 stocked.collect()
@@ -433,9 +433,11 @@ fn stand(near: Near, previews: &Previews<Arc<str>>, frame: &AreaFrame) -> CastMa
         })
     };
     let made = match (near.stands, &placed.module) {
-        (Stands::Preview { place, .. }, _) => (previews.kept.get(&placed.origin))
-            .and_then(|kept| kept.places.get(place))
-            .map(|place| stand_previewed(frame, place)),
+        (Stands::Preview { place, .. }, _) => {
+            (previews.kept.get(frame.picture.placed.origin_of(placed)))
+                .and_then(|kept| kept.places.get(place))
+                .map(|place| stand_previewed(frame, place))
+        }
         (Stands::Sign(sign), LaidModule::Resident(resident)) => {
             let yaw = absence::sign_yaw(resident.facing);
             Some(model(sign, resident.at, yaw, 1.0, Meters::default()))

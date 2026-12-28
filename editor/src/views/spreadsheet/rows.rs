@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use engine::core::content::{RULES_FILE, fields_file, row_pointer};
+use engine::core::content::{ContentFolder, RULES_FILE, RuleRow, fields_file, row_pointer};
 use engine::core::script::RunnerKind;
 use serde_json::Value;
 
@@ -230,12 +230,13 @@ fn rows_of(project: &Project, table: &str) -> Vec<SpreadsheetRow> {
             let Some(words) = reader.scope().files_named(table) else {
                 return Vec::new();
             };
-            let Some(rules) = project.files.json(RULES_FILE) else {
+            let rules = project.files.rules();
+            let Some(rows) = rules.rows(table) else {
                 return Vec::new();
             };
-            let row = |index: usize| {
+            let row = |(index, row): (usize, &Arc<RuleRow>)| {
                 let pointer = row_pointer(table, index);
-                let value = rules.pointer(&pointer)?;
+                let value = row.fields();
                 let word = words.row_listed(RULES_FILE, index)?;
                 let key = rules::path_of(table, word);
                 Some(SpreadsheetRow {
@@ -249,7 +250,7 @@ fn rows_of(project: &Project, table: &str) -> Vec<SpreadsheetRow> {
                     key,
                 })
             };
-            (0..).map_while(row).collect()
+            rows.iter().enumerate().map_while(row).collect()
         }
     }
 }

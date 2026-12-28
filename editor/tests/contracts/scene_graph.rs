@@ -390,6 +390,59 @@ fn a_game_closed_right_after_an_act_on_a_row_holds_what_it_did() {
     );
 }
 
+/// What a key does to the thing selected on the stage while the editor still tells which node that is,
+/// the scene having been written elsewhere, is done to that thing once it is told.
+#[test]
+fn a_key_pressed_on_the_stage_waits_until_it_is_told_which_node_is_selected() {
+    let stands = |editor: &Editor| {
+        let scene = support::scene(editor, &area());
+        let b = scene.iter().find(|node| node.name() == Some("b"));
+        let b = b.and_then(SceneNode::as_module).map(|module| {
+            let AreaModule::Thing(b) = module else {
+                panic!("b is a thing");
+            };
+            (b.at, b.turn, b.scale)
+        });
+        (names(&scene), b)
+    };
+    let acts = [
+        ("turned", egui::Key::R),
+        ("moved", egui::Key::ArrowRight),
+        ("made larger", egui::Key::Equals),
+        ("deleted", egui::Key::Delete),
+    ];
+    for (act, key) in acts {
+        let [here, elsewhere] = [false, true].map(|elsewhere| {
+            let scratch = tempfile::tempdir().expect("a scratch folder");
+            let mut editor = open(things_game(), &scratch);
+            editor.open_page(EditorPage::Area { key: area() });
+            let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
+            support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+            editor.select_nodes(&area(), vec!["/1".to_owned()]);
+            let on_stage = egui::Event::PointerMoved(egui::pos2(1000.0, 450.0));
+            support::area_frames(&mut frames, &mut editor, &area(), vec![on_stage]);
+            let (_, was) = stands(&editor);
+            if elsewhere {
+                written_elsewhere(&mut editor, &scratch, |rows| {
+                    rows.insert(0, thing_json("new"));
+                });
+            }
+            let pressed = support::key(key, egui::Modifiers::NONE);
+            frames.run(pressed, |ui| {
+                support::scene_beside_stage(&mut editor, ui, &area())
+            });
+            support::settled(&mut editor);
+            editor.poll_project();
+            let (mut left, b) = stands(&editor);
+            assert_ne!(b, was, "{act}, written elsewhere: {elsewhere}");
+            let new = left.iter().position(|name| name == "new");
+            assert_eq!(new.map(|at| left.remove(at)).is_some(), elsewhere, "{act}");
+            (left, b)
+        });
+        assert_eq!(here, elsewhere, "{act}");
+    }
+}
+
 /// A run of like things folded into one row stays open as its members come and go, whichever of them
 /// leads it.
 #[test]

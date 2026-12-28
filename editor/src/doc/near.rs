@@ -1,13 +1,16 @@
-//! Where the modules of a scene lie, each kind filed once something asks what of it lies near a
-//! place, and what is filed kept by the edit: only what one changed is filed anew.
+//! Where the modules of a scene lie and what they go by, each kind filed once something asks for it by
+//! a place or by a [`ModuleKey`], and what is filed kept by the edit: only what one changed is filed
+//! anew.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use engine::core::math::Rect;
 use engine::core::parts::Places;
-use engine::core::units::Meters;
-use engine::systems::area::{AreaModule, AreaModuleKind};
+use engine::core::units::{Meters, Storey};
+use engine::systems::area::{AreaModule, AreaModuleKind, LifeKind};
+use engine::systems::build::FloorId;
+use engine::systems::npc::NpcId;
 use imbl::OrdMap;
 
 use super::{ModulesLed, NodeId, SceneDoc};
@@ -20,6 +23,48 @@ pub(super) struct NearBy(Mutex<HashMap<AreaModuleKind, Filed>>);
 struct Filed {
     places: Places<NodeId>,
     grounds: OrdMap<NodeId, Rect<Meters>>,
+    keys: OrdMap<NodeId, Vec<ModuleKey>>,
+    /// How many modules go by each key.
+    keyed: imbl::HashMap<ModuleKey, usize>,
+}
+
+/// What a module of a scene is found by, wherever it lies.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ModuleKey {
+    /// A life on ground of its own that `LifeKind` has a share of.
+    GroundOf(LifeKind),
+    /// The npc standing at a spot.
+    Standing(NpcId),
+    Floor(FloorId, Storey),
+    /// A place by its name.
+    Place(String),
+}
+
+impl ModuleKey {
+    fn kind(&self) -> AreaModuleKind {
+        match self {
+            ModuleKey::GroundOf(_) | ModuleKey::Standing(_) => AreaModuleKind::Life,
+            ModuleKey::Floor(..) => AreaModuleKind::Floor,
+            ModuleKey::Place(_) => AreaModuleKind::Place,
+        }
+    }
+
+    /// Those `module` is found by, one more than once where it says it so.
+    pub fn of(module: &AreaModule) -> Vec<ModuleKey> {
+        match module {
+            AreaModule::Life(life) => {
+                let on_ground = life.shares().filter(|_| !life.outline.is_empty());
+                let ground = on_ground.filter_map(|(_, share)| share.what);
+                let stands = shapes::standing(life).map(|(npc, _)| ModuleKey::Standing(npc));
+                ground.map(ModuleKey::GroundOf).chain(stands).collect()
+            }
+            AreaModule::Floor(floor) => vec![ModuleKey::Floor(floor.floor, floor.storey)],
+            AreaModule::Place(place) => {
+                (place.name.iter().cloned()).map(ModuleKey::Place).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 impl NearBy {
@@ -48,6 +93,11 @@ impl NearBy {
         })
     }
 
+    /// Whether a module of `doc` goes by `key`.
+    pub fn has(&self, doc: &SceneDoc, key: &ModuleKey) -> bool {
+        self.of_kind(doc, key.kind(), |filed| filed.keyed.contains_key(key))
+    }
+
     /// How many modules of `kind` of `doc` lie anywhere.
     pub fn count(&self, doc: &SceneDoc, kind: AreaModuleKind) -> usize {
         self.of_kind(doc, kind, |filed| filed.grounds.len())
@@ -71,11 +121,26 @@ impl Filed {
             self.places.put(id, ground);
             self.grounds.insert(id, ground);
         }
+        let keys = ModuleKey::of(module);
+        for key in &keys {
+            *self.keyed.entry(key.clone()).or_default() += 1;
+        }
+        if !keys.is_empty() {
+            self.keys.insert(id, keys);
+        }
     }
 
     fn take(&mut self, id: NodeId) {
         if let Some(ground) = self.grounds.remove(&id) {
             self.places.take(id, ground);
+        }
+        for key in self.keys.remove(&id).into_iter().flatten() {
+            if let Some(count) = self.keyed.get_mut(&key) {
+                *count -= 1;
+                if *count == 0 {
+                    self.keyed.remove(&key);
+                }
+            }
         }
     }
 }

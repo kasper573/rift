@@ -4,7 +4,7 @@ use std::sync::Arc;
 use imbl::{OrdMap, OrdSet};
 
 use super::places::Places;
-use super::{SceneKey, meet};
+use super::{PartName, SceneKey, meet};
 use crate::core::content::{AskSource, ContentAsk, ContentChange};
 use crate::core::math::Rect;
 use crate::core::units::{Bytes, Meters};
@@ -24,6 +24,8 @@ pub(super) enum AskedThing {
     Setting(usize),
     /// What the setting of a turn lists at a place.
     Listed(usize, usize),
+    /// The parts of the kind of a turn that go by a name.
+    Named(usize, PartName),
     /// What the same node brings of the kind of a turn.
     Own(usize),
 }
@@ -34,6 +36,7 @@ impl AskedThing {
             AskedThing::Content(ask) => ThingSource::Content(ask.source()),
             AskedThing::Setting(kind) => ThingSource::Setting(*kind),
             AskedThing::Listed(kind, nth) => ThingSource::Listed(*kind, *nth),
+            AskedThing::Named(kind, name) => ThingSource::Named(*kind, *name),
             AskedThing::Own(kind) => ThingSource::Own(*kind),
         }
     }
@@ -45,6 +48,7 @@ enum ThingSource {
     Content(AskSource),
     Setting(usize),
     Listed(usize, usize),
+    Named(usize, PartName),
     Own(usize),
 }
 
@@ -68,6 +72,8 @@ pub(super) struct Mark<K> {
     pub setting: bool,
     /// The places a list has another thing at, or only one of the two anything.
     pub listed: BTreeSet<usize>,
+    /// The names that parts which came or went go by.
+    pub names: BTreeSet<PartName>,
 }
 
 impl<K> Default for Mark<K> {
@@ -78,6 +84,7 @@ impl<K> Default for Mark<K> {
             nodes: Vec::new(),
             setting: false,
             listed: BTreeSet::new(),
+            names: BTreeSet::new(),
         }
     }
 }
@@ -87,6 +94,7 @@ fn is_otherwise<K>(thing: &AskedThing, change: &ContentChange, marks: &[Mark<K>]
         AskedThing::Content(ask) => change.answers_otherwise(ask),
         AskedThing::Setting(kind) => marks[*kind].setting,
         AskedThing::Listed(kind, nth) => marks[*kind].listed.contains(nth),
+        AskedThing::Named(kind, name) => marks[*kind].names.contains(name),
         AskedThing::Own(_) => false,
     }
 }
@@ -182,13 +190,15 @@ impl<K: SceneKey> AskIndex<K> {
     ) -> (BTreeSet<K>, usize) {
         let (mut askers, mut compared) = (BTreeSet::new(), 0);
         let content = change.sources().cloned().map(ThingSource::Content);
-        let settings = marks.iter().enumerate().flat_map(|(kind, mark)| {
+        let of_kinds = marks.iter().enumerate().flat_map(|(kind, mark)| {
             let listed = mark.listed.iter();
             let listed = listed.map(move |&nth| ThingSource::Listed(kind, nth));
+            let named = mark.names.iter();
+            let named = named.map(move |&name| ThingSource::Named(kind, name));
             let whole = mark.setting.then_some(ThingSource::Setting(kind));
-            whole.into_iter().chain(listed)
+            whole.into_iter().chain(listed).chain(named)
         });
-        let filed = content.chain(settings);
+        let filed = content.chain(of_kinds);
         for (thing, by) in filed
             .filter_map(|source| self.by_source.get(&source))
             .flat_map(|things| things.iter())

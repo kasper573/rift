@@ -323,6 +323,14 @@ impl LineKind {
         !matches!(self, LineKind::Open)
     }
 
+    /// The ink of the line of what is marked in `color`.
+    pub fn inked(self, color: egui::Color32) -> egui::Color32 {
+        match self {
+            LineKind::Open | LineKind::Closed => color,
+            LineKind::Dashed(_) => ui::ink::wash(color, 0.5),
+        }
+    }
+
     /// Draws the line that shows through `points`, its start among them again where it leads back
     /// there.
     pub fn draw(self, painter: &egui::Painter, points: Vec<egui::Pos2>, stroke: EStroke) {
@@ -331,7 +339,7 @@ impl LineKind {
                 painter.add(egui::Shape::line(points, stroke));
             }
             LineKind::Dashed(dash) => {
-                let faint = EStroke::new(1.0, ui::ink::wash(stroke.color, 0.5));
+                let faint = EStroke::new(1.0, self.inked(stroke.color));
                 ui::paint::dashed_line(painter, &points, faint, dash, dash);
             }
         }

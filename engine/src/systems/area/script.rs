@@ -1,24 +1,24 @@
 //! How areas and their objects own scripts, and what scripts may do with
 //! places.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use imbl::OrdMap;
+use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::group::SceneOf;
 use super::prop::{self, PropDef};
 use super::query;
-use super::recheck::AreasRechecked;
 use super::scene::scene_file;
 use super::{AreaDef, AreaId, AreaObject, ModuleKey, PlacedModule, SceneNodeKey};
 use crate::core::content::{
     BuiltOfRows, Content, ContentFile, ContentProblem, Loading, SchemaMark,
 };
-use crate::core::math::{Pos, Rect, Size};
+use crate::core::math::Pos;
 use crate::core::script::{DialogueCamera, Stands};
 use crate::core::script::{
     EventDef, EventKind, Instances, LaidKey, Owner, OwnerRow, PlaceDef, ReachDef, RunnerKind,
@@ -271,6 +271,15 @@ pub struct SentTo {
     pub at: StoreyPos,
 }
 
+impl SentTo {
+    /// `problem`, which says why nobody can be put there, as what is wrong with the script.
+    fn refused(&self, problem: ContentProblem) -> ContentProblem {
+        let SentTo { label, does, .. } = self;
+        let found = format!("{label} {does} {}", problem.found);
+        ContentProblem::new(problem.rule, found, problem.expected).near(problem.nearest)
+    }
+}
+
 /// Every place the game's scripts may send someone to, by the area it is in and the owner that does.
 #[derive(Clone, Default)]
 pub(super) struct PlacesSentTo(OrdMap<AreaId, OrdMap<OwnerRow, Arc<[SentTo]>>>);
@@ -363,96 +372,35 @@ fn sent_by(scripts: &Scripts, owner: OwnerRow) -> BTreeMap<AreaId, Vec<SentTo>> 
     sent
 }
 
-/// Checks that every place a script may send someone to is somewhere they can stand: each place
-/// the earlier thorough load passed only where its area differs within reach of it.
+/// Checks that every place a script may send someone to is somewhere they can stand.
 pub fn check_places(loading: &mut Loading, off: &OffFrame) {
     if !loading.thorough() {
         return;
     }
     let content = loading.content();
-    let passed = PlacesPassed::of(loading, &content);
-    for area in content.ids::<AreaDef>() {
-        for sent in sent_to(&content, area).iter() {
+    let areas: Vec<AreaId> = content.ids::<AreaDef>().collect();
+    let refused = areas.into_par_iter().flat_map(|area| {
+        let sent = sent_to(&content, area);
+        let refused = sent.par_iter().filter_map(|sent| {
             let place = Place::on(area, sent.at);
-            let has_passed = passed.as_ref();
-            if !has_passed.is_some_and(|passed| passed.holds(&content, place)) {
-                report(loading, &content, (sent, place), off);
-            }
-        }
-    }
-}
-
-fn report(
-    loading: &mut Loading,
-    content: &Content,
-    (sent, place): (&SentTo, Place),
-    off: &OffFrame,
-) {
-    let SentTo {
-        by, label, does, ..
-    } = sent;
-    if let Err(problem) = super::check_place(content, place, Some(off)) {
-        let site = owner_site(content, *by);
-        loading.json_error(
-            &site.file,
-            &site.pointer(content),
-            ContentProblem::new(
-                problem.rule,
-                format!("{label} {does} {}", problem.found),
-                problem.expected,
-            )
-            .near(problem.nearest),
-        );
-    }
-}
-
-/// The places scripts sent someone to in the content an earlier thorough load passed, each of
-/// them then somewhere they could stand, by its area's path and its point.
-struct PlacesPassed {
-    places: HashSet<(String, [u64; 2])>,
-}
-
-impl PlacesPassed {
-    fn of(loading: &Loading, content: &Content) -> Option<PlacesPassed> {
-        let earlier = loading.passed_earlier()?;
-        content.try_built::<AreasRechecked>()?;
-        let places = earlier.ids::<AreaDef>().flat_map(|area| {
-            let sent = sent_to(earlier, area);
-            let sent = sent.iter().map(|sent| Place::on(area, sent.at));
-            sent.map(|place| written(earlier, place))
-                .collect::<Vec<_>>()
+            let problem = super::check_place(&content, place, Some(off)).err()?;
+            Some((sent.by, sent.refused(problem)))
         });
-        Some(PlacesPassed {
-            places: places.collect(),
-        })
+        refused.collect::<Vec<_>>()
+    });
+    let refused: Vec<(OwnerRow, ContentProblem)> = refused.collect();
+    for (by, problem) in refused {
+        let site = owner_site(&content, by);
+        loading.json_error(&site.file, &site.pointer(&content), problem);
     }
-
-    /// Whether `place` passed then and its area is the same within reach of it now.
-    fn holds(&self, content: &Content, place: Place) -> bool {
-        let Some(area) = super::loaded(content, place.area) else {
-            return false;
-        };
-        let near = Rect::new(place.at, Size::zero());
-        self.places.contains(&written(content, place))
-            && !content
-                .built::<AreasRechecked>()
-                .of(place.area)
-                .reaches(near, super::walk_reach(area))
-    }
-}
-
-fn written(content: &Content, place: Place) -> (String, [u64; 2]) {
-    (
-        place.area.path(content).to_owned(),
-        [place.at.x.to_bits(), place.at.y.to_bits()],
-    )
 }
 
 fn area_site(content: &Content, row: OwnerRow) -> ScriptSite {
     let area: AreaId = row.id();
     match owned(content, row) {
         Some((_, module)) => {
-            let (file, pointer) = module.site(content, SceneOf::Area(area));
+            let laid = super::laid(content, area);
+            let (file, pointer) = laid.site_of(module, content, SceneOf::Area(area));
             ScriptSite::at(file, pointer)
         }
         None => ScriptSite::of_file(scene_file(area.path(content))),

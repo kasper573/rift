@@ -33,45 +33,42 @@ pub(super) struct LayerFile {
 impl LayerFile {
     /// `file` as `folder` holds it, its header parted from its type's own fields.
     pub fn read(folder: &dyn ContentFolder, file: &str, heads: Heads) -> LayerFile {
-        let mut read = LayerFile {
-            file: file.to_owned(),
-            header: Header::default(),
-            own: None,
-            index: None,
-            errors: Vec::new(),
-        };
-        let text = match folder.read(file).map(String::from_utf8) {
-            Ok(Ok(text)) => text,
-            Ok(Err(_)) => {
-                read.unreadable("not UTF-8", "a UTF-8 JSON file");
-                return read;
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if states_nothing(folder, file) {
-                    read.own = Some(Value::Object(Map::new()));
-                }
-                return read;
-            }
-            Err(error) => {
-                read.unreadable(error, "a readable file");
-                return read;
-            }
-        };
-        read.parse(&text, heads);
+        let held = folder.read(file);
+        let is_missing = matches!(&held, Err(error) if error.kind() == io::ErrorKind::NotFound);
+        let mut read = LayerFile::of_bytes(file, held, heads);
+        if is_missing && states_nothing(folder, file) {
+            read.own = Some(Value::Object(Map::new()));
+        }
+        read
+    }
+
+    /// `file`, what reading it gave being `held`: none of its fields where it isn't there.
+    pub fn of_bytes(file: &str, held: io::Result<Vec<u8>>, heads: Heads) -> LayerFile {
+        let mut read = LayerFile::unread(file);
+        match held.map(String::from_utf8) {
+            Ok(Ok(text)) => read.parse(&text, heads),
+            Ok(Err(_)) => read.unreadable("not UTF-8", "a UTF-8 JSON file"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => read.unreadable(error, "a readable file"),
+        }
         read
     }
 
     /// `text`, what `file` holds, as [`LayerFile::read`] reads it.
     pub fn of_text(file: &str, text: &str, heads: Heads) -> LayerFile {
-        let mut read = LayerFile {
+        let mut read = LayerFile::unread(file);
+        read.parse(text, heads);
+        read
+    }
+
+    fn unread(file: &str) -> LayerFile {
+        LayerFile {
             file: file.to_owned(),
             header: Header::default(),
             own: None,
             index: None,
             errors: Vec::new(),
-        };
-        read.parse(text, heads);
-        read
+        }
     }
 
     fn parse(&mut self, text: &str, heads: Heads) {

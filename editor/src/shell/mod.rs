@@ -94,6 +94,7 @@ fn region_id(region: EditorRegion) -> Id {
 
 pub fn show(editor: &mut Editor, ctx: &Context) {
     apply_preferences(editor, ctx);
+    ui::letters::draw_ahead(ctx);
     crate::busy::show(editor, ctx);
     shortcuts(editor, ctx);
     let mut root = egui::Ui::new(

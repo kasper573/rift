@@ -8,13 +8,13 @@ use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::asking::{Asking, Seen};
+use super::asking::{Asking, HeldParts, Seen};
 use super::index::{AskIndex, Asks, Mark};
 use super::kinds::{Stands, StoodTo};
 use super::places::Places;
 use super::sums::{PartSums, Summed, told, told_in};
 use super::{
-    LazyPart, PartKey, PartKinds, PartScene, PartTally, SceneField, SceneKey, ScenePart,
+    LazyPart, PartKey, PartKinds, PartName, PartScene, PartTally, SceneField, SceneKey, ScenePart,
     SceneSetting, meet,
 };
 use crate::core::aged::{Aged, AgedHold, Kept};
@@ -153,12 +153,12 @@ impl<S: PartScene> PartSet<S> {
             }
             nodes.insert(key, StoodNode { rank, node });
         }
-        let mut sums = Vec::new();
         let mut work = BTreeMap::new();
         let was = before.map_or(content, |before| &before.content);
         let mut changing = Changing::<S> {
             content,
             off,
+            to,
             change: ContentChange::between(content, was),
             given: &given,
             nodes: &nodes,
@@ -166,6 +166,7 @@ impl<S: PartScene> PartSet<S> {
             moved: &moved,
             gone: &edits.gone,
             states: Vec::new(),
+            sums: Vec::new(),
             marks: Vec::new(),
         };
         for (turn, (name, kind)) in kinds.each(to).enumerate() {
@@ -176,12 +177,12 @@ impl<S: PartScene> PartSet<S> {
             let (was, mut told) = was.unzip();
             let told = told.get_or_insert_default();
             let after = kind.after(was, &changing, told);
-            sums.push(std::mem::take(told));
+            changing.sums.push(std::mem::take(told));
             changing.states.push(after.state);
             changing.marks.push(after.mark);
             work.insert(name, after.work);
         }
-        let states = changing.states;
+        let Changing { states, sums, .. } = changing;
         PartSet {
             kinds,
             content: content.clone(),
@@ -207,6 +208,11 @@ impl<S: PartScene> PartSet<S> {
     /// Whether the scene brings anything of the kind.
     pub fn any<P: ScenePart<S>>(&self) -> bool {
         !self.parts::<P>().held.is_empty()
+    }
+
+    /// The parts of the kind as they stand now, for what outlives this set.
+    pub fn held<P: ScenePart<S>>(&self) -> HeldParts<S, P> {
+        HeldParts::of(self.parts::<P>().clone())
     }
 
     pub fn part<P: ScenePart<S>>(&self, key: PartKey<S::Key>) -> Option<&P> {
@@ -284,6 +290,10 @@ impl<S: PartScene> PartSet<S> {
 
     pub fn rank(&self, key: S::Key) -> Option<SceneRank> {
         Some(self.nodes.get(&key)?.rank)
+    }
+
+    pub fn given(&self) -> &S::Given {
+        &self.given
     }
 
     /// What the parts were made of besides the nodes.
@@ -378,6 +388,7 @@ impl<S: PartScene> Clone for PartSet<S> {
 pub(super) struct Changing<'a, S: PartScene> {
     pub content: &'a Content,
     pub off: &'a OffFrame,
+    to: StoodTo,
     change: ContentChange<'a>,
     pub given: &'a S::Given,
     nodes: &'a OrdMap<S::Key, StoodNode<S>>,
@@ -386,6 +397,7 @@ pub(super) struct Changing<'a, S: PartScene> {
     gone: &'a [S::Key],
     /// The kinds made so far, and what changed of each.
     pub states: Vec<Arc<Stands>>,
+    pub sums: Vec<PartSums>,
     pub marks: Vec<Mark<S::Key>>,
 }
 
@@ -399,6 +411,7 @@ impl<S: PartScene> Changing<'_, S> {
 pub(super) struct PartsOf<S: PartScene, P> {
     pub held: OrdMap<S::Key, Brought<P>>,
     lie: Places<PartKey<S::Key>>,
+    named: OrdMap<PartName, OrdSet<PartKey<S::Key>>>,
     asked: AskIndex<S::Key>,
 }
 
@@ -435,7 +448,19 @@ impl<S: PartScene, P> Clone for PartsOf<S, P> {
         PartsOf {
             held: self.held.clone(),
             lie: self.lie.clone(),
+            named: self.named.clone(),
             asked: self.asked.clone(),
+        }
+    }
+}
+
+impl<S: PartScene, P> Default for PartsOf<S, P> {
+    fn default() -> PartsOf<S, P> {
+        PartsOf {
+            held: OrdMap::new(),
+            lie: Places::default(),
+            named: OrdMap::new(),
+            asked: AskIndex::default(),
         }
     }
 }
@@ -446,11 +471,7 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
         changing: &Changing<S>,
         sums: &mut PartSums,
     ) -> (PartsOf<S, P>, Mark<S::Key>, KindWork) {
-        let mut parts = was.cloned().unwrap_or_else(|| PartsOf {
-            held: OrdMap::new(),
-            lie: Places::default(),
-            asked: AskIndex::default(),
-        });
+        let mut parts = was.cloned().unwrap_or_default();
         let (mut again, compared) = parts
             .asked
             .asked_for_change(&changing.change, &changing.marks);
@@ -553,6 +574,18 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
                     comes,
                 };
                 part.tally(key, &mut tally);
+                if let Some(name) = part.goes_by() {
+                    putting.mark.names.insert(name);
+                    let mut named = self.named.remove(&name).unwrap_or_default();
+                    if comes {
+                        named.insert(key);
+                    } else {
+                        named.remove(&key);
+                    }
+                    if !named.is_empty() {
+                        self.named.insert(name, named);
+                    }
+                }
                 let Some(covers) = part.covers() else {
                     putting.mark.nowhere = true;
                     continue;
@@ -581,16 +614,38 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
     }
 
     pub fn near(&self, within: Rect<Meters>) -> Vec<(PartKey<S::Key>, &P)> {
-        let filed = self.lie.within(within).into_iter();
-        let mut near: Vec<(SceneRank, PartKey<S::Key>, &P)> = filed
+        let lies = |part: &P| part.covers().is_some_and(|covers| meet(covers, within));
+        self.in_order(self.lie.within(within), lies)
+    }
+
+    pub fn named(&self, name: PartName) -> Vec<(PartKey<S::Key>, &P)> {
+        let named = self.named.get(&name).into_iter().flatten();
+        self.in_order(named.copied(), |_| true)
+    }
+
+    /// The parts of `keys` that are `among` those asked for, in the scene's order.
+    fn in_order(
+        &self,
+        keys: impl IntoIterator<Item = PartKey<S::Key>>,
+        among: impl Fn(&P) -> bool,
+    ) -> Vec<(PartKey<S::Key>, &P)> {
+        let mut parts: Vec<(SceneRank, PartKey<S::Key>, &P)> = (keys.into_iter())
             .filter_map(|key| {
                 let brought = self.held.get(&key.node)?;
                 let part = brought.parts.get(key.nth as usize)?;
-                meet(part.covers()?, within).then_some((brought.rank, key, part))
+                among(part).then_some((brought.rank, key, part))
             })
             .collect();
-        near.sort_unstable_by_key(|(rank, key, _)| (*rank, *key));
-        near.into_iter().map(|(_, key, part)| (key, part)).collect()
+        parts.sort_unstable_by_key(|(rank, key, _)| (*rank, *key));
+        parts
+            .into_iter()
+            .map(|(_, key, part)| (key, part))
+            .collect()
+    }
+
+    /// Where `node` stands in the scene's order, while it brings any of the kind.
+    pub fn rank(&self, node: S::Key) -> Option<SceneRank> {
+        Some(self.held.get(&node)?.rank)
     }
 
     pub fn every(&self) -> Vec<(PartKey<S::Key>, &P)> {
@@ -683,11 +738,14 @@ impl<C: Send + Sync + 'static> Kept for MadeAt<C> {
 pub(super) struct LazyAfter<S: PartScene, C: LazyPart<S>> {
     /// Those that still stand.
     pub parts: LazyParts<S, C>,
-    /// How many don't.
-    pub went: usize,
+    /// How many went, or came out another where they were made again.
+    pub changed: usize,
+    /// How many were made again, as something rests on them.
+    pub made: usize,
     /// How many of the things they asked for were held against what changed.
     pub compared: usize,
-    /// The middle of every one that doesn't and that something rests on.
+    /// The middle of every one something rests on that came out another, or that its pool had let go of,
+    /// so that nobody can tell.
     pub otherwise: Vec<Pos<Meters>>,
 }
 
@@ -701,7 +759,8 @@ impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
             };
             return LazyAfter {
                 parts: none,
-                went: 0,
+                changed: 0,
+                made: 0,
                 compared: 0,
                 otherwise: Vec::new(),
             };
@@ -715,22 +774,38 @@ impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
         // Whatever is made of what was while this is told apart isn't filed here, and doesn't stand.
         let stands = |at| filed.asked.holds(at) && !gone.contains(&at);
         let kept = was.kept.fork(stands);
-        let mut otherwise = Vec::new();
+        let mut rested_on = Vec::new();
         for at in gone {
             filed.asked.take(at);
             if filed.rested_on.remove(&at).is_some() {
-                otherwise.push(C::middle(at));
+                rested_on.push(at);
             }
         }
+        let parts = LazyParts {
+            kept,
+            making: Mutex::default(),
+            filed: RwLock::new(filed),
+        };
+        // Only what a scene is judged by rests on a part of a place.
+        let is_told = matches!(changing.to, StoodTo::BeJudged);
+        let by = (changing.content, changing.off);
+        let again: Vec<Option<bool>> = (rested_on.par_iter())
+            .map(|&at| {
+                let was = was.kept.get(at).filter(|_| is_told)?;
+                let made = parts.make(at, changing.seen(), by);
+                parts.rest_on(at, &made.asks);
+                Some(made.part == was.part)
+            })
+            .collect();
+        let otherwise = (rested_on.iter().zip(&again))
+            .filter(|(_, alike)| **alike != Some(true))
+            .map(|(&at, _)| C::middle(at));
         LazyAfter {
-            parts: LazyParts {
-                kept,
-                making: Mutex::default(),
-                filed: RwLock::new(filed),
-            },
-            went,
+            otherwise: otherwise.collect(),
+            parts,
+            changed: went - again.iter().filter(|alike| **alike == Some(true)).count(),
+            made: again.iter().flatten().count(),
             compared,
-            otherwise,
         }
     }
 

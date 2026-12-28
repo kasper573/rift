@@ -379,7 +379,7 @@ impl HeightReview {
         (content, reader): (&Content, &FolderReader),
         picture: &HeightPicture,
         settings: &HeightSettings,
-        stood: Option<AreaReads<'_>>,
+        (stood, off): (Option<AreaReads<'_>>, &OffFrame),
     ) -> HeightReview {
         let extent = HeightExtent::of(area, picture, settings);
         let mut review = HeightReview {
@@ -401,7 +401,7 @@ impl HeightReview {
                 });
             }
             review.things = things_within((content, reader), area, ground);
-            review.over_water = lies_over_liquid(&area.resized(laying.size), block);
+            review.over_water = lies_over_liquid(&area.resized(laying.size), block, off);
         }
         review
     }
@@ -419,17 +419,22 @@ pub fn review(
         return Err("The folder does not load.".to_owned());
     };
     let stood = (content.by_path::<AreaDef>(bundle))
-        .and_then(|id| laid(id.get(&content), picture, settings))
+        .and_then(|id| laid(id.get(&content), picture, settings, off))
         .and_then(|laid| area::picture_of(&content, &laid, area::Kept::All, off));
     let stood = stood.as_ref().map(|picture| picture.area.whole(off));
     let of = (&content, reader.as_ref());
-    Ok(HeightReview::of(&area, of, picture, settings, stood))
+    Ok(HeightReview::of(&area, of, picture, settings, (stood, off)))
 }
 
 /// `area` with the ground of `picture` in it: its heights, its size where it was empty, the
 /// limits they need, and its liquid where that moves with the ground. None where the picture
 /// misses the area.
-pub fn laid(area: &AreaDef, picture: &HeightPicture, settings: &HeightSettings) -> Option<AreaDef> {
+pub fn laid(
+    area: &AreaDef,
+    picture: &HeightPicture,
+    settings: &HeightSettings,
+    off: &OffFrame,
+) -> Option<AreaDef> {
     let laying = Laying::of(area, picture, settings);
     let (_, block) = laying.ground()?;
     let mut area = if laying.size == area.size {
@@ -439,8 +444,8 @@ pub fn laid(area: &AreaDef, picture: &HeightPicture, settings: &HeightSettings) 
     };
     area.relief.lowest.0 = area.relief.lowest.0.min(settings.black.0);
     area.relief.highest.0 = area.relief.highest.0.max(settings.white.0);
-    let moved = (settings.move_water && lies_over_liquid(&area, block))
-        .then(|| block.moved_liquid(&area, &laying));
+    let moved = (settings.move_water && lies_over_liquid(&area, block, off))
+        .then(|| block.moved_liquid(&area, &laying, off));
     area.heights
         .put_block(0, block.first, block.columns, block.rows, |column, row| {
             Some(GroundHeight::of(laying.height_of(column, row)))
@@ -467,19 +472,36 @@ pub fn ground_of(
     Some(Laying::of(area, picture, settings).ground()?.0)
 }
 
-/// Writes the ground of `picture` into the area at `bundle` as one step.
-pub fn import(
-    editor: &mut Editor,
-    bundle: &str,
-    picture: &HeightPicture,
-    settings: &HeightSettings,
-) -> Result<(), String> {
-    let before = read_area(editor, bundle)?;
-    let extent = HeightExtent::of(&before, picture, settings);
-    if let Some(note) = extent.notes.iter().find(|note| note.stops(settings)) {
-        return Err(note.says());
+/// An area with the ground of a picture laid in it, ready to be written.
+#[derive(Clone)]
+pub struct LaidHeights {
+    before: Arc<AreaDef>,
+    area: AreaDef,
+}
+
+impl LaidHeights {
+    /// `area` with the ground of `picture` in it, or why that can't be written.
+    pub fn of(
+        area: &Arc<AreaDef>,
+        picture: &HeightPicture,
+        settings: &HeightSettings,
+        off: &OffFrame,
+    ) -> Result<LaidHeights, String> {
+        let extent = HeightExtent::of(area, picture, settings);
+        if let Some(note) = extent.notes.iter().find(|note| note.stops(settings)) {
+            return Err(note.says());
+        }
+        let laid = laid(area, picture, settings, off);
+        Ok(LaidHeights {
+            before: area.clone(),
+            area: laid.ok_or_else(|| HeightNote::Outside.says())?,
+        })
     }
-    let area = laid(&before, picture, settings).ok_or_else(|| HeightNote::Outside.says())?;
+}
+
+/// Writes the ground `laid` in the area at `bundle` as one step.
+pub fn import(editor: &mut Editor, bundle: &str, laid: LaidHeights) -> Result<(), String> {
+    let LaidHeights { before, area } = laid;
     let label = format!("Import heights into {}", editor.name_of(bundle));
     write_ground(
         editor,
@@ -620,7 +642,7 @@ fn steepness(on: AreaReads<'_>, ground: Rect<Meters>) -> (Degrees, f64) {
                 .clone()
                 .fold((0.0f32, 0usize), |(most, steep), column| {
                     let cell = CellPos::new(column, row);
-                    let slope = (area.heights.steepest_in(cell, GridSize::new(1, 1)))[0];
+                    let slope = (on.heights.steepest_in(cell, GridSize::new(1, 1)))[0];
                     let barred = slope > area.max_slope && on.too_steep_at(cell.center()).is_some();
                     (most.max(slope.0), steep + usize::from(barred))
                 })
@@ -648,10 +670,13 @@ impl SampleBlock {
 
     /// The level each sample of liquid comes to when it moves as the ground under it does: none
     /// where there is none.
-    fn moved_liquid(self, area: &AreaDef, laying: &Laying) -> Vec<Option<Meters>> {
+    fn moved_liquid(self, area: &AreaDef, laying: &Laying, off: &OffFrame) -> Vec<Option<Meters>> {
         let first = self.signed_first();
-        let liquid = area.liquid.block(first, self.columns, self.rows);
-        let ground = area.heights.block(first, self.columns, self.rows);
+        let liquid = area.liquid.whole(off).block(first, self.columns, self.rows);
+        let ground = area
+            .heights
+            .whole(off)
+            .block(first, self.columns, self.rows);
         let at = |index: usize| {
             let column = self.first.0 + index as u32 % self.columns;
             let row = self.first.1 + index as u32 / self.columns;
@@ -670,13 +695,19 @@ impl SampleBlock {
     }
 }
 
-fn lies_over_liquid(area: &AreaDef, block: SampleBlock) -> bool {
+fn lies_over_liquid(area: &AreaDef, block: SampleBlock, off: &OffFrame) -> bool {
     if !area.liquid.is_said() {
         return false;
     }
     let first = block.signed_first();
-    let liquid = area.liquid.block(first, block.columns, block.rows);
-    let ground = area.heights.block(first, block.columns, block.rows);
+    let liquid = area
+        .liquid
+        .whole(off)
+        .block(first, block.columns, block.rows);
+    let ground = area
+        .heights
+        .whole(off)
+        .block(first, block.columns, block.rows);
     liquid.into_iter().zip(ground).any(|(liquid, ground)| {
         liquid
             .height()

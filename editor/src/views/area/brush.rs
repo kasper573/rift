@@ -19,7 +19,7 @@ use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Bytes, Degrees, GROUND_ORIGIN, MeterPos, Meters};
 use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::{
-    AreaDef, AreaReads, LaidModule, Numbered, Picture, Pictured, PlayedGround, ReliefLimits,
+    AreaDef, AreaReads, ModulesChanged, Numbered, Picture, Pictured, PlayedGround, ReliefLimits,
     TerrainId,
 };
 use engine::systems::liquid::LiquidId;
@@ -728,13 +728,13 @@ impl Stroke {
     }
 }
 
-/// The ground of `area` as its files hold it with `modules` laid on it, as a stroke would show it
-/// over the scene of `on`: none within where that shows it already, which `shaped` says it doesn't
-/// for what is laid. None at all where the content of `on` lacks a terrain or a liquid it lays.
-pub(super) fn ground_ahead<'a>(
+/// The ground of `area` as its files hold it with the scene of `on` laid on it as `changed` leaves
+/// that, as a stroke would show it: none within where that shows it already, which `shaped` says it
+/// doesn't for what is laid. None at all where the content of `on` lacks a terrain or a liquid it lays.
+pub(super) fn ground_ahead(
     area: &AreaDef,
     on: Arc<PlayedOn>,
-    modules: impl IntoIterator<Item = &'a LaidModule>,
+    changed: ModulesChanged,
     shaped: bool,
     off: &OffFrame,
 ) -> Option<Option<StrokeTerrain>> {
@@ -756,7 +756,7 @@ pub(super) fn ground_ahead<'a>(
         return Some(None);
     }
     let stands = PlayedGround::of(&on.picture.area);
-    let played = ahead.played_ground(&on.content, modules, (loaded, &on.picture), off);
+    let played = ahead.played_ground(&on.content, changed, &on.picture, off);
     let ground = Arc::new(played.keeping(&on.content, &stands));
     read_tops(&ground);
     Some(Some(shown_terrain(next_revision(), ground, &on.content)))
@@ -822,9 +822,12 @@ impl Laid {
         let (heights, paint) = &self.shown_over;
         let reshaped = area.ground_reshaped(content, &self.shown, (heights, paint));
         let played = reshaped.unwrap_or_else(|| {
-            let on = (&self.played.area, &*self.played.picture);
-            let modules = (self.played.picture.placed.iter()).map(|placed| &placed.module);
-            area.played_ground(content, modules, on, off)
+            area.played_ground(
+                content,
+                ModulesChanged::default(),
+                &self.played.picture,
+                off,
+            )
         });
         Some(played.keeping(content, &self.shown))
     }
@@ -871,7 +874,7 @@ impl Laid {
                     *(self.anchor).get_or_insert_with(|| self.heights.whole(off).height_at(began))
                 });
                 let heights = Arc::make_mut(&mut self.heights);
-                sculpt(heights, brush, mode, at, seconds, anchor);
+                sculpt((heights, off), brush, mode, at, seconds, anchor);
                 let relief = heights.relief();
                 if self.liquid.relief() != relief {
                     self.liquid = Arc::new(self.liquid.with_relief(relief));
@@ -999,7 +1002,7 @@ pub fn next_revision() -> u64 {
 /// Moves the heights under the brush at `at` for `seconds` of stroke, widening the limits they
 /// are held within where the ground goes past them.
 fn sculpt(
-    heights: &mut Heightfield,
+    (heights, off): (&mut Heightfield, &OffFrame),
     brush: &Brush,
     mode: SculptMode,
     at: Pos<Meters>,
@@ -1013,7 +1016,7 @@ fn sculpt(
     let pace = f64::from(1u32 << level);
     let stop = brush.stops_at.map(|stop| stop.0);
     // Smoothing reads a value beyond each side of the brush.
-    let before = Around::read(heights, level, &reach, 1);
+    let before = Around::read((heights, off), level, &reach, 1);
     let height = |column: u32, row: u32| meters(before.at(column, row));
     heights.put_block(
         level,
@@ -1059,7 +1062,9 @@ fn sculpt(
     let first = (i64::from(reach.first.0), i64::from(reach.first.1));
     widen(
         heights,
-        heights.block_at(level, first, reach.columns, reach.rows),
+        heights
+            .whole(off)
+            .block_at(level, first, reach.columns, reach.rows),
     );
 }
 
@@ -1110,7 +1115,6 @@ impl Keeps {
         let corners = self.steeper_than.map(|steeper| {
             let corners = ground
                 .heights
-                .grid()
                 .block_kept(level, from, columns + 1, rows + 1);
             (corners, steeper)
         });
@@ -1339,7 +1343,12 @@ struct Around<T> {
 }
 
 impl<T: GroundValue> Around<T> {
-    fn read(ground: &GroundGrid<T>, level: u8, reach: &Reach, margin: u32) -> Around<T> {
+    fn read(
+        (ground, off): (&GroundGrid<T>, &OffFrame),
+        level: u8,
+        reach: &Reach,
+        margin: u32,
+    ) -> Around<T> {
         let first = (
             i64::from(reach.first.0) - i64::from(margin),
             i64::from(reach.first.1) - i64::from(margin),
@@ -1348,7 +1357,7 @@ impl<T: GroundValue> Around<T> {
         Around {
             first,
             columns,
-            values: ground.block_at(level, first, columns, rows),
+            values: ground.whole(off).block_at(level, first, columns, rows),
         }
     }
 

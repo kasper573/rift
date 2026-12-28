@@ -205,14 +205,21 @@ fn selected(
         ui.set_max_width((room - beside).max(room / 2.0));
         ui.add(Label::new(theme::muted(snapshot.label(module)).size(12.0)).truncate());
     });
-    if let Some(typed) = typed
-        && let Some(node) = snapshot.in_files(editor, pointer)
-    {
-        nodes::change_scene(editor, &snapshot.bundle, |scene| {
-            let module = scene.module_mut(&node)?;
-            typed.set(module)?;
-            Some(format!("{} typed", snapshot.label(module)))
-        });
+    if let Some(typed) = typed {
+        let (node, shown) = (snapshot.held(pointer), snapshot.clone());
+        let is_of_a_part = matches!(typed, Typed::Corner(..));
+        let sets = move |editor: &mut Editor, node: String| {
+            nodes::change_scene(editor, &shown.bundle, |scene| {
+                let module = scene.module_mut(&node)?;
+                typed.set(module)?;
+                Some(format!("{} typed", shown.label(module)))
+            });
+        };
+        if is_of_a_part {
+            editor.once_placed_as_it_was(node, sets);
+        } else {
+            editor.once_placed(node, sets);
+        }
     }
 }
 

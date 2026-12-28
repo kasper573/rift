@@ -1,10 +1,10 @@
 //! What a file states, for an act to change in it. The scene of an area can hold thousands of things
 //! where an act changes a few, so of one in hand only those are stated, and only they are read again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use engine::core::content::{fields_file, with_content};
+use engine::core::content::{RULES_FILE, fields_file, row_pointer, with_content};
 use engine::systems::area::AreaDef;
 use engine::systems::area::group::CHILDREN;
 use engine::systems::area::scene::{self, SceneNode};
@@ -26,11 +26,19 @@ pub(super) type StatedNodes = BTreeMap<NodePath, Value>;
 /// What a file states. An act that takes a node out of a scene leaves `Null` in its place, so that
 /// every other stays where it is.
 pub(crate) struct StatedFile {
-    /// All of it: of an area's scene in hand only the nodes asked for, `Null` in the place of any
-    /// other.
+    /// All of it: of an area's scene in hand only the nodes asked for, and of the rules only the
+    /// rows, `Null` in the place of any other.
     pub json: Value,
-    /// The nodes asked for as they were stated, where no other is.
-    nodes: Option<StatedNodes>,
+    parts: StatedParts,
+}
+
+/// What of a file is stated.
+enum StatedParts {
+    Whole,
+    /// The nodes asked for as they were stated, and no other.
+    Nodes(StatedNodes),
+    /// The rows of the rules asked for, each by its table and its place in that, and no other.
+    Rows(BTreeSet<(String, usize)>),
 }
 
 impl ContentEdit {
@@ -41,10 +49,15 @@ impl ContentEdit {
         file: &str,
         pointers: impl IntoIterator<Item = &'p str>,
     ) -> Option<StatedFile> {
-        self.nodes_stated(project, file, pointers).or_else(|| {
+        let stated = if file == RULES_FILE {
+            self.rows_stated(project, pointers)
+        } else {
+            self.nodes_stated(project, file, pointers)
+        };
+        stated.or_else(|| {
             Some(StatedFile {
                 json: self.pending_json(&project.files, file)?,
-                nodes: None,
+                parts: StatedParts::Whole,
             })
         })
     }
@@ -56,13 +69,29 @@ impl ContentEdit {
         file: &str,
         stated: StatedFile,
     ) -> &mut ContentEdit {
-        let StatedFile { mut json, nodes } = stated;
+        let StatedFile { mut json, parts } = stated;
         let area = scene_kept_in(file);
-        let Some((area, nodes)) = area.zip(nodes) else {
-            if area.is_some() {
-                take_gone(&mut json);
+        let (area, nodes) = match (parts, area) {
+            (StatedParts::Nodes(nodes), Some(area)) => (area, nodes),
+            (StatedParts::Rows(rows), _) => {
+                self.update_rules(&project.files, |rules| {
+                    for (table, index) in rows {
+                        let now = json.pointer_mut(&row_pointer(&table, index))?.take();
+                        let row = rules.rows(&table)?.get(index)?;
+                        if *row.fields() != now {
+                            rules.restate(&table, index, now)?;
+                        }
+                    }
+                    Some(())
+                });
+                return self;
             }
-            return self.write_fields(&project.files, file, &json);
+            _ => {
+                if area.is_some() {
+                    take_gone(&mut json);
+                }
+                return self.write_fields(&project.files, file, &json);
+            }
         };
         let now = nodes.into_iter().filter_map(|(at, was)| {
             let now = json.pointer_mut(&pointer_of(&at)).map(Value::take)?;
@@ -150,7 +179,33 @@ impl ContentEdit {
         }
         Some(StatedFile {
             json,
-            nodes: Some(nodes),
+            parts: StatedParts::Nodes(nodes),
+        })
+    }
+
+    /// The rows of the rules that the values at `pointers` are in: none where one is in no row.
+    fn rows_stated<'p>(
+        &self,
+        project: &Project,
+        pointers: impl IntoIterator<Item = &'p str>,
+    ) -> Option<StatedFile> {
+        let rules = self.pending_rules(&project.files)?;
+        let mut tables = Map::new();
+        let mut stated = BTreeSet::new();
+        for pointer in pointers {
+            let mut steps = pointer.split('/').skip(1);
+            let (table, index) = (steps.next()?, steps.next()?.parse::<usize>().ok()?);
+            let rows = rules.rows(table)?;
+            let row = rows.get(index)?;
+            if !stated.insert((table.to_owned(), index)) {
+                continue;
+            }
+            let list = tables.entry(table).or_insert_with(|| unstated(rows.len()));
+            *list.get_mut(index)? = row.fields().clone();
+        }
+        Some(StatedFile {
+            json: Value::Object(tables),
+            parts: StatedParts::Rows(stated),
         })
     }
 }
@@ -263,7 +318,7 @@ impl Project {
     }
 }
 
-/// `count` nodes in a row, none of them stated.
+/// `count` nodes or rows, none of them stated.
 fn unstated(count: usize) -> Value {
     Value::Array(vec![Value::Null; count])
 }

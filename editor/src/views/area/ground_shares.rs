@@ -135,9 +135,18 @@ fn lying((area, off): (&Area, &OffFrame), level: u8, columns: u32, rows: u32) ->
         .laid()
         .whole(off)
         .block_at(level, (0, 0), columns, rows);
-    let liquids = area.liquid_map.block_at(level, (0, 0), columns, rows);
-    let ground = area.heights.block_at(level, (0, 0), columns + 1, rows + 1);
-    let surface = area.liquid.block_at(level, (0, 0), columns + 1, rows + 1);
+    let liquids = area
+        .liquid_map
+        .whole(off)
+        .block_at(level, (0, 0), columns, rows);
+    let ground = area
+        .heights
+        .whole(off)
+        .block_at(level, (0, 0), columns + 1, rows + 1);
+    let surface = area
+        .liquid
+        .whole(off)
+        .block_at(level, (0, 0), columns + 1, rows + 1);
     let across = columns as usize + 1;
     let depth = |corner: usize| {
         let ground = ground[corner].meters().0;

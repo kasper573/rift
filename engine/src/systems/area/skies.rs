@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use super::area_def::AreaDef;
-use super::group::SceneOf;
 use super::said::{AreaScripts, scripts_of};
+use super::saved_groups::GroupsHeld;
 use super::sky::{SkyAnswer, SkyCondition};
-use super::{Flattened, GroupDef, LaidModule, PlacedModule, PropDef, TerrainDef, group, life};
-use crate::core::content::{Content, ContentProblem, Loading, RowCheck, RowError};
-use crate::core::math::Pos;
+use super::{Flattened, LaidModule, PropDef, TerrainDef, life};
+use crate::core::content::{Content, ContentProblem, Loading, RowCheck};
 use crate::core::parts::{Asking, PartsChange, ScenePart};
 use crate::core::script::ScriptFault;
+use crate::core::work::OffFrame;
 use crate::systems::area::sky::SkyTable;
 
 /// A sky condition that something a module lays follows, and what answers it.
@@ -22,16 +22,20 @@ pub(super) struct FollowedSky {
 
 impl ScenePart<AreaScripts> for FollowedSky {
     fn of(module: &Arc<Flattened>, asking: &Asking<AreaScripts, Self>) -> Vec<FollowedSky> {
-        let followed = whens(module).map(|(field, when)| FollowedSky {
-            answer: when.answering(asking.content()),
-            when: when.clone(),
-            field,
-        });
-        followed.collect()
+        FollowedSky::all_of(module, asking.content()).collect()
     }
 }
 
 impl FollowedSky {
+    /// Every one `module` follows, as `content` answers it.
+    pub fn all_of(module: &Flattened, content: &Content) -> impl Iterator<Item = FollowedSky> {
+        whens(module).map(|(field, when)| FollowedSky {
+            answer: when.answering(content),
+            when: when.clone(),
+            field,
+        })
+    }
+
     /// What is wrong with it, where it can't be answered, and the place in `module` it is written at.
     pub fn refused(&self, content: &Content, module: &Flattened) -> Option<(&str, ContentProblem)> {
         let fault = self.answer.as_ref().err()?;
@@ -41,18 +45,14 @@ impl FollowedSky {
 
 /// Follows the sky conditions of everything read again beside those followed already: of an area,
 /// those of the modules it lays otherwise.
-pub(super) fn follow_skies(loading: &mut Loading) {
+pub(super) fn follow_skies(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
     let mut sky = content.built::<SkyTable>().clone();
     sky.retry(&content);
     follow_scenes(loading, &content, &mut sky);
-    for (id, _) in loading.rows::<GroupDef>(&content) {
-        let alone = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut Vec::new());
-        for (_, when) in alone.modules.iter().flat_map(|placed| whens(placed)) {
-            // What is wrong with any of them, a load tells.
-            _ = sky.follow(&content, when);
-        }
-    }
+    let groups = GroupsHeld::of(loading, &content, off);
+    groups.follow(loading, &mut sky);
+    loading.built(groups);
     follow_things(loading, &content, &mut sky);
     loading.built(sky);
 }
@@ -116,31 +116,6 @@ pub(super) fn follow_things(loading: &mut Loading, content: &Content, sky: &mut 
         }
         loading.row_errors(id, check);
     }
-}
-
-/// Follows the sky conditions of `modules`, flattened from the scene of `of`, telling of each that
-/// can't be answered, in the file it is written in.
-pub(super) fn check_skies(
-    content: &Content,
-    of: SceneOf,
-    modules: &[PlacedModule],
-    sky: &mut SkyTable,
-) -> Vec<(String, RowError)> {
-    let mut found = Vec::new();
-    for placed in modules {
-        let (file, pointer) = placed.site(content, of);
-        let mut check = RowCheck::default();
-        for (field, when) in whens(placed) {
-            if let Err(fault) = sky.follow(content, when) {
-                let problem = unanswered(content, placed, when, &fault);
-                let at = format!("{pointer}{field}");
-                check.error(at, problem.rule, problem.found, problem.expected);
-            }
-        }
-        let errors = check.into_errors().into_iter();
-        found.extend(errors.map(|error| (file.clone(), error)));
-    }
-    found
 }
 
 /// What is told of `when`, which something `placed` lays follows and `fault` keeps from being answered.

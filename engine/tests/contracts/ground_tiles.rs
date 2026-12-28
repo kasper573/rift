@@ -291,7 +291,8 @@ fn goes_on<T: GroundValue>(
         }
         for _ in 0..40 {
             let column = rng.rand_range(0..WIDE.width * 2);
-            (last.whole(testkit::off())).value_at(0, column, rng.rand_range(0..WIDE.height * 2));
+            last.whole(testkit::off())
+                .value_at(0, column, rng.rand_range(0..WIDE.height * 2));
         }
         let edited = match edits.last() {
             // As a stroke goes on: over the ground as it was last read, and nowhere past its end,
@@ -323,7 +324,7 @@ fn goes_on<T: GroundValue>(
                 rng.rand_range(0..within.height * 2),
             );
             let read =
-                |ground: &GroundGrid<T>| (ground.whole(testkit::off())).value_at(0, column, row);
+                |ground: &GroundGrid<T>| ground.whole(testkit::off()).value_at(0, column, row);
             let at = Pos::new(
                 GROUND_ORIGIN.x + f64::from(column) / 2.0,
                 GROUND_ORIGIN.y + f64::from(row) / 2.0,
@@ -382,7 +383,11 @@ fn ground_within_wider_limits_takes_nothing_made_within_the_narrower_ones_later(
         });
         heights
     };
-    let read = |ground: &Heightfield| ground.block_kept(0, (100, 100), 64, 64);
+    let read = |ground: &Heightfield| {
+        ground
+            .whole(testkit::off())
+            .block_kept(0, (100, 100), 64, 64)
+    };
     let (before, other) = (made(narrow), made(narrow));
     let widened = before.with_relief(wide);
     let kept = before.kept_from(&other, |_| true);
@@ -397,4 +402,89 @@ fn ground_within_wider_limits_takes_nothing_made_within_the_narrower_ones_later(
         read(&widened) == anew,
         "ground within wider limits reads what was made within the narrower ones"
     );
+}
+
+/// An edit in the midst of ground the files say value by value is told where it lies and no wider,
+/// though the levels over it say otherwise with it: they make nothing of what a finer one says.
+#[test]
+fn an_edit_on_ground_said_all_over_is_told_no_wider_than_it_reads_otherwise() {
+    let size = GroundSize {
+        width: 1024,
+        height: 1024,
+    };
+    // Round a value that every level but the coarsest holds one on.
+    let (middle, side) = (1024 - 24, 48);
+    let heights = Heightfield::from_fn(size, HEIGHTS, |column, row| {
+        Meters(f64::from((column / 7 + row / 5) % 9) * 0.25)
+    });
+    let mut raised = heights.clone();
+    raised.put_block(0, (middle, middle), side, side, |_, _| {
+        Some(GroundHeight::of(Meters(6.0)))
+    });
+    told_no_wider(&heights, &raised, "a stroke that raises");
+
+    let paint = PaintMap::from_fn(size, |column, row| ((column / 90 + row / 70) % 3) as u8 + 1);
+    let mut painted = paint.clone();
+    painted.put_block(0, (middle, middle), side, side, |_, _| Some(7));
+    told_no_wider(&paint, &painted, "a stroke that paints");
+
+    let way = |width: f64| {
+        let corner = |x: f64, y: f64| Pos::new(GROUND_ORIGIN.x + x, GROUND_ORIGIN.y + y);
+        let (upper, lower) = (512.0 - width / 2.0, 512.0 + width / 2.0);
+        let outline = [
+            (300.0, upper),
+            (700.0, upper),
+            (700.0, lower),
+            (300.0, lower),
+        ];
+        let laid = LaidPaint {
+            terrain: 5,
+            over: PaintedOver::Outline(outline.map(|(x, y)| corner(x, y)).to_vec()),
+        };
+        painted_over(&paint, vec![laid])
+    };
+    told_no_wider(&way(24.0), &way(40.0), "a way made wider");
+}
+
+/// Holds that what `now` reads otherwise than `was` is told, and no square of the ground more than
+/// one off a square that does.
+fn told_no_wider<T: GroundValue>(was: &GroundGrid<T>, now: &GroundGrid<T>, edit: &str) {
+    const SIDE: u32 = 32;
+    const ACROSS: u32 = 2048 / SIDE;
+    let block = |ground: &GroundGrid<T>, column: u32, row: u32| {
+        let first = (i64::from(column * SIDE), i64::from(row * SIDE));
+        ground.whole(testkit::off()).block(first, SIDE, SIDE)
+    };
+    let squares = || (0..ACROSS).flat_map(|row| (0..ACROSS).map(move |column| (column, row)));
+    let otherwise: Vec<(u32, u32)> = squares()
+        .filter(|&(column, row)| block(was, column, row) != block(now, column, row))
+        .collect();
+    assert!(!otherwise.is_empty(), "{edit} changes nothing");
+    let alike = |key: TileKey| !now.changed(was, key);
+    for (door, told) in [
+        ("differing", now.differing(was)),
+        ("apart_from", now.apart_from(was, alike)),
+        ("keeping", now.keeping(was, alike).1),
+    ] {
+        let along = f64::from(SIDE) / 2.0;
+        let told: Vec<(u32, u32)> = squares()
+            .filter(|&(column, row)| {
+                let corner = Pos::new(
+                    GROUND_ORIGIN.x + f64::from(column) * along,
+                    GROUND_ORIGIN.y + f64::from(row) * along,
+                );
+                let square = Rect::new(corner, Size::new(along, along));
+                told.iter().any(|on| on.intersects(&square))
+            })
+            .collect();
+        let beside = |&(x, y): &(u32, u32)| {
+            (otherwise.iter()).any(|&(column, row)| column.abs_diff(x) <= 1 && row.abs_diff(y) <= 1)
+        };
+        assert!(
+            otherwise.iter().all(|square| told.contains(square)) && told.iter().all(beside),
+            "{edit} is told by {door} on {} squares and reads otherwise on {}",
+            told.len(),
+            otherwise.len()
+        );
+    }
 }

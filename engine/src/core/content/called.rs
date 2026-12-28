@@ -1,7 +1,7 @@
 //! What the things of a game folder are called, read from the few files texts name.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use imbl::OrdMap;
 use serde::Deserialize;
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::files::{RULES_FILE, fields_file, fields_text, without_extension};
 use super::load::ContentFolder;
-use super::rows::NamedRow;
+use super::rule_lists::RuleLists;
 
 /// The places in the thing at a path of a folder that players read the names of, by those names.
 pub type PlacesOf = fn(&dyn ContentFolder, &str) -> Vec<String>;
@@ -38,11 +38,8 @@ pub(super) struct ThingNames {
     kinds: Arc<HashMap<&'static str, NamedKind>>,
     read: Mutex<OrdMap<String, Arc<Called>>>,
     places: Mutex<OrdMap<String, Arc<Vec<String>>>>,
-    rules: Mutex<Option<Arc<RulesRows>>>,
+    rules: OnceLock<Arc<RuleLists>>,
 }
-
-/// The rows of the rules by their words, by the table each is of.
-type RulesRows = HashMap<String, HashMap<String, Value>>;
 
 impl ThingNames {
     pub fn new(
@@ -54,7 +51,7 @@ impl ThingNames {
             kinds,
             read: Mutex::default(),
             places: Mutex::default(),
-            rules: Mutex::default(),
+            rules: OnceLock::new(),
         }
     }
 
@@ -70,12 +67,12 @@ impl ThingNames {
                 places.remove(thing);
             }
         }
-        let rules = lock(&self.rules).clone();
-        let rules = rules.filter(|_| !changed.iter().any(|file| file == RULES_FILE));
+        let stand = !changed.iter().any(|file| file == RULES_FILE);
+        let rules = self.rules.get().filter(|_| stand).cloned();
         ThingNames {
             read: Mutex::new(read),
             places: Mutex::new(places),
-            rules: Mutex::new(rules),
+            rules: rules.map_or_else(OnceLock::new, OnceLock::from),
             ..names
         }
     }
@@ -120,9 +117,9 @@ impl ThingNames {
 
     /// What the row of `table` in the rules that goes by `word` states it is called.
     pub fn of_row(&self, kind: NamedKind, table: &str, word: &str) -> Called {
-        let rules = self.rules();
-        let row = rules.get(table).and_then(|rows| rows.get(word));
-        row.map_or_else(Called::default, |row| called(kind, row))
+        let rules = self.rules.get_or_init(|| self.folder.rules());
+        let row = rules.row(table, word);
+        row.map_or_else(Called::default, |row| called(kind, row.fields()))
     }
 
     fn stated_in(&self, kind: NamedKind, path: &str) -> Option<Called> {
@@ -130,28 +127,6 @@ impl ThingNames {
         let text = String::from_utf8(self.folder.read(&file).ok()?).ok()?;
         let fields: Value = serde_json::from_str(&fields_text(&file, &text)).ok()?;
         Some(called(kind, &fields))
-    }
-
-    fn rules(&self) -> Arc<RulesRows> {
-        let mut held = lock(&self.rules);
-        let read = || -> Option<HashMap<String, Value>> {
-            let bytes = self.folder.read(RULES_FILE).ok()?;
-            serde_json::from_slice(&bytes).ok()
-        };
-        let by_word = |rows: Value| {
-            let mut by_word = HashMap::new();
-            for row in rows.as_array().into_iter().flatten() {
-                if let Ok(named) = NamedRow::deserialize(row) {
-                    by_word.entry(named.word).or_insert_with(|| row.clone());
-                }
-            }
-            by_word
-        };
-        let rows = || {
-            let read = read().unwrap_or_default().into_iter();
-            read.map(|(table, rows)| (table, by_word(rows))).collect()
-        };
-        held.get_or_insert_with(|| Arc::new(rows())).clone()
     }
 }
 

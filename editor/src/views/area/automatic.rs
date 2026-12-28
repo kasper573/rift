@@ -2,7 +2,7 @@
 //! house's ivy. None is a placed thing, yet a click selects one like any thing, the panel says
 //! what it stands there for, and deleting it leaves that one out.
 
-use engine::core::math::Rect;
+use engine::core::math::{Pos, Rect};
 use engine::core::units::MeterSize;
 use engine::core::units::Meters;
 use engine::systems::area::automatic::{AutomaticPiece, LaidAutomatic, LeftOut};
@@ -45,41 +45,49 @@ pub enum WorkedBy {
 impl WorkedBy {
     /// The `module`th of the picture of `frame`: none where it isn't known of which scene that is.
     fn module(frame: &AreaSnapshot, module: usize) -> Option<WorkedBy> {
-        let placed = frame.picture.placed.get(module)?;
+        let modules = &frame.picture.placed;
+        let placed = modules.get(module)?;
         let through = placed.chain.first();
         Some(WorkedBy::Node {
-            node: HeldNode::new(&frame.bundle, &*placed.origin, frame.pictured_in?),
+            node: HeldNode::new(
+                &frame.bundle,
+                &**modules.origin_of(placed),
+                frame.pictured_in?,
+            ),
             through: through.map(|(group, _)| group.path(&frame.content).to_owned()),
         })
     }
 }
 
-/// Leaves `worked` out where it stands, as one step: whether the game took it. What a copy of a
-/// saved group brings is left out only in the group.
-pub fn leave_out(editor: &mut Editor, snapshot: &AreaSnapshot, worked: &Worked) -> bool {
+/// Leaves `worked` out where it stands, as one step, and goes to what laid it, whose panel puts it back.
+/// What a copy of a saved group brings is left out only in the group.
+pub fn leave_out(editor: &mut Editor, snapshot: &AreaSnapshot, worked: &Worked) {
     let label = "Leave out what was worked out here";
     let gone = LeftOut::new(worked.laid.middle(), worked.laid.piece);
     match &worked.by {
         WorkedBy::Ground(_) => {
             let change = DrawnChange::LeaveOut(gone.at());
-            draw::apply(editor, &snapshot.bundle, vec![change], label, "")
+            draw::apply(editor, &snapshot.bundle, vec![change], label, "");
         }
         WorkedBy::Node {
             node,
             through: None,
         } => {
-            let Some(node) = nodes::place_in_files(editor, node) else {
-                return false;
-            };
-            nodes::change_scene(editor, &snapshot.bundle, |scene| {
-                match scene.module_mut(&node)? {
-                    AreaModule::Place(place) => place.left_out.push(gone.at()),
-                    module => module.left_out_mut()?.push(gone),
+            let bundle = snapshot.bundle.clone();
+            editor.once_placed(node.clone(), move |editor, node| {
+                let left = nodes::change_scene(editor, &bundle, |scene| {
+                    match scene.module_mut(&node)? {
+                        AreaModule::Place(place) => place.left_out.push(gone.at()),
+                        module => module.left_out_mut()?.push(gone),
+                    }
+                    Some(label.to_owned())
+                });
+                if left {
+                    editor.select_nodes(&bundle, vec![node]);
                 }
-                Some(label.to_owned())
-            })
+            });
         }
-        WorkedBy::Node { .. } => false,
+        WorkedBy::Node { .. } => {}
     }
 }
 
@@ -240,16 +248,18 @@ enum Beside {
 /// What lies at `screen` where nothing placed is hit: a fence, thinner than a pointer is sure, from
 /// within reach of its line, or the post of it pointed at, else what is worked out nearest.
 fn beside(frame: &AreaFrame, screen: Pos2) -> Option<Beside> {
-    let fence = (frame.doc.of_kind(AreaModuleKind::Wall))
-        .filter(|module| frame.pickable(module.pointer))
-        .filter_map(|module| match module.module {
-            AreaModule::Wall(run) => {
-                let off = off_by(&frame.canvas.polyline(&run.points), screen);
-                (off <= PICK_REACH).then_some((off, module.pointer))
-            }
-            _ => None,
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let fence = (frame
+        .doc
+        .within(AreaModuleKind::Wall, ground_about(frame, screen)))
+    .filter(|module| frame.pickable(module.pointer))
+    .filter_map(|module| match module.module {
+        AreaModule::Wall(run) => {
+            let off = off_by(&frame.canvas.polyline(&run.points), screen);
+            (off <= PICK_REACH).then_some((off, module.pointer))
+        }
+        _ => None,
+    })
+    .min_by(|a, b| a.0.total_cmp(&b.0));
     let Some((_, node)) = fence else {
         return under(frame, screen).map(Beside::Piece);
     };
@@ -257,6 +267,16 @@ fn beside(frame: &AreaFrame, screen: Pos2) -> Option<Beside> {
         Some(post) => Beside::Piece(post),
         None => Beside::Fence(node.to_owned()),
     })
+}
+
+/// The ground within a pick's reach of `screen`: all that is seen where the reach goes past the ground.
+fn ground_about(frame: &AreaFrame, screen: Pos2) -> Rect<Meters> {
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let grounds: Option<Vec<Pos<Meters>>> = corners
+        .map(|(x, y)| (frame.canvas).to_ground(screen + egui::vec2(x, y) * PICK_REACH))
+        .into_iter()
+        .collect();
+    grounds.map_or_else(|| frame.seen_ground(), Rect::from_points)
 }
 
 /// Selects `worked` in place of anything placed.
@@ -304,29 +324,24 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Ar
     });
 }
 
-/// Leaves out the piece worked out that is selected, as deleting a thing takes it away, and goes
-/// to what laid it, whose panel puts it back: whether one was selected.
+/// Leaves out the piece worked out that is selected, as deleting a thing takes it away: whether one was
+/// selected.
 pub(super) fn delete(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) -> bool {
     let Some(worked) = editor.views.area.view_mut(view_key).worked.take() else {
         return false;
     };
-    if leave_out(editor, frame, &worked)
-        && let WorkedBy::Node { node, .. } = &worked.by
-        && let Some(node) = nodes::place_in_files(editor, node)
-    {
-        editor.select_nodes(&frame.bundle, vec![node]);
-    }
+    leave_out(editor, frame, &worked);
     true
 }
 
 /// Turns the scatter at `node` into the things it strews, each a placed thing of its own in a
 /// group of the scatter's name, as one step.
-pub(super) fn make_separate(editor: &mut Editor, frame: &AreaSnapshot, node: &str) -> bool {
+pub(super) fn make_separate(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     let Some(index) = frame.placed_at(node).next() else {
-        return false;
+        return;
     };
     let Some(bounds) = frame.module_bounds(node) else {
-        return false;
+        return;
     };
     let things: Vec<SceneNode> = strewn_within(frame, bounds)
         .filter(|(module, _)| *module == index)
@@ -341,27 +356,27 @@ pub(super) fn make_separate(editor: &mut Editor, frame: &AreaSnapshot, node: &st
         .collect();
     if things.is_empty() {
         editor.warn("It strews nothing here");
-        return false;
+        return;
     }
     let name = row_name(frame, node);
-    let Some(node) = frame.in_files(editor, node) else {
-        return false;
-    };
     let label = format!("Make {} separate things of {name}", things.len());
-    let group = SceneNode::Group(SceneGroup {
+    let group = SceneNode::group(SceneGroup {
         name: Some(name),
         children: things,
     });
-    draw::apply(
-        editor,
-        &frame.bundle,
-        vec![
-            DrawnChange::Remove(node.clone()),
-            DrawnChange::AddNodes(vec![group]),
-        ],
-        &label,
-        nodes::place_of(&node).map_or("", |(folder, _)| folder),
-    )
+    let bundle = frame.bundle.clone();
+    editor.once_placed(frame.held(node), move |editor, node| {
+        draw::apply(
+            editor,
+            &bundle,
+            vec![
+                DrawnChange::Remove(node.clone()),
+                DrawnChange::AddNodes(vec![group]),
+            ],
+            &label,
+            nodes::place_of(&node).map_or("", |(folder, _)| folder),
+        );
+    });
 }
 
 /// How the overlay draws what the engine worked out.

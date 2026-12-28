@@ -6,6 +6,7 @@ use std::any::type_name;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use bevy_math::Vec3;
 use engine::core::aged::AgedHold;
 use engine::core::content::bundle::Bundle;
 use engine::core::content::{
@@ -13,7 +14,8 @@ use engine::core::content::{
     default_file, fields_file, table_of, with_content,
 };
 use engine::core::ground::{
-    Heightfield, LiquidMap, LiquidSurface, PaintMap, RainMap, SAMPLES_PER_METER, WarmthMap,
+    Heightfield, LiquidMap, LiquidSurface, PaintMap, RainMap, SAMPLES_PER_METER, TILE_SIDE,
+    WarmthMap,
 };
 use engine::core::math::{Offset, Rng};
 use engine::core::parts::KindWork;
@@ -24,12 +26,12 @@ use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::{self, AreaDef, AreaId, AreaWork, GrownChunk};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::movement::Bodies;
-use engine::systems::movement::field::{WalkChunk, WalkChunkAt};
-use engine::systems::registry;
+use engine::systems::movement::field::{WalkChunk, WalkChunkAt, WalkPasses};
+use engine::systems::{GameSettings, registry};
 use serde_json::{Value, json};
 use testkit::{
-    Game, HEIGHTS, POND, TURF, YARD, at_once, box_border, chain, drawn_seed, during,
-    held_otherwise, one_of_each, path, still_liquid, told,
+    Game, HEIGHTS, POND, TURF, YARD, at_once, box_border, box_footprint, box_glb, chain,
+    drawn_seed, during, held_otherwise, one_of_each, path, still_liquid, told, wav,
 };
 
 use crate::following::{
@@ -38,8 +40,26 @@ use crate::following::{
 
 /// How many times over the areas told apart, each from the next, hold what stands in the game's. The
 /// first two hold it on one tile of the same ground, so between those an edit costs what stands on its
-/// tile only where it is of the whole tile, and the third on more of a ground as much larger.
+/// tile only where it is of the whole tile, and the third on more of a ground as much larger, further
+/// from that tile than any walk is followed.
 const TIMES: [u32; 3] = [2, 4, 8];
+
+/// The one kind that looks at all the scene brings of another whenever one of those is otherwise: the tree of
+/// the places on the map, which goes by their numbers.
+const PUT_TOGETHER: &str = "::StoodRegions";
+
+/// The kinds that go by the walks leading over some ground. On one tile everything stands within a walk
+/// of all else, so the more stands there, the more of them an edit reaches.
+const OF_WALKS: [&str; 4] = [
+    "::WalkChunk",
+    "::WalkPasses",
+    "::FindsFooting>",
+    "::LedOut>",
+];
+
+/// Where the kinds are of that are worked out for the first time once a game is judged, not again: what
+/// only a game being judged is held to.
+const JUDGED_ALONE: [&str; 2] = ["::budget::", "::grounded::"];
 
 /// The sides of an area that what stands in it stands along again and again, each in areas of its own.
 const SIDES: [&str; 2] = ["width", "height"];
@@ -62,6 +82,11 @@ fn an_edit_costs_what_follows_from_it_no_more_in_an_area_many_times_as_large() {
         .filter(|file| game.files.contains_key(file))
         .collect();
     let along = along.map(|areas| areas.map(|large| Worked::opened(beside_another(large, &game))));
+    let unlaid = unlaid_in(&along[0]);
+    assert!(
+        unlaid.is_empty(),
+        "nothing in the yard brings {unlaid:?}, so nothing here tells what those cost"
+    );
     let scene = scene_file(&path("area", YARD));
     let nodes: Value = serde_json::from_slice(&game.files[&scene]).expect("json");
     // The nodes of a scene are as unlike each other as things of two types are, and so are the layers of
@@ -88,12 +113,10 @@ fn an_edit_costs_what_follows_from_it_no_more_in_an_area_many_times_as_large() {
         let areas = &along[side];
         // The edge its other side moves is as much longer as the area is.
         let is_told = |edit: &Edit| !resizes(edit, SIDES[1 - side]);
+        let on_one_tile = kinds(&|edit| is_told(edit) && !is_of_a_tile(edit));
         [
-            (
-                [&areas[0], &areas[1]],
-                kinds(&|edit| is_told(edit) && !is_of_a_tile(edit)),
-            ),
-            ([&areas[1], &areas[2]], kinds(&is_told)),
+            ([&areas[0], &areas[1]], on_one_tile, true),
+            ([&areas[1], &areas[2]], kinds(&is_told), false),
         ]
     });
     let pairs = pairs.as_flattened();
@@ -103,8 +126,11 @@ fn an_edit_costs_what_follows_from_it_no_more_in_an_area_many_times_as_large() {
         .flat_map(|seed| (0..chains).map(move |chain| (seed, chain)));
     let grown = at_once(chains.collect(), |&(seed, chain)| {
         let mut rng = Rng::for_world(seed, chain);
-        let (areas, kinds) = &pairs[chain as usize % pairs.len()];
-        grown_in(*areas, kinds, &mut rng)
+        let (areas, kinds, on_one_tile) = &pairs[chain as usize % pairs.len()];
+        let mut grown = grown_in(*areas, kinds, &mut rng);
+        let is_of_walks = |kind: &str| OF_WALKS.iter().any(|of| kind.ends_with(of));
+        grown.retain(|(kind, _)| !(*on_one_tile && is_of_walks(kind)));
+        grown
     });
     let mut by_kind: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for (kind, grown) in grown.into_iter().flatten() {
@@ -114,6 +140,24 @@ fn an_edit_costs_what_follows_from_it_no_more_in_an_area_many_times_as_large() {
         by_kind.is_empty(),
         "more is made again in the larger: {by_kind:#?}"
     );
+}
+
+/// The kinds of part that nothing in the yard brings any of, but for those that tell what is wrong with it.
+fn unlaid_in([yard, other, _]: &[Worked; 3]) -> Vec<&'static str> {
+    let id = yard.content.by_path::<AreaDef>(&path("area", YARD));
+    let opened = area::work_since(&yard.content, &other.content, &[id.expect("the yard")]);
+    let faults = [
+        "::Breaks<",
+        "::LaidFault",
+        "::RefusedInScene",
+        "::WrongAlone",
+    ];
+    let tells_faults = |kind: &str| faults.iter().any(|fault| kind.contains(fault));
+    let brings_none = |work: &KindWork| work.nodes > 0 && work.changed == 0;
+    (opened.into_iter())
+        .filter(|(kind, work)| brings_none(work) && !tells_faults(kind))
+        .map(|(kind, _)| kind)
+        .collect()
 }
 
 /// What is wrong with a game stays wrong through many an edit of something else, and what stands in it
@@ -174,9 +218,8 @@ fn the_first_judging_makes_nothing_again_that_stands() {
         .unwrap_or_else(|report| panic!("{report}"));
     let areas: Vec<AreaId> = judged.ids::<AreaDef>().collect();
     let mut made = area::work_since(&judged, &opened, &areas);
-    // What an area is held to a budget of is counted only where a game is judged: the first time then,
-    // not again.
-    made.retain(|kind, work| work.made > 0 && !kind.contains("::budget::"));
+    let is_first = |kind: &str| JUDGED_ALONE.iter().any(|of| kind.contains(of));
+    made.retain(|kind, work| work.made > 0 && !is_first(kind));
     assert!(made.is_empty(), "{made:#?}");
 }
 
@@ -206,12 +249,12 @@ fn with_ground() -> Game {
         "lives_on": [path("terrain", TURF)],
     });
     let gate = json!({
-        "type": "place", "name": "gate", "outlines": [box_border([10.0, 50.0, 2.0, 2.0])],
+        "type": "place", "name": "gate", "shows_name": "border", "outlines": [box_border([10.0, 50.0, 2.0, 2.0])],
         "script": chain(json!({ "when_entered": {} }), json!([{ "send_to": {
             "who": told("visitor"), "to": { "area": path("area", YARD), "x": 12.0, "y": 40.0 },
         } }])),
     });
-    let game = one_of_each()
+    let game = laid_every_way(one_of_each())
         .ground(YARD, &heights)
         .liquid(YARD, &liquid)
         .edit("area", YARD, |yard| {
@@ -232,6 +275,86 @@ fn with_ground() -> Game {
         assert!(is_said, "the area says nothing of {part:?}");
     }
     game
+}
+
+/// `game` with its yard laid with all that lays more than itself: a loft with steps up to it, a deck, a
+/// wall and one a gate is cut into, a sign that keeps something of its own, and a place strewn, heard,
+/// foggy and safe, with others on it.
+fn laid_every_way(game: Game) -> Game {
+    let stone = path("material", "stone");
+    let points = |points: &[[f64; 2]]| -> Vec<Value> {
+        let points = points.iter().map(|[x, y]| json!({ "x": x, "y": y }));
+        points.collect()
+    };
+    let around =
+        |[x, y]: [f64; 2]| points(&[[x, y], [x + 6.0, y], [x + 6.0, y + 6.0], [x, y + 6.0]]);
+    let laid = [
+        json!({
+            "type": "floor", "floor": path("floor", "slab"), "height": 2.0, "storey": 1,
+            "outline": around([26.0, 50.0]),
+        }),
+        json!({
+            "type": "way", "way": path("way", "steps"), "storeys": [0, 1],
+            "points": points(&[[23.6, 53.0], [26.0, 53.0]]),
+        }),
+        json!({
+            "type": "floor", "floor": path("floor", "slab"), "height": 0.4,
+            "outline": around([4.0, 24.0]),
+        }),
+        json!({
+            "type": "floor", "floor": path("floor", "lawn"), "height": 0.2,
+            "outline": around([14.0, 24.0]),
+        }),
+        json!({
+            "type": "wall", "wall": path("wall", "plain"),
+            "points": points(&[[4.0, 34.0], [12.0, 34.0]]),
+        }),
+        json!({ "type": "thing", "prop": path("prop", "masonry"), "at": { "x": 24.0, "y": 40.0 } }),
+        json!({ "type": "thing", "prop": path("prop", "door"), "at": { "x": 24.0, "y": 40.0 } }),
+        json!({ "type": "thing", "prop": path("prop", "sign"), "at": { "x": 30.0, "y": 44.0 } }),
+        json!({
+            "type": "place", "name": "green", "shows_name": "dot", "safe": true,
+            "outlines": [box_border([6.0, 46.0, 14.0, 10.0])],
+            "sounds": [{ "sound": "sounds/hum.wav" }],
+            "fog": { "sight": 40.0, "depth": 2.0 },
+            "scatter": { "props": [path("prop", "pebble")], "per_square_meter": 0.1 },
+        }),
+    ];
+    let masonry = box_glb(Vec3::new(6.0, 3.0, 0.4), "wood", [0.5, 0.5, 0.5, 1.0]);
+    let beacon = json!({
+        "type": "thing", "prop": path("prop", "pebble"), "at": { "x": 1.0, "y": 1.0 },
+        "light": {
+            "color": [255, 200, 120], "brightness": 4.0, "radius": 3.0, "height": 2.0, "when": 0.5,
+        },
+    });
+    game.asset("sounds/hum.wav", wav())
+        .group("beacon", json!([beacon]))
+        .row("floor", "lawn", json!({ "made_of": path("terrain", TURF) }))
+        .row(
+            "way",
+            "steps",
+            json!({ "width": 1.0, "steps": { "made_of": stone, "rise": 0.25, "going": 0.3 } }),
+        )
+        .prop_of(
+            "masonry",
+            masonry,
+            json!({
+                "footprint": box_footprint(6.0, 0.4), "carvable": true,
+                "sound": { "sound": "sounds/hum.wav" },
+            }),
+        )
+        .prop("sign", json!([]))
+        .edit("prop", "sign", |sign| {
+            let keeps = json!([{ "keep": { "name": "stood", "value": true, "for_good": true } }]);
+            sign["script"] = chain(json!({ "when_started": {} }), keeps);
+        })
+        .prop("pebble", json!([]))
+        .edit("prop", "pebble", |pebble| {
+            pebble["ripples"] = json!({ "every": 1.0, "size": 0.5, "strength": 0.5 });
+        })
+        .edit_scene(YARD, |scene| {
+            scene.as_array_mut().expect("nodes").extend(laid);
+        })
 }
 
 /// Whether everything in the area of `game`, or every thing of a kind in it, rests on what `edit` is of,
@@ -278,7 +401,11 @@ fn more_in(
 ) -> impl Iterator<Item = (&'static str, KindWork, KindWork)> {
     many.iter().filter_map(|(kind, &many)| {
         let few = few.get(kind).copied().unwrap_or_default();
-        let costs = |work: KindWork| [work.made, work.found, work.compared, work.changed];
+        let costs = |work: KindWork| {
+            let is_whole = kind.ends_with(PUT_TOGETHER);
+            let found = if is_whole { 0 } else { work.found };
+            [work.made, found, work.compared, work.changed]
+        };
         let more = costs(many)
             .iter()
             .zip(costs(few))
@@ -399,10 +526,15 @@ fn grown_in(
             let [of_few, of_many] = [(&stand[0], &few), (&stand[1], &many)].map(|(was, edited)| {
                 squares_painted_otherwise(kind, &was.content, &edited.now.content)
             });
-            let but_kept = |work: KindWork| KindWork { changed: 0, ..work };
+            let but_kept = |work: KindWork| KindWork {
+                made: 0,
+                changed: 0,
+                ..work
+            };
+            let of_each = (few_made.made + few_made.changed).div_ceil(of_few.max(1));
             but_kept(few_made) == but_kept(many_made)
                 && of_few > 0
-                && many_made.changed <= few_made.changed.div_ceil(of_few) * of_many
+                && many_made.made.max(many_made.changed) <= of_each * of_many
         };
         // Every climb of an area is laid for the bodies that go up it.
         let bodies = |content: &Content| Bodies::of(content).map(|bodies| bodies.radius);
@@ -459,7 +591,7 @@ const READ_ROUND: f64 = 6.0;
 /// How many of the squares that what is kept of the yard's ground as `kind` is made by read any ground
 /// painted otherwise in `now` than it `was`: none for what isn't kept by squares.
 fn squares_painted_otherwise(kind: &str, was: &Content, now: &Content) -> usize {
-    let side = if kind == type_name::<WalkChunk>() {
+    let side = if [type_name::<WalkChunk>(), type_name::<WalkPasses>()].contains(&kind) {
         WalkChunkAt::SIDE
     } else if kind == type_name::<GrownChunk>() {
         SceneryChunk::SIDE
@@ -522,8 +654,8 @@ fn of_yard(content: &Content, was: &Content) -> AreaWork {
 /// every part of it, or in the first or the first two where no more can. Those beyond the first rest on
 /// things of their own, alike but called otherwise: so however many stand they are of as many kinds, and an
 /// edit of a thing touches as much. The first two are as large as each other and run on past their last
-/// part, and those they have no room for stand clear of all of it: an edit of a tile reaches all over it and
-/// a little past it, which each of the areas holds.
+/// part, and those they have no room for stand clear of all of it: an edit of a tile reaches all over it,
+/// a little past it, and as far on as a walk is followed, which each of the areas holds.
 fn standing(game: &MemoryFolder, side: &str) -> [MemoryFolder; 3] {
     let content = loaded(game, None).expect("the game loads");
     let yard = path("area", YARD);
@@ -533,7 +665,10 @@ fn standing(game: &MemoryFolder, side: &str) -> [MemoryFolder; 3] {
         "width" => (size.width, 0),
         _ => (0, size.height),
     };
-    let part_of = |time: u32| time + u32::from(time >= TIMES[1]);
+    let settings = content.built::<GameSettings>();
+    let walked = settings.walk_distance_cap.0.max(TILE_SIDE.0);
+    let clear = 1 + (walked / f64::from(across + down)).ceil() as u32;
+    let part_of = |time: u32| if time < TIMES[1] { time } else { time + clear };
     let nodes = &id.get(&content).scene;
     let written = |node: &SceneNode| {
         let written = with_content(ContentScope::of(&content), || serde_json::to_value(node));

@@ -1052,7 +1052,7 @@ fn a_place_is_picked_at_its_edge_and_not_by_the_ground_inside_it() {
 
     let widened = nodes::change_scene(&mut editor, &area(), |scene| {
         nodes::restructure(scene, |tree| {
-            tree.append(vec![SceneNode::Group(Default::default())])
+            tree.append(vec![SceneNode::group(Default::default())])
         });
         Some("Add a folder".to_owned())
     });

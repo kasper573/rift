@@ -19,11 +19,12 @@ fn a_scene_comes_to_exactly_its_things_in_order_groups_dissolved_and_copies_laid
         json!([copy("grove", 6.0, 4.0), copy("tree", 2.0, 2.0)]),
     )
     .load();
-    let parts: Vec<(&str, usize, Pos<Meters>)> = area::placed(&content, start(&content))
+    let placed = area::placed(&content, start(&content));
+    let parts: Vec<(&str, usize, Pos<Meters>)> = placed
         .iter()
         .map(|part| {
             let copies = part.chain.len();
-            (&*part.origin, copies, prop_at(&part.module).0)
+            (&**placed.origin_of(part), copies, prop_at(&part.module).0)
         })
         .collect();
     assert_eq!(
@@ -46,9 +47,10 @@ fn a_scene_comes_to_exactly_its_things_in_order_groups_dissolved_and_copies_laid
         ]),
     )
     .load();
-    let order: Vec<(f64, &str)> = area::placed(&content, start(&content))
+    let placed = area::placed(&content, start(&content));
+    let order: Vec<(f64, &str)> = placed
         .iter()
-        .map(|part| (prop_at(&part.module).0.x, &*part.origin))
+        .map(|part| (prop_at(&part.module).0.x, &**placed.origin_of(part)))
         .collect();
     assert_eq!(
         order,
@@ -60,8 +62,8 @@ fn a_scene_comes_to_exactly_its_things_in_order_groups_dissolved_and_copies_laid
     );
 }
 
-/// A load that has an earlier one's lays by themselves only the saved groups an edit reaches: the one
-/// it is of, and those that hold a copy of it.
+/// A load that has an earlier one's lays by themselves, and holds to their rules, only the saved groups an
+/// edit reaches: the one it is of, and those that hold a copy of it.
 #[test]
 fn a_load_lays_again_the_saved_groups_an_edit_reaches_alone() {
     let game = |others: usize, x: f32| {
@@ -80,7 +82,7 @@ fn a_load_lays_again_the_saved_groups_an_edit_reaches_alone() {
         let after = after.expect("the game loads after the edit");
         let laid = area::work_since(&after, &before, &[]);
         let laid: Vec<(usize, usize)> = laid.values().map(|work| (work.made, work.nodes)).collect();
-        assert_eq!(laid, [(2, others + 2)]);
+        assert_eq!(laid, [(2, others + 2); 3]);
     }
 }
 
@@ -216,9 +218,10 @@ fn a_copy_holds_what_differs_and_follows_its_file_in_the_rest() {
     )
     .load();
     let laid = |node: &str| -> Vec<(Pos<Meters>, Option<String>, bool)> {
-        area::placed(&content, start(&content))
+        let placed = area::placed(&content, start(&content));
+        placed
             .iter()
-            .filter(|part| *part.origin == *node)
+            .filter(|part| **placed.origin_of(part) == *node)
             .map(|part| match &part.module {
                 LaidModule::Prop(prop) => (prop.at, None, part.light.is_some()),
                 LaidModule::Object(object) => (

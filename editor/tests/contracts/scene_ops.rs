@@ -5,14 +5,14 @@
 
 use crate::support::{self, area, group, thing};
 use editor::doc::ops::{Held, SceneOp, apply_all, follow_through};
-use editor::doc::{DocModule, SceneEdit, node_at, path_of, pointer_of};
+use editor::doc::{DocModule, ModuleKey, SceneEdit, node_at, path_of, pointer_of};
 use editor::views::area::nodes::{self, Landing, SceneTree};
 use editor::views::area::shapes;
 use engine::core::content::{ContentScope, with_content};
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::systems::area::scene::{self, SceneNode, scene_file};
 use engine::systems::area::{AreaModule, AreaModuleKind};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[test]
 fn whatever_is_done_to_a_scene_undoes_and_redoes_exactly_and_follows_each_node() {
@@ -128,6 +128,63 @@ fn changes_that_cannot_all_be_made_leave_the_scene_as_it_was() {
     let missed = apply_all(&mut scene, ops).err().expect("it can't be made");
     assert_eq!(missed.at, [7, 0]);
     assert_eq!(written(&scene), written(&as_it_was));
+}
+
+/// A scene tells whether it has a place of a name as going over it all would, through edits that name
+/// places otherwise, lay more and take some away.
+#[test]
+fn a_scene_tells_whether_it_has_a_place_of_a_name_after_any_edits() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(support::large_game(), &scratch);
+    let seed = Rng::random_seed();
+    let mut rng = Rng::new(seed);
+    let names = ["Mill", "Quay", "Yard", "Ford"];
+    let named = |module: &AreaModule| match module {
+        AreaModule::Place(place) => place.name.clone(),
+        _ => None,
+    };
+    let laid = support::LARGE_GROUPS;
+    let mut places = 0;
+    for round in 0..160 {
+        let snapshot = support::shown(&mut editor, &area());
+        let doc = &snapshot.doc;
+        for name in names {
+            let key = ModuleKey::Place(name.to_owned());
+            let there = doc
+                .modules()
+                .any(|it| named(it.module).as_deref() == Some(name));
+            assert_eq!(doc.has(&key), there, "seed {seed}, round {round}: {name}");
+        }
+        let name = names[rng.rand_range(0..4) as usize];
+        let reader = editor.reader().expect("a reader");
+        let edited = nodes::change_scene(&mut editor, &area(), |scene| {
+            if places == 0 || round % 40 == 0 {
+                let place = json!({
+                    "type": "place",
+                    "name": name,
+                    "safe": true,
+                    "outlines": [testkit::box_border([1.0, 1.0, 2.0, 2.0])],
+                });
+                let place: AreaModule = reader.from_json(&place).expect("a place");
+                SceneTree::new(scene).append(vec![SceneNode::module(place)]);
+                places += 1;
+            } else if round % 7 == 6 {
+                places -= 1;
+                SceneTree::new(scene).remove(&[format!("/{}", laid + places)]);
+            } else {
+                let pointer = format!("/{}", laid + round % places);
+                let AreaModule::Place(place) = scene.module_mut(&pointer)? else {
+                    return None;
+                };
+                place.name = Some(format!("{name} {round}"));
+                if round % 2 == 0 {
+                    place.name = Some(name.to_owned());
+                }
+            }
+            Some("Change a place".to_owned())
+        });
+        assert!(edited, "seed {seed}, round {round}");
+    }
 }
 
 /// What a scene tells of the things near a place is what lies there, by whichever edits it came

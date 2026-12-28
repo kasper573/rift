@@ -529,6 +529,7 @@ pub(crate) fn ask(
         cast: cast.into(),
         effect,
         outlines: Default::default(),
+        shapes: Default::default(),
         pointer: None,
         lifted: None,
         indoors: None,

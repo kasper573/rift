@@ -144,7 +144,9 @@ impl SceneMap {
         for (&id, mapped) in again.iter().filter(|(_, mapped)| mapped.drawn_unasked) {
             self.drawn_unasked.put(id, mapped.shape.bounds);
         }
-        for moved in before.map_or_else(Vec::new, |before| ground_moved(before.area, area)) {
+        let came: BTreeSet<NodeId> = again.keys().copied().collect();
+        let moved = before.map_or_else(Vec::new, |before| ground_moved(before.area, area));
+        for &moved in &moved {
             let near = self.mapped.near::<Mapped>(moved);
             again.extend(near.into_iter().map(|(key, mapped)| (key.node, mapped)));
         }
@@ -155,9 +157,13 @@ impl SceneMap {
         if let Some(was) = was {
             again.par_iter().for_each(|(id, mark)| {
                 let there = was.doc.counterpart(&self.doc, *id);
-                let before = there.and_then(|id| was.mark(id));
-                if before.is_none_or(|before| before.footing.bent().is_some()) {
-                    mark.footing.bend(area, off);
+                let Some(before) = there.and_then(|id| was.mark(id)) else {
+                    return mark.footing.bend(area, off);
+                };
+                match before.footing.bent() {
+                    Some(_) if came.contains(id) => mark.footing.bend(area, off),
+                    Some(bent) => mark.footing.bend_again(bent, &moved, area, off),
+                    None => {}
                 }
             });
         }
@@ -363,6 +369,13 @@ impl Footing {
             .get_or_init(|| Arc::new(self.bent_over(&mut area.heights.whole(off).reader())));
     }
 
+    /// Bends it as it was `bent` before the ground of `area` `moved` under it: only what lies there is
+    /// read again, so a long line costs no more than the ground that is otherwise.
+    fn bend_again(&self, bent: &Bent, moved: &[Rect<Meters>], area: &Area, off: &OffFrame) {
+        self.bent
+            .get_or_init(|| Arc::new(bent.over(&mut area.heights.whole(off).reader(), moved)));
+    }
+
     fn bent_over(&self, ground: &mut GroundReader<'_, GroundHeight>) -> Bent {
         let shape = self.shape.marked.lines.iter();
         let shape = shape.map(|line| {
@@ -386,6 +399,31 @@ impl Footing {
     /// The box on the screen around the rectangle.
     pub fn screen_box(&self, canvas: &AreaCanvas) -> ERect {
         canvas.rect(self.bounds)
+    }
+}
+
+impl Bent {
+    /// This over `ground`, which lies otherwise where it `moved` alone.
+    fn over(&self, ground: &mut GroundReader<'_, GroundHeight>, moved: &[Rect<Meters>]) -> Bent {
+        let mut again = |spot: DVec3| {
+            let at = Pos::new(spot.x, spot.z);
+            if moved.iter().any(|moved| moved.contains(at)) {
+                on(ground, at)
+            } else {
+                spot
+            }
+        };
+        let mut line = |line: &Arc<[DVec3]>| -> Arc<[DVec3]> {
+            line.iter().map(|spot| again(*spot)).collect()
+        };
+        Bent {
+            shape: (self.shape.iter())
+                .map(|(points, kind)| (line(points), *kind))
+                .collect(),
+            outlines: self.outlines.iter().map(&mut line).collect(),
+            middle: again(self.middle),
+            bulb: self.bulb.map(|(at, height)| (again(at), height)),
+        }
     }
 }
 

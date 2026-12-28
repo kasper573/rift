@@ -123,7 +123,12 @@ impl FileEntries {
             scene,
         };
         entries.from = vec![(file.clone(), files.stamp_of(file))];
-        let (Some(text), Some(json)) = (files.text(file), files.json(file)) else {
+        let json = if scene {
+            files.json_read_once(file)
+        } else {
+            files.json(file)
+        };
+        let (Some(text), Some(json)) = (files.text(file), json) else {
             return entries;
         };
         let references = registry().references(reader, file, &text);

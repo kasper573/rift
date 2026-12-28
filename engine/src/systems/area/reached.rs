@@ -1,195 +1,90 @@
-use rayon::prelude::*;
-
-use super::area_def::AreaDef;
-use super::checks::module_pointer;
-use super::laid_scene::ModuleKey;
-use super::recheck::AreasRechecked;
 use super::said::{warps, warps_at};
-use super::scene::scene_file;
-use super::standing::{Area, loaded, placed};
-use super::{LaidModule, Place, character_select};
-use crate::core::chunk::CHUNK_SIDE;
+use super::standing::loaded;
+use super::walk::{AreaWalk, WalkReach};
+use super::{Place, character_select};
 use crate::core::content::{Content, ContentProblem};
 use crate::core::ground::TILE_SIDE;
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::units::{MeterSize, Meters};
+use crate::core::units::Meters;
 use crate::core::work::OffFrame;
-use crate::systems::movement::WalkLimits;
-use crate::systems::spawner::Stocked;
 
-/// Where a problem with an area's connectivity is reported.
-#[derive(Clone, Debug, PartialEq)]
-pub enum IslandSite {
-    /// A node of an area's scene: the file and the JSON pointer.
-    Scene(String, String),
-    /// The game's initial spawn.
-    Spawn,
+/// What is wrong with the ground a game starts on at `start`, where a warp leads into its area too:
+/// nothing where a walk leads out of that ground, or to one.
+pub fn check_start(content: &Content, start: Place, off: &OffFrame) -> Option<ContentProblem> {
+    let warps = warps(content, start.area);
+    let area = loaded(content, start.area).filter(|_| !warps.is_empty())?;
+    let walk = area.whole(off).walk();
+    let leads_to_warp = |led: &Led| {
+        let mut warps = warps.iter();
+        warps.any(|(_, warp)| led.touches(warp.shape.bounds()))
+    };
+    let step = area.bodies.spacing();
+    let at = walk.walkable(start.at).then_some(start.at)?;
+    let shut_in = ShutIn::found(&walk, (at, step), leads_to_warp)?;
+    Some(shut_in.told("the initial spawn"))
 }
 
-/// Every resident, spawner, warp and the spawn standing on ground shut in, in the areas
-/// `rechecks` asks for: ground from which no walk as long as the game lets one be leads out, nor to
-/// a warp into its area or the spawn. An area nothing enters is left alone. Each is looked at only
-/// as far round it as such a walk goes, so the check costs what the area places, however wide it
-/// is.
-pub fn check_islands(
-    content: &Content,
-    spawn: Place,
-    off: &OffFrame,
-) -> Vec<(IslandSite, ContentProblem)> {
-    let reach = WalkLimits::of(content).distance_cap.0.max(TILE_SIDE.0);
-    let rechecked = content.built::<AreasRechecked>();
-    let mut problems = Vec::new();
-    for id in content.ids::<AreaDef>() {
-        let again = rechecked.of(id);
-        let Some(area) = loaded(content, id).filter(|_| again.anything()) else {
-            continue;
-        };
-        let walk = area.whole(off).walk();
-        let modules = placed(content, id);
-        let mut entrances: Vec<(Option<ModuleKey>, Rect<Meters>)> = warps(content, id)
-            .into_iter()
-            .map(|(key, warp)| (Some(key), warp.shape.bounds()))
-            .collect();
-        if spawn.area == id {
-            entrances.push((None, Rect::new(spawn.at, Size::zero())));
-        }
-        if entrances.is_empty() {
-            continue;
-        }
-        let several = entrances.len() > 1;
-        let scene = scene_file(id.path(content));
-        let mut asked: Vec<Asked> = Vec::new();
-        for (index, placed) in modules.iter().enumerate() {
-            let site =
-                |field: &str| IslandSite::Scene(scene.clone(), module_pointer(placed, field));
-            let (site, what, place, except) = match &placed.module {
-                LaidModule::Resident(resident) => (
-                    site("/at"),
-                    resident.npc.path(content).to_owned(),
-                    AskedPlace::At(resident.at),
-                    None,
-                ),
-                LaidModule::Spawner(_) | LaidModule::Population(_) => {
-                    let stocked = Stocked::of(&placed.module, || area.size.bounds());
-                    match stocked
-                        .and_then(|stocked| Some((stocked.spawner.within.bounds()?, stocked)))
-                    {
-                        Some((within, stocked)) => (
-                            site(""),
-                            stocked.spawner.named(content),
-                            AskedPlace::Within(within),
-                            None,
-                        ),
-                        None => continue,
-                    }
-                }
-                LaidModule::Object(object)
-                    if several && entrances.iter().any(|(warp, _)| *warp == Some(placed.key)) =>
-                {
-                    (
-                        site(""),
-                        object.display_name(index as u32),
-                        AskedPlace::Within(object.shape.bounds()),
-                        Some(Some(placed.key)),
-                    )
-                }
-                _ => continue,
-            };
-            asked.push(Asked {
-                site,
-                what,
-                place,
-                except,
-            });
-        }
-        if spawn.area == id && several {
-            asked.push(Asked {
-                site: IslandSite::Spawn,
-                what: "the initial spawn".to_owned(),
-                place: AskedPlace::At(spawn.at),
-                except: Some(None),
-            });
-        }
-        // A walk is held to its window, and the chunks it crosses read the ground beside them.
-        let near = Meters(reach + CHUNK_SIDE.0 * 2.0 + area.strewn_reach().0 * 2.0);
-        asked.retain(|asked| again.reaches(asked.place.bounds(), near));
-        let window = |at: Pos<Meters>| Rect::new(at, Size::zero()).inflate(reach, reach);
-        let shut_in: Vec<Option<ShutIn>> = asked
-            .par_iter()
-            .map(|asked| {
-                let at = match asked.place {
-                    AskedPlace::At(at) => walk.walkable(at).then_some(at),
-                    AskedPlace::Within(within) => walk.ground_within(within),
-                }?;
-                // Whether a walk from `spot` leads out of the ground round it, or to an entrance
-                // other than the one asking: all there is to go over when it doesn't.
-                let led = |spot: Pos<Meters>| {
-                    let reached = walk.reach(spot, window(spot));
-                    let out = reached.leaves()
-                        || entrances
-                            .iter()
-                            .filter(|(warp, _)| Some(*warp) != asked.except)
-                            .any(|(_, bounds)| reached.touches(&walk, *bounds));
-                    (out, reached)
-                };
-                let (out, reached) = led(at);
-                if out {
-                    return None;
-                }
-                let nearest = walk.nearest_where(at, area.bodies.spacing(), |spot| {
-                    !reached.holds(&walk, spot) && led(spot).0
-                });
-                Some(ShutIn { at, nearest })
-            })
-            .collect();
-        for (asked, shut_in) in asked.iter().zip(shut_in) {
-            let Some(ShutIn { at, nearest }) = shut_in else {
-                continue;
-            };
-            problems.push((
-                asked.site.clone(),
-                ContentProblem::new(
-                    "unreachable",
-                    format!("{} at {}", asked.what, describe_point(at)),
-                    "ground a walk leads out of, or a warp into the area or the spawn reaches",
-                )
-                .near(nearest.map(describe_point))
-                .at_spot(nearest)
-                .flaw(),
-            ));
-        }
-    }
-    problems
-}
-
-/// Ground no walk leads out of nor to an entrance: where it was asked about, and the nearest
-/// ground a walk does lead out of.
-struct ShutIn {
+/// Ground from which no walk as long as the game lets one be leads out, nor to anywhere whoever goes
+/// on foot comes into its area: where it was asked about, and the nearest ground a walk does lead out
+/// of.
+pub(super) struct ShutIn {
     at: Pos<Meters>,
     nearest: Option<Pos<Meters>>,
 }
 
-/// A place a check asks whether a walk leads out of: what it is, and where.
-struct Asked {
-    site: IslandSite,
-    what: String,
-    place: AskedPlace,
-    /// The entrance it is, which leads nowhere else from it.
-    except: Option<Option<ModuleKey>>,
+/// The ground a walk leads over, as far round where it set out as one may go.
+pub(super) struct Led<'w, 'a> {
+    walk: &'w AreaWalk<'a>,
+    reached: WalkReach,
+    pub window: Rect<Meters>,
 }
 
-/// Where a place a check asks about lies: at a point, or at the first ground within bounds.
-enum AskedPlace {
-    At(Pos<Meters>),
-    Within(Rect<Meters>),
-}
-
-impl AskedPlace {
-    fn bounds(&self) -> Rect<Meters> {
-        match *self {
-            AskedPlace::At(at) => Rect::new(at, Size::zero()),
-            AskedPlace::Within(within) => within,
+impl ShutIn {
+    /// Whether the ground round `at` is shut in, `enters` telling whether a walk was found to lead to
+    /// an entrance: looked at only as far round it as the longest walk goes, however wide the area is,
+    /// and for the nearest way out along rings `step` apart.
+    pub fn found(
+        walk: &AreaWalk,
+        (at, step): (Pos<Meters>, Meters),
+        enters: impl Fn(&Led) -> bool,
+    ) -> Option<ShutIn> {
+        let reach = walk.longest().0.max(TILE_SIDE.0);
+        let led = |from: Pos<Meters>| {
+            let window = Rect::new(from, Size::zero()).inflate(reach, reach);
+            let reached = walk.reach(from, window);
+            Led {
+                walk,
+                reached,
+                window,
+            }
+        };
+        let out = |led: &Led| led.reached.leaves() || enters(led);
+        let round = led(at);
+        if out(&round) {
+            return None;
         }
+        let beyond = |spot| !round.reached.holds(walk, spot) && out(&led(spot));
+        Some(ShutIn {
+            at,
+            nearest: walk.nearest_where(at, step, beyond),
+        })
+    }
+
+    pub fn told(&self, what: &str) -> ContentProblem {
+        ContentProblem::new(
+            "unreachable",
+            format!("{what} at {}", describe_point(self.at)),
+            "ground a walk leads out of, or a warp into the area or the spawn reaches",
+        )
+        .near(self.nearest.map(describe_point))
+        .at_spot(self.nearest)
+        .flaw()
+    }
+}
+
+impl Led<'_, '_> {
+    pub fn touches(&self, bounds: Rect<Meters>) -> bool {
+        self.reached.touches(self.walk, bounds)
     }
 }
 
@@ -206,12 +101,6 @@ pub fn standable(content: &Content, place: Place, off: Option<&OffFrame>) -> Opt
         |at| !warps_at(content, place.area, at),
     )?;
     Some(Place { at, ..place })
-}
-
-/// How far from a point lies all that decides whether it walks in `area`.
-pub(crate) fn walk_reach(area: &Area) -> Meters {
-    // A walk chunk reads the ground of the chunks beside it for the stands that reach into it.
-    Meters(CHUNK_SIDE.0 * 2.0 + area.strewn_reach().0 * 2.0 + area.bodies.spacing().0)
 }
 
 /// Whether a character can be put at `place`, on ground worked out where `off` lets it be, and

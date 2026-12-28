@@ -77,7 +77,8 @@ use crate::core::aged::AgedHold;
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHashes};
 use crate::core::ground::{
-    HeightReads, Heightfield, HeldTiles, HousedIn, LiquidMap, LiquidSurface, PaintMap, PaintNames,
+    HeightReads, Heightfield, HeldTiles, HousedIn, LiquidMap, LiquidSurface, MadeTerrains,
+    PaintMap, PaintNames,
 };
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb, Rng, Size};
@@ -849,12 +850,10 @@ impl Restand {
         let renamed = paint.painted_in_both(&stood.paint, moved);
         let laid_otherwise = warmth != before.warmth || made_terrains != before.made_terrains;
         let relaid = laid_otherwise.then(|| size.bounds());
-        let changed = [raised, painted, flooded, filled].into_iter().flatten();
-        let changed = changed
-            .chain(relaid)
-            .chain(renamed)
-            .map(as_wide_as_read)
-            .collect();
+        let shaped = raised.into_iter().chain(flooded);
+        let painted = painted.into_iter().chain(filled);
+        let painted = painted.chain(relaid).chain(renamed);
+        let changed = ground_reading(made_terrains, shaped, painted);
         let props = &otherwise.props;
         let (apart, sourced) = sources_apart(&change, (&earlier.area, area), props);
         // What grows on a terrain that goes by another number grows where the paint says otherwise.
@@ -2134,7 +2133,7 @@ pub fn light(
             .into_iter()
             .take(MAX_HAZE_BANKS)
             .map(|(laid, share)| {
-                let lie = laid.lie(&area.heights, &area.liquid, (&work, handoff));
+                let lie = laid.lie((&work, handoff));
                 lie.map(|lie| laid.seen(lie, moist, rains, share, white, &origin))
             })
             .collect();
@@ -2295,7 +2294,7 @@ fn air_round(
         .min(bank.over.inward(at).0);
     let round = Rect::new(at, Size::zero()).inflate(reach, reach);
     let work = world.resource::<Work>().clone();
-    let lie = laid.lie(&area.heights, &area.liquid, (&work, Handoff::of(world)))?;
+    let lie = laid.lie((&work, Handoff::of(world)))?;
     Some(sky::air(
         round,
         lie.floor,
@@ -2935,7 +2934,7 @@ fn lay_streamed_ground(
         liquid_map: &streaming.liquid_map,
         liquids: &streaming.liquids,
     };
-    let mut changed = ground_changed(was, ground);
+    let mut changed = ground_changed(&streaming.area.made_terrains, was, ground);
     let renamed = ground.paint.painted_in_both(was.paint, renumbered);
     changed.extend(renamed.into_iter().map(as_wide_as_read));
     let area = streaming.area.clone();
@@ -2947,16 +2946,26 @@ fn lay_streamed_ground(
     changed
 }
 
-/// The ground where `now` reads otherwise than `was`, as wide as what stands on it reads it.
-fn ground_changed(was: ShapedGround, now: ShapedGround) -> Vec<Rect<Meters>> {
-    now.heights
-        .differing(was.heights)
-        .into_iter()
-        .chain(now.paint.differing(was.paint))
-        .chain(now.liquid.differing(was.liquid))
-        .chain(now.liquid_map.differing(was.liquid_map))
-        .map(as_wide_as_read)
-        .collect()
+/// The ground where `now`, `made` terrains lying on it, reads otherwise than `was`, as wide as what
+/// stands on it reads it.
+fn ground_changed(made: &MadeTerrains, was: ShapedGround, now: ShapedGround) -> Vec<Rect<Meters>> {
+    let raised = now.heights.differing(was.heights).into_iter();
+    let flooded = now.liquid.differing(was.liquid);
+    let painted = now.paint.differing(was.paint).into_iter();
+    let filled = now.liquid_map.differing(was.liquid_map);
+    ground_reading(made, raised.chain(flooded), painted.chain(filled))
+}
+
+/// The ground that reads what lies `shaped` otherwise, its heights or its liquid, or `painted` so:
+/// the former is read by as much more as the terrains `made` on it are told from.
+fn ground_reading(
+    made: &MadeTerrains,
+    shaped: impl Iterator<Item = Rect<Meters>>,
+    painted: impl Iterator<Item = Rect<Meters>>,
+) -> Vec<Rect<Meters>> {
+    let about = made.told_from().0;
+    let told = shaped.map(|rect| rect.inflate(about, about));
+    told.chain(painted).map(as_wide_as_read).collect()
 }
 
 /// The ground that reads what lies in `rect`, itself among it.

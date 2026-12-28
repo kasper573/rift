@@ -7,7 +7,7 @@ use bevy_math::{Quat, Vec3};
 use engine::core::content::gltf::{NodeTree, TreeNode};
 use engine::core::content::{Content, LoadReport, fields_file};
 use engine::core::math::Rgb;
-use engine::core::render::world::paint::{PaintLayer, bake};
+use engine::core::render::world::paint::{Mask, PaintLayer, bake};
 use engine::systems::actor::appearance::{BodySize, look};
 use engine::systems::actor::skeleton::{Colours, EquipmentSlot, PieceKey, TintName};
 use engine::systems::actor::{ActorModel, Appearance, BodyDef, Hitbox, PieceId, Pieces};
@@ -364,9 +364,12 @@ fn a_painted_texture_lays_each_colour_as_thick_as_its_mask_is_bright() {
     };
     let grey = [128, 128, 128, 255];
     let base = image(&[grey, grey, grey, grey]);
-    let marked = |marks: [u8; 4]| image(&marks.map(|mark| [mark, mark, mark, 255]));
-    let reddened = marked([0, 255, 0, 255]);
-    let blued = marked([0, 0, 255, 255]);
+    let mask = |marks: &[u8]| {
+        let marks: Vec<[u8; 4]> = marks.iter().map(|&mark| [mark, mark, mark, 255]).collect();
+        Mask::of(image(&marks)).expect("a mask")
+    };
+    let reddened = mask(&[0, 255, 0, 255]);
+    let blued = mask(&[0, 0, 255, 255]);
     let layer = |mask: &str, colour: [u8; 3]| PaintLayer {
         mask: mask.to_owned(),
         colour: Rgb(colour),
@@ -375,7 +378,7 @@ fn a_painted_texture_lays_each_colour_as_thick_as_its_mask_is_bright() {
     let red = layer("red.png", [255, 0, 0]);
     let blue = layer("blue.png", [0, 0, 255]);
     let painted = bake(
-        &base,
+        base.clone(),
         &[(&reddened, &red), (&blued, &blue)],
         testkit::look().materials,
     )
@@ -400,10 +403,10 @@ fn a_painted_texture_lays_each_colour_as_thick_as_its_mask_is_bright() {
         "the base where no mask marks it, a colour where one does, the later over the earlier"
     );
 
-    let half = image(&[[128, 128, 128, 255]]);
+    let half = mask(&[128]);
     let black = image(&[[0, 0, 0, 255]]);
     let painted = bake(
-        &black,
+        black,
         &[(&half, &layer("half.png", [255, 255, 255]))],
         testkit::look().materials,
     )
@@ -418,7 +421,7 @@ fn a_painted_texture_lays_each_colour_as_thick_as_its_mask_is_bright() {
 
     let wide = image(&[grey, grey]);
     assert!(
-        bake(&wide, &[(&black, &red)], testkit::look().materials).is_none(),
+        bake(wide, &[(&mask(&[0]), &red)], testkit::look().materials).is_none(),
         "a mask of another size paints nothing"
     );
 
@@ -427,7 +430,7 @@ fn a_painted_texture_lays_each_colour_as_thick_as_its_mask_is_bright() {
         ..layer("steel.png", [200, 200, 200])
     };
     let surface = bake(
-        &base,
+        base.clone(),
         &[(&reddened, &steel), (&blued, &blue)],
         testkit::look().materials,
     )

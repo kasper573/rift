@@ -26,6 +26,7 @@ pub struct KeyedNodes {
     /// The scene they are of, as it was read.
     scene: Arc<Vec<SceneNode>>,
     nodes: OrdMap<SceneNodeKey, KeyedNode>,
+    paths: NodePaths,
     /// In the scene's order.
     order: Vector<SceneNodeKey>,
     /// The key the next node that comes is given.
@@ -34,20 +35,20 @@ pub struct KeyedNodes {
     looked_into: usize,
 }
 
+/// The pointer in a scene that each of its module nodes is at. A node that comes or goes moves that of
+/// every one after it, so nothing that is kept from one scene to the next holds one.
+pub type NodePaths = OrdMap<SceneNodeKey, Arc<str>>;
+
 #[derive(Clone)]
 pub struct KeyedNode {
     pub rank: SceneRank,
-    /// The pointer in the scene it is at.
-    pub pointer: Arc<str>,
     module: Arc<AreaModule>,
 }
 
-/// Two are alike when they are the very same node, standing in the same place.
+/// Two are alike when they are the very same node, standing in the same place among the others.
 impl PartialEq for KeyedNode {
     fn eq(&self, other: &KeyedNode) -> bool {
-        self.rank == other.rank
-            && self.pointer == other.pointer
-            && Arc::ptr_eq(&self.module, &other.module)
+        self.rank == other.rank && Arc::ptr_eq(&self.module, &other.module)
     }
 }
 
@@ -75,6 +76,7 @@ impl KeyedNodes {
         let mut keys = keyed.keys_of(&was, &runs);
         for key in &was {
             keyed.nodes.remove(key);
+            keyed.paths.remove(key);
         }
         let mut ranked = true;
         // From the last, so that each of those before is still where it was.
@@ -93,9 +95,9 @@ impl KeyedNodes {
             for ((key, rank), (pointer, module)) in come {
                 let node = KeyedNode {
                     rank: SceneRank(rank, 0),
-                    pointer,
                     module,
                 };
+                keyed.paths.insert(*key, pointer);
                 keyed.nodes.insert(*key, node);
             }
             keyed.order.extend(keys);
@@ -171,12 +173,17 @@ impl KeyedNodes {
         keys.collect()
     }
 
-    /// Each node with its key, in the scene's order.
-    pub fn in_order(&self) -> impl Iterator<Item = (SceneNodeKey, &KeyedNode)> {
-        self.order.iter().map(|key| (*key, &self.nodes[key]))
+    /// The key of each node, in the scene's order.
+    pub fn in_order(&self) -> impl Iterator<Item = SceneNodeKey> {
+        self.order.iter().copied()
     }
 
-    /// Every node that is otherwise than it `was`, stands at another place, came or went.
+    /// Where in the scene each of them is.
+    pub fn paths(&self) -> &NodePaths {
+        &self.paths
+    }
+
+    /// Every node that is otherwise than it `was`, stands at another place among the others, came or went.
     pub fn apart<'n>(&'n self, was: &'n KeyedNodes) -> impl Iterator<Item = SceneNodeKey> + 'n {
         was.nodes.diff(&self.nodes).map(|apart| match apart {
             DiffItem::Add(key, _) | DiffItem::Remove(key, _) => *key,

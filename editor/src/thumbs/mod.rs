@@ -14,7 +14,7 @@ use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::content::{ContentFile, ImageRef, table_of};
 use engine::core::gui::{GuiImage, ImageSource};
 use engine::core::render::SurfaceFinish;
-use engine::core::render::world::paint::{Paint, bake};
+use engine::core::render::world::paint::{Mask, Paint, bake};
 use engine::core::vfx::VfxDef;
 use engine::systems::area::prop::PropDef;
 use image::RgbaImage;
@@ -151,24 +151,25 @@ impl Thumbnails {
             Some(Entry::Undecodable { hash: known }) if *known == hash => return None,
             _ => {}
         }
-        let images: HashMap<&str, Image> = paths
-            .iter()
-            .filter_map(|path| {
-                let decoded = image::load_from_memory(&files.get(path)?).ok()?;
-                Some((
-                    *path,
-                    Image::from_dynamic(decoded, true, RenderAssetUsages::default()),
-                ))
-            })
-            .collect();
-        let baked = images.get(paint.base.as_str()).and_then(|base| {
-            let layers = paint
-                .layers
-                .iter()
-                .map(|layer| Some((images.get(layer.mask.as_str())?, layer)))
-                .collect::<Option<Vec<_>>>()?;
-            bake(base, &layers, finish)?.colour.try_into_dynamic().ok()
-        });
+        let picture = |path: &str| {
+            let decoded = image::load_from_memory(&files.get(path)?).ok()?;
+            let usage = RenderAssetUsages::default();
+            Some(Image::from_dynamic(decoded, true, usage))
+        };
+        let bakes = || {
+            let mut masks: HashMap<&str, Mask> = HashMap::default();
+            for layer in &paint.layers {
+                if !masks.contains_key(layer.mask.as_str()) {
+                    masks.insert(&layer.mask, Mask::of(picture(&layer.mask)?)?);
+                }
+            }
+            let layers: Vec<_> = (paint.layers.iter())
+                .map(|layer| (&masks[layer.mask.as_str()], layer))
+                .collect();
+            let baked = bake(picture(&paint.base)?, &layers, finish)?;
+            baked.colour.try_into_dynamic().ok()
+        };
+        let baked = bakes();
         let max_side = ctx.input(|i| i.max_texture_side) as u32;
         let thumb = baked.map(|image| {
             let image = image.into_rgba8();

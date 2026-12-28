@@ -27,6 +27,7 @@ use crate::names::{Naming, owner_called};
 use crate::project::files::content_of;
 use crate::project::{ContentEdit, Project, ProjectFiles, scene_kept_in};
 use crate::scene_graph;
+use crate::scene_places::NOT_THERE;
 use crate::usages::ContentUsages;
 
 const INITIAL_SPAWN: &str = field!(GameSettings, start);
@@ -441,14 +442,25 @@ pub(crate) fn move_pin(editor: &mut Editor, frame: &AreaFrame, place: &HeldValue
         metres(at.x),
         metres(at.y)
     );
+    let arrival = place.clone();
+    let moves = move |editor: &mut Editor| set_arrival(editor, label, &arrival, at);
+    match place.node() {
+        Some(node) => editor.once_placed(node.clone(), move |editor, _| moves(editor)),
+        None => moves(editor),
+    }
+}
+
+/// Has the arrival the files hold at `arrival` be at `at`, as one step called `label`.
+fn set_arrival(editor: &mut Editor, label: String, arrival: &HeldValue, at: Pos<Meters>) {
     let Some(project) = editor.project.as_ref() else {
         return;
     };
-    let Ok(pointer) = place.place(project) else {
+    let Ok(pointer) = arrival.place(project) else {
+        editor.warn(NOT_THERE);
         return;
     };
     let mut edit = ContentEdit::new(label);
-    if let Err(error) = edit.update_at(project, place.file(), &pointer, |place: &mut Place| {
+    if let Err(error) = edit.update_at(project, arrival.file(), &pointer, |place: &mut Place| {
         place.at = at
     }) {
         editor.warn(error);

@@ -497,7 +497,7 @@ pub fn thing(name: &str) -> SceneNode {
 
 /// A group named `name` holding `children`.
 pub fn group(name: &str, children: Vec<SceneNode>) -> SceneNode {
-    SceneNode::Group(SceneGroup {
+    SceneNode::group(SceneGroup {
         name: Some(name.to_owned()),
         children,
     })

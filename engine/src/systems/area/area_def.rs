@@ -7,36 +7,34 @@ use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 
-use super::checks::{FLOODED, LIVED_LOOKS, module_pointer};
+use super::laid_scene::ModuleKey;
 use super::pictured::Picture;
-use super::reached::{describe_point, walk_reach};
-use super::recheck::Rechecked;
+use super::played::{BareGround, GroundStands};
 use super::scene::{SCENE, SCENE_FILE};
-use super::shaped::{AreaBefore, Ground, PlayedGround};
+use super::shaped::{Ground, PlayedGround};
+use super::standing::Areas;
 use super::standing::UPRIGHT;
 use super::{
-    AreaLight, AreaReads, LaidModule, MadeGround, Numbered, Overlook, PlacedModule, PropPlacement,
-    SceneNode, TerrainId, WeatherId, made_terrain, prop, scene,
+    AreaLight, MadeGround, Numbered, Overlook, PlacedModules, SceneNode, TerrainId, WeatherId,
+    made_terrain, scene,
 };
 use crate::core::content::{
     AssetKind, Bundle, Content, ContentFile, ContentProblem, ErrorPlace, FileShape, FileWriter,
     GameText, NameForms, NamedContent, PartSpec, Parts, RowCheck, RowFact, SchemaMark, serial,
 };
-use crate::core::geometry::inside_outline;
 use crate::core::ground::{
     Air, FreezingLiquids, GroundGrid, GroundSize, GroundValue, Heightfield, LiquidMap,
     LiquidSurface, MIN_SIDE, PaintMap, RainMap, Relief, TileEncode, TileKey, WarmthMap,
     frozen_over,
 };
-use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::spatial::SpatialIndex;
+use crate::core::math::{Pos, Size};
+use crate::core::parts::{NodeEdits, SceneRank};
 use crate::core::units::{Degrees, Meters};
 use crate::core::work::OffFrame;
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::liquid::{LiquidDef, LiquidId};
 use crate::systems::mount::MountsAllowed;
-use crate::systems::movement::field::CELL;
 use crate::systems::region::AreaInside;
 
 /// How many of a region's widths apart the ground is read at for the weather it runs.
@@ -382,30 +380,32 @@ impl AreaDef {
         self.size.meters()
     }
 
-    /// The ground an area built of this one is played on with `modules` laid on it, as its
-    /// scenery stands on it: what the editor shows of a ground it shapes before it is written. It
-    /// starts with what `picture`, the area pictured of `was` in `content`, worked out already.
-    pub fn played_ground<'a>(
+    /// The ground an area built of this one is played on over the scene of `picture`, an area of
+    /// `content`, as `changed` leaves it: what the editor shows of a ground it shapes before it is
+    /// written. It costs what the two grounds and the two scenes hold otherwise.
+    pub fn played_ground(
         &self,
         content: &Content,
-        modules: impl IntoIterator<Item = &'a LaidModule>,
-        (was, picture): (&AreaDef, &Picture),
+        changed: ModulesChanged,
+        picture: &Picture,
         off: &OffFrame,
     ) -> PlayedGround {
-        let before = AreaBefore {
-            content,
-            def: was,
-            area: &picture.area,
+        let come = (0..).zip(changed.come.into_iter().flatten());
+        let edits = NodeEdits {
+            gone: changed.gone.to_vec(),
+            // What comes is laid over all that stands.
+            stand: come
+                .map(|(nth, placed)| {
+                    let key = ModuleKey::in_hand(nth);
+                    (key, SceneRank(u64::MAX, nth), placed.laid.clone())
+                })
+                .collect(),
         };
-        let ground = self.ground(content, modules, Some(&before), off);
-        PlayedGround {
-            terrains: ground.terrains,
-            heights: ground.heights,
-            paint: ground.paint,
-            liquid: ground.liquid,
-            liquid_map: ground.liquid_map,
-            liquids: ground.liquids,
-        }
+        let content = content.without_built::<Areas>();
+        let before = Some(&picture.area.shapes);
+        let bare = self.bare(&content);
+        let shapes = GroundStands::after(before, (&content, bare), edits, off);
+        shapes.played().into()
     }
 
     /// The ground as [`AreaDef::played_ground`] gives it while its ground is being shaped: `last`,
@@ -446,29 +446,20 @@ impl AreaDef {
         }
     }
 
-    /// The area's ground as it is played: what its files hold with what its scene's `modules`
-    /// lay on it worked in, starting with what was read and worked out of it `before` wherever it
-    /// still reads the same.
-    pub(super) fn ground<'a>(
-        &self,
-        content: &Content,
-        modules: impl IntoIterator<Item = &'a LaidModule>,
-        before: Option<&AreaBefore>,
-        off: &OffFrame,
-    ) -> Ground {
+    /// The area's ground before anything is laid on it.
+    pub(super) fn bare(&self, content: &Content) -> BareGround {
         let terrains = self.terrains.in_order();
-        let (liquids, liquid_map) = self.lying_liquids(content);
-        let bare = Ground {
+        let (liquids, freezing) = self.freezing(content);
+        let ground = Ground {
             size: self.size,
             steepest_walk: self.steepest_walk,
             made_terrains: made_terrain::rules(&self.made.rules, &terrains, self.air),
             terrains,
             liquids,
-            under: None,
             heights: self.heights.clone(),
             paint: self.paint.clone(),
             liquid: self.liquid.clone(),
-            liquid_map,
+            liquid_map: self.liquid_map.clone(),
             rain: self.rain.clone(),
             warmth: self.warmth.clone(),
             light: self.light.clone(),
@@ -476,25 +467,15 @@ impl AreaDef {
             air: self.air,
             left_out: self.left_out.clone(),
         };
-        if let Some(before) = before {
-            let (def, area) = (before.def, before.area);
-            before.lends(content, &def.heights, &bare.heights);
-            before.lends(content, &def.paint, &bare.paint);
-            before.lends(content, &area.liquid, &bare.liquid);
-            before.lends(content, &area.liquid_map, &bare.liquid_map);
-            before.lends(content, &area.rain, &bare.rain);
-            before.lends(content, &area.warmth, &bare.warmth);
-        }
-        bare.with_laid(content, modules, before, off)
+        BareGround::of(content, ground, freezing)
     }
 
-    /// The liquids that lie on the area and which lies where, as it is played: each lying as the
-    /// liquid it freezes into where the air over it is cold enough. A liquid only freezing makes
-    /// is listed after the area's own.
-    fn lying_liquids(&self, content: &Content) -> (Vec<LiquidId>, LiquidMap) {
+    /// The liquids that lie on the area, a liquid only freezing makes after its own, and which of them
+    /// the air over it freezes.
+    fn freezing(&self, content: &Content) -> (Vec<LiquidId>, Option<FreezingLiquids>) {
         let mut liquids = self.liquids.in_order();
         let Some(air) = self.air else {
-            return (liquids, self.liquid_map.clone());
+            return (liquids, None);
         };
         let mut listed = |liquid: LiquidId| {
             let at = liquids.iter().position(|listed| *listed == liquid);
@@ -511,10 +492,27 @@ impl AreaDef {
                 Some((freezes.below, listed(freezes.into)))
             })
             .collect();
-        let freezing = FreezingLiquids { freezes, air };
-        let map = frozen_over(&self.liquid_map, &self.liquid, &self.warmth, freezing);
+        (liquids, Some(FreezingLiquids { freezes, air }))
+    }
+
+    /// The liquids that lie on the area and which lies where, as it is played: each lying as the
+    /// liquid it freezes into where the air over it is cold enough.
+    fn lying_liquids(&self, content: &Content) -> (Vec<LiquidId>, LiquidMap) {
+        let (liquids, freezing) = self.freezing(content);
+        let map = match freezing {
+            Some(freezing) => frozen_over(&self.liquid_map, &self.liquid, &self.warmth, freezing),
+            None => self.liquid_map.clone(),
+        };
         (liquids, map)
     }
+}
+
+/// What a scene in hand holds otherwise than the one that stands.
+#[derive(Clone, Copy, Default)]
+pub struct ModulesChanged<'a> {
+    pub gone: &'a [ModuleKey],
+    /// Those that come, each at the heights it stands at.
+    pub come: Option<&'a PlacedModules>,
 }
 
 /// Reads one grid of the ground from the bundle into `ground`: every tile of every level,
@@ -578,108 +576,6 @@ fn read_ground<T: GroundValue>(
         .collect();
     for (key, problem) in ground.check(&checked).refused {
         parts.error(files[&key], ErrorPlace::WholeFile, problem);
-    }
-}
-
-/// Finds what is laid where nobody can use it: a floor on the ground's storey that liquid
-/// stands over, and a way a prop standing on it closes from side to side.
-pub(super) fn check_used(
-    content: &Content,
-    on: AreaReads<'_>,
-    modules: &[PlacedModule],
-    again: &Rechecked,
-    check: &mut RowCheck,
-) {
-    let area = on.area();
-    let near = walk_reach(area);
-    let spacing = area.bodies.spacing().0.max(CELL.0);
-    let (standing, grounds): (Vec<&PropPlacement>, Vec<Rect<Meters>>) = modules
-        .iter()
-        .filter_map(|placed| match &placed.module {
-            LaidModule::Prop(prop) => {
-                let footprint = &prop.prop.get(content).footprint;
-                Some((prop, footprint.bounds(prop.at, prop.yaw, prop.scale)?))
-            }
-            _ => None,
-        })
-        .unzip();
-    let mut standing_index = SpatialIndex::new(prop::FOOTPRINT_CELL);
-    standing_index.refile(grounds);
-    let walk = on.walk();
-    for placed in modules {
-        match &placed.module {
-            LaidModule::Floor(floor) if floor.storey.is_ground() => {
-                let bounds = Rect::from_points(floor.outline.iter().copied());
-                if !again.reaches(bounds, near) {
-                    continue;
-                }
-                let across = LIVED_LOOKS;
-                let step = bounds.size / f64::from(across);
-                let deepest = (0..across * across)
-                    .filter_map(|look| {
-                        let at = bounds.origin
-                            + Offset::new(
-                                (f64::from(look % across) + 0.5) * step.width,
-                                (f64::from(look / across) + 0.5) * step.height,
-                            );
-                        if !inside_outline(&floor.outline, at) {
-                            return None;
-                        }
-                        let lying = on.lying_at(at)?;
-                        let over = on.heights.height_at(at).0 + lying.depth.0 - floor.height.0;
-                        (over > FLOODED.0).then_some((over, lying.liquid))
-                    })
-                    .max_by(|a, b| a.0.total_cmp(&b.0));
-                if let Some((over, liquid)) = deepest {
-                    check.flaw(
-                        module_pointer(placed, "/height"),
-                        "a floor under liquid",
-                        format!("{over:.1} m under {}", liquid.name(content)),
-                        "a floor over the liquid's level, or liquid that lies lower",
-                    );
-                }
-            }
-            LaidModule::Way(way) => {
-                let bounds = Rect::from_points(way.points.iter().copied());
-                if !again.reaches(bounds, near) {
-                    continue;
-                }
-                let half = way.width(content).0 / 2.0;
-                let closed = way.points.windows(2).find_map(|ends| {
-                    let stretch = ends[0].distance_to(ends[1]);
-                    let along = (ends[1] - ends[0]) / stretch.max(f64::EPSILON);
-                    let across = Offset::new(-along.y, along.x);
-                    let sides = (half / spacing).floor() as i32;
-                    (0..(stretch / spacing).ceil() as u32).find_map(|step| {
-                        let at = ends[0] + along * (f64::from(step) * spacing);
-                        let near = standing_index.near(at, Meters(spacing));
-                        let by = near
-                            .filter(|&index| {
-                                let prop = standing[index];
-                                let footprint = &prop.prop.get(content).footprint;
-                                footprint.covers(prop.at, prop.yaw, prop.scale, at)
-                            })
-                            .min()?;
-                        let passed = (-sides..=sides)
-                            .any(|side| walk.walkable(at + across * (f64::from(side) * spacing)));
-                        (!passed).then_some((at, standing[by]))
-                    })
-                });
-                if let Some((at, by)) = closed {
-                    check.problem(
-                        module_pointer(placed, "/points"),
-                        ContentProblem::new(
-                            "a way something closes",
-                            format!("closed {} by {}", describe_point(at), by.prop.path(content)),
-                            "room to walk past whatever stands on it",
-                        )
-                        .at_spot(Some(at))
-                        .flaw(),
-                    );
-                }
-            }
-            _ => {}
-        }
     }
 }
 

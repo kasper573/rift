@@ -1,7 +1,7 @@
 //! What the view draws over the viewport's picture: the area's edge, its modules as outlines on
 //! the ground, where bodies walk, the height contours and every prop's footprint, each bent over the
-//! terrain the way the picture shows it: the modules shaped as rectangles as lines the viewport
-//! draws in its picture, the rest over it. Scatters and copies of saved groups, which can tile a
+//! terrain the way the picture shows it: the modules as lines the viewport draws in its picture, the
+//! rest over it. Scatters and copies of saved groups, which can tile a
 //! whole area, are outlined only when selected or hovered, and a module is named only when
 //! hovered, on the map or in the scene tree.
 
@@ -27,6 +27,7 @@ use ui::egui::{Color32, Id, LayerId, Order, Pos2, Rect as ERect, Stroke as EStro
 
 use super::camera::{AreaCanvas, WorkedFloor};
 use super::scene_map::{Bent, Footing, SceneMap};
+use super::shapes::LineKind;
 use super::sky_marks::SkyMarks;
 use super::{AreaFrame, Picked, draw, handles, shapes};
 use crate::app::Editor;
@@ -378,28 +379,45 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
     }
 }
 
-/// A set of outlines the viewport draws in its picture, numbered so it lays them again only when
-/// they change: around what stands of the modules `standing`, wherever the picture shows it, in
-/// `color`, and along the ground as the lines `runs`.
+/// Lines along the ground the viewport draws in its picture, numbered so it lays them again only when
+/// they change: from wherever they are looked at they cost a frame nothing.
+#[derive(Clone, Default)]
+pub struct GroundLines {
+    pub revision: u64,
+    pub runs: Arc<[GroundLine]>,
+}
+
+impl GroundLines {
+    fn new(runs: Vec<GroundLine>) -> GroundLines {
+        static REVISION: AtomicU64 = AtomicU64::new(1);
+        GroundLines {
+            revision: REVISION.fetch_add(1, Ordering::Relaxed),
+            runs: runs.into(),
+        }
+    }
+}
+
+/// A set of outlines the viewport draws in its picture: around what stands of the modules `standing`,
+/// wherever the picture shows it, in `color`, and along the ground.
 #[derive(Clone, Default)]
 pub struct OutlineSet {
-    pub revision: u64,
     pub standing: Arc<[HeldNode]>,
     pub color: Color32,
-    pub runs: Arc<[GroundLine]>,
+    pub lines: GroundLines,
 }
 
 /// What the view draws of its scene's modules, each part kept until what it was laid for is another:
 /// the outlines the viewport draws in its picture, the scene's as the view holds it and those of the
-/// modules hovered where the scene's leave them out, kept apart so hovering lays only its own; and
-/// the marks drawn over the picture, of every module the map marks unasked, of those the sky shown
-/// takes away and of those the view holds.
+/// modules hovered where the scene's leave them out, kept apart so hovering lays only its own, and the
+/// shapes of those the map marks unasked; and what is drawn over the picture: the dots of those too
+/// far off for a shape, and the marks of those the sky shown takes away and of those the view holds.
 #[derive(Default)]
 pub struct Outlines {
     seen_from: Option<Arc<Sight>>,
     scene: LaidSet,
     hovered: LaidSet,
     unasked: LaidMarks<Same<Sight>>,
+    shapes: ShapesInSight,
     away: LaidMarks<(Same<Sight>, Same<SkyMarks>)>,
     held: LaidMarks<(Same<Sight>, Asked)>,
     footprints: LaidMarks<(Same<Sight>, SameContent)>,
@@ -409,6 +427,11 @@ impl Outlines {
     /// Both sets, the scene's first.
     pub fn sets(&self) -> [OutlineSet; 2] {
         [&self.scene, &self.hovered].map(|laid| laid.set.clone())
+    }
+
+    /// The shapes of the modules the map marks unasked.
+    pub fn shapes(&self) -> GroundLines {
+        self.shapes.lines.clone()
     }
 
     /// Takes in that the view sees `now`: the same sight for as long as it does. What it saw before
@@ -519,8 +542,14 @@ impl Asked {
         let mut hovered: Vec<DocModule> = (self.pointed.iter())
             .filter_map(|pointer| doc.module_at(pointer))
             .collect();
-        if let Some(row) = &self.row {
-            let within = frame.map.within(frame.drawn_ground());
+        let drawn = frame.drawn_ground();
+        if let Some(module) = self.row.as_ref().and_then(|row| doc.module_at(row)) {
+            let room = frame.bounds_of(module);
+            let room = room.filter(|room| room.intersects(&drawn));
+            let seen = frame.told_in_sight(room.map(|room| (module.id, room)).into_iter());
+            hovered.extend(seen.first().map(|_| module));
+        } else if let Some(row) = &self.row {
+            let within = frame.map.within(drawn);
             let seen = frame.told_in_sight(within.map(|(id, mark)| (id, mark.footing.bounds)));
             let seen = seen.into_iter().filter_map(|id| frame.here(id));
             hovered.extend(seen.filter(|module| holds(row, module.pointer)));
@@ -659,8 +688,12 @@ impl MarksLaid<'_> {
         if shapes::shows_shape(across) {
             draw_shape(&self.painter, canvas, &footing.over(canvas.area()), stroke);
         } else {
-            (self.dots).add(self.mesh, at, stroke.color, self.pixels_per_point);
+            self.dot(at, stroke.color);
         }
+    }
+
+    fn dot(&mut self, at: Pos2, color: Color32) {
+        (self.dots).add(self.mesh, at, color, self.pixels_per_point);
     }
 }
 
@@ -743,21 +776,23 @@ impl PartialEq for Outlined {
 impl PickedOutlines {
     /// The set of their lines over `area`, and whether any is yet to be bent over its ground as it is.
     fn laid(&self, area: &Area) -> (OutlineSet, bool) {
-        static REVISION: AtomicU64 = AtomicU64::new(1);
         let mut runs = Vec::new();
         for outlined in &self.outlined {
             let bent = outlined.footing.over(area);
             runs.extend(bent.outlines.iter().map(|points| GroundLine {
-                points: self.on_floor(points),
+                points: on_floor(self.floor.as_ref(), points),
                 color: outlined.color,
-                bold: outlined.bold,
+                drawn: if outlined.bold {
+                    LineDrawn::Bold
+                } else {
+                    LineDrawn::Thin
+                },
             }));
         }
         let set = OutlineSet {
-            revision: REVISION.fetch_add(1, Ordering::Relaxed),
             standing: self.standing.clone().into(),
             color: self.color,
-            runs: runs.into(),
+            lines: GroundLines::new(runs),
         };
         let waits = (self.outlined.iter()).any(|outlined| outlined.footing.bent().is_none());
         (set, waits)
@@ -771,29 +806,77 @@ impl PickedOutlines {
             .collect();
         bend(work, area, unbent)
     }
-
-    /// `points`, those over the floor worked on lifted onto it.
-    fn on_floor(&self, points: &Arc<[DVec3]>) -> Arc<[DVec3]> {
-        let Some(floor) = &self.floor else {
-            return points.clone();
-        };
-        (points.iter())
-            .map(|&at| {
-                if floor.holds(Pos::new(at.x, at.z)) {
-                    at.with_y(floor.height.0)
-                } else {
-                    at
-                }
-            })
-            .collect()
-    }
 }
 
-/// One closed line over the ground, its colour, and whether it is drawn bold.
+/// `points`, those over the `floor` worked on lifted onto it.
+fn on_floor(floor: Option<&WorkedFloor>, points: &Arc<[DVec3]>) -> Arc<[DVec3]> {
+    let Some(floor) = floor else {
+        return points.clone();
+    };
+    (points.iter())
+        .map(|&at| {
+            if floor.holds(Pos::new(at.x, at.z)) {
+                at.with_y(floor.height.0)
+            } else {
+                at
+            }
+        })
+        .collect()
+}
+
+/// One line over the ground.
 pub struct GroundLine {
     pub points: Arc<[DVec3]>,
     pub color: Color32,
-    pub bold: bool,
+    pub drawn: LineDrawn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineDrawn {
+    Thin,
+    Bold,
+    Dashed,
+}
+
+/// The modules the map marks unasked that show by their shape from where the view looks, and the lines
+/// of those: the same while it looks from elsewhere at the same ones.
+#[derive(Default)]
+struct ShapesInSight {
+    floor: Option<WorkedFloor>,
+    shaped: Vec<ShapedMark>,
+    lines: GroundLines,
+}
+
+struct ShapedMark {
+    bent: Arc<Bent>,
+    color: Color32,
+}
+
+impl PartialEq for ShapedMark {
+    fn eq(&self, other: &ShapedMark) -> bool {
+        Arc::ptr_eq(&self.bent, &other.bent) && self.color == other.color
+    }
+}
+
+impl ShapesInSight {
+    fn see(&mut self, shaped: Vec<ShapedMark>, floor: Option<&WorkedFloor>) {
+        if self.shaped == shaped && self.floor.as_ref() == floor {
+            return;
+        }
+        let lines = shaped.iter().flat_map(|mark| {
+            (mark.bent.shape.iter()).map(|(points, kind)| GroundLine {
+                points: on_floor(floor, points),
+                color: kind.inked(mark.color),
+                drawn: match kind {
+                    LineKind::Open | LineKind::Closed => LineDrawn::Thin,
+                    LineKind::Dashed(_) => LineDrawn::Dashed,
+                },
+            })
+        });
+        self.lines = GroundLines::new(lines.collect());
+        self.floor = floor.cloned();
+        self.shaped = shaped;
+    }
 }
 
 /// How the view holds a module: selected, hovered on the map or in the scene tree, or one of the
@@ -884,15 +967,20 @@ pub(super) fn overlay_modules(
         hovered_outlines(frame, &asked)
     });
     let by = (&work, painter);
-    (outlines.unasked).show(by, frame, sight.clone(), |laid| lay_unasked(laid, frame));
+    let shapes = &mut outlines.shapes;
+    (outlines.unasked).show(by, frame, sight.clone(), |laid| {
+        shapes.see(lay_unasked(laid, frame), canvas.floor());
+    });
     (outlines.away).show(by, frame, (sight, Same(marks.clone())), |laid| {
         lay_away(laid, frame, &marks);
     });
     (outlines.held).show(by, frame, laid_for, |laid| lay_held(laid, frame, &asked));
 }
 
-/// Marks every module the map shows though nothing asks for it, as the picture has it.
-fn lay_unasked(laid: &mut MarksLaid, frame: &AreaFrame) {
+/// Marks every module the map shows though nothing asks for it, as the picture has it: gives those that
+/// show by their shape, which the viewport draws.
+fn lay_unasked(laid: &mut MarksLaid, frame: &AreaFrame) -> Vec<ShapedMark> {
+    let mut shaped = Vec::new();
     let (map, canvas) = (&frame.map, &frame.canvas);
     for id in map.drawn_unasked(frame.drawn_ground()) {
         let Some((module, mark)) = map.doc().module(id).zip(map.mark(id)) else {
@@ -901,15 +989,25 @@ fn lay_unasked(laid: &mut MarksLaid, frame: &AreaFrame) {
         let Some(glance) = mark.footing.glance(canvas) else {
             continue;
         };
-        let stroke = EStroke::new(1.0, washed(module, false));
-        if mark.footing.bent().is_none() {
+        let (at, across) = glance;
+        let color = washed(module, false);
+        let Some(bent) = mark.footing.bent() else {
             laid.unbent.push(mark.footing.clone());
             // Until its shape is bent it is a dot, which reads the ground at one point alone.
-            laid.mark(canvas, &mark.footing, (glance.0, 0.0), stroke);
+            laid.dot(at, color);
             continue;
+        };
+        if shapes::shows_shape(across) {
+            draw_bulb(&laid.painter, canvas, bent, EStroke::new(1.0, color));
+            shaped.push(ShapedMark {
+                bent: bent.clone(),
+                color,
+            });
+        } else {
+            laid.dot(at, color);
         }
-        laid.mark(canvas, &mark.footing, glance, stroke);
     }
+    shaped
 }
 
 /// Marks every module the view asks for as it holds it, one that the picture doesn't show yet among
@@ -1102,6 +1200,11 @@ fn draw_shape(painter: &egui::Painter, canvas: &AreaCanvas, bent: &Bent, stroke:
         let points = line.iter().map(|&at| canvas.point_at(canvas.on_ground(at)));
         kind.draw(painter, points.collect(), stroke);
     }
+    draw_bulb(painter, canvas, bent, stroke);
+}
+
+/// Draws the bulb of a module that is only a light over where it stands.
+fn draw_bulb(painter: &egui::Painter, canvas: &AreaCanvas, bent: &Bent, stroke: EStroke) {
     if let Some((foot, height)) = bent.bulb {
         let foot = canvas.on_ground(foot);
         let bulb = canvas.point_at(foot + DVec3::Y * height.0);

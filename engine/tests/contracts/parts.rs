@@ -1,3 +1,4 @@
+use std::any::type_name;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,7 +11,8 @@ use engine::core::content::{
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::parts::{
     Asking, ByPlace, HeldParts, KindOf, KindWork, Laying, LazyPart, Lies, NodeEdits, PartKey,
-    PartScene, PartSet, PartTally, PartsChange, SceneField, ScenePart, SceneRank, SceneSetting,
+    PartName, PartScene, PartSet, PartTally, PartsChange, SceneField, ScenePart, SceneRank,
+    SceneSetting,
 };
 use engine::core::units::{Bytes, Meters};
 use engine::core::work::wait_for;
@@ -213,6 +215,17 @@ impl ScenePart<Garden> for Dazzles {
     }
 }
 
+/// Whether many lights fall on the plot a lantern hangs over. It rests on parts that stay at hand.
+#[derive(Debug, PartialEq)]
+struct Washed(bool);
+
+impl ScenePart<Garden> for Washed {
+    fn of(lantern: &Arc<Lantern>, asking: &Asking<Garden, Self>) -> Vec<Washed> {
+        let Plot(lights) = *asking.at::<Plot>(cell_of(lantern.at));
+        vec![Washed(lights > 2)]
+    }
+}
+
 part_kinds! {
     static KINDS: Garden {
         part Glow,
@@ -224,6 +237,7 @@ part_kinds! {
     }
     judged {
         part Dazzles,
+        part Washed,
     }
 }
 
@@ -424,14 +438,16 @@ fn told(stands: &PartSet<Garden>) -> impl PartialEq + std::fmt::Debug + use<> {
 
 fn broken(judged: &PartSet<Garden>) -> String {
     let dazzling: Vec<&usize> = judged.summed().collect();
-    format!("{:?} {dazzling:?}", judged.every::<Dazzles>())
+    let (dazzles, washed) = (judged.every::<Dazzles>(), judged.every::<Washed>());
+    format!("{dazzles:?} {dazzling:?} {washed:?}")
 }
 
 /// What the last act on a garden had each kind do, whatever the garden holds beside it. Not the
-/// corners: how many of them an act lets go of goes by how many their pool had kept until then.
+/// corners, nor what rests on them: that goes by how many of them their pool had kept until then.
 fn done(stands: &PartSet<Garden>) -> Vec<(&'static str, KindWork)> {
-    let corners = std::any::type_name::<Corner>();
-    let work = stands.work().iter().filter(|(kind, _)| **kind != corners);
+    let by_pool = [type_name::<Corner>(), type_name::<Dazzles>()];
+    let work = stands.work().iter();
+    let work = work.filter(|(kind, _)| !by_pool.contains(kind));
     work.map(|(kind, work)| (*kind, KindWork { nodes: 0, ..*work }))
         .collect()
 }
@@ -550,6 +566,26 @@ fn what_was_asked_in_vain_is_made_again_when_the_answer_comes() {
         (alone, garden.stands.brought::<Sight>(1)[0].lit_by.clone()),
         (vec![], vec![2])
     );
+}
+
+/// What rests on a part of a place is made again only once that comes out another, whatever changed there.
+#[test]
+fn what_rests_on_a_place_stands_while_the_place_comes_out_alike() {
+    let hang = |key, x| {
+        let make = ContentId::new(0);
+        let at = Pos::new(x, 4.0);
+        Act::Hang(key, SceneRank(u64::from(key), 0), Lantern { at, make })
+    };
+    let mut garden = Tended::opened(Hung::new(), &[1.0]);
+    let mut washed_again = |act| {
+        garden.tend(act);
+        garden.judged.work()[type_name::<Washed>()].made
+    };
+    washed_again(hang(1, 3.0));
+    washed_again(hang(2, 5.0));
+    let within = washed_again(hang(2, 6.0));
+    let away = washed_again(hang(2, 20.0));
+    assert_eq!((within, away), (1, 2));
 }
 
 /// How much a lantern burns, which lies nowhere.
@@ -686,6 +722,92 @@ fn a_part_reads_a_field_only_where_it_asked() {
     let content = holding(&[]);
     let handed = (&content, Arc::new(()));
     PartSet::standing(&FENCED, None, edits, handed, testkit::off());
+}
+
+struct Feast;
+
+impl PartScene for Feast {
+    type Key = u32;
+    /// The name of whoever sits there.
+    type Node = PartName;
+    type Given = ();
+}
+
+#[derive(PartialEq)]
+struct Guest(PartName);
+
+impl ScenePart<Feast> for Guest {
+    fn of(name: &Arc<PartName>, _: &Asking<Feast, Self>) -> Vec<Guest> {
+        vec![Guest(**name)]
+    }
+
+    fn goes_by(&self) -> Option<PartName> {
+        Some(self.0)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Namesakes(Vec<u32>);
+
+impl ScenePart<Feast> for Namesakes {
+    fn of(name: &Arc<PartName>, asking: &Asking<Feast, Self>) -> Vec<Namesakes> {
+        let alike = asking.named::<Guest>(**name).into_iter();
+        vec![Namesakes(alike.map(|(key, _)| key.node).collect())]
+    }
+}
+
+part_kinds! {
+    static SEATED: Feast {
+        part Guest,
+        part Namesakes,
+    }
+}
+
+/// Whoever looks for others by a name is made again when one of that name comes, goes or is renamed, wherever
+/// it lies, and nobody else is.
+#[test]
+fn a_part_follows_those_that_go_by_the_name_it_asked_for() {
+    let (anna, bo) = (PartName(1), PartName(2));
+    let sit = |last: Option<&PartSet<Feast>>, seat: u32, name: Option<PartName>| {
+        let edits = NodeEdits {
+            gone: if name.is_none() {
+                vec![seat]
+            } else {
+                Vec::new()
+            },
+            stand: (name.into_iter())
+                .map(|name| (seat, SceneRank(u64::from(seat), 0), Arc::new(name)))
+                .collect(),
+        };
+        let content = holding(&[]);
+        let handed = (&content, Arc::new(()));
+        PartSet::standing(&SEATED, last, edits, handed, testkit::off())
+    };
+    let mut table = sit(None, 1, Some(anna));
+    for (seat, name, alike, made_again) in [
+        (2, Some(bo), vec![(1, vec![1]), (2, vec![2])], 1),
+        (
+            3,
+            Some(anna),
+            vec![(1, vec![1, 3]), (2, vec![2]), (3, vec![1, 3])],
+            2,
+        ),
+        (
+            3,
+            Some(bo),
+            vec![(1, vec![1]), (2, vec![2, 3]), (3, vec![2, 3])],
+            3,
+        ),
+        (2, None, vec![(1, vec![1]), (3, vec![3])], 1),
+    ] {
+        table = sit(Some(&table), seat, name);
+        let found = table.every::<Namesakes>().into_iter();
+        let found: Vec<(u32, Vec<u32>)> = found
+            .map(|(key, alike)| (key.node, alike.0.clone()))
+            .collect();
+        let made = table.work()[std::any::type_name::<Namesakes>()].made;
+        assert_eq!((found, made), (alike, made_again));
+    }
 }
 
 /// However many edits lie between two standings, what is told of the change is what differs.

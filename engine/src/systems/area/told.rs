@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use super::cleared::ClearedGround;
 use super::enlivened::Enlivens;
 use super::grounds::LiquidsAfoot;
-use super::group::{Flattened, PlacedModule};
+use super::group::{Flattened, PlacedModule, PlacedModules};
 use super::laid_things::{BlockedGround, StoodDeck, StoodFloor, StoodWork};
 use super::scenery::expand::SceneryChunk;
 use super::snap::RestedOn;
@@ -14,7 +14,7 @@ use super::soundscape::SoundingProp;
 use super::stood_things::{ActingProp, PropSource, StoodLight, StoodObject, TakenGround};
 use super::storey::{AreaBuilding, AreaClimb, SightWall};
 use super::walk::LongestWalk;
-use super::{Area, AreaDef, AreaModules, Areas, UnderLaid, standing};
+use super::{Area, AreaDef, AreaModules, Areas, standing};
 use crate::core::content::{BuiltOfRows, Content};
 use crate::core::ground::{HousedIn, UpperFloor};
 use crate::core::math::{Pos, Rect};
@@ -37,7 +37,10 @@ impl BuiltOfRows for Areas {
                 continue;
             };
             for (index, placed) in stands.placed().iter().enumerate() {
-                pieces.insert(format!("{path}: module {index}"), told_module(placed));
+                pieces.insert(
+                    format!("{path}: module {index}"),
+                    told_module(stands.placed(), placed),
+                );
             }
             let told = match &stands.area {
                 Some(area) => told(area),
@@ -58,13 +61,13 @@ impl Area {
     }
 }
 
-fn told_module(placed: &PlacedModule) -> String {
+pub(super) fn told_module(modules: &PlacedModules, placed: &PlacedModule) -> String {
     let PlacedModule {
         // Told by where it is laid: a key is only for as long as its scene is held.
         key: _,
-        origin,
         laid,
     } = placed;
+    let origin = modules.origin_of(placed);
     let Flattened {
         module,
         chain,
@@ -73,8 +76,6 @@ fn told_module(placed: &PlacedModule) -> String {
         stands,
         foot,
         said_at,
-        // The module and its light as they are written, once something asks.
-        written: _,
     } = &**laid;
     let module = written(module);
     let said_at = said_at.as_ref().map(|at| at.in_scene(origin));
@@ -89,7 +90,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         terrains,
         liquids,
         heights,
-        under,
+        shapes,
         paint,
         made_terrains,
         liquid,
@@ -105,7 +106,8 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         liquids_act,
         // Told one by one.
         placed: _,
-        by_origin: _,
+        // What it took to place them.
+        put: _,
         // What a read at hand has yet to be given.
         grown_missed: _,
         walks_missed: _,
@@ -127,13 +129,8 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         spots
             .iter()
             .map(|&at| {
-                let under = under.as_ref().map(|under| {
-                    let UnderLaid { files, floored } = under;
-                    (
-                        files.whole(off).height_at(at),
-                        floored.whole(off).height_at(at),
-                    )
-                });
+                let under =
+                    [shapes.files(), shapes.floored()].map(|lies| lies.whole(off).height_at(at));
                 let lies = (
                     heights.whole(off).height_at(at),
                     under,

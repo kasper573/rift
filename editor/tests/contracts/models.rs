@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
 
 use ::gltf::json;
 use ::gltf::json::extensions::scene::khr_lights_punctual::{KhrLightsPunctual, Light, Type};
@@ -16,7 +15,6 @@ use editor::import::returning::ReturnedModel;
 use editor::import::sheet::SheetPlace;
 use editor::import::{self, returning};
 use editor::lists;
-use editor::project::GltfCache;
 use editor::project::watch::FolderChange;
 use editor::tabs::EditorPage;
 use editor::views::prop;
@@ -480,26 +478,4 @@ fn an_import_shows_what_it_made_which_can_be_a_model_file_alone_instead() {
     editor.undo();
     let project = support::settled(&mut editor);
     assert!(project.files.index().is_content(prop), "as it came in");
-}
-
-/// A model that left the folder is held in memory no longer than until another is read, so a session that
-/// brings in and takes out many holds what its folder does.
-#[test]
-fn a_model_that_left_the_folder_is_let_go_of() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .prop_of("lantern", lantern(1.0), serde_json::json!({}))
-        .prop_of("lamp", lantern(2.0), serde_json::json!({}));
-    let mut editor = support::open(game, &scratch);
-    let mut files = support::files(&mut editor).clone();
-    let mut read = GltfCache::default();
-    let gone = Arc::downgrade(&read.info(&files, LANTERN_MODEL).expect("it reads"));
-    files.remove(LANTERN_MODEL);
-    let stays = read.info(&files, "lamp.prop.glb").expect("it reads");
-    assert!(gone.upgrade().is_none(), "the model that left is held");
-    let again = read.info(&files, "lamp.prop.glb").expect("it reads");
-    assert!(
-        Arc::ptr_eq(&stays, &again),
-        "the one that stays was read twice"
-    );
 }

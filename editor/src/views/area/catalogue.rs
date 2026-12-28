@@ -114,14 +114,7 @@ impl Hotbar {
     /// Keeps the cards whose files moved, where `moved` tells they went.
     pub fn follow(&mut self, moved: &dyn Fn(&str) -> Option<String>) {
         for card in self.slots.iter_mut().flatten() {
-            match card {
-                Armed::File(path) | Armed::Harvest(path) | Armed::AreaGroup { area: path, .. } => {
-                    if let Some(to) = moved(path) {
-                        *path = to;
-                    }
-                }
-                Armed::Shape | Armed::Ready(_) | Armed::Copied => {}
-            }
+            card.follow(moved);
         }
     }
 }
@@ -145,6 +138,20 @@ pub struct Catalogue {
     row: KeptAnswer<CardQuestion, ListedCards>,
     every: KeptAnswer<CardQuestion, ListedCards>,
     folders: KeptAnswer<(u64, Shelf), ShelfFolders>,
+}
+
+impl Catalogue {
+    /// Keeps to the group and the folder it shows, where `moved` tells they went.
+    pub(super) fn follow(&mut self, moved: &dyn Fn(&str) -> Option<String>) {
+        if let Some((group, _)) = &mut self.opened {
+            group.follow(moved);
+        }
+        if let Narrowing::Folder(folder) = &mut self.narrowing
+            && let Some(to) = moved(folder)
+        {
+            *folder = to;
+        }
+    }
 }
 
 static LISTING: PooledWork = PooledWork::awaited("Listing the cards", WorkStep::Preparing);

@@ -26,7 +26,7 @@ use crate::core::units::Meters;
 
 pub use asking::{Asking, HeldParts, Laying};
 pub use by_place::{ByPlace, Lies, ReadByPlace, WorkedOut};
-pub use change::PartsChange;
+pub use change::{PartAt, PartsChange, PartsSince};
 pub use kinds::{PartKinds, turn_among};
 pub use places::Places;
 pub use places_asked::PlacesAsked;
@@ -60,9 +60,14 @@ pub trait KindOf<S: PartScene>: Sized + 'static {
     const TURN: usize;
 }
 
+/// What some parts of a kind have in common that others look for them by, such as whom each is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PartName(pub u64);
+
 /// A kind of part. Whoever adds one writes how it is made of one node and what it asks for, says the
-/// ground it lies on if others are to find it by place, and lists it among the scene's kinds. Nothing
-/// else is needed: it is then made off the frame, and again only where an edit reaches it.
+/// ground it lies on if others are to find it by place, or its name if by that, and lists it among the
+/// scene's kinds. Nothing else is needed: it is then made off the frame, and again only where an
+/// edit reaches it.
 ///
 /// A part made again that equals the one standing leaves that one standing, and so what was made of
 /// it. Its equality is derived, so it tells apart all the part holds, the ids in it too: an id may
@@ -73,6 +78,12 @@ pub trait ScenePart<S: PartScene>: KindOf<S> + PartialEq + Send + Sync {
 
     /// The ground the part is found by, and that changes for whoever asks there when it does.
     fn covers(&self) -> Option<Rect<Meters>> {
+        None
+    }
+
+    /// What the part is found by wherever it lies, and that changes for whoever asks for the name when
+    /// it does.
+    fn goes_by(&self) -> Option<PartName> {
         None
     }
 

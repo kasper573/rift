@@ -1257,7 +1257,7 @@ fn check_settings(loading: &mut Loading, off: &OffFrame) {
     item::deliver::check(loading, &content, settings);
     market::check(loading, &content, settings);
     if loading.thorough() {
-        check_reach(loading, &content, settings.start, off);
+        check_start(loading, &content, settings.start, off);
     }
 }
 
@@ -1403,9 +1403,8 @@ fn check_look(check: &mut RowCheck, look: &Look) {
     );
 }
 
-/// Whether the initial spawn stands on ground, and everything placed in an area stands where the
-/// spawn or a warp into it reaches.
-fn check_reach(loading: &mut Loading, content: &Content, spawn: area::Place, off: &OffFrame) {
+/// Whether the initial spawn stands on ground a walk leads out of.
+fn check_start(loading: &mut Loading, content: &Content, spawn: area::Place, off: &OffFrame) {
     if let Err(problem) = area::check_place(content, spawn, Some(off)) {
         loading.json_error(
             SETTINGS_FILE,
@@ -1414,11 +1413,8 @@ fn check_reach(loading: &mut Loading, content: &Content, spawn: area::Place, off
                 .near(problem.nearest),
         );
     }
-    for (site, problem) in area::check_islands(content, spawn, off) {
-        match site {
-            area::IslandSite::Scene(file, pointer) => loading.json_error(&file, &pointer, problem),
-            area::IslandSite::Spawn => loading.json_error(SETTINGS_FILE, "/start", problem),
-        }
+    if let Some(problem) = area::check_start(content, spawn, off) {
+        loading.json_error(SETTINGS_FILE, "/start", problem);
     }
 }
 

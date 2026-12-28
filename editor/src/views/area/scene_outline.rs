@@ -3,8 +3,8 @@
 //! It moves nothing in the scene.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
-use std::ops::ControlFlow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::{ControlFlow, Range};
 use std::slice;
 use std::sync::Arc;
 
@@ -149,10 +149,61 @@ impl RowKey for SceneRow {
 pub(crate) struct Outline {
     /// What each folder but a fold holds, the scene itself under none.
     lists: HashMap<Option<SceneRow>, Vec<SceneRow>>,
-    /// How many neighbours each fold holds.
-    folds: HashMap<SceneRow, usize>,
-    /// The folder of each row that isn't listed in the group it is written in.
-    parents: HashMap<SceneRow, SceneRow>,
+    folds: Folds,
+    /// The storey each row listed in one is in.
+    storeys: HashMap<SceneRow, SceneRow>,
+}
+
+/// How many neighbours each fold holds, by the first of them in the group they are written in: a scene
+/// may be one long run, so nothing is kept of the others.
+#[derive(Clone, Default)]
+struct Folds(HashMap<Arc<str>, BTreeMap<usize, usize>>);
+
+impl Folds {
+    fn put(&mut self, holder: &Arc<str>, first: usize, count: usize) {
+        let folds = self.0.entry(holder.clone()).or_default();
+        folds.insert(first, count);
+    }
+
+    fn remove(&mut self, row: &SceneRow) {
+        if let SceneRow::Fold { holder, first } = row
+            && let Some(folds) = self.0.get_mut(holder)
+        {
+            folds.remove(first);
+            if folds.is_empty() {
+                self.0.remove(holder);
+            }
+        }
+    }
+
+    /// How many the fold `row` holds, none for a row that is no fold.
+    fn count(&self, row: &SceneRow) -> Option<usize> {
+        let SceneRow::Fold { holder, first } = row else {
+            return None;
+        };
+        self.0.get(holder)?.get(first).copied()
+    }
+
+    /// The fold that holds the node `row`.
+    fn holding(&self, row: &SceneRow) -> Option<SceneRow> {
+        let SceneRow::Node { holder, index } = row else {
+            return None;
+        };
+        let (first, count) = self.0.get(holder)?.range(..=index).next_back()?;
+        (*index < first + count).then(|| SceneRow::Fold {
+            holder: holder.clone(),
+            first: *first,
+        })
+    }
+
+    fn rows(&self) -> impl Iterator<Item = SceneRow> {
+        self.0.iter().flat_map(|(holder, folds)| {
+            folds.keys().map(|&first| SceneRow::Fold {
+                holder: holder.clone(),
+                first,
+            })
+        })
+    }
 }
 
 impl Outline {
@@ -167,10 +218,9 @@ impl Outline {
     pub(crate) fn fold_now(&self, row: &str) -> String {
         let led_by = row.strip_suffix(FOLD).filter(|_| {
             let fold = SceneRow::named(row);
-            fold.is_some_and(|fold| !self.folds.contains_key(&fold))
+            fold.is_some_and(|fold| self.folds.count(&fold).is_none())
         });
-        let fold = led_by.and_then(|member| self.parents.get(&SceneRow::named(member)?));
-        let fold = fold.filter(|row| matches!(row, SceneRow::Fold { .. }));
+        let fold = led_by.and_then(|member| self.folds.holding(&SceneRow::named(member)?));
         fold.map_or_else(|| row.to_owned(), |fold| fold.name().into_owned())
     }
 
@@ -196,12 +246,15 @@ impl Outline {
     }
 
     pub(crate) fn is_folder(&self, row: &SceneRow) -> bool {
-        self.folds.contains_key(row) || self.lists.contains_key(&Some(row.clone()))
+        self.folds.count(row).is_some() || self.lists.contains_key(&Some(row.clone()))
     }
 
     pub(crate) fn parent(&self, id: &str) -> String {
         let row = SceneRow::named(id);
-        let held = row.as_ref().and_then(|row| self.parents.get(row));
+        let held = row.as_ref().and_then(|row| {
+            let fold = self.folds.holding(row);
+            fold.or_else(|| self.storeys.get(row).cloned())
+        });
         match (held, row) {
             (Some(folder), _) => folder.name().into_owned(),
             (None, Some(SceneRow::Node { holder, .. } | SceneRow::Fold { holder, .. })) => {
@@ -215,9 +268,8 @@ impl Outline {
     /// Every row holding rows, but the list itself.
     pub(crate) fn folders(&self) -> impl Iterator<Item = String> {
         let lists = self.lists.keys().flatten();
-        lists
-            .chain(self.folds.keys())
-            .map(|row| row.name().into_owned())
+        let lists = lists.map(|row| row.name().into_owned());
+        lists.chain(self.folds.rows().map(|row| row.name().into_owned()))
     }
 
     /// Goes through the nodes the row `id`, a fold or a storey, gathers, by their pointers, until
@@ -245,7 +297,7 @@ impl Outline {
         let row = SceneRow::named(id);
         let counts = self.gathered(&row).iter().map(|row| match row {
             SceneRow::Node { .. } => 1,
-            row => self.folds.get(row).copied().unwrap_or(0),
+            row => self.folds.count(row).unwrap_or(0),
         });
         let mut first = None;
         self.each_gathered(id, |node| {
@@ -258,7 +310,7 @@ impl Outline {
     /// The rows, folds among them, whose nodes `row` gathers: itself where it is a fold.
     fn gathered<'r>(&'r self, row: &'r Option<SceneRow>) -> &'r [SceneRow] {
         match row {
-            Some(fold) if self.folds.contains_key(fold) => slice::from_ref(fold),
+            Some(fold) if self.folds.count(fold).is_some() => slice::from_ref(fold),
             row => self.lists.get(row).map_or(&[], Vec::as_slice),
         }
     }
@@ -281,7 +333,7 @@ impl Outline {
 
     /// The nodes `row` holds, where it is a fold.
     fn members<'r>(&self, row: &'r SceneRow) -> Option<impl Iterator<Item = SceneRow> + use<'r>> {
-        let count = *self.folds.get(row)?;
+        let count = self.folds.count(row)?;
         let SceneRow::Fold { holder, first } = row else {
             return None;
         };
@@ -341,21 +393,28 @@ impl Outline {
     /// Lets go of the rows of the group `folder` of `was`, but not of those of the groups in it.
     fn forget(&mut self, folder: &str, was: &SceneDoc) {
         let listed = self.lists.remove(&SceneRow::named(folder));
-        let mut rows = listed.unwrap_or_default();
-        while let Some(row) = rows.pop() {
-            self.parents.remove(&row);
-            if let Some(members) = self.members(&row) {
-                rows.extend(members);
-                self.folds.remove(&row);
+        for row in listed.unwrap_or_default() {
+            self.storeys.remove(&row);
+            let Some(members) = self.members(&row) else {
+                self.forget_within(row, was);
                 continue;
+            };
+            self.folds.remove(&row);
+            for member in members {
+                self.forget_within(member, was);
             }
-            let listed = self.lists.contains_key(&Some(row.clone()));
-            let id = listed.then(|| row.name().into_owned());
-            if let Some(id) = id
-                && !matches!(was.at(&id), Some(SceneNode::Group(_)))
-            {
-                self.forget(&id, was);
-            }
+        }
+    }
+
+    /// Lets go of what the row `row` of `was` holds, but not where it is a group.
+    fn forget_within(&mut self, row: SceneRow, was: &SceneDoc) {
+        let row = Some(row);
+        if !self.lists.contains_key(&row) {
+            return;
+        }
+        let id = row.map_or_else(String::new, |row| row.name().into_owned());
+        if !matches!(was.at(&id), Some(SceneNode::Group(_))) {
+            self.forget(&id, was);
         }
     }
 
@@ -395,32 +454,30 @@ impl Outline {
                 filed.put((nth, storey), Rect::from_points(corners));
             }
         }
-        let homes: Vec<Option<(usize, usize)>> = nodes
-            .iter()
-            .map(|node| {
-                if buildings.is_empty() {
-                    return None;
-                }
-                let (points, storey) = standing(node, paths)?;
-                let first = Rect::new(*points.first()?, Size::new(0.0, 0.0));
-                let holding = filed.within(first).into_iter().find(|&(nth, of)| {
-                    let rooms = &buildings[nth].1[of];
-                    let holds =
-                        |at: &Pos<Meters>| rooms.iter().any(|room| inside_outline(room, *at));
-                    of == storey.index() && points.iter().all(holds)
-                });
-                holding.map(|(nth, storey)| (buildings[nth].0, storey))
+        let home = |node: &SceneNode| {
+            let (points, storey) = standing(node, paths)?;
+            let first = Rect::new(*points.first()?, Size::new(0.0, 0.0));
+            filed.within(first).into_iter().find(|&(nth, of)| {
+                let rooms = &buildings[nth].1[of];
+                let holds = |at: &Pos<Meters>| rooms.iter().any(|room| inside_outline(room, *at));
+                of == storey.index() && points.iter().all(holds)
             })
-            .collect();
-        let alike: Vec<Option<Alike>> = nodes.iter().map(Alike::of).collect();
-        let at_home = |home: Option<(usize, usize)>| {
-            let homes = &homes;
-            (0..homes.len()).filter(move |&index| homes[index] == home)
         };
-        let listed: Vec<usize> = at_home(None).collect();
-        let rows = self.fill(&holder, &listed, &alike, folds);
+        let mut housed: Vec<usize> = Vec::new();
+        let mut inside: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        if !buildings.is_empty() {
+            for (index, node) in nodes.iter().enumerate() {
+                if let Some(home) = home(node) {
+                    housed.push(index);
+                    inside.entry(home).or_default().push(index);
+                }
+            }
+        }
+        let mut housed = housed.into_iter().peekable();
+        let outside = (0..nodes.len()).filter(|index| housed.next_if_eq(index).is_none());
+        let rows = self.fill((&holder, nodes), outside, folds);
         self.lists.insert(SceneRow::named(folder), rows);
-        for (building, storeys) in &buildings {
+        for (nth, (building, storeys)) in buildings.iter().enumerate() {
             let opened: Vec<SceneRow> = (0..storeys.len())
                 .map(|storey| {
                     let row = SceneRow::Storey {
@@ -428,10 +485,10 @@ impl Outline {
                         index: *building,
                         storey: u8::try_from(storey).unwrap_or(u8::MAX),
                     };
-                    let standing: Vec<usize> = at_home(Some((*building, storey))).collect();
-                    let rows = self.fill(&holder, &standing, &alike, folds);
+                    let standing = inside.remove(&(nth, storey)).unwrap_or_default();
+                    let rows = self.fill((&holder, nodes), standing, folds);
                     for held in &rows {
-                        self.parents.insert(held.clone(), row.clone());
+                        self.storeys.insert(held.clone(), row.clone());
                     }
                     self.lists.insert(Some(row.clone()), rows);
                     row
@@ -445,38 +502,45 @@ impl Outline {
         }
     }
 
-    /// The rows a folder shows of the nodes at `indices` of the group at `holder`.
+    /// The rows a folder shows of the nodes at `indices` of `nodes`, those of the group at `holder`.
     fn fill(
         &mut self,
-        holder: &Arc<str>,
-        indices: &[usize],
-        alike: &[Option<Alike>],
+        (holder, nodes): (&Arc<str>, &[SceneNode]),
+        indices: impl IntoIterator<Item = usize>,
         folds: bool,
     ) -> Vec<SceneRow> {
-        let neighbours = |a: &usize, b: &usize| {
-            folds && *b == *a + 1 && alike[*a].is_some() && alike[*a] == alike[*b]
-        };
-        let node = |&index: &usize| SceneRow::Node {
-            holder: holder.clone(),
-            index,
-        };
         let mut rows = Vec::new();
-        for run in indices.chunk_by(neighbours) {
-            let [first, _, ..] = run else {
-                rows.extend(run.iter().map(node));
-                continue;
-            };
-            let fold = SceneRow::Fold {
-                holder: holder.clone(),
-                first: *first,
-            };
-            for member in run {
-                self.parents.insert(node(member), fold.clone());
+        let mut run: Option<Range<usize>> = None;
+        for index in indices {
+            match &mut run {
+                Some(run)
+                    if folds
+                        && run.end == index
+                        && reads_alike(&nodes[index - 1], &nodes[index]) =>
+                {
+                    run.end += 1;
+                }
+                run => {
+                    let ended = run.replace(index..index + 1);
+                    rows.extend(ended.map(|run| self.row_of(holder, run)));
+                }
             }
-            self.folds.insert(fold.clone(), run.len());
-            rows.push(fold);
         }
+        rows.extend(run.map(|run| self.row_of(holder, run)));
         rows
+    }
+
+    /// The row of the neighbours `run`: a fold where they are several.
+    fn row_of(&mut self, holder: &Arc<str>, run: Range<usize>) -> SceneRow {
+        let (holder, first) = (holder.clone(), run.start);
+        if run.len() == 1 {
+            return SceneRow::Node {
+                holder,
+                index: first,
+            };
+        }
+        self.folds.put(&holder, first, run.len());
+        SceneRow::Fold { holder, first }
     }
 }
 
@@ -514,7 +578,7 @@ impl Moved {
             .enumerate()
             .skip(self.from);
         nodes.filter_map(move |(index, node)| match node {
-            SceneNode::Group(group) => Some((nodes::child(&folder, index), group)),
+            SceneNode::Group(group) => Some((nodes::child(&folder, index), &**group)),
             SceneNode::Module(_) => None,
         })
     }
@@ -616,6 +680,11 @@ impl Alike {
             AreaModule::Building(building) => Alike::Building(building.building),
         })
     }
+}
+
+/// Whether two neighbours fold into one row.
+fn reads_alike(a: &SceneNode, b: &SceneNode) -> bool {
+    Alike::of(a).is_some_and(|a| Alike::of(b) == Some(a))
 }
 
 /// Where `node` stands, for what a storey lists: things, lives, copies and warps.

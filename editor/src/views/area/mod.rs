@@ -120,6 +120,7 @@ use crate::project::{
     AreaCameraState, FilesStep, NodesSince, PicturedScene, Project, RowSelection, SceneShown,
     SceneVersion, ScenesShown,
 };
+use crate::scene_places::NOT_THERE;
 use crate::shown;
 use crate::tabs::EditorPage;
 use crate::user::SceneRows;
@@ -441,6 +442,14 @@ impl AreaViewState {
         Some(&self.inside.as_ref()?.building)
     }
 
+    /// Whether a part of what is selected, or something worked out, is picked in its place.
+    fn picks_a_part(&self) -> bool {
+        self.picked_point.is_some()
+            || self.worked.is_some()
+            || self.copy_part.is_some()
+            || self.picked_inside().is_some()
+    }
+
     /// What is picked on the storey worked on inside a building.
     pub fn picked_inside(&self) -> Option<PickedInside> {
         self.inside.as_ref()?.picked
@@ -619,6 +628,7 @@ impl AreaViews {
     pub fn moved(&mut self, moved: &dyn Fn(&str) -> Option<String>) {
         for view in self.views.values_mut() {
             view.drawing.follow(moved);
+            view.catalogue.follow(moved);
         }
     }
 }
@@ -1189,7 +1199,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
     });
     let weather = view.weather(frame.area());
     let hour = editor.views.area.day.lit(&frame.content);
-    let outlines = view.outlines.sets();
+    let (outlines, shapes) = (view.outlines.sets(), view.outlines.shapes());
     let repaint = view.stroke.is_some() || ghost_moves(view);
     let paints = (view.drawing.armed()).and_then(|armed| match frame.kind_of(armed)? {
         Kind::Terrain(terrain) => frame.content.by_path(frame.reader.path_of(terrain)?),
@@ -1226,6 +1236,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         lifted: lifted.map(|(housed, _)| housed),
         indoors: lifted.and_then(|(_, indoors)| indoors),
         outlines,
+        shapes,
         pointer: frame.pointer.and_then(|pointer| frame.pixel(pointer)),
     });
     if repaint {
@@ -1402,8 +1413,6 @@ impl Deref for AreaFrame<'_> {
         &self.snapshot
     }
 }
-
-const NOT_THERE: &str = "It isn't there any more";
 
 impl AreaSnapshot {
     /// The snapshot of an open view, made again when the files, the content or the view's flags
@@ -1582,25 +1591,12 @@ impl AreaSnapshot {
     /// Where the files hold `node`, one of the scene as this shows it: the files may have changed
     /// since.
     pub(crate) fn in_files(&self, editor: &Editor, node: &str) -> Option<String> {
-        nodes::place_in_files(editor, &self.held(node))
-    }
-
-    /// Where the files hold each of `nodes`, of the scene as this shows it: none where they lack one.
-    pub(crate) fn all_in_files(&self, editor: &Editor, nodes: &[String]) -> Option<Vec<String>> {
-        (nodes.iter())
-            .map(|node| self.in_files(editor, node))
-            .collect()
+        self.stands(editor, node).ok()
     }
 
     /// Where the files hold `node`, of the scene as this shows it, or why that isn't told.
     pub(crate) fn stands(&self, editor: &Editor, node: &str) -> Result<String, &'static str> {
-        let project = editor.project.as_ref().ok_or(NOT_THERE)?;
-        let version = project.files.scene_version(&self.bundle).ok_or(NOT_THERE)?;
-        let stands = self.held(node).place(project, version);
-        stands.map_err(|unplaced| match unplaced {
-            Unplaced::Gone => NOT_THERE,
-            Unplaced::Untold => "Its scene doesn't read: mend the file first",
-        })
+        editor.stands(&self.held(node))
     }
 
     /// Where the files hold each of `nodes`, of the scene as this shows it: where they lack one, its user
@@ -1621,6 +1617,35 @@ impl AreaSnapshot {
         let listed = self.clone();
         let act = move |editor: &mut Editor| act(editor, &listed);
         editor.once_told(&self.bundle, self.version, act);
+    }
+
+    /// Has `act` done on what is selected of the scene, once it is told where this shows that. Where
+    /// something else is selected by then, or nothing of it is left, its user is told instead.
+    pub(crate) fn once_selected(
+        &self,
+        editor: &mut Editor,
+        act: impl FnOnce(&mut Editor, &AreaSnapshot) + Send + Sync + 'static,
+    ) {
+        let parts = selected_parts_of(editor, &self.bundle);
+        let Some(version) = editor.selection.of().filter(|_| !parts.is_empty()) else {
+            return act(editor, self);
+        };
+        let held = |part: &String| HeldNode::new(&self.bundle, part, version);
+        let asked: Vec<HeldNode> = parts.into_iter().map(held).collect();
+        let listed = self.clone();
+        editor.once_told(&self.bundle, version, move |editor| {
+            let stand = asked
+                .iter()
+                .filter_map(|part| listed.place_of(editor, part));
+            let stand: HashSet<String> = stand.collect();
+            if stand.is_empty() {
+                editor.warn(NOT_THERE);
+            } else if stand != listed.selected(editor) {
+                editor.warn("Something else is selected by now");
+            } else {
+                act(editor, &listed);
+            }
+        });
     }
 
     /// Whether this shows the scene as the files hold it.
@@ -2377,11 +2402,15 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
         AreaAction::Copy => select::copy_selection(editor, frame),
         AreaAction::Duplicate => select::duplicate_selection(editor, frame),
         AreaAction::Delete => {
-            if !taken_out::picked(editor, &view_key(&frame.bundle), frame)
-                && !handles::remove_piece(editor, frame)
-            {
-                select::delete_selection(editor, frame);
-            }
+            tools::delete(
+                editor,
+                &view_key(&frame.bundle),
+                frame,
+                |editor, view_key, frame| {
+                    taken_out::picked(editor, view_key, frame)
+                        || handles::remove_piece(editor, frame)
+                },
+            );
         }
         AreaAction::OpenSavedGroup(key) => {
             editor.select(RowSelection::row(GroupDef::TABLE, &key));
@@ -2398,7 +2427,7 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
             automatic::make_separate(editor, frame, &node);
         }
         AreaAction::RemoveTopStorey(node) => {
-            tools::change_amount(editor, frame, &[node], false);
+            tools::change_amount(editor, frame, [node].into(), false);
         }
     }
 }

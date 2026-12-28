@@ -19,10 +19,10 @@ use ui::fitted::FittedRow;
 use ui::glyph::Mark;
 use ui::{controls, face, link, theme};
 
-use super::{AreaFrame, AreaSnapshot};
+use super::{AreaFrame, AreaSnapshot, nodes};
 use crate::app::Editor;
 use crate::names::title_of_file;
-use crate::views::sound::{self, SourcePick};
+use crate::views::sound::{self, HeardScene, SourcePick};
 
 /// What *Show* can paint over the picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, VariantArray)]
@@ -352,8 +352,8 @@ fn sound_list(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow) {
     }
     match picked {
         Some((SourcePick::Node(node), _)) => {
-            if let Some(bundle) = editor.views.area.active.clone() {
-                editor.select_nodes(&bundle, vec![node]);
+            if let Some(stands) = nodes::place_in_files(editor, &node) {
+                editor.select_nodes(node.bundle(), vec![stands]);
             }
         }
         Some((SourcePick::File(path), press)) => {
@@ -378,20 +378,50 @@ pub(super) fn hear(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     };
     let at = StoreyPos::new(view.camera.target, view.storey());
     let sky = super::shown_sky(editor, frame);
+    let scene = HeardScene {
+        made: frame.made,
+        content_generation: (editor.project.as_ref())
+            .map_or(0, |project| project.content_generation),
+    };
     let stale = (editor.views.sound.listening.as_ref()).is_none_or(|listening| {
         listening.area != frame.bundle
+            || listening.scene != scene
             || listening.sky != sky.sky()
             || listening.at.storey != at.storey
             || listening.at.pos.distance_to(at.pos) > 0.5
     });
     if stale {
-        let solo = (editor.views.sound.listening.as_ref()).and_then(|listening| listening.solo);
-        sound::listen(editor, &frame.content, area, at, &sky, |source| {
+        let before = editor.views.sound.listening.take();
+        sound::listen(editor, (&frame.content, scene), area, at, &sky, |source| {
             source_pick(frame, source)
         });
+        let solo = before.and_then(|before| {
+            let (zone, layer) = before.solo?;
+            let alone = before.heard[zone].source.pick.as_ref()?;
+            let heard = &editor.views.sound.listening.as_ref()?.heard;
+            let zone = heard.iter().position(|heard| {
+                let pick = heard.source.pick.as_ref();
+                pick.is_some_and(|pick| is_same_source(editor, pick, alone))
+                    && layer < heard.zone.layers.len()
+            })?;
+            Some((zone, layer))
+        });
         if let Some(listening) = &mut editor.views.sound.listening {
-            listening.solo = solo.filter(|(zone, _)| *zone < listening.heard.len());
+            listening.solo = solo;
         }
+    }
+}
+
+/// Whether `one` and `other` pick the same, each held since the scene it was heard in.
+fn is_same_source(editor: &Editor, one: &SourcePick, other: &SourcePick) -> bool {
+    match (one, other) {
+        (SourcePick::Node(one), SourcePick::Node(other)) => {
+            let stands = |node| nodes::place_in_files(editor, node);
+            one.bundle() == other.bundle()
+                && stands(one).is_some_and(|at| stands(other) == Some(at))
+        }
+        (SourcePick::File(one), SourcePick::File(other)) => one == other,
+        _ => false,
     }
 }
 
@@ -400,7 +430,8 @@ pub(super) fn hear(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
 fn source_pick(frame: &AreaFrame, source: &ZoneSource) -> Option<SourcePick> {
     let placed = &frame.picture.placed;
     let node = |found: Option<&PlacedModule>| {
-        found.map(|placed| SourcePick::Node(placed.origin.to_string()))
+        let node = frame.since_pictured(placed.origin_of(found?))?;
+        Some(SourcePick::Node(frame.held(&node)))
     };
     match source {
         ZoneSource::Place(heard) => node(
@@ -412,7 +443,7 @@ fn source_pick(frame: &AreaFrame, source: &ZoneSource) -> Option<SourcePick> {
             matches!(&placed.module, LaidModule::Prop(placement)
                 if placement.prop == *prop && placement.at == *at)
         }))
-        .or_else(|| frame.hit(*at).map(SourcePick::Node)),
+        .or_else(|| (frame.hit(*at)).map(|node| SourcePick::Node(frame.held(&node)))),
         ZoneSource::Liquid(heard) => Some(SourcePick::File(
             heard.liquid.path(&frame.content).to_owned(),
         )),

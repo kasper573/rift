@@ -207,7 +207,7 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
                 .enumerate()
                 .find_map(|(index, laid)| match &laid.module {
                     LaidModule::Object(object)
-                        if laid.chain.is_empty() && *laid.origin == *node =>
+                        if laid.chain.is_empty() && **placed.origin_of(laid) == *node =>
                     {
                         Some((index as u32, object.display_name(index as u32)))
                     }

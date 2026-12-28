@@ -3,13 +3,14 @@
 //! played is the files' with these worked in, a tile at a time, a later one over an earlier.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bevy::math::DVec2;
 
-use super::groundwork::{Line, TilePoints, tiles_in};
-use super::worked::{PieceTold, PiecesApart, TileWindow, TileWorker, WorkedFrom};
+use super::groundwork::{Line, TilePoints};
+use super::pieces::{GroundPiece, GroundPieces, PieceApart, PieceOrder, tiles_under};
+use super::worked::{TileWindow, TileWorker, WorkedFrom};
 use super::{PaintMap, TileKey};
 use crate::core::math::{Pos, Rect};
 use crate::core::units::Meters;
@@ -35,36 +36,84 @@ pub enum PaintedOver {
 
 /// `laid` over `paint`, the files' own: the paint as played.
 pub fn painted_over(paint: &PaintMap, laid: Vec<LaidPaint>) -> PaintMap {
-    if laid.is_empty() {
-        return paint.clone();
+    let mut pieces = PaintPieces::default();
+    for (at, laid) in laid.into_iter().enumerate() {
+        pieces.lay(at, Arc::new(PaintPiece::of(laid)));
     }
-    let worker = Arc::new(Painted {
-        laid: laid
-            .into_iter()
-            .map(|laid| {
-                let line = match &laid.over {
-                    PaintedOver::Along { path, .. } => {
-                        Some(Line::of(path.iter().map(|at| DVec2::new(at.x, at.y))))
-                    }
-                    PaintedOver::Outline(_) => None,
-                };
-                (laid, line)
-            })
-            .collect::<Vec<_>>()
-            .into(),
-    });
-    let tiles = paint.size().tiles();
-    let mut reached: BTreeMap<TileKey, blake3::Hasher> = BTreeMap::new();
-    for (laid, _) in worker.laid.iter() {
-        for key in tiles_in(laid.reach(), tiles) {
-            laid.tell(reached.entry(key).or_default());
+    pieces.over(paint)
+}
+
+/// The paint laid on a ground, each piece at its place among them.
+pub type PaintPieces<K> = GroundPieces<K, PaintPiece>;
+
+impl<K: PieceOrder> PaintPieces<K> {
+    /// These over `paint`, the files' own: the paint as played.
+    pub fn over(&self, paint: &PaintMap) -> PaintMap {
+        let tiles = self.tiles(paint.size()).into_iter();
+        let tiles = tiles.map(|key| (key, self.told_on(key)));
+        paint.worked(tiles, Arc::new(Painted { laid: self.clone() }))
+    }
+
+    /// As [`GroundPieces::over`], going on from `was` laid over the paint `files`, and what that made:
+    /// it costs what changed since.
+    pub fn over_after(
+        &self,
+        paint: &PaintMap,
+        (was, files, painted): (&PaintPieces<K>, &PaintMap, &PaintMap),
+    ) -> PaintMap {
+        if self.is_empty() {
+            return paint.clone();
         }
+        let changed = self.apart(was).into_iter();
+        let changed: BTreeSet<TileKey> = changed
+            .flat_map(|piece| match piece {
+                PieceApart::Otherwise(piece) => tiles_under(piece.reach(), paint.size()),
+                PieceApart::Alike { .. } => Vec::new(),
+            })
+            .collect();
+        let told = |key| self.told_on(key).map(Some);
+        let worker = Arc::new(Painted { laid: self.clone() });
+        (paint.worked_again((painted, files), changed, told, worker))
+            .unwrap_or_else(|| self.over(paint))
     }
-    let tiles: Vec<(TileKey, Option<WorkedFrom>)> = reached
-        .into_iter()
-        .map(|(key, hasher)| (key, Some(WorkedFrom::told(&hasher, true))))
-        .collect();
-    paint.worked(tiles, worker)
+
+    /// What tells the paint that reaches the tile at `key` apart: none where none does.
+    fn told_on(&self, key: TileKey) -> Option<WorkedFrom> {
+        let mut told: Option<blake3::Hasher> = None;
+        for (_, piece) in self.on_tile(key) {
+            told.get_or_insert_default().update(piece);
+        }
+        told.map(|hasher| WorkedFrom::told(&hasher, true))
+    }
+}
+
+/// A paint readied to be laid on tiles.
+pub struct PaintPiece {
+    laid: LaidPaint,
+    /// The path of one laid along a path.
+    line: Option<Line>,
+}
+
+impl PaintPiece {
+    pub fn of(laid: LaidPaint) -> PaintPiece {
+        let line = match &laid.over {
+            PaintedOver::Along { path, .. } => {
+                Some(Line::of(path.iter().map(|at| DVec2::new(at.x, at.y))))
+            }
+            PaintedOver::Outline(_) => None,
+        };
+        PaintPiece { laid, line }
+    }
+}
+
+impl GroundPiece for PaintPiece {
+    fn reach(&self) -> Rect<Meters> {
+        self.laid.reach()
+    }
+
+    fn tell(&self, hasher: &mut blake3::Hasher) {
+        self.laid.tell(hasher);
+    }
 }
 
 impl LaidPaint {
@@ -93,14 +142,14 @@ impl LaidPaint {
     }
 }
 
-struct Painted {
-    laid: Arc<[(LaidPaint, Option<Line>)]>,
+struct Painted<K: PieceOrder> {
+    laid: PaintPieces<K>,
 }
 
-impl TileWorker<u8> for Painted {
+impl<K: PieceOrder> TileWorker<u8> for Painted<K> {
     fn work_out(&self, key: TileKey, mut said: Vec<u8>, window: &TileWindow) -> Vec<u8> {
         let pixels = TilePoints::pixels(key, window);
-        for (laid, line) in self.laid.iter() {
+        for (PaintPiece { laid, line }, _) in self.laid.on_tile(key) {
             match (&laid.over, line) {
                 (PaintedOver::Along { half, .. }, Some(line)) => {
                     line.near(&pixels, half.0, (line.length(), true), |index, _, _| {
@@ -121,28 +170,17 @@ impl TileWorker<u8> for Painted {
     }
 
     fn reach(&self) -> Vec<Rect<Meters>> {
-        self.laid.iter().map(|(laid, _)| laid.reach()).collect()
+        self.laid.every().map(GroundPiece::reach).collect()
     }
 
     fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>> {
-        let before = before.downcast_ref::<Painted>()?;
-        if Arc::ptr_eq(&self.laid, &before.laid) {
-            return Some(Vec::new());
-        }
-        let told = |painted: &Painted| -> Vec<PieceTold> {
-            (painted.laid.iter())
-                .map(|(laid, _)| {
-                    let mut hasher = blake3::Hasher::new();
-                    laid.tell(&mut hasher);
-                    *hasher.finalize().as_bytes()
-                })
-                .collect()
-        };
-        let [now, was] = PiecesApart::between(&told(self), &told(before)).apart;
-        let reach = |painted: &Painted, at: usize| painted.laid[at].0.reach();
-        let now = now.into_iter().map(|at| reach(self, at));
-        let was = was.into_iter().map(|at| reach(before, at));
-        Some(now.chain(was).collect())
+        let before = before.downcast_ref::<Painted<K>>()?;
+        let apart = self.laid.apart(&before.laid).into_iter();
+        let apart = apart.filter_map(|piece| match piece {
+            PieceApart::Otherwise(piece) => Some(piece.reach()),
+            PieceApart::Alike { .. } => None,
+        });
+        Some(apart.collect())
     }
 
     fn over(&self, _files: &PaintMap) -> Option<Arc<dyn TileWorker<u8>>> {

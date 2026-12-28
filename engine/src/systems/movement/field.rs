@@ -358,12 +358,35 @@ pub struct WalkChunk {
     points: Points,
     /// The piece each clear point lies in, where the chunk has more than one.
     labels: Option<Box<[u16]>>,
-    pieces: Vec<PieceReach>,
-    /// Along each edge, the runs of clear points with the piece they lie in.
-    edges: [Vec<EdgeRun>; 4],
+    passes: Arc<WalkPasses>,
     blocking: WalkBlocking,
     radius: f64,
     bytes: Bytes,
+}
+
+/// How walks pass through one chunk of a field: the pieces it falls into and where each comes to an edge.
+/// Whatever stands in a chunk leaves that as it is, but for what cuts a way through it or closes one.
+#[derive(Clone, PartialEq)]
+pub struct WalkPasses {
+    at: WalkChunkAt,
+    pieces: Vec<PieceReach>,
+    /// Along each edge, the runs of clear points with the piece they lie in.
+    edges: [Vec<EdgeRun>; 4],
+}
+
+impl WalkPasses {
+    /// Whether `piece` comes to `edge`.
+    fn comes_to(&self, piece: u16, edge: usize) -> bool {
+        self.edges[edge].iter().any(|run| run.piece == piece)
+    }
+}
+
+impl Kept for WalkPasses {
+    fn bytes(&self) -> Bytes {
+        let runs: usize = self.edges.iter().map(Vec::len).sum();
+        let of_pieces = self.pieces.len() * size_of::<PieceReach>();
+        Bytes((size_of::<WalkPasses>() + of_pieces + runs * size_of::<EdgeRun>()) as u64)
+    }
 }
 
 #[derive(PartialEq)]
@@ -489,29 +512,23 @@ impl WalkChunk {
             Points::Blocked => (None, Vec::new()),
             Points::Each(bits, _) => pieces(first, bits),
         };
+        let edges = [0, 1, 2, 3].map(|edge| edge_runs(&points, labels.as_deref(), edge));
         let mut chunk = WalkChunk {
             at,
             points,
             labels,
-            pieces,
-            edges: Default::default(),
+            passes: Arc::new(WalkPasses { at, pieces, edges }),
             blocking,
             radius,
             bytes: Bytes(0),
         };
-        chunk.edges = [0, 1, 2, 3].map(|edge| chunk.edge_runs(edge));
         let bytes = size_of::<WalkChunk>()
             + match &chunk.points {
                 Points::Each(..) => (WORDS + BLOCK_WORDS) * 8,
                 Points::Open | Points::Blocked => 0,
             }
             + chunk.labels.as_ref().map_or(0, |labels| labels.len() * 2)
-            + chunk.pieces.len() * size_of::<PieceReach>()
-            + chunk
-                .edges
-                .iter()
-                .map(|runs| runs.len() * size_of::<EdgeRun>())
-                .sum::<usize>()
+            + chunk.passes.bytes().0 as usize
             + chunk.blocking.bytes();
         chunk.bytes = Bytes(bytes as u64);
         chunk
@@ -523,8 +540,11 @@ impl WalkChunk {
             at,
             points: Points::Blocked,
             labels: None,
-            pieces: Vec::new(),
-            edges: Default::default(),
+            passes: Arc::new(WalkPasses {
+                at,
+                pieces: Vec::new(),
+                edges: Default::default(),
+            }),
             blocking: WalkBlocking {
                 floors: Some(Vec::new()),
                 ..WalkBlocking::default()
@@ -532,6 +552,10 @@ impl WalkChunk {
             radius: 0.0,
             bytes: Bytes(size_of::<WalkChunk>() as u64),
         }
+    }
+
+    pub fn passes(&self) -> &Arc<WalkPasses> {
+        &self.passes
     }
 
     /// Whether every lattice point of the chunk is clear, with nothing blocking near it.
@@ -626,56 +650,17 @@ impl WalkChunk {
     fn piece_of(&self, index: usize) -> u16 {
         self.labels.as_ref().map_or(0, |labels| labels[index])
     }
-
-    /// The index of the point `along` the edge `edge`: west, east, north, south.
-    fn edge_index(edge: usize, along: usize) -> usize {
-        let side = SIDE as usize;
-        match edge {
-            0 => along * side,
-            1 => along * side + side - 1,
-            2 => along,
-            _ => (side - 1) * side + along,
-        }
-    }
-
-    fn edge_runs(&self, edge: usize) -> Vec<EdgeRun> {
-        match self.points {
-            Points::Open => {
-                return vec![EdgeRun {
-                    from: 0,
-                    to: (SIDE - 1) as u8,
-                    piece: 0,
-                }];
-            }
-            Points::Blocked => return Vec::new(),
-            Points::Each(..) => {}
-        }
-        let mut runs: Vec<EdgeRun> = Vec::new();
-        for along in 0..SIDE as usize {
-            let index = Self::edge_index(edge, along);
-            if !self.clear(index) {
-                continue;
-            }
-            let piece = self.piece_of(index);
-            match runs.last_mut() {
-                Some(run) if usize::from(run.to) + 1 == along && run.piece == piece => {
-                    run.to = along as u8;
-                }
-                _ => runs.push(EdgeRun {
-                    from: along as u8,
-                    to: along as u8,
-                    piece,
-                }),
-            }
-        }
-        runs
-    }
 }
 
 /// Whoever keeps a field's chunks: an area's layer, which builds each from its ground.
 pub trait WalkChunkSource {
     /// The chunk at `at`, built where it isn't at hand.
     fn chunk(&self, at: WalkChunkAt) -> Arc<WalkChunk>;
+
+    /// How walks pass through the chunk at `at`, for what asks no more of it.
+    fn passes(&self, at: WalkChunkAt) -> Arc<WalkPasses> {
+        self.chunk(at).passes.clone()
+    }
 }
 
 /// A field to ask where bodies go.
@@ -959,8 +944,8 @@ impl<'a, S: WalkChunkSource> WalkField<'a, S> {
                 if !reach.pieces.insert(piece) {
                     continue;
                 }
-                let chunk = chunks.get(piece.chunk);
-                let stretch = chunk.pieces[usize::from(piece.index)];
+                let passes = chunks.passes(piece.chunk);
+                let stretch = passes.pieces[usize::from(piece.index)];
                 if !(window.contains(stretch.low.pos()) && window.contains(stretch.high.pos())) {
                     reach.leaves = true;
                     if until_out {
@@ -968,7 +953,7 @@ impl<'a, S: WalkChunkSource> WalkField<'a, S> {
                     }
                 }
                 for edge in 0..EDGES.len() {
-                    if chunk.edges[edge].iter().any(|run| run.piece == piece.index) {
+                    if passes.comes_to(piece.index, edge) {
                         open.push((far(piece.chunk.beside(edge)), piece, edge));
                     }
                 }
@@ -1026,6 +1011,14 @@ impl WalkFieldReach {
 
     /// Whether the walk was found to lead to anything within `bounds`.
     pub fn touches<S: WalkChunkSource>(&self, field: &WalkField<S>, bounds: Rect<Meters>) -> bool {
+        // A point stands by lattice points a step off, which may lie in the chunk beside its own.
+        let round = bounds.inflate(JOIN_REACH + CELL.0, JOIN_REACH + CELL.0);
+        let led_to: Vec<WalkChunkAt> = WalkChunkAt::within(round)
+            .filter(|at| self.pieces.iter().any(|piece| piece.chunk == *at))
+            .collect();
+        if led_to.is_empty() {
+            return false;
+        }
         if bounds.is_empty() {
             return self.holds(field, bounds.origin);
         }
@@ -1033,9 +1026,11 @@ impl WalkFieldReach {
         let (low, high) = lattice_span(bounds);
         (low.y..=high.y).any(|y| {
             (low.x..=high.x).any(|x| {
-                chunks
-                    .piece(Node { x, y })
-                    .is_some_and(|piece| self.pieces.contains(&piece))
+                let node = Node { x, y };
+                led_to.contains(&node.chunk())
+                    && chunks
+                        .piece(node)
+                        .is_some_and(|piece| self.pieces.contains(&piece))
             })
         })
     }
@@ -1119,6 +1114,52 @@ impl Node {
     fn within(self) -> usize {
         (self.y.rem_euclid(SIDE) * SIDE + self.x.rem_euclid(SIDE)) as usize
     }
+}
+
+/// The index of the point `along` the edge `edge`: west, east, north, south.
+fn edge_index(edge: usize, along: usize) -> usize {
+    let side = SIDE as usize;
+    match edge {
+        0 => along * side,
+        1 => along * side + side - 1,
+        2 => along,
+        _ => (side - 1) * side + along,
+    }
+}
+
+/// Along the edge `edge` of a chunk of `points`, the runs of clear ones with the piece `labels` says each
+/// lies in.
+fn edge_runs(points: &Points, labels: Option<&[u16]>, edge: usize) -> Vec<EdgeRun> {
+    let bits = match points {
+        Points::Open => {
+            return vec![EdgeRun {
+                from: 0,
+                to: (SIDE - 1) as u8,
+                piece: 0,
+            }];
+        }
+        Points::Blocked => return Vec::new(),
+        Points::Each(bits, _) => bits,
+    };
+    let mut runs: Vec<EdgeRun> = Vec::new();
+    for along in 0..SIDE as usize {
+        let index = edge_index(edge, along);
+        if !bit(&bits[..], index) {
+            continue;
+        }
+        let piece = labels.map_or(0, |labels| labels[index]);
+        match runs.last_mut() {
+            Some(run) if usize::from(run.to) + 1 == along && run.piece == piece => {
+                run.to = along as u8;
+            }
+            _ => runs.push(EdgeRun {
+                from: along as u8,
+                to: along as u8,
+                piece,
+            }),
+        }
+    }
+    runs
 }
 
 /// One piece of one chunk.
@@ -1217,6 +1258,7 @@ struct Chunks<'a, S: WalkChunkSource> {
     /// The chunk read last, and those read before it: most questions read one chunk alone.
     last: Option<Arc<WalkChunk>>,
     read: HashMap<WalkChunkAt, Arc<WalkChunk>>,
+    passed: HashMap<WalkChunkAt, Arc<WalkPasses>>,
 }
 
 impl<'a, S: WalkChunkSource> Chunks<'a, S> {
@@ -1225,6 +1267,7 @@ impl<'a, S: WalkChunkSource> Chunks<'a, S> {
             source,
             last: None,
             read: HashMap::new(),
+            passed: HashMap::new(),
         }
     }
 
@@ -1243,6 +1286,11 @@ impl<'a, S: WalkChunkSource> Chunks<'a, S> {
         };
         self.last = Some(chunk.clone());
         chunk
+    }
+
+    fn passes(&mut self, at: WalkChunkAt) -> Arc<WalkPasses> {
+        let passed = self.passed.entry(at);
+        passed.or_insert_with(|| self.source.passes(at)).clone()
     }
 
     /// The chunk at `at`, read without another hold on it: every hold taken and let go touches a
@@ -1459,13 +1507,13 @@ impl<'a, S: WalkChunkSource> Chunks<'a, S> {
     /// The pieces of the chunk across `edge` of `piece`'s that it meets there. The chunk across
     /// is looked at only where the piece comes to that edge.
     fn across(&mut self, piece: Piece, edge: usize) -> Vec<Piece> {
-        let chunk = self.get(piece.chunk);
-        let runs = &chunk.edges[edge];
-        if !runs.iter().any(|run| run.piece == piece.index) {
+        let passes = self.passes(piece.chunk);
+        if !passes.comes_to(piece.index, edge) {
             return Vec::new();
         }
+        let runs = &passes.edges[edge];
         let other_at = piece.chunk.beside(edge);
-        let other = self.get(other_at);
+        let other = self.passes(other_at);
         let mut across = Vec::new();
         for theirs in &other.edges[edge ^ 1] {
             let meets = runs.iter().any(|run| {

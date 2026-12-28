@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use super::LaidModule;
 use super::automatic::{AutomaticPiece, LaidAutomatic, left_out};
 use super::grounds::{
     AskedGround, FileHeights, FlooredHeights, GoingBodies, LiquidsAfoot, PlayedHeights,
@@ -12,11 +11,12 @@ use super::grounds::{
 };
 use super::group::Flattened;
 use super::laid_scene::AreaModules;
-use super::recheck::covered;
 use super::standing::from_foot;
 use super::stood_things::{own_module, spot};
 use super::storey::{AreaBuilding, AreaClimb, SightWall, open_edges, sight_walls};
+use super::{LaidModule, PropPlacement};
 use crate::core::audio::playback::SfxId;
+use crate::core::content::Content;
 use crate::core::ground::{
     BuildingKey, ClimbLine, Deck, OverGround, StoodOn, UpperFloor, WalkedLiquids,
 };
@@ -686,5 +686,49 @@ impl ScenePart<AreaModules> for LaidFault {
         let works = asking.own::<StoodWork>().iter();
         let works = works.flat_map(|stood| &stood.work.faults);
         ways.chain(climbs).chain(works).cloned().collect()
+    }
+}
+
+/// The ground `module` lies on: none for a module bound to no stretch of it.
+fn covered(content: &Content, module: &LaidModule) -> Option<Rect<Meters>> {
+    let stood = |placed: &PropPlacement| {
+        placed
+            .prop
+            .get(content)
+            .footprint
+            .bounds(placed.at, placed.yaw, placed.scale)
+            .unwrap_or_else(|| spot(placed.at))
+    };
+    match module {
+        LaidModule::Prop(prop) => Some(stood(prop)),
+        LaidModule::Strewn(strewn) => {
+            let mix = &strewn.scatter;
+            let reach = mix
+                .props
+                .iter()
+                .filter_map(|prop| prop.get(content).footprint.reach())
+                .map(|reach| reach.0 * f64::from(mix.size.max))
+                .fold(0.0, f64::max);
+            Some(strewn.bounds().inflate(reach, reach))
+        }
+        LaidModule::Object(object) => Some(match object.standing() {
+            Some(placed) => object.shape.bounds().union(&stood(&placed)),
+            None => object.shape.bounds(),
+        }),
+        LaidModule::Resident(resident) => Some(spot(resident.at)),
+        LaidModule::Spawner(spawner) => spawner.within.bounds(),
+        LaidModule::Population(lives) => lives.within.bounds(),
+        LaidModule::Light(light) => Some(spot(light.at)),
+        LaidModule::Fog(bank) => Some(bank.over.bounds()),
+        LaidModule::Safe(ground) => Some(ground.bounds),
+        LaidModule::Building(building) => Some(building.bounds()),
+        LaidModule::Floor(floor) => Some(Rect::from_points(floor.outline.iter().copied())),
+        LaidModule::Wall(run) => Some(Rect::from_points(run.points.iter().copied())),
+        LaidModule::Way(way) => Some(Rect::from_points(way.points.iter().copied())),
+        LaidModule::Climb(climb) => Some(Rect::from_points([climb.foot, climb.top])),
+        LaidModule::Does(_)
+        | LaidModule::Rounds(_)
+        | LaidModule::Region(_)
+        | LaidModule::Heard(_) => None,
     }
 }

@@ -31,6 +31,7 @@ use super::enclose::{self, Cut, Enclosure};
 use super::kinds::{self, GroupCard, Kind, PlaceCard, ThingCard};
 use super::pour::{Pour, RiverBed, runs_off};
 use super::{building_ground, nodes, reuse, scene_tree, shapes, warps};
+use crate::doc::ModuleKey;
 
 /// How near the pointer a thing lies to be the one a gesture means, in metres.
 const NEAR: f64 = 1.5;
@@ -473,7 +474,7 @@ fn plain_group(card: &GroupCard, kind: &Kind, gesture: &Gesture, cx: &DrawCx) ->
     let count = nodes::modules(&laid).len();
     if let Some(name) = grouped {
         let siblings = nodes::children_in(cx.scene.nodes(), &cx.within.folder).unwrap_or_default();
-        laid = vec![SceneNode::Group(SceneGroup {
+        laid = vec![SceneNode::group(SceneGroup {
             name: Some(nodes::free_name(&name, siblings)),
             children: laid,
         })];
@@ -507,7 +508,9 @@ fn group_at(cx: &DrawCx, at: Pos<Meters>, name: &str) -> Option<String> {
 /// Turns every module under `node` a quarter turn round the point they were moved to lie round.
 fn turn_tree(node: &mut SceneNode) {
     match node {
-        SceneNode::Group(group) => group.children.iter_mut().for_each(turn_tree),
+        SceneNode::Group(group) => {
+            (Arc::make_mut(group).children.iter_mut()).for_each(turn_tree);
+        }
         SceneNode::Module(module) => {
             let module = Arc::make_mut(module);
             module.land(|at| Pos::new(-at.y, at.x));
@@ -543,7 +546,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         let is_ground = |module: &AreaModule| {
             lives(module) && matches!(module, AreaModule::Life(life) if !life.outline.is_empty())
         };
-        if !cx.any(AreaModuleKind::Life, is_ground) {
+        if !cx.scene.has(&ModuleKey::GroundOf(what)) {
             return Err(Refused::because(if gesture.adds {
                 "Nothing to add to"
             } else {
@@ -606,10 +609,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             )));
         }
         if let LifeKind::Npc(npc) = &what
-            && cx.any(AreaModuleKind::Life, |module| {
-                matches!(module, AreaModule::Life(life)
-                    if super::shapes::standing(life).is_some_and(|(lives, _)| lives == *npc))
-            })
+            && cx.scene.has(&ModuleKey::Standing(*npc))
         {
             return Err(Refused::because(format!(
                 "{name} already lives in this area: drag a box for more"
@@ -1080,7 +1080,7 @@ fn floor(floor: FloorId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
                 _ => None,
             })
             .collect();
-        if floors.is_empty() && !cx.any(AreaModuleKind::Floor, laid) {
+        if floors.is_empty() && !cx.scene.has(&ModuleKey::Floor(floor, gesture.storey)) {
             return Err(Refused::because(if gesture.adds {
                 "Nothing to add to"
             } else {
@@ -1330,10 +1330,7 @@ fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let mut lays = Lays::one(DrawnChange::Add(AreaModule::Place(place)), says);
     let name = lays_name(&lays);
     if laying == Laying::Place(PlaceCard::Name)
-        && cx.any(
-            AreaModuleKind::Place,
-            |module| matches!(module, AreaModule::Place(place) if place.name == name),
-        )
+        && name.is_some_and(|name| cx.scene.has(&ModuleKey::Place(name)))
     {
         lays = lays.noting("Another place has this name: both are one place to the game");
     }

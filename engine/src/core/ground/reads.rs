@@ -5,10 +5,11 @@
 use std::sync::Arc;
 
 use super::blocks::{BLOCK_SHIFT, Block, BlockKey};
+use super::grid::Stretch;
 use super::values::{AirWarmth, GroundHeight, Level, LiquidLevel, RainShare, Value};
 use super::{GroundGrid, SAMPLES_PER_METER, TILE_SHIFT, TileKey};
 use crate::core::math::Pos;
-use crate::core::units::{Celsius, GROUND_ORIGIN, Meters};
+use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters};
 
 /// A ground read a point at a time, by the door its reader took: at hand ([`GroundGrid::at_hand`])
 /// or whole ([`GroundGrid::whole`]). Whoever takes one leaves which it is to the one who reads.
@@ -52,7 +53,7 @@ impl<'g, T: Value> GroundReads<'g, T> {
         let column = (((at.x - GROUND_ORIGIN.x) / step).max(0.0) as u32).min(last_column);
         let row = (((at.y - GROUND_ORIGIN.y) / step).max(0.0) as u32).min(last_row);
         let (key, ..) = BlockKey::holding::<T>(level, (column, row), self.ground.blocks_at(level));
-        self.ground.value_in_memory(level, column, row).is_some() || self.block(key).is_some()
+        self.ground.value_in_memory(level, column, row).is_some() || self.block_of(key).is_some()
     }
 
     /// The coarsest level whose values lie no farther apart than `spacing`.
@@ -79,10 +80,84 @@ impl<'g, T: Value> GroundReads<'g, T> {
         self.hold_to_asked(level, column, row);
         let (key, x, y) =
             BlockKey::holding::<T>(level, (column, row), self.ground.blocks_at(level));
-        match self.block(key) {
+        match self.block_of(key) {
             Some(block) => block.at(x, y),
             None => self.value_above(level, column, row),
         }
+    }
+
+    /// The `columns` × `rows` values of `level` from `first`, row by row, which may begin before the
+    /// level does: each the nearest within the level. Read whole, what no file says is made anew from
+    /// the top level down.
+    pub fn block_at(self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
+        if self.at_hand {
+            return self.values_at_hand(Stretch {
+                level,
+                first,
+                columns,
+                rows,
+            });
+        }
+        self.ground.block_at(level, first, columns, rows)
+    }
+
+    /// The values [`GroundReads::block_at`] reads, through the blocks kept at hand: what one reader
+    /// works out of the ground the next finds there.
+    pub fn block_kept(self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
+        if self.at_hand {
+            return self.values_at_hand(Stretch {
+                level,
+                first,
+                columns,
+                rows,
+            });
+        }
+        self.ground.block_kept(level, first, columns, rows)
+    }
+
+    /// The `columns` × `rows` finest values from `first`, row by row, which may begin before the
+    /// grid does: each as [`GroundReads::index`] gives it, the nearest past every edge.
+    pub fn block(self, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
+        if columns == 0 || rows == 0 {
+            return Vec::new();
+        }
+        let (last_column, last_row) = self.ground.last();
+        let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
+        let xs: Vec<u32> = (0..columns)
+            .map(|column| clamp(first.0 + i64::from(column), last_column))
+            .collect();
+        let ys: Vec<u32> = (0..rows)
+            .map(|row| clamp(first.1 + i64::from(row), last_row))
+            .collect();
+        let (from, to) = ((xs[0], ys[0]), (xs[xs.len() - 1], ys[ys.len() - 1]));
+        let read = self.block_at(
+            0,
+            (i64::from(from.0), i64::from(from.1)),
+            to.0 - from.0 + 1,
+            to.1 - from.1 + 1,
+        );
+        let across = (to.0 - from.0 + 1) as usize;
+        let mut values = Vec::with_capacity((columns * rows) as usize);
+        for &y in &ys {
+            let row = (y - from.1) as usize * across;
+            values.extend(xs.iter().map(|&x| read[row + (x - from.0) as usize]));
+        }
+        values
+    }
+
+    pub(super) fn values_at_hand(self, stretch: Stretch) -> Vec<T> {
+        let mut reader = GroundReads::new(self.ground, true).reader();
+        let (last_x, last_y) = self.ground.last_at(stretch.level);
+        let along = |first: i64, count: u32, last: u32| {
+            (0..count).map(move |at| (first + i64::from(at)).clamp(0, i64::from(last)) as u32)
+        };
+        let mut values = Vec::with_capacity(stretch.columns as usize * stretch.rows as usize);
+        for row in along(stretch.first.1, stretch.rows, last_y) {
+            for column in along(stretch.first.0, stretch.columns, last_x) {
+                values.push(reader.value_at(stretch.level, column, row));
+            }
+        }
+        values
     }
 
     /// A reader of values near one another, for many reads at once.
@@ -97,6 +172,47 @@ impl<'g, T: Value> GroundReads<'g, T> {
 }
 
 impl<T: Level> GroundReads<'_, T> {
+    /// The steepest slope between neighbouring samples under each metre cell of the `size` cells
+    /// from `origin`, row by row.
+    pub fn steepest_in(self, origin: CellPos, size: GridSize) -> Vec<Degrees> {
+        let samples = self.block(
+            (
+                i64::from(origin.x.max(0)) * i64::from(SAMPLES_PER_METER),
+                i64::from(origin.y.max(0)) * i64::from(SAMPLES_PER_METER),
+            ),
+            size.width * SAMPLES_PER_METER + 1,
+            size.height * SAMPLES_PER_METER + 1,
+        );
+        let columns = size.width * SAMPLES_PER_METER + 1;
+        let step = 1.0 / f64::from(SAMPLES_PER_METER);
+        let height = |column: u32, row: u32| {
+            f64::from(samples[(row * columns + column) as usize].millimeters()) / 1000.0
+        };
+        size.cells()
+            .map(|cell| {
+                let (column, row) = (
+                    cell.x as u32 * SAMPLES_PER_METER,
+                    cell.y as u32 * SAMPLES_PER_METER,
+                );
+                let mut steepest = 0.0f64;
+                for dy in 0..=SAMPLES_PER_METER {
+                    for dx in 0..=SAMPLES_PER_METER {
+                        let here = height(column + dx, row + dy);
+                        if dx < SAMPLES_PER_METER {
+                            let rise = (height(column + dx + 1, row + dy) - here).abs();
+                            steepest = steepest.max(rise / step);
+                        }
+                        if dy < SAMPLES_PER_METER {
+                            let rise = (height(column + dx, row + dy + 1) - here).abs();
+                            steepest = steepest.max(rise / step);
+                        }
+                    }
+                }
+                Degrees(steepest.atan().to_degrees() as f32)
+            })
+            .collect()
+    }
+
     /// Sample `(column, row)`, the nearest past the edge.
     pub fn sample(self, column: u32, row: u32) -> Meters {
         millimeters(self.index(column, row))
@@ -169,7 +285,7 @@ impl<T: Level> GroundReads<'_, T> {
         {
             return f64::INFINITY;
         }
-        let (lowest, highest) = match self.block(key) {
+        let (lowest, highest) = match self.block_of(key) {
             Some(block) => block.extremes_around(),
             None => self.bounds_above(key),
         };
@@ -208,6 +324,34 @@ impl<T: Level> GroundReads<'_, T> {
 }
 
 impl GroundReads<'_, LiquidLevel> {
+    /// How deep the liquid stands over `ground` at the middle of each metre cell of the `size`
+    /// cells from `origin`, row by row, as [`GroundReads::depth_at`] tells it there: each middle
+    /// lies on a sample.
+    pub fn depths_in(
+        self,
+        ground: HeightReads<'_>,
+        origin: CellPos,
+        size: GridSize,
+    ) -> Vec<Meters> {
+        let sample = |at: i32| {
+            i64::from(at.max(0)) * i64::from(SAMPLES_PER_METER) + i64::from(SAMPLES_PER_METER / 2)
+        };
+        let first = (sample(origin.x), sample(origin.y));
+        let span = |cells: u32| cells.saturating_sub(1) * SAMPLES_PER_METER + 1;
+        let (columns, rows) = (span(size.width), span(size.height));
+        let liquid = self.block(first, columns, rows);
+        let heights = ground.block(first, columns, rows);
+        size.cells()
+            .map(|cell| {
+                let at = (cell.y as u32 * SAMPLES_PER_METER * columns
+                    + cell.x as u32 * SAMPLES_PER_METER) as usize;
+                let depth =
+                    i64::from(liquid[at].millimeters()) - i64::from(heights[at].millimeters());
+                Meters(depth.max(0) as f64 / 1000.0)
+            })
+            .collect()
+    }
+
     /// How deep the liquid stands over `ground` at `at`: nothing where the ground is dry.
     pub fn depth_at(self, ground: HeightReads<'_>, at: Pos<Meters>) -> Meters {
         Meters((self.height_at(at).0 - ground.height_at(at).0).max(0.0))
@@ -234,6 +378,27 @@ impl GroundReads<'_, LiquidLevel> {
 }
 
 impl GroundReads<'_, u8> {
+    /// The index named on most of each metre cell of the `size` cells from `origin`, row by row;
+    /// of equals, the first.
+    pub fn dominant_in(self, origin: CellPos, size: GridSize) -> Vec<u8> {
+        let columns = size.width * SAMPLES_PER_METER;
+        let pixels = self.block(
+            (
+                i64::from(origin.x.max(0)) * i64::from(SAMPLES_PER_METER),
+                i64::from(origin.y.max(0)) * i64::from(SAMPLES_PER_METER),
+            ),
+            columns,
+            size.height * SAMPLES_PER_METER,
+        );
+        size.cells()
+            .map(|cell| {
+                super::dominant_of(cell, |column, row| {
+                    pixels[(row * columns + column) as usize]
+                })
+            })
+            .collect()
+    }
+
     /// The index at the half metre under `at`.
     pub fn at(self, at: Pos<Meters>) -> u8 {
         let (column, row) = self.ground.pixel_at(at);
@@ -316,7 +481,7 @@ impl<T: Value> GroundReader<'_, T> {
     /// The block at `key`: none where a ground read at hand hasn't got it.
     fn block(&mut self, key: BlockKey) -> Option<&Block<T>> {
         if self.held.as_ref().is_none_or(|(held, _)| *held != key) {
-            self.held = self.ground.block(key).map(|block| (key, block));
+            self.held = self.ground.block_of(key).map(|block| (key, block));
         }
         self.held.as_ref().map(|(_, block)| &**block)
     }
@@ -416,7 +581,7 @@ impl<T: Value> GroundReads<'_, T> {
 
     /// The block at `key` as a read has it: worked out where it isn't in memory, but by a read at
     /// hand, which notes it as missed instead and has none.
-    fn block(self, key: BlockKey) -> Option<Arc<Block<T>>> {
+    fn block_of(self, key: BlockKey) -> Option<Arc<Block<T>>> {
         if !self.at_hand {
             return Some(self.ground.block_of(key));
         }

@@ -1,34 +1,40 @@
 use std::sync::{Arc, Mutex};
 
 use super::broken::JudgedArea;
-use super::enlivened::ByOrigin;
 use super::grounds::AreaGiven;
+use super::group::PlacedModules;
 use super::kinds::KINDS;
 use super::laid_scene::AreaModules;
+use super::played::GroundStands;
 use super::regions::StoodRegions;
-use super::shaped::{Ground, read_side_by_side};
-use super::standing::{Area, Areas, SceneToStand, Stood};
+use super::shaped::read_side_by_side;
+use super::standing::{Area, Areas, SceneToStand, StoodFrom};
 use super::stood_things::StoodModule;
 use super::{PlacedModule, laid};
 use crate::core::content::Content;
-use crate::core::parts::PartSet;
+use crate::core::parts::{PartSet, PartsChange};
 use crate::core::work::OffFrame;
-use crate::systems::build::LaidFault;
 use crate::systems::movement::Bodies;
 
-/// The area `scene` makes on `ground`: where it walks, flies, is safe and sounds, what stands and
-/// shines on it, `was` its parts as it stood before, and what breaks its rules where it is `judged`.
+/// The area `scene` makes on the ground it `shapes`: where it walks, flies, is safe and sounds, what
+/// stands and shines on it, `was` its parts as it stood before, held to its rules where it is `judged`.
 pub(super) fn build_area(
     content: &Content,
-    ground: &Ground,
+    shapes: GroundStands,
     bodies: Bodies,
     scene: SceneToStand,
     (was, judged): (Option<&PartSet<AreaModules>>, Option<JudgedArea>),
     off: &OffFrame,
-) -> Stood {
-    let SceneToStand { modules, edits } = scene;
-    // What is said under the modules laid is worked out side by side before they read it.
-    let lies = laid::places(modules.iter().map(|placed| &placed.module));
+) -> Area {
+    let SceneToStand {
+        modules,
+        edits,
+        from,
+        ..
+    } = scene;
+    let ground = shapes.played();
+    // What is said under the modules that came is worked out side by side before they read it.
+    let lies = laid::places(edits.stand.iter().map(|(_, _, laid)| &laid.module));
     read_side_by_side(&[
         &|| ground.heights.read_said_at(lies.iter().copied()),
         &|| ground.liquid.read_said_at(lies.iter().copied()),
@@ -41,29 +47,46 @@ pub(super) fn build_area(
     };
     let given = Arc::new(AreaGiven {
         ground: ground.clone(),
+        shapes: shapes.clone(),
         hashes: content.shared_built(),
         bodies,
         judged,
     });
     let parts = stands_as(&KINDS, was, edits, (&kept, given), off);
-    let stands = parts.every::<StoodModule>();
-    let faults = stands.iter().enumerate();
-    let faults = faults.filter_map(|(index, (_, stood))| Some((index, stood.fault.clone()?)));
-    let faults: Vec<(usize, LaidFault)> = faults.collect();
-    let placed: Arc<[PlacedModule]> = (modules.into_iter().zip(stands))
-        .map(|(laid, (_, stood))| PlacedModule {
-            laid: stood.module.clone(),
-            ..laid
-        })
-        .collect();
-    let area = Area {
+    let stands = |placed: PlacedModule| {
+        let stood = parts.brought::<StoodModule>(placed.key).first();
+        PlacedModule {
+            laid: (stood.expect("every module stands").module).clone(),
+            ..placed
+        }
+    };
+    let (placed, put) = match from {
+        Some(StoodFrom { laid, was, area }) => {
+            let (mut placed, mut put) = laid.in_place_of(was, &area.placed, stands);
+            let change = PartsChange::between(Some(&area.parts), &parts);
+            for (key, stood) in change.came::<StoodModule>() {
+                let place = laid.index_of(key.node).expect("a module that stands");
+                if !Arc::ptr_eq(&placed[place].laid, &stood.module) {
+                    placed.modules[place].laid = stood.module.clone();
+                    put += 1;
+                }
+            }
+            (placed, put)
+        }
+        None => {
+            let put = modules.len();
+            let PlacedModules { modules, paths } = modules;
+            let modules = modules.into_iter().map(stands).collect();
+            (PlacedModules { modules, paths }, put)
+        }
+    };
+    Area {
         size: ground.size.meters(),
         max_slope: ground.steepest_walk,
         bodies,
         terrains: ground.terrains.clone(),
         liquids: ground.liquids.clone(),
         heights: ground.heights.clone(),
-        under: ground.under.clone(),
         paint: ground.paint.clone(),
         made_terrains: ground.made_terrains.clone(),
         liquid: ground.liquid.clone(),
@@ -73,7 +96,7 @@ pub(super) fn build_area(
         light: ground.light.clone(),
         weather: ground.weather.clone(),
         air: ground.air,
-        regions: parts.field::<StoodRegions>().regions.clone(),
+        regions: parts.field::<StoodRegions>().tree().clone(),
         underfoot: (ground.terrains.iter())
             .map(|terrain| terrain.get(content).footstep)
             .collect(),
@@ -86,11 +109,11 @@ pub(super) fn build_area(
             let liquid = liquid.get(content);
             !liquid.gives.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
         }),
-        by_origin: ByOrigin::of(&placed),
         placed,
+        put,
         grown_missed: Mutex::default(),
         walks_missed: Mutex::default(),
+        shapes,
         parts,
-    };
-    Stood { area, faults }
+    }
 }

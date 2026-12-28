@@ -506,6 +506,22 @@ fn a_text_is_answered_by_its_own_answers_alone_however_late_they_come() {
     assert_eq!(page_in_front(&editor), Some(of_table("damage_types")));
 }
 
+/// What a search parses of a scene to read it goes once it is read, so the versions of a scene that
+/// can be undone to hold no more than their files.
+#[test]
+fn a_scene_read_for_a_search_is_not_kept_as_parsed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open(&scratch);
+    let scene = scene_file(&support::area());
+    let project = editor.project.as_mut().expect("a game");
+    let text = project.files.text(&scene).expect("a scene");
+    let edited = format!("{text}\n").into_bytes();
+    project.files.insert(scene.clone(), edited.into());
+    search::read_now(&mut editor);
+    let project = editor.project.as_ref().expect("a game");
+    assert!(!project.files.json_at_hand(&project.work, &scene));
+}
+
 #[test]
 fn a_default_file_is_no_answer() {
     let scratch = tempfile::tempdir().expect("scratch");

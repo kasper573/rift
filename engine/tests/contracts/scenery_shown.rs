@@ -192,7 +192,7 @@ impl HandedOver {
             let draw = world.get(stood.terrain).expect("the ground's draw");
             ground.tell(clipmap, &looks(world, draw), &mut told);
         }
-        told.extend(scenery::told(world, stood));
+        told.extend(scenery::told(world, stood, testkit::off()));
         told.push(entity(world, stood.root));
         told.push(entity(world, camera));
         let mut counted = BTreeMap::new();

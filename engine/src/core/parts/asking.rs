@@ -3,13 +3,14 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use super::change::{KeyedParts, differing_parts, places_apart};
+use super::change::{KeyedParts, PartsSince, differing_parts, parts_since, places_apart};
 use super::index::{AskedThing, Asks, Mark};
 use super::kinds::{Field, Setting, Stands};
 use super::set::{Changing, LazyParts, PartsOf};
+use super::sums::{PartSums, Summed, told};
 use super::{
-    KindOf, LazyPart, PartKey, PartScene, PlacesAsked, ReadByPlace, SceneField, SceneList,
-    ScenePart, SceneSetting, meet,
+    KindOf, LazyPart, PartKey, PartName, PartScene, PlacesAsked, ReadByPlace, SceneField,
+    SceneList, ScenePart, SceneSetting, meet,
 };
 use crate::core::content::{Content, ContentRecord};
 use crate::core::math::{Rect, Size};
@@ -63,6 +64,14 @@ impl<'a, S: PartScene, K: KindOf<S>> Asking<'a, S, K> {
         let near = self.before::<P>().parts::<P>().near(within);
         self.found.fetch_add(near.len(), Ordering::Relaxed);
         near
+    }
+
+    /// Every part of an earlier kind that goes by `name`, in the scene's order.
+    pub fn named<P: ScenePart<S>>(&self, name: PartName) -> Vec<(PartKey<S::Key>, &'a P)> {
+        self.note(|asks| _ = asks.things.insert(AskedThing::Named(P::TURN, name)));
+        let named = self.before::<P>().parts::<P>().named(name);
+        self.found.fetch_add(named.len(), Ordering::Relaxed);
+        named
     }
 
     /// A field laid before, to be read within what it was asked for alone.
@@ -175,6 +184,8 @@ pub struct Laying<'a, S: PartScene, K> {
     changed: OnceLock<Vec<Rect<Meters>>>,
     /// The kinds it read, by their turns, and how many of their parts it was handed.
     read: Mutex<Vec<usize>>,
+    /// What the parts of each kind made so far tell of the whole scene.
+    sums: &'a [PartSums],
     found: AtomicUsize,
     lays: PhantomData<fn() -> K>,
 }
@@ -222,6 +233,11 @@ impl<'a, S: PartScene, K: KindOf<S>> Laying<'a, S, K> {
         self.noted::<T>().setting::<T>()
     }
 
+    /// Each value the parts so far tell of the whole scene, once and in order.
+    pub fn summed<T: Summed>(&self) -> impl Iterator<Item = &'a T> + use<'a, T, S, K> {
+        told(self.sums).into_iter()
+    }
+
     /// What the scene is given to stand on. Nobody can tell what of it an edit changed, so no part may
     /// ask for it: a field or a setting that holds some of it tells where that is otherwise.
     pub fn given(&self) -> &'a S::Given {
@@ -234,6 +250,7 @@ impl<'a, S: PartScene, K: KindOf<S>> Laying<'a, S, K> {
             content,
             off: changing.off,
             marks: &changing.marks,
+            sums: &changing.sums,
             changed: OnceLock::new(),
             read: Mutex::default(),
             found: AtomicUsize::new(0),
@@ -274,6 +291,12 @@ impl<S: PartScene, P> Clone for HeldParts<S, P> {
             parts: self.parts.clone(),
             asked: self.asked.clone(),
         }
+    }
+}
+
+impl<S: PartScene, P> Default for HeldParts<S, P> {
+    fn default() -> HeldParts<S, P> {
+        HeldParts::of(PartsOf::default())
     }
 }
 
@@ -318,11 +341,34 @@ impl<S: PartScene, P: ScenePart<S>> HeldParts<S, P> {
         self.parts.near(within)
     }
 
-    /// The ground each of the parts covers.
-    pub fn places(&self) -> impl Iterator<Item = Rect<Meters>> {
-        let held = self.parts.held.values();
-        let parts = held.flat_map(|brought| brought.parts.iter());
-        parts.filter_map(ScenePart::covers)
+    /// What leads from the parts of `was` to these: from none where there is none.
+    pub fn since<'p>(&'p self, was: Option<&'p HeldParts<S, P>>) -> PartsSince<'p, S, P> {
+        parts_since(was.map(|was| &was.parts), &self.parts)
+    }
+
+    /// What one node brings of the kind.
+    pub fn brought(&self, node: S::Key) -> &[P] {
+        let brought = self.parts.brought(node);
+        debug_assert!(
+            (brought.iter().filter_map(P::covers)).all(|lies| self.asked.meet(lies)),
+            "what {node:?} brings lies where nobody asked"
+        );
+        brought
+    }
+
+    /// How many nodes bring any of the kind.
+    pub fn many(&self) -> usize {
+        debug_assert!(
+            self.asked.are_nobodys(),
+            "no place tells how many there are"
+        );
+        self.parts.held.len()
+    }
+
+    /// Every part, in the scene's order.
+    pub fn every(&self) -> Vec<(PartKey<S::Key>, &P)> {
+        debug_assert!(self.asked.are_nobodys(), "no place tells of all of them");
+        self.parts.every()
     }
 }
 

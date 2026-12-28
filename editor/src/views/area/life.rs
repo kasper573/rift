@@ -1140,7 +1140,7 @@ pub(crate) fn preview_places(
                 Spawns::Resource { .. } => on.walk(),
             };
             let at = ground.random_point_within(&mut rng, stocked.ground.bounds, |at| {
-                population.suits(on, &stocked.ground, at)
+                population.suits(&on, &stocked.ground, at)
             })?;
             Some(PreviewPlace { what, at })
         })

@@ -11,6 +11,7 @@ use bevy::asset::io::file::FileAssetReader;
 use bevy::asset::io::{
     AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceId, PathStream, Reader,
 };
+use bevy::ecs::system::RunSystemOnce;
 use bevy::gltf::GltfPlugin;
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::prelude::*;
@@ -25,7 +26,7 @@ use engine::core::geometry::Capsule;
 use engine::core::ground::{
     GroundHeight, GroundSize, Heightfield, LiquidSurface, Relief, SAMPLES_PER_METER,
 };
-use engine::core::math::{Pos, Rect};
+use engine::core::math::{Pos, Rect, Rgb};
 use engine::core::render::camera::{WorldCamera, ground_hit};
 use engine::core::render::transition::WorldViewSystems;
 use engine::core::render::world::body::{Body, BodyPlugin};
@@ -33,6 +34,7 @@ use engine::core::render::world::gpu::clearing::{BodySpan, Clearing, FollowedBod
 use engine::core::render::world::gpu::cull::PropCullPlugin;
 use engine::core::render::world::layers::JointLayersPlugin;
 use engine::core::render::world::material::WorldMaterial;
+use engine::core::render::world::paint::{BAKING_PAINTS, Paint, PaintLayer, Painter};
 use engine::core::render::world::shine::{HeldPiece, Holds};
 use engine::core::render::{
     Animator, CameraPreferences, CameraRig, GroundHeights, Orbit, RenderOrigin, Shot, capsule_hit,
@@ -45,6 +47,7 @@ use engine::core::units::{
 };
 use engine::core::vfx::standing::StandingVfx;
 use engine::core::vfx::{VfxDef, VfxId};
+use engine::core::work::{self, Work, WorkUnderWay};
 use engine::systems::actor::Hitbox;
 use engine::systems::actor::held::{HandsAtWork, Held, ToolInHand};
 use engine::systems::actor::render::{self, Puppet, RenderActor};
@@ -867,6 +870,58 @@ fn a_body_wears_the_paint_its_pieces_bake_from_the_games_images() {
     };
     testkit::until(&mut app, |app| worn(app));
     assert!(worn(&app), "the body's texture is painted in its cloth");
+}
+
+/// However many paints are asked for at once, no more are baked than threads can bake until those
+/// baked are taken in, so what waits to be uploaded stays few; and every one is baked in the end.
+#[test]
+fn paints_are_baked_no_faster_than_they_are_taken_in() {
+    let game = Game::new()
+        .area("field", &Map::open(5, 5), json!([]))
+        .hero("field", 2.0, 2.0)
+        .asset("pieces/base.png", png(4, 4))
+        .asset("pieces/mask.png", testkit::plain_png(4, 4, [255; 4]));
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let (mut app, _) = viewer(game, folder.path());
+    app.insert_resource(testkit::look());
+    let (at_once, waiting) = (work::threads(), 8);
+    let paints: Vec<Paint> = (0..at_once + waiting)
+        .map(|shade| Paint {
+            base: "pieces/base.png".to_owned(),
+            layers: vec![PaintLayer {
+                mask: "pieces/mask.png".to_owned(),
+                colour: Rgb([shade as u8, 0, 0]),
+                metal: false,
+            }],
+        })
+        .collect();
+    let painted = |app: &mut App| {
+        let asked = paints.clone();
+        let count = move |mut painter: Painter| {
+            let textures = asked.iter().map(|paint| painter.texture(paint));
+            textures.flatten().count()
+        };
+        app.world_mut().run_system_once(count).expect("painted")
+    };
+    let unbaked = |app: &mut App| {
+        app.world_mut().run_schedule(Last);
+        let under_way = &app.world().resource::<WorkUnderWay>().0;
+        let mut baking = under_way
+            .iter()
+            .filter(|working| std::ptr::eq(working.kind, &BAKING_PAINTS));
+        baking.next().map_or(0, |working| working.count as usize)
+    };
+
+    assert_eq!(painted(&mut app), 0, "none is baked as it is asked for");
+    while unbaked(&mut app) > waiting {
+        std::thread::yield_now();
+    }
+    let work = app.world().resource::<Work>().clone();
+    for _ in 0..waiting {
+        work.spawn(&BAKING_PAINTS, async {}).wait();
+    }
+    assert_eq!(unbaked(&mut app), waiting, "the rest wait to be taken in");
+    testkit::until(&mut app, |app| painted(app) == paints.len());
 }
 
 #[test]

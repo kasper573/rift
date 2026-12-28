@@ -80,7 +80,7 @@ fn check_fields(files: &[&(String, PathBuf)], out: &mut Vec<String>) {
     let fields: BTreeSet<String> = fields.map(|(_, field)| field).collect();
     for (told, file) in files {
         for (line, field) in visited(file, Implemented::of(&["ReadByPlace"])).types {
-            if fields.contains(&field) && !FIELDS_TOLD_BY_HAND.contains(&field.as_str()) {
+            if fields.contains(&field) {
                 out.push(format!(
                     "{told}:{line}: `impl ReadByPlace for {field}` — a field tells of a change by all it holds: declare it with `read_by_place!`, and tell by hand only of a thing that fields are made of"
                 ));
@@ -119,7 +119,6 @@ const KINDS: &[&str] = &[
 /// same could hold: what it passes over follows from what it compares, or is told by itself.
 const TOLD_BY_HAND: &[&str] = &[
     "Breach",
-    "Flattened",
     "GrownStand",
     "LaidFog",
     "SharedTop",
@@ -128,12 +127,9 @@ const TOLD_BY_HAND: &[&str] = &[
     "Upward",
 ];
 
-/// The fields that tell by hand, of more ground than what is otherwise in them lies on.
-const FIELDS_TOLD_BY_HAND: &[&str] = &["StoodRegions", "StoodWarps"];
-
 /// Those that work something out of what they hold themselves once it is asked for, with what they keep it
 /// in: it comes to the same whenever that is.
-const WORKS_OUT: &[(&str, &str)] = &[("Flattened", "OnceLock"), ("LaidFog", "Mutex")];
+const WORKS_OUT: &[(&str, &str)] = &[("LaidFog", "Mutex")];
 
 /// What nobody can tell the changes of from a copy of it.
 const WHOLE: &[&str] = &["Content", "Area"];

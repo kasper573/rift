@@ -55,7 +55,7 @@ impl<'a> SceneryParts<'a> {
             terrains,
             liquids,
             heights,
-            under: _,
+            shapes: _,
             paint,
             made_terrains,
             liquid,
@@ -70,9 +70,9 @@ impl<'a> SceneryParts<'a> {
             wading: _,
             liquids_act: _,
             placed: _,
-            by_origin: _,
             grown_missed: _,
             walks_missed: _,
+            put: _,
             parts: _,
         } = area;
         SceneryParts {

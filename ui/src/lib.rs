@@ -28,6 +28,7 @@ pub mod ink;
 pub mod input;
 pub mod keys;
 pub mod legend;
+pub mod letters;
 pub mod link;
 pub mod list_row;
 pub mod menu;

@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use super::automatic::SKIP_REACH;
-use super::grown::{GrownSkips, GrownUpon};
+use super::grounds::PlayedPaint;
+use super::grown::GrownSkips;
 use super::laid_scene::AreaModules;
 use super::laid_things::{ClimbLaid, StoodDeck, WayLaid};
 use super::prop::{Footprint, Wades, outlines_meet};
@@ -123,7 +124,7 @@ impl StrewClearing {
 
 impl SceneField<AreaModules> for StrewClearing {
     fn after(before: Option<&StrewClearing>, laying: &Laying<AreaModules, Self>) -> StrewClearing {
-        let (upon, stands) = (laying.field::<GrownUpon>(), laying.setting::<Stands>());
+        let (painted, stands) = (laying.field::<PlayedPaint>(), laying.setting::<Stands>());
         let skips = laying.setting::<GrownSkips>();
         let reach = SKIP_REACH.0 + stands.reach().0;
         let decided_by = |skip: &Pos<Meters>| {
@@ -139,7 +140,7 @@ impl SceneField<AreaModules> for StrewClearing {
             left_out: stays.map_or_else(ByPlace::default, |before| before.left_out.clone()),
         };
         if stays.is_none() {
-            let left_out = upon.places_left_out((stands, skips), &clearing, laying.off());
+            let left_out = painted.places_left_out((stands, skips), &clearing, laying.off());
             let left_out = left_out.into_iter().map(|at| (GrownAt::of(at), ()));
             clearing.left_out = left_out.collect();
         }

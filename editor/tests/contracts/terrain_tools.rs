@@ -238,7 +238,9 @@ fn strokes_past_the_limit_of_ground_as_wide_as_a_world_each_land() {
 fn draw_round(heights: &Heightfield, at: Pos<Meters>) {
     for level in 0..=heights.top() {
         let along = |at: f64| (at / TileKey::spacing(level).0) as i64 - 256;
-        heights.block_kept(level, (along(at.x), along(at.y)), 512, 512);
+        heights
+            .whole(testkit::off())
+            .block_kept(level, (along(at.x), along(at.y)), 512, 512);
     }
 }
 

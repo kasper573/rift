@@ -3,11 +3,13 @@ use std::collections::HashMap;
 use bevy::ecs::world::World;
 use bevy::math::Vec3;
 use editor::app::Editor;
+use editor::moves::{self, PathMove};
 use editor::shown::{ShownList, ShownListRow};
 use editor::tabs::{EditorPage, TabsClosed};
 use editor::views::area::area_places::AreaWarp;
 use editor::views::area::area_told;
 use editor::views::area::automatic::{self, Worked};
+use editor::views::area::catalogue;
 use editor::views::area::draw::{CardSet, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::nodes::SceneTree;
@@ -16,12 +18,14 @@ use editor::views::area::scene_tree;
 use editor::views::area::show::ShowTick;
 use editor::views::area::warps::LeadsTo;
 use editor::views::area::{AreaAction, nodes, run_action, select, view_key};
-use engine::core::content::ContentFile;
+use editor::views::sound::SourcePick;
+use engine::core::content::{ContentFile, fields_file};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Meters, Storey, StoreyPos};
 use engine::core::work::WorkStep;
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::climbs::Goer;
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::{AreaDef, AreaModule};
@@ -273,6 +277,185 @@ fn the_door_back_lays_a_doors_missing_end_again_beside_where_it_arrives() {
     );
 }
 
+/// A game opened with something wrong goes on without the files that don't load, and numbers its
+/// things otherwise than its files do for as long as that is wrong.
+#[test]
+fn a_way_back_is_marked_as_the_games_warps_are_beside_a_file_that_doesnt_load() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let hall = path("area", "hall");
+    let game = Game::new()
+        .area(support::AREA, &Map::open(16, 16), json!([]))
+        .area("hall", &Map::open(16, 16), json!([]))
+        .hero(support::AREA, 1.0, 1.0)
+        .engine_rows()
+        .whole()
+        .prop("anvil", json!([]))
+        .prop("arch", json!([]))
+        .prop("barrel", json!([]));
+    let mut editor = support::open(game, &scratch);
+    let warp = Armed::Ready(ReadyCard::Warp);
+    let leads = |set: &mut CardSet| {
+        set.warp.leads_to = Some(LeadsTo::Area(path("area", "hall")));
+        set.warp.marked_by = Some(path("prop", "barrel"));
+    };
+    let here = Gesture::click(DrawShape::Spot, Pos::new(8.0, 8.0));
+    assert!(support::lay(&mut editor, &area(), &warp, leads, &here));
+    let alone = nodes::change_scene(&mut editor, &area(), |scene| {
+        let place = nodes::modules(scene.nodes()).into_iter();
+        let mut place = place.filter(|placed| matches!(placed.module, AreaModule::Place(_)));
+        let place = place.next().expect("the warp's place").module;
+        SceneTree::new(scene).append(vec![SceneNode::module(place)]);
+        Some("A warp in no group".to_owned())
+    });
+    assert!(alone, "{}", support::told(&editor));
+    nodes::change_scene(&mut editor, &hall, |scene| {
+        SceneTree::new(scene).remove(&["/0".to_owned()]);
+        Some("Take the far end away".to_owned())
+    });
+    support::settled(&mut editor);
+
+    support::close(&mut editor);
+    let anvil = scratch
+        .path()
+        .join("game")
+        .join(fields_file(&path("prop", "anvil")));
+    let stated = std::fs::read(&anvil).expect("the anvil");
+    let mut stated: Value = serde_json::from_slice(&stated).expect("its fields");
+    let fields = stated.as_object_mut().expect("fields");
+    fields.insert("no_such_field".to_owned(), json!(true));
+    std::fs::write(&anvil, stated.to_string()).expect("written");
+    let mut editor = support::reopen(&scratch);
+    assert!(!editor.project.as_ref().expect("a project").loads());
+    let content = editor.loaded().expect("the rest of the game");
+    let anvil = content.by_path::<PropDef>(&path("prop", "anvil"));
+    assert!(anvil.is_none(), "the game goes on without the anvil");
+    let snapshot = support::shown(&mut editor, &area());
+    run_action(
+        &mut editor,
+        &snapshot,
+        AreaAction::ReturnWarp("/1".to_owned()),
+    );
+    editor.finish_busy();
+
+    let reader = editor.reader().expect("a reader");
+    let modules = nodes::modules(&support::scene(&editor, &hall));
+    let mark = modules.iter().find_map(|placed| match &placed.module {
+        AreaModule::Thing(thing) => Some(reader.path_of(thing.prop?)?.to_owned()),
+        _ => None,
+    });
+    let said = support::told(&editor);
+    assert_eq!(mark, Some(path("prop", "barrel")), "{said}");
+}
+
+/// The cards at hand, the group whose kinds are shown and what a warp's card names are of files,
+/// and go where those go.
+#[test]
+fn the_cards_at_hand_go_with_the_files_they_are_of() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game()
+        .prop("barrel", json!([]))
+        .prop("arch", json!([]))
+        .group("pew", json!([{ "type": "thing", "prop": path("prop", "barrel"), "at": { "x": 0.5, "y": 0.5 } }]));
+    let mut editor = support::open(game, &scratch);
+    editor.open_path(&area());
+    let barrel = Armed::File(path("prop", "barrel"));
+    editor.views.area.ensure_view(&area());
+    catalogue::used(&mut editor, barrel.clone());
+    catalogue::arm(&mut editor, &view_key(&area()), barrel.clone());
+    let slot = catalogue::hotbar(&editor).slot_of(&barrel).expect("a slot");
+    catalogue::keep(&mut editor, slot);
+    let view = editor.views.area.ensure_view(&area());
+    view.catalogue.opened = Some((Armed::File(path("group", "pew")), "pew".to_owned()));
+    view.drawing.set.warp.marked_by = Some(path("prop", "arch"));
+
+    let kept = |file: &str| format!("kept/{file}");
+    let of = [("prop", "barrel"), ("prop", "arch"), ("group", "pew")];
+    let moved = of.map(|(table, name)| path(table, name));
+    let moves = moved.clone().map(|file| PathMove::new(&file, kept(&file)));
+    moves::apply(&mut editor, &moves, "Keep them".to_owned()).expect("moved");
+    support::settled(&mut editor);
+    let at_hand = |editor: &Editor| {
+        let view = editor.views.area.view(&view_key(&area()));
+        let opened = view.catalogue.opened.as_ref().map(|(card, _)| card.clone());
+        (
+            [
+                catalogue::hotbar(editor).slot(slot).cloned(),
+                view.drawing.armed().cloned(),
+                opened,
+            ],
+            view.drawing.set.warp.marked_by.clone(),
+        )
+    };
+    let cards = |[barrel, arch, pew]: [String; 3]| {
+        let [barrel, pew] = [barrel, pew].map(|file| Some(Armed::File(file)));
+        ([barrel.clone(), barrel, pew], Some(arch))
+    };
+    assert_eq!(
+        at_hand(&editor),
+        cards(moved.clone().map(|file| kept(&file)))
+    );
+
+    editor.undo();
+    support::settled(&mut editor);
+    assert_eq!(at_hand(&editor), cards(moved), "and back with them");
+}
+
+/// What *Listen* plays is of the scene as it is now, and so is what a click on a sound's name picks.
+#[test]
+fn listening_follows_the_scene_with_the_camera_still() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let whole = testkit::box_border([0.0, 0.0, 16.0, 16.0]);
+    let clip = |name: &str| format!("audio/{name}.wav");
+    let scene = json!([
+        { "type": "thing", "name": "Yard", "at": { "x": 1.5, "y": 1.5 }, "use": {} },
+        { "type": "place", "name": "Mill", "outlines": [whole], "sounds": [{ "sound": clip("wind") }] },
+    ]);
+    let game = support::game()
+        .asset(&clip("wind"), testkit::wav())
+        .asset(&clip("bell"), testkit::wav())
+        .area(support::AREA, &Map::open(16, 16), scene);
+    let mut editor = support::open(game, &scratch);
+    editor.views.area.ensure_view(&area()).listens = true;
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let hears = |editor: &mut Editor, frames: &mut Frames, name: &str| {
+        support::come(&editor.work.clone(), name, || {
+            support::area_frames(frames, editor, &area(), Vec::new());
+            let listening = editor.views.sound.listening.as_ref()?;
+            let zone = listening.heard.first()?;
+            let clip = zone.zone.layers.first()?.src.as_str();
+            clip.contains(name).then_some(())
+        });
+    };
+    hears(&mut editor, &mut frames, "wind");
+    let listening = editor.views.sound.listening.as_mut();
+    listening.expect("what is heard").solo = Some((0, 0));
+
+    let bell = json!({ "type": "place", "name": "Mill", "outlines": [whole], "sounds": [{ "sound": clip("bell") }] });
+    let reader = editor.reader().expect("a reader");
+    let bell: AreaModule = reader.from_json(&bell).expect("a place");
+    let changed = nodes::change_scene(&mut editor, &area(), |scene| {
+        *scene.module_mut("/1")? = bell;
+        SceneTree::new(scene).remove(&["/0".to_owned()]);
+        Some("Ring a bell".to_owned())
+    });
+    assert!(changed, "{}", support::told(&editor));
+    support::settled(&mut editor);
+    hears(&mut editor, &mut frames, "bell");
+    let listening = editor
+        .views
+        .sound
+        .listening
+        .as_ref()
+        .expect("what is heard");
+    assert_eq!(listening.solo, Some((0, 0)), "it plays alone still");
+    let Some(SourcePick::Node(node)) = &listening.heard[0].source.pick else {
+        panic!("a place makes the sound");
+    };
+    let project = editor.project.as_ref().expect("a project");
+    let version = project.files.scene_version(&area()).expect("a scene");
+    assert_eq!(node.place(project, version).as_deref(), Ok("/0"));
+}
+
 #[test]
 fn a_module_on_ground_nothing_reaches_moves_where_its_problem_suggests() {
     let scratch = tempfile::tempdir().expect("scratch");
@@ -351,7 +534,7 @@ fn what_the_engine_worked_out_is_left_out_where_it_stands() {
     for left in [5, 4] {
         let (at, worked) = lamps(&mut editor)[0].clone();
         let snapshot = support::shown(&mut editor, &area());
-        assert!(automatic::leave_out(&mut editor, &snapshot, &worked));
+        automatic::leave_out(&mut editor, &snapshot, &worked);
         let standing: Vec<Pos<Meters>> = lamps(&mut editor).into_iter().map(|(at, _)| at).collect();
         assert!(
             !standing.contains(&at) && standing.len() == left,

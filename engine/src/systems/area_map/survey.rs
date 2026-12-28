@@ -21,9 +21,9 @@ use super::drawn::MapTileKey;
 use super::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile, Pixels};
 use crate::core::content::{Content, ContentProblem, FileHashes};
 use crate::core::ground::{
-    ClumpField, GROUND_BLOCK_AGES, GroundGrid, GroundSize, GroundValue as Value, Heightfield,
-    LaidGround, Level, LiquidMap, LiquidSurface, MadeTerrains, PaintMap, SAMPLES_PER_METER,
-    TileKey, WarmthMap,
+    ClumpField, GROUND_BLOCK_AGES, GroundGrid, GroundReads, GroundSize, GroundValue as Value,
+    Heightfield, LaidGround, Level, LiquidMap, LiquidSurface, MadeTerrains, PaintMap,
+    SAMPLES_PER_METER, TileKey, WarmthMap,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::parts::PartSet;
@@ -1306,15 +1306,15 @@ impl Grids {
     ) -> Result<Grids, ContentProblem> {
         let first = canvas.ground_at(0, 0);
         let last = canvas.ground_at(GRID - 1, GRID - 1);
-        let heights = Block::of(&ground.heights, level, first, last, true);
-        let surface = Block::of(&ground.liquid, level, first, last, true);
+        let heights = Block::of(ground.heights.whole(off), level, first, last, true);
+        let surface = Block::of(ground.liquid.whole(off), level, first, last, true);
         let paint = Block::read(level, first, last, false, |first, columns, rows| {
             ground
                 .laid()
                 .whole(off)
                 .block_at(level, first, columns, rows)
         });
-        let liquids = Block::of(&ground.liquids, level, first, last, false);
+        let liquids = Block::of(ground.liquids.whole(off), level, first, last, false);
         let cells = GRID * GRID;
         let mut grids = Grids {
             heights: Vec::with_capacity(cells),
@@ -1372,17 +1372,17 @@ struct Block<T> {
 }
 
 impl<T: Value> Block<T> {
-    /// The values of `level` of `grid` from `from` to `to`, as samples where `sampled` says so,
+    /// The values of `level` of `ground` from `from` to `to`, as samples where `sampled` says so,
     /// else as pixels.
     fn of(
-        grid: &GroundGrid<T>,
+        ground: GroundReads<'_, T>,
         level: u8,
         from: Pos<Meters>,
         to: Pos<Meters>,
         sampled: bool,
     ) -> Block<T> {
         Block::read(level, from, to, sampled, |first, columns, rows| {
-            grid.block_kept(level, first, columns, rows)
+            ground.block_kept(level, first, columns, rows)
         })
     }
 

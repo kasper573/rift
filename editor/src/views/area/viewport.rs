@@ -15,7 +15,6 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::{BlendState, TextureFormat, TextureUsages};
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
-use engine::core::aged::AgedHold;
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
 use engine::core::geometry::PlacedShape;
@@ -67,7 +66,7 @@ use ui::egui;
 use super::brush::DabNumber;
 use super::camera::{OrbitCamera, view_from};
 use super::in_hand::{AskedAhead, AskedInHand, HELD, StandingInHand};
-use super::overlays::OutlineSet;
+use super::overlays::{GroundLines, OutlineSet};
 use super::render_sync::{StagePick, StandingScene, Stands};
 use crate::app::Editor;
 use crate::doc::{HeldNode, Unplaced};
@@ -92,7 +91,6 @@ const TOLD_AFTER: u64 = 1;
 const LONG_AGO: UnixMillis = UnixMillis(1_000_000_000);
 
 static READING_TOPS: WorkKind = WorkKind::new("Reading the stroked ground", WorkStep::Loading);
-static HOLDING_GROUND: WorkKind = WorkKind::new("Keeping the ground at hand", WorkStep::Refining);
 static READING_CHANGES: WorkKind = WorkKind::new("Reading the changed ground", WorkStep::Loading);
 
 /// What a view asks its viewport to show this frame.
@@ -138,6 +136,8 @@ pub struct Request {
     pub stood: Arc<[Ghost]>,
     /// The sets of outlines drawn, each laid apart from the other.
     pub outlines: [OutlineSet; 2],
+    /// The shapes of the modules marked though nothing asks for them.
+    pub shapes: GroundLines,
     /// The pixel of the picture the pointer is over, none while it is off it.
     pub pointer: Option<UVec2>,
     /// The storey of a building the view is inside of: what lies over it is lifted off the
@@ -379,8 +379,6 @@ struct RenderedView {
     size: [u32; 2],
     rendered: OrbitCamera,
     scene: StandingScene,
-    /// The hold on the ground under what is laid on it, so an edit finds that at hand.
-    under_laid: Option<WorkTask<AgedHold>>,
     /// The stroke whose terrain is laid, and the last dab on it.
     shaped: Option<u64>,
     dab: Option<DabNumber>,
@@ -716,7 +714,6 @@ impl RenderedView {
             scene: StandingScene::new(root, layer, camera),
             shaped: None,
             dab: None,
-            under_laid: None,
             reading_tops: None,
             reading_changes: None,
             ghost: None,
@@ -800,14 +797,6 @@ impl RenderedView {
         if stands == Stands::Another
             && let Some(area) = self.scene.area().cloned()
         {
-            // The last hold goes only once the next is made, which finds what both hold at hand.
-            let (last, laid_on) = (self.under_laid.take(), area.clone());
-            let holding = async move {
-                let held = laid_on.hold_under_laid();
-                drop(last);
-                held
-            };
-            self.under_laid = Some(world.resource::<Work>().spawn(&HOLDING_GROUND, holding));
             world.entity_mut(self.root).insert(ground_of(&area));
         }
         let daylight = request.hour.map_or(Daylight::Fixed, Daylight::Hour);
@@ -935,6 +924,7 @@ impl RenderedView {
                 node.place(project, version)
             });
         }
+        self.scene.mark(world, &request.shapes);
         let picked = self.scene.pick(world, request.pointer)?;
         let held = |node| {
             let of = stands_of.as_ref()?;

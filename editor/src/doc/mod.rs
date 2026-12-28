@@ -33,6 +33,7 @@ pub use edit::{NodesChanged, SceneChanges, SceneEdit, node_at, path_of, pointer_
 pub use held::{HeldNode, HeldPlace, HeldValue, Unplaced};
 pub use ids::NodeId;
 pub use matched::{NodeTold, NodesMatched};
+pub use near::ModuleKey;
 
 pub struct SceneDoc {
     bundle: SceneBundle,
@@ -268,6 +269,11 @@ impl SceneDoc {
     ) -> impl Iterator<Item = DocModule<'_>> + '_ {
         let ids = self.near.within(self, kind, reach);
         ids.into_iter().filter_map(|id| self.doc_module(id))
+    }
+
+    /// Whether it has a module that goes by `key`, wherever it lies.
+    pub fn has(&self, key: &ModuleKey) -> bool {
+        self.near.has(self, key)
     }
 
     /// The module of `kind` nearest `at`, by how far off `far` says each lies, with how far that is.

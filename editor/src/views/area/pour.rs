@@ -87,7 +87,7 @@ impl PouredGround<'_> {
                 let outline = Rect::from_points(points.iter().copied());
                 self.lay(DrawnLiquid::Dry(points.to_vec()), &[outline]);
             }
-            Pour::Drain => self.drain(at),
+            Pour::Drain => self.drain(at, off),
         }
         Ok(())
     }
@@ -112,7 +112,9 @@ impl PouredGround<'_> {
             bank: bed.bank,
             deepest: bed.deepest,
             joins: mouth.and_then(|mouth| {
-                (self.liquid.whole(off)).surface_over(self.heights.whole(off), mouth)
+                self.liquid
+                    .whole(off)
+                    .surface_over(self.heights.whole(off), mouth)
             }),
         }];
         // A bed is cut no lower than its own depth under the lowest the ground may lie.
@@ -149,7 +151,12 @@ impl PouredGround<'_> {
                     (self.heights).sample_near(Pos::new(rect.max_x(), rect.max_y())),
                 );
                 let from = (i64::from(first.0), i64::from(first.1));
-                (self.heights).block_at(0, from, last.0 - first.0 + 1, last.1 - first.1 + 1)
+                self.heights.whole(off).block_at(
+                    0,
+                    from,
+                    last.0 - first.0 + 1,
+                    last.1 - first.1 + 1,
+                )
             })
             .collect();
         widen(self.heights, cut_to);
@@ -177,7 +184,7 @@ impl PouredGround<'_> {
 
     /// Takes away the liquid over `at` and what it is joined to by ground it stands over, with the
     /// level it carries on under its shore.
-    fn drain(&mut self, at: Pos<Meters>) {
+    fn drain(&mut self, at: Pos<Meters>, off: &OffFrame) {
         let (columns, rows) = self.heights.samples();
         let middle = self.heights.sample_near(at);
         let reach = (BODY_REACH.0 * f64::from(SAMPLES_PER_METER)) as u32;
@@ -188,8 +195,8 @@ impl PouredGround<'_> {
         let across = (middle.0 + reach + 1).min(columns) - first.0;
         let down = (middle.1 + reach + 1).min(rows) - first.1;
         let from = (i64::from(first.0), i64::from(first.1));
-        let ground = self.heights.block_at(0, from, across, down);
-        let level = self.liquid.block_at(0, from, across, down);
+        let ground = self.heights.whole(off).block_at(0, from, across, down);
+        let level = self.liquid.whole(off).block_at(0, from, across, down);
         let stands =
             |at: usize| !level[at].is_dry() && level[at] > LiquidLevel::of(ground[at].meters());
         let index = |column: u32, row: u32| (row * across + column) as usize;

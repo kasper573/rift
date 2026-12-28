@@ -82,7 +82,7 @@ fn set_points(module: &mut AreaModule, piece: Option<usize>, points: Vec<Pos<Met
 }
 
 /// Whether `module` is only steps, which run straight from one point to another.
-fn is_steps(frame: &AreaFrame, module: &AreaModule) -> bool {
+fn is_steps(frame: &AreaSnapshot, module: &AreaModule) -> bool {
     let AreaModule::Way(way) = module else {
         return false;
     };
@@ -498,25 +498,24 @@ pub(super) fn finish(
     to: Pos<Meters>,
     fine: bool,
 ) {
-    let Some(node) = nodes::place_in_files(editor, node) else {
-        return;
-    };
-    let piece = editor.selection.piece();
-    let mut refused = None;
-    nodes::change_scene(editor, &frame.bundle, |scene| {
-        let module = scene.module_mut(&node)?;
-        match dragged((module, piece), handle, from, to, fine) {
-            Ok(changed) => *module = changed,
-            Err(why) => {
-                refused = Some(why);
-                return None;
+    let (piece, frame) = (editor.selection.piece(), AreaSnapshot::clone(frame));
+    editor.once_placed_as_it_was(node.clone(), move |editor, node| {
+        let mut refused = None;
+        nodes::change_scene(editor, &frame.bundle, |scene| {
+            let module = scene.module_mut(&node)?;
+            match dragged((module, piece), handle, from, to, fine) {
+                Ok(changed) => *module = changed,
+                Err(why) => {
+                    refused = Some(why);
+                    return None;
+                }
             }
+            Some(format!("Reshape {}", frame.label(module)))
+        });
+        if let Some(why) = refused {
+            editor.warn(why);
         }
-        Some(format!("Reshape {}", frame.label(module)))
     });
-    if let Some(why) = refused {
-        editor.warn(why);
-    }
 }
 
 /// Adds a point in the middle of the stretch after the `after`th point of the shape at `node`,
@@ -528,28 +527,28 @@ pub(super) fn add_at(
     node: &str,
     after: usize,
 ) {
-    let Some(node) = frame.in_files(editor, node) else {
-        return;
-    };
-    let piece = editor.selection.piece();
-    let added = nodes::change_scene(editor, &frame.bundle, |scene| {
-        let module = scene.module_mut(&node)?;
-        let (mut points, _) = points_of(module, piece)?;
-        let from = *points.get(after)?;
-        let to = points[(after + 1) % points.len()];
-        points.insert(after + 1, snap(from + (to - from) * 0.5, false));
-        set_points(module, piece, points);
-        Some("Add a corner".to_owned())
+    let (piece, bundle) = (editor.selection.piece(), frame.bundle.clone());
+    let view_key = view_key.to_owned();
+    editor.once_placed_as_it_was(frame.held(node), move |editor, node| {
+        let added = nodes::change_scene(editor, &bundle, |scene| {
+            let module = scene.module_mut(&node)?;
+            let (mut points, _) = points_of(module, piece)?;
+            let from = *points.get(after)?;
+            let to = points[(after + 1) % points.len()];
+            points.insert(after + 1, snap(from + (to - from) * 0.5, false));
+            set_points(module, piece, points);
+            Some("Add a corner".to_owned())
+        });
+        if added {
+            let view = editor.views.area.view_mut(&view_key);
+            view.picked_point = Some(HeldPlace::new(after + 1));
+        }
     });
-    if added {
-        let view = editor.views.area.view_mut(view_key);
-        view.picked_point = Some(HeldPlace::new(after + 1));
-    }
 }
 
 /// Takes the point picked of the shape selected alone away: whether there was one to take. An
 /// outline keeps three corners and a line two.
-pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaFrame) -> bool {
+pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) -> bool {
     let Some(picked) = editor.views.area.view_mut(view_key).picked_point.take() else {
         return false;
     };
@@ -570,18 +569,18 @@ pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaFram
         editor.warn(format!("Delete {what} itself to take it away"));
         return true;
     }
-    let Some(node) = frame.in_files(editor, &node) else {
-        return true;
-    };
-    nodes::change_scene(editor, &frame.bundle, |scene| {
-        let module = scene.module_mut(&node)?;
-        let (mut points, _) = points_of(module, piece)?;
-        if picked >= points.len() || points.len() <= least {
-            return None;
-        }
-        points.remove(picked);
-        set_points(module, piece, points);
-        Some("Remove a corner".to_owned())
+    let bundle = frame.bundle.clone();
+    editor.once_placed_as_it_was(frame.held(&node), move |editor, node| {
+        nodes::change_scene(editor, &bundle, |scene| {
+            let module = scene.module_mut(&node)?;
+            let (mut points, _) = points_of(module, piece)?;
+            if picked >= points.len() || points.len() <= least {
+                return None;
+            }
+            points.remove(picked);
+            set_points(module, piece, points);
+            Some("Remove a corner".to_owned())
+        });
     });
     true
 }
@@ -598,19 +597,19 @@ pub(super) fn remove_piece(editor: &mut Editor, frame: &AreaSnapshot) -> bool {
     if place.outlines.len() < 2 || piece >= place.outlines.len() {
         return false;
     }
-    let Some(node) = frame.in_files(editor, &node) else {
-        return true;
-    };
-    nodes::change_scene(editor, &frame.bundle, |scene| {
-        let module = scene.module_mut(&node)?;
-        let AreaModule::Place(place) = module else {
-            return None;
-        };
-        if place.outlines.len() < 2 || piece >= place.outlines.len() {
-            return None;
-        }
-        place.outlines.remove(piece);
-        Some(format!("Delete a piece of {}", frame.label(module)))
+    let shown = frame.clone();
+    editor.once_placed_as_it_was(frame.held(&node), move |editor, node| {
+        nodes::change_scene(editor, &shown.bundle, |scene| {
+            let module = scene.module_mut(&node)?;
+            let AreaModule::Place(place) = module else {
+                return None;
+            };
+            if place.outlines.len() < 2 || piece >= place.outlines.len() {
+                return None;
+            }
+            place.outlines.remove(piece);
+            Some(format!("Delete a piece of {}", shown.label(module)))
+        });
     });
     true
 }

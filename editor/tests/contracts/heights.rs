@@ -6,7 +6,7 @@ use editor::tabs::EditorPage;
 use editor::views::area::camera::AreaCanvas;
 use editor::views::area::height_import;
 use editor::views::area::heights::{
-    HeightNote, HeightPicture, HeightSettings, MetresPerPixel, import, review,
+    self, HeightNote, HeightPicture, HeightSettings, LaidHeights, MetresPerPixel, review,
 };
 use editor::views::area::show::ShowTick;
 use editor::views::area::view_key;
@@ -489,6 +489,18 @@ fn terrain(editor: &Editor) -> AreaDef {
         .expect("the area reads")
         .as_ref()
         .clone()
+}
+
+/// Lays `picture` in the area at `bundle` and writes it.
+fn import(
+    editor: &mut Editor,
+    bundle: &str,
+    picture: &HeightPicture,
+    settings: &HeightSettings,
+) -> Result<(), String> {
+    let read = editor.read_so_far::<AreaDef>(bundle).expect("an area");
+    let laid = wait_for(|off| LaidHeights::of(&read, picture, settings, off))?;
+    heights::import(editor, bundle, laid)
 }
 
 fn said(editor: &Editor, picture: &HeightPicture, settings: &HeightSettings) -> Vec<String> {

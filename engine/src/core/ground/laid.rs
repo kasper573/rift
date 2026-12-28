@@ -160,6 +160,14 @@ impl MadeTerrains {
         Meters(shores.map(told_from).fold(0.0, f64::max))
     }
 
+    /// Every number of the paint one of `names` may lie over: those, and each a rule lays one of them
+    /// over.
+    pub fn laid_over(&self, names: PaintNames) -> PaintNames {
+        let over =
+            (0..=u8::MAX).filter(|&number| self.names(PaintNames::of(&[number])).meets(names));
+        PaintNames::of(&over.collect::<Vec<u8>>())
+    }
+
     /// Every terrain that may lie where paint names `names`: those and every terrain a rule lays
     /// over any of them.
     pub fn names(&self, names: PaintNames) -> PaintNames {
@@ -224,14 +232,14 @@ impl<'a> LaidReads<'a> {
     }
 
     /// The `columns` × `rows` terrains of `level` from `first`, laid out as
-    /// [`super::GroundGrid::block_at`] lays its values: the paint there, each made pixel taking
+    /// [`super::GroundReads::block_at`] lays its values: the paint there, each made pixel taking
     /// the terrain the heights at its corners and the air over them give it.
     pub fn block_at(self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<u8> {
         let LaidReads { ground, at_hand } = self;
         let mut painted = ground
             .painted_at(at_hand, level, first, columns, rows)
             .unwrap_or_else(|| {
-                ground.paint.values_at_hand(Stretch {
+                ground.paint.at_hand().values_at_hand(Stretch {
                     level,
                     first,
                     columns,

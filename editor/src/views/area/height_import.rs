@@ -20,7 +20,8 @@ use ui::{controls, form, ink, sheet, theme};
 
 use super::camera::{AreaCanvas, OrbitCamera};
 use super::heights::{
-    self, HeightExtent, HeightNote, HeightPicture, HeightReview, HeightSettings, metres,
+    self, HeightExtent, HeightNote, HeightPicture, HeightReview, HeightSettings, LaidHeights,
+    metres,
 };
 use super::in_view::InTheWay;
 use super::show::ShowTick;
@@ -71,6 +72,8 @@ struct LaidFor {
     picture: Arc<HeightPicture>,
     settings: HeightSettings,
     made: u64,
+    /// The area as its files read.
+    read: Arc<AreaDef>,
 }
 
 impl LaidFor {
@@ -78,11 +81,14 @@ impl LaidFor {
         Arc::ptr_eq(&self.picture, &other.picture)
             && self.settings == other.settings
             && self.made == other.made
+            && Arc::ptr_eq(&self.read, &other.read)
     }
 }
 
 struct Preview {
     laid_for: LaidFor,
+    /// What an import writes, or why it can't.
+    heights: Result<LaidHeights, String>,
     review: HeightReview,
     /// The ground that changes.
     ground: Option<Rect<Meters>>,
@@ -226,6 +232,7 @@ pub(super) fn advance(editor: &mut Editor, ctx: &egui::Context, view_key: &str) 
         picture: picture.clone(),
         settings: import.settings,
         made: base.made,
+        read,
     };
     let stands = |preview: &Preview| preview.laid_for.same(&laid_for);
     if import.preview.as_ref().is_some_and(stands)
@@ -237,20 +244,24 @@ pub(super) fn advance(editor: &mut Editor, ctx: &egui::Context, view_key: &str) 
         &LAYING,
         off_frame(move |off| {
             let LaidFor {
-                picture, settings, ..
+                picture,
+                settings,
+                read,
+                ..
             } = &laid_for;
             let (content, reader) = (&base.content, &base.reader);
             let laid = (content.table::<AreaDef>().get(id))
-                .and_then(|area| heights::laid(area, picture, settings))
+                .and_then(|area| heights::laid(area, picture, settings, off))
                 .and_then(|area| {
                     let keep = |path: &[&str]| base.flags.keep(path);
                     area::picture_of(content, &area, area::Kept::Only(&keep), off)
                 });
             let stood = laid.as_ref().map(|laid| laid.area.whole(off));
-            let review = HeightReview::of(&read, (content, reader), picture, settings, stood);
+            let review = HeightReview::of(read, (content, reader), picture, settings, (stood, off));
             Preview {
                 review,
-                ground: heights::ground_of(&read, picture, settings),
+                heights: LaidHeights::of(read, picture, settings, off),
+                ground: heights::ground_of(read, picture, settings),
                 scene: laid.map(|laid| base.pictured_as(laid, off)),
                 parts: None,
                 laid_for,
@@ -310,11 +321,11 @@ fn write(editor: &mut Editor, view_key: &str) {
     let Some(import) = &view.height_import else {
         return;
     };
-    let Ok(picture) = import.picture.clone() else {
+    let Some(preview) = &import.preview else {
         return;
     };
-    let settings = import.settings;
-    let written = heights::import(editor, &bundle, &picture, &settings);
+    let heights = preview.heights.clone();
+    let written = heights.and_then(|laid| heights::import(editor, &bundle, laid));
     let stood = steps_standing(editor);
     let view = editor.views.area.view_mut(view_key);
     let Some(import) = &mut view.height_import else {
@@ -363,8 +374,10 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
 const FOOT: f32 = 48.0;
 
 fn answers(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    let ready = (editor.views.area.view(view_key).height_import.as_ref())
-        .is_some_and(HeightImport::may_be_written);
+    let view = editor.views.area.view(view_key);
+    let read = area_fields::read(editor, &view.bundle);
+    let ready = (view.height_import.as_ref().zip(read))
+        .is_some_and(|(import, read)| import.may_be_written(&read));
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.add_space(EDGE);
         let import = ui.add_enabled_ui(ready, |ui| controls::primary(ui, "Import"));
@@ -383,14 +396,15 @@ fn answers(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
 }
 
 impl HeightImport {
-    /// Whether the ground shown is the one the settings ask for, and nothing keeps it from being
-    /// written.
-    fn may_be_written(&self) -> bool {
+    /// Whether the ground shown is the one the settings ask for on the area as its files `read`, and
+    /// nothing keeps it from being written.
+    fn may_be_written(&self, read: &Arc<AreaDef>) -> bool {
         let (Ok(picture), Some(preview)) = (&self.picture, &self.preview) else {
             return false;
         };
         Arc::ptr_eq(picture, &preview.laid_for.picture)
             && self.settings == preview.laid_for.settings
+            && Arc::ptr_eq(read, &preview.laid_for.read)
             && !(preview.review.notes.iter()).any(|note| note.stops(&self.settings))
     }
 }

@@ -1,14 +1,13 @@
 use std::sync::Arc;
 
 use super::area_def::AreaDef;
+use super::played::BareGround;
 use super::practice::{PRACTICE_SIZE, PracticeGround};
 use super::shaped::Ground;
-use super::standing::{
-    Area, SHORE_RISE, SceneToStand, is_behind, loaded, stand_from_ground, stand_on_ground,
-};
+use super::standing::{Area, SHORE_RISE, SceneToStand, is_behind, loaded, stand};
 use super::{
-    AreaId, AreaModule, GroupId, LaidModule, PlacedModule, TerrainId, Thing, WeatherId, group,
-    practice, prop, scene, stand,
+    AreaId, AreaModule, GroupId, LaidModule, PlacedModules, TerrainId, Thing, WeatherId, group,
+    practice, prop, scene,
 };
 use crate::core::content::Content;
 use crate::core::ground::{
@@ -206,7 +205,7 @@ pub struct Picture {
     /// The area the scene makes with the nodes kept in it, as the game builds it.
     pub area: Arc<Area>,
     /// What its scene lays, in the scene's order.
-    pub placed: Arc<[PlacedModule]>,
+    pub placed: PlacedModules,
 }
 
 impl Picture {
@@ -266,8 +265,7 @@ pub fn picture(
                 ..Ground::flat(GROUP_STAGE, practice?.tiles.to_vec())
             };
             let flattening = group::flatten_group(content, id, GROUP_FOOT, keep, &mut errors);
-            let laid = flattening.modules.iter().map(|placed| &placed.module);
-            (ground.with_laid(content, laid, None, off), flattening)
+            (ground, flattening)
         }
         Pictured::Weather(id) => {
             let mut ground = Ground {
@@ -367,8 +365,7 @@ pub fn picture(
             let sample = [scene::SceneNode::module(sample_of(content, kind))];
             let bounds = BUILT_STAGE.bounds();
             let flattening = group::flatten_kept(content, &sample, bounds, keep, &mut errors);
-            let laid = flattening.modules.iter().map(|placed| &placed.module);
-            (ground.with_laid(content, laid, None, off), flattening)
+            (ground, flattening)
         }
         Pictured::Prop(id) => {
             let ground = Ground {
@@ -381,7 +378,7 @@ pub fn picture(
             let bounds = PRACTICE_SIZE.bounds();
             let mut flattening = group::flatten_kept(content, &nodes, bounds, keep, &mut errors);
             // What a prop is used for shows in play alone: its picture is of how it stands.
-            for flattened in &mut flattening.modules {
+            for flattened in flattening.modules.modules.iter_mut() {
                 if let (LaidModule::Object(_), Some(placed)) = (&flattened.module, &placed) {
                     Arc::make_mut(&mut flattened.laid).module = LaidModule::Prop(placed.clone());
                 }
@@ -403,8 +400,8 @@ pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept, off: &OffFrame) 
     let mut flattening = group::flatten_kept(content, &def.scene, bounds, keep, &mut Vec::new());
     flattening.dress(content, || def.light.sun.map(|sun| sun.azimuth));
     let scene = SceneToStand::once(flattening.modules);
-    let stood = stand_on_ground(content, def, scene, None, off)?;
-    Some(Picture::of(Arc::new(stood.area)))
+    let stood = stand(content, def.bare(content), scene, (None, None), off)?;
+    Some(Picture::of(Arc::new(stood)))
 }
 
 /// The picture of what is flattened, standing on `ground`.
@@ -415,10 +412,10 @@ pub(super) fn stood_on(
     off: &OffFrame,
 ) -> Option<Picture> {
     flattening.dress(content, || ground.light.sun.map(|sun| sun.azimuth));
-    stand_from_ground(ground.heights.whole(off), &mut flattening.modules);
     let scene = SceneToStand::once(flattening.modules);
-    let stood = stand(content, &ground, scene, (None, None), off)?;
-    Some(Picture::of(Arc::new(stood.area)))
+    let ground = BareGround::of(content, ground, None);
+    let stood = stand(content, ground, scene, (None, None), off)?;
+    Some(Picture::of(Arc::new(stood)))
 }
 
 /// A piece of what `kind` builds, in the middle of its stage: a wall round a corner, a floor out

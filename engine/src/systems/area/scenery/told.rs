@@ -9,20 +9,21 @@ use serde::Serialize;
 
 use super::{Scenery, Stood, Streaming, Streams};
 use crate::core::content::{Content, ContentFile, ContentId, ContentScope, with_content};
-use crate::core::ground::{GroundGrid, GroundValue};
+use crate::core::ground::{GroundReads, GroundValue};
+use crate::core::work::OffFrame;
 use crate::systems::area::Area;
 
 /// What `scenery` holds: nothing for one that stands no more.
-pub fn told(world: &World, scenery: Scenery) -> Vec<String> {
+pub fn told(world: &World, scenery: Scenery, off: &OffFrame) -> Vec<String> {
     let streams = world.resource::<Streams>();
     let Some(held) = streams.0.get(&scenery.root) else {
         return Vec::new();
     };
-    with_content(ContentScope::of(&held.content), || held.told()).0
+    with_content(ContentScope::of(&held.content), || held.told(off)).0
 }
 
 impl Streaming {
-    fn told(&self) -> Vec<String> {
+    fn told(&self, off: &OffFrame) -> Vec<String> {
         let Streaming {
             content,
             heights,
@@ -68,10 +69,10 @@ impl Streaming {
             restanding: _,
         } = self;
         let mut told = vec![
-            format!("the ground lies {:x}", digest(heights)),
-            format!("is painted {:x}", digest(paint)),
-            format!("is flooded {:x}", digest(liquid)),
-            format!("by {:x}", digest(liquid_map)),
+            format!("the ground lies {:x}", digest(heights.whole(off))),
+            format!("is painted {:x}", digest(paint.whole(off))),
+            format!("is flooded {:x}", digest(liquid.whole(off))),
+            format!("by {:x}", digest(liquid_map.whole(off))),
             format!("over the area's own: {}", laid_over.is_some()),
             format!("undrawn: {:?}", aside.nodes),
             format!("of {:?}", paths(content, terrains)),
@@ -112,11 +113,11 @@ pub(super) fn written(value: &impl Serialize) -> String {
     serde_json::to_string(value).unwrap_or_else(|error| error.to_string())
 }
 
-/// All that `grid` holds, as a number that differs where any of it does.
-fn digest<T: GroundValue + Hash>(grid: &GroundGrid<T>) -> u64 {
-    let (columns, rows) = grid.size().paint_pixels();
+/// All that `ground` holds, as a number that differs where any of it does.
+fn digest<T: GroundValue + Hash>(ground: GroundReads<'_, T>) -> u64 {
+    let (columns, rows) = ground.grid().size().paint_pixels();
     let mut hasher = DefaultHasher::new();
-    let held = grid.block_kept(0, (0, 0), columns + 1, rows + 1);
+    let held = ground.block_kept(0, (0, 0), columns + 1, rows + 1);
     held.hash(&mut hasher);
     hasher.finish()
 }

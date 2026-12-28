@@ -477,13 +477,17 @@ pub fn apply(editor: &mut Editor, moves: &[PathMove], label: String) -> Result<(
     Ok(())
 }
 
-/// Points open tabs, the selection and open folders at where `moves` took what they show.
+/// Points open tabs, the selection, open folders and the cards at hand at where `moves` took what
+/// they show.
 pub fn follow(editor: &mut Editor, moves: &[PathMove]) {
     let moved = |path: &str| moves.iter().find_map(|step| step.moved(path));
     editor.rename_pages(|page| page.moved(moved));
     editor.views.area.moved(&moved);
     editor.move_scenes(&moved);
-    editor.remember(|game| game.outlines.follow(&moved));
+    editor.remember(|game| {
+        game.outlines.follow(&moved);
+        game.hotbar.follow(&moved);
+    });
     editor.views.letters.follow(moved);
 }
 

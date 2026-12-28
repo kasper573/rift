@@ -15,13 +15,13 @@ use super::standing::{Area, LiquidLying};
 use super::stood_things::{StoodPiece, spot};
 use super::{
     AreaClimb, ClimateRegion, PropId, PropPlacement, ReachEnd, RegionClimate, SnapSurfaces,
-    WeatherRegion, rain, walk,
+    TerrainId, WeatherRegion, rain, walk,
 };
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{
-    HeightReads, HousedIn, LaidReads, LiquidReads, StoodOn, TileKey, UpperFloor,
+    BuildingKey, HeightReads, HousedIn, LaidReads, LiquidReads, StoodOn, TileKey, UpperFloor,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::{
@@ -31,6 +31,7 @@ use crate::core::work::{NoFrames, OffFrame};
 use crate::systems::build::{BuiltPiece, BuiltShape, GroundUnder, LaidUpon};
 use crate::systems::liquid::Footing;
 use crate::systems::movement::field::WalkChunk;
+use crate::systems::population::LivedUpon;
 
 /// An area read a point at a time, through the door to its ground its reader took:
 /// [`Area::at_hand`] or [`Area::whole`].
@@ -161,6 +162,27 @@ impl LaidUpon for AreaReads<'_> {
     }
 }
 
+impl LivedUpon for AreaReads<'_> {
+    fn housed_at(&self, at: Pos<Meters>) -> Option<BuildingKey> {
+        let housed = self.area.building_at(at, Storey::GROUND);
+        housed.map(|building| building.key)
+    }
+
+    fn terrain_at(&self, at: Pos<Meters>) -> Option<TerrainId> {
+        let number = self.laid().at(at);
+        self.area.terrains.get(usize::from(number)).copied()
+    }
+
+    fn lying_at(&self, at: Pos<Meters>) -> Option<LiquidLying> {
+        AreaReads::lying_at(*self, at)
+    }
+
+    fn waded_at(&self, at: Pos<Meters>) -> bool {
+        let number = || self.heights.beside(&self.area.liquid_map).at(at);
+        self.lying_at(at).is_some() && self.area.afoot_in(number()).footing != Footing::Solid
+    }
+}
+
 impl<'a> AreaReads<'a> {
     /// `area` read as `world` may read it: whole where it has no frames to hold up, at hand where
     /// it draws them. For what a server and a client both work out.
@@ -274,16 +296,6 @@ impl<'a> AreaReads<'a> {
             Footing::Solid | Footing::Barred => 1.0,
         };
         Some(self.flow_at(content, at)? * (f64::from(carries) * deep))
-    }
-
-    /// Whether liquid that isn't walked on as ground is lies at `at`.
-    pub fn waded_at(self, at: Pos<Meters>) -> bool {
-        self.lying_at(at).is_some()
-            && self
-                .area
-                .afoot_in(self.heights.beside(&self.area.liquid_map).at(at))
-                .footing
-                != Footing::Solid
     }
 
     /// The share of the downpour that falls at `at`, 0 none to 1 all of it.

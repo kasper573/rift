@@ -35,8 +35,10 @@ pub(crate) fn make_own_button(editor: &mut Editor, ui: &mut Ui, table: &str, key
     let Some(project) = &editor.project else {
         return;
     };
-    let areas = using(project, key);
-    let from = opened_from(editor).filter(|from| areas.len() > 1 && areas.contains(from));
+    let from = opened_from(editor).filter(|from| {
+        let areas = using(project, key);
+        areas.len() > 1 && areas.contains(from)
+    });
     if let Some(from) = from
         && controls::button(ui, "Make it this area's own").clicked()
         && let Err(reason) = make_own(editor, table, key, &from)

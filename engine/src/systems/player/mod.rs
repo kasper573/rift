@@ -33,7 +33,7 @@ use crate::core::text::LineText;
 use crate::core::time::{
     DayClock, DayTold, TimeCourse, UnixMillis, UtcHour, WallClock, WeatherClock,
 };
-use crate::core::units::StoreyPos;
+use crate::core::units::{MeterSize, StoreyPos};
 use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey};
 use crate::core::work::NoFrames;
 use crate::systems::account::{AccountId, AccountIdentity};
@@ -705,12 +705,13 @@ fn spawn_position(
     let waits = world.resource::<NoFrames>().clone();
     let on = area.whole(waits.off());
     let fallback = || on.fallback_spawn();
+    let anywhere = area.size.bounds();
     match policy {
         SpawnPolicy::Map if spawn.area == zone => spawn.at,
         SpawnPolicy::Map => fallback(),
         SpawnPolicy::Dist => on
             .walk()
-            .random_point(&mut world.resource_mut::<Rng>(), |_| true)
+            .random_point_within(&mut world.resource_mut::<Rng>(), anywhere, |_| true)
             .unwrap_or_else(fallback),
     }
 }

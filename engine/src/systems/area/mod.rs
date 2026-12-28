@@ -4,12 +4,12 @@ mod broken;
 mod budget;
 pub mod carve;
 pub mod character_select;
-mod checks;
 mod cleared;
 pub mod climbs;
 mod enlivened;
 pub mod fog;
 pub mod ground_sound;
+mod grounded;
 mod grounds;
 pub mod group;
 mod grown;
@@ -32,13 +32,13 @@ pub mod numbered;
 pub mod object;
 mod pictured;
 pub mod place;
+mod played;
 pub mod practice;
 pub mod prop;
 pub mod query;
 pub mod rain;
 mod reached;
 mod reads;
-pub mod recheck;
 mod regions;
 pub mod render;
 mod said;
@@ -71,14 +71,15 @@ pub mod warp;
 pub mod weather;
 
 pub use area_def::{
-    AreaDef, HEIGHT, IsInstanced, LIQUID, LIQUID_MAP, PAINT, RAIN, ReliefLimits, WARMTH,
+    AreaDef, HEIGHT, IsInstanced, LIQUID, LIQUID_MAP, ModulesChanged, PAINT, RAIN, ReliefLimits,
+    WARMTH,
 };
 pub use budget::{BUDGET_BLOCK, BlockLights};
 pub use character_select::{CharacterPlace, CharacterPlaceIndex, Overlook};
 pub use cleared::{GrownOn, StrewClearing};
 pub use climbs::{ClimbStep, FoundWay, Goer};
 pub use fog::{FogBank, FogShafts, LaidFog};
-pub use group::{CopyKey, Flattened, GroupCopy, GroupDef, GroupId, PlacedModule};
+pub use group::{CopyKey, Flattened, GroupCopy, GroupDef, GroupId, PlacedModule, PlacedModules};
 pub use grown::{GrownChunk, StrewnProp};
 pub use in_hand::InHand;
 pub use keyed::SceneNodeKey;
@@ -98,8 +99,7 @@ pub use pictured::{
 };
 pub use place::{AreaPlace, PlaceFog, ShowsName};
 pub use prop::{Footprint, PropDef, PropId, PropPlacement, PropStance, Scatter, SizeRange, Strewn};
-pub(crate) use reached::walk_reach;
-pub use reached::{IslandSite, check_islands, check_place, sixteenth, standable};
+pub use reached::{check_place, check_start, sixteenth, standable};
 pub use reads::AreaReads;
 pub use said::{warps, warps_at};
 pub use scene::SceneNode;
@@ -107,7 +107,6 @@ pub use script::{
     AREA_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, SentTo, Started, Warps, owned, sent_to,
 };
 pub use shaped::PlayedGround;
-use shaped::UnderLaid;
 pub(crate) use shaped::tile_alike;
 use skies::follow_skies;
 pub use snap::SnapSurfaces;
@@ -117,12 +116,12 @@ pub use standing::{
     module_index, modules, nodes_looked_into, npcs, objects, placed, residences, shared, stale,
     standing_again, work_since,
 };
-use standing::{AreaStanding, UPRIGHT, stand, stand_from_ground, standing};
+use standing::{AreaStanding, UPRIGHT, standing};
 pub use stood_things::{ActingProp, LitFrom, PropSource, StoodLight, StoodObject};
 pub use storey::{AreaBuilding, AreaClimb, ReachEnd};
 pub use terrain::{TerrainDef, TerrainId};
 pub use thing::{StandsOn, Thing};
-pub use walk::{AreaWalk, WalkQuestion, WalkReach};
+pub use walk::{AreaWalk, WalkReach};
 pub use weather::{
     ClimateRegion, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall,
     RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength, TimeOfDay,

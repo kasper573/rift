@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use engine::core::content::{
     BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, RULES_FILE,
-    SETTINGS_FILE, entries_in, is_hidden, table_of,
+    RuleLists, SETTINGS_FILE, entries_in, is_hidden, table_of,
 };
 use engine::core::content::{files, media};
 use engine::core::par;
@@ -35,6 +35,8 @@ pub struct FileBytes(Arc<HeldBytes>);
 struct HeldBytes {
     bytes: OnceLock<Arc<[u8]>>,
     make: Option<Box<dyn Fn() -> Arc<[u8]> + Send + Sync>>,
+    /// The game's rules by row, where these are their file's and something wrote or read them so.
+    rules: OnceLock<Arc<RuleLists>>,
 }
 
 impl FileBytes {
@@ -43,7 +45,24 @@ impl FileBytes {
         FileBytes(Arc::new(HeldBytes {
             bytes: OnceLock::new(),
             make: Some(Box::new(make)),
+            rules: OnceLock::new(),
         }))
+    }
+
+    /// Those of the file of `rules`, laid out once something reads them.
+    pub(crate) fn of_rules(rules: Arc<RuleLists>) -> FileBytes {
+        let stated = rules.clone();
+        FileBytes(Arc::new(HeldBytes {
+            bytes: OnceLock::new(),
+            make: Some(Box::new(move || Arc::from(stated.to_bytes()))),
+            rules: OnceLock::from(rules),
+        }))
+    }
+
+    /// The rules by row, these being the bytes of their file.
+    pub(crate) fn rules(&self) -> &Arc<RuleLists> {
+        let read = || Arc::new(RuleLists::read(Ok(self.to_vec())));
+        self.0.rules.get_or_init(read)
     }
 
     /// Those in memory: none while nothing has read them yet.
@@ -52,7 +71,7 @@ impl FileBytes {
     }
 
     pub fn shared(&self) -> &Arc<[u8]> {
-        let HeldBytes { bytes, make } = &*self.0;
+        let HeldBytes { bytes, make, .. } = &*self.0;
         bytes.get_or_init(|| make.as_ref().map_or_else(|| Arc::from([]), |make| make()))
     }
 }
@@ -82,6 +101,7 @@ impl<Bytes: Into<Arc<[u8]>>> From<Bytes> for FileBytes {
         FileBytes(Arc::new(HeldBytes {
             bytes: OnceLock::from(bytes.into()),
             make: None,
+            rules: OnceLock::new(),
         }))
     }
 }
@@ -583,6 +603,11 @@ impl ProjectFiles {
             return states_nothing.then(|| Arc::new(serde_json::Value::Object(Default::default())));
         };
         match entry {
+            Entry::Edited(edited) if path == RULES_FILE => {
+                let rules = edited.bytes.rules();
+                let json = || rules.reads().then(|| Arc::new(rules.to_json()));
+                edited.json.get_or_init(json).clone()
+            }
             Entry::Edited(edited) => edited
                 .json
                 .get_or_init(|| parse_json(path, &edited.bytes))
@@ -652,6 +677,21 @@ impl ProjectFiles {
                     *held = bytes;
                 }
             });
+        }
+    }
+
+    /// The JSON of the file at `path`, for one that reads a file once in every version of it: what is
+    /// parsed for it is its own, since a version an edit has replaced is held for as long as the
+    /// edit can be taken back, and all that is kept with it.
+    pub fn json_read_once(&self, path: &str) -> Option<Arc<serde_json::Value>> {
+        match self.entries.get(path) {
+            Some(Entry::Edited(edited)) if edited.json.get().is_none() => {
+                parse_json(path, &edited.bytes)
+            }
+            Some(Entry::OnDisk { stamp, .. }) if !self.cache.json.contains_key(stamp) => {
+                parse_json(path, &self.read_disk(path)?)
+            }
+            _ => self.json(path),
         }
     }
 
@@ -892,6 +932,21 @@ impl ContentFolder for ProjectFiles {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("missing {file}")))
     }
 
+    fn rules(&self) -> Arc<RuleLists> {
+        let stamp = match self.entries.get(RULES_FILE) {
+            Some(Entry::Edited(edited)) => return edited.bytes.rules().clone(),
+            Some(Entry::OnDisk { stamp, .. }) => *stamp,
+            Some(Entry::Folder) | None => FileStamp::default(),
+        };
+        let mut held = (self.cache.rules.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, rules)) = held.as_ref().filter(|(of, _)| *of == stamp) {
+            return rules.clone();
+        }
+        let rules = Arc::new(RuleLists::read(self.read(RULES_FILE)));
+        *held = Some((stamp, rules.clone()));
+        rules
+    }
+
     fn checked(&self, file: &str) -> Option<FileHash> {
         let entry = self.entries.get(file)?;
         self.vouched.as_ref()?.hash(file, entry).cloned()
@@ -971,6 +1026,8 @@ struct DiskCache {
     hashes: Cache<(String, DiskFile), String>,
     /// The files whose JSON is being parsed in the background.
     parsing: Mutex<HashSet<FileStamp>>,
+    /// The rules as they were last read from disk, by row.
+    rules: Mutex<Option<(FileStamp, Arc<RuleLists>)>>,
     /// The files kept in memory, each none until it is read.
     at_hand: Mutex<HashMap<FileStamp, Option<FileBytes>>>,
 }
@@ -986,6 +1043,7 @@ impl DiskCache {
             ),
             hashes: Cache::new(ENTRIES_CACHED),
             parsing: Mutex::default(),
+            rules: Mutex::default(),
             at_hand: Mutex::default(),
         }
     }

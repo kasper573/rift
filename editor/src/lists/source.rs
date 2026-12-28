@@ -62,6 +62,18 @@ pub(super) struct Listing {
     held: HashMap<String, usize>,
     titles: HashMap<String, String>,
     above: String,
+    /// What each thing the list holds is called, by its path: kept from one finding to the next
+    /// while it is called so.
+    called: HashMap<Arc<str>, Arc<CalledRow>>,
+}
+
+/// What a thing listed is called.
+struct CalledRow {
+    name: String,
+    /// The name as the filter and the order take it.
+    lower: String,
+    /// Whether its path alone says so, neither the names told of the game nor its file.
+    by_path: bool,
 }
 
 /// What the rows of a list are found from: they stay as they are while it does.
@@ -218,18 +230,32 @@ impl<'a> ListRows<'a> {
 
     fn with_listing<R>(&self, read: impl FnOnce(&Listing) -> R) -> R {
         let mut kept = self.listing.lock().unwrap_or_else(PoisonError::into_inner);
-        let last = kept.take();
-        let nth = last.as_ref().map_or(0, |last| last.nth + 1);
-        let stands = last.filter(|last| self.stands(&last.from));
-        read(kept.insert(stands.unwrap_or_else(|| self.find(nth))))
+        let listing = match kept.take() {
+            Some(last) if self.stands(&last.from) => last,
+            last => self.find(last),
+        };
+        read(kept.insert(listing))
     }
 
     /// Sorts everything the list holds into its groups, one a folder, or into none when all of it
-    /// lies in one folder.
-    fn find(&self, nth: u64) -> Listing {
-        let paths = self.list.rows(&self.index);
-        let stated = paths.iter().filter(|path| self.states_its_name(path));
-        let stated = stated.map(|path| (path.clone(), self.project.files_held(path)));
+    /// lies in one folder. What was listed `last` is asked for its name again only where that may be
+    /// another.
+    fn find(&self, last: Option<Listing>) -> Listing {
+        let nth = last.as_ref().map_or(0, |last| last.nth + 1);
+        let mut were = last.map_or_else(HashMap::new, |last| last.called);
+        let paths = self.list.paths(&self.index).map(|path| {
+            let (path, was) = match were.remove_entry(&*path) {
+                Some((path, was)) => (path, Some(was)),
+                None => (Arc::from(&*path), None),
+            };
+            let called = was.filter(|was| self.is_called_still(&path, was));
+            let called = called.unwrap_or_else(|| Arc::new(self.called(&path)));
+            (path, called)
+        });
+        let called: HashMap<Arc<str>, Arc<CalledRow>> = paths.collect();
+        let paths = || called.keys().map(|path| &**path);
+        let stated = paths().filter(|path| self.states_its_name(path));
+        let stated = stated.map(|path| (path.to_owned(), self.project.files_held(path)));
         let from = ListedFrom {
             paths_revision: self.project.files.paths_revision(),
             names: self.names.clone(),
@@ -241,8 +267,13 @@ impl<'a> ListRows<'a> {
             stated: stated.collect(),
         };
         let mut held: HashMap<String, usize> = HashMap::new();
-        for path in &paths {
-            *held.entry(parent_of(path).to_owned()).or_default() += 1;
+        for folder in paths().map(parent_of) {
+            match held.get_mut(folder) {
+                Some(count) => *count += 1,
+                None => {
+                    held.insert(folder.to_owned(), 1);
+                }
+            }
         }
         let standing = |made: &&String| self.index.folders.contains(*made);
         for made in self.made_groups.iter().filter(standing) {
@@ -253,20 +284,28 @@ impl<'a> ListRows<'a> {
             held.clear();
         }
         held.remove(TOP);
-        let mut kept: Vec<(String, String)> = paths
-            .into_iter()
-            .map(|path| (self.name(&path).to_lowercase(), path))
-            .filter(|(name, path)| self.passes(name, path))
-            .collect();
+        let mut kept: Vec<(&str, &Arc<str>)> = if self.list.is_fixed() {
+            let paths = self.list.paths(&self.index);
+            let listed = paths.filter_map(|path| called.get_key_value(&*path));
+            listed.map(|(path, row)| (&*row.lower, path)).collect()
+        } else {
+            let listed = called.iter();
+            listed.map(|(path, row)| (&*row.lower, path)).collect()
+        };
+        kept.retain(|(name, path)| self.passes(name, path));
         if !self.list.is_fixed() {
-            kept.sort_by(|(a, first), (b, second)| (a, first).cmp(&(b, second)));
+            kept.sort_unstable();
         }
         let mut rows: HashMap<String, Vec<Arc<str>>> = HashMap::new();
         for (_, path) in kept {
-            let folder = Some(parent_of(&path)).filter(|folder| held.contains_key(*folder));
-            rows.entry(folder.unwrap_or_default().to_owned())
-                .or_default()
-                .push(path.into());
+            let folder = Some(parent_of(path)).filter(|folder| held.contains_key(*folder));
+            let folder = folder.unwrap_or_default();
+            match rows.get_mut(folder) {
+                Some(rows) => rows.push(path.clone()),
+                None => {
+                    rows.insert(folder.to_owned(), vec![path.clone()]);
+                }
+            }
         }
         if self.narrowed() {
             for (group, count) in &mut held {
@@ -292,7 +331,32 @@ impl<'a> ListRows<'a> {
             held,
             titles,
             above,
+            called,
         }
+    }
+
+    fn called(&self, path: &str) -> CalledRow {
+        let name = self.name(path);
+        CalledRow {
+            lower: name.to_lowercase(),
+            name,
+            by_path: self.is_called_by_path(path),
+        }
+    }
+
+    /// Whether the thing at `path` is called what it `was`: what its own file states may be another
+    /// at any time.
+    fn is_called_still(&self, path: &str, was: &CalledRow) -> bool {
+        if self.is_called_by_path(path) {
+            was.by_path
+        } else {
+            self.names.get(path).is_some_and(|name| *name == was.name)
+        }
+    }
+
+    fn is_called_by_path(&self, path: &str) -> bool {
+        matches!(self.list.holds, ListedThings::Pages | ListedThings::Rules)
+            || !self.names.contains_key(path) && !self.states_its_name(path)
     }
 
     fn passes(&self, name: &str, path: &str) -> bool {
@@ -750,10 +814,13 @@ pub(crate) fn group_name(index: &FolderIndex, list: &EditorList, folder: &str) -
     if folder.is_empty() {
         return "the top of the game".to_owned();
     }
-    let rows = list.rows(index);
-    let mut folders: BTreeSet<String> = rows.iter().map(|row| parent_of(row).to_owned()).collect();
-    folders.remove(TOP);
-    folders.insert(folder.to_owned());
+    let mut folders = BTreeSet::from([folder.to_owned()]);
+    for row in list.paths(index) {
+        let parent = parent_of(&row);
+        if parent != TOP && !folders.contains(parent) {
+            folders.insert(parent.to_owned());
+        }
+    }
     let mut titles = group_titles(folders.iter());
     titles.remove(folder).unwrap_or_default()
 }

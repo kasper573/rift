@@ -35,7 +35,9 @@ use super::id::{
 use super::identity::{BASED_ON, FileNames, Filed, Header, Heads, ID, apart, read_header};
 use super::layers::{LayerFile, Layers, Placed, Under};
 use super::locate::{IndexedValue, JsonIndex, escape, unescape};
-use super::making::{self, PatchedFolder, SpareDefault, StandingIn, each_named, naming_each};
+use super::making::{
+    self, MadeBefore, PatchedFolder, SpareDefault, StandingIn, each_named, naming_each,
+};
 use super::mark::SchemaMark;
 use super::media::GltfInfos;
 use super::named::{RowNames, RowsRead};
@@ -49,6 +51,7 @@ use super::rows::{
     ListedNames, ReadListed, ReadRules, WORD, Worded, listed_by, lists_rows, no_word,
     read_references, read_rules, row_pointer, rules_json, rules_shape, word_twice,
 };
+use super::rule_lists::RuleLists;
 use super::seen::SeenFolder;
 use super::stated_once::TWICE;
 use super::table::{
@@ -938,6 +941,12 @@ pub trait ContentFolder: Send + Sync {
     fn entries(&self, dir: &str) -> Vec<FolderEntry>;
     fn read(&self, file: &str) -> io::Result<Vec<u8>>;
 
+    /// The game's rules held by row: a folder that keeps them so shares the rows of all it is a
+    /// change of.
+    fn rules(&self) -> Arc<RuleLists> {
+        Arc::new(RuleLists::read(self.read(RULES_FILE)))
+    }
+
     /// The hash of `file` when the folder holds it as this build's loader already checked it
     /// elsewhere, in a folder that loaded whole, so a load takes its hash and its media as they
     /// are rather than working them out again, and leaves out the thorough checks that rest only
@@ -1261,12 +1270,16 @@ pub fn load_again(
     earlier: Option<Content>,
     off: &OffFrame,
 ) -> Result<Content, LoadReport> {
+    let before = MadeBefore {
+        loaded: earlier,
+        ..MadeBefore::default()
+    };
     load_folder(
         registry,
         folder,
         outcome,
         (purpose, Stance::Held),
-        (earlier, None),
+        &before,
         off,
     )
     .map_err(|kept| kept.report)
@@ -1301,7 +1314,7 @@ pub(super) fn load_folder(
     folder: Arc<dyn ContentFolder>,
     outcome: &str,
     held_to: (LoadPurpose, Stance),
-    before: (Option<Content>, Option<&ContentScope>),
+    before: &MadeBefore,
     off: &OffFrame,
 ) -> Result<Content, Box<KeptFrom>> {
     std::thread::scope(|beside| {
@@ -1317,15 +1330,14 @@ fn load_rows(
     folder: Arc<dyn ContentFolder>,
     outcome: &str,
     (purpose, stance): (LoadPurpose, Stance),
-    (earlier, ids): (Option<Content>, Option<&ContentScope>),
+    before: &MadeBefore,
     off: &OffFrame,
 ) -> Result<Content, Box<KeptFrom>> {
     let build = super::version::build();
     let seen = Arc::new(SeenFolder::of(folder.clone()));
     let paths = folder.paths_version();
     let (listing, errors) = timeline::time("load: list files", || {
-        match earlier
-            .as_ref()
+        match (before.loaded.as_ref())
             .and_then(|earlier| earlier.try_built::<ListedPaths>())
             .filter(|listed| paths.is_some_and(|paths| paths == listed.paths))
         {
@@ -1352,7 +1364,8 @@ fn load_rows(
     };
     let mut loading = Loading {
         errors,
-        earlier,
+        earlier: before.loaded.clone(),
+        at_hand: before.held.clone(),
         ..Loading::of(seen.clone(), listing, unvouched, (purpose, stance))
     };
     if let Some(paths) = paths {
@@ -1362,7 +1375,9 @@ fn load_rows(
             errors: loading.errors.clone(),
         });
     }
-    timeline::time("load: parse rows", || loading.parse(registry, ids));
+    timeline::time("load: parse rows", || {
+        loading.parse(registry, before.ids.as_ref())
+    });
     // What is held against the rest from here on would tell of what went as if it had never been.
     let gone = seen.gone();
     if !gone.is_empty() {
@@ -1597,6 +1612,7 @@ pub(super) fn check_files(
     listing_errors: &[LoadError],
     files: &[String],
     stood: &StoodBy,
+    rules: impl FnOnce() -> Arc<ReadRules>,
 ) -> CheckedFiles {
     let touches = |file: &str| {
         files.iter().any(|touched| {
@@ -1622,6 +1638,7 @@ pub(super) fn check_files(
             .filter(|error| touches(&error.file))
             .cloned()
             .collect(),
+        rules: contents.contains(RULES_FILE).then(rules),
         ..Loading::of(folder, listing, Unvouched::only(files), purpose)
     };
     loading.parse_in(registry, Some(&contents), scope, None, stood);
@@ -2311,22 +2328,23 @@ impl RowsTaken {
         folder: &dyn ContentFolder,
         scope: &ContentScope,
     ) -> Result<(), Box<Unfit>> {
-        let read = read_rules(registry, folder, scope);
-        if !read.errors.is_empty() {
+        let read = read_rules(registry, folder, scope, None);
+        let errors = read.errors();
+        if !errors.is_empty() {
             let mut unfit = Unfit::default();
-            for listed in &read.rows {
+            for listed in read.rows() {
                 let names = listed.named.files().cloned().collect();
                 unfit.names.insert(listed.file.clone(), names);
             }
-            if unfit.refuses(read.errors) {
+            if unfit.refuses(errors) {
                 unfit.wrong.insert(RULES_FILE.to_owned());
             } else {
-                let gapped = read.rows.into_iter().filter(|listed| listed.gapped);
-                unfit.gapped = gapped.map(|listed| listed.file).collect();
+                let gapped = read.rows().filter(|listed| listed.gapped);
+                unfit.gapped = gapped.map(|listed| listed.file.clone()).collect();
             }
             return unfit.or_fit_naming(self.names());
         }
-        for listed in read.rows {
+        for listed in read.rows() {
             self.take_row(registry, listed);
         }
         Ok(())
@@ -2344,15 +2362,16 @@ impl RowsTaken {
         if !rows.iter().any(listed) {
             return;
         }
-        for listed in read_rules(registry, folder, scope).rows {
-            if rows.contains(&listed.file) && !listed.faulty {
+        for listed in read_rules(registry, folder, scope, None).rows() {
+            if rows.contains(&listed.file) && !listed.is_faulty() {
                 self.take_row(registry, listed);
             }
         }
     }
 
-    fn take_row(&mut self, registry: &ContentRegistry, listed: ReadListed) {
-        let (Some(loader), Some(row)) = (registry.loader_named(listed.file.0), listed.row) else {
+    fn take_row(&mut self, registry: &ContentRegistry, listed: &ReadListed) {
+        let row = listed.row.clone();
+        let (Some(loader), Some(row)) = (registry.loader_named(listed.file.0), row) else {
             return;
         };
         self.rows.push(ReadRow {
@@ -2360,7 +2379,7 @@ impl RowsTaken {
             row_type: loader.row_type(),
             row,
         });
-        self.take_named(listed.file, Arc::new(listed.named));
+        self.take_named(listed.file.clone(), listed.named.clone());
     }
 
     fn take_named(&mut self, file: FileKey, named: Arc<RowNames>) {
@@ -2483,6 +2502,9 @@ pub struct Loading {
     /// The things something was told of, by the step that told it.
     told_of: HashMap<Option<LoadStep>, HashSet<FileKey>>,
     indexes: HashMap<String, Arc<JsonIndex>>,
+    /// The rules as they were read of the folder already, where whoever checks it holds them so:
+    /// only the rows read anew are left to check.
+    rules: Option<Arc<ReadRules>>,
     /// Those of the files something was told at a place of.
     placed_in: HashMap<String, Arc<JsonIndex>>,
     failed: HashSet<FileKey>,
@@ -2509,6 +2531,8 @@ pub struct Loading {
     purpose: LoadPurpose,
     stance: Stance,
     earlier: Option<Content>,
+    /// The game as whoever loads it has it since the earlier load.
+    at_hand: Option<Content>,
     /// What differs from the earlier content, where this is content following its files.
     following: Option<Differing>,
     /// What differs from the earlier content's rows, or in anything they rest on, where a load can
@@ -2547,6 +2571,7 @@ impl Loading {
             warnings: Vec::new(),
             told_of: HashMap::new(),
             indexes: HashMap::new(),
+            rules: None,
             placed_in: HashMap::new(),
             failed: HashSet::new(),
             broken: HashSet::new(),
@@ -2561,6 +2586,7 @@ impl Loading {
             purpose,
             stance,
             earlier: None,
+            at_hand: None,
             following: None,
             differing: None,
             running: None,
@@ -2571,6 +2597,12 @@ impl Loading {
     /// step may take in rather than work out again, where it holds alike.
     pub fn earlier(&self) -> Option<&Content> {
         self.earlier.as_ref()
+    }
+
+    /// The game as whoever loads it has had it since the earlier load: what was worked out of its
+    /// files already may be taken in rather than worked out again.
+    pub fn at_hand(&self) -> Option<&Content> {
+        self.at_hand.as_ref()
     }
 
     /// The content an earlier thorough load of the same folder made, every rule held: what this
@@ -3252,10 +3284,9 @@ impl Loading {
         }
         if only.is_none_or(|only| only.contains(RULES_FILE)) {
             let stand = kept.and_then(|kept| kept.rules(registry));
-            let rules = match &stand {
-                Some(_) => ReadRules::default(),
-                None => read_rules(registry, root.as_ref(), scope),
-            };
+            let known = self.rules.take().filter(|_| stand.is_none());
+            let read = || Arc::new(read_rules(registry, root.as_ref(), scope, None));
+            let whole = (stand.is_none() && known.is_none()).then(read);
             let at = |table: &str| {
                 let mut loaders = registry.row_loaders().iter();
                 loaders.position(|loader| loader.name() == table)
@@ -3268,14 +3299,16 @@ impl Loading {
                 }
                 named.insert(file, names);
             }
-            for error in rules.errors {
+            let rules = known.as_ref().or(whole.as_ref());
+            for error in rules.into_iter().flat_map(|rules| rules.errors()) {
                 self.error(error);
             }
-            if let Some(index) = rules.index {
+            if let Some(index) = rules.and_then(|rules| rules.index()) {
                 self.indexes.insert(RULES_FILE.to_owned(), index);
             }
-            for listed in rules.rows {
-                if listed.faulty {
+            let anew = known.iter().flat_map(|rules| rules.rows_anew());
+            for listed in anew.chain(whole.iter().flat_map(|rules| rules.rows())) {
+                if listed.is_faulty() {
                     self.failed.insert(listed.file.clone());
                 }
                 if listed.gapped && self.making() {
@@ -3285,15 +3318,15 @@ impl Loading {
                     self.broken.insert(listed.file.clone());
                 }
                 media.extend(listed.named.media().cloned());
-                if let (Some(at), Some(row)) = (at(listed.file.0), listed.row) {
+                if let (Some(at), Some(row)) = (at(listed.file.0), listed.row.clone()) {
                     let loader = registry.row_loaders()[at].as_ref();
                     let row =
-                        LoadedRow::of_list(loader, &listed.file, row, Some(&listed.named), kept);
+                        LoadedRow::of_list(loader, &listed.file, row, Some(&*listed.named), kept);
                     rows[at].push((listed.file.1.clone(), row));
                 }
                 let names = listed.named.files().cloned().collect();
                 self.names.insert(listed.file.clone(), names);
-                named.insert(listed.file, Arc::new(listed.named));
+                named.insert(listed.file.clone(), listed.named.clone());
             }
         }
         named.extend(self.take_listed(registry, only, scope, kept, &mut rows));
@@ -5257,6 +5290,8 @@ pub(super) trait TableLoader: Laying {
         only: Option<&HashSet<u32>>,
         errors: &mut Vec<RowErrors>,
     );
+    /// Whether `row` breaks a rule of its type, asked in the scope it was read in.
+    fn breaks_a_rule(&self, row: &dyn Any) -> bool;
     /// The rows of the list `row` keeps, each by its word: none for a type that keeps none.
     fn rows_of(&self, row: &dyn Any) -> WordedRows;
     /// Every row the rules list of the type, as their list keeps it: none for any other type.
@@ -5604,6 +5639,12 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
             table.keep(&path, row);
         }
         builder.insert_table(table);
+    }
+
+    fn breaks_a_rule(&self, row: &dyn Any) -> bool {
+        let mut check = RowCheck::default();
+        own_row::<Row>(row).check(&mut check);
+        !check.is_empty()
     }
 
     fn rows_of(&self, row: &dyn Any) -> WordedRows {

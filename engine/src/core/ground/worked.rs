@@ -9,8 +9,8 @@ use std::io;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use super::grid::GroundGrid;
-use super::tile::Tile;
+use super::grid::{GroundGrid, SaidTiles};
+use super::tile::{Tile, next_revision};
 use super::values::Value;
 use super::{TILE_PIXELS, TILE_SHIFT, TileKey};
 use crate::core::content::{ContentProblem, FileVersion, StoredPart};
@@ -198,6 +198,38 @@ impl<T: Value> WorkedGround<T> {
         }
     }
 
+    /// The tile at `key` as its worker works it out, told apart by what `said` tells the files say near
+    /// it and by `from`, what the worker works it out from beside that.
+    pub(super) fn tile(
+        self: &Arc<Self>,
+        key: TileKey,
+        said: &SaidTiles,
+        from: Option<WorkedFrom>,
+    ) -> Arc<WorkedTile<T>> {
+        let near = said.version_within(key.whole_rect());
+        let from = near.zip(from).map(|(near, from)| {
+            let mut hasher = blake3::Hasher::new();
+            let kept = near.tell(&mut hasher);
+            let kept = from.tell(&mut hasher) && kept;
+            hasher.update(key.name().as_bytes());
+            if T::limits(self.files.relief()).is_some() {
+                self.files.relief().tell(&mut hasher);
+            }
+            WorkedFrom::told(&hasher, kept)
+        });
+        let told = match from {
+            Some(from) => from.hex(),
+            None => format!("unkept {}", next_revision()),
+        };
+        Arc::new(WorkedTile {
+            ground: self.clone(),
+            key,
+            path: format!("worked/{}/{told}", key.name()),
+            from,
+            earlier: Mutex::default(),
+        })
+    }
+
     /// The ground outside which its worker makes of the same files' values what `before`'s does.
     pub(super) fn apart(&self, before: &Arc<WorkedGround<T>>) -> Arc<[Rect<Meters>]> {
         if let Some(known) = self.apart_known(before) {
@@ -251,6 +283,38 @@ impl TileWindow {
         TileWindow::under::<T>(key, rects).reduce(|a, b| a.with(&b))
     }
 
+    pub(super) fn of_one((column, row): (u32, u32)) -> TileWindow {
+        TileWindow {
+            columns: column..column + 1,
+            rows: row..row + 1,
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.columns.len() * self.rows.len()
+    }
+
+    /// Its places, row by row.
+    pub(super) fn all(&self) -> impl Iterator<Item = (u32, u32)> + use<> {
+        let columns = self.columns.clone();
+        (self.rows.clone()).flat_map(move |row| columns.clone().map(move |column| (column, row)))
+    }
+
+    /// It in windows of `side` places each way at the most.
+    pub(super) fn cells(&self, side: u32) -> impl Iterator<Item = TileWindow> + use<> {
+        let along = move |within: Range<u32>| {
+            let end = within.end;
+            (within.step_by(side as usize)).map(move |first| first..(first + side).min(end))
+        };
+        let columns = self.columns.clone();
+        along(self.rows.clone()).flat_map(move |rows| {
+            along(columns.clone()).map(move |columns| TileWindow {
+                columns,
+                rows: rows.clone(),
+            })
+        })
+    }
+
     /// The window round it and `other`.
     pub(super) fn with(&self, other: &TileWindow) -> TileWindow {
         let round = |a: &Range<u32>, b: &Range<u32>| a.start.min(b.start)..a.end.max(b.end);
@@ -286,10 +350,9 @@ impl TileWindow {
 
     fn lies_with(&self, other: &TileWindow, stands: impl Fn(usize, usize) -> bool) -> bool {
         let touch = |a: &Range<u32>, b: &Range<u32>| a.start <= b.end && b.start <= a.end;
-        let places = |window: &TileWindow| window.columns.len() * window.rows.len();
         touch(&self.columns, &other.columns)
             && touch(&self.rows, &other.rows)
-            && stands(places(&self.with(other)), places(self) + places(other))
+            && stands(self.with(other).count(), self.count() + other.count())
     }
 
     /// The ground under its values of the tile at `key`.

@@ -8,7 +8,9 @@ use std::sync::Arc;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentScope, FolderReader, rescoped};
 use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
-use engine::systems::area::{InHand, LaidModule, Picture, Pictured, PlacedModule, SceneNode};
+use engine::systems::area::{
+    InHand, LaidModule, ModuleKey, ModulesChanged, Picture, Pictured, PlacedModule, SceneNode,
+};
 
 use super::brush::{self, PlayedOn};
 use super::nodes::SceneBundle;
@@ -184,7 +186,11 @@ pub(super) fn follow(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
             view.ahead.shown.push(shown);
         }
     }
-    view.ahead.begin(&work);
+    static OFF: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("AHEAD_OFF").is_some());
+    if !*OFF {
+        view.ahead.begin(&work);
+    }
 }
 
 impl Stood {
@@ -207,8 +213,9 @@ impl Stood {
             .map(SceneNode::module)
             .collect();
         let laid = area.laid_in_hand(&self.content, &come);
-        let goes = |placed: &&PlacedModule| changed.gone.contains(&*placed.origin);
-        let gone: Vec<&PlacedModule> = self.picture.placed.iter().filter(goes).collect();
+        let placed = &self.picture.placed;
+        let goes = |one: &&PlacedModule| changed.gone.contains(&**placed.origin_of(one));
+        let gone: Vec<&PlacedModule> = placed.iter().filter(goes).collect();
         let shapes = |placed: &PlacedModule| {
             matches!(
                 placed.module,
@@ -218,11 +225,14 @@ impl Stood {
         let shaped = laid.iter().chain(gone.iter().copied()).any(shapes);
         let (ground, is_ground_known) = match now.doc.bundle() {
             SceneBundle::Area(area) => {
-                let stays = (self.picture.placed.iter()).filter(|placed| !goes(placed));
-                let modules = stays.chain(&laid).map(|placed| &placed.module);
+                let gone: Vec<ModuleKey> = gone.iter().map(|placed| placed.key).collect();
+                let changed = ModulesChanged {
+                    gone: &gone,
+                    come: Some(&laid),
+                };
                 let on = PlayedOn::over(self, &now.reader);
                 let ground =
-                    on.map(|on| brush::ground_ahead(area, Arc::new(on), modules, shaped, off));
+                    on.map(|on| brush::ground_ahead(area, Arc::new(on), changed, shaped, off));
                 match ground {
                     Some(Some(ground)) => (ground, true),
                     _ => (None, false),

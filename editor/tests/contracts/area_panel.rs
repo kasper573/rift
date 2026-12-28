@@ -113,9 +113,10 @@ fn a_new_size_moves_nothing_and_one_that_cuts_things_off_waits_to_be_confirmed()
     assert_eq!(things(&mut editor), placed, "growing moved nothing");
 }
 
-/// The stage says how much a waiting size cuts off once that is counted, which no frame waits for.
+/// What a smaller size cuts off is counted, which no frame waits for: the stage says how much once it
+/// is, and a size that cuts nothing off is taken then without being confirmed.
 #[test]
-fn how_much_a_size_cuts_off_is_said_once_it_is_counted() {
+fn a_smaller_size_waits_until_what_it_cuts_off_is_counted() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = open_with_things(&scratch);
     let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
@@ -133,8 +134,16 @@ fn how_much_a_size_cuts_off_is_said_once_it_is_counted() {
         assert_eq!(said(&mut editor), None);
     }
     drop(hold);
-    let said = support::settle(&mut editor, said);
-    assert_eq!(said.as_deref(), Some("Cuts off 1 thing"));
+    let cuts = support::settle(&mut editor, &mut said);
+    assert_eq!(cuts.as_deref(), Some("Cuts off 1 thing"));
+
+    let hold = editor.work.hold(|kind| kind.step == WorkStep::Preparing);
+    area_size::resize(&mut editor, &area(), size(14, 14));
+    said(&mut editor);
+    assert_eq!(read(&mut editor).size, size(16, 16), "it isn't counted yet");
+    drop(hold);
+    let cuts = support::settle(&mut editor, &mut said);
+    assert_eq!((cuts, read(&mut editor).size), (None, size(14, 14)));
 }
 
 /// The game drawn may be a step behind the files as a size is typed: what was just laid counts.
@@ -160,14 +169,26 @@ fn a_size_that_cuts_off_a_copy_laid_right_before_waits_to_be_confirmed() {
         turn: Degrees(0.0),
         own: BTreeMap::new(),
     });
-    let left = read(&mut editor).size;
+    area_size::resize(&mut editor, &area(), size(16, 16));
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let mut said = |editor: &mut Editor| {
+        let drawn = support::area_frames(&mut frames, editor, &area(), Vec::new());
+        let mut texts = drawn.0.into_iter().map(|(text, _)| text);
+        texts.find(|text| text.starts_with("Cuts off"))
+    };
+    support::settle(&mut editor, &mut said);
     assert!(nodes::change_scene(&mut editor, &area(), |scene| {
         SceneTree::new(scene).append(vec![copy]);
         Some("Lay a copy".to_owned())
     }));
     area_size::resize(&mut editor, &area(), size(10, 10));
+    let cuts = support::settle(&mut editor, &mut said);
+    assert_eq!(cuts.as_deref(), Some("Cuts off 1 thing"));
     let waits = editor.views.area.view(&view_key(&area())).panel.cut();
-    assert_eq!((waits, read(&mut editor).size), (Some(size(10, 10)), left));
+    assert_eq!(
+        (waits, read(&mut editor).size),
+        (Some(size(10, 10)), size(16, 16))
+    );
 }
 
 /// What is done to an area whole is done from its panel: its page has no other head.

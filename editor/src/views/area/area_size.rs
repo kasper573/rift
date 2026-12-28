@@ -11,7 +11,7 @@ use engine::core::math::{Pos, Rect};
 use engine::core::units::Meters;
 use engine::core::work::WorkStep;
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{self, AreaDef, AreaId, AreaModule};
+use engine::systems::area::{self, AreaDef, AreaId, AreaModule, PlacedModule};
 use ui::egui::{self, Color32, Stroke};
 use ui::theme;
 
@@ -29,8 +29,8 @@ static COUNTING: PooledWork =
 /// How many things a size cuts off the scene of a snapshot, by when that was made.
 pub(super) type CutsOff = KeptAnswer<(u64, GroundSize), usize>;
 
-/// Gives the area at `bundle` the ground of `size`: at once where nothing is cut off, else the
-/// size waits for [`confirm_cut`].
+/// Gives the area at `bundle` the ground of `size`: at once where that only grows it. A smaller size
+/// waits until what it cuts off is counted, and for [`confirm_cut`] where that is anything.
 pub fn resize(editor: &mut Editor, bundle: &str, size: GroundSize) {
     let size = GroundSize {
         width: size.width.clamp(ground::MIN_SIDE, ground::MAX_SIDE),
@@ -43,7 +43,7 @@ pub fn resize(editor: &mut Editor, bundle: &str, size: GroundSize) {
     if size == area.size {
         return;
     }
-    if cut_off(editor, bundle, size).is_empty() {
+    if size.width >= area.size.width && size.height >= area.size.height {
         write(editor, bundle, &area, size, &[]);
     } else {
         editor.views.area.view_mut(&view_key(bundle)).panel.cut = Some(size);
@@ -76,10 +76,13 @@ pub fn cut_off(editor: &Editor, bundle: &str, size: GroundSize) -> Vec<String> {
         let scene = nodes::bundle_of(editor, bundle)?;
         let area = content.by_path::<AreaDef>(bundle)?;
         let copies = if editor.project.as_ref()?.holds(bundle) {
-            let laid = area::laid(&content, area).chunk_by(|a, b| a.origin == b.origin);
-            let covers = laid.filter_map(|laid| {
-                Some((laid.first()?.origin.to_string(), placement::covered(laid)?))
-            });
+            let laid = area::laid(&content, area);
+            let modules: Vec<&PlacedModule> = laid.iter().collect();
+            let covers =
+                (modules.chunk_by(|a, b| a.key.node == b.key.node)).filter_map(|of_node| {
+                    let covers = placement::covered(of_node.iter().copied())?;
+                    Some((laid.origin_of(of_node[0]).to_string(), covers))
+                });
             covers.collect()
         } else {
             covered(scene.nodes(), &content, area, &reader)
@@ -90,7 +93,8 @@ pub fn cut_off(editor: &Editor, bundle: &str, size: GroundSize) -> Vec<String> {
     found().unwrap_or_default()
 }
 
-/// Draws the edge the waiting size would cut along, and how much it cuts off.
+/// Draws the edge the waiting size would cut along and how much it cuts off, once that is counted.
+/// One that cuts nothing off is taken then.
 pub(super) fn draw_cut(
     editor: &mut Editor,
     painter: &egui::Painter,
@@ -100,19 +104,6 @@ pub(super) fn draw_cut(
     let Some(size) = editor.views.area.view(view_key).panel.cut else {
         return;
     };
-    let ground = size.bounds();
-    let corner = Pos::new(ground.max_x(), ground.max_y());
-    let edge = frame.canvas.polyline(&[
-        Pos::new(ground.max_x(), ground.min_y()),
-        corner,
-        Pos::new(ground.min_x(), ground.max_y()),
-    ]);
-    painter.extend(egui::Shape::dashed_line(
-        &edge,
-        Stroke::new(2.0, theme::DANGER),
-        10.0,
-        6.0,
-    ));
     let kept = &mut editor.views.area.view_mut(view_key).panel.cuts_off;
     let counted = kept.keep_up((frame.made, size), |_, _| {
         let snapshot = frame.snapshot.clone();
@@ -127,12 +118,34 @@ pub(super) fn draw_cut(
             .len()
         })
     });
-    let Some(count) = counted
-        .filter(|counted| counted.question.1 == size)
-        .map(|counted| counted.answer)
-    else {
+    let Some(counted) = counted.filter(|counted| counted.question.1 == size) else {
         return;
     };
+    let count = counted.answer;
+    if count == 0 {
+        let files = editor.project.as_ref().map(|project| project.files.step());
+        // An edit since may have laid something there, which the count of that will tell.
+        if counted.question.0 == frame.made && files == Some(frame.step) {
+            drop_cut(editor, &frame.bundle);
+            if let Some(area) = area_fields::read(editor, &frame.bundle) {
+                write(editor, &frame.bundle, &area, size, &[]);
+            }
+        }
+        return;
+    }
+    let ground = size.bounds();
+    let corner = Pos::new(ground.max_x(), ground.max_y());
+    let edge = frame.canvas.polyline(&[
+        Pos::new(ground.max_x(), ground.min_y()),
+        corner,
+        Pos::new(ground.min_x(), ground.max_y()),
+    ]);
+    painter.extend(egui::Shape::dashed_line(
+        &edge,
+        Stroke::new(2.0, theme::DANGER),
+        10.0,
+        6.0,
+    ));
     let things = if count == 1 { "thing" } else { "things" };
     let words = format!("Cuts off {count} {things}");
     (frame.labels).chip(frame.canvas.to_screen(corner), words, Color32::WHITE);

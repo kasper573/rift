@@ -62,8 +62,8 @@ fn an_edit_the_editor_writes_is_no_change_to_take_in() {
     assert!(project.undo().is_some());
 }
 
-/// Another program may write a file to the length and the time it had. The watch tells that it was
-/// written, and what it holds by then is what the game is.
+/// Another program may write a file to the length and the time it had. What it holds by then is what the
+/// game is, whether the watch tells that it was written or lost track of what was.
 #[test]
 fn a_file_written_again_to_the_same_length_and_time_is_taken_in() {
     let item = fields_file(&path("item", "cap"));
@@ -73,8 +73,8 @@ fn a_file_written_again_to_the_same_length_and_time_is_taken_in() {
         (SETTINGS_FILE, "start", "stort"),
     ];
     for (file, said, says) in files {
-        for edited in [false, true] {
-            let case = format!("{file}, edited before: {edited}");
+        for (edited, lost) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("{file}, edited before: {edited}, lost track of: {lost}");
             let game = support::game().item("cap", json!({ "category": "material" }));
             let scratch = tempfile::tempdir().expect("scratch");
             let mut editor = support::open(game, &scratch);
@@ -110,6 +110,7 @@ fn a_file_written_again_to_the_same_length_and_time_is_taken_in() {
             let project = editor.project.as_mut().expect("a project");
             let change = project.unknown_of(change);
             let change = change.unwrap_or_else(|| panic!("{case}: it is not the editor's"));
+            let change = if lost { FolderChange::Unknown } else { change };
             assert_eq!(project.outside_changes(change), [file], "{case}");
             let report = project.report.as_ref();
             let report = report.unwrap_or_else(|| panic!("{case}: the game is what it says"));

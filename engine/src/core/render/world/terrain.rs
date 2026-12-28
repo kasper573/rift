@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::gpu::draw::{GroundDraw, GroundPaint};
 use super::liquid::{self, LiquidOptics};
 use super::material::SurfaceFinish;
+use crate::core::assets::loader::read_image;
 use crate::core::content::FileHash;
 use crate::core::ground::SAMPLES_PER_METER;
 use crate::core::math::Pos;
@@ -95,14 +96,12 @@ pub struct WetLook {
 pub struct GroundPictures {
     layers: Vec<GroundLayer>,
     in_hand: PicturesInHand,
-    making: HashMap<PictureFile, PictureMaking>,
+    making: PicturesInMaking,
     stacking: Option<WorkTask<Image>>,
 }
 
-enum PictureMaking {
-    Reading(Handle<Image>),
-    Scaling(WorkTask<ScaledPicture>),
-}
+/// The pictures being read and scaled, each by the file it is made from.
+type PicturesInMaking = HashMap<PictureFile, WorkTask<ScaledPicture>>;
 
 /// The pictures of a ground's layers, each by the file it is made from: white where the file
 /// doesn't read.
@@ -246,7 +245,7 @@ impl GroundPictures {
     fn of(
         layers: &[GroundLayer],
         mut in_hand: PicturesInHand,
-        mut making: HashMap<PictureFile, PictureMaking>,
+        mut making: PicturesInMaking,
         (work, assets): (&Work, &AssetServer),
     ) -> GroundPictures {
         let files: HashSet<&PictureFile> = pictures_of(layers).collect();
@@ -256,15 +255,12 @@ impl GroundPictures {
             if in_hand.contains_key(file) || making.contains_key(file) {
                 continue;
             }
-            // Only the stack made of them is drawn with: read for the GPU too, each would be
-            // copied to the render world and sent to the GPU for nothing.
-            let reading = work
-                .loads(assets, &crate::core::assets::TEXTURES)
-                .with_settings(|settings: &mut ImageLoaderSettings| {
-                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
-                })
-                .load(file.path.clone());
-            making.insert(file.clone(), PictureMaking::Reading(reading));
+            let (assets, path) = (assets.clone(), file.path.clone());
+            let scaling = work.spawn(&SCALING, async move {
+                let read = read_image(&assets, &path).await;
+                ScaledPicture::of(read.inspect_err(|problem| warn!("{problem}")).ok())
+            });
+            making.insert(file.clone(), scaling);
         }
         GroundPictures {
             layers: layers.to_vec(),
@@ -275,20 +271,9 @@ impl GroundPictures {
     }
 
     /// Takes on every picture as far as it has come: whether all of them are in hand.
-    fn make(&mut self, (work, assets): (&Work, &AssetServer), images: &Assets<Image>) -> bool {
+    fn make(&mut self) -> bool {
         let in_hand = &mut self.in_hand;
-        self.making.retain(|file, making| {
-            if let PictureMaking::Reading(reading) = making {
-                let read = images.get(&*reading).cloned();
-                if read.is_none() && !assets.load_state(&*reading).is_failed() {
-                    return true;
-                }
-                let scaling = async move { ScaledPicture::of(read) };
-                *making = PictureMaking::Scaling(work.spawn(&SCALING, scaling));
-            }
-            let PictureMaking::Scaling(scaling) = making else {
-                return true;
-            };
+        self.making.retain(|file, scaling| {
             let Some(scaled) = check_ready(scaling) else {
                 return true;
             };
@@ -319,12 +304,12 @@ fn pictures_of(layers: &[GroundLayer]) -> impl Iterator<Item = &PictureFile> {
 pub(super) fn stack_pictures(
     mut waiting: Query<(Entity, &mut GroundPictures, &mut GroundDraw)>,
     origin: Res<RenderOrigin>,
-    (work, assets): (Res<Work>, Res<AssetServer>),
+    work: Res<Work>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
 ) {
     for (entity, mut ground, mut draw) in &mut waiting {
-        if !ground.make((&work, &assets), &images) {
+        if !ground.make() {
             continue;
         }
         if ground.stacking.is_none() {
@@ -359,7 +344,7 @@ impl ScaledPicture {
         let side = GROUND_PICTURE;
         let mut level = picture.map_or_else(
             || RgbaImage::from_pixel(side, side, image::Rgba([255; 4])),
-            |picture| imageops::resize(&picture.to_rgba8(), side, side, FilterType::Triangle),
+            |picture| imageops::resize(&picture.into_rgba8(), side, side, FilterType::Triangle),
         );
         let mut bytes = Vec::new();
         loop {

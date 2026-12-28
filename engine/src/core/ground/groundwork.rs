@@ -8,12 +8,14 @@
 //! laid it can move and leave no scar.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 use bevy::math::DVec2;
 
-use super::worked::{PieceTold, PiecesApart, TileWindow, TileWorker, WorkedFrom};
+use super::pieces::{GroundPiece, GroundPieces, PieceApart, PieceOrder, tiles_under};
+use super::worked::{TileWindow, TileWorker, WorkedFrom};
 use super::{
     GroundHeight, HeightReads, Heightfield, Level, SAMPLES_PER_METER, TILE_PIXELS, TileKey,
 };
@@ -107,88 +109,156 @@ pub trait LaysGroundwork {
     fn groundwork(&self, content: &Content, floored: HeightReads<'_>) -> Vec<Groundwork>;
 }
 
-/// A ground's heights with groundwork worked in.
-pub struct Groundworks {
+/// A ground's heights with groundwork worked in, each piece at its place `K` among those of its kind:
+/// first the beds, then the grades, then the levels.
+pub struct Groundworks<K: PieceOrder = usize> {
     files: Heightfield,
     /// The heights each piece that rises and falls with the ground along itself was graded by.
     graded_by: Heightfield,
-    /// Every piece in the order it is worked in, with its place among those handed in.
-    works: Arc<[(usize, Work)]>,
+    works: GroundPieces<(WorkKind, K), ReadiedWork>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum WorkKind {
+    Bed,
+    Grade,
+    Level,
+}
+
+impl WorkKind {
+    fn of(work: &Groundwork) -> WorkKind {
+        match work {
+            Groundwork::Bed { .. } => WorkKind::Bed,
+            Groundwork::Grade { .. } => WorkKind::Grade,
+            Groundwork::Level { .. } => WorkKind::Level,
+        }
+    }
+}
+
+/// The groundwork that is taken up, and that which is laid, each at its place.
+pub struct GroundworkChange<'a, K> {
+    pub went: Vec<(K, &'a Groundwork)>,
+    pub came: Vec<(K, &'a Groundwork)>,
 }
 
 impl Groundworks {
     /// `groundwork` over the ground whose files hold `heights`: none where there is none.
     pub fn over(heights: &Heightfield, groundwork: &[Groundwork]) -> Option<Arc<Groundworks>> {
-        if groundwork.is_empty() {
-            return None;
-        }
-        let order = |work: &Groundwork| match work {
-            Groundwork::Bed { .. } => 0,
-            Groundwork::Grade { .. } => 1,
-            Groundwork::Level { .. } => 2,
+        let laid = GroundworkChange {
+            went: Vec::new(),
+            came: groundwork.iter().enumerate().collect(),
         };
-        let mut works: Vec<(usize, &Groundwork)> = groundwork.iter().enumerate().collect();
-        works.sort_by_key(|(_, work)| order(work));
-        Some(Arc::new(Groundworks {
-            files: heights.clone(),
-            graded_by: heights.clone(),
-            works: works
-                .into_iter()
-                .map(|(index, work)| (index, Work::of(work, heights)))
-                .collect(),
-        }))
-    }
-
-    /// The heights as played.
-    pub fn heights(self: &Arc<Self>) -> Heightfield {
-        self.files.worked(self.tiles(), self.clone())
+        (!groundwork.is_empty()).then(|| Arc::new(Groundworks::laid(heights, laid)))
     }
 
     /// The bed the groundwork at `index` of those handed in cuts: none for what is no bed.
     pub fn channel(&self, index: usize) -> Option<Arc<Channel>> {
-        self.works.iter().find_map(|(at, work)| match work {
-            Work::Bed(channel) if *at == index => Some(channel.clone()),
+        match &self.works.at((WorkKind::Bed, index))?.work {
+            Work::Bed(channel) => Some(channel.clone()),
             _ => None,
-        })
-    }
-
-    /// Every finest tile some groundwork reaches, with what tells what reaches it apart: each
-    /// piece reaching it, with what the files say along a piece that reads them all along
-    /// itself, beside what they say round the tile.
-    fn tiles(&self) -> Vec<(TileKey, Option<WorkedFrom>)> {
-        let (across, down) = self.files.size().tiles();
-        let mut reached: BTreeMap<TileKey, Option<(blake3::Hasher, bool)>> = BTreeMap::new();
-        let said = self.files.said_tiles();
-        for (_, work) in self.works.iter() {
-            let along = work.reads_along().map(|reach| said.version_within(reach));
-            for key in tiles_in(work.reach(), (across, down)) {
-                let told = reached
-                    .entry(key)
-                    .or_insert_with(|| Some((blake3::Hasher::new(), true)));
-                let Some((hasher, kept)) = told else {
-                    continue;
-                };
-                work.tell(hasher);
-                match along {
-                    None => {}
-                    Some(Some(files)) => *kept = files.tell(hasher) && *kept,
-                    Some(None) => *told = None,
-                }
-            }
         }
-        reached
-            .into_iter()
-            .map(|(key, told)| {
-                (
-                    key,
-                    told.map(|(hasher, kept)| WorkedFrom::told(&hasher, kept)),
-                )
-            })
-            .collect()
     }
 }
 
-impl TileWorker<GroundHeight> for Groundworks {
+impl<K: PieceOrder> Groundworks<K> {
+    /// The groundwork that comes over the ground whose files hold `heights`.
+    pub fn laid(heights: &Heightfield, laid: GroundworkChange<K>) -> Groundworks<K> {
+        let none = Groundworks {
+            files: heights.clone(),
+            graded_by: heights.clone(),
+            works: GroundPieces::default(),
+        };
+        none.after(heights, laid)
+    }
+
+    /// The groundwork as `change` leaves it, over the ground whose files hold `heights` now: it costs
+    /// what changed of the two.
+    pub fn after(&self, heights: &Heightfield, change: GroundworkChange<K>) -> Groundworks<K> {
+        let mut works = self.works.clone();
+        for (at, work) in change.went {
+            works.take_up((WorkKind::of(work), at));
+        }
+        let said = OnceCell::new();
+        let along = |work: &Work| {
+            let reach = work.reads_along()?;
+            Some(
+                said.get_or_init(|| heights.said_tiles())
+                    .version_within(reach),
+            )
+        };
+        let ready = |work: Work| {
+            let along = along(&work);
+            Arc::new(ReadiedWork { work, along })
+        };
+        for (at, work) in change.came {
+            works.lay((WorkKind::of(work), at), ready(Work::of(work, heights)));
+        }
+        for changed in heights.read_otherwise(&self.files) {
+            let under: Vec<_> = (works.near(changed))
+                .filter_map(|(at, readied)| Some((at, readied.work.over(heights)?)))
+                .collect();
+            for (at, work) in under {
+                works.lay(at, ready(work));
+            }
+        }
+        Groundworks {
+            files: heights.clone(),
+            graded_by: heights.clone(),
+            works,
+        }
+    }
+
+    /// The heights as played.
+    pub fn heights(self: &Arc<Self>) -> Heightfield {
+        let tiles = self.works.tiles(self.files.size()).into_iter();
+        let tiles = tiles.map(|key| (key, self.told_on(key).flatten()));
+        self.files.worked(tiles, self.clone())
+    }
+
+    /// The heights as played, going on from `was` and the heights it made: it costs what changed since.
+    pub fn heights_after(
+        self: &Arc<Self>,
+        (was, heights): (&Groundworks<K>, &Heightfield),
+    ) -> Heightfield {
+        if self.works.is_empty() {
+            return self.files.clone();
+        }
+        let size = self.files.size();
+        let changed = self.works.apart(&was.works).into_iter();
+        let changed: BTreeSet<TileKey> = changed
+            .flat_map(|piece| match piece {
+                PieceApart::Otherwise(piece) => tiles_under(piece.reach(), size),
+                PieceApart::Alike { now, .. } => tiles_under(now.reach(), size),
+            })
+            .collect();
+        let told = |key| self.told_on(key);
+        (self.files)
+            .worked_again((heights, &was.files), changed, told, self.clone())
+            .unwrap_or_else(|| self.heights())
+    }
+
+    /// What tells the groundwork that reaches the tile at `key` apart, with what the files say along
+    /// each piece that reads them all along itself: none where no groundwork does, and none that can
+    /// be told where a file's version can't.
+    fn told_on(&self, key: TileKey) -> Option<Option<WorkedFrom>> {
+        let mut told: Option<Option<(blake3::Hasher, bool)>> = None;
+        for (readied, piece) in self.works.on_tile(key) {
+            let telling = told.get_or_insert_with(|| Some((blake3::Hasher::new(), true)));
+            let Some((hasher, kept)) = telling else {
+                continue;
+            };
+            hasher.update(piece);
+            match readied.along {
+                None => {}
+                Some(Some(files)) => *kept = files.tell(hasher) && *kept,
+                Some(None) => *telling = None,
+            }
+        }
+        Some(told?.map(|(hasher, kept)| WorkedFrom::told(&hasher, kept)))
+    }
+}
+
+impl<K: PieceOrder> TileWorker<GroundHeight> for Groundworks<K> {
     /// The whole tile is said, as a tile a brush touched is: what the files leave to the level
     /// above is made from it first, so the groundwork blends into the very ground it lies in.
     fn work_out(
@@ -208,8 +278,8 @@ impl TileWorker<GroundHeight> for Groundworks {
         for (at, lay) in window.places(points.side).zip(lay) {
             heights[at] = f64::from(lay.millimeters()) / 1000.0;
         }
-        for (_, work) in self.works.iter() {
-            work.shape(&points, &mut heights);
+        for (readied, _) in self.works.on_tile(key) {
+            readied.work.shape(&points, &mut heights);
         }
         let relief = self.files.relief();
         for at in window.places(points.side) {
@@ -223,25 +293,22 @@ impl TileWorker<GroundHeight> for Groundworks {
     }
 
     fn reach(&self) -> Vec<Rect<Meters>> {
-        self.works.iter().map(|(_, work)| work.reach()).collect()
+        self.works.every().map(GroundPiece::reach).collect()
     }
 
     fn apart(&self, before: &dyn Any) -> Option<Vec<Rect<Meters>>> {
-        let before = before.downcast_ref::<Groundworks>()?;
-        if Arc::ptr_eq(&self.works, &before.works) {
-            return Some(Vec::new());
-        }
-        let [now, was] = [self, before].map(Groundworks::told);
-        let PiecesApart { apart, alike } = PiecesApart::between(&now, &was);
-        let mut under: Vec<Rect<Meters>> = Vec::new();
-        for (works, apart) in [self, before].into_iter().zip(apart) {
-            under.extend(apart.into_iter().map(|at| works.works[at].1.reach()));
-        }
-        let lies = self.graded_by.differing(&before.graded_by);
-        for [now, was] in alike {
-            under.extend((self.works[now].1).lies_apart(&before.works[was].1, &lies));
-        }
-        Some(under)
+        let before = before.downcast_ref::<Groundworks<K>>()?;
+        let apart = self.works.apart(&before.works);
+        let lies = if apart.is_empty() {
+            Vec::new()
+        } else {
+            self.graded_by.differing(&before.graded_by)
+        };
+        let apart = apart.into_iter().flat_map(|piece| match piece {
+            PieceApart::Otherwise(piece) => vec![piece.reach()],
+            PieceApart::Alike { now, was } => now.work.lies_apart(&was.work, &lies),
+        });
+        Some(apart.collect())
     }
 
     fn over(&self, files: &Heightfield) -> Option<Arc<dyn TileWorker<GroundHeight>>> {
@@ -253,16 +320,21 @@ impl TileWorker<GroundHeight> for Groundworks {
     }
 }
 
-impl Groundworks {
-    /// What tells each work apart, in the order they are worked in.
-    fn told(&self) -> Vec<PieceTold> {
-        (self.works.iter())
-            .map(|(_, work)| {
-                let mut hasher = blake3::Hasher::new();
-                work.tell(&mut hasher);
-                *hasher.finalize().as_bytes()
-            })
-            .collect()
+/// A piece of groundwork readied to shape tiles of a ground.
+struct ReadiedWork {
+    work: Work,
+    /// What the ground's files say along it, for one that reads them all along itself: none that can
+    /// be told where a file's version can't.
+    along: Option<Option<WorkedFrom>>,
+}
+
+impl GroundPiece for ReadiedWork {
+    fn reach(&self) -> Rect<Meters> {
+        self.work.reach()
+    }
+
+    fn tell(&self, hasher: &mut blake3::Hasher) {
+        self.work.tell(hasher);
     }
 }
 
@@ -433,6 +505,27 @@ impl Work {
         match self {
             Work::Level(_) => None,
             Work::Grade(_) | Work::Bed(_) => Some(self.reach()),
+        }
+    }
+
+    /// The same work readied over a ground whose files are `files`: none for one that reads them only
+    /// where it shapes them.
+    fn over(&self, files: &Heightfield) -> Option<Work> {
+        match self {
+            Work::Level(_) => None,
+            Work::Grade(grade) => Some(Work::Grade(Arc::new(Graded {
+                line: grade.line.clone(),
+                files: files.clone(),
+                profile: OnceLock::new(),
+                ..**grade
+            }))),
+            Work::Bed(channel) => Some(Work::Bed(Arc::new(Channel {
+                line: channel.line.clone(),
+                points: channel.points.clone(),
+                files: files.clone(),
+                profile: OnceLock::new(),
+                ..**channel
+            }))),
         }
     }
 
@@ -639,6 +732,7 @@ fn along_segment(from: DVec2, to: DVec2, point: DVec2) -> (f64, f64) {
 }
 
 /// A path over the ground, measured along itself.
+#[derive(Clone)]
 pub(super) struct Line {
     points: Vec<DVec2>,
     /// How far along the path each point lies.

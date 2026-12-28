@@ -21,7 +21,7 @@ use engine::systems::area::scenery::{
 use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{Area, Weather};
 
-use super::overlays::OutlineSet;
+use super::overlays::{GroundLines, OutlineSet};
 use super::viewport::Request;
 use crate::doc::{HeldNode, Unplaced};
 
@@ -45,8 +45,9 @@ pub struct StandingScene {
     stood: Option<Stood>,
     /// What stands anew, unseen, in place of what stood until it shows what the view does.
     coming: Option<Stood>,
-    /// For each set of outlines, the revision laid, and the thin and the bold lines' gizmos.
-    lines: [Option<(u64, [Entity; 2])>; 2],
+    /// For each set of outlines, and then for the shapes of what is marked, the revision laid with the
+    /// gizmos of its lines, those of each [`LineDrawn`](super::overlays::LineDrawn) together.
+    lines: [Option<(u64, [Entity; 3])>; 3],
     /// For each set of outlines, the revision outlined on the GPU and that of the props standing
     /// then.
     outlined: [Option<(u64, u64)>; 2],
@@ -77,7 +78,7 @@ impl StandingScene {
             camera,
             stood: None,
             coming: None,
-            lines: [None, None],
+            lines: [None; 3],
             outlined: [None, None],
         }
     }
@@ -246,7 +247,7 @@ impl StandingScene {
             .stood
             .as_ref()
             .and_then(|stood| scenery::props_revision(world, stood.scenery));
-        let wanted = (outlines.revision, standing.unwrap_or_default());
+        let wanted = (outlines.lines.revision, standing.unwrap_or_default());
         if self.outlined[set] != Some(wanted) {
             let places: Vec<_> = outlines.standing.iter().map(placed).collect();
             let told = !places.contains(&Err(Unplaced::Untold));
@@ -269,7 +270,12 @@ impl StandingScene {
                 };
             }
         }
-        self.lay_lines(world, set, outlines);
+        self.lay_lines(world, set, &outlines.lines);
+    }
+
+    /// Draws `shapes`, those of the modules marked, in place of what it drew as them before.
+    pub fn mark(&mut self, world: &mut World, shapes: &GroundLines) {
+        self.lay_lines(world, self.outlined.len(), shapes);
     }
 
     /// Points at the pixel `pointer` of the picture, none while the pointer is off it: what the
@@ -332,15 +338,15 @@ impl StandingScene {
         self.outlined = [None, None];
     }
 
-    fn lay_lines(&mut self, world: &mut World, set: usize, lines: &OutlineSet) {
+    fn lay_lines(&mut self, world: &mut World, set: usize, lines: &GroundLines) {
         if self.lines[set].is_some_and(|(revision, _)| revision == lines.revision) {
             return;
         }
         let origin = *world.resource::<RenderOrigin>();
-        let mut drawn = [GizmoAsset::default(), GizmoAsset::default()];
+        let mut drawn = DRAWN.map(|_| GizmoAsset::default());
         for line in lines.runs.iter() {
             let [r, g, b, a] = line.color.to_srgba_unmultiplied();
-            drawn[usize::from(line.bold)].linestrip(
+            drawn[line.drawn as usize].linestrip(
                 line.points.iter().map(|at| origin.render_point(*at)),
                 Color::srgba_u8(r, g, b, a),
             );
@@ -349,11 +355,15 @@ impl StandingScene {
         let root = self.root;
         let entities = match self.lines[set] {
             Some((_, entities)) => entities,
-            None => [LINE_PIXELS, BOLD_LINE_PIXELS].map(|width| {
+            None => DRAWN.map(|(width, style)| {
                 world
                     .spawn((
                         Gizmo {
-                            line_config: GizmoLineConfig { width, ..default() },
+                            line_config: GizmoLineConfig {
+                                width,
+                                style,
+                                ..default()
+                            },
                             depth_bias: -1.0,
                             ..default()
                         },
@@ -374,6 +384,16 @@ impl StandingScene {
     }
 }
 
-/// How wide the outlines over the ground are drawn, and those of what is selected.
-const LINE_PIXELS: f32 = 1.0;
-const BOLD_LINE_PIXELS: f32 = 2.0;
+/// How many pixels wide the lines of each [`LineDrawn`](super::overlays::LineDrawn) are, in its order,
+/// and how they are drawn.
+const DRAWN: [(f32, GizmoLineStyle); 3] = [
+    (1.0, GizmoLineStyle::Solid),
+    (2.0, GizmoLineStyle::Solid),
+    (
+        1.0,
+        GizmoLineStyle::Dashed {
+            gap_scale: 4.0,
+            line_scale: 4.0,
+        },
+    ),
+];

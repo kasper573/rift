@@ -251,7 +251,7 @@ pub(crate) fn node_at_mut<'a>(
         return Some(node);
     }
     match node {
-        SceneNode::Group(group) => node_at_mut(&mut group.children, rest),
+        SceneNode::Group(group) => node_at_mut(&mut Arc::make_mut(group).children, rest),
         SceneNode::Module(_) => None,
     }
 }
@@ -264,7 +264,7 @@ pub(crate) fn siblings_at_mut<'a>(
         return Some(nodes);
     };
     match nodes.get_mut(first)? {
-        SceneNode::Group(group) => siblings_at_mut(&mut group.children, rest),
+        SceneNode::Group(group) => siblings_at_mut(&mut Arc::make_mut(group).children, rest),
         SceneNode::Module(_) => None,
     }
 }

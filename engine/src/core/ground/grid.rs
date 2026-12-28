@@ -38,9 +38,7 @@ use crate::core::derived::{self, DerivedKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::par;
 use crate::core::parts::PlacesAsked;
-use crate::core::units::{
-    Bytes, CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters,
-};
+use crate::core::units::{Bytes, Celsius, GROUND_ORIGIN, Meters};
 use crate::core::work::OffFrame;
 
 /// A grid of values over the ground. Copies share what they read, and what they keep in memory,
@@ -683,31 +681,14 @@ impl<T: Value> GroundGrid<T> {
         worker: Arc<dyn TileWorker<T>>,
     ) -> GroundGrid<T> {
         let said = self.said_tiles();
-        let tiles: BTreeMap<TileKey, (String, Option<WorkedFrom>)> = tiles
+        let ground = Arc::new(WorkedGround::new(self.clone(), worker));
+        let tiles: BTreeMap<TileKey, Arc<WorkedTile<T>>> = tiles
             .into_iter()
-            .map(|(key, from)| {
-                let said = said.version_within(key.whole_rect());
-                let from = said.zip(from).map(|(said, from)| {
-                    let mut hasher = blake3::Hasher::new();
-                    let kept = said.tell(&mut hasher);
-                    let kept = from.tell(&mut hasher) && kept;
-                    hasher.update(key.name().as_bytes());
-                    if T::limits(self.relief).is_some() {
-                        self.relief.tell(&mut hasher);
-                    }
-                    WorkedFrom::told(&hasher, kept)
-                });
-                let told = match from {
-                    Some(from) => from.hex(),
-                    None => format!("unkept {}", next_revision()),
-                };
-                (key, (format!("worked/{}/{told}", key.name()), from))
-            })
+            .map(|(key, from)| (key, ground.tile(key, &said, from)))
             .collect();
         if tiles.is_empty() {
             return self.clone();
         }
-        let ground = Arc::new(WorkedGround::new(self.clone(), worker));
         let mut worked = self.clone();
         // A worked tile changes the levels over it and all that is made from those, so nothing
         // this ground has read holds for the worked one.
@@ -718,19 +699,96 @@ impl<T: Value> GroundGrid<T> {
             Arc::make_mut(&mut worked.edits),
             Arc::make_mut(&mut worked.over_said),
         );
-        for (key, (path, from)) in tiles {
-            let tile = WorkedTile {
-                ground: ground.clone(),
-                key,
-                path,
-                from,
-                earlier: Mutex::default(),
-            };
-            stored.insert(key, TileSource::Worked(Arc::new(tile)));
+        for (key, tile) in tiles {
+            stored.insert(key, TileSource::Worked(tile));
             edits.remove(&key);
             over_said.extend(over([key], top));
         }
         worked
+    }
+
+    /// As [`GroundGrid::worked`], going on from `last`, the ground an earlier worker made over `was`,
+    /// these files as they were: only the tiles `changed`, and those near what the files say otherwise,
+    /// are worked out by `worker`, each from what `told` tells of it, or left as the files have it where
+    /// that tells nothing. The earlier worker works out all others as this one does. None where the two
+    /// files differ in size or relief, and so everywhere.
+    pub(super) fn worked_again(
+        &self,
+        (last, was): (&GroundGrid<T>, &GroundGrid<T>),
+        mut changed: BTreeSet<TileKey>,
+        told: impl Fn(TileKey) -> Option<Option<WorkedFrom>>,
+        worker: Arc<dyn TileWorker<T>>,
+    ) -> Option<GroundGrid<T>> {
+        if was.size != self.size || was.relief != self.relief {
+            return None;
+        }
+        let otherwise = self.changed_from(was);
+        let near = self.read_otherwise(was);
+        if !near.is_empty() {
+            let worked = last.stored.iter();
+            let worked = worked.filter(|(_, source)| matches!(source, TileSource::Worked(_)));
+            changed.extend(worked.map(|(key, _)| *key).filter(|key| {
+                let on = key.whole_rect();
+                near.iter().any(|rect| rect.intersects(&on))
+            }));
+        }
+        if changed.is_empty() && otherwise.is_empty() {
+            return Some(last.clone());
+        }
+        let said = self.said_tiles();
+        let ground = Arc::new(WorkedGround::new(self.clone(), worker));
+        let mut worked = last.clone();
+        worked.unread = self.unread.clone();
+        worked.start_unread();
+        let (stored, edits) = (
+            Arc::make_mut(&mut worked.stored),
+            Arc::make_mut(&mut worked.edits),
+        );
+        let as_files = |key: TileKey, stored: &mut Stored<T>, edits: &mut Edits<T>| {
+            match self.stored.get(&key) {
+                Some(source) => stored.insert(key, source.clone()),
+                None => stored.remove(&key),
+            };
+            match self.edits.get(&key) {
+                Some(edit) => edits.insert(key, edit.clone()),
+                None => edits.remove(&key),
+            };
+        };
+        for &key in &otherwise {
+            if last.worked_at(key).is_none() {
+                as_files(key, stored, edits);
+            }
+        }
+        for &key in &changed {
+            match told(key) {
+                Some(from) => {
+                    let tile = ground.tile(key, &said, from);
+                    stored.insert(key, TileSource::Worked(tile));
+                    edits.remove(&key);
+                }
+                None => as_files(key, stored, edits),
+            }
+        }
+        let top = worked.top();
+        let mut touched = otherwise.iter().chain(&changed).copied();
+        if touched.clone().all(|key| worked.says(key)) {
+            Arc::make_mut(&mut worked.over_said).extend(over(&mut touched, top));
+        } else {
+            worked.over_said = Arc::new(over(worked.sources(), top));
+        }
+        Some(worked)
+    }
+
+    /// The ground whose reading may go by what the files say otherwise than those of `was`: under each
+    /// tile they do and as far as ground is made from it.
+    pub(super) fn read_otherwise(&self, was: &GroundGrid<T>) -> Vec<Rect<Meters>> {
+        let otherwise = self.changed_from(was).into_iter();
+        otherwise
+            .map(|key| {
+                let past = MADE_REACH * TileKey::spacing(key.level).0;
+                key.whole_rect().inflate(past, past)
+            })
+            .collect()
     }
 
     /// This ground, whose files are `was`, with all that is worked into it left as it stands
@@ -1131,79 +1189,167 @@ impl<T: Value> GroundGrid<T> {
 
     /// Where the ground made over `said` may read otherwise than in `was`: a value of a level above
     /// that lies there says what they do, and ground is made of it as far as that level's values
-    /// lie apart. None where none does.
-    fn made_over(&self, was: &GroundGrid<T>, said: SaidOver) -> Option<MadeOver> {
-        if !T::SAMPLED {
-            return self.made_over_cells(was, said);
-        }
-        let SaidOver { on: rect, level } = said;
-        let mut over: Option<MadeOver> = None;
-        for above in level + 1..=self.top() {
-            let spacing = TileKey::spacing(above).0;
-            let along = |low: f64, high: f64, origin: f64| {
-                let first = ((low - origin) / spacing).ceil();
-                let last = ((high - origin) / spacing).floor();
-                (first <= last).then_some((origin + first * spacing, (last - first) * spacing))
-            };
-            let columns = along(rect.min_x(), rect.max_x(), GROUND_ORIGIN.x);
-            let rows = along(rect.min_y(), rect.max_y(), GROUND_ORIGIN.y);
-            let (Some((x, width)), Some((y, height))) = (columns, rows) else {
+    /// lie apart, wherever nothing finer says any. Nothing where no such value lies there.
+    fn made_over(&self, was: &GroundGrid<T>, said: SaidOver) -> Vec<MadeOver> {
+        let mut says: Vec<_> = (0..=self.top())
+            .map(|level| was.reads_said(level))
+            .collect();
+        let mut made = Vec::new();
+        let mut on = said.on;
+        for level in said.level + 1..=self.top() {
+            let Some(mut apart) = self.values_on(level, &on) else {
                 break;
             };
-            let past = MADE_REACH * spacing;
-            let on = Rect::new(Pos::new(x, y), Size::new(width, height)).inflate(past, past);
-            over = Some(MadeOver {
-                said,
-                reach: over.map_or(rect, |over| over.reach).union(&on),
-                level: above,
-            });
+            // A cell says what the four under it come to, so it says otherwise only where they do.
+            if !T::SAMPLED {
+                let Some(cells) = self.cells_apart(was, level, &apart) else {
+                    break;
+                };
+                on = self.ground_under(level, &cells);
+                apart = cells;
+            }
+            self.made_under(said, level, apart, &mut says, &mut made);
         }
-        over
+        // What lies within wider ground is told with that.
+        let area = |over: &MadeOver| over.reach.size.width * over.reach.size.height;
+        made.sort_by(|a, b| area(b).total_cmp(&area(a)));
+        let mut told: Vec<MadeOver> = Vec::new();
+        for over in made {
+            if !(told.iter()).any(|wider| wider.reach.contains_rect(&over.reach)) {
+                told.push(over);
+            }
+        }
+        told
     }
 
-    /// [`GroundGrid::made_over`] of cells rather than samples: a cell of a level above says what
-    /// the four under it come to, so it says otherwise only where they do, which is read level by
-    /// level for as long as any does.
-    fn made_over_cells(&self, was: &GroundGrid<T>, said: SaidOver) -> Option<MadeOver> {
-        let mut over: Option<MadeOver> = None;
-        let mut on = said.on;
-        for above in said.level + 1..=self.top() {
-            let spacing = TileKey::spacing(above).0;
-            let last = self.last_at(above);
-            let along = |low: f64, high: f64, origin: f64, last: u32| {
-                let first = ((low - origin) / spacing).floor().max(0.0) as u32;
-                let end = ((high - origin) / spacing).ceil().max(1.0) as u32 - 1;
-                (first.min(last), end.min(last))
+    /// The window round those of `cells` of `level` that this ground says otherwise than `was`.
+    fn cells_apart(
+        &self,
+        was: &GroundGrid<T>,
+        level: u8,
+        cells: &TileWindow,
+    ) -> Option<TileWindow> {
+        let [mut now, mut before] = [self, was].map(|ground| ground.reads_said(level));
+        (cells.all())
+            .filter(|&(column, row)| now(column, row) != before(column, row))
+            .map(TileWindow::of_one)
+            .reduce(|all, cell| all.with(&cell))
+    }
+
+    /// As far as anything made of the levels over `said` may ever reach, told without reading any:
+    /// none where no value of a level above lies there.
+    fn made_at_most(&self, said: SaidOver) -> Option<Rect<Meters>> {
+        (said.level + 1..=self.top())
+            .map_while(|level| {
+                let values = self.values_on(level, &said.on)?;
+                let past = MADE_REACH * TileKey::spacing(level).0;
+                Some(self.ground_under(level, &values).inflate(past, past))
+            })
+            .reduce(|all, reach| all.union(&reach))
+    }
+
+    /// The values of `level` that lie on `rect`: samples within it, and cells it lies over any of.
+    fn values_on(&self, level: u8, rect: &Rect<Meters>) -> Option<TileWindow> {
+        let spacing = TileKey::spacing(level).0;
+        let (last_column, last_row) = self.last_at(level);
+        let along = |low: f64, high: f64, origin: f64, last: u32| {
+            let (low, high) = ((low - origin) / spacing, (high - origin) / spacing);
+            let (first, end) = if T::SAMPLED {
+                (low.ceil(), high.floor() + 1.0)
+            } else {
+                (low.floor(), high.ceil().max(low.floor() + 1.0))
             };
-            let columns = along(on.min_x(), on.max_x(), GROUND_ORIGIN.x, last.0);
-            let rows = along(on.min_y(), on.max_y(), GROUND_ORIGIN.y, last.1);
-            let [mut now, mut before] = [self, was].map(|ground| ground.reads_said(above));
-            let mut apart: Option<Rect<Meters>> = None;
-            for row in rows.0..=rows.1 {
-                for column in columns.0..=columns.1 {
-                    if now(column, row) == before(column, row) {
-                        continue;
-                    }
-                    let corner = Pos::new(
-                        GROUND_ORIGIN.x + f64::from(column) * spacing,
-                        GROUND_ORIGIN.y + f64::from(row) * spacing,
-                    );
-                    let cell = Rect::new(corner, Size::new(spacing, spacing));
-                    apart = Some(apart.map_or(cell, |apart| apart.union(&cell)));
-                }
-            }
-            let Some(apart) = apart else {
-                break;
-            };
-            on = apart;
-            let past = MADE_REACH * spacing;
-            over = Some(MadeOver {
-                said,
-                reach: (over.map_or(said.on, |over| over.reach)).union(&on.inflate(past, past)),
-                level: above,
-            });
+            let window = first.max(0.0) as u32..(end.max(0.0) as u32).min(last + 1);
+            (!window.is_empty()).then_some(window)
+        };
+        Some(TileWindow {
+            columns: along(rect.min_x(), rect.max_x(), GROUND_ORIGIN.x, last_column)?,
+            rows: along(rect.min_y(), rect.max_y(), GROUND_ORIGIN.y, last_row)?,
+        })
+    }
+
+    /// The ground that reads the values of `level` within `values`: a cell's own, and a sample's as
+    /// far as the next.
+    fn ground_under(&self, level: u8, values: &TileWindow) -> Rect<Meters> {
+        let spacing = TileKey::spacing(level).0;
+        let corner = Pos::new(
+            GROUND_ORIGIN.x + f64::from(values.columns.start) * spacing,
+            GROUND_ORIGIN.y + f64::from(values.rows.start) * spacing,
+        );
+        let along = |values: &std::ops::Range<u32>| {
+            f64::from(values.len() as u32 - u32::from(T::SAMPLED)) * spacing
+        };
+        let under = Rect::new(
+            corner,
+            Size::new(along(&values.columns), along(&values.rows)),
+        );
+        if T::SAMPLED {
+            under.inflate(spacing, spacing)
+        } else {
+            under
         }
-        over
+    }
+
+    /// Adds to `made` where ground is made of the values of `level` within `apart`, which say
+    /// otherwise: under those of the levels below that nothing says, by `says` of each level, and of
+    /// which more is made in turn. What is said there reads as it says, whatever lies over it.
+    fn made_under(
+        &self,
+        said: SaidOver,
+        level: u8,
+        apart: TileWindow,
+        says: &mut [impl FnMut(u32, u32) -> Option<T>],
+        made: &mut Vec<MadeOver>,
+    ) {
+        let mut apart = vec![apart];
+        for below in (0..level).rev() {
+            let mut unsaid = Vec::new();
+            for over in std::mem::take(&mut apart) {
+                let under = self.made_of(below, &over);
+                if under.count() > MOST_LOOKED_AT {
+                    let past = MADE_REACH * TileKey::spacing(below + 1).0;
+                    made.push(MadeOver {
+                        said,
+                        reach: self.ground_under(below + 1, &over).inflate(past, past),
+                        level: below + 1,
+                    });
+                    continue;
+                }
+                let says = &mut says[usize::from(below)];
+                let mut is_unsaid =
+                    |column, row| says(column, row).is_none_or(|said| said == T::UNSAID);
+                unsaid.extend(under.cells(TOLD_CELL).filter_map(|cell| {
+                    (cell.all())
+                        .filter(|&(column, row)| is_unsaid(column, row))
+                        .map(TileWindow::of_one)
+                        .reduce(|all, place| all.with(&place))
+                }));
+            }
+            apart = TileWindow::joined(unsaid);
+            if apart.is_empty() {
+                return;
+            }
+            made.extend(apart.iter().map(|window| MadeOver {
+                said,
+                reach: self.ground_under(below, window),
+                level: below + 1,
+            }));
+        }
+    }
+
+    /// The values of `level` made of any of those of the level above within `over`.
+    fn made_of(&self, level: u8, over: &TileWindow) -> TileWindow {
+        let (last_column, last_row) = self.last_at(level);
+        // Each is made of the four of the level above round it each way: from one before the one
+        // it lies on to two past it.
+        let along = |over: &std::ops::Range<u32>, last: u32| {
+            let first = over.start.saturating_sub(2) << 1;
+            first..((over.end + 1) << 1).min(last + 1).max(first)
+        };
+        TileWindow {
+            columns: along(&over.columns, last_column),
+            rows: along(&over.rows, last_row),
+        }
     }
 
     /// The ground in `over` this ground reads otherwise than `was` does, as far as it is read to
@@ -1313,9 +1459,9 @@ impl<T: Value> GroundGrid<T> {
             .chain(differing.beyond.iter().copied())
             .chain(by_one.iter().map(|over| over.on))
             .for_each(|rect| join(&mut said_apart, rect));
-        let made = (by_one.iter()).map(|&over| {
-            let made = self.made_over(from, over);
-            made.map_or(over.on, |made| made.reach)
+        let made = (by_one.iter()).flat_map(|&over| {
+            let made = self.made_over(from, over).into_iter();
+            made.map(|made| made.reach).chain([over.on])
         });
         let drawn_apart = read_apart.iter().copied().chain(made).collect();
         let mut tainted = over(changed.iter().copied(), top);
@@ -1359,10 +1505,10 @@ impl<T: Value> GroundGrid<T> {
         let mut reaches = Vec::new();
         for ((level, worked), under) in under {
             for on in under {
-                let made = worked.then(|| self.made_over(self, SaidOver { on, level }));
+                let made = worked.then(|| self.made_at_most(SaidOver { on, level }));
                 join(
                     &mut reaches,
-                    made.flatten().map_or(on, |made| made.reach.union(&on)),
+                    made.flatten().map_or(on, |made| made.union(&on)),
                 );
             }
         }
@@ -1857,11 +2003,11 @@ impl<T: Value> GroundGrid<T> {
             let said = said.into_iter().map(|on| SaidOver { on, level });
             let said: Vec<SaidOver> = said.collect();
             let mut made: Vec<MadeOver> = (said.iter())
-                .filter_map(|over| self.made_over(before, *over))
+                .flat_map(|over| self.made_over(before, *over))
                 .collect();
             if !T::MADE_BY_READING {
                 let by_one = self.came_or_went(before, *key).into_iter();
-                made.extend(by_one.filter_map(|over| self.made_over(before, over)));
+                made.extend(by_one.flat_map(|over| self.made_over(before, over)));
             }
             (said, made)
         };
@@ -2038,7 +2184,13 @@ impl<T: Value> GroundGrid<T> {
     /// the level does: each the nearest within the level, as its files and edits say it and made
     /// from the level above where they say nothing, with which of them were made. What nothing
     /// says where a file doesn't load.
-    pub fn window(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> GroundWindow<T> {
+    pub(super) fn window(
+        &self,
+        level: u8,
+        first: (i64, i64),
+        columns: u32,
+        rows: u32,
+    ) -> GroundWindow<T> {
         debug_assert!(
             self.was_asked(level, first, columns, rows),
             "{first:?} was never asked for"
@@ -2058,7 +2210,7 @@ impl<T: Value> GroundGrid<T> {
     }
 
     /// The values [`GroundGrid::window`] reads, alone.
-    pub fn block_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
+    pub(super) fn block_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
         debug_assert!(
             self.was_asked(level, first, columns, rows),
             "{first:?} was never asked for"
@@ -2075,7 +2227,13 @@ impl<T: Value> GroundGrid<T> {
     /// The values [`GroundGrid::block_at`] reads, through the blocks kept at hand: what one
     /// reader works out of the ground the next finds there, where `block_at` makes anew, from
     /// the top level down, whatever no file says.
-    pub fn block_kept(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
+    pub(super) fn block_kept(
+        &self,
+        level: u8,
+        first: (i64, i64),
+        columns: u32,
+        rows: u32,
+    ) -> Vec<T> {
         debug_assert!(
             self.was_asked(level, first, columns, rows),
             "{first:?} was never asked for"
@@ -2147,36 +2305,6 @@ impl<T: Value> GroundGrid<T> {
             stretch.first.1 + i64::from(stretch.rows) - 1,
         );
         (end(stretch.first), end(last))
-    }
-
-    /// The `columns` × `rows` finest values from `first`, row by row, which may begin before the
-    /// grid does: each as [`GroundGrid::index`] gives it, the nearest past every edge.
-    pub fn block(&self, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
-        if columns == 0 || rows == 0 {
-            return Vec::new();
-        }
-        let (last_column, last_row) = self.last();
-        let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
-        let xs: Vec<u32> = (0..columns)
-            .map(|column| clamp(first.0 + i64::from(column), last_column))
-            .collect();
-        let ys: Vec<u32> = (0..rows)
-            .map(|row| clamp(first.1 + i64::from(row), last_row))
-            .collect();
-        let (from, to) = ((xs[0], ys[0]), (xs[xs.len() - 1], ys[ys.len() - 1]));
-        let read = self.block_at(
-            0,
-            (i64::from(from.0), i64::from(from.1)),
-            to.0 - from.0 + 1,
-            to.1 - from.1 + 1,
-        );
-        let across = (to.0 - from.0 + 1) as usize;
-        let mut values = Vec::with_capacity((columns * rows) as usize);
-        for &y in &ys {
-            let row = (y - from.1) as usize * across;
-            values.extend(xs.iter().map(|&x| read[row + (x - from.0) as usize]));
-        }
-        values
     }
 
     /// Whether what the files and edits say of the tile at `key` is in memory, so reading it
@@ -4253,47 +4381,6 @@ impl<T: Level> GroundGrid<T> {
             nearest(at.y - first.y, rows),
         )
     }
-
-    /// The steepest slope between neighbouring samples under each metre cell of the `size` cells
-    /// from `origin`, row by row.
-    pub fn steepest_in(&self, origin: CellPos, size: GridSize) -> Vec<Degrees> {
-        let samples = self.block(
-            (
-                i64::from(origin.x.max(0)) * i64::from(SAMPLES_PER_METER),
-                i64::from(origin.y.max(0)) * i64::from(SAMPLES_PER_METER),
-            ),
-            size.width * SAMPLES_PER_METER + 1,
-            size.height * SAMPLES_PER_METER + 1,
-        );
-        let columns = size.width * SAMPLES_PER_METER + 1;
-        let step = 1.0 / f64::from(SAMPLES_PER_METER);
-        let height = |column: u32, row: u32| {
-            f64::from(samples[(row * columns + column) as usize].millimeters()) / 1000.0
-        };
-        size.cells()
-            .map(|cell| {
-                let (column, row) = (
-                    cell.x as u32 * SAMPLES_PER_METER,
-                    cell.y as u32 * SAMPLES_PER_METER,
-                );
-                let mut steepest = 0.0f64;
-                for dy in 0..=SAMPLES_PER_METER {
-                    for dx in 0..=SAMPLES_PER_METER {
-                        let here = height(column + dx, row + dy);
-                        if dx < SAMPLES_PER_METER {
-                            let rise = (height(column + dx + 1, row + dy) - here).abs();
-                            steepest = steepest.max(rise / step);
-                        }
-                        if dy < SAMPLES_PER_METER {
-                            let rise = (height(column + dx, row + dy + 1) - here).abs();
-                            steepest = steepest.max(rise / step);
-                        }
-                    }
-                }
-                Degrees(steepest.atan().to_degrees() as f32)
-            })
-            .collect()
-    }
 }
 
 impl GroundGrid<super::GroundHeight> {
@@ -4311,34 +4398,6 @@ impl GroundGrid<super::LiquidLevel> {
     /// Whether no liquid lies anywhere: no tile says any does.
     pub fn is_dry(&self) -> bool {
         !self.is_said()
-    }
-
-    /// How deep the liquid stands over `ground` at the middle of each metre cell of the `size`
-    /// cells from `origin`, row by row, as [`GroundReads::depth_at`] tells it there: each middle
-    /// lies on a sample.
-    pub fn depths_in(
-        &self,
-        ground: &super::Heightfield,
-        origin: CellPos,
-        size: GridSize,
-    ) -> Vec<Meters> {
-        let sample = |at: i32| {
-            i64::from(at.max(0)) * i64::from(SAMPLES_PER_METER) + i64::from(SAMPLES_PER_METER / 2)
-        };
-        let first = (sample(origin.x), sample(origin.y));
-        let span = |cells: u32| cells.saturating_sub(1) * SAMPLES_PER_METER + 1;
-        let (columns, rows) = (span(size.width), span(size.height));
-        let liquid = self.block(first, columns, rows);
-        let heights = ground.block(first, columns, rows);
-        size.cells()
-            .map(|cell| {
-                let at = (cell.y as u32 * SAMPLES_PER_METER * columns
-                    + cell.x as u32 * SAMPLES_PER_METER) as usize;
-                let depth =
-                    i64::from(liquid[at].millimeters()) - i64::from(heights[at].millimeters());
-                Meters(depth.max(0) as f64 / 1000.0)
-            })
-            .collect()
     }
 }
 
@@ -4400,20 +4459,6 @@ impl GroundGrid<u8> {
         true
     }
 
-    /// The indices of `stretch` read at hand ([`GroundGrid::at_hand`]), row by row.
-    pub(super) fn values_at_hand(&self, stretch: Stretch) -> Vec<u8> {
-        let (last_x, last_y) = self.last_at(stretch.level);
-        let along = |first: i64, count: u32, last: u32| {
-            (0..count).map(move |at| (first + i64::from(at)).clamp(0, i64::from(last)) as u32)
-        };
-        along(stretch.first.1, stretch.rows, last_y)
-            .flat_map(|row| {
-                along(stretch.first.0, stretch.columns, last_x).map(move |column| (column, row))
-            })
-            .map(|(column, row)| self.at_hand().value_at(stretch.level, column, row))
-            .collect()
-    }
-
     /// Works out what reads at hand of this paint found missing, what the files say there read
     /// with it: for a thread beside the one that reads.
     pub fn read_missed(&self) {
@@ -4429,27 +4474,6 @@ impl GroundGrid<u8> {
     /// Sets pixel `(column, row)` to the index `index`.
     pub fn set(&mut self, column: u32, row: u32, index: u8) {
         self.put(column, row, index);
-    }
-
-    /// The index named on most of each metre cell of the `size` cells from `origin`, row by row;
-    /// of equals, the first.
-    pub fn dominant_in(&self, origin: CellPos, size: GridSize) -> Vec<u8> {
-        let columns = size.width * SAMPLES_PER_METER;
-        let pixels = self.block(
-            (
-                i64::from(origin.x.max(0)) * i64::from(SAMPLES_PER_METER),
-                i64::from(origin.y.max(0)) * i64::from(SAMPLES_PER_METER),
-            ),
-            columns,
-            size.height * SAMPLES_PER_METER,
-        );
-        size.cells()
-            .map(|cell| {
-                super::dominant_of(cell, |column, row| {
-                    pixels[(row * columns + column) as usize]
-                })
-            })
-            .collect()
     }
 
     /// The middle of pixel `(column, row)` on the ground.
@@ -4778,6 +4802,10 @@ struct MadeOver {
     /// The coarsest of the levels that say otherwise with it.
     level: u8,
 }
+
+/// How many values of a level are looked at together, at the most, for which of them nothing says:
+/// wider ground is taken for made wherever it may be.
+const MOST_LOOKED_AT: usize = 128 * 128;
 
 /// How many levels finer than what ground is made of it is read at to tell where it reads
 /// otherwise, and how many of those samples each way are told of together before those that lie

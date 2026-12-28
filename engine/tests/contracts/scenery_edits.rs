@@ -29,7 +29,7 @@ use engine::systems::area::scenery::{self, PropKinds, Restood, ShapedGround};
 use engine::systems::area::sky::{Sky, SkyNow};
 use engine::systems::area::stages::{COVER, PROP, RAIN, SKY};
 use engine::systems::area::weather::Wind;
-use engine::systems::area::{self, Area, AreaDef, PropDef, PropSource};
+use engine::systems::area::{self, Area, AreaDef, ModulesChanged, PropDef, PropSource};
 use engine::systems::liquid::LIQUID;
 use engine::systems::registry;
 use serde_json::{Value, json};
@@ -296,7 +296,8 @@ fn a_ground_laid_over_the_areas_stays_as_the_scenery_takes_an_edit_in() {
         scenery::lay_ground(here.app.world_mut(), here.stood, ground);
         settle(&mut here.app, |app| !scenery::standing(app.world_mut()));
     };
-    let lies = |here: &Viewed| scenery::told(here.app.world(), here.stood)[0].clone();
+    let lies =
+        |here: &Viewed| scenery::told(here.app.world(), here.stood, testkit::off())[0].clone();
     lay(&mut edited.here, Some(&raised(LAMP - 1.0..LAMP + 1.0)));
     let laid = lies(&edited.here);
     let game = rested(lamp(LAMP + 0.5)).ground("field", &raised(SHED - 0.5..SHED + 0.5));
@@ -322,13 +323,12 @@ fn a_stroke_that_numbers_terrains_otherwise_leaves_what_it_does_not_touch() {
     let played = wait_for(|off| {
         let picture = area::picture(&content, area::Pictured::Area(id), area::Kept::All, off);
         let picture = picture.expect("the field is pictured");
-        let modules = picture.placed.iter().map(|placed| &placed.module);
-        now.played_ground(&content, modules, (was, &picture), off)
+        now.played_ground(&content, ModulesChanged::default(), &picture, off)
     });
     assert_ne!(played.terrains, here.area.terrains);
 
     let standing = here.shown();
-    let mut lies = scenery::told(here.app.world(), here.stood);
+    let mut lies = scenery::told(here.app.world(), here.stood, testkit::off());
     let painted = here.handed.painted(&mut here.app, here.stood);
     let ground = ShapedGround::played(&played, (&played.terrains, &played.liquids));
     scenery::lay_ground(here.app.world_mut(), here.stood, ground);
@@ -337,12 +337,59 @@ fn a_stroke_that_numbers_terrains_otherwise_leaves_what_it_does_not_touch() {
         assert!(handed.painted(app, stood) == painted, "another's look");
         !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
     });
-    lies.extend(scenery::told(here.app.world(), here.stood));
+    lies.extend(scenery::told(here.app.world(), here.stood, testkit::off()));
     let apart = here.shown().apart(&standing);
     // What ground lies there is told otherwise, being the stroke's.
     let drawn = |told: &&String| !lies.iter().any(|lies| told.ends_with(lies));
     let apart: Vec<&String> = apart.iter().filter(drawn).collect();
     assert!(apart.is_empty(), "{apart:#?}");
+}
+
+/// A strand lies along the edge of the liquid wherever that is moved to: as ground is raised out of
+/// the liquid, the strand moves with the shore, where a stroke lays it so and where a scenery takes
+/// the edit in, though its far side lies well off all that was raised.
+#[test]
+fn a_strand_follows_the_shore_as_the_ground_is_raised_out_of_the_liquid() {
+    let size = ground::GroundSize {
+        width: 128,
+        height: 16,
+    };
+    let metre = ground::SAMPLES_PER_METER;
+    let mut lake = LiquidSurface::dry(size, testkit::HEIGHTS);
+    lake.set_samples((0, 0), 56 * metre, 16 * metre, |_, _| Some(Meters(0.5)));
+    let mut level = Heightfield::new(size, testkit::HEIGHTS);
+    level.set_samples((0, 0), 128 * metre, 16 * metre, |_, _| Some(Meters(0.0)));
+    let mut raising = level.clone();
+    raising.set_samples((46 * metre, 0), 10 * metre, 16 * metre, |_, _| {
+        Some(Meters(1.5))
+    });
+    let strand = || {
+        let made =
+            json!({ "rules": [{ "terrain": path("terrain", testkit::ROCK), "shore": 24.0 }] });
+        let field = rested(json!([])).liquid("field", &lake);
+        let field = field.ground("field", &level).hero("field", 120.0, 8.0);
+        field.edit("area", "field", |area| area["made"] = made.clone())
+    };
+    let mut stroked = Edited::of(strand()).here;
+    let area = stroked.area.clone();
+    let ground = ShapedGround {
+        heights: &raising,
+        ..ShapedGround::of(&area)
+    };
+    scenery::lay_ground(stroked.app.world_mut(), stroked.stood, ground);
+    settle(&mut stroked.app, |app| !scenery::standing(app.world_mut()));
+
+    let mut edited = Edited::of(strand());
+    let game = strand().ground("field", &raising);
+    let taken = edited.take(game.folder()).expect("the game loads");
+    let wrong = taken.wrong("the ground raised out of the liquid");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    let painted = |view: &mut Viewed| view.handed.painted(&mut view.app, view.stood);
+    assert!(
+        painted(&mut stroked) == painted(&mut edited.beside),
+        "a stroke lays the strand otherwise than the edited game has it"
+    );
 }
 
 /// What a scenery stands for a node set aside is drawn no more from that frame on, its light and
@@ -365,14 +412,15 @@ fn what_a_node_set_aside_stands_is_drawn_no_more_and_never_again_where_an_edit_t
             sources.filter(|(_, source)| source.placed().is_some_and(|prop| prop.at.x == LAMP));
         let lamp = here.area.place_of(lamps.next().expect("the lamp").0.node);
         let yard = here.content.ids::<AreaDef>().next().expect("the yard");
-        let lamp = &area::placed(&here.content, yard)[lamp.expect("it is placed") as usize];
-        let lamp = HashSet::from([lamp.origin.to_string()]);
+        let placed = area::placed(&here.content, yard);
+        let lamp = placed.origin_of(&placed[lamp.expect("it is placed") as usize]);
+        let lamp = HashSet::from([lamp.to_string()]);
         let aside = |here: &mut Viewed, nodes: &HashSet<String>| {
             scenery::set_aside(here.app.world_mut(), here.stood, nodes);
             here.handed.shown(&mut here.app, here.stood, here.camera)
         };
         let alone = |here: &Viewed| {
-            let told = scenery::told(here.app.world(), here.stood);
+            let told = scenery::told(here.app.world(), here.stood, testkit::off());
             let alone = |told: &&String| told.starts_with("light") || told.starts_with("acting");
             told.iter().filter(alone).count()
         };

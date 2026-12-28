@@ -1,6 +1,6 @@
 use imbl::ordmap::DiffItem;
 
-use super::set::{Brought, PartsOf, numbered};
+use super::set::{Brought, PartsOf, SceneRank, numbered};
 use super::sums::{Summed, told_since};
 use super::{NodeEdits, PartKey, PartScene, PartSet, SceneField, ScenePart, SceneSetting};
 use crate::core::math::Rect;
@@ -84,6 +84,44 @@ pub(super) fn places_apart<S: PartScene, P: ScenePart<S>>(
     let (went, came) = differing_parts(was, now);
     let both = went.into_iter().chain(came);
     both.filter_map(|(_, part)| part.covers()).collect()
+}
+
+/// A part's place in the order of its scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PartAt<K> {
+    pub rank: SceneRank,
+    pub key: PartKey<K>,
+}
+
+type PlacedParts<'a, S, P> = Vec<(PartAt<<S as PartScene>::Key>, &'a P)>;
+
+/// The parts of a kind that stood and don't any more, and those that stand and didn't: one that is
+/// otherwise, or stands at another place in the scene's order, is among both.
+pub struct PartsSince<'a, S: PartScene, P> {
+    pub went: PlacedParts<'a, S, P>,
+    pub came: PlacedParts<'a, S, P>,
+}
+
+pub(super) fn parts_since<'a, S: PartScene, P: ScenePart<S>>(
+    was: Option<&'a PartsOf<S, P>>,
+    now: &'a PartsOf<S, P>,
+) -> PartsSince<'a, S, P> {
+    let (went, came) = match was {
+        Some(was) => differing_parts(was, now),
+        None => (Vec::new(), now.every()),
+    };
+    let placed = |parts: KeyedParts<'a, S, P>, of: &PartsOf<S, P>| -> PlacedParts<'a, S, P> {
+        let parts = parts.into_iter();
+        let at = |key: PartKey<S::Key>| PartAt {
+            rank: of.rank(key.node).expect("a part is brought by its node"),
+            key,
+        };
+        parts.map(|(key, part)| (at(key), part)).collect()
+    };
+    PartsSince {
+        went: was.map_or_else(Vec::new, |was| placed(went, was)),
+        came: placed(came, now),
+    }
 }
 
 /// The parts of `was` that `now` doesn't hold alike, and those of `now` that `was` doesn't.

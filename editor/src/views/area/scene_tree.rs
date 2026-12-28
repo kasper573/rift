@@ -1523,7 +1523,7 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
 pub(super) fn rename_objects(node: &mut SceneNode, taken: &mut ObjectNames) {
     match node {
         SceneNode::Group(group) => {
-            for child in &mut group.children {
+            for child in &mut Arc::make_mut(group).children {
                 rename_objects(child, taken);
             }
         }

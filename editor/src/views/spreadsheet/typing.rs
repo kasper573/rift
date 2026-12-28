@@ -225,18 +225,25 @@ pub(super) fn write(
     let Some(project) = editor.project.as_ref() else {
         return Ok(());
     };
+    let mut edit = ContentEdit::new(label);
     let mut files: BTreeMap<String, Value> = BTreeMap::new();
     // What a new row counts is in points until its unit says otherwise, whichever stands first.
     let is_unit = |cell: &&CellWrite| matches!(cell.column.source, ColumnSource::Unit(_));
     let (units, others): (Vec<&CellWrite>, Vec<&CellWrite>) = cells.iter().partition(is_unit);
     for cell in others.into_iter().chain(units) {
         let file = &cell.row.file;
+        if file == RULES_FILE {
+            let written = edit.update_at_places(project, file, [&*cell.row.pointer], |rules| {
+                if let Some(fields) = rules.pointer_mut(&cell.row.pointer) {
+                    put(project, table, fields, cell);
+                }
+                Some(())
+            });
+            written.ok_or("its file doesn't read")?;
+            continue;
+        }
         if !files.contains_key(file) {
-            let held = if file == RULES_FILE {
-                project.files.json_owned(file)
-            } else {
-                project.laid_json(file).map(|laid| (*laid).clone())
-            };
+            let held = project.laid_json(file).map(|laid| (*laid).clone());
             files.insert(file.clone(), held.ok_or("its file doesn't read")?);
         }
         let whole = files.get_mut(file).expect("put there above");
@@ -244,13 +251,8 @@ pub(super) fn write(
             put(project, table, fields, cell);
         }
     }
-    let mut edit = ContentEdit::new(label);
     for (file, value) in &files {
-        if file == RULES_FILE {
-            edit.write_json(file.clone(), value);
-        } else {
-            edit.write_laid(project, file, value);
-        }
+        edit.write_laid(project, file, value);
     }
     editor.try_apply(edit)
 }

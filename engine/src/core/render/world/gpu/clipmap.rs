@@ -808,10 +808,14 @@ impl ClipGround {
         } else {
             Vec::new()
         };
-        let ground = (parts == Parts::All).then(|| self.read_ground(level, rect));
+        let ground = (parts == Parts::All).then(|| self.read_ground(level, rect, off));
         let liquids: Vec<u8> = if ground.is_some() {
             level_block(
-                |level, first, columns, rows| self.liquids.block_at(level, first, columns, rows),
+                |level, first, columns, rows| {
+                    self.liquids
+                        .whole(off)
+                        .block_at(level, first, columns, rows)
+                },
                 (level, top),
                 ring,
                 ringed,
@@ -851,7 +855,7 @@ impl ClipGround {
 
     /// The ground's heights and the surface of its liquid over the samples `rect` of `level`
     /// and as far round them as the surface is worked out from.
-    fn read_ground(&self, level: u8, rect: SampleRect) -> GroundRead {
+    fn read_ground(&self, level: u8, rect: SampleRect, off: &OffFrame) -> GroundRead {
         let top = self.heights.top();
         let spacing = ClipmapLayout::spacing(level);
         // One more than the surface is worked out from, for the sample that ends the last piece.
@@ -863,7 +867,11 @@ impl ClipGround {
         );
         let heights_from = |first, size| {
             level_block(
-                |level, first, columns, rows| self.heights.block_kept(level, first, columns, rows),
+                |level, first, columns, rows| {
+                    self.heights
+                        .whole(off)
+                        .block_kept(level, first, columns, rows)
+                },
                 (level, top),
                 first,
                 size,
@@ -871,7 +879,11 @@ impl ClipGround {
         };
         let liquid_from = |first, size| {
             level_block(
-                |level, first, columns, rows| self.liquid.block_kept(level, first, columns, rows),
+                |level, first, columns, rows| {
+                    self.liquid
+                        .whole(off)
+                        .block_kept(level, first, columns, rows)
+                },
                 (level, top),
                 first,
                 size,

@@ -16,6 +16,7 @@ use editor::views::area::brush::{
 };
 use editor::views::area::draw::{DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind, ReadyCard};
+use editor::views::area::overlays::LineDrawn;
 use editor::views::area::viewport::Request;
 use editor::views::area::{AreaSnapshot, nodes, scene_tree, view_key};
 use editor::views::preview_face::PreviewFace;
@@ -780,8 +781,8 @@ fn a_run_of_edits_shows_as_it_goes_on_each_time_whole() {
         let content = &view.content;
         let creature = content.by_path::<NpcDef>(&wolf).expect("the wolf");
         assert_eq!(creature.get(content).name.to_string(), *name);
-        let stands = view.picture.placed.iter();
-        let stands = stands.filter(|placed| *placed.origin == *post);
+        let placed = &view.picture.placed;
+        let stands = (placed.iter()).filter(|one| **placed.origin_of(one) == *post);
         let props = stands.filter_map(|placed| match &placed.module {
             LaidModule::Prop(prop) => Some(prop.at.x),
             _ => None,
@@ -1035,10 +1036,15 @@ fn an_edit_moves_a_mark_on_the_frame_its_stage_shows_it() {
         dens.next().expect("the pack lives in the picture")
     };
     let marked = |asked: &Request| -> Vec<(bool, Rect<Meters>)> {
-        let lines = asked.outlines[0].runs.iter();
+        let lines = asked.outlines[0].lines.runs.iter();
         let ground = |at: &DVec3| Pos::new(at.x, at.z);
         lines
-            .map(|line| (line.bold, Rect::from_points(line.points.iter().map(ground))))
+            .map(|line| {
+                (
+                    line.drawn == LineDrawn::Bold,
+                    Rect::from_points(line.points.iter().map(ground)),
+                )
+            })
             .collect()
     };
     let mut x = 8.0;

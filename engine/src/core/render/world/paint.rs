@@ -3,9 +3,10 @@
 //! main thread, and shared by every mesh painted alike. Only a bake reads its images, so it reads
 //! them itself rather than as assets, which would copy them on the main thread and upload them.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
-use bevy::asset::{AssetPath, RenderAssetUsages};
+use async_lock::{Semaphore, SemaphoreGuardArc};
+use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -15,10 +16,10 @@ use rayon::prelude::*;
 
 use super::gpu::upload::UploadBudget;
 use super::material::{SurfaceFinish, WorldMaterial};
-use crate::core::assets::loader::decode_png;
+use crate::core::assets::loader::read_image;
 use crate::core::math::Rgb;
 use crate::core::render::Look;
-use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use crate::core::work::{self, Work, WorkKind, WorkStep, WorkTask};
 
 /// Paints baked into the textures a mesh is drawn in.
 pub static BAKING_PAINTS: WorkKind = WorkKind::new("Baking paints", WorkStep::Preparing);
@@ -51,13 +52,22 @@ pub struct Painted {
 pub struct Paints {
     baked: HashMap<Paint, PaintState>,
     materials: HashMap<(AssetId<WorldMaterial>, AssetId<Image>), Handle<WorldMaterial>>,
+    /// One for each thread that can bake, kept by a paint from before its images are read until its
+    /// textures are taken in, so paints are baked no faster than the uploads have room for them.
+    turns: Option<Arc<Semaphore>>,
 }
 
 enum PaintState {
-    Baking(WorkTask<Result<Baked, String>>),
-    Baked(Box<Baked>),
+    Baking(WorkTask<Result<Finished, String>>),
+    Baked(Box<Finished>),
     Done(Painted),
     Failed,
+}
+
+/// A paint baked and not yet taken in, with the turn it was baked in.
+struct Finished {
+    baked: Baked,
+    _turn: SemaphoreGuardArc,
 }
 
 /// Takes in every paint whose bake has finished, as the frame's uploads have room for its
@@ -73,16 +83,17 @@ pub(super) fn advance_bakes(
             && let Some(baked) = check_ready(task)
         {
             *state = match baked {
-                Ok(baked) => PaintState::Baked(Box::new(baked)),
+                Ok(finished) => PaintState::Baked(Box::new(finished)),
                 Err(problem) => {
                     warn!("could not paint {}: {problem}", paint.base);
                     PaintState::Failed
                 }
             };
         }
-        if matches!(state, PaintState::Baked(baked) if budget.spend(baked.bytes()))
-            && let PaintState::Baked(baked) = std::mem::replace(state, PaintState::Failed)
+        if matches!(state, PaintState::Baked(finished) if budget.spend(finished.baked.bytes()))
+            && let PaintState::Baked(finished) = std::mem::replace(state, PaintState::Failed)
         {
+            let baked = finished.baked;
             *state = PaintState::Done(Painted {
                 colour: images.add(baked.colour),
                 surface: baked.surface.map(|surface| images.add(surface)),
@@ -120,10 +131,14 @@ impl Painter<'_> {
     pub fn texture(&mut self, paint: &Paint) -> Option<Painted> {
         let finish = self.look.as_ref()?.materials;
         let (work, assets) = (&self.work, &self.assets);
-        let baking = self.paints.baked.entry(paint.clone()).or_insert_with(|| {
-            let (assets, paint) = ((*assets).clone(), paint.clone());
+        let Paints { baked, turns, .. } = &mut *self.paints;
+        let baking = baked.entry(paint.clone()).or_insert_with(|| {
+            let turns = turns.get_or_insert_with(|| Arc::new(Semaphore::new(work::threads())));
+            let (assets, paint, turns) = ((*assets).clone(), paint.clone(), turns.clone());
             PaintState::Baking(work.spawn(&BAKING_PAINTS, async move {
-                bake_read(&assets, &paint, finish).await
+                let turn = turns.acquire_arc().await;
+                let baked = bake_read(&assets, &paint, finish).await?;
+                Ok(Finished { baked, _turn: turn })
             }))
         });
         match baking {
@@ -169,13 +184,14 @@ async fn bake_read(
     finish: SurfaceFinish,
 ) -> Result<Baked, String> {
     let base = read_image(assets, &paint.base).await?;
-    let mut masks: Vec<(&str, Image)> = Vec::new();
+    let mut masks: Vec<(&str, Mask)> = Vec::new();
     for layer in &paint.layers {
         if !masks.iter().any(|(path, _)| *path == layer.mask) {
-            masks.push((&layer.mask, read_image(assets, &layer.mask).await?));
+            let mask = Mask::of(read_image(assets, &layer.mask).await?);
+            masks.push((&layer.mask, mask.ok_or("a mask is no picture")?));
         }
     }
-    let layers: Vec<(&Image, &PaintLayer)> = paint
+    let layers: Vec<(&Mask, &PaintLayer)> = paint
         .layers
         .iter()
         .filter_map(|layer| {
@@ -183,27 +199,7 @@ async fn bake_read(
             Some((mask, layer))
         })
         .collect();
-    bake(&base, &layers, finish).ok_or_else(|| "its masks do not fit it".to_owned())
-}
-
-/// The image at `path` among the game's assets, read and decoded here.
-async fn read_image(assets: &AssetServer, path: &str) -> Result<Image, String> {
-    let path = AssetPath::parse(path);
-    let unread = |problem: &dyn std::fmt::Display| format!("{path} did not read: {problem}");
-    let source = assets
-        .get_source(path.source())
-        .map_err(|problem| unread(&problem))?;
-    let mut reader = source
-        .reader()
-        .read(path.path())
-        .await
-        .map_err(|problem| unread(&problem))?;
-    let mut bytes = Vec::new();
-    reader
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(|problem| unread(&problem))?;
-    decode_png(&bytes, true, RenderAssetUsages::MAIN_WORLD).map_err(|problem| unread(&problem))
+    bake(base, &layers, finish).ok_or_else(|| "its masks do not fit it".to_owned())
 }
 
 /// A paint as baked, before its textures are added: `base` with each layer laid over it in order,
@@ -227,38 +223,39 @@ impl Baked {
     }
 }
 
+/// How bright each pixel of the picture a layer is laid by is.
+pub struct Mask {
+    size: (u32, u32),
+    bright: Vec<u8>,
+}
+
+impl Mask {
+    /// The grey `picture` as a mask: none when it holds no pixels to read.
+    pub fn of(picture: Image) -> Option<Mask> {
+        let picture = picture.try_into_dynamic().ok()?.into_rgba8();
+        Some(Mask {
+            size: picture.dimensions(),
+            bright: picture.pixels().map(|pixel| pixel[0]).collect(),
+        })
+    }
+}
+
 /// `layers` baked over `base` for surfaces of `finish`, every row across the threads: none when a
 /// mask is not the size of the base.
-pub fn bake(
-    base: &Image,
-    layers: &[(&Image, &PaintLayer)],
-    finish: SurfaceFinish,
-) -> Option<Baked> {
-    let pixels = |image: &Image| Some(image.clone().try_into_dynamic().ok()?.to_rgba8());
-    let base = pixels(base)?;
+pub fn bake(base: Image, layers: &[(&Mask, &PaintLayer)], finish: SurfaceFinish) -> Option<Baked> {
+    let base = base.try_into_dynamic().ok()?.into_rgba8();
     let (width, height) = base.dimensions();
-    let mut seen: Vec<&Image> = Vec::new();
-    let mut masks = Vec::new();
-    let mut laid = Vec::with_capacity(layers.len());
-    for (mask, layer) in layers {
-        let index = match seen
-            .iter()
-            .position(|earlier| std::ptr::eq(*earlier, *mask))
-        {
-            Some(index) => index,
-            None => {
-                let pixels = pixels(mask).filter(|mask| mask.dimensions() == (width, height))?;
-                seen.push(mask);
-                masks.push(pixels.into_raw());
-                masks.len() - 1
-            }
-        };
-        laid.push(Laid {
-            mask: index,
+    if layers.iter().any(|(mask, _)| mask.size != (width, height)) {
+        return None;
+    }
+    let laid: Vec<Laid> = layers
+        .iter()
+        .map(|(mask, layer)| Laid {
+            mask: &mask.bright,
             colour: layer.colour.0.map(|byte| LINEAR[byte as usize]),
             metal: layer.metal,
-        });
-    }
+        })
+        .collect();
     let mut colour = base.into_raw();
     let mut surface = laid
         .iter()
@@ -270,11 +267,11 @@ pub fn bake(
         Some(surface) => {
             rows.zip(surface.par_chunks_mut(row_bytes))
                 .for_each(|((row, colour), surface)| {
-                    paint_row(&masks, &laid, finish, width, row, colour, Some(surface));
+                    paint_row(&laid, finish, width, row, colour, Some(surface));
                 })
         }
         None => rows.for_each(|(row, colour)| {
-            paint_row(&masks, &laid, finish, width, row, colour, None);
+            paint_row(&laid, finish, width, row, colour, None);
         }),
     }
     let image = |data: Vec<u8>, format: TextureFormat| {
@@ -296,17 +293,16 @@ pub fn bake(
     })
 }
 
-/// A layer as a bake reads it: its mask among the decoded ones, and its colour in linear light.
-struct Laid {
-    mask: usize,
+/// A layer as a bake reads it: how bright its mask is, and its colour in linear light.
+struct Laid<'a> {
+    mask: &'a [u8],
     colour: [f32; 3],
     metal: bool,
 }
 
 /// Bakes row `row` of a paint `width` pixels wide into its `colour` and `surface` pixels.
 fn paint_row(
-    masks: &[Vec<u8>],
-    layers: &[Laid],
+    layers: &[Laid<'_>],
     finish: SurfaceFinish,
     width: u32,
     row: usize,
@@ -329,7 +325,7 @@ fn paint_row(
         let mut mixed = [pixel[0], pixel[1], pixel[2]].map(|byte| LINEAR[byte as usize]);
         let mut metal = 0.0f32;
         for layer in layers {
-            let amount = masks[layer.mask][index * 4] as f32 / 255.0;
+            let amount = layer.mask[index] as f32 / 255.0;
             for (mixed, colour) in mixed.iter_mut().zip(layer.colour) {
                 *mixed += (colour - *mixed) * amount;
             }

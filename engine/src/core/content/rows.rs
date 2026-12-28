@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
+use imbl::{OrdSet, Vector};
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema, json_schema};
 use serde::{Deserialize, Serialize};
@@ -15,15 +16,15 @@ use serde_json::{Map, Value};
 
 use super::files::{FileShape, Listing, RULES_FILE, table_of};
 use super::id::{ContentScope, nearest, with_content};
-use super::identity::{FileNames, Heads, ID, NamedInList, RowPlace};
-use super::layers::LayerFile;
+use super::identity::{FileNames, ID, NamedInList, RowPlace};
 use super::load::{
     ContentFolder, ContentRegistry, FileKey, ParseError, TableLoader, parse_listed, shape_problem,
 };
 use super::locate::JsonIndex;
 use super::mark::SchemaMark;
 use super::named::RowNames;
-use super::report::{ContentProblem, ErrorPlace, LoadError};
+use super::report::{ContentProblem, LoadError};
+use super::rule_lists::{RuleLists, RuleRow, RuleRows};
 use super::table::Content;
 
 /// The key a row states its word under.
@@ -66,15 +67,18 @@ impl ListedNames {
     }
 
     /// What those of the lists name their rows that a file of `changed` keeps, or kept: each row by
-    /// the id it has in `was`, where that is given.
+    /// the id it has in the scope of `was`, where that and the folder it is of are given.
     pub fn read_again(
         registry: &ContentRegistry,
-        (was, folder): (Option<&ContentScope>, &dyn ContentFolder),
+        (was, folder): (
+            Option<(&ContentScope, &dyn ContentFolder)>,
+            &dyn ContentFolder,
+        ),
         listing: &Listing,
         changed: &[String],
     ) -> ListedNames {
         let mut named = if changed.iter().any(|file| file == RULES_FILE) {
-            ListedNames::of_rules(registry, folder).0
+            ListedNames::of_rules_again(registry, was, folder).0
         } else {
             HashMap::new()
         };
@@ -91,7 +95,7 @@ impl ListedNames {
                 (file.as_str(), rows_in(&held, loader.name(), file))
             });
             let names = was
-                .and_then(|was| was.files_of_type(loader.row_type()))
+                .and_then(|(was, _)| was.files_of_type(loader.row_type()))
                 .and_then(|was| was.relisting(relisted.collect()))
                 .map_or_else(|| in_files(loader, lists, folder, listing), Arc::new);
             Some((loader.name(), names))
@@ -101,10 +105,33 @@ impl ListedNames {
 
     /// What the rules in `folder` name their rows.
     pub fn of_rules(registry: &ContentRegistry, folder: &dyn ContentFolder) -> ListedNames {
-        let lists = lists_in(folder, RULES_FILE);
+        let rules = folder.rules();
         let named = row_lists(registry).map(|loader| {
-            let rows = rows_in(&lists, loader.name(), RULES_FILE);
-            (loader.name(), Arc::new(FileNames::in_order(rows)))
+            let names = FileNames::in_order(rules.rows(loader.name()));
+            (loader.name(), Arc::new(names))
+        });
+        ListedNames(named.collect())
+    }
+
+    /// What the rules in `folder` name their rows, those that `was` names alike shared with it.
+    fn of_rules_again(
+        registry: &ContentRegistry,
+        was: Option<(&ContentScope, &dyn ContentFolder)>,
+        folder: &dyn ContentFolder,
+    ) -> ListedNames {
+        let Some((scope, before)) = was else {
+            return ListedNames::of_rules(registry, folder);
+        };
+        let (before, rules) = (before.rules(), folder.rules());
+        let none = RuleRows::default();
+        let named = row_lists(registry).map(|loader| {
+            let [were, now] =
+                [&before, &rules].map(|rules| rules.rows(loader.name()).unwrap_or(&none));
+            let names = scope
+                .files_of_type(loader.row_type())
+                .and_then(|names| names.relisted(were, now))
+                .unwrap_or_else(|| Arc::new(FileNames::in_order(Some(now))));
+            (loader.name(), names)
         });
         ListedNames(named.collect())
     }
@@ -191,9 +218,9 @@ pub(super) fn words_in(folder: &dyn ContentFolder, file: &str, table: &str) -> H
 
 /// Only what a row goes by, all else it holds read past.
 #[derive(Default, Deserialize)]
-pub(super) struct NamedRow {
+struct NamedRow {
     #[serde(default)]
-    pub word: String,
+    word: String,
     #[serde(default)]
     id: Option<String>,
 }
@@ -213,141 +240,330 @@ pub(super) fn row_lists(registry: &ContentRegistry) -> impl Iterator<Item = &dyn
 }
 
 /// The rules as they were read.
-#[derive(Default)]
 pub(super) struct ReadRules {
-    pub index: Option<Arc<JsonIndex>>,
-    pub errors: Vec<LoadError>,
-    pub rows: Vec<ReadListed>,
+    lists: Arc<RuleLists>,
+    scope: ContentScope,
+    /// What is wrong with their file beside its rows.
+    errors: Vec<LoadError>,
+    tables: Vec<ReadRows>,
+}
+
+struct ReadRows {
+    table: &'static str,
+    rows: Vector<Arc<ReadListed>>,
+    /// The places of those read for these rules, all others as they were in rules before them.
+    anew: BTreeSet<usize>,
 }
 
 /// One row of the rules as it was read.
 pub(super) struct ReadListed {
     pub file: FileKey,
     pub row: Option<Arc<dyn Any + Send + Sync>>,
-    pub named: RowNames,
+    pub named: Arc<RowNames>,
     /// Whether it read whole, naming only what is there.
     pub whole: bool,
     /// Whether it lacks a value.
     pub gapped: bool,
-    pub faulty: bool,
+    pub errors: Vec<LoadError>,
+    /// Whether nothing is wrong with it, by itself or by the rules of its type.
+    sound: bool,
 }
 
-/// Every row of the rules in `folder`, read by its type in `scope`.
+/// The rules of a folder as they were read, for what reads another that holds the same files but for
+/// some: those at `moved` came or went since.
+#[derive(Clone)]
+pub(super) struct RulesBefore {
+    pub read: Arc<ReadRules>,
+    pub moved: OrdSet<String>,
+}
+
+impl ReadRules {
+    pub fn index(&self) -> Option<Arc<JsonIndex>> {
+        self.lists.index()
+    }
+
+    /// Every row.
+    pub fn rows(&self) -> impl Iterator<Item = &Arc<ReadListed>> {
+        self.tables.iter().flat_map(|read| &read.rows)
+    }
+
+    /// The rows that something may be told of which the rules before these were not told: all of
+    /// them where there were none before.
+    pub fn rows_anew(&self) -> impl Iterator<Item = &Arc<ReadListed>> {
+        let tables = self.tables.iter();
+        tables.flat_map(|read| read.anew.iter().filter_map(move |&at| read.rows.get(at)))
+    }
+
+    pub fn row(&self, table: &str, word: &str) -> Option<&Arc<ReadListed>> {
+        let mut tables = self.tables.iter();
+        let read = tables.find(|read| read.table == table)?;
+        let at = self.lists.rows(table)?.index_of(word)?;
+        read.rows.get(at)
+    }
+
+    pub fn errors(&self) -> Vec<LoadError> {
+        let of_rows = self.tables.iter().flat_map(|read| &read.rows);
+        let of_rows = of_rows.flat_map(|row| &row.errors);
+        self.errors.iter().chain(of_rows).cloned().collect()
+    }
+
+    fn rows_of(&self, table: &str) -> Option<(&RuleRows, &Vector<Arc<ReadListed>>)> {
+        let mut tables = self.tables.iter();
+        let read = tables.find(|read| read.table == table)?;
+        Some((self.lists.rows(table)?, &read.rows))
+    }
+}
+
+impl ReadListed {
+    pub fn is_faulty(&self) -> bool {
+        !self.errors.is_empty()
+    }
+}
+
+/// The rules in `folder`, each row read by its type in `scope`: one that stands as it was `before`,
+/// with nothing wrong with it and all it names as it was, is taken from there.
 pub(super) fn read_rules(
     registry: &ContentRegistry,
     folder: &dyn ContentFolder,
     scope: &ContentScope,
+    before: Option<&RulesBefore>,
 ) -> ReadRules {
-    let layer = LayerFile::read(folder, RULES_FILE, Heads::default());
+    let lists = folder.rules();
     let mut read = ReadRules {
-        index: layer.index.clone(),
-        errors: layer.errors,
-        rows: Vec::new(),
+        errors: lists.errors().to_vec(),
+        scope: scope.clone(),
+        tables: Vec::new(),
+        lists: lists.clone(),
     };
-    let (Some(rules), Some(index)) = (layer.own, layer.index) else {
+    if !lists.reads() || !lists.errors().is_empty() {
         return read;
-    };
-    let Some(lists) = rules.as_object() else {
-        let problem = ContentProblem::new("wrong type", "no object", "the game's tables by name");
-        read.errors.push(error_at(&index, "", problem));
-        return read;
-    };
+    }
     let known: Vec<String> = row_lists(registry)
         .map(|loader| loader.name().to_owned())
         .collect();
-    for table in lists.keys().filter(|table| !known.contains(table)) {
+    for table in lists
+        .tables()
+        .filter(|table| !known.iter().any(|known| known == table))
+    {
         let problem = ContentProblem::new(
             "unknown table",
             format!("{table:?}"),
             format!("one of {}", known.join(", ")),
         )
         .near(nearest(&known, table).map(|near| format!("{near:?}")));
-        read.errors
-            .push(error_at(&index, &format!("/{table}"), problem));
+        read.errors.push(lists.error(&format!("/{table}"), problem));
     }
     for loader in row_lists(registry) {
-        let Some(list) = lists.get(loader.name()) else {
+        let table = loader.name();
+        let Some(rows) = lists.rows(table) else {
+            if lists.holds_no_list_of(table) {
+                let problem = ContentProblem::new("wrong type", "no list", "a list of rows");
+                read.errors.push(lists.error(&format!("/{table}"), problem));
+            }
             continue;
         };
-        let Some(rows) = list.as_array() else {
-            let at = format!("/{}", loader.name());
-            let problem = ContentProblem::new("wrong type", "no list", "a list of rows");
-            read.errors.push(error_at(&index, &at, problem));
-            continue;
+        let names = scope.files_of_type(loader.row_type());
+        let named_apart = names.is_some_and(|names| names.names_each(rows));
+        let before = before.filter(|_| named_apart);
+        let before = before.and_then(|before| Some((before, before.read.rows_of(table)?)));
+        let read_one = |at: usize, row: &Arc<RuleRow>| {
+            read_row(
+                registry,
+                loader,
+                row,
+                (&*lists, &row_pointer(table, at)),
+                scope,
+            )
         };
-        let mut words = BTreeSet::new();
-        let mut identities = BTreeSet::new();
-        for (at, row) in rows.iter().enumerate() {
-            let pointer = row_pointer(loader.name(), at);
-            let (listed, mut errors) = read_row(registry, loader, row, &pointer, &index, scope);
-            let named = NamedRow::deserialize(row).unwrap_or_default();
-            let identity = named.id.as_ref().unwrap_or(&named.word);
-            if !identities.insert(identity.clone()) && named.id.is_some() {
-                let problem = ContentProblem::new(
-                    "identity",
-                    format!("{identity:?} twice"),
-                    "one row with it",
-                );
-                errors.push(error_at(&index, &format!("{pointer}/{ID}"), problem));
+        let read_rows = match before {
+            Some((before, (were, known))) => {
+                let stands = |row: &ReadListed| {
+                    let scopes = (&before.read.scope, scope);
+                    let otherwise = || {
+                        row.named
+                            .files_otherwise(&row.file.1, scopes, &before.moved)
+                    };
+                    row.sound && otherwise().is_empty()
+                };
+                rows_again((were, known), rows, stands, read_one)
             }
-            if !words.insert(named.word.clone()) {
-                let problem = word_twice(&named.word);
-                errors.push(error_at(&index, &format!("{pointer}/{WORD}"), problem));
+            None => {
+                let read = rows.iter().enumerate().map(|(at, row)| read_one(at, row));
+                let read = if named_apart {
+                    read.map(Arc::new).collect()
+                } else {
+                    told_twice(&lists, table, rows, read)
+                };
+                (read, (0..rows.len()).collect())
             }
-            let mut listed = ReadListed {
-                faulty: !errors.is_empty(),
-                ..listed
-            };
-            listed.named.told.clone_from(&errors);
-            read.rows.push(listed);
-            read.errors.extend(errors);
-        }
+        };
+        let (rows, anew) = read_rows;
+        read.tables.push(ReadRows { table, rows, anew });
     }
     read
+}
+
+/// The row of `table` that goes by `word`, read of the rules in `folder` by itself: none where
+/// anything is wrong with it.
+pub(super) fn read_rule(
+    registry: &ContentRegistry,
+    folder: &dyn ContentFolder,
+    scope: &ContentScope,
+    (table, word): (&str, &str),
+) -> Option<Arc<dyn Any + Send + Sync>> {
+    let loader = registry.loader_named(table)?;
+    let lists = folder.rules();
+    let rows = lists.rows(table).filter(|_| lists.errors().is_empty())?;
+    let at = rows.index_of(word)?;
+    let read = read_row(
+        registry,
+        loader,
+        rows.get(at)?,
+        (&*lists, &row_pointer(table, at)),
+        scope,
+    );
+    read.row.filter(|_| read.errors.is_empty())
+}
+
+/// About how much text reading the rules in `folder` reads, those that stand as they were `before`
+/// left out.
+pub(super) fn rules_to_read(folder: &dyn ContentFolder, before: Option<&RulesBefore>) -> usize {
+    let lists = folder.rules();
+    let of_table = |table: &str| -> usize {
+        let Some(rows) = lists.rows(table) else {
+            return 0;
+        };
+        let known = before.and_then(|before| before.read.rows_of(table));
+        let (first, last) = known.map_or((0, 0), |(were, _)| were.stand_around(rows));
+        let changed = rows.iter().take(rows.len() - last).skip(first);
+        let changed: usize = changed.map(|row| row.size()).sum();
+        let unsound = known.map_or(0, |(were, read)| {
+            let read = were.iter().zip(read).filter(|(_, read)| !read.sound);
+            read.map(|(row, _)| row.size()).sum()
+        });
+        changed + unsound
+    };
+    lists.tables().map(of_table).sum()
+}
+
+/// `rows` as they are read where `known` are those `were` read as: each that isn't among those, or
+/// doesn't stand, read by `read_one`. Beside them the places of the ones it read.
+fn rows_again(
+    (were, known): (&RuleRows, &Vector<Arc<ReadListed>>),
+    rows: &RuleRows,
+    stands: impl Fn(&ReadListed) -> bool,
+    read_one: impl Fn(usize, &Arc<RuleRow>) -> ReadListed,
+) -> (Vector<Arc<ReadListed>>, BTreeSet<usize>) {
+    let (first, last) = were.stand_around(rows);
+    let changed = first..rows.len() - last;
+    let mut read = known.clone();
+    for _ in first..were.len() - last {
+        read.remove(first);
+    }
+    for at in changed.clone() {
+        if let Some(row) = rows.get(at) {
+            read.insert(at, Arc::new(read_one(at, row)));
+        }
+    }
+    let mut anew: BTreeSet<usize> = changed.clone().collect();
+    let fallen = read.iter().enumerate();
+    let fallen = fallen.filter(|(at, row)| !changed.contains(at) && !stands(row));
+    anew.extend(fallen.map(|(at, _)| at).collect::<Vec<usize>>());
+    for &at in anew.iter().filter(|at| !changed.contains(at)) {
+        if let Some(row) = rows.get(at) {
+            read.set(at, Arc::new(read_one(at, row)));
+        }
+    }
+    (read, anew)
+}
+
+/// `read`, the `rows` of `table` as they were read, with what is wrong with those that go by the word
+/// or the identity of one before them.
+fn told_twice(
+    lists: &RuleLists,
+    table: &str,
+    rows: &RuleRows,
+    read: impl Iterator<Item = ReadListed>,
+) -> Vector<Arc<ReadListed>> {
+    let mut words = HashSet::new();
+    let mut identities = HashSet::new();
+    let read = rows.iter().zip(read).enumerate();
+    let read = read.map(|(at, (row, mut read))| {
+        let pointer = row_pointer(table, at);
+        let mut errors = Vec::new();
+        let identity = row.id().unwrap_or(row.word());
+        if !identities.insert(identity) && row.id().is_some() {
+            let problem =
+                ContentProblem::new("identity", format!("{identity:?} twice"), "one row with it");
+            errors.push(lists.error(&format!("{pointer}/{ID}"), problem));
+        }
+        if !words.insert(row.word()) {
+            errors.push(lists.error(&format!("{pointer}/{WORD}"), word_twice(row.word())));
+        }
+        if !errors.is_empty() {
+            read.errors.extend(errors);
+            let mut named = (*read.named).clone();
+            named.told.clone_from(&read.errors);
+            read.named = Arc::new(named);
+            read.sound = false;
+        }
+        Arc::new(read)
+    });
+    read.collect()
 }
 
 fn read_row(
     registry: &ContentRegistry,
     loader: &dyn TableLoader,
-    row: &Value,
-    pointer: &str,
-    index: &JsonIndex,
+    row: &RuleRow,
+    (lists, pointer): (&RuleLists, &str),
     scope: &ContentScope,
-) -> (ReadListed, Vec<LoadError>) {
+) -> ReadListed {
     let mut read = ReadListed {
         file: (loader.name(), String::new()),
         row: None,
-        named: RowNames::default(),
+        named: Arc::default(),
         whole: false,
         gapped: false,
-        faulty: false,
+        errors: Vec::new(),
+        sound: false,
     };
-    let shape = |error: &ParseError| {
-        let at = format!("{pointer}{}", error.pointer);
-        error_at(index, &at, shape_problem(error))
-    };
-    let worded = match worded(loader, row) {
+    let worded = match worded(loader, row.fields()) {
         Ok(worded) => worded,
-        Err(error) => return (read, vec![shape(&error)]),
+        Err(error) => {
+            let at = format!("{pointer}{}", error.pointer);
+            read.errors.push(lists.error(&at, shape_problem(&error)));
+            let mut named = RowNames::default();
+            named.told.clone_from(&read.errors);
+            read.named = Arc::new(named);
+            return read;
+        }
     };
     read.file.1.clone_from(&worded.word);
-    let mut errors: Vec<LoadError> = Vec::new();
     if let Some(problem) = no_word(&worded.word) {
-        errors.push(error_at(index, &format!("{pointer}/{WORD}"), problem));
+        let at = format!("{pointer}/{WORD}");
+        read.errors.push(lists.error(&at, problem));
     }
     let own = Value::Object(worded.own);
     let name = registry.called(scope, loader.name(), &worded.word, &own);
     let parsed = parse_listed(loader, &name, &own, scope);
-    errors.extend(parsed.errors.into_iter().map(|error| {
+    read.errors.extend(parsed.errors.into_iter().map(|error| {
         let at = format!("{pointer}{}", error.at.pointer());
-        error_at(index, &at, error.problem)
+        lists.error(&at, error.problem)
     }));
     read.row = parsed.row.map(Arc::from);
-    read.named = parsed.names;
-    read.named.placed = None;
+    let keeps_rules = |row: &Arc<dyn Any + Send + Sync>| {
+        let (breaks, _) = with_content(scope.clone(), || loader.breaks_a_rule(row.as_ref()));
+        !breaks
+    };
+    read.sound = read.errors.is_empty() && read.row.as_ref().is_some_and(keeps_rules);
+    let mut named = parsed.names;
+    named.placed = None;
+    named.told.clone_from(&read.errors);
+    read.named = Arc::new(named);
     read.whole = parsed.whole;
     read.gapped = parsed.gapped;
-    (read, errors)
+    read
 }
 
 /// `row` parted into what it goes by and its type's own fields.
@@ -371,9 +587,9 @@ pub(super) fn row_at(
     let mut steps = pointer.split('/').skip(1);
     let loader = registry.loader_named(steps.next()?)?;
     let at = steps.next()?.parse().ok()?;
-    let named = ListedNames::of_rules(registry, folder);
-    let names = named.of(loader.name())?;
-    Some((loader.name(), names.path(at)?.to_owned()))
+    let rules = folder.rules();
+    let row = rules.rows(loader.name())?.get(at)?;
+    Some((loader.name(), row.word().to_owned()))
 }
 
 /// The rules in `folder` with `own` as the fields of the row `file`, or without the row: nothing
@@ -384,26 +600,22 @@ pub(super) fn rules_with(
     (table, word): &FileKey,
     own: Option<Value>,
 ) -> Option<Value> {
-    let mut rules: Value = serde_json::from_slice(&folder.read(RULES_FILE).ok()?).ok()?;
-    let named = ListedNames::of_rules(registry, folder);
-    let names = named.of(table)?;
-    let id = names.id_at(word)?;
-    let rows = rules.pointer_mut(&format!("/{table}"))?.as_array_mut()?;
-    match own {
-        Some(own) => {
-            let identity = names.identity(id).filter(|identity| identity != word);
-            let row = Worded {
-                word: word.clone(),
-                own,
-                id: identity.map(str::to_owned),
-            };
-            rows[id as usize] = serde_json::to_value(row).ok()?;
-        }
-        None => {
-            rows.remove(id as usize);
-        }
-    }
-    Some(rules)
+    registry.loader_named(table)?;
+    let mut rules = (*folder.rules()).clone();
+    rules.change(table, |rows| {
+        let at = rows.index_of(word)?;
+        let Some(own) = own else {
+            return rows.remove(at).map(drop);
+        };
+        let id = rows.get(at)?.id().filter(|id| *id != word.as_str());
+        let row = Worded {
+            word: word.clone(),
+            own,
+            id: id.map(str::to_owned),
+        };
+        rows.replace(at, RuleRow::new(serde_json::to_value(row).ok()?))
+    })?;
+    Some(rules.to_json())
 }
 
 /// Reads every row of `rules`, the rules as JSON, for the references each makes.
@@ -446,25 +658,18 @@ pub(super) fn arranged_rules(
     registry: &ContentRegistry,
     folder: &dyn ContentFolder,
     scope: &ContentScope,
-) -> Option<Map<String, Value>> {
-    let mut lists: Map<String, Value> =
-        serde_json::from_slice(&folder.read(RULES_FILE).ok()?).ok()?;
-    let mut rules = Map::new();
-    for loader in row_lists(registry) {
-        let Some(mut list) = lists.remove(loader.name()) else {
-            continue;
-        };
-        for row in list.as_array_mut().into_iter().flatten() {
-            if let Some(arranged) = arranged_row(loader, row, scope) {
-                *row = arranged;
-            }
-        }
-        if list.as_array().is_none_or(|rows| !rows.is_empty()) {
-            rules.insert(loader.name().to_owned(), list);
-        }
+) -> Option<RuleLists> {
+    let rules = folder.rules();
+    if !rules.reads() {
+        return None;
     }
-    rules.extend(lists);
-    Some(rules)
+    let tables = row_lists(registry).map(|loader| loader.name());
+    Some(
+        rules.arranged(tables, |table, row| match registry.loader_named(table) {
+            Some(loader) => row.arranged(|row| arranged_row(loader, row, scope)),
+            None => row.clone(),
+        }),
+    )
 }
 
 fn arranged_row(loader: &dyn TableLoader, row: &Value, scope: &ContentScope) -> Option<Value> {
@@ -547,19 +752,4 @@ fn is_word(word: &str) -> bool {
 
 fn word_char(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
-}
-
-fn error_at(index: &JsonIndex, pointer: &str, problem: ContentProblem) -> LoadError {
-    let at = index
-        .position(pointer)
-        .map_or(ErrorPlace::WholeFile, |(line, column)| ErrorPlace::Json {
-            line,
-            column,
-            pointer: pointer.to_owned(),
-        });
-    LoadError {
-        file: RULES_FILE.to_owned(),
-        at,
-        problem,
-    }
 }

@@ -4,24 +4,29 @@
 
 use super::SafeGround;
 use super::broken::{
-    Breaks, IsListed, Judged, ListedTerrains, LivesHere, LivesOnPaint, LivesOnce, LivesTwice,
-    MadeRight, OnItsGround, RegionsApart, StoodWarps, Thorough, WarpsApart, WrittenClimb,
+    Breaks, Judged, ListedTerrains, LivesHere, LivesOnPaint, LivesOnce, MadeRight, OnItsGround,
+    RegionsApart, StoodWarps, Thorough, WarpsApart, WrittenClimb,
 };
 use super::budget::{BlocksCounted, BlocksOver, OnBlock, WithinBudget};
 use super::cleared::{ClearedGround, StrewClearing};
 use super::enlivened::{Enlivens, SpannedGround};
-use super::grounds::{
-    FileHeights, FlooredHeights, GoingBodies, GroundEnds, LiquidsAfoot, PlayedHeights,
-    PlayedLiquid, PlayedLiquidMap, PlayedPaint, SteepestWalk, WalkedTerrains,
+use super::grounded::{
+    FindsFooting, FloorsDry, HasEntrances, InTheWay, LaidWhole, LedOut, LivesSomewhere, StartsAt,
+    WaysOpen,
 };
-use super::grown::{GrownChunk, GrownSkips, GrownUpon, GrowsAnything, StrewnProp};
+use super::grounds::{
+    FileHeights, FlooredHeights, GoingBodies, GroundEnds, LiquidsAfoot, LyingLiquids,
+    LyingTerrains, PlayedHeights, PlayedLiquid, PlayedLiquidMap, PlayedPaint, SteepestWalk,
+    WalkedTerrains,
+};
+use super::grown::{GrownChunk, GrownSkips, GrowsAnything, StrewnProp};
 use super::laid_over::LaidOver;
 use super::laid_scene::AreaModules;
 use super::laid_things::{
     BlockedGround, ClimbLaid, FloorsLaid, FootedModule, HouseFoot, LaidFloor, RunningWay,
     StoodDeck, StoodFloor, StoodUpon, StoodWork, WayLaid,
 };
-use super::regions::{NamedRegion, StoodRegions};
+use super::regions::{NamedRegion, RegionWithin, StoodRegion, StoodRegions};
 use super::snap::RestedOn;
 use super::soundscape::SoundingProp;
 use super::stand::Stands;
@@ -34,7 +39,7 @@ use super::tiles_said::{GroundBreaks, TilesSaid};
 use super::walk::LongestWalk;
 use crate::part_kinds;
 use crate::systems::build::LaidFault;
-use crate::systems::movement::field::WalkChunk;
+use crate::systems::movement::field::{WalkChunk, WalkPasses};
 
 part_kinds! {
     pub(super) static KINDS: AreaModules {
@@ -81,7 +86,6 @@ part_kinds! {
         part StoodGate,
         part CutSource,
         part ClearedGround,
-        field GrownUpon,
         setting GrownSkips,
         list Stands,
         setting GrowsAnything,
@@ -91,7 +95,10 @@ part_kinds! {
         part TakenGround,
         lazy GrownChunk,
         lazy WalkChunk,
+        lazy WalkPasses,
         part NamedRegion,
+        part RegionWithin,
+        part StoodRegion,
         field StoodRegions,
     }
     judged {
@@ -100,17 +107,26 @@ part_kinds! {
         field TilesSaid,
         setting GroundBreaks,
         part LivesHere,
-        setting LivesTwice,
         part WrittenClimb,
         part Breaks<MadeRight>,
         part Breaks<RegionsApart>,
         part Breaks<OnItsGround>,
         part Breaks<LivesOnce>,
-        setting ListedTerrains,
-        lazy IsListed,
+        list ListedTerrains,
         part Breaks<LivesOnPaint>,
         field StoodWarps,
         part Breaks<WarpsApart>,
+        setting StartsAt,
+        setting HasEntrances,
+        list LyingTerrains,
+        list LyingLiquids,
+        part Breaks<LaidWhole>,
+        part Breaks<FindsFooting>,
+        part Breaks<LivesSomewhere>,
+        part Breaks<FloorsDry>,
+        part InTheWay,
+        part Breaks<WaysOpen>,
+        part Breaks<LedOut>,
         part OnBlock,
         field BlocksCounted,
         field BlocksOver,

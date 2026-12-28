@@ -23,7 +23,8 @@ use super::load::{
 };
 use super::reader::FolderReader;
 use super::report::{ContentProblem, LoadError, LoadReport, MISSING_FILE, Weight};
-use super::rows::{ListedNames, read_rules, row_at, row_pointer, rules_with, words_in};
+use super::rows::{row_at, row_pointer, rules_with, words_in};
+use super::rule_lists::RuleLists;
 use super::table::Content;
 use super::text::{ThingRef, with_references};
 use crate::core::work::OffFrame;
@@ -60,7 +61,8 @@ pub struct MadeBefore {
     /// What an earlier load of the same folder made, whose rows are taken in where they still hold
     /// alike.
     pub loaded: Option<Content>,
-    /// The game as it stood last: what a thing that lacks a value since is read as it was in.
+    /// The game as it stood last: what a thing that lacks a value since is read as it was in, and
+    /// what was worked out since the earlier load is taken in from.
     pub held: Option<Content>,
     /// What the files that are there go by for as long as the game is worked on.
     pub ids: Option<ContentScope>,
@@ -114,13 +116,12 @@ impl Making<'_> {
     fn load(&self, folder: Arc<dyn ContentFolder>) -> Result<Content, LoadReport> {
         let around = self.faults == Faults::Around;
         let read = |folder, stance| {
-            let before = (self.before.loaded.clone(), self.before.ids.as_ref());
             load_folder(
                 self.registry,
                 folder,
                 self.outcome,
                 (self.purpose, stance),
-                before,
+                &self.before,
                 self.off,
             )
         };
@@ -831,9 +832,8 @@ impl StandingIn {
     /// Where the rules list the row `file`: nowhere for a file of its own.
     fn place_of(&self, file: &FileKey) -> Option<String> {
         let row = self.is_listed(file).then_some(file)?;
-        let named = ListedNames::of_rules(self.registry, &self.folder);
-        let names = named.of(row.0)?;
-        Some(row_pointer(row.0, names.id_at(&row.1)? as usize))
+        let rules = self.folder.rules();
+        Some(row_pointer(row.0, rules.rows(row.0)?.index_of(&row.1)?))
     }
 
     fn names_left_out(&self, error: &LoadError) -> bool {
@@ -851,8 +851,7 @@ impl StandingIn {
         let place = self.place_of(&(loader.name(), path.to_owned()));
         let reader = self.reader();
         if loader.shape() == FileShape::Row {
-            let read = read_rules(reader.registry, reader.folder.as_ref(), reader.scope());
-            let mut errors = read.errors;
+            let mut errors = reader.rules().errors();
             errors.retain(|error| {
                 let at = error.at.pointer();
                 place.as_ref().is_some_and(|place| within(at, place))
@@ -997,6 +996,14 @@ impl ContentFolder for PatchedFolder {
         match self.patched.get(file) {
             Some(bytes) => Ok(bytes.to_vec()),
             None => self.under.read(file),
+        }
+    }
+
+    fn rules(&self) -> Arc<RuleLists> {
+        if self.patched.contains_key(RULES_FILE) {
+            Arc::new(RuleLists::read(self.read(RULES_FILE)))
+        } else {
+            self.under.rules()
         }
     }
 

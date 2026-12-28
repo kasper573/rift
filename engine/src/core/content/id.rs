@@ -238,7 +238,7 @@ macro_rules! named_by_kind {
         pub enum $name:ident { $first:ident($first_row:ty), $($other:ident($other_row:ty)),+ $(,)? }
     ) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
         #[serde(untagged)]
         pub enum $name {
             $first($crate::core::content::ContentId<$first_row>),

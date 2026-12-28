@@ -15,7 +15,7 @@ use engine::systems::area::{AreaDef, AreaModule, GROUP_FOOT, GROUP_STAGE};
 use super::copy_names::Renamed;
 use crate::app::Editor;
 use crate::doc::ops::{Held, NodeMove, NodePath, follow_through};
-use crate::doc::{HeldNode, SceneEdit, node_at, path_of, pointer_of};
+use crate::doc::{SceneEdit, node_at, path_of, pointer_of};
 use crate::names::title_of_file;
 use crate::project::{ContentEdit, Project};
 
@@ -73,7 +73,7 @@ pub(crate) fn stand_on_stage(part: &mut AreaModule) {
 pub(crate) fn move_by(nodes: &mut [SceneNode], by: Offset<Meters>) {
     for node in nodes {
         match node {
-            SceneNode::Group(group) => move_by(&mut group.children, by),
+            SceneNode::Group(group) => move_by(&mut Arc::make_mut(group).children, by),
             SceneNode::Module(module) => Arc::make_mut(module).land(|at| exact(at + by)),
         }
     }
@@ -90,7 +90,7 @@ fn exact(at: Pos<Meters>) -> Pos<Meters> {
 pub(crate) fn raise(nodes: &mut [SceneNode], by: Meters) {
     for node in nodes {
         match node {
-            SceneNode::Group(group) => raise(&mut group.children, by),
+            SceneNode::Group(group) => raise(&mut Arc::make_mut(group).children, by),
             SceneNode::Module(module) => match Arc::make_mut(module) {
                 AreaModule::Floor(floor) => floor.height = floor.height + by,
                 AreaModule::Building(building) => {
@@ -129,8 +129,8 @@ impl SceneBundle {
         }
     }
 
-    /// This bundle, read by `reader`, with its scene read anew among the paths of `after`: a file an
-    /// edit makes or takes away moves the ids of the files listed after it.
+    /// This bundle, read by `reader`, with its scene read anew among the paths of `after`: refused
+    /// where it names a file that is gone from those.
     pub fn read_among(
         &self,
         reader: &FolderReader,
@@ -385,7 +385,7 @@ pub fn node_mut<'a>(nodes: &'a mut [SceneNode], pointer: &str) -> Option<&'a mut
     let mut siblings = nodes;
     for &index in folders {
         siblings = match siblings.get_mut(index)? {
-            SceneNode::Group(group) => &mut group.children,
+            SceneNode::Group(group) => &mut Arc::make_mut(group).children,
             _ => return None,
         };
     }
@@ -469,7 +469,7 @@ pub(crate) fn free_name(base: &str, siblings: &[SceneNode]) -> String {
 
 /// A group called `name`, holding nothing.
 pub fn group(name: String) -> SceneNode {
-    SceneNode::Group(SceneGroup {
+    SceneNode::group(SceneGroup {
         name: Some(name),
         children: Vec::new(),
     })
@@ -525,7 +525,7 @@ pub fn change_scene(
 }
 
 /// Where the files hold `node` as they are.
-pub(crate) fn place_in_files(editor: &Editor, node: &HeldNode) -> Option<String> {
+pub(crate) fn place_in_files(editor: &Editor, node: &super::HeldNode) -> Option<String> {
     let project = editor.project.as_ref()?;
     let version = project.files.scene_version(node.bundle())?;
     node.place(project, version).ok()

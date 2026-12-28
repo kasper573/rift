@@ -10,11 +10,12 @@ use super::sky::SkyCondition;
 use super::terrain::TerrainDef;
 use super::thing::shown_when;
 use super::{LaidModule, Resident, TerrainId};
-use crate::core::content::{Content, RowCheck, SchemaMark, locate, serial};
+use crate::core::content::{Content, GameFact, RowCheck, SchemaMark, locate, serial};
 use crate::core::geometry::boxed;
 use crate::core::math::Pos;
 use crate::core::script::{Expr, NodeDoes, Script, YesNoFormula};
 use crate::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
+use crate::systems::GameSettings;
 use crate::systems::actor::Pose;
 use crate::systems::area::prop::PropDef;
 use crate::systems::liquid::{LiquidDef, LiquidId};
@@ -185,6 +186,17 @@ impl ComesBack {
     }
 }
 
+/// How long after they fell the game has back whoever says nothing of it.
+#[derive(Clone, PartialEq)]
+struct GameRespawn(Option<Seconds>);
+
+impl GameFact for GameRespawn {
+    fn of(content: &Content) -> GameRespawn {
+        let settings = content.try_built::<GameSettings>();
+        GameRespawn(settings.map(|settings| settings.respawn))
+    }
+}
+
 /// The rounds a life comes in, one at a time.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -294,16 +306,14 @@ impl Life {
             })
     }
 
-    /// What the area keeps for it, in a game whose fallen are back after `respawn` where nothing
-    /// else says: nothing for one that says too little to live.
+    /// What the area keeps for it: nothing for one that says too little to live.
     pub(super) fn lowered(
         &self,
         content: &Content,
         pointer: &str,
-        respawn: impl FnOnce() -> Option<Seconds>,
         cx: &mut RowCheck,
     ) -> Vec<LaidModule> {
-        let respawn = self.respawn.after(respawn);
+        let respawn = self.respawn.after(|| content.fact::<GameRespawn>().0);
         let Some(waves) = &self.waves else {
             let shown = shown_when(content, self.when.as_deref(), pointer, cx);
             return self.standing(shown, respawn).into_iter().collect();

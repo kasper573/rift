@@ -26,39 +26,40 @@ pub(super) fn picked(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) 
     if frame.selected_in_order(editor) != [inside.building.clone()] {
         return false;
     }
-    let Some(node) = frame.in_files(editor, &inside.building) else {
-        return true;
-    };
-    let mut refused = None;
-    let taken = nodes::change_scene(editor, &frame.bundle, |scene| {
-        let module = scene.module_mut(&node)?;
-        let AreaModule::Building(building) = &mut *module else {
-            return None;
-        };
-        let taken = match picked {
-            PickedInside::Fitting(fitting) => {
-                take_fitting(building, inside.storey, fitting.places(), frame)
+    let (building, frame) = (frame.held(&inside.building), frame.clone());
+    let view_key = view_key.to_owned();
+    editor.once_placed_as_it_was(building, move |editor, node| {
+        let mut refused = None;
+        let taken = nodes::change_scene(editor, &frame.bundle, |scene| {
+            let module = scene.module_mut(&node)?;
+            let AreaModule::Building(building) = &mut *module else {
+                return None;
+            };
+            let taken = match picked {
+                PickedInside::Fitting(fitting) => {
+                    take_fitting(building, inside.storey, fitting.places(), &frame)
+                }
+                PickedInside::Room(room) => building
+                    .remove_room(inside.storey.index(), room.place())
+                    .map(|()| "A room".to_owned()),
+            };
+            match taken {
+                Ok(what) => Some(format!("{what} of {} deleted", frame.label(module))),
+                Err(why) => {
+                    refused = Some(why);
+                    None
+                }
             }
-            PickedInside::Room(room) => building
-                .remove_room(inside.storey.index(), room.place())
-                .map(|()| "A room".to_owned()),
-        };
-        match taken {
-            Ok(what) => Some(format!("{what} of {} deleted", frame.label(module))),
-            Err(why) => {
-                refused = Some(why);
-                None
-            }
+        });
+        if let Some(why) = refused {
+            editor.warn(why);
+        }
+        if taken {
+            // With the building still selected, the key pressed once more would take all of it.
+            editor.unselect_parts();
+            editor.views.area.view_mut(&view_key).pick_inside(None);
         }
     });
-    if let Some(why) = refused {
-        editor.warn(why);
-    }
-    if taken {
-        // With the building still selected, the key pressed once more would take all of it.
-        editor.unselect_parts();
-        editor.views.area.view_mut(view_key).pick_inside(None);
-    }
     true
 }
 

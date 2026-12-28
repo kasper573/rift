@@ -794,7 +794,7 @@ fn an_outline_is_drawn_through_its_own_corners_and_moves_by_its_name() {
     support::come(&editor.work.clone(), awaited, || {
         support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
         let [scene, _] = editor.views.area.view(&view_key(&area())).outlines.sets();
-        matches!(&*scene.runs, [line] if apart(&line.points) == 0).then_some(())
+        matches!(&*scene.lines.runs, [line] if apart(&line.points) == 0).then_some(())
     });
 
     let stage = probed(&mut frames, &mut editor, Vec::new());

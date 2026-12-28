@@ -44,7 +44,7 @@ pub const DIALOGUE_SIZE_SHARE: f32 = 0.027;
 /// How far apart the lines of a conversation's text stand, in ems.
 pub const DIALOGUE_LEADING: f32 = 1.45;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray)]
 pub enum TextRole {
     Title,
     NoteTitle,

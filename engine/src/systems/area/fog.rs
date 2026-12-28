@@ -9,15 +9,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::{ContentProblem, Loading};
 use crate::core::geometry::GroundPiece;
-use crate::core::ground::{HeightReads, Heightfield, LiquidReads, LiquidSurface};
+use crate::core::ground::{FINEST_STEP, GroundHeight, HeightReads, LiquidLevel, LiquidReads};
 use crate::core::jobs::Handoff;
-use crate::core::math::{Pos, Rgb};
+use crate::core::math::{Pos, Rect, Rgb};
+use crate::core::parts::ReadByPlace;
 use crate::core::render::RenderOrigin;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::haze::{HazeBank, HazeBox, HazeShape};
 use crate::core::units::Meters;
 use crate::core::work::{Work, WorkKind, WorkStep, WorkTask, off_frame};
 use crate::systems::GameSettings;
+use crate::systems::area::grounds::Lying;
 use crate::systems::area::group::SceneOf;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::{AreaDef, LaidModule, placed};
@@ -71,16 +73,24 @@ impl FogShafts {
 /// A bank as it lies in an area: over ground and liquid that lie nowhere lower than its floor
 /// within it, its floor and its shape worked out off the main thread the first time they are asked
 /// for, so neither a game loading nor a frame waits on going over the ground under every bank.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct LaidFog {
     pub bank: FogBank,
-    lying: Arc<Mutex<Lying>>,
+    heights: Lying<GroundHeight>,
+    liquid: Lying<LiquidLevel>,
+    lie: Arc<Mutex<LieAsked>>,
 }
 
-/// The same bank laid again may lie over other ground.
+/// How a bank lies follows from the bank and the ground it was laid on, whether anybody asked for it yet
+/// or not.
 impl PartialEq for LaidFog {
     fn eq(&self, other: &LaidFog) -> bool {
-        self.bank == other.bank && Arc::ptr_eq(&self.lying, &other.lying)
+        self.bank == other.bank && {
+            let read = self.bank.reads();
+            let heights = self.heights.apart(&other.heights).into_iter();
+            let mut apart = heights.chain(self.liquid.apart(&other.liquid));
+            !apart.any(|apart| apart.intersects(&read))
+        }
     }
 }
 
@@ -92,8 +102,8 @@ pub struct FogLie {
     shape: HazeShape,
 }
 
-#[derive(Debug, Default)]
-enum Lying {
+#[derive(Default)]
+enum LieAsked {
     #[default]
     Unasked,
     Working(WorkTask<FogLie>),
@@ -101,12 +111,29 @@ enum Lying {
 }
 
 impl FogBank {
-    /// The bank as it lies in an area.
-    pub fn laid(self) -> LaidFog {
+    /// The bank as it lies over the ground and the liquid of an area.
+    pub(super) fn laid(
+        self,
+        heights: &Lying<GroundHeight>,
+        liquid: &Lying<LiquidLevel>,
+    ) -> LaidFog {
         LaidFog {
             bank: self,
-            lying: Arc::default(),
+            heights: heights.clone(),
+            liquid: liquid.clone(),
+            lie: Arc::default(),
         }
+    }
+
+    /// The ground that how the bank lies is worked out of.
+    pub(super) fn reads(&self) -> Rect<Meters> {
+        let past = self.floor_step().0.max(FINEST_STEP.0);
+        self.over.bounds().inflate(past, past)
+    }
+
+    fn floor_step(&self) -> Meters {
+        let size = self.over.bounds().size;
+        Meters(size.width.min(size.height) / f64::from(FLOOR_STEPS))
     }
 
     /// How far something still shows through the bank's thickest air in air as moist as
@@ -129,7 +156,7 @@ impl FogBank {
     pub fn floor(&self, ground: HeightReads<'_>, liquid: LiquidReads<'_>) -> Meters {
         let bounds = self.over.bounds();
         let (low, size) = (bounds.min(), bounds.size);
-        let step = Meters(size.width.min(size.height) / f64::from(FLOOR_STEPS));
+        let step = self.floor_step();
         let floor = (0..=FLOOR_STEPS)
             .flat_map(|row| (0..=FLOOR_STEPS).map(move |column| (column, row)))
             .map(|(column, row)| {
@@ -150,37 +177,33 @@ impl FogBank {
 }
 
 impl LaidFog {
-    /// How the bank lies over `ground` and `liquid` once it is worked out, on the floor
-    /// [`FogBank::floor`] finds; none until then, while the working out, begun at the first ask,
-    /// goes on off the main thread and is taken back as `handoff` says.
-    pub fn lie(
-        &self,
-        ground: &Heightfield,
-        liquid: &LiquidSurface,
-        (work, handoff): (&Work, Handoff),
-    ) -> Option<FogLie> {
-        let mut lying = self.lying.lock().unwrap_or_else(PoisonError::into_inner);
-        match std::mem::take(&mut *lying) {
-            Lying::Found(found) => {
-                *lying = Lying::Found(found.clone());
+    /// How the bank lies once it is worked out, on the floor [`FogBank::floor`] finds; none until
+    /// then, while the working out, begun at the first ask, goes on off the main thread and is
+    /// taken back as `handoff` says.
+    pub fn lie(&self, (work, handoff): (&Work, Handoff)) -> Option<FogLie> {
+        let mut lie = self.lie.lock().unwrap_or_else(PoisonError::into_inner);
+        match std::mem::take(&mut *lie) {
+            LieAsked::Found(found) => {
+                *lie = LieAsked::Found(found.clone());
                 Some(found)
             }
-            Lying::Working(task) => match handoff.take(task) {
+            LieAsked::Working(task) => match handoff.take(task) {
                 Ok(found) => {
-                    *lying = Lying::Found(found.clone());
+                    *lie = LieAsked::Found(found.clone());
                     Some(found)
                 }
                 Err(task) => {
-                    *lying = Lying::Working(task);
+                    *lie = LieAsked::Working(task);
                     None
                 }
             },
-            Lying::Unasked => {
-                let (bank, ground, liquid) = (self.bank.clone(), ground.clone(), liquid.clone());
-                *lying = Lying::Working(work.spawn(
+            LieAsked::Unasked => {
+                let bank = self.bank.clone();
+                let (heights, liquid) = (self.heights.clone(), self.liquid.clone());
+                *lie = LieAsked::Working(work.spawn(
                     &LAYING,
                     off_frame(move |off| FogLie {
-                        floor: bank.floor(ground.whole(off), liquid.whole(off)),
+                        floor: bank.floor(heights.whole(off), liquid.whole(off)),
                         shape: HazeShape::of(&bank.over),
                     }),
                 ));
@@ -228,11 +251,12 @@ pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let sight = content.built::<GameSettings>().sight;
     for (id, area) in loading.rows::<AreaDef>(&content) {
-        for module in placed(&content, id) {
+        let placed = placed(&content, id);
+        for module in placed {
             let LaidModule::Fog(bank) = &module.module else {
                 continue;
             };
-            let (file, pointer) = module.site(&content, SceneOf::Area(id));
+            let (file, pointer) = placed.site_of(module, &content, SceneOf::Area(id));
             if bank.sight.0 < sight.0 {
                 loading.json_error(
                     &file,

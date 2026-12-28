@@ -65,6 +65,19 @@ impl WarpCard {
         }
         self.marked_by.clone().or_else(|| usual_mark(content))
     }
+
+    /// Goes along with the files it names, where `moved` tells they went.
+    pub(super) fn follow(&mut self, moved: &dyn Fn(&str) -> Option<String>) {
+        let leads_to = self.leads_to.iter_mut().filter_map(|to| match to {
+            LeadsTo::Area(path) => Some(path),
+            LeadsTo::NewArea(_) => None,
+        });
+        for path in leads_to.chain(&mut self.marked_by) {
+            if let Some(to) = moved(path) {
+                *path = to;
+            }
+        }
+    }
 }
 
 /// A warp a gesture lays: the group at this end, which a click's ghost shows, and what its other
@@ -330,7 +343,7 @@ impl WarpPlan {
         };
         let mut here = self.here.clone();
         if let SceneNode::Group(group) = &mut here {
-            for child in &mut group.children {
+            for child in &mut Arc::make_mut(group).children {
                 let SceneNode::Module(module) = child else {
                     continue;
                 };
@@ -435,7 +448,7 @@ fn end_group(
             ..Thing::at(at)
         })));
     }
-    SceneNode::Group(SceneGroup {
+    SceneNode::group(SceneGroup {
         name: Some(name),
         children,
     })
@@ -634,10 +647,8 @@ fn warp_back(
     let reader = project.reader();
     let (place, mark) = warp_end(frame, node).ok_or(NOWHERE)?;
     let mark = match mark {
-        WarpMark::Of(prop) => prop,
-        WarpMark::Unknown => {
-            usual_mark(&content).and_then(|usual| content.by_path::<PropDef>(&usual))
-        }
+        WarpMark::Of(prop) => prop.and_then(|prop| frame.reader.path_of(prop).map(str::to_owned)),
+        WarpMark::Unknown => usual_mark(&content),
     };
     let (there_path, arrives) = warp_destinations(&place.behaviour(), reader.as_ref())
         .into_iter()
@@ -657,6 +668,9 @@ fn warp_back(
     } else {
         WarpStep::SendTo(Place::ground(here_id, back))
     };
+    let mark = mark
+        .map(|path| (after.id_of::<PropDef>(&path)).ok_or("What marks the warp doesn't load"))
+        .transpose()?;
     let there_read = (nodes::bundle_in(project, &there_path))
         .ok_or_else(|| doesnt_read(&there_path))?
         .read_among(&reader, &after)?;

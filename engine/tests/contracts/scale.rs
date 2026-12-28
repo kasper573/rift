@@ -63,7 +63,12 @@ fn ground_read_the_same_way_costs_the_same_however_large_its_area_and_far_out_th
             .expect("the area loads");
         let heights = &area::load(&content, field).heights;
         let corner = f64::from(far);
-        heights.window(0, (i64::from(from) + 600, i64::from(from) + 600), 500, 500);
+        heights.whole(testkit::off()).block_at(
+            0,
+            (i64::from(from) + 600, i64::from(from) + 600),
+            500,
+            500,
+        );
         for step in 0..400 {
             heights
                 .whole(testkit::off())

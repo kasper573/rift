@@ -170,7 +170,7 @@ fn held_by(scene: &[SceneNode], selected: &[String]) -> Vec<SceneNode> {
     let node = |pointer: &String| nodes::node(scene, pointer).cloned();
     match selected {
         [only] => match node(only) {
-            Some(SceneNode::Group(group)) => group.children,
+            Some(SceneNode::Group(group)) => group.children.clone(),
             only => only.into_iter().collect(),
         },
         many => many.iter().filter_map(node).collect(),
@@ -186,7 +186,7 @@ fn name_apart(nodes: &mut [SceneNode], frame: &AreaSnapshot) {
             nodes::set_name(node, nodes::free_name(&name, known));
             known.push(nodes::group(node.name().unwrap_or_default().to_owned()));
             if let SceneNode::Group(group) = node {
-                each(&mut group.children, frame, known);
+                each(&mut Arc::make_mut(group).children, frame, known);
             }
         }
     }
@@ -239,7 +239,7 @@ pub(super) fn covered(
 pub(crate) fn shift_tree(node: &mut SceneNode, dx: f64, dy: f64) {
     match node {
         SceneNode::Group(group) => {
-            for child in &mut group.children {
+            for child in &mut Arc::make_mut(group).children {
                 shift_tree(child, dx, dy);
             }
         }

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::sync::{Arc, OnceLock};
 
+use imbl::OrdSet;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -25,7 +26,10 @@ use super::load::{
 use super::making::SpareDefault;
 use super::named::RowNames;
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight};
-use super::rows::{ListedNames, ReadRules, arranged_rules, read_rules};
+use super::rows::{
+    ListedNames, ReadRules, RulesBefore, arranged_rules, read_rule, read_rules, rules_to_read,
+};
+use super::rule_lists::RuleLists;
 use super::table::{Content, ContentFile, ReadRow};
 use super::text::with_references;
 use crate::core::work::OffFrame;
@@ -38,7 +42,9 @@ pub struct FolderReader {
     pub(super) folder: Arc<dyn ContentFolder>,
     listed: Arc<Listed>,
     unvouched: Arc<OnceLock<Unvouched>>,
-    rules: Arc<OnceLock<ReadRules>>,
+    rules: Arc<OnceLock<Arc<ReadRules>>>,
+    /// The rules as the reader this one goes on from read them.
+    rules_before: Option<RulesBefore>,
     held: HeldRows,
 }
 
@@ -131,7 +137,10 @@ impl FolderReader {
             listing,
             errors,
         };
-        let reader = FolderReader::of_listed(self.registry, folder, Arc::new(listed));
+        let reader = FolderReader {
+            rules_before: self.rules_left(folder.as_ref(), changed),
+            ..FolderReader::of_listed(self.registry, folder, Arc::new(listed))
+        };
         let held = self.held.following(self, &reader, changed);
         reader.holding(held)
     }
@@ -147,6 +156,7 @@ impl FolderReader {
             listed,
             unvouched: Arc::default(),
             rules: Arc::default(),
+            rules_before: None,
             held: HeldRows::default(),
         }
     }
@@ -159,6 +169,7 @@ impl FolderReader {
             listed: self.listed.clone(),
             unvouched: self.unvouched.clone(),
             rules: self.rules.clone(),
+            rules_before: self.rules_before.clone(),
             held,
         }
     }
@@ -221,7 +232,7 @@ impl FolderReader {
         });
         let named = ListedNames::read_again(
             self.registry,
-            (Some(was), folder.as_ref()),
+            (Some((was, self.folder.as_ref())), folder.as_ref()),
             listing,
             changed,
         );
@@ -243,6 +254,7 @@ impl FolderReader {
             &self.listed.errors,
             files,
             &|loader, path| self.held.stood(self, loader, path),
+            || self.rules().clone(),
         )
     }
 
@@ -263,17 +275,13 @@ impl FolderReader {
         }
         let (row, names) = match loader.shape() {
             FileShape::Row => {
-                let rules = self.rules.get_or_init(|| {
-                    read_rules(self.registry, self.folder.as_ref(), &self.listed.scope)
-                });
-                let mut rows = rules.rows.iter();
-                let listed = rows.find(|row| row.file.0 == Row::TABLE && row.file.1 == path);
-                let listed = listed.filter(|row| !row.faulty);
+                let rules = self.rules();
+                let listed = rules.row(Row::TABLE, path).filter(|row| !row.is_faulty());
                 let read = listed.and_then(|listed| Some((listed.row.clone()?, &listed.named)));
                 let Some((row, names)) = read else {
-                    return Err(unread(rules.errors.clone(), RULES_FILE));
+                    return Err(unread(rules.errors(), RULES_FILE));
                 };
-                (row, names.clone())
+                (row, (**names).clone())
             }
             FileShape::RowOf(lists) => {
                 let (row, names) =
@@ -378,13 +386,14 @@ impl FolderReader {
         word: &str,
         scope: &ContentScope,
     ) -> Result<Row, Unreadable> {
-        let rules = read_rules(self.registry, self.folder.as_ref(), scope);
-        let row = rules
-            .rows
-            .into_iter()
-            .find(|row| row.file.0 == Row::TABLE && row.file.1 == word && !row.faulty)
-            .and_then(|row| Arc::into_inner(row.row?.downcast::<Row>().ok()?));
-        row.ok_or_else(|| unread(rules.errors, RULES_FILE))
+        let read = read_rule(
+            self.registry,
+            self.folder.as_ref(),
+            scope,
+            (Row::TABLE, word),
+        );
+        let row = read.and_then(|row| Arc::into_inner(row.downcast::<Row>().ok()?));
+        row.ok_or_else(|| unread(self.rules().errors(), RULES_FILE))
     }
 
     /// The row of `table` whose word is `word`, of the list a file of the type `lists` keeps, read
@@ -604,6 +613,49 @@ impl FolderReader {
         json_bytes(&value)
     }
 
+    /// The rules as the game writes them, a row that doesn't read whole left as it is: nothing where
+    /// their file holds none.
+    pub fn rules_as_written(&self) -> Option<RuleLists> {
+        arranged_rules(self.registry, self.folder.as_ref(), &self.listed.scope)
+    }
+
+    /// Reads the rules ahead of whoever asks for a row of them, and lays each out as the game writes
+    /// it, so that what goes on from this reader has only what changes in them left to read.
+    pub fn read_rules_ahead(&self) {
+        self.rules();
+        self.rules_as_written();
+    }
+
+    /// About how much text a check of the rules reads.
+    pub fn rules_to_read(&self) -> usize {
+        match self.rules.get() {
+            Some(_) => 0,
+            None => rules_to_read(self.folder.as_ref(), self.rules_before.as_ref()),
+        }
+    }
+
+    pub(super) fn rules(&self) -> &Arc<ReadRules> {
+        self.rules.get_or_init(|| {
+            let folder = self.folder.as_ref();
+            let before = self.rules_before.as_ref();
+            Arc::new(read_rules(self.registry, folder, self.scope(), before))
+        })
+    }
+
+    /// The rules as they were read last, for a reader of `folder`, which holds this one's files but
+    /// for those at `changed`.
+    fn rules_left(&self, folder: &dyn ContentFolder, changed: &[String]) -> Option<RulesBefore> {
+        let read = self.rules.get().map(|read| RulesBefore {
+            read: read.clone(),
+            moved: OrdSet::new(),
+        });
+        let mut before = read.or_else(|| self.rules_before.clone())?;
+        let moved = changed.iter();
+        let moved = moved.filter(|file| self.folder.holds(file) != folder.holds(file));
+        before.moved.extend(moved.cloned());
+        Some(before)
+    }
+
     /// What becomes of `file` once it is written as the game writes it, all it holds in the order its
     /// type has it: the fields of a content file, a part of a bundle kept as JSON, the settings, the
     /// rules or a default file. None where it is none of them or doesn't read whole.
@@ -614,8 +666,8 @@ impl FolderReader {
         }
         let scope = &self.listed.scope;
         if file == RULES_FILE {
-            let rules = arranged_rules(self.registry, self.folder.as_ref(), scope)?;
-            return json_bytes(&Value::Object(rules)).map(FieldsFile::Holds);
+            let rules = self.rules_as_written()?;
+            return Some(FieldsFile::Holds(rules.to_bytes()));
         }
         if let Some(table) = self.registry.default_of(file) {
             let default = LayerFile::read(self.folder.as_ref(), file, Heads::default());

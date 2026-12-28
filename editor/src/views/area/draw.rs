@@ -415,11 +415,6 @@ impl<'a> DrawCx<'a> {
         self.near(kind, Rect::from_points(outline.iter().copied()))
     }
 
-    /// Whether the scene holds a module of `kind` that `is` holds of.
-    pub fn any(&self, kind: AreaModuleKind, is: impl Fn(&AreaModule) -> bool) -> bool {
-        self.scene.of_kind(kind).any(|module| is(module.module))
-    }
-
     /// The module written at `pointer`.
     pub fn module(&self, pointer: &str) -> Option<&AreaModule> {
         Some(self.scene.module_at(pointer)?.module)
@@ -514,20 +509,11 @@ impl Drawing {
     }
 
     /// The cards whose files moved to where `moved` tells stay held.
-    pub fn follow(&mut self, moved: impl Fn(&str) -> Option<String>) {
-        match &mut self.armed {
-            Some(Armed::File(path) | Armed::Harvest(path)) => {
-                if let Some(to) = moved(path) {
-                    *path = to;
-                }
-            }
-            Some(Armed::AreaGroup { area, .. }) => {
-                if let Some(to) = moved(area) {
-                    *area = to;
-                }
-            }
-            _ => {}
+    pub fn follow(&mut self, moved: &dyn Fn(&str) -> Option<String>) {
+        if let Some(armed) = &mut self.armed {
+            armed.follow(moved);
         }
+        self.set.warp.follow(moved);
     }
 }
 
