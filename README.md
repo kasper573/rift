@@ -97,7 +97,7 @@ otherwise: what each holds stays, only its layout changes.
 ### Comparing games
 
 ```sh
-rift dump <game> <out> [--ground-lattice <side>]
+rift dump <game> <out> [--ground-lattice <side>] [--every-laid-tile]
 rift dump --compare <before> <after> [--whole] [--map <file>] [--allowed <file>]
 ```
 
@@ -129,8 +129,10 @@ where, never by the order the engine holds it in. How the ground lies (its heigh
 what is walked on and heard underfoot, the ground props take, the lines of sight that are shut), what
 grows and where bodies walk is told of 64 metre tiles: every tile something stands on, and up to
 `<side>` × `<side>` spread evenly over the area, 32 unless given. An area of no more tiles than that is
-told whole. Each area's file says the side asked for (`lattice`) and whether it holds every tile
-(`tiles`: `every` or `sampled`), so a comparison of dumps of different sides fails. Its `ground` hashes
+told whole. `--every-laid-tile` adds every tile whose ground the files say at its finest, and every one
+with or beside anything laid, strewn or placed: the rest of a large area is made of its coarse ground
+alone. Each area's file says the side asked for (`lattice`) and whether it holds every tile (`tiles`:
+`every`, `laid` or `sampled`), so a comparison of dumps of different sides fails. Its `ground` hashes
 all the area's painted ground, whichever tiles are told.
 
 `rift dump` ends by printing a hash for each area, of all it tells of how the area stands and what its

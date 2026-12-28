@@ -543,6 +543,31 @@ fn ground_taken_on_one_lattice_is_never_taken_for_that_of_another() {
 }
 
 #[test]
+fn the_ground_beside_what_stands_is_told_where_it_is_asked_for() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let folder = scratch.path().join("game");
+    let at = json!({ "x": 2000.0, "y": 3.0 });
+    game()
+        .prop("crate", json!([]))
+        .edit("area", "start", |area| area["size"]["width"] = json!(4096))
+        .edit_scene("start", |scene| {
+            *scene = json!([{ "type": "thing", "prop": path("prop", "crate"), "at": at }]);
+        })
+        .write_to(&folder);
+    let area = path("area", "start");
+    for (options, taken, count) in [
+        (&["--ground-lattice", "4"][..], "sampled", 5),
+        (&["--ground-lattice", "4", "--every-laid-tile"], "laid", 6),
+    ] {
+        let dump = dump_with(options, &folder, &scratch.path().join(taken));
+        let tiles = &dump[&format!("built/areas/{area}/tiles/0.json")];
+        assert_eq!(tiles.matches("\"column\"").count(), count, "{taken}");
+        let said = format!("\"tiles\": \"{taken}\"");
+        assert!(dump[&built("areas", &area)].contains(&said), "{taken}");
+    }
+}
+
+#[test]
 fn what_an_owner_does_is_told_alike_whichever_routines_hold_its_steps() {
     let helper = json!({ "script": chain(
         json!({ "when_run": {} }),

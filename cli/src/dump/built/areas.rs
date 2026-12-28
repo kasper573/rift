@@ -36,9 +36,15 @@ use super::tiles::{TILE, Tiles, write_tiles};
 use super::{Named, file_in, hash, named};
 use crate::dump::canonical;
 
-/// How many tiles along each side of an area are taken however empty they lie, spread evenly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct LatticeSide(pub NonZeroU32);
+/// How much of the ground of an area is told beside the tiles something stands on.
+#[derive(Clone, Copy, Debug)]
+pub struct GroundAsked {
+    /// How many tiles along each side of an area are taken however empty they lie, spread evenly.
+    pub lattice: NonZeroU32,
+    /// Whether every tile is taken that is said at its finest, or that anything reaches or lies
+    /// beside.
+    pub every_laid: bool,
+}
 
 /// How many areas were written, and how many things they stand between them, not counting what
 /// their ground grows.
@@ -48,8 +54,8 @@ pub struct Written {
 }
 
 /// Writes every area of `content` into `folder`, with the tiles of its ground that something
-/// stands on and those of a lattice of `side`.
-pub fn write(content: &Content, folder: &Path, side: LatticeSide) -> io::Result<Written> {
+/// stands on and those `asked` for.
+pub fn write(content: &Content, folder: &Path, asked: GroundAsked) -> io::Result<Written> {
     let mut written = Written {
         areas: 0,
         placed: 0,
@@ -57,11 +63,25 @@ pub fn write(content: &Content, folder: &Path, side: LatticeSide) -> io::Result<
     for id in content.ids::<AreaDef>() {
         let area = area::load(content, id);
         let tiles = Tiles::of(area);
-        let taken = tiles.taken(side, &stood(content, id, area)?);
+        let stood = stood(content, id, area)?;
+        let mut taken = tiles.taken(asked.lattice, &stood);
+        if asked.every_laid {
+            let spots = stood.into_iter().map(|at| Rect::from_points([at]));
+            let laid = area::placed(content, id).iter();
+            let laid = laid.flat_map(|placed| reached(&placed.module)).chain(spots);
+            for ground in laid {
+                tiles.take(&mut taken, ground.inflate(TILE.0, TILE.0));
+            }
+            for ground in said_finest(area) {
+                tiles.take(&mut taken, ground);
+            }
+        }
         let ground = GroundTaken {
-            lattice: side,
+            lattice: asked.lattice,
             tiles: if tiles.all_in(&taken) {
                 TilesTaken::Every
+            } else if asked.every_laid {
+                TilesTaken::Laid
             } else {
                 TilesTaken::Sampled
             },
@@ -123,7 +143,7 @@ struct Laid {
 
 #[derive(Serialize)]
 struct GroundTaken {
-    lattice: LatticeSide,
+    lattice: NonZeroU32,
     tiles: TilesTaken,
 }
 
@@ -131,6 +151,8 @@ struct GroundTaken {
 #[serde(rename_all = "snake_case")]
 enum TilesTaken {
     Every,
+    /// Those files say at their finest, those with or beside anything laid, and the lattice.
+    Laid,
     /// Those something stands on and those of the lattice.
     Sampled,
 }
@@ -1123,6 +1145,47 @@ fn stood(content: &Content, id: AreaId, area: &Area) -> io::Result<Vec<Pos<Meter
         .chain(area.built.stood().map(|(_, piece)| piece.at))
         .chain(laid.flat_map(|outline| along(outline)))
         .collect())
+}
+
+/// The ground `module` reaches, along a line in stretches no longer than a tile.
+fn reached(module: &LaidModule) -> Vec<Rect<Meters>> {
+    let line = |points: &[Pos<Meters>]| -> Vec<Rect<Meters>> {
+        let runs = points.windows(2).flat_map(|ends| {
+            let (from, to) = (ends[0], ends[1]);
+            let steps = (from.distance_to(to) / TILE.0).ceil().max(1.0) as u32;
+            let at = move |step: u32| from.lerp(to, f64::from(step) / f64::from(steps));
+            (0..steps).map(move |step| Rect::from_points([at(step), at(step + 1)]))
+        });
+        runs.collect()
+    };
+    match module {
+        LaidModule::Wall(run) => line(&run.points),
+        LaidModule::Way(way) => line(&way.points),
+        LaidModule::Building(building) => vec![building.bounds()],
+        LaidModule::Floor(floor) => vec![Rect::from_points(floor.outline.iter().copied())],
+        LaidModule::Climb(climb) => vec![Rect::from_points([climb.foot, climb.top])],
+        LaidModule::Strewn(strewn) => vec![strewn.bounds()],
+        LaidModule::Safe(ground) => vec![ground.bounds],
+        _ => module
+            .anchor()
+            .map(|at| Rect::from_points([at]))
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// The ground of every finest tile the files of `area` say anything of.
+fn said_finest(area: &Area) -> Vec<Rect<Meters>> {
+    let sources = [
+        area.heights.sources(),
+        area.paint.sources(),
+        area.liquid.sources(),
+        area.liquid_map.sources(),
+        area.rain.sources(),
+        area.warmth.sources(),
+    ];
+    let finest = sources.into_iter().flatten().filter(|key| key.level == 0);
+    finest.map(|key| key.rect(area.ground_size())).collect()
 }
 
 /// Points on the way round `outline`, no farther apart than a tile is wide.

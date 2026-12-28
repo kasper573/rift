@@ -21,7 +21,7 @@ mod files;
 mod models;
 mod shape;
 
-pub use built::LatticeSide;
+pub use built::GroundAsked;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -45,9 +45,9 @@ use self::shape::{Conditions, Misshapen, Shape};
 use crate::folder;
 
 /// Writes what the game folder `game` holds once loaded whole into the folder `out`, which must
-/// hold nothing yet, so nothing of an earlier dump is taken for this one's, with the ground
-/// of every area taken on a lattice of `side`. Says why where it can't.
-pub fn run(game: &Path, out: &Path, side: LatticeSide) -> Result<(), String> {
+/// hold nothing yet, so nothing of an earlier dump is taken for this one's, with as much
+/// of the ground of every area as `ground` asks for. Says why where it can't.
+pub fn run(game: &Path, out: &Path, ground: GroundAsked) -> Result<(), String> {
     if holds_files(out) {
         return Err(format!("{}: holds files already", out.display()));
     }
@@ -96,7 +96,7 @@ pub fn run(game: &Path, out: &Path, side: LatticeSide) -> Result<(), String> {
                 let built = out.join("built");
                 canonical::write(&built.join("messages.json"), messages::of(&content))?;
                 canonical::write(&built.join("files.json"), &files::of(game, defined)?)?;
-                built::write(&content, game, &built, side)
+                built::write(&content, game, &built, ground)
             })
             .0
         });

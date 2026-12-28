@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use bevy_ecs::world::World;
@@ -20,7 +21,6 @@ use engine::systems::movement::field::WalkChunkAt;
 use rayon::prelude::*;
 use serde::Serialize;
 
-use super::areas::LatticeSide;
 use super::exact::Exact;
 use super::hash;
 use crate::dump::canonical;
@@ -223,25 +223,36 @@ impl Tiles {
         }
     }
 
+    /// Takes among `taken` every tile reaching into `ground`.
+    pub(super) fn take(self, taken: &mut TilesByRow, ground: Rect<Meters>) {
+        let (low, high) = (self.under(ground.min()), self.under(ground.max()));
+        for row in low.1..=high.1 {
+            taken.entry(row).or_default().extend(low.0..=high.0);
+        }
+    }
+
+    /// The column and row of the tile `at` lies on, the nearest one's past the ground's edges.
+    fn under(self, at: Pos<Meters>) -> (u32, u32) {
+        let along = |at: f64, tiles: u32| ((at / TILE.0).floor().max(0.0) as u32).min(tiles - 1);
+        let from = at - GROUND_ORIGIN;
+        (along(from.x, self.columns), along(from.y, self.rows))
+    }
+
     /// The tiles that hold any of `stood` and a lattice of `side` spread over them all, or every
     /// one where they are no more than such a lattice has.
-    pub(super) fn taken(self, side: LatticeSide, stood: &[Pos<Meters>]) -> TilesByRow {
-        let side = side.0.get();
+    pub(super) fn taken(self, side: NonZeroU32, stood: &[Pos<Meters>]) -> TilesByRow {
+        let side = side.get();
         let few = self.count() <= u64::from(side) * u64::from(side);
         let spread = |tiles: u32| {
             let step = if few { 1 } else { tiles.div_ceil(side) };
             (0..tiles).step_by(step as usize)
         };
-        let along = |at: f64, tiles: u32| ((at / TILE.0).floor().max(0.0) as u32).min(tiles - 1);
         let mut taken: TilesByRow = spread(self.rows)
             .map(|row| (row, spread(self.columns).collect()))
             .collect();
         for &at in stood {
-            let from = at - GROUND_ORIGIN;
-            taken
-                .entry(along(from.y, self.rows))
-                .or_default()
-                .insert(along(from.x, self.columns));
+            let (column, row) = self.under(at);
+            taken.entry(row).or_default().insert(column);
         }
         taken
     }

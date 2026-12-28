@@ -8,7 +8,7 @@ mod exact;
 mod owners;
 mod tiles;
 
-pub use areas::LatticeSide;
+pub use areas::GroundAsked;
 pub(super) use bodies::key_bytes;
 
 use std::collections::BTreeMap;
@@ -24,10 +24,10 @@ use serde_json::{Map, Value};
 use walkdir::WalkDir;
 
 /// Writes what the engine builds from `content`, loaded from the folder `game`, into the folder
-/// `out`, run in the content's scope, with the ground of every area taken on a lattice of
-/// `side`.
-pub fn write(content: &Content, game: &Path, out: &Path, side: LatticeSide) -> io::Result<()> {
-    let areas = areas::write(content, &out.join("areas"), side)?;
+/// `out`, run in the content's scope, with as much of the ground of every area as
+/// `ground` asks for.
+pub fn write(content: &Content, game: &Path, out: &Path, ground: GroundAsked) -> io::Result<()> {
+    let areas = areas::write(content, &out.join("areas"), ground)?;
     let bodies = bodies::write(content, game, &out.join("bodies"))?;
     let effects = effects::write(content, &out.join("effects"))?;
     let owners = owners::write(content, &out.join("owners"))?;

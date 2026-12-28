@@ -73,6 +73,10 @@ enum Command {
             conflicts_with = "compare"
         )]
         ground_lattice: NonZeroU32,
+        /// Tells beside them every tile whose ground the game's files say at its finest, and every
+        /// tile with or beside anything laid, strewn or placed: slow on a large game.
+        #[arg(long, conflicts_with = "compare")]
+        every_laid_tile: bool,
         /// Prints how the dumps BEFORE and AFTER differ, failing on a difference not allowed.
         #[arg(long)]
         compare: bool,
@@ -285,6 +289,7 @@ fn main() {
             game,
             out,
             ground_lattice,
+            every_laid_tile,
             compare,
             whole,
             map,
@@ -298,8 +303,11 @@ fn main() {
                     whole,
                 ));
             }
-            let side = dump::LatticeSide(ground_lattice);
-            if let Err(failure) = dump::run(&game, &out, side) {
+            let ground = dump::GroundAsked {
+                lattice: ground_lattice,
+                every_laid: every_laid_tile,
+            };
+            if let Err(failure) = dump::run(&game, &out, ground) {
                 eprintln!("{failure}");
                 std::process::exit(1);
             }
