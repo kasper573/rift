@@ -42,7 +42,7 @@ fn groundwork_grades_the_ground_along_a_path_and_levels_it_inside_an_outline() {
     .expect("groundwork to work in")
     .heights();
     let rises = f64::from(steepest).to_radians().tan();
-    let lies = |x: f64, y: f64| graded.height_at(Pos::new(x, y)).0;
+    let lies = |x: f64, y: f64| graded.whole(testkit::off()).height_at(Pos::new(x, y)).0;
     for x in (4..60).map(f64::from) {
         let climbs = (lies(x + 1.0, 16.0) - lies(x, 16.0)).abs();
         assert!(
@@ -57,8 +57,8 @@ fn groundwork_grades_the_ground_along_a_path_and_levels_it_inside_an_outline() {
         }
         let past = 16.0 + width / 2.0 + shoulder + 1.0;
         assert_eq!(
-            graded.height_at(Pos::new(x, past)),
-            files.height_at(Pos::new(x, past)),
+            graded.whole(testkit::off()).height_at(Pos::new(x, past)),
+            files.whole(testkit::off()).height_at(Pos::new(x, past)),
             "past its shoulders the ground lies as its files hold it"
         );
     }
@@ -84,7 +84,7 @@ fn groundwork_grades_the_ground_along_a_path_and_levels_it_inside_an_outline() {
         .expect("groundwork to work in")
         .heights();
     assert_eq!(
-        [12.0, 20.0, 28.0].map(|x| levelled.height_at(Pos::new(x, 16.0))),
+        [12.0, 20.0, 28.0].map(|x| levelled.whole(testkit::off()).height_at(Pos::new(x, 16.0))),
         [Meters(1.0), Meters(2.0), Meters(2.0)],
         "each level holds its own ground, and the one laid later the ground both reach"
     );
@@ -93,7 +93,7 @@ fn groundwork_grades_the_ground_along_a_path_and_levels_it_inside_an_outline() {
         .heights();
     assert_eq!(
         [(8.0, 16.0), (24.0, 16.0), (16.0, 8.0), (16.0, 24.0)]
-            .map(|(x, y)| raised.height_at(Pos::new(x, y))),
+            .map(|(x, y)| raised.whole(testkit::off()).height_at(Pos::new(x, y))),
         [Meters(2.0); 4],
         "the ground on the outline of a level over lower ground lies at its height, on every \
          side alike"

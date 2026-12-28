@@ -6,7 +6,7 @@ use editor::views::area::brush::{
 };
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind};
-use editor::views::area::liquid::{Flood, FloodRefused, OpenSides};
+use editor::views::area::liquid::{Flood, OpenSides};
 use editor::views::area::{catalogue, contours, nodes, view_key};
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, TileKey};
 use engine::core::math::Pos;
@@ -62,12 +62,19 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     );
     let raised = terrain(&editor);
     assert!(
-        raised.heights.height_at(at) > before.heights.height_at(at) + Meters(0.1),
+        raised.heights.whole(testkit::off()).height_at(at)
+            > before.heights.whole(testkit::off()).height_at(at) + Meters(0.1),
         "the ground under the brush rose"
     );
     assert_eq!(
-        raised.heights.height_at(Pos::new(0.5, 0.5)),
-        before.heights.height_at(Pos::new(0.5, 0.5)),
+        raised
+            .heights
+            .whole(testkit::off())
+            .height_at(Pos::new(0.5, 0.5)),
+        before
+            .heights
+            .whole(testkit::off())
+            .height_at(Pos::new(0.5, 0.5)),
         "the ground beyond the brush keeps its height"
     );
 
@@ -83,13 +90,19 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     commit(&mut editor, &area(), lowered);
     support::settled(&mut editor);
     assert!(
-        terrain(&editor).heights.height_at(at).0.abs() < 0.05,
+        terrain(&editor)
+            .heights
+            .whole(testkit::off())
+            .height_at(at)
+            .0
+            .abs()
+            < 0.05,
         "a long level stroke pulls the ground to the height where it began"
     );
     editor.undo();
     support::settled(&mut editor);
     assert!(
-        terrain(&editor).heights.height_at(at) > Meters(0.1),
+        terrain(&editor).heights.whole(testkit::off()).height_at(at) > Meters(0.1),
         "undoing one stroke brings the hill back"
     );
 
@@ -177,7 +190,7 @@ fn shaped_to(editor: &mut Editor, at: Pos<Meters>, mode: SculptMode, stop: f64) 
     let mut stroke = Stroke::begin(&Work::default(), &terrain(editor), played_on(editor), what)
         .expect("a sculpt stroke");
     laid(&mut stroke, &brush, at, 10_000.0);
-    let shown = stroke.shown.heights.height_at(at);
+    let shown = stroke.shown.heights.whole(testkit::off()).height_at(at);
     commit(editor, &area(), stroke);
     assert_eq!(
         support::refused(editor),
@@ -194,7 +207,7 @@ fn shaped_to(editor: &mut Editor, at: Pos<Meters>, mode: SculptMode, stop: f64) 
 }
 
 fn height(area: &AreaDef, at: Pos<Meters>) -> Meters {
-    area.heights.height_at(at)
+    area.heights.whole(testkit::off()).height_at(at)
 }
 
 #[test]
@@ -287,15 +300,15 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         let after = terrain(&editor);
         for at in painted {
             assert_eq!(
-                after.terrains.get(after.paint.at(at)),
+                after.terrains.get(after.paint.whole(testkit::off()).at(at)),
                 Some(rock),
                 "{mask:?}: rock lies at {at:?}, numbered among the area's terrains"
             );
         }
         for at in kept {
             assert_eq!(
-                after.paint.at(at),
-                before.paint.at(at),
+                after.paint.whole(testkit::off()).at(at),
+                before.paint.whole(testkit::off()).at(at),
                 "{mask:?}: the ground at {at:?} the brush stays off keeps its terrain"
             );
         }
@@ -318,8 +331,9 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         support::settled(editor);
         terrain(editor)
     };
-    let rock_at =
-        |area: &AreaDef, at: Pos<Meters>| area.terrains.get(area.paint.at(at)) == Some(rock);
+    let rock_at = |area: &AreaDef, at: Pos<Meters>| {
+        area.terrains.get(area.paint.whole(testkit::off()).at(at)) == Some(rock)
+    };
     let anywhere = StrokeKind::Paint {
         terrain: rock,
         mask: PaintMask::Anywhere,
@@ -355,7 +369,12 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         },
         &|held| held.dab(&wide, Pos::new(2.0, 2.0), 0.1),
     );
-    let sand_at = |at: Pos<Meters>| pressed_on.terrains.get(pressed_on.paint.at(at)) == Some(sand);
+    let sand_at = |at: Pos<Meters>| {
+        pressed_on
+            .terrains
+            .get(pressed_on.paint.whole(testkit::off()).at(at))
+            == Some(sand)
+    };
     assert!(
         sand_at(Pos::new(2.0, 2.0))
             && sand_at(Pos::new(1.25, 1.25))
@@ -371,8 +390,8 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         &|held| held.dab(&wide, Pos::new(2.0, 2.0), 0.1),
     );
     assert_eq!(
-        taken_off.paint.at(Pos::new(2.0, 2.0)),
-        before.paint.at(Pos::new(2.0, 2.0)),
+        taken_off.paint.whole(testkit::off()).at(Pos::new(2.0, 2.0)),
+        before.paint.whole(testkit::off()).at(Pos::new(2.0, 2.0)),
         "Ctrl takes the hand paint off, and the ground shows what lay there before it"
     );
 
@@ -419,7 +438,7 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         .whole();
     let mut editor = support::open(broad, &scratch);
     let (spot, away) = (Pos::new(128.0, 128.0), Pos::new(150.0, 128.0));
-    let own = terrain(&editor).paint.at(spot);
+    let own = terrain(&editor).paint.whole(testkit::off()).at(spot);
     let coarse = Brush {
         radius: Meters(100.0),
         ..wide
@@ -433,7 +452,7 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         &|held| held.dab(&wide, spot, 0.1),
     );
     assert!(
-        stripped.paint.at(spot) == own && rock_at(&stripped, away),
+        stripped.paint.whole(testkit::off()).at(spot) == own && rock_at(&stripped, away),
         "Ctrl takes off paint however coarse it was laid, and only under the brush"
     );
 
@@ -484,7 +503,7 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
     });
     let shown = stroke.terrain();
     assert_eq!(
-        shown.terrains[usize::from(shown.ground.paint.at(middle))],
+        shown.terrains[usize::from(shown.ground.paint.whole(testkit::off()).at(middle))],
         path("terrain", "sand"),
         "a stroke shows the terrain it paints where it paints it"
     );
@@ -528,25 +547,19 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
         .id_of::<LiquidDef>(&pond_path)
         .expect("the pond is a liquid");
     let level = Meters(-0.1);
+    let mut flooded = |from: Pos<Meters>| {
+        let work = Work::default();
+        let mut flood = Flood::begin(&work, &basin, played_on(&mut editor), from, pond, level)
+            .expect("room for a liquid");
+        support::come(&work, "the flood whole", || flood.spread().then_some(()));
+        flood
+    };
     assert_eq!(
-        Flood::begin(
-            &Work::default(),
-            &basin,
-            played_on(&mut editor),
-            beyond,
-            pond,
-            level
-        )
-        .err(),
-        Some(FloodRefused::AboveTheLevel {
-            ground: Meters(0.0)
-        }),
+        flooded(beyond).flooded(),
+        0.0,
         "ground that stands above the level has nothing to flood"
     );
-    let work = Work::default();
-    let mut flood = Flood::begin(&work, &basin, played_on(&mut editor), middle, pond, level)
-        .expect("a basin to flood");
-    support::come(&work, "the flood whole", || flood.spread().then_some(()));
+    let flood = flooded(middle);
     assert!(
         flood.flooded() > 1.0 && flood.open == OpenSides::default(),
         "the shore shown fills the basin and stops at its rim, short of the area's edges"
@@ -556,7 +569,11 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
     let click = |at: Pos<Meters>| Gesture::click(DrawShape::Patch, at);
     let lying = |editor: &mut Editor, at: Pos<Meters>| {
         let snapshot = support::shown(editor, &area());
-        snapshot.area().lying_at(at).map(|lying| lying.depth)
+        snapshot
+            .area()
+            .whole(testkit::off())
+            .lying_at(at)
+            .map(|lying| lying.depth)
     };
     let lay = |editor: &mut Editor, gesture: Gesture, notches: i32| {
         pour(editor, &armed, &gesture, notches)
@@ -564,7 +581,10 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
     lay(&mut editor, click(middle), -3);
     let poured = terrain(&editor);
     assert!(
-        poured.liquids.get(poured.liquid_map.at(middle)) == Some(pond)
+        poured
+            .liquids
+            .get(poured.liquid_map.whole(testkit::off()).at(middle))
+            == Some(pond)
             && nodes::modules(&support::scene(&editor, &area())).is_empty(),
         "a click of an armed liquid lays it on the area's own ground, and nothing in its scene"
     );
@@ -604,8 +624,13 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
     laid(&mut beside, &small, beyond, 0.1);
     let shown = &beside.shown;
     assert!(
-        shown.heights.height_at(beyond) > basin.heights.height_at(beyond)
-            && shown.liquid.depth_at(&shown.heights, middle) > Meters(0.1),
+        shown.heights.whole(testkit::off()).height_at(beyond)
+            > basin.heights.whole(testkit::off()).height_at(beyond)
+            && shown
+                .liquid
+                .whole(testkit::off())
+                .depth_at(shown.heights.whole(testkit::off()), middle)
+                > Meters(0.1),
         "a stroke shows the ground as it is played: raised under the brush, with the body \
          laid still standing in the basin"
     );
@@ -702,7 +727,8 @@ fn a_river_drawn_over_the_ground_falls_all_the_way_and_is_one_step() {
         .map(|x| {
             let at = Pos::new(f64::from(x), 12.0);
             run.liquid
-                .surface_over(&run.heights, at)
+                .whole(testkit::off())
+                .surface_over(run.heights.whole(testkit::off()), at)
                 .unwrap_or_else(|| panic!("the river runs at {at:?}"))
         })
         .collect();
@@ -714,7 +740,10 @@ fn a_river_drawn_over_the_ground_falls_all_the_way_and_is_one_step() {
     let wet = |area: &AreaDef, x: f64| {
         (0..=48).any(|step| {
             let at = Pos::new(x, f64::from(step) * 0.5);
-            area.liquid.surface_over(&area.heights, at).is_some()
+            area.liquid
+                .whole(testkit::off())
+                .surface_over(area.heights.whole(testkit::off()), at)
+                .is_some()
         })
     };
     for (strip, along) in [
@@ -753,8 +782,15 @@ fn a_river_drawn_over_the_ground_falls_all_the_way_and_is_one_step() {
         (8..=56)
             .map(|x| {
                 let at = Pos::new(f64::from(x), 12.0);
-                let depth = area.liquid.depth_at(&area.heights, at);
-                (area.heights.height_at(at), depth, area.liquid_map.at(at))
+                let depth = area
+                    .liquid
+                    .whole(testkit::off())
+                    .depth_at(area.heights.whole(testkit::off()), at);
+                (
+                    area.heights.whole(testkit::off()).height_at(at),
+                    depth,
+                    area.liquid_map.whole(testkit::off()).at(at),
+                )
             })
             .collect::<Vec<_>>()
     };
@@ -965,7 +1001,7 @@ fn pour(editor: &mut Editor, armed: &Armed, gesture: &Gesture, notches: i32) {
     let kind = Kind::of(armed, &snapshot.reader).expect("the liquid is a kind");
     let view = editor.views.area.views.view_or_default(&key);
     view.drawing.set.notches = notches;
-    draw::lay(editor, &key, &snapshot, armed, &kind, gesture);
+    support::lay_on(editor, &snapshot, armed, &kind, gesture);
     let held = std::mem::take(&mut editor.views.area.view_mut(&key).held_strokes);
     // An open view reads its area beside its frames, which nothing draws here.
     editor.views.area.close();

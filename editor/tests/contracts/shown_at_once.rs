@@ -14,7 +14,7 @@ use editor::tabs::{EditorPage, page_in_front};
 use editor::views::area::brush::{
     Brush, HeldStroke, PlayedOn, SculptMode, Stroke, StrokeKind, commit,
 };
-use editor::views::area::draw::{self, DrawShape, Gesture};
+use editor::views::area::draw::{DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind, ReadyCard};
 use editor::views::area::viewport::Request;
 use editor::views::area::{AreaSnapshot, nodes, scene_tree, view_key};
@@ -180,7 +180,13 @@ fn an_edit_of_an_area_is_on_its_stage_before_the_game_has_loaded_with_it() {
 
     let hill = Pos::new(20.0, 50.0);
     edited("ground raised", &|editor| raise(editor, hill), &|asked| {
-        asked.picture.area.heights.height_at(hill) > Meters(0.1)
+        asked
+            .picture
+            .area
+            .heights
+            .whole(testkit::off())
+            .height_at(hill)
+            > Meters(0.1)
     });
     edited(
         "a thing deleted",
@@ -191,7 +197,7 @@ fn an_edit_of_an_area_is_on_its_stage_before_the_game_has_loaded_with_it() {
     let stood = |editor: &Editor| -> (Vec<PropPlacement>, Meters) {
         let area = &asked(editor).picture.area;
         let props = area.props_within(area.size.bounds());
-        (props, area.heights.height_at(hill))
+        (props, area.heights.whole(testkit::off()).height_at(hill))
     };
     let before = stood(&editor);
     support::settled(&mut editor);
@@ -1128,9 +1134,18 @@ fn a_stroke_taken_back_or_made_again_shows_its_ground_at_once() {
     let shown = |editor: &Editor| {
         let asked = asked(editor);
         let stroked = asked.stroke.as_ref().map(|stroke| &stroke.ground.heights);
-        (stroked.unwrap_or(&asked.picture.area.heights)).height_at(hill)
+        (stroked.unwrap_or(&asked.picture.area.heights))
+            .whole(testkit::off())
+            .height_at(hill)
     };
-    let stood = |editor: &Editor| asked(editor).picture.area.heights.height_at(hill);
+    let stood = |editor: &Editor| {
+        asked(editor)
+            .picture
+            .area
+            .heights
+            .whole(testkit::off())
+            .height_at(hill)
+    };
 
     let flat = shown(&editor);
     let mut raises = HeldStroke::new(StrokeKind::Sculpt(SculptMode::Raise));
@@ -1175,7 +1190,7 @@ fn waits_for_a_load(editor: &Editor) -> bool {
 /// The terrain the ground at `at` shows, by its path.
 fn ground_at(asked: &Request, at: Pos<Meters>) -> String {
     let area = &asked.picture.area;
-    let terrain = area.terrains[usize::from(area.paint.at(at))];
+    let terrain = area.terrains[usize::from(area.paint.whole(testkit::off()).at(at))];
     terrain.path(&asked.content).to_owned()
 }
 
@@ -1226,7 +1241,7 @@ fn lay(editor: &mut Editor, card: &Armed, next: Option<AreaModule>, gesture: &Ge
     }
     let snapshot = support::shown(editor, &area());
     let kind = Kind::of(card, &snapshot.reader).expect("a card the game holds");
-    let laid = draw::lay(editor, &view_key(&area()), &snapshot, card, &kind, gesture);
+    let laid = support::lay_on(editor, &snapshot, card, &kind, gesture);
     assert!(laid, "{}", support::told(editor));
 }
 

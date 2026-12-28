@@ -14,11 +14,11 @@ use engine::core::ground::{
 };
 use engine::core::math::Pos;
 use engine::core::units::Meters;
-use engine::core::work::{Work, WorkKind, WorkStep, WorkTask, off_frame};
+use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::{AreaDef, PlayedGround};
 use engine::systems::liquid::LiquidId;
 
-use super::brush::{GroundReads, PlayedOn, Stroke, StrokeKind, next_revision};
+use super::brush::{PlayedOn, Stroke, StrokeKind, next_revision};
 
 /// How many tiles of ground a flood reaches out from the one it starts on, each way.
 pub const FLOOD_REACH_TILES: u32 = 8;
@@ -30,8 +30,6 @@ const SAMPLES_BETWEEN_ASKS: u32 = 4096;
 #[derive(Default)]
 pub struct FloodGhost {
     pub flood: Option<Flood>,
-    /// The tiles of ground read off the frame for floods to begin on.
-    pub reads: GroundReads,
     /// The revision of the files the flood shown was begun on: one begun on an earlier one is
     /// begun again, on the ground as it stands now.
     pub flood_on: Option<u64>,
@@ -45,6 +43,24 @@ pub struct FloodGhost {
 }
 
 impl FloodGhost {
+    /// The flood as it shows: once it has liquid to lay.
+    pub fn shown(&self) -> Option<&Flood> {
+        self.flood.as_ref().filter(|flood| flood.flooded > 0)
+    }
+
+    /// The hollow of `heights` round `at`, where a body is laid: looked for off the frame at once,
+    /// none until it is found.
+    pub fn hollow_of(
+        &mut self,
+        work: &Work,
+        made: u64,
+        heights: &Heightfield,
+        at: Pos<Meters>,
+    ) -> Option<Arc<Hollow>> {
+        self.rested = Some(HollowOf::at(made, heights, at));
+        self.hollow(work, made, heights, at)
+    }
+
     /// The hollow of `heights` round `at`, looked for off the frame once the pointer has rested
     /// there a frame, since the ground a body may reach is wide: none until it is found. `made`
     /// tells the ground apart from any other.
@@ -72,19 +88,6 @@ impl FloodGhost {
             sought.hollow = Sought::Found(check_ready(finding)?);
         }
         self.hollow_found(made, heights, at)
-    }
-
-    /// The hollow of `heights` round `at`, found now where it isn't yet.
-    pub fn hollow_now(&mut self, made: u64, heights: &Heightfield, at: Pos<Meters>) -> Arc<Hollow> {
-        if let Some(found) = self.hollow_found(made, heights, at) {
-            return found;
-        }
-        let hollow = Arc::new(Hollow::round(heights, at));
-        self.hollow = Some(HollowSought {
-            of: HollowOf::at(made, heights, at),
-            hollow: Sought::Found(hollow.clone()),
-        });
-        hollow
     }
 
     /// The hollow of `heights` round `at`, where it is found.
@@ -134,18 +137,6 @@ struct HollowSought {
 enum Sought {
     Finding(WorkTask<Arc<Hollow>>),
     Found(Arc<Hollow>),
-}
-
-/// Why a flood has nothing to fill.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FloodRefused {
-    /// The ground where it would start stands at `ground`, at or above the level.
-    AboveTheLevel { ground: Meters },
-    /// Liquid already stands where it would start, its surface at `surface`, at or above the
-    /// level.
-    AlreadyUnder { surface: Meters },
-    /// The area already names every liquid it can.
-    NoRoomForALiquid,
 }
 
 /// The sides of an area a flood ran out over, where its basin has no rim.
@@ -202,8 +193,8 @@ pub struct Flood {
 }
 
 impl Flood {
-    /// A flood of `liquid` from the ground of `area` at `at`, up to `level`, as its files say:
-    /// the levels above tell the ground only roughly.
+    /// A flood of `liquid` from the ground of `area` at `at`, up to `level`: none where the area
+    /// already names every liquid it can.
     pub fn begin(
         work: &Work,
         area: &AreaDef,
@@ -211,25 +202,15 @@ impl Flood {
         at: Pos<Meters>,
         liquid: LiquidId,
         level: Meters,
-    ) -> Result<Flood, FloodRefused> {
+    ) -> Option<Flood> {
         let what = StrokeKind::Flood { liquid };
-        let mut stroke =
-            Stroke::begin(work, area, on, what).ok_or(FloodRefused::NoRoomForALiquid)?;
-        let index = (stroke.liquids.number(liquid)).ok_or(FloodRefused::NoRoomForALiquid)?;
+        let mut stroke = Stroke::begin(work, area, on, what)?;
+        let index = stroke.liquids.number(liquid)?;
         let from = stroke.heights.sample_near(at);
         let tiles = stroke.heights.size().tiles();
         let start = tile_holding(tiles, from);
         let before = stroke.liquid.clone();
-        load(&stroke.heights, &before, start);
-        let ground = stroke.heights.sample(from.0, from.1);
-        let surface = before.sample(from.0, from.1);
         let held = GroundHeight::of(before.relief().clamp(level)).meters();
-        if ground >= held {
-            return Err(FloodRefused::AboveTheLevel { ground });
-        }
-        if surface >= held {
-            return Err(FloodRefused::AlreadyUnder { surface });
-        }
         let mut front = Front {
             heights: stroke.heights.clone(),
             liquid: stroke.liquid.clone(),
@@ -249,7 +230,7 @@ impl Flood {
             reached: HashSet::new(),
         };
         front.seed(from);
-        Ok(Flood {
+        Some(Flood {
             stroke,
             liquid,
             from: at,
@@ -278,15 +259,15 @@ impl Flood {
         self.whole
     }
 
-    /// Whether the flood has laid its liquid over the ground at `at`, as far as it has spread: where
-    /// both the ground and the liquid that stood before lie under its level, and it began there or
-    /// has laid its level over it.
+    /// Whether the flood is the one a body laid at `at` would make, as far as it has spread: where it
+    /// began there, or has laid its level over ground and liquid that lay under it.
     pub fn floods(&self, at: Pos<Meters>) -> bool {
         let sample = self.stroke.heights.sample_near(at);
         let (column, row) = sample;
-        self.stroke.heights.sample(column, row) < self.held
-            && self.before.sample(column, row) < self.held
-            && (sample == self.start || self.stroke.liquid.sample(column, row) == self.held)
+        sample == self.start
+            || self.stroke.liquid.at_hand().sample(column, row) == self.held
+                && self.stroke.heights.at_hand().sample(column, row) < self.held
+                && self.before.at_hand().sample(column, row) < self.held
     }
 
     /// The tiles of ground the flood is done with, of those it has reached.
@@ -315,7 +296,7 @@ impl Flood {
             &FLOODING,
             off_frame(move |off| {
                 let until = Instant::now() + A_RUN;
-                front.spread(|| Instant::now() < until);
+                front.spread(|| Instant::now() < until, off);
                 laid.liquid = front.liquid.clone();
                 laid.liquid_map = front.liquid_map.clone();
                 let shown = laid.played(off);
@@ -374,10 +355,10 @@ struct Front {
 impl Front {
     /// Spreads on, a tile of ground at a time, for as long as `go_on` says, asked as it goes,
     /// reading each tile of ground as it comes to it.
-    fn spread(&mut self, mut go_on: impl FnMut() -> bool) {
+    fn spread(&mut self, mut go_on: impl FnMut() -> bool, off: &OffFrame) {
         while let Some(&tile) = self.waiting.front() {
             load(&self.heights, &self.before, tile);
-            if self.flood_tile(tile, &mut go_on) {
+            if self.flood_tile(tile, &mut go_on, off) {
                 self.waiting.pop_front();
             }
             if !go_on() {
@@ -394,7 +375,12 @@ impl Front {
     /// Floods what of `tile` the flood has come to, for as long as `go_on` says, and leaves what
     /// it comes to beyond the tile for that ground's turn: what it lays is written to the ground
     /// as it stops. Whether it came to the end of the tile.
-    fn flood_tile(&mut self, tile: TileAt, go_on: &mut impl FnMut() -> bool) -> bool {
+    fn flood_tile(
+        &mut self,
+        tile: TileAt,
+        go_on: &mut impl FnMut() -> bool,
+        off: &OffFrame,
+    ) -> bool {
         let Some(mut reach) = self.seeds.remove(&tile) else {
             return true;
         };
@@ -407,8 +393,9 @@ impl Front {
         let mut laid = Block::new(first, TILE_PIXELS);
         let mut named = Block::new(pixels_first, TILE_PIXELS + 1);
         let heights = self.heights.clone();
-        let mut ground = heights.reader();
-        let mut standing = self.before.reader();
+        let mut ground = heights.whole(off).reader();
+        let before = self.before.clone();
+        let mut standing = before.whole(off).reader();
         let seen = self.seen.entry(tile).or_insert_with(|| vec![0; SEEN_WORDS]);
         let mut done = true;
         let mut since_asked = 0;
@@ -504,26 +491,6 @@ impl Front {
         self.waiting.push_back(tile);
         self.reached.insert(tile);
     }
-}
-
-/// The tile of `area`'s ground a flood from `at` begins on.
-pub fn start_tile(area: &AreaDef, at: Pos<Meters>) -> TileAt {
-    tile_holding(area.heights.size().tiles(), area.heights.sample_near(at))
-}
-
-/// Whether the ground of `tile` and the liquid standing on it are read from their files, setting
-/// them reading off the frame with `reads` where they aren't.
-pub fn read(
-    work: &Work,
-    reads: &mut GroundReads,
-    heights: &Heightfield,
-    liquid: &LiquidSurface,
-    tile: TileAt,
-) -> bool {
-    let key = tile.key();
-    let loaded = heights.is_read(key) && liquid.is_read(key);
-    let (heights, liquid) = (heights.clone(), liquid.clone());
-    reads.ready(work, key, loaded, move || load(&heights, &liquid, tile))
 }
 
 static FLOODING: WorkKind = WorkKind::new("Spreading a flood", WorkStep::Preparing);

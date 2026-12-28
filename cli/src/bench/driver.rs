@@ -16,6 +16,7 @@ use engine::core::render::transition::ScreenTransitionPhase;
 use engine::core::units::{
     Bytes, Degrees, MeterPos, Meters, Radians, Seconds, Storey, StoreyPos, WindowPx,
 };
+use engine::core::work::wait_for;
 use engine::systems::area::{self, Place};
 use engine::systems::input::camera::DRAG_TURN;
 use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
@@ -1062,7 +1063,7 @@ impl Driver {
             .area
             .ok_or_else(|| Failure::Harness("the player is in no area".to_owned()))?;
         let heights = &area::load(self.play.content(), area).heights;
-        let height = |at| heights.height_at(at);
+        let height = |at| wait_for(|off| heights.whole(off).height_at(at));
         let from = view.window_point(me, height(me)).ok_or_else(|| {
             Failure::Harness("the player is out of the camera's sight".to_owned())
         })?;

@@ -863,7 +863,7 @@ impl Graded {
             let lies: Vec<f64> = (0..self.line.stations())
                 .map(|station| {
                     let (at, _) = self.line.at(self.line.station_along(station));
-                    self.files.reads().height_at(Pos::new(at.x, at.y)).0
+                    self.files.read_beneath().height_at(Pos::new(at.x, at.y)).0
                 })
                 .collect();
             let step = |station: usize| {
@@ -1027,7 +1027,7 @@ impl Channel {
                 ends: self.line.length(),
                 short: false,
             };
-            let height = |at: DVec2| self.files.reads().height_at(Pos::new(at.x, at.y)).0;
+            let height = |at: DVec2| self.files.read_beneath().height_at(Pos::new(at.x, at.y)).0;
             for station in 0..stations {
                 let along = self.line.station_along(station);
                 let (at, across) = self.line.at(along);

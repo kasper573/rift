@@ -2,6 +2,7 @@
 //! numbered slots an account's characters wait in, whose order a saved character holds.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use engine::core::content::Content;
 use engine::core::math::Pos;
@@ -42,9 +43,12 @@ pub(super) fn add_character_select(editor: &mut Editor, bundle: &str) {
         return;
     };
     let camera = camera(editor, bundle);
-    let overlook = viewed(&camera, &area, vec![slot_at(camera.target)]);
-    area_fields::change(editor, "Add character select", bundle, |area| {
-        area.overlook = Some(overlook);
+    let bundle = bundle.to_owned();
+    once_seen(editor, camera, area.clone(), move |editor| {
+        let overlook = viewed(&camera, &area, vec![slot_at(camera.target)]);
+        area_fields::change(editor, "Add character select", &bundle, |area| {
+            area.overlook = Some(overlook);
+        });
     });
 }
 
@@ -70,10 +74,23 @@ pub fn set_view(editor: &mut Editor, bundle: &str) {
     };
     let camera = camera(editor, bundle);
     let slot = open_slot_of(editor, bundle).filter(|&slot| slot < overlook.slots.len());
+    let bundle = bundle.to_owned();
+    once_seen(editor, camera, area.clone(), move |editor| {
+        see_from(editor, &bundle, &camera, (&area, &overlook), slot);
+    });
+}
+
+fn see_from(
+    editor: &mut Editor,
+    bundle: &str,
+    camera: &OrbitCamera,
+    (area, overlook): (&AreaDef, &Overlook),
+    slot: Option<usize>,
+) {
     let (label, set) = match slot {
         Some(slot) => {
             let place = &overlook.slots[slot];
-            let eye = camera.eye(&area.heights).0;
+            let eye = camera.eye(area.heights.at_hand()).0;
             let toward = Radians::of(eye - place.at);
             let from = (toward.0.to_degrees() - place.facing.0).rem_euclid(360.0);
             let mut set = overlook.clone();
@@ -81,7 +98,7 @@ pub fn set_view(editor: &mut Editor, bundle: &str) {
             (format!("Set the view of slot {}", slot + 1), set)
         }
         None => {
-            let set = viewed(&camera, &area, overlook.slots.clone());
+            let set = viewed(camera, area, overlook.slots.clone());
             ("Set the view of character select".to_owned(), set)
         }
     };
@@ -96,13 +113,17 @@ pub fn look_through(editor: &mut Editor, bundle: &str) {
     let Some(overlook) = &area.overlook else {
         return;
     };
-    let camera = OrbitCamera::looking_through(
-        &area.heights,
-        (overlook.eye, overlook.eye_height),
-        (overlook.target, overlook.target_height),
-        overlook.fov,
-    );
-    editor.views.area.view_mut(&view_key(bundle)).camera = camera;
+    let (overlook, bundle) = (overlook.clone(), bundle.to_owned());
+    let (ground, spots) = (area.heights.clone(), [overlook.eye, overlook.target]);
+    editor.once_known(&ground.clone(), &spots, move |editor| {
+        let camera = OrbitCamera::looking_through(
+            ground.at_hand(),
+            (overlook.eye, overlook.eye_height),
+            (overlook.target, overlook.target_height),
+            overlook.fov,
+        );
+        editor.views.area.view_mut(&view_key(&bundle)).camera = camera;
+    });
 }
 
 /// Adds a slot at the middle of the stage, last in the list, and opens it.
@@ -363,7 +384,7 @@ pub(super) fn stand_in_slots(
     (overlook.slots.iter())
         .map(|slot| {
             let clip = StageClip::played(model.rig(), model.standing_clip(None, &idle, slot.pose));
-            let ground = area.height_at(slot.at, Storey::GROUND);
+            let ground = area.at_hand().height_at(slot.at, Storey::GROUND);
             StandingActor {
                 body: figure.clone(),
                 clip: Some(clip),
@@ -525,9 +546,21 @@ fn camera(editor: &mut Editor, bundle: &str) -> OrbitCamera {
     editor.views.area.view(&view_key(bundle)).camera
 }
 
+/// Has `act` done once the ground of `area` that `camera` stands over and looks at is at hand.
+fn once_seen(
+    editor: &mut Editor,
+    camera: OrbitCamera,
+    area: Arc<AreaDef>,
+    act: impl FnOnce(&mut Editor) + Send + Sync + 'static,
+) {
+    let eye = camera.eye(area.heights.at_hand()).0;
+    let stands_on = [camera.target, eye];
+    editor.once_known(&area.heights, &stands_on, act);
+}
+
 /// The view of `camera` over the ground of `area`, to the centimetre, with `slots`.
 fn viewed(camera: &OrbitCamera, area: &AreaDef, slots: Vec<CharacterPlace>) -> Overlook {
-    let (eye, eye_height) = camera.eye(&area.heights);
+    let (eye, eye_height) = camera.eye(area.heights.at_hand());
     Overlook {
         eye: centimetres(eye),
         eye_height: Meters(hundredth(eye_height.0)),

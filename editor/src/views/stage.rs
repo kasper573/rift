@@ -510,7 +510,7 @@ pub(crate) fn ask(
         pixels_per_point,
         live,
         camera,
-        transform: camera.transform(&picture.area.heights),
+        transform: camera.transform(picture.area.heights.at_hand()),
         pictured_step: None,
         stroke_step: None,
         stroking: false,

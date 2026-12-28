@@ -115,7 +115,7 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
                 .any(|y| paints(at.x + x, at.y + y))),
             "a blade at {at:?} grows where its terrain doesn't paint",
         );
-        let ground = heights.height_at(at).0;
+        let ground = heights.whole(testkit::off()).height_at(at).0;
         assert!(
             (f64::from(blade.root.y) - ground).abs() < 1e-3,
             "a blade's root at {:?} stands off the ground at {ground}",
@@ -197,7 +197,7 @@ fn no_blade_stands_up_through_what_lies_over_the_ground() {
         stretch(28.0, 22.0),
     );
     let yard = Rect::new(Pos::new(30.0, 24.0), Size::new(3.0, 2.0));
-    let ground = heights.height_at(slab.center()).0;
+    let ground = heights.whole(testkit::off()).height_at(slab.center()).0;
     let deck =
         |rect: Rect<Meters>, over: f64| Deck::level(corners(rect).to_vec(), Meters(ground + over));
     let half = Vec3::new(4.0, 0.0, 3.0);
@@ -405,9 +405,21 @@ fn grow(
 /// The ground's normal at `at`, from its heights half a sample either way.
 fn ground_normal(heights: &Heightfield, at: Pos<Meters>) -> Vec3 {
     let step = 1.0 / SAMPLES_PER_METER as f64;
-    let east = heights.height_at(Pos::new(at.x + step, at.y)).0
-        - heights.height_at(Pos::new(at.x - step, at.y)).0;
-    let south = heights.height_at(Pos::new(at.x, at.y + step)).0
-        - heights.height_at(Pos::new(at.x, at.y - step)).0;
+    let east = heights
+        .whole(testkit::off())
+        .height_at(Pos::new(at.x + step, at.y))
+        .0
+        - heights
+            .whole(testkit::off())
+            .height_at(Pos::new(at.x - step, at.y))
+            .0;
+    let south = heights
+        .whole(testkit::off())
+        .height_at(Pos::new(at.x, at.y + step))
+        .0
+        - heights
+            .whole(testkit::off())
+            .height_at(Pos::new(at.x, at.y - step))
+            .0;
     Vec3::new(-east as f32, 2.0 * step as f32, -south as f32).normalize()
 }

@@ -3,7 +3,7 @@ use engine::core::content::Content;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::units::{GroundCell, MeterSize, Meters};
-use engine::core::work::{NoFrames, wait_for};
+use engine::core::work::wait_for;
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::{self, Area, AreaDef, LaidModule, SnapSurfaces};
 use serde_json::{Value, json};
@@ -64,7 +64,12 @@ fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_groun
     .ground("yard", &sloped())
     .load();
     let yard = standing(&content);
-    let lies = |x: f64, y: f64| yard.heights.height_at(Pos::new(x, y)).0;
+    let lies = |x: f64, y: f64| {
+        yard.heights
+            .whole(testkit::off())
+            .height_at(Pos::new(x, y))
+            .0
+    };
     let lay = |x: f64| RISES * x;
     for (x, y) in [(17.0, 11.0), (22.0, 16.0), (27.5, 21.5)] {
         assert_eq!(lies(x, y), height, "the ground lies level inside the floor");
@@ -77,7 +82,10 @@ fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_groun
     assert_eq!(
         (lies(14.0, 16.0), terrain_at(&content, yard, 14.0, 16.0)),
         (
-            sloped().height_at(Pos::new(14.0, 16.0)).0,
+            sloped()
+                .whole(testkit::off())
+                .height_at(Pos::new(14.0, 16.0))
+                .0,
             path("terrain", TURF)
         ),
         "ground that lay lower beside the floor is left as it lay"
@@ -126,7 +134,11 @@ fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_groun
     );
     assert_eq!(
         (
-            slabs.heights.height_at(Pos::new(38.0, 14.0)).0,
+            slabs
+                .heights
+                .whole(testkit::off())
+                .height_at(Pos::new(38.0, 14.0))
+                .0,
             terrain_at(&slabbed, slabs, 38.0, 14.0)
         ),
         (5.0, path("terrain", TURF)),
@@ -161,18 +173,26 @@ fn a_slab_is_stood_on_over_whatever_lies_under_it() {
     let content = flooded(content, &liquid).load();
     let yard = standing(&content);
     let on_pier = Pos::new(25.0, 16.0);
-    assert_eq!(yard.stood_at(on_pier).0, deck, "a body stands on the slab");
     assert_eq!(
-        yard.heights.height_at(on_pier).0,
+        yard.whole(testkit::off()).stood_at(on_pier).0,
+        deck,
+        "a body stands on the slab"
+    );
+    assert_eq!(
+        yard.heights.whole(testkit::off()).height_at(on_pier).0,
         -3.0,
         "the ground under it lies as it lay"
     );
     assert!(
-        yard.lying_at(on_pier).is_some() && yard.immersed(&content, on_pier).is_none(),
+        yard.whole(testkit::off()).lying_at(on_pier).is_some()
+            && yard
+                .whole(testkit::off())
+                .immersed(&content, on_pier)
+                .is_none(),
         "whoever stands on it stands in none of the liquid under it"
     );
     assert_eq!(
-        yard.footstep_at(on_pier),
+        yard.whole(testkit::off()).footstep_at(on_pier),
         Some(content.by_path(&path("sound", "creak")).expect("the creak")),
         "a step on it sounds as its kind says"
     );
@@ -189,8 +209,7 @@ fn a_slab_is_stood_on_over_whatever_lies_under_it() {
         .placed_props()
         .find(|placed| placed.prop.path(&content) == path("prop", "crate"))
         .expect("the crate");
-    let waits = NoFrames::default();
-    let on = yard.whole(waits.off());
+    let on = yard.whole(testkit::off());
     assert_eq!(
         yard.parts
             .field::<SnapSurfaces>()
@@ -352,19 +371,27 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
     );
     let bridge = Pos::new(26.0, 16.0);
     assert!(
-        yard_laid.immersed(&content, bridge).is_none()
-            && (yard_laid.stood_at(bridge).0 - 0.2).abs() < 1e-6
-            && yard_laid.heights.height_at(bridge).0 == -2.0,
+        yard_laid
+            .whole(testkit::off())
+            .immersed(&content, bridge)
+            .is_none()
+            && (yard_laid.whole(testkit::off()).stood_at(bridge).0 - 0.2).abs() < 1e-6
+            && yard_laid.heights.whole(testkit::off()).height_at(bridge).0 == -2.0,
         "its deck lies on the banks over the liquid, the bed left as it lay"
     );
     let steps = Pos::new(34.0, 16.0);
     assert!(
-        (yard_laid.stood_at(steps).0 - 1.0).abs() < 0.01
-            && yard_laid.pace_at(&content, steps) == 1.0,
+        (yard_laid.whole(testkit::off()).stood_at(steps).0 - 1.0).abs() < 0.01
+            && yard_laid.whole(testkit::off()).pace_at(&content, steps) == 1.0,
         "its steps rise to the terrace as steeply as their kind says, walked at one's pace"
     );
     assert!(
-        !walk.walkable(Pos::new(34.0, 12.0)) || yard_laid.stood_at(Pos::new(34.0, 12.0)).0 < 0.1,
+        !walk.walkable(Pos::new(34.0, 12.0))
+            || yard_laid
+                .whole(testkit::off())
+                .stood_at(Pos::new(34.0, 12.0))
+                .0
+                < 0.1,
         "the steps are as wide as the way and no wider"
     );
     assert!(
@@ -428,7 +455,10 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
         })
         .load();
     assert!(
-        standing(&forded).immersed(&forded, bridge).is_some(),
+        standing(&forded)
+            .whole(testkit::off())
+            .immersed(&forded, bridge)
+            .is_some(),
         "a way that fords the liquid runs through it"
     );
 }
@@ -527,7 +557,7 @@ fn what_is_left_out_of_a_module_is_the_piece_it_worked_out_nearest_there() {
     );
     let foot = Pos::new(34.0, 16.0);
     assert!(
-        left.stood_at(foot).0 < 0.1
+        left.whole(testkit::off()).stood_at(foot).0 < 0.1
             && !left
                 .walk()
                 .connects(Pos::new(20.0, 16.0), Pos::new(44.0, 16.0)),

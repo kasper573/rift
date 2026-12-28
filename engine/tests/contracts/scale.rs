@@ -14,7 +14,6 @@ use engine::core::render::camera::{Lens, ground_hit};
 use engine::core::render::world::gpu::arena::ModelSize;
 use engine::core::render::{GroundHeights, Pointed, RenderOrigin};
 use engine::core::units::{Degrees, MeterSize, Meters};
-use engine::core::work::NoFrames;
 use engine::systems::area;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
@@ -65,15 +64,20 @@ fn ground_read_the_same_way_costs_the_same_however_large_its_area_and_far_out_th
         let corner = f64::from(far);
         heights.window(0, (i64::from(from) + 600, i64::from(from) + 600), 500, 500);
         for step in 0..400 {
-            heights.height_at(Pos::new(corner + 150.0 + f64::from(step), corner + 600.0));
+            heights
+                .whole(testkit::off())
+                .height_at(Pos::new(corner + 150.0 + f64::from(step), corner + 600.0));
         }
-        let waits = NoFrames::default();
         let above = Pos::new(corner + 300.0, corner + 300.0);
         let origin = RenderOrigin::around(above);
         let heading = Dir3::new(Vec3::new(0.6, -0.3, 0.7)).expect("a heading");
         let ray = Ray3d::new(origin.world_point(above, Meters(60.0)), heading);
-        ground_hit(heights.whole(waits.off()), size.bounds(), origin.ray(ray))
-            .expect("the ray lands");
+        ground_hit(
+            heights.whole(testkit::off()),
+            size.bounds(),
+            origin.ray(ray),
+        )
+        .expect("the ray lands");
         (heights.top(), heights.held())
     };
     let (small_top, small) = cost(SMALL, 0);

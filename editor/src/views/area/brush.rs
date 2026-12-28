@@ -19,7 +19,8 @@ use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Bytes, Degrees, GROUND_ORIGIN, MeterPos, Meters};
 use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::{
-    Area, AreaDef, LaidModule, Numbered, Picture, Pictured, PlayedGround, ReliefLimits, TerrainId,
+    AreaDef, AreaReads, LaidModule, Numbered, Picture, Pictured, PlayedGround, ReliefLimits,
+    TerrainId,
 };
 use engine::systems::liquid::LiquidId;
 use serde::{Deserialize, Serialize};
@@ -437,7 +438,7 @@ impl Stroke {
             &LAYING,
             off_frame(move |off| {
                 for dab in ready {
-                    laid.apply(what, &dab);
+                    laid.apply(what, &dab, off);
                 }
                 let shown = laid.played(off);
                 (laid, shown)
@@ -647,7 +648,7 @@ impl Laid {
     }
 
     /// Applies `dab` of a stroke laying `what`, over ground read already.
-    fn apply(&mut self, what: StrokeKind, dab: &Dab) {
+    fn apply(&mut self, what: StrokeKind, dab: &Dab, off: &OffFrame) {
         let Dab {
             brush, at, seconds, ..
         } = *dab;
@@ -655,9 +656,9 @@ impl Laid {
         let began = self.began.unwrap_or(at);
         let anchor = *self
             .anchor
-            .get_or_insert_with(|| self.heights.height_at(began));
+            .get_or_insert_with(|| self.heights.whole(off).height_at(began));
         let played = self.played.clone();
-        let ground = &played.picture.area;
+        let ground = played.picture.area.whole(off);
         let keeps = |mask| Keeps {
             mask,
             steeper_than: brush.steeper_than,
@@ -696,23 +697,23 @@ impl Laid {
                     map: Arc::make_mut(&mut self.liquid_map),
                 };
                 let points = dab.fill.as_deref().unwrap_or(std::slice::from_ref(&at));
-                self.refused = ground.take(pour, index, points).err();
+                self.refused = ground.take(pour, index, points, off).err();
             }
         }
     }
 }
 
-/// The tiles of ground set reading off the frame for a brush or a flood, so a frame never waits
+/// The tiles of ground set reading off the frame for a brush, so a frame never waits
 /// on a tile's files or on making it from the levels above.
 #[derive(Default)]
-pub struct GroundReads(HashMap<TileKey, Arc<OnceLock<bool>>>);
+struct GroundReads(HashMap<TileKey, Arc<OnceLock<bool>>>);
 
 impl GroundReads {
     /// Whether `tile` is read: `loaded` now, or tried off the frame by `read` and found not to
     /// read, so that it is shaped as the levels above say. Where it is neither and no read is
     /// under way, `read` is set off, saying whether it read the tile whole; a tile read whole
     /// that is no longer `loaded` was let go of since, and is read again.
-    pub fn ready(
+    fn ready(
         &mut self,
         work: &Work,
         tile: TileKey,
@@ -887,7 +888,7 @@ impl Keeps {
     /// judged on `ground` as the view plays it before the stroke.
     fn within(
         self,
-        ground: &Area,
+        ground: AreaReads<'_>,
         level: u8,
         first: (u32, u32),
         columns: u32,
@@ -895,7 +896,7 @@ impl Keeps {
     ) -> impl Fn(u32, u32) -> bool + Sync {
         let from = (i64::from(first.0), i64::from(first.1));
         let pressed = (self.mask == PaintMask::Pressed).then(|| {
-            let laid = ground.laid();
+            let laid = ground.area().laid();
             (
                 laid.block_at(level, from, columns, rows),
                 laid.at(self.began),
@@ -904,6 +905,7 @@ impl Keeps {
         let corners = self.steeper_than.map(|steeper| {
             let corners = ground
                 .heights
+                .grid()
                 .block_kept(level, from, columns + 1, rows + 1);
             (corners, steeper)
         });
@@ -912,7 +914,7 @@ impl Keeps {
             let (x, y) = ((column - first.0) as usize, (row - first.1) as usize);
             let wet = || {
                 let at = PaintMap::pixel_pos(column << level, row << level);
-                ground.liquid.depth_at(&ground.heights, at).0 > 0.0
+                ground.liquid.depth_at(ground.heights, at).0 > 0.0
             };
             let masked = match self.mask {
                 PaintMask::Anywhere => true,
@@ -942,7 +944,7 @@ fn paint(
     brush: &Brush,
     index: u8,
     at: Pos<Meters>,
-    ground: &Area,
+    ground: AreaReads<'_>,
     keeps: Keeps,
 ) {
     let level = brush.level(paint.top());
@@ -961,7 +963,13 @@ fn paint(
 
 /// Takes all paint off under the brush at `at`, where `keeps` lets it, however coarse it was
 /// laid: the ground shows what lies there where nothing is painted.
-fn unpaint(paint: &mut PaintMap, brush: &Brush, at: Pos<Meters>, ground: &Area, keeps: Keeps) {
+fn unpaint(
+    paint: &mut PaintMap,
+    brush: &Brush,
+    at: Pos<Meters>,
+    ground: AreaReads<'_>,
+    keeps: Keeps,
+) {
     let level = brush.level(paint.top());
     let Some(reach) = Reach::of(paint.size(), level, false, brush, at) else {
         return;
@@ -978,7 +986,13 @@ fn unpaint(paint: &mut PaintMap, brush: &Brush, at: Pos<Meters>, ground: &Area, 
 
 /// Paints the terrain at `index` among the area's over the whole of `outline`, at the finest
 /// level, where `keeps` lets it.
-fn fill(paint: &mut PaintMap, outline: &[Pos<Meters>], index: u8, ground: &Area, keeps: Keeps) {
+fn fill(
+    paint: &mut PaintMap,
+    outline: &[Pos<Meters>],
+    index: u8,
+    ground: AreaReads<'_>,
+    keeps: Keeps,
+) {
     let bounds = Rect::from_points(outline.iter().copied());
     let cell = TileKey::spacing(0).0;
     let (across, down) = paint.size().paint_pixels();

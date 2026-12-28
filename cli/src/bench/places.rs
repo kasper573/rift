@@ -7,6 +7,7 @@ use engine::core::math::{Pos, Rect};
 use engine::core::render::transition::ScreenTransitionPhase;
 use engine::core::script::{OwnerRow, Scripts};
 use engine::core::units::{HourOfDay, MeterPos, Meters};
+use engine::core::work::wait_for;
 use engine::systems::actor::BodyId;
 use engine::systems::area;
 use engine::systems::area::sky::{Sky, SkyNow};
@@ -158,10 +159,12 @@ pub fn walkable_toward(
 /// lies close by, each spot's height read no finer than that.
 pub fn lookout(content: &Content, area: area::AreaId) -> Option<Place> {
     let loaded = area::load(content, area);
-    let mut candidates: Vec<(Meters, Pos<Meters>)> = authored_spots(content, area)
-        .into_iter()
-        .map(|at| (loaded.heights.height_at_spacing(at, LOOKOUT_REACH), at))
-        .collect();
+    let spots = authored_spots(content, area).into_iter();
+    let mut candidates: Vec<(Meters, Pos<Meters>)> = wait_for(|off| {
+        let heights = loaded.heights.whole(off);
+        let lies = |at| (heights.height_at_spacing(at, LOOKOUT_REACH), at);
+        spots.map(lies).collect()
+    });
     candidates.sort_by(|a, b| b.0.0.total_cmp(&a.0.0));
     candidates
         .into_iter()

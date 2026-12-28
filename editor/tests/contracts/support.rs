@@ -402,9 +402,34 @@ pub fn lay_held(editor: &mut Editor, bundle: &str, gesture: &Gesture) -> bool {
     let card = view.drawing.armed().cloned().expect("a card in hand");
     let snapshot = shown(editor, bundle);
     let kind = Kind::of(&card, &snapshot.reader).expect("a card the game holds");
-    let laid = draw::lay(editor, &view_key(bundle), &snapshot, &card, &kind, gesture);
+    let laid = lay_on(editor, &snapshot, &card, &kind, gesture);
     files(editor);
     laid
+}
+
+/// Lays `gesture` of `card`, of `kind`, on the stage as `snapshot` shows it, once the ground it
+/// reads is at hand: whether it laid or took anything.
+pub fn lay_on(
+    editor: &mut Editor,
+    snapshot: &AreaSnapshot,
+    card: &Armed,
+    kind: &Kind,
+    gesture: &Gesture,
+) -> bool {
+    let step = |editor: &Editor| editor.project.as_ref().map(|project| project.files.step());
+    let before = step(editor);
+    let view = view_key(&snapshot.bundle);
+    draw::lay(editor, &view, snapshot, card, kind, gesture);
+    come(&editor.work.clone(), "the gesture laid", || {
+        let mut laid = draw::lay_waiting(editor, &view, snapshot);
+        while snapshot.area().missed_any() {
+            snapshot.area().work_out_missed();
+            laid = draw::lay_waiting(editor, &view, snapshot);
+        }
+        laid.then_some(())
+    });
+    // What is poured is held by the view until the flood has spread.
+    step(editor) != before || editor.views.area.view(&view).laying()
 }
 
 /// The open view of `bundle` as it shows the scene once it has caught up with its files, as the

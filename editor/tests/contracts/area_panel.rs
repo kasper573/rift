@@ -258,6 +258,7 @@ fn character_select_takes_the_stages_view_and_only_its_last_slot_goes() {
     let view = editor.views.area.view_mut(&view_key(&select));
     view.camera.look_at(Pos::new(1.0, 1.0));
     area_select::look_through(&mut editor, &select);
+    support::settled(&mut editor);
     area_select::set_view(&mut editor, &select);
     let again = overlook(&mut editor);
     assert!(

@@ -16,7 +16,6 @@ use engine::core::ground::{
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
-use engine::core::work::NoFrames;
 use engine::systems::area::{
     self, AreaDef, AreaId, PropDef, PropPlacement, SnapSurfaces, StoodLight,
 };
@@ -88,7 +87,10 @@ fn the_ground_walks_where_it_is_flat_enough_and_painted_walkable() {
         !walks(3.0, 3.0),
         "ground painted with a material that blocks"
     );
-    let halfway = hill.heights.height_at(Pos::new(5.0, 1.0));
+    let halfway = hill
+        .heights
+        .whole(testkit::off())
+        .height_at(Pos::new(5.0, 1.0));
     assert!((halfway.0 - 0.5).abs() < 0.001, "{halfway:?}");
 }
 
@@ -225,8 +227,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
         .ground("hill", &hill())
         .load();
     let hill_area = area::load(&content, area_id(&content, "hill"));
-    let waits = NoFrames::default();
-    let on = hill_area.whole(waits.off());
+    let on = hill_area.whole(testkit::off());
     let stands = |index: usize| {
         let placed = hill_area.placed_props().nth(index).expect("a placed prop");
         hill_area
@@ -296,8 +297,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
             )
             .load();
         let hill_area = area::load(&content, area_id(&content, "hill"));
-        let waits = NoFrames::default();
-        let on = hill_area.whole(waits.off());
+        let on = hill_area.whole(testkit::off());
 
         let standing: Vec<f32> = hill_area
             .placed_props()
@@ -463,8 +463,7 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
         )
         .load();
     let meadow = area::load(&content, area_id(&content, "meadow"));
-    let waits = NoFrames::default();
-    let on = meadow.whole(waits.off());
+    let on = meadow.whole(testkit::off());
     let lying: Vec<(Rect<Meters>, Meters, Meters, Meters)> = meadow
         .fogs
         .iter()
@@ -484,7 +483,10 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
             Rect::new(Pos::new(1.0, 2.0), Size::new(6.0, 4.0)),
             Meters(60.0),
             Meters(12.0),
-            meadow.heights.height_at(Pos::new(3.0, 4.0)),
+            meadow
+                .heights
+                .whole(testkit::off())
+                .height_at(Pos::new(3.0, 4.0)),
         )],
         "a bank lies on the lowest ground under it"
     );
@@ -685,11 +687,11 @@ fn ground_reads_in_blocks_and_its_coarser_levels_follow_its_edits_each_tile_vers
     );
     assert_eq!(edited.block_at(0, (595, 4), 3, 1), [pixel(595, 4), 9, 9]);
     assert_eq!(
-        edited.value_at(1, 298, 2),
+        edited.whole(testkit::off()).value_at(1, 298, 2),
         9,
         "the level above holds what the four pixels under it say"
     );
-    assert_ne!(paint.value_at(1, 298, 2), 9);
+    assert_ne!(paint.whole(testkit::off()).value_at(1, 298, 2), 9);
 }
 
 #[test]
@@ -704,8 +706,8 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
     let at = Pos::new(GROUND_ORIGIN.x + 300.3, GROUND_ORIGIN.y + 40.7);
     let under = Rect::new(at, Size::zero());
 
-    // Ground still in its files reads as ground nobody said anything of, its coarsest level no
-    // more read or worked out by that than any other.
+    // Ground no more than loaded isn't worked out by a read either, its coarsest level no more
+    // than any other.
     let played = game()
         .area(
             "rise",
@@ -715,11 +717,14 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
         .ground("rise", &exact)
         .load();
     let filed = &area_id(&played, "rise").get(&played).heights;
-    assert_eq!(filed.at_hand().height_at(at), Meters(0.0));
+    filed.at_hand().height_at(at);
     assert!(!filed.top_read() && filed.held().blocks == 0);
     assert!(filed.missed_any(), "the read noted nothing as missed");
     filed.work_out_missed();
-    assert_eq!(filed.at_hand().height_at(at), exact.height_at(at));
+    assert_eq!(
+        filed.at_hand().height_at(at),
+        exact.whole(testkit::off()).height_at(at)
+    );
 
     let seen = ground.at_hand();
     // With its coarsest level in memory, as a view of it has before it shows it.
@@ -728,13 +733,16 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
     assert!(!ground.is_warm(under), "the read worked the ground out");
     assert!(seen.grid().missed_any(), "the read noted nothing as missed");
     assert!(
-        (coarse.0 - exact.height_at(at).0).abs() < 0.5,
+        (coarse.0 - exact.whole(testkit::off()).height_at(at).0).abs() < 0.5,
         "a coarser level tells about how high the ground lies: {coarse:?}"
     );
 
     seen.grid().work_out_missed();
     assert!(ground.is_warm(under), "what was missed is at hand");
-    assert_eq!(seen.height_at(at), exact.height_at(at));
+    assert_eq!(
+        seen.height_at(at),
+        exact.whole(testkit::off()).height_at(at)
+    );
     assert!(
         !seen.grid().missed_any(),
         "a read that found its ground missed it"
@@ -769,7 +777,9 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
     seen.grid().work_out_missed();
     assert_eq!(
         seen.first_under(above, down, 0.0, 200.0),
-        Heightfield::from_fn(size, HEIGHTS, raised_by).first_under(above, down, 0.0, 200.0),
+        Heightfield::from_fn(size, HEIGHTS, raised_by)
+            .whole(testkit::off())
+            .first_under(above, down, 0.0, 200.0),
         "once what it missed is worked out, the ray meets the ground as it stands"
     );
 
@@ -784,7 +794,10 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
     let later = Pos::new(GROUND_ORIGIN.x + 100.3, GROUND_ORIGIN.y + 400.7);
     ground.warm(Rect::new(later, Size::zero()));
     let seen = again.at_hand();
-    assert_eq!(seen.height_at(later), exact.height_at(later));
+    assert_eq!(
+        seen.height_at(later),
+        exact.whole(testkit::off()).height_at(later)
+    );
     assert!(
         !seen.grid().missed_any(),
         "the later load misses what the earlier worked out after it began"
@@ -810,7 +823,9 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
     seen.grid().work_out_missed();
     assert_eq!(
         seen.first_under(above, down, 0.0, 200.0),
-        Heightfield::from_fn(size, HEIGHTS, raised_by).first_under(above, down, 0.0, 200.0),
+        Heightfield::from_fn(size, HEIGHTS, raised_by)
+            .whole(testkit::off())
+            .first_under(above, down, 0.0, 200.0),
         "once what it missed is worked out, the ray meets the ground loaded again"
     );
 }
@@ -966,7 +981,9 @@ fn reads_apart_only_where_told<T: GroundValue>(
     let rows = size.height * ground::SAMPLES_PER_METER + past;
     let mut otherwise = 0;
     for (column, row) in (0..rows).flat_map(|row| (0..columns).map(move |column| (column, row))) {
-        if to.index(column, row) == from.index(column, row) {
+        if to.whole(testkit::off()).index(column, row)
+            == from.whole(testkit::off()).index(column, row)
+        {
             continue;
         }
         let across =
@@ -991,8 +1008,8 @@ fn reads_apart_only_where_told<T: GroundValue>(
     taken_in.take_in(&kept.expect("two grounds of a size"));
     for (column, row) in (0..rows).flat_map(|row| (0..columns).map(move |column| (column, row))) {
         assert_eq!(
-            taken_in.index(column, row),
-            to.index(column, row),
+            taken_in.whole(testkit::off()).index(column, row),
+            to.whole(testkit::off()).index(column, row),
             "{case}: {column}, {row} once what the ground before holds is taken in"
         );
     }
@@ -1024,17 +1041,20 @@ fn ground_set_at_a_coarse_level_makes_the_finer_levels_under_it_but_where_they_s
         ground.put_on(4, column, row, height(50.0));
     }
     assert_eq!(
-        ground.value_at(0, 1600, 1600),
+        ground.whole(testkit::off()).value_at(0, 1600, 1600),
         height(50.0),
         "a finest sample under the coarse one reads as it says"
     );
     assert_eq!(
-        ground.value_at(5, 50, 50),
+        ground.whole(testkit::off()).value_at(5, 50, 50),
         height(50.0),
         "the level above agrees with it"
     );
     assert_eq!(
-        [ground.value_at(0, 3200, 3200), ground.value_at(4, 200, 200)],
+        [
+            ground.whole(testkit::off()).value_at(0, 3200, 3200),
+            ground.whole(testkit::off()).value_at(4, 200, 200)
+        ],
         [height(10.0); 2],
         "what a finer level said before stands, on every level"
     );
@@ -1108,14 +1128,16 @@ fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
         seams
             .iter()
             .flat_map(|&row| seams.iter().map(move |&column| (column, row)))
-            .map(|(column, row)| ground.value_at(0, column, row))
+            .map(|(column, row)| ground.whole(testkit::off()).value_at(0, column, row))
             .collect()
     };
     let straight = ground();
     let from_above = ground();
     for level in (1..=4).rev() {
         for &at in &seams {
-            from_above.value_at(level, at >> level, at >> level);
+            from_above
+                .whole(testkit::off())
+                .value_at(level, at >> level, at >> level);
         }
     }
     assert_eq!(
@@ -1126,7 +1148,7 @@ fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
     let block = ground().block_at(0, (250, 250), 12, 12);
     let one_by_one: Vec<GroundHeight> = (250..262)
         .flat_map(|row| (250..262).map(move |column| (column, row)))
-        .map(|(column, row)| straight.value_at(0, column, row))
+        .map(|(column, row)| straight.whole(testkit::off()).value_at(0, column, row))
         .collect();
     assert_eq!(block, one_by_one, "in a block across a seam, or one by one");
 }
@@ -1468,7 +1490,6 @@ fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
     let laid_block = laid.block_at(level, first(cold_line), columns, rows);
     let wet_line = 16.5 * said_spacing;
     let (_, wet_first) = first(wet_line);
-    let waits = NoFrames::default();
     let rain_block: Vec<bool> = (0..rows)
         .flat_map(|row| (0..columns).map(move |column| (column, row)))
         .map(|(column, row)| {
@@ -1476,7 +1497,7 @@ fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
                 GROUND_ORIGIN.x + (f64::from(column) + 0.5) * spacing,
                 GROUND_ORIGIN.y + (wet_first as f64 + f64::from(row) + 0.5) * spacing,
             );
-            rain.whole(waits.off()).share_at(at, Meters(spacing)) >= 0.5
+            rain.whole(testkit::off()).share_at(at, Meters(spacing)) >= 0.5
         })
         .collect();
     for (what, past) in [
@@ -1937,7 +1958,10 @@ fn an_areas_heights_paint_liquids_and_rain_write_back_as_they_were_read() {
     assert_eq!(read.heights, ridge);
     assert_eq!(read.paint, striped);
     let seam = Pos::new(255.5, 3.0);
-    assert_eq!(read.heights.height_at(seam), ridge.height_at(seam));
+    assert_eq!(
+        read.heights.whole(testkit::off()).height_at(seam),
+        ridge.whole(testkit::off()).height_at(seam)
+    );
 
     // Every height a tile holds lies within the area's relief.
     let report = ridge_game(&ridge)
@@ -1990,7 +2014,7 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     let earlier = area::shared(&earlier_content, area_id(&earlier_content, "field"));
     let read = |area: &area::Area| {
         [(100, 100), (700, 100), (7200, 200)]
-            .map(|(column, row)| area.heights.value_at(0, column, row))
+            .map(|(column, row)| area.heights.whole(testkit::off()).value_at(0, column, row))
     };
     let was = read(earlier);
     let held = |area: &area::Area| {
@@ -2021,7 +2045,13 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     );
     assert_eq!(
         read(raised),
-        [was[0], heights(9.0, 5.0).value_at(0, 700, 100), was[2]],
+        [
+            was[0],
+            heights(9.0, 5.0)
+                .whole(testkit::off())
+                .value_at(0, 700, 100),
+            was[2]
+        ],
         "and read as the files now say"
     );
 
@@ -2034,13 +2064,19 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     );
     assert_eq!(
         read(coarser),
-        [was[0], was[1], heights(3.0, 6.0).value_at(0, 7200, 200)],
+        [
+            was[0],
+            was[1],
+            heights(3.0, 6.0)
+                .whole(testkit::off())
+                .value_at(0, 7200, 200)
+        ],
         "and made as the files now say"
     );
 
     let lowered = heights(1.0, 5.0);
-    let lowered_reads =
-        [(100, 100), (700, 100), (7200, 200)].map(|(column, row)| lowered.value_at(0, column, row));
+    let lowered_reads = [(100, 100), (700, 100), (7200, 200)]
+        .map(|(column, row)| lowered.whole(testkit::off()).value_at(0, column, row));
     let lowered_content = crate::support::game()
         .area_of_size("field", size, &Map::open(4, 4), json!([]))
         .ground("field", &lowered)
@@ -2697,7 +2733,8 @@ fn what_is_worked_out_over_an_areas_ground_is_kept_tile_by_tile() {
         for (lake, lies_as) in &lakes {
             let at = Pos::new((lake.start + lake.end) / 2.0, 9.0);
             assert_eq!(
-                area.lying_at(at)
+                area.whole(testkit::off())
+                    .lying_at(at)
                     .map(|lying| lying.liquid.path(&content).to_owned()),
                 Some(path("liquid", lies_as)),
                 "on {load} the liquid at {at:?} lies as the {lies_as}"

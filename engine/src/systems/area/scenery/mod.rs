@@ -993,6 +993,7 @@ pub fn standing(world: &World) -> bool {
     sceneries_standing(world) > 0
 }
 
+pub static LACKING_GROUND: WorkKind = WorkKind::new("Lacking ground read", WorkStep::Loading);
 pub static RAISING_GROUND: WorkKind = WorkKind::new("Raising the ground", WorkStep::Standing);
 pub static BUILDING: WorkKind = WorkKind::new("Building a shape", WorkStep::Standing);
 pub static PLACING_PROPS: WorkKind = WorkKind::new("Placing props", WorkStep::Standing);
@@ -1018,7 +1019,10 @@ fn report_standing(world: &mut World) {
         .filter(|streaming| streaming.seen && !streaming.shows(drawn))
         .count() as u32;
     let shown = |part: Shortfall| part.missing + part.stale;
+    let streams = world.resource::<Streams>().0.values();
+    let lacking = streams.filter(|streaming| streaming.seen && streaming.lacks_reads());
     let work = world.resource::<Work>();
+    work.report_awaited(&LACKING_GROUND, lacking.count() as u32);
     work.report_awaited(&RAISING_GROUND, shown(short.ground) + short.ground.ahead);
     work.report_awaited(&PLACING_PROPS, shown(short.props) + short.props.ahead);
     work.report_awaited(&SCATTERING, shown(short.copies) + short.copies.ahead);
@@ -1387,6 +1391,15 @@ impl Streaming {
         LightStands::of(&self.area, self.heights.at_hand(), index)
     }
 
+    /// Whether a read of its ground at hand made do with less than there is, and what it lacked has
+    /// yet to be worked out.
+    fn lacks_reads(&self) -> bool {
+        self.reading_missed.is_some()
+            || self.heights.missed_any()
+            || self.liquid.missed_any()
+            || self.area.missed_any()
+    }
+
     /// Whether streaming has nothing to do until the sight moves.
     fn idle(&self) -> bool {
         self.sight.is_none() || self.stood()
@@ -1427,9 +1440,8 @@ fn read_missed(world: &mut World, streaming: &mut Streaming) {
         }
         follow_sight(world, streaming);
     }
-    let (heights, liquid) = (&streaming.heights, &streaming.liquid);
-    if heights.missed_any() || liquid.missed_any() || streaming.area.missed_any() {
-        let (heights, liquid) = (heights.clone(), liquid.clone());
+    if streaming.lacks_reads() {
+        let (heights, liquid) = (streaming.heights.clone(), streaming.liquid.clone());
         let area = streaming.area.clone();
         streaming.reading_missed = Some(streaming.work.spawn(&READING_TILES, async move {
             heights.work_out_missed();

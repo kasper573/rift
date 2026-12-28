@@ -1259,7 +1259,7 @@ impl RenderedView {
             return;
         };
         let camera = self.rendered;
-        let view = view_from(camera.transform(&heights), size, camera.lens());
+        let view = view_from(camera.transform(heights.at_hand()), size, camera.lens());
         let seen = |world: &World, actor: Entity, up: fn(Meters) -> Meters| {
             let at = world.get::<RenderPosition>(actor)?.0;
             let height = up(world.get::<Hitbox>(actor)?.0.height);

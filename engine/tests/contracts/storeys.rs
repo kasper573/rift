@@ -83,10 +83,10 @@ fn a_body_goes_from_storey_to_storey_by_the_climbs_between_them() {
     let (mut sim, player) = play(town(house(true, "open", false)));
     let content = sim.content().clone();
     let town = standing_in(&content);
-    let ground = town.height_at(LANE, Storey::GROUND).0;
+    let ground = town.whole(testkit::off()).height_at(LANE, Storey::GROUND).0;
     let high = |world: &World| {
         let at = standing(world, player).expect("the player");
-        town.height_at(at.pos, at.storey).0 - ground
+        town.whole(testkit::off()).height_at(at.pos, at.storey).0 - ground
     };
 
     let mut rising = 0;
@@ -752,7 +752,7 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
             .position(|module| matches!(module, LaidModule::Prop(placed) if placed.prop == prop));
         town.housing_of(source.map(|source| source as u32))
     };
-    let chest = town.housing(&PropPlacement {
+    let chest = town.whole(testkit::off()).housing(&PropPlacement {
         prop: window,
         at: UPSTAIRS,
         yaw: Degrees(0.0),
@@ -774,8 +774,9 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
     );
     assert_eq!(
         (
-            town.housing_at(UPSTAIRS, Meters(STOREY_HIGH + 2.0)),
-            town.housing_at(HALL, Meters(2.0)),
+            town.whole(testkit::off())
+                .housing_at(UPSTAIRS, Meters(STOREY_HIGH + 2.0)),
+            town.whole(testkit::off()).housing_at(HALL, Meters(2.0)),
         ),
         (upstairs, Housed::NOWHERE),
         "a light is of the storey whose floor lies under it, and of none over the ground floor"
@@ -1158,7 +1159,8 @@ fn a_house_takes_a_ladder_for_its_stairs_and_what_is_set_upstairs_stands_on_the_
     let (mut sim, player) = play(laddered);
     let content = sim.content().clone();
     let town = standing_in(&content);
-    let floor = town.height_at(UPSTAIRS, UP).0 - town.heights.height_at(UPSTAIRS).0;
+    let floor = town.whole(testkit::off()).height_at(UPSTAIRS, UP).0
+        - town.heights.whole(testkit::off()).height_at(UPSTAIRS).0;
     let set: Vec<f64> = (town.placed_props())
         .filter(|prop| prop.at == UPSTAIRS)
         .map(|prop| prop.rise.0)
@@ -1223,7 +1225,11 @@ fn struck_from(sim: &mut Sim, striker: Entity, prey: Entity, seconds: f32) -> Op
         over: movement::top_of(&sim.world, of),
     };
     assert!(
-        standing_in(&content).sees(end(striker), end(prey), SkyOver::of(&sim.world)),
+        standing_in(&content).whole(testkit::off()).sees(
+            end(striker),
+            end(prey),
+            SkyOver::of(&sim.world)
+        ),
         "a blow lands along a clear line: from {:?} on {:?}",
         end(striker),
         end(prey)

@@ -242,7 +242,7 @@ fn thing(prop: Option<PropId>, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> L
     let mut notes = Vec::new();
     if let Some(prop) = prop {
         let def = cx.def(prop).ok_or_else(unloaded)?;
-        if def.stands == PropStance::Afloat && cx.area.lying_at(at).is_none() {
+        if def.stands == PropStance::Afloat && cx.area.at_hand().lying_at(at).is_none() {
             return Err(Refused::because(format!(
                 "{name} floats: it goes only where liquid lies"
             )));
@@ -645,7 +645,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
                 at: Some(at),
                 storey: gesture.storey,
                 facing,
-                on_water: set.on_water || harvested && cx.area.lying_at(at).is_some(),
+                on_water: set.on_water || harvested && cx.area.at_hand().lying_at(at).is_some(),
                 outline: Vec::new(),
                 count: None,
                 ..set
@@ -668,7 +668,8 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             at: None,
             outline,
             count: count.filter(|_| set.per_square_km.is_none()),
-            on_water: set.on_water || harvested && cx.area.lying_at(bounds.center()).is_some(),
+            on_water: set.on_water
+                || harvested && cx.area.at_hand().lying_at(bounds.center()).is_some(),
             ..set
         })),
         format!("{brings} in {}", across(bounds.size)),
@@ -714,13 +715,13 @@ fn liquid(liquid: LiquidId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid
         .map_or(RIVER_WIDTH.0, |size| size.width.max(0.5));
     if gesture.take_away {
         if gesture.is_click() {
-            return match cx.area.lying_at(at) {
+            return match cx.area.at_hand().lying_at(at) {
                 Some(_) => pour(Pour::Drain, vec![at], "empties the liquid here".to_owned()),
                 None => Err(Refused::because("No liquid lies here to take away")),
             };
         }
         let strip = enclose::swept_to_shore(&gesture.points, width / 2.0 + RIVER_BANK.0, &|at| {
-            cx.area.lying_at(at).is_some()
+            cx.area.at_hand().lying_at(at).is_some()
         });
         if strip.len() < 3 {
             return Err(Refused::because("Drag farther to dry a strip"));
@@ -735,7 +736,7 @@ fn liquid(liquid: LiquidId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid
         );
     }
     if gesture.is_click() {
-        if let Some(lying) = cx.area.lying_at(at) {
+        if let Some(lying) = cx.area.at_hand().lying_at(at) {
             return Err(Refused::because(format!(
                 "Liquid already stands here, {:.2} m deep: Ctrl takes it away",
                 lying.depth.0
@@ -1180,7 +1181,7 @@ fn floor(floor: FloorId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let ground = cx
         .card
         .height
-        .unwrap_or_else(|| cx.area.heights.height_at(at))
+        .unwrap_or_else(|| cx.area.heights.at_hand().height_at(at))
         .0;
     let AreaModule::Floor(set) = set_on(kind, cx)? else {
         return Err(unloaded());
@@ -1785,7 +1786,7 @@ fn steps(way: WayId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let def = cx.def(way).ok_or_else(unloaded)?;
     let steps = def.steps.as_ref().ok_or_else(unloaded)?;
     let (from, onto) = (gesture.from_storey, gesture.storey);
-    let height = |at: Pos<Meters>, storey: Storey| cx.area.height_at(at, storey).0;
+    let height = |at: Pos<Meters>, storey: Storey| cx.area.at_hand().height_at(at, storey).0;
     let (foot, top) = if gesture.is_click() {
         if steps.climbed.is_some() {
             return ladder(way, at, [from, onto], cx, name);

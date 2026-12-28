@@ -503,7 +503,12 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
         .load();
     let area = standing(&content);
     let foot = lay(AT.x + WIDE / 2.0);
-    let lies = |x: f64, y: f64| area.heights.height_at(Pos::new(x, y)).0;
+    let lies = |x: f64, y: f64| {
+        area.heights
+            .whole(testkit::off())
+            .height_at(Pos::new(x, y))
+            .0
+    };
     for (x, y) in [
         (AT.x + 0.5, AT.y + 0.5),
         (AT.x + WIDE - 0.5, AT.y + DEEP - 0.5),
@@ -534,8 +539,11 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
         "over the skirt the ground comes back from the floor's height to its own: {within} m"
     );
     assert!(
-        area.lying_at(Pos::new(AT.x + WIDE / 2.0, 11.0)).is_none()
+        area.whole(testkit::off())
+            .lying_at(Pos::new(AT.x + WIDE / 2.0, 11.0))
+            .is_none()
             && area
+                .whole(testkit::off())
                 .lying_at(Pos::new(AT.x + WIDE + skirt + 2.0, 11.0))
                 .is_some(),
         "the brook runs to the building's plot and lies nowhere under the building"
@@ -558,6 +566,7 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
     .load();
     let inside = standing(&on_a_terrace)
         .heights
+        .whole(testkit::off())
         .height_at(Pos::new(AT.x + WIDE / 2.0, AT.y + DEEP / 2.0))
         .0;
     assert!(
@@ -602,7 +611,7 @@ fn nothing_grows_up_through_what_is_built() {
     let lids = GroundLids::of(Vec::new(), masses, StoodOn::default());
     let stands_in = |x: f64, y: f64| {
         let at = Pos::new(x, y);
-        let ground = area.heights.height_at(at).0;
+        let ground = area.heights.whole(testkit::off()).height_at(at).0;
         let near = Rect::new(at, Size::zero()).inflate(1.0, 1.0);
         lids.over(near).pierced_by(&UprightCard {
             foot: DVec3::new(x, ground, y),
@@ -870,7 +879,11 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
             over: Meters(1.0),
         };
         assert_eq!(
-            standing(sim.content()).sees(end(outside), end(hall), SkyOver::of(&sim.world)),
+            standing(sim.content()).whole(testkit::off()).sees(
+                end(outside),
+                end(hall),
+                SkyOver::of(&sim.world)
+            ),
             seen,
             "a line of reach from before the door into the hall of a house with {told}"
         );

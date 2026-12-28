@@ -330,7 +330,7 @@ impl ViewSpec {
                 rig.look_at(
                     origin,
                     camera.at.ground(),
-                    Meters(ground.height_at(camera.at.ground()).0 + camera.at.height.0),
+                    Meters(lies(ground, camera.at.ground()).0 + camera.at.height.0),
                 );
                 rig.put(camera.yaw, camera.pitch, camera.zoom);
                 Framed {
@@ -351,7 +351,7 @@ impl Spot {
 
     fn point(self, ground: &Heightfield, origin: &RenderOrigin) -> Vec3 {
         let at = self.ground();
-        origin.world_point(at, Meters(ground.height_at(at).0 + self.height.0))
+        origin.world_point(at, Meters(lies(ground, at).0 + self.height.0))
     }
 }
 
@@ -377,7 +377,7 @@ impl Standing {
         let placed = Transform::from_translation(
             world
                 .resource::<RenderOrigin>()
-                .world_point(at, ground.height_at(at)),
+                .world_point(at, lies(ground, at)),
         )
         .with_rotation(camera::facing_rotation(Radians(
             (faces.y - at.y).atan2(faces.x - at.x) as f32,
@@ -855,6 +855,11 @@ fn set_up(
     (bodies, stood)
 }
 
+/// How high the ground of `heights` lies at `at`, however little of it is in memory.
+fn lies(heights: &Heightfield, at: Pos<Meters>) -> Meters {
+    wait_for(|off| heights.whole(off).height_at(at))
+}
+
 /// Tells the scenery where the view stands and how far around it to stand.
 fn see(
     world: &mut World,
@@ -881,7 +886,7 @@ fn see(
             eyes: Eyes::standing(
                 world.resource::<RenderOrigin>().world_space(framed.eye),
                 at,
-                heights.height_at(at),
+                lies(heights, at),
             ),
         },
     );
@@ -899,7 +904,7 @@ fn follow(world: &mut World, content: &Content, area: &Area, shot: &Shot, camera
         .get(content);
     let foot = world
         .resource::<RenderOrigin>()
-        .world_point(at, area.heights.height_at(at));
+        .world_point(at, lies(&area.heights, at));
     let half = Vec3::Y * body.hitbox.height.0 as f32 / 2.0;
     let shown = ShownStoreys {
         inside: area.seen_inside(StoreyPos::ground(at)),

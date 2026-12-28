@@ -227,16 +227,24 @@ fn bring(
 
 /// Makes a copy stand alone: a group of its name holding its things as they stand, as one step.
 pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
-    let bundle = frame.bundle.clone();
     let Some(AreaModule::Group(copy)) = frame.module(node).cloned() else {
         return;
     };
-    let Some((group, def)) = (editor.project.as_ref()).and_then(|project| group_of(project, &copy))
+    let (ground, foot) = (frame.area().heights.clone(), copy.at);
+    let (frame, node) = (frame.clone(), node.to_owned());
+    editor.once_known(&ground, &[foot], move |editor| {
+        stand_alone(editor, &frame, &node, &copy);
+    });
+}
+
+fn stand_alone(editor: &mut Editor, frame: &AreaSnapshot, node: &str, copy: &GroupCopy) {
+    let bundle = frame.bundle.clone();
+    let Some((group, def)) = (editor.project.as_ref()).and_then(|project| group_of(project, copy))
     else {
         return;
     };
     let name = (copy.name.clone()).unwrap_or_else(|| title_of_file(&group));
-    let mut stood = match group::standing_alone(frame.reader.scope(), &def, &copy) {
+    let mut stood = match group::standing_alone(frame.reader.scope(), &def, copy) {
         Ok(stood) => stood,
         Err(errors) => {
             let why = errors

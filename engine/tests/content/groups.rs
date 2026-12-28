@@ -277,8 +277,8 @@ fn a_terrace_in_a_copy_stands_as_high_over_the_ground_there_as_its_file_says() {
         .expect("the hill");
     let laid = area::load(&content, hill);
     for foot in [Pos::new(8.0, 16.0), Pos::new(24.0, 16.0)] {
-        let ground = heights.height_at(foot).0;
-        let stands = laid.heights.height_at(foot).0;
+        let ground = heights.whole(testkit::off()).height_at(foot).0;
+        let stands = laid.heights.whole(testkit::off()).height_at(foot).0;
         assert!(
             (stands - ground - 0.5).abs() < 0.01,
             "half a metre over the {ground} m of ground at {foot:?}: {stands}"

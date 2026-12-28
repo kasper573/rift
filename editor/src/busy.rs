@@ -209,12 +209,14 @@ impl Editor {
     /// such as a test's next step.
     pub fn finish_busy(&mut self) {
         self.finish_held();
+        self.finish_ground();
         while self.busy.is_busy() {
             if let Some(step) = self.busy.steps.front_mut() {
                 (step.wait.get()).block(&self.work, &step.progress, &mut self.project);
             }
             self.tell_of_load();
             self.poll_busy();
+            self.finish_ground();
         }
     }
 }

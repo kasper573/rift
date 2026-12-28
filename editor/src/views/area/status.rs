@@ -341,12 +341,12 @@ fn told_of(
         " · {}",
         names.called(area.terrains[index].path(content))
     ));
-    let height = area.heights.height_at(ground).0;
+    let height = area.heights.whole(off).height_at(ground).0;
     if height.abs() >= 0.05 {
         let height = ui::words::with_minus(format_args!("{height:+.1}"));
         what.push_str(&format!(" · {height} m"));
     }
-    if let Some(surface) = area.footstep_at(ground) {
+    if let Some(surface) = area.whole(off).footstep_at(ground) {
         what.push_str(&format!(" · {}", names.called(surface.path(content))));
     }
     if let Some(lying) = lying {

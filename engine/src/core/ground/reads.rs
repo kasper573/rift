@@ -52,7 +52,7 @@ impl<'g, T: Value> GroundReads<'g, T> {
         let column = (((at.x - GROUND_ORIGIN.x) / step).max(0.0) as u32).min(last_column);
         let row = (((at.y - GROUND_ORIGIN.y) / step).max(0.0) as u32).min(last_row);
         let (key, ..) = BlockKey::holding::<T>(level, (column, row), self.ground.blocks_at(level));
-        self.ground.drawn_value(level, column, row).is_some() || self.block(key).is_some()
+        self.ground.value_in_memory(level, column, row).is_some() || self.block(key).is_some()
     }
 
     /// The coarsest level whose values lie no farther apart than `spacing`.
@@ -411,13 +411,13 @@ impl<T: Value> GroundReads<'_, T> {
     }
 
     /// What a read at hand makes do with for the value `(column, row)` of `level`, whose block
-    /// isn't in memory: the value itself where the tile holding it is in memory as it is drawn,
-    /// or else what the nearest level above has in memory nearest it, as a tile or a block; and
-    /// what ground nothing says anything of reads as, where memory has nothing of it.
+    /// isn't in memory: the value itself where a tile in memory tells it, or else what the nearest
+    /// level above has in memory nearest it, as a tile or a block; and what ground nothing says
+    /// anything of reads as, where memory has nothing of it.
     fn value_above(self, level: u8, column: u32, row: u32) -> T {
         let (mut level, mut column, mut row) = (level, column, row);
         loop {
-            if let Some(value) = self.ground.drawn_value(level, column, row) {
+            if let Some(value) = self.ground.value_in_memory(level, column, row) {
                 return value;
             }
             if level >= self.ground.top() {

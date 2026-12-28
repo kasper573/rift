@@ -436,7 +436,7 @@ impl Walker {
             && self.walking
         {
             let dt = ui.input(|input| input.stable_dt).min(0.1);
-            let kept = area.pace_at(content, at);
+            let kept = area.at_hand().pace_at(content, at);
             let before = self.played;
             self.played = Millis(before.0 + dt * kept * 1000.0);
             self.walked.0 += pace.0.0 * f64::from(model.scale() * kept * dt);
@@ -451,7 +451,7 @@ impl Walker {
         }
         actor.place = WorldPlace {
             at,
-            foot: area.stood_at(at),
+            foot: area.at_hand().stood_at(at),
             rotation: Quat::from_rotation_y(faces.x.atan2(faces.y) as f32),
             ..actor.place
         };

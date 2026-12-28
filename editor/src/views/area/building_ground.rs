@@ -141,6 +141,6 @@ fn liquid_under(ground: &MultiPolygon, cx: &DrawCx) -> Option<LiquidLying> {
         });
         (outline.iter().copied())
             .chain(within.filter(|at| inside_outline(&outline, *at)))
-            .find_map(|at| cx.area.lying_at(at))
+            .find_map(|at| cx.area.at_hand().lying_at(at))
     })
 }

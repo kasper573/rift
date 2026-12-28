@@ -16,14 +16,16 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::WindowCloseRequested;
 use bevy_egui::{EguiContext, EguiPreUpdateSet, EguiPrimaryContextPass, PrimaryEguiContext};
 use engine::core::content::{Content, ContentFile, FolderReader, Unreadable};
+use engine::core::ground::{FINEST_STEP, Heightfield};
 use engine::core::gui::GuiHostPlugin;
+use engine::core::math::Pos;
 use engine::core::render::camera;
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::{DRAWN_FRAMES_AFTER, OnItsWay, frames_drawn};
 use engine::core::stage::card as card_stage;
 use engine::core::timeline;
 use engine::core::units::{Meters, Millis};
-use engine::core::work::{Work, WorkKind, WorkPlugin, WorkStep, WorkUnderWay};
+use engine::core::work::{Work, WorkKind, WorkPlugin, WorkStep, WorkTask, WorkUnderWay, off_frame};
 use engine::systems;
 use engine::systems::area::AreaDef;
 use engine::systems::area::scenery;
@@ -471,7 +473,17 @@ pub struct Editor {
     pub busy: crate::busy::Busy,
     /// The files another program holds over the window, where they need reading.
     pub(crate) held: Option<crate::drops::HeldFiles>,
+    /// The acts that wait for the ground they read, in order.
+    awaiting_ground: VecDeque<AwaitsGround>,
     pub quit: bool,
+}
+
+static READING_GROUND: WorkKind = WorkKind::new("Reading the ground", WorkStep::Loading);
+
+/// An act that writes what it reads of a ground, once that is read whole.
+struct AwaitsGround {
+    reading: WorkTask<()>,
+    act: Box<dyn FnOnce(&mut Editor) + Send + Sync>,
 }
 
 /// What the page in front says of itself at its foot while it is worked on.
@@ -541,6 +553,7 @@ impl Editor {
             pick: None,
             busy: Default::default(),
             held: None,
+            awaiting_ground: VecDeque::new(),
             quit: false,
         }
     }
@@ -1111,6 +1124,47 @@ impl Editor {
         Some(shown)
     }
 
+    /// Has `act`, which writes what it reads of `ground` under `spots`, done once all of that is at
+    /// hand to its finest: at once where it is, else after a read of it beside the frames.
+    pub fn once_known(
+        &mut self,
+        ground: &Heightfield,
+        spots: &[Pos<Meters>],
+        act: impl FnOnce(&mut Editor) + Send + Sync + 'static,
+    ) {
+        let reads = ground.at_hand();
+        let known = spots.iter().all(|&at| reads.knows(at, FINEST_STEP));
+        if known && self.awaiting_ground.is_empty() {
+            return act(self);
+        }
+        let (ground, spots) = (ground.clone(), spots.to_vec());
+        let reading = off_frame(move |off| {
+            for at in spots {
+                ground.whole(off).height_at(at);
+            }
+        });
+        self.awaiting_ground.push_back(AwaitsGround {
+            reading: self.work.spawn(&READING_GROUND, reading),
+            act: Box::new(act),
+        });
+    }
+
+    fn poll_ground(&mut self) {
+        while let Some(awaits) =
+            (self.awaiting_ground).pop_front_if(|first| first.reading.is_finished())
+        {
+            (awaits.act)(self);
+        }
+    }
+
+    /// Does every act that awaits the ground it reads, waiting for each read.
+    pub(crate) fn finish_ground(&mut self) {
+        while let Some(AwaitsGround { reading, act }) = self.awaiting_ground.pop_front() {
+            reading.wait();
+            act(self);
+        }
+    }
+
     /// Takes in a load that finished, and says why it took back an edit, before any step the editor
     /// waits on goes on from there.
     pub fn poll_project(&mut self) {
@@ -1392,6 +1446,7 @@ fn show_video(editor: Res<Editor>, mut video: ResMut<VideoPreferences>) {
 fn background(world: &mut World) {
     world.resource_scope(|world, mut editor: Mut<Editor>| {
         editor.poll_project();
+        editor.poll_ground();
         editor.poll_busy();
         // What the editor waits on may still change the files, so the disk is not looked at
         // meanwhile.

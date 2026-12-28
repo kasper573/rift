@@ -596,7 +596,7 @@ fn made_on(
     let (storey, from_storey) = (on(view.storey()), on(down.unwrap_or(view.storey())));
     if held.take_away && matches!(kind, Kind::Liquid(_)) && !gesture.is_click() {
         for at in &mut gesture.points {
-            if let Some(lying) = frame.area().lying_at(*at) {
+            if let Some(lying) = frame.area().at_hand().lying_at(*at) {
                 *at = frame.canvas.on_liquid(*at, lying.depth);
             }
         }
@@ -640,8 +640,19 @@ pub(super) fn is_steps(frame: &AreaSnapshot, kind: &Kind) -> bool {
     }
 }
 
-/// Lays `gesture` of `kind` as one step, saying why at the pointer when it can't be laid, and
-/// keeps the card on the hotbar: whether the game took it.
+/// A gesture of a card to lay, the card as it was held when it was made.
+pub struct Laying {
+    armed: Armed,
+    kind: Kind,
+    gesture: Gesture,
+    card: CardSet,
+    inside: Option<String>,
+    copied: Option<Arc<[SceneNode]>>,
+}
+
+/// Lays what `gesture` of the card `armed`, of `kind`, makes, as the view holds the card: once the
+/// ground that reads is at hand, after the gestures that wait for theirs, so what is laid is never
+/// worked out from less than the ground there.
 pub fn lay(
     editor: &mut Editor,
     view_key: &str,
@@ -649,20 +660,56 @@ pub fn lay(
     armed: &Armed,
     kind: &Kind,
     gesture: &Gesture,
-) -> bool {
-    let mut view = editor.views.area.views.get_mut(view_key);
-    let (card, inside, copied) = view.as_ref().map_or_else(Default::default, |view| {
-        (
-            view.drawing.set.clone(),
-            view.inside.as_ref().map(|inside| inside.building.clone()),
-            view.drawing.copied.clone(),
-        )
+) {
+    let view = editor.views.area.view_mut(view_key);
+    view.laying.push_back(Laying {
+        armed: armed.clone(),
+        kind: kind.clone(),
+        gesture: gesture.clone(),
+        card: view.drawing.set.clone(),
+        inside: view.inside.as_ref().map(|inside| inside.building.clone()),
+        copied: view.drawing.copied.clone(),
     });
-    let heights = &frame.area().heights;
-    let hollow = fills(kind, gesture).map(|at| match &mut view {
-        Some(view) => view.liquid.hollow_now(frame.made, heights, at),
-        None => Arc::new(Hollow::round(heights, at)),
-    });
+    lay_waiting(editor, view_key, frame);
+}
+
+/// Lays the gestures of the view that wait, in their order, up to the first that reads ground not
+/// at hand yet: whether none waits any more.
+pub fn lay_waiting(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) -> bool {
+    while let Some(laying) = editor.views.area.view_mut(view_key).laying.pop_front() {
+        if let Err(waits) = lay_now(editor, view_key, frame, laying) {
+            editor
+                .views
+                .area
+                .view_mut(view_key)
+                .laying
+                .push_front(*waits);
+            return false;
+        }
+    }
+    true
+}
+
+/// Lays `laying`, or gives it back where it reads ground not at hand yet, which is worked out
+/// beside the frames then.
+fn lay_now(
+    editor: &mut Editor,
+    view_key: &str,
+    frame: &AreaSnapshot,
+    laying: Laying,
+) -> Result<(), Box<Laying>> {
+    let (kind, gesture, inside) = (&laying.kind, &laying.gesture, laying.inside.as_deref());
+    let area = frame.area();
+    let hollow = match fills(kind, gesture) {
+        Some(at) => {
+            let liquid = &mut editor.views.area.view_mut(view_key).liquid;
+            match liquid.hollow_of(&editor.work, frame.made, &area.heights, at) {
+                Some(hollow) => Some(hollow),
+                None => return Err(Box::new(laying)),
+            }
+        }
+        None => None,
+    };
     let laid = lay::of(
         kind,
         gesture,
@@ -670,18 +717,21 @@ pub fn lay(
             reader: &frame.reader,
             bundle: &frame.bundle,
             content: &frame.content,
-            area: frame.area(),
+            area,
             scene: &frame.doc,
             names: &frame.names,
-            card: &card,
-            inside: inside.as_deref(),
+            card: &laying.card,
+            inside,
             hollow: hollow.as_deref(),
-            copied: copied.as_deref(),
+            copied: laying.copied.as_deref(),
             taken: &|| frame.object_names(),
         },
     );
+    if area.missed_any() {
+        return Err(Box::new(laying));
+    }
     match laid {
-        Ok(lays) if lays.changes.is_empty() => false,
+        Ok(lays) if lays.changes.is_empty() => {}
         Ok(lays) => {
             let name = (lays.name).unwrap_or_else(|| kind.name(&frame.reader, &frame.names));
             let label = if gesture.take_away {
@@ -689,22 +739,18 @@ pub fn lay(
             } else {
                 format!("{name} laid")
             };
-            let folder = goes_into(frame, &card, inside.as_deref());
-            let applied = apply(editor, &frame.bundle, lays.changes, &label, &folder);
-            if applied {
+            let folder = goes_into(frame, &laying.card, inside);
+            if apply(editor, &frame.bundle, lays.changes, &label, &folder) {
                 // What was picked inside is named by its place in a list the edit may have changed.
                 if let Some(view) = editor.views.area.views.get_mut(view_key) {
                     view.pick_inside(None, None);
                 }
-                super::catalogue::used(editor, armed.clone());
+                super::catalogue::used(editor, laying.armed);
             }
-            applied
         }
-        Err(Refused(why)) => {
-            editor.warn(why);
-            false
-        }
+        Err(Refused(why)) => editor.warn(why),
     }
+    Ok(())
 }
 
 /// The size a click of the card of `kind` held in a view lays, for what has an extent.
@@ -981,13 +1027,13 @@ pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostS
     }
     let gesture = gesture?;
     let laid = would_lay(editor, view_key, frame)?;
-    let water = match (&kind, &view.liquid.flood) {
+    let water = match (&kind, view.liquid.shown()) {
         (Kind::Liquid(_), Some(flood)) if !held.take_away => Some((flood.level, flood.deepest)),
         _ => None,
     };
     Some(match laid {
         Ok(lays) => {
-            let label = match (&kind, &view.liquid.flood) {
+            let label = match (&kind, view.liquid.shown()) {
                 (Kind::Liquid(_), Some(flood)) if !held.take_away && gesture.is_click() => {
                     super::tools::flood_said(&kind.name(&frame.reader, &frame.names), flood)
                 }

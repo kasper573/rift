@@ -287,6 +287,7 @@ fn walk(across: f32, along: f32, most_roll: f32, pace: f32, stops: Option<usize>
                     .world()
                     .resource::<Ground>()
                     .0
+                    .whole(testkit::off())
                     .height_at(ORIGIN.ground_pos(at));
                 walked.gaps.push(at.y - ground.0 as f32);
             }
@@ -315,6 +316,9 @@ fn walk_on(
         return;
     };
     body.translation.z += pace.0 * time.delta_secs();
-    let under = ground.0.height_at(ORIGIN.ground_pos(body.translation));
+    let under = ground
+        .0
+        .whole(testkit::off())
+        .height_at(ORIGIN.ground_pos(body.translation));
     body.translation.y = under.0 as f32;
 }

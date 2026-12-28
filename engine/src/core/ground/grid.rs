@@ -16,7 +16,7 @@ use rayon::prelude::*;
 
 use super::blocks::{BLOCK_AGES, BLOCK_MARGIN, BLOCK_PIXELS, BLOCK_SHIFT, Block, BlockKey, Blocks};
 use super::cache::{Cache, DRAWN, SAID};
-use super::reads::{GroundReader, GroundReads};
+use super::reads::GroundReads;
 use super::tile::{Tile, next_revision};
 use super::values::{Level, MadePoint, Value};
 use super::worked::{TileSource, TileWorker, WorkedEarlier, WorkedFrom, WorkedGround, WorkedTile};
@@ -71,9 +71,6 @@ pub struct GroundGrid<T: Value> {
     earlier: Arc<ArcSwapOption<KeptGround<T>>>,
     /// Where its files and edits were found to say otherwise than those of others.
     said_apart: Arc<Mutex<Vec<SaidApart<T>>>>,
-    /// Whether its reads a point at a time make do with what is in memory
-    /// ([`GroundGrid::at_hand`]) rather than work out what isn't.
-    at_hand: bool,
 }
 
 /// What the files and edits of two grounds were found to say otherwise, tile by tile.
@@ -149,7 +146,6 @@ impl<T: Value> Clone for GroundGrid<T> {
             last_top: self.last_top.clone(),
             earlier: self.earlier.clone(),
             said_apart: self.said_apart.clone(),
-            at_hand: self.at_hand,
         }
     }
 }
@@ -442,7 +438,6 @@ impl<T: Value> GroundGrid<T> {
             last_top: Arc::default(),
             earlier: Arc::default(),
             said_apart: Arc::default(),
-            at_hand: false,
         }
     }
 
@@ -1461,31 +1456,9 @@ impl<T: Value> GroundGrid<T> {
         GroundReads::new(self, false)
     }
 
-    /// This ground with its reads that name neither door at hand.
-    pub fn kept_at_hand(&self) -> GroundGrid<T> {
-        GroundGrid {
-            at_hand: true,
-            ..self.clone()
-        }
-    }
-
-    pub(super) fn reads(&self) -> GroundReads<'_, T> {
-        GroundReads::new(self, self.at_hand)
-    }
-
-    /// The finest value at `(column, row)`, the nearest one past the edge.
-    pub fn index(&self, column: u32, row: u32) -> T {
-        self.reads().index(column, row)
-    }
-
-    /// The value of `level` at its `(column, row)`, the nearest within the level.
-    pub fn value_at(&self, level: u8, column: u32, row: u32) -> T {
-        self.reads().value_at(level, column, row)
-    }
-
-    /// A reader of values near one another, for many reads at once.
-    pub fn reader(&self) -> GroundReader<'_, T> {
-        self.reads().reader()
+    /// The ground read whole by what works more of the ground out, which is never done on a frame.
+    pub(super) fn read_beneath(&self) -> GroundReads<'_, T> {
+        GroundReads::new(self, false)
     }
 
     /// Whether reads at hand of this ground found blocks missing that nobody has worked out yet.
@@ -1546,10 +1519,16 @@ impl<T: Value> GroundGrid<T> {
         Some(block)
     }
 
-    /// The value at `(column, row)` of `level` where the tile holding it is in memory whole.
-    pub(super) fn drawn_value(&self, level: u8, column: u32, row: u32) -> Option<T> {
+    /// The value at `(column, row)` of `level` where memory holds it: in the tile as it is drawn,
+    /// or said by the files or an edit.
+    pub(super) fn value_in_memory(&self, level: u8, column: u32, row: u32) -> Option<T> {
         let (tile, x, y) = self.locate(level, column, row);
-        self.cache.with(tile, |tile| tile.at(x, y))
+        let value = |tile: &Tile<T>| tile.at(x, y);
+        (self.cache.with(tile, value)).or_else(|| {
+            self.said
+                .with(tile, value)
+                .filter(|said| *said != T::UNSAID)
+        })
     }
 
     /// Whether a finer tile of a file or an edit lies under the tile at `key`.
@@ -2984,7 +2963,6 @@ impl<T: Value> WeakGround<T> {
             last_top: Arc::default(),
             earlier: Arc::default(),
             said_apart: Arc::default(),
-            at_hand: false,
         })
     }
 }
@@ -3082,32 +3060,6 @@ impl<T: Level> GroundGrid<T> {
         )
     }
 
-    /// Sample `(column, row)`, the nearest past the edge.
-    pub fn sample(&self, column: u32, row: u32) -> Meters {
-        self.reads().sample(column, row)
-    }
-
-    /// The height at `at`, between the samples around it.
-    pub fn height_at(&self, at: Pos<Meters>) -> Meters {
-        self.reads().height_at(at)
-    }
-
-    /// The height [`GroundReads::height_at_spacing`] reads.
-    pub fn height_at_spacing(&self, at: Pos<Meters>, spacing: Meters) -> Meters {
-        self.reads().height_at_spacing(at, spacing)
-    }
-
-    /// Where a ray meets the ground, as [`GroundReads::first_under`] tells it.
-    pub fn first_under(
-        &self,
-        origin: bevy::math::DVec3,
-        direction: bevy::math::DVec3,
-        from: f64,
-        to: f64,
-    ) -> Option<f64> {
-        self.reads().first_under(origin, direction, from, to)
-    }
-
     /// The steepest slope between neighbouring samples under each metre cell of the `size` cells
     /// from `origin`, row by row.
     pub fn steepest_in(&self, origin: CellPos, size: GridSize) -> Vec<Degrees> {
@@ -3165,16 +3117,6 @@ impl GroundGrid<super::LiquidLevel> {
     /// Whether no liquid lies anywhere: no tile says any does.
     pub fn is_dry(&self) -> bool {
         !self.is_said()
-    }
-
-    /// The depth [`GroundReads::depth_at`] reads.
-    pub fn depth_at(&self, ground: &super::Heightfield, at: Pos<Meters>) -> Meters {
-        self.reads().depth_at(ground.reads(), at)
-    }
-
-    /// The surface [`GroundReads::surface_over`] reads.
-    pub fn surface_over(&self, ground: &super::Heightfield, at: Pos<Meters>) -> Option<Meters> {
-        self.reads().surface_over(ground.reads(), at)
     }
 
     /// How deep the liquid stands over `ground` at the middle of each metre cell of the `size`
@@ -3261,11 +3203,6 @@ impl GroundGrid<u8> {
             GROUND_ORIGIN.x + (f64::from(column) + 0.5) * step,
             GROUND_ORIGIN.y + (f64::from(row) + 0.5) * step,
         )
-    }
-
-    /// The index at the half metre under `at`.
-    pub fn at(&self, at: Pos<Meters>) -> u8 {
-        self.reads().at(at)
     }
 
     /// The indices the tiles `among` that a file or edit holds name, reading every one of those.

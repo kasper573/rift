@@ -19,7 +19,7 @@ use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, FolderReader};
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{GroundCell, MeterPos, MeterSize, Meters};
-use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::{
     Area, AreaModule, AreaModuleKind, Pictured, PropPlacement, StoodObject, Thing,
@@ -189,7 +189,7 @@ pub(super) fn overlay_flow(painter: &egui::Painter, frame: &AreaFrame) {
                         (f64::from(column) + 0.5) * step,
                         (f64::from(row) + 0.5) * step,
                     );
-                let Some(flow) = area.flow_at(&frame.content, at) else {
+                let Some(flow) = area.at_hand().flow_at(&frame.content, at) else {
                     continue;
                 };
                 let speed = flow.length();
@@ -205,10 +205,10 @@ pub(super) fn overlay_flow(painter: &egui::Painter, frame: &AreaFrame) {
     let Some(pointer) = frame.pointer_ground else {
         return;
     };
-    if area.lying_at(pointer).is_none() {
+    if area.at_hand().lying_at(pointer).is_none() {
         return;
     }
-    let said = match area.flow_at(&frame.content, pointer) {
+    let said = match area.at_hand().flow_at(&frame.content, pointer) {
         Some(flow) => format!("runs {:.1} m a second", flow.length()),
         None => "lies still".to_owned(),
     };
@@ -411,10 +411,10 @@ impl Footing {
 
     /// The ways round it on the ground, each closed back to its start and its sides bent over the
     /// terrain in pieces no longer than `BENT_STEP`.
-    fn bent(&self, area: &Area) -> Arc<[Arc<[DVec3]>]> {
+    fn bent(&self, area: &Area, off: &OffFrame) -> Arc<[Arc<[DVec3]>]> {
         self.bent
             .get_or_init(|| {
-                let mut ground = area.heights.reader();
+                let mut ground = area.heights.whole(off).reader();
                 (self.outlines.iter())
                     .map(|corners| {
                         let mut round: Vec<DVec3> = (0..corners.len())
@@ -522,13 +522,13 @@ struct PickedOutlines {
 impl PickedOutlines {
     fn lay(self, work: &Work) -> WorkTask<OutlineSet> {
         static REVISION: AtomicU64 = AtomicU64::new(0);
-        work.spawn(&OUTLINING, async move {
+        let laid = off_frame(move |off| {
             let runs: Vec<GroundLine> = self
                 .outlined
                 .iter()
                 .filter_map(|&(id, color, bold)| {
                     let footing = self.mapped.footings.get(id, || None)?.as_ref()?;
-                    Some((id, color, bold, footing.bent(&self.area)))
+                    Some((id, color, bold, footing.bent(&self.area, off)))
                 })
                 .flat_map(|(id, color, bold, outlines)| {
                     let lines: Vec<GroundLine> = (outlines.iter())
@@ -547,7 +547,8 @@ impl PickedOutlines {
                 color: self.color,
                 runs: runs.into(),
             }
-        })
+        });
+        work.spawn(&OUTLINING, laid)
     }
 
     /// `points` of the module `id`, those over the floor worked on lifted onto it.

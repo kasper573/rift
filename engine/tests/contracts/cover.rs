@@ -6,7 +6,6 @@ use engine::core::render::world::cover::{Patch, Place, Spread, strew_places};
 use engine::core::render::world::liquid::{SHORE_BACK, SHORE_REACH};
 use engine::core::render::world::lod::GRAIN_PIXELS;
 use engine::core::units::{GROUND_ORIGIN, Meters};
-use engine::core::work::NoFrames;
 use testkit::HEIGHTS;
 
 const SIZE: GroundSize = GroundSize {
@@ -137,8 +136,7 @@ fn liquid_tells_how_far_it_lies_from_the_shoreline_where_the_ground_comes_throug
 #[test]
 fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
     let heights = slope();
-    let waits = NoFrames::default();
-    let ground = heights.whole(waits.off());
+    let ground = heights.whole(testkit::off());
     let full = |_: u32, _: u32| 1.0;
     let spread = Spread {
         piece: 1,
@@ -155,7 +153,7 @@ fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
     );
     for place in &places {
         assert!(
-            (place.height.0 - heights.height_at(place.at).0).abs() < 1e-4,
+            (place.height.0 - heights.whole(testkit::off()).height_at(place.at).0).abs() < 1e-4,
             "a copy at {:?} stands on the ground",
             place.at
         );
@@ -193,8 +191,7 @@ fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
 #[test]
 fn a_packed_crowd_seen_from_afar_thins_to_a_copy_a_grain_covering_as_much() {
     let heights = slope();
-    let waits = NoFrames::default();
-    let ground = heights.whole(waits.off());
+    let ground = heights.whole(testkit::off());
     let full = |_: u32, _: u32| 1.0;
     let spread = Spread {
         piece: 1,

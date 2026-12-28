@@ -557,7 +557,7 @@ pub(super) fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Ar
     {
         import.grabbed = Some(Grabbed {
             area: frame.canvas.area().clone(),
-            height: frame.area().heights.height_at(at).0,
+            height: frame.area().heights.at_hand().height_at(at).0,
             offset: import.settings.at - at,
         });
     }
@@ -660,7 +660,7 @@ pub(super) fn person(
         |stood| stood.body,
     );
     body.place.at = at;
-    body.place.foot = frame.area().heights.height_at(at);
+    body.place.foot = frame.area().heights.at_hand().height_at(at);
     import.person = Some(StoodPerson {
         at,
         body: body.clone(),

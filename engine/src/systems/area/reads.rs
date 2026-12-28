@@ -22,9 +22,8 @@ use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{
     CellPos, Celsius, Degrees, GridDims, GroundCell, MeterSize, Meters, Storey, StoreyPos,
 };
-use crate::core::work::{NoFrames, OffFrame, wait_for};
+use crate::core::work::{NoFrames, OffFrame};
 use crate::systems::liquid::Footing;
-use crate::systems::population::{LivedGround, Population};
 
 /// An area read a point at a time, through the door to its ground its reader took:
 /// [`Area::at_hand`] or [`Area::whole`].
@@ -372,61 +371,6 @@ impl<'a> AreaReads<'a> {
         let cell = self.area.size.grid().cell_under(at)?;
         let found = self.too_steep(Rect::new(cell.center(), Size::zero()));
         found.first().map(|(_, slope)| *slope)
-    }
-}
-
-/// Reads that name neither door, whole.
-impl Area {
-    pub fn height_at(&self, at: Pos<Meters>, storey: Storey) -> Meters {
-        wait_for(|off| self.whole(off).height_at(at, storey))
-    }
-
-    pub fn sees(&self, from: ReachEnd, to: ReachEnd, sky: SkyOver) -> bool {
-        wait_for(|off| self.whole(off).sees(from, to, sky))
-    }
-
-    pub fn suits(&self, population: &Population, ground: &LivedGround, at: Pos<Meters>) -> bool {
-        wait_for(|off| population.suits(self.whole(off), ground, at))
-    }
-
-    pub fn lying_at(&self, at: Pos<Meters>) -> Option<LiquidLying> {
-        wait_for(|off| self.whole(off).lying_at(at))
-    }
-
-    pub fn immersed(&self, content: &Content, at: Pos<Meters>) -> Option<LiquidLying> {
-        wait_for(|off| self.whole(off).immersed(content, at))
-    }
-
-    pub fn stood_at(&self, at: Pos<Meters>) -> Meters {
-        wait_for(|off| self.whole(off).stood_at(at))
-    }
-
-    pub fn pace_at(&self, content: &Content, at: impl Into<StoreyPos>) -> f32 {
-        wait_for(|off| self.whole(off).pace_at(content, at))
-    }
-
-    pub fn flow_at(&self, content: &Content, at: Pos<Meters>) -> Option<Offset<Meters>> {
-        wait_for(|off| self.whole(off).flow_at(content, at))
-    }
-
-    pub fn warmth_at(&self, at: Pos<Meters>, spacing: Meters) -> Option<Celsius> {
-        wait_for(|off| self.whole(off).warmth_at(at, spacing))
-    }
-
-    pub fn weather_region(&self, at: WeatherRegion) -> ClimateRegion {
-        wait_for(|off| self.whole(off).weather_region(at))
-    }
-
-    pub fn housing(&self, placed: &PropPlacement) -> Housed {
-        wait_for(|off| self.whole(off).housing(placed))
-    }
-
-    pub fn housing_at(&self, at: Pos<Meters>, over: Meters) -> Housed {
-        wait_for(|off| self.whole(off).housing_at(at, over))
-    }
-
-    pub fn footstep_at(&self, at: impl Into<StoreyPos>) -> Option<SfxId> {
-        wait_for(|off| self.whole(off).footstep_at(at))
     }
 }
 

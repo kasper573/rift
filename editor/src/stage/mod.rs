@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use engine::core::content::Content;
-use engine::core::ground::Heightfield;
+use engine::core::ground::HeightReads;
 use engine::core::gui::ImageSource;
 use engine::core::math::Pos;
 use engine::core::render::WorldPlace;
@@ -280,7 +280,7 @@ const STATUS_INSET: f32 = 10.0;
 /// `posed` round the middle of the stage `picture` is of, as the stage's camera sees it.
 pub(crate) fn shot(content: &Content, picture: Arc<Picture>, posed: PosedScene) -> StageShot {
     let PosedScene { actors, prop, vfx } = posed;
-    let heights = &picture.area.heights;
+    let heights = picture.area.heights.at_hand();
     let size = |actor: &PosedActor| {
         let hitbox = ActorModel::get(content, actor.look.body).hitbox();
         SiteExtent {
@@ -335,7 +335,7 @@ pub fn sync(editor: &mut Editor) {
     stages.live.retain(|key, _| shown.contains(key));
 }
 
-fn standing(content: &Content, heights: &Heightfield, actor: &PosedActor) -> StandingActor {
+fn standing(content: &Content, heights: HeightReads<'_>, actor: &PosedActor) -> StandingActor {
     let idle = view_stage::model_idle_clip(ActorModel::get(content, actor.look.body));
     let look = (&actor.look, &BTreeMap::new());
     let stands = view_stage::standing(content, look, Some(idle), None, Vec::new(), Vec::new());

@@ -210,14 +210,9 @@ pub(super) fn flood_ghost(
         .as_ref()
         .is_some_and(|flood| flood.liquid == liquid && flood.level == level && flood.floods(at));
     if !shown {
-        let start = super::liquid::start_tile(&area, at);
-        if !super::liquid::read(&work, &mut ghost.reads, &area.heights, &area.liquid, start) {
-            ui.ctx().request_repaint();
-        } else {
-            ghost.flood = PlayedOn::of(frame)
-                .and_then(|on| Flood::begin(&work, &area, Arc::new(on), at, liquid, level).ok());
-            ghost.flood_on = revision;
-        }
+        ghost.flood = PlayedOn::of(frame)
+            .and_then(|on| Flood::begin(&work, &area, Arc::new(on), at, liquid, level));
+        ghost.flood_on = revision;
     }
     if let Some(flood) = &mut ghost.flood
         && !flood.spread()
@@ -571,11 +566,12 @@ pub(super) fn ring_said(
                 .map_or_else(String::new, |stop| {
                     format!(" to {} m", crate::forms::metres(stop.0))
                 });
-            let wet = if lowers && at.is_some_and(|at| frame.area().lying_at(at).is_some()) {
-                " · the water stays where it is"
-            } else {
-                ""
-            };
+            let wet =
+                if lowers && at.is_some_and(|at| frame.area().at_hand().lying_at(at).is_some()) {
+                    " · the water stays where it is"
+                } else {
+                    ""
+                };
             (kind.ink(), format!("{does}{stops}, {across} m across{wet}"))
         }
         _ => return None,
@@ -624,8 +620,8 @@ pub(super) fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Optio
     let area = frame.area();
     let storey = editor.views.area.view(view_key).storey();
     if !storey.is_ground() {
-        let floor = area.height_at(placed.at, storey);
-        placed.rise.0 += floor.0 - area.heights.height_at(placed.at).0;
+        let floor = area.at_hand().height_at(placed.at, storey);
+        placed.rise.0 += floor.0 - area.heights.at_hand().height_at(placed.at).0;
     }
     Some(Ghost {
         prop: placed.prop,
@@ -985,7 +981,7 @@ pub(super) fn pick_up_at(
     let area = frame.area();
     let armed = match &module {
         Some(module) => Armed::of_module(module, &frame.reader),
-        None => area
+        None => (area.at_hand())
             .lying_at(ground)
             .map(|lying| lying.liquid.path(&frame.content))
             .or_else(|| {

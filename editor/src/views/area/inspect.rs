@@ -1764,7 +1764,7 @@ fn panel_hidden(module: &AreaModule, drawn: Drawn) -> Vec<&'static str> {
 }
 
 /// Fills in what a part just added to `module` needs and its form can't know: a name no other
-/// object of the scene has, and the height of the ground a building stands on.
+/// object of the scene has, and the height a building stands at.
 fn settle(cx: &FormCx, module: &mut AreaModule, before: &AreaModule, bundle: &str) {
     match (module, before) {
         (AreaModule::Place(place), AreaModule::Place(before))
@@ -1781,12 +1781,14 @@ fn settle(cx: &FormCx, module: &mut AreaModule, before: &AreaModule, bundle: &st
         (AreaModule::Building(building), AreaModule::Building(before))
             if before.base.is_none() && building.base == Some(Meters(0.0)) =>
         {
-            let ground = cx.content.as_ref().and_then(|content| {
+            let stands = cx.content.as_ref().and_then(|content| {
                 let id = content.by_path::<AreaDef>(bundle)?;
                 let area = engine::systems::area::loaded(content, id)?;
-                Some(area.heights.height_at(building.at))
+                let mut buildings = (0..).map_while(|index| area.building(index));
+                let stood = buildings.find(|stood| stood.at == building.at)?;
+                Some(stood.storeys.first()?.low)
             });
-            building.base = ground.map(|ground| Meters((ground.0 * 4.0).round() / 4.0));
+            building.base = stands.map(|low| Meters((low.0 * 4.0).round() / 4.0));
         }
         _ => {}
     }

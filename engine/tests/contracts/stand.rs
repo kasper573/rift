@@ -482,7 +482,13 @@ fn an_area_that_follows_an_edit_of_it_stands_as_one_loaded_with_it() {
             down.map(move |y| Pos::new(f64::from(x), f64::from(y)))
         });
         let ground: Vec<_> = reads
-            .map(|at| (at, wood.heights.height_at(at), wood.paint.at(at)))
+            .map(|at| {
+                (
+                    at,
+                    wood.heights.whole(testkit::off()).height_at(at),
+                    wood.paint.whole(testkit::off()).at(at),
+                )
+            })
             .collect();
         (grown, ground)
     };

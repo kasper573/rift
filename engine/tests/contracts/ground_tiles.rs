@@ -31,7 +31,9 @@ fn the_grounds_a_process_reads_keep_no_more_of_their_tiles_than_the_pool_may_how
 
     GROUND_TILES.bound(Bytes(1));
     for ground in &grounds {
-        ground.height_at(Pos::new(GROUND_ORIGIN.x + 700.0, GROUND_ORIGIN.y + 300.0));
+        ground
+            .whole(testkit::off())
+            .height_at(Pos::new(GROUND_ORIGIN.x + 700.0, GROUND_ORIGIN.y + 300.0));
     }
     let kept: Vec<usize> = grounds.iter().map(|ground| ground.held().tiles).collect();
     GROUND_TILES.bound(Bytes(0));

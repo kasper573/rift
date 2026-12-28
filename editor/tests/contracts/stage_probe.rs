@@ -625,7 +625,7 @@ fn dried_ground_shows_dry_and_the_card_of_a_liquid_is_put_down_while_it_shows_wh
     let [middle, beside] = [0, 1].map(|spot| stage.spots[spot].expect("the hollow shows"));
     let fills = |editor: &Editor| {
         let view = editor.views.area.view(&view_key(&area()));
-        view.liquid.flood.is_some()
+        view.liquid.shown().is_some()
     };
     let held = |editor: &Editor| {
         let view = editor.views.area.view(&view_key(&area()));
@@ -753,7 +753,11 @@ fn hollow_is_wet(editor: &mut Editor) -> bool {
     support::settled(editor);
     let read = editor.read::<engine::systems::area::AreaDef>(&area());
     let ground = read.expect("a project").expect("the field reads");
-    ground.liquid.depth_at(&ground.heights, IN_THE_HOLLOW) > Meters(0.0)
+    ground
+        .liquid
+        .whole(testkit::off())
+        .depth_at(ground.heights.whole(testkit::off()), IN_THE_HOLLOW)
+        > Meters(0.0)
 }
 
 /// How low the ground lies in the hollow the things of the field stand in.

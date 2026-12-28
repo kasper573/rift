@@ -157,7 +157,10 @@ fn a_liquid_lies_as_what_it_freezes_into_where_the_air_over_it_is_cold() {
         let content = field.sim.content().clone();
         let area = area::load(&content, field.sim.id::<AreaDef>("field"));
         let out = Pos::new((POOL.start + POOL.end) / 2.0, 9.0);
-        let lying = area.lying_at(out).expect("liquid lies on the pool");
+        let lying = area
+            .whole(testkit::off())
+            .lying_at(out)
+            .expect("liquid lies on the pool");
         let (lake, ice) = (
             field.sim.id::<LiquidDef>(POND),
             field.sim.id::<LiquidDef>("ice"),
@@ -168,7 +171,7 @@ fn a_liquid_lies_as_what_it_freezes_into_where_the_air_over_it_is_cold() {
             "under air of {warmth} °C a lake that freezes below 0 °C lies as itself or as its ice"
         );
         assert_eq!(
-            area.stood_at(out),
+            area.whole(testkit::off()).stood_at(out),
             Meters(if frozen { deep } else { 0.0 }),
             "what stands on the ice stands on its surface, and on the bed of open liquid"
         );

@@ -344,7 +344,10 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
         let ridge = content
             .by_path::<AreaDef>(&path("area", "ridge"))
             .expect("the area loads");
-        area::load(content, ridge).paint.value_at(1, 60, 5)
+        area::load(content, ridge)
+            .paint
+            .whole(testkit::off())
+            .value_at(1, 60, 5)
     };
     let alone = finest(ridge(), &striped).load();
     assert_eq!(paint_of(&alone), 1, "the finest tiles alone");

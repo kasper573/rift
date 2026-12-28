@@ -38,4 +38,4 @@ pub use players::{confer, saved_as};
 pub use script::{chain, dialogue, hunting, leads, said, script, told};
 pub use sim::{Sim, drawn_seed, sent};
 pub use village::{BARREL, GRAVEL, YARD, one_of_each, village, yard};
-pub use wait::until;
+pub use wait::{off, until};

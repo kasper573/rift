@@ -1219,7 +1219,7 @@ fn upstairs_in_a_building_the_pointer_is_over_the_floor_worked_on() {
         let shows = stage.spots[0].expect("the point shows on the stage");
         let asked = editor.views.area.viewports.asked().last().expect("asked");
         let area = &asked.picture.area;
-        let foot = area.height_at(point, storey);
+        let foot = area.whole(testkit::off()).height_at(point, storey);
         let canvas = AreaCanvas::new(stage.rect, asked.camera, area.clone());
         let on_floor = canvas.point_at(DVec3::new(point.x, foot.0, point.y));
         assert!(
@@ -1544,7 +1544,6 @@ fn a_group_just_saved_is_laid_and_picked_before_the_game_has_loaded_with_it() {
         panic!("its card is taken in hand at once");
     };
     let click = Gesture::click(DrawShape::Spot, Pos::new(6.0, 5.0));
-    let key = view_key(&area());
     editor
         .views
         .area
@@ -1552,7 +1551,7 @@ fn a_group_just_saved_is_laid_and_picked_before_the_game_has_loaded_with_it() {
         .drawing
         .arm(card.clone());
     assert!(
-        draw::lay(&mut editor, &key, &snapshot, &card, &kind, &click),
+        support::lay_on(&mut editor, &snapshot, &card, &kind, &click),
         "{}",
         support::told(&editor)
     );

@@ -11,6 +11,7 @@ use engine::core::ground::{
 };
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::Meters;
+use engine::core::work::OffFrame;
 use engine::systems::liquid::LiquidId;
 use ui::words;
 
@@ -63,7 +64,13 @@ pub struct PouredGround<'a> {
 
 impl PouredGround<'_> {
     /// Lays `pour` at `points`, its liquid named `index` on the ground's map.
-    pub fn take(&mut self, pour: Pour, index: u8, points: &[Pos<Meters>]) -> Result<(), Refused> {
+    pub fn take(
+        &mut self,
+        pour: Pour,
+        index: u8,
+        points: &[Pos<Meters>],
+        off: &OffFrame,
+    ) -> Result<(), Refused> {
         let Some(&at) = points.first() else {
             return Ok(());
         };
@@ -78,7 +85,7 @@ impl PouredGround<'_> {
                 };
                 self.lay(DrawnLiquid::Body(body), &tiles_of(self.heights, [reach]));
             }
-            Pour::River { bed, .. } => self.run(bed, index, points)?,
+            Pour::River { bed, .. } => self.run(bed, index, points, off)?,
             Pour::Dry => {
                 let outline = Rect::from_points(points.iter().copied());
                 let reached = tiles_of(self.heights, [outline]);
@@ -89,7 +96,13 @@ impl PouredGround<'_> {
         Ok(())
     }
 
-    fn run(&mut self, bed: RiverBed, index: u8, points: &[Pos<Meters>]) -> Result<(), Refused> {
+    fn run(
+        &mut self,
+        bed: RiverBed,
+        index: u8,
+        points: &[Pos<Meters>],
+        off: &OffFrame,
+    ) -> Result<(), Refused> {
         let mouth = points.last().copied();
         let cut = [Groundwork::Bed {
             path: points
@@ -102,7 +115,9 @@ impl PouredGround<'_> {
                 .collect(),
             bank: bed.bank,
             deepest: bed.deepest,
-            joins: mouth.and_then(|mouth| self.liquid.surface_over(self.heights, mouth)),
+            joins: mouth.and_then(|mouth| {
+                (self.liquid.whole(off)).surface_over(self.heights.whole(off), mouth)
+            }),
         }];
         // A bed is cut no lower than its own depth under the lowest the ground may lie.
         let relief = self.heights.relief();

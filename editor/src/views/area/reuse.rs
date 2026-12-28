@@ -72,20 +72,36 @@ pub(crate) fn save_for_reuse_dialog(
         None => return Some(asked),
         Some(dialog::Answer::Confirm) => {}
     }
-    let saved = if asked.name.trim().is_empty() {
-        Err("Give it a name".to_owned())
-    } else {
-        AreaSnapshot::for_bundle(editor, &asked.bundle)
-            .ok_or_else(|| "What was selected is gone".to_owned())
-            .and_then(|frame| save_for_reuse(editor, &frame, &asked.name))
-    };
-    match saved {
-        Ok(()) => None,
-        Err(why) => {
-            asked.error = Some(why);
-            Some(asked)
-        }
+    if asked.name.trim().is_empty() {
+        asked.error = Some("Give it a name".to_owned());
+        return Some(asked);
     }
+    let Some(frame) = AreaSnapshot::for_bundle(editor, &asked.bundle) else {
+        asked.error = Some(GONE.to_owned());
+        return Some(asked);
+    };
+    let ground = frame.area().heights.clone();
+    let foot = foot_of(editor, &frame);
+    editor.once_known(&ground, foot.as_slice(), move |editor| {
+        if let Err(why) = save_for_reuse(editor, &frame, &asked.name) {
+            asked.error = Some(why);
+            editor.dialogs.push(ModalDialog::SaveForReuse(asked));
+        }
+    });
+    None
+}
+
+const GONE: &str = "What was selected is gone";
+
+/// Where the foot of a saved group made of what is selected would stand.
+fn foot_of(editor: &Editor, frame: &AreaSnapshot) -> Option<Pos<Meters>> {
+    let own = nodes::bundle_of(editor, &frame.bundle)?;
+    let held = held_by(
+        own.nodes(),
+        &selected_nodes(editor, &frame.bundle, own.nodes()),
+    );
+    let middle = covered(&frame.content, &frame.reader, &held)?.center();
+    Some(Pos::new(sixteenth(middle.x), sixteenth(middle.y)))
 }
 
 /// Makes a saved group called `name` of what is selected, as one step: a new file beside the bundle
@@ -93,7 +109,7 @@ pub(crate) fn save_for_reuse_dialog(
 /// takes their place.
 pub fn save_for_reuse(editor: &mut Editor, frame: &AreaSnapshot, name: &str) -> Result<(), String> {
     let bundle = frame.bundle.clone();
-    let gone = || "What was selected is gone".to_owned();
+    let gone = || GONE.to_owned();
     let own = nodes::bundle_of(editor, &bundle).ok_or_else(gone)?;
     let selected = selected_nodes(editor, &bundle, own.nodes());
     let first = selected.first().cloned().ok_or_else(gone)?;
@@ -181,7 +197,7 @@ fn name_apart(nodes: &mut [SceneNode], frame: &AreaSnapshot) {
 /// none on the stage of a saved group, whose heights count so already.
 pub(super) fn ground_under(frame: &AreaSnapshot, foot: Pos<Meters>) -> Option<Meters> {
     let in_area = engine::core::content::table_of(&frame.bundle) == Some(AreaDef::TABLE);
-    in_area.then(|| frame.area().heights.height_at(foot))
+    in_area.then(|| frame.area().heights.at_hand().height_at(foot))
 }
 
 /// The nodes of `bundle` selected, in tree order and without any held by another selected group.

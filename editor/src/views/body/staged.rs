@@ -75,7 +75,7 @@ pub(crate) fn place(
 /// Where `at`, a point in the scene, shows on `canvas`.
 pub(crate) fn project(canvas: &AreaCanvas, at: Vec3) -> Pos2 {
     let ground = canvas.origin().ground_pos(at);
-    let lift = f64::from(at.y) - canvas.area().heights.height_at(ground).0;
+    let lift = f64::from(at.y) - canvas.area().heights.at_hand().height_at(ground).0;
     canvas.lifted(ground, Meters(lift))
 }
 

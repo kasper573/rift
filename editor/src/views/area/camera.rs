@@ -7,7 +7,9 @@ use std::sync::Arc;
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
 use engine::core::geometry::inside_outline;
-use engine::core::ground::{GroundHeight, GroundReader, GroundSize, Heightfield, TileKey};
+use engine::core::ground::{
+    FINEST_STEP, GroundHeight, GroundReader, GroundSize, HeightReads, TileKey,
+};
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::render::camera::{Orbit, Shot, View, ground_hit_through};
 use engine::core::render::{RenderOrigin, WorldRay};
@@ -161,7 +163,7 @@ impl OrbitCamera {
     /// The camera that stands `eye_height` over the ground at `eye` and looks at the point
     /// `target_height` over the ground at `target`, seeing `fov`.
     pub fn looking_through(
-        heights: &Heightfield,
+        heights: HeightReads<'_>,
         (eye, eye_height): (Pos<Meters>, Meters),
         (target, target_height): (Pos<Meters>, Meters),
         fov: Degrees,
@@ -186,7 +188,7 @@ impl OrbitCamera {
     }
 
     /// Where its eye stands on the ground of `heights`, and how high over it.
-    pub fn eye(&self, heights: &Heightfield) -> (Pos<Meters>, Meters) {
+    pub fn eye(&self, heights: HeightReads<'_>) -> (Pos<Meters>, Meters) {
         let eye = self.transform(heights).translation;
         let at = self.origin().ground_pos(eye);
         (at, Meters(f64::from(eye.y) - heights.height_at(at).0))
@@ -210,7 +212,7 @@ impl OrbitCamera {
     /// from its [`OrbitCamera::origin`]: turned and tilted as asked, whatever ground lies between
     /// it and what it looks at, and lifted over the ground at its own spot where it would stand
     /// under it.
-    pub fn transform(&self, heights: &Heightfield) -> Transform {
+    pub fn transform(&self, heights: HeightReads<'_>) -> Transform {
         let origin = self.origin();
         let lift = self.through.map_or(self.lift, |through| through.lift);
         let orbit = Orbit {
@@ -223,11 +225,11 @@ impl OrbitCamera {
             eye: orbit.eye(),
             target: orbit.target,
         }
-        .over(heights.at_hand(), &origin)
+        .over(heights, &origin)
         .transform()
     }
 
-    pub fn view(&self, heights: &Heightfield, viewport: Vec2) -> View {
+    pub fn view(&self, heights: HeightReads<'_>, viewport: Vec2) -> View {
         view_from(self.transform(heights), viewport, self.lens())
     }
 }
@@ -282,9 +284,6 @@ pub struct AreaCanvas {
     transform: Transform,
     view: View,
     area: Arc<Area>,
-    /// The area's heights read at hand: a canvas is asked many times a frame where the ground
-    /// shows, and never holds the frame up to work the ground out.
-    ground: Heightfield,
     /// The floor worked on, where the stage is inside of a building.
     floor: Option<WorkedFloor>,
 }
@@ -351,8 +350,7 @@ impl AreaCanvas {
     }
 
     pub fn new(screen: ERect, camera: OrbitCamera, area: Arc<Area>) -> AreaCanvas {
-        let ground = area.heights.kept_at_hand();
-        let transform = camera.transform(&ground);
+        let transform = camera.transform(area.heights.at_hand());
         let view = view_from(
             transform,
             Vec2::new(screen.width(), screen.height()),
@@ -364,7 +362,6 @@ impl AreaCanvas {
             transform,
             view,
             area,
-            ground,
             floor: None,
         }
     }
@@ -383,7 +380,7 @@ impl AreaCanvas {
     /// read at hand.
     pub fn height_at(&self, at: Pos<Meters>) -> Meters {
         self.floor_at(at)
-            .unwrap_or_else(|| self.ground.height_at(at))
+            .unwrap_or_else(|| self.ground().height_at(at))
     }
 
     fn floor_at(&self, at: Pos<Meters>) -> Option<Meters> {
@@ -392,9 +389,10 @@ impl AreaCanvas {
             .map(|floor| floor.height)
     }
 
-    /// The area's heights read at hand, as the canvas reads them.
-    pub fn ground(&self) -> &Heightfield {
-        &self.ground
+    /// The area's heights read at hand: a canvas is asked many times a frame where the ground
+    /// shows, and never holds the frame up to work the ground out.
+    pub fn ground(&self) -> HeightReads<'_> {
+        self.area.heights.at_hand()
     }
 
     /// Where the camera stands, tilted clear of the ground.
@@ -426,13 +424,11 @@ impl AreaCanvas {
         self.lifted(at, Meters(0.0))
     }
 
-    /// Where a point of the ground shows on the screen once the ground under it is read to its
-    /// finest, as a pick there finds it after: the ground read for it waits on nothing but its
-    /// own tiles, and the reads at hand after it find them.
-    pub(crate) fn to_screen_read(&self, at: Pos<Meters>) -> Pos2 {
-        let ground = self.floor_at(at);
-        let ground = ground.unwrap_or_else(|| self.area.heights.height_at(at));
-        self.point(self.world_point(at, ground))
+    /// Where a point of the ground shows on the screen as a pick there finds it: none until the
+    /// ground under it is at hand to its finest, which asking has worked out beside the frames.
+    pub(crate) fn to_screen_known(&self, at: Pos<Meters>) -> Option<Pos2> {
+        let known = self.floor_at(at).is_some() || self.ground().knows(at, FINEST_STEP);
+        known.then(|| self.to_screen(at))
     }
 
     /// Where a point `height` above the ground shows on the screen; a point behind the camera is
@@ -469,7 +465,7 @@ impl AreaCanvas {
         let on_floor = self.floor.as_ref().and_then(|floor| floor.hit(ray));
         on_floor.or_else(|| {
             ground_hit_through(
-                self.ground.at_hand(),
+                self.ground(),
                 self.area.size.bounds().inflate(0.5, 0.5),
                 ray,
                 self.view.lens(),
@@ -480,7 +476,7 @@ impl AreaCanvas {
     /// Where the surface of liquid `depth` deep lies under the pointer that points through it at
     /// `bed`, the ground under it.
     pub(super) fn on_liquid(&self, bed: Pos<Meters>, depth: Meters) -> Pos<Meters> {
-        let heights = &self.area.heights;
+        let heights = self.ground();
         let (eye, over) = self.camera.eye(heights);
         let above = heights.height_at(eye).0 + over.0 - heights.height_at(bed).0;
         if above <= depth.0 {
@@ -601,7 +597,7 @@ impl AreaCanvas {
         let Some(&first) = points.first() else {
             return out;
         };
-        let mut ground = self.ground.reader();
+        let mut ground = self.ground().reader();
         let mut from = self.shown_point(&mut ground, first);
         out.push(from.on_screen);
         for pair in points.windows(2) {

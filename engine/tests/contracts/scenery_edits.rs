@@ -22,7 +22,7 @@ use engine::core::render::world::sky::Daylight;
 use engine::core::render::{camera, world};
 use engine::core::units::{Meters, StoreyPos};
 use engine::core::vfx::Stage;
-use engine::core::work::wait_for;
+use engine::core::work::{WorkUnderWay, wait_for};
 use engine::systems::area::lighting::AreaLight;
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scenery::{self, PropKinds, Restood, ShapedGround};
@@ -375,7 +375,8 @@ fn what_a_node_set_aside_stands_is_drawn_no_more_and_never_again_where_an_edit_t
 }
 
 /// Ground a frame reads that isn't at hand is worked out beside the frames by the scenery that
-/// stands on it, whoever read it, so the same read tells it as it is a while after.
+/// stands on it, whoever read it, so the same read tells it as it is a while after. A view covered
+/// meanwhile stays covered until it does.
 #[test]
 fn ground_read_before_it_is_at_hand_is_put_right_by_the_scenery_on_it() {
     let disk = tempfile::tempdir().expect("a folder for the game");
@@ -395,7 +396,11 @@ fn ground_read_before_it_is_at_hand_is_put_right_by_the_scenery_on_it() {
         "nothing asked for that ground yet"
     );
     area.at_hand().rain_share(spot);
-    settle(&mut here.app, |_| area.rain.is_warm(under));
+    let waited_on = |app: &App| app.world().resource::<WorkUnderWay>().awaited();
+    here.app.update();
+    assert!(waited_on(&here.app), "a covered view waits for it");
+    testkit::until(&mut here.app, |app| !waited_on(app));
+    assert!(area.rain.is_warm(under));
     let whole = wait_for(|off| area.whole(off).rain_share(spot));
     assert_eq!(area.at_hand().rain_share(spot), whole);
 }

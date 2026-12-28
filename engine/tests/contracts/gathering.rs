@@ -377,7 +377,13 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
         .collect();
     assert_eq!(afloat.len(), 8);
     let field = area::load(sim.world.resource::<Content>(), sim.id::<AreaDef>("meadow"));
-    let wet = |at: Pos<Meters>| field.liquid.depth_at(&field.heights, at) > Meters(0.0);
+    let wet = |at: Pos<Meters>| {
+        field
+            .liquid
+            .whole(testkit::off())
+            .depth_at(field.heights.whole(testkit::off()), at)
+            > Meters(0.0)
+    };
     assert!(
         afloat.iter().all(|(_, at, afloat)| wet(*at) && *afloat),
         "each lies where liquid stands, and is told apart from what stands on the ground: {afloat:?}"
@@ -432,7 +438,13 @@ fn a_population_that_lives_on_a_liquid_lies_afloat_wherever_it_stands() {
         .map(|(at, afloat)| (at.pos, afloat))
         .collect();
     let field = area::load(sim.world.resource::<Content>(), sim.id::<AreaDef>("meadow"));
-    let wet = |at: Pos<Meters>| field.liquid.depth_at(&field.heights, at) > Meters(0.0);
+    let wet = |at: Pos<Meters>| {
+        field
+            .liquid
+            .whole(testkit::off())
+            .depth_at(field.heights.whole(testkit::off()), at)
+            > Meters(0.0)
+    };
     assert!(shoals.len() >= 4, "as thickly as it says: {shoals:?}");
     assert!(
         shoals.iter().all(|(at, afloat)| wet(*at) && *afloat),

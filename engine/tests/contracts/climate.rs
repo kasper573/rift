@@ -7,7 +7,6 @@ use engine::core::math::Pos;
 use engine::core::render::world::clouds::{CLOUD_TILE, CloudCover, CloudSheet, Cover};
 use engine::core::time::{TimeCourse, UnixMillis};
 use engine::core::units::{Celsius, Meters, Seconds};
-use engine::core::work::NoFrames;
 use engine::systems::area::rain::{rain_at, snow_share};
 use engine::systems::area::stages;
 use engine::systems::area::weather::Lightning;
@@ -239,8 +238,7 @@ fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets
             .by_path::<AreaDef>(&path("area", "fells"))
             .expect("the fells"),
     );
-    let waits = NoFrames::default();
-    let on = fells.whole(waits.off());
+    let on = fells.whole(testkit::off());
     let (west, middle, east) = (
         Pos::new(64.0, 64.0),
         Pos::new(350.0, 64.0),
@@ -262,13 +260,16 @@ fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets
         "past the mixing, all of it falls as rain"
     );
     let warmth = fells
+        .whole(testkit::off())
         .warmth_at(west, Meters(0.5))
         .expect("the fells tell their air");
     assert!(
         (warmth.0 - -6.0).abs() < 0.5,
         "the warmth map lays the air's warmth at height zero: {warmth:?}"
     );
-    let west_region = fells.weather_region(fells.weather.region_holding(west));
+    let west_region = fells
+        .whole(testkit::off())
+        .weather_region(fells.weather.region_holding(west));
     assert!(
         west_region
             .climate
@@ -281,7 +282,6 @@ fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets
 #[test]
 fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_spell_pours_where_the_rain_map_lets_it()
  {
-    let waits = NoFrames::default();
     let content = Game::new()
         .area("vale", &Map::open(256, 256), json!([]))
         .hero("vale", 8.0, 8.0)
@@ -327,11 +327,12 @@ fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_s
         for x in 0..16 {
             for y in 0..16 {
                 let drift = Vec2::new(x as f32, y as f32) * CLOUD_TILE.0 as f32 / 16.0;
-                let fallen = sheet.reading().height().0 - vale.heights.height_at(wet).0;
+                let fallen = sheet.reading().height().0
+                    - vale.heights.whole(testkit::off()).height_at(wet).0;
                 let upwind = DVec2::new(wet.x, wet.y) - DVec2::from(lean) * fallen;
                 let under = (upwind - DVec2::from(drift)) / CLOUD_TILE.0;
                 let rain = rain_at(
-                    vale.whole(waits.off()),
+                    vale.whole(testkit::off()),
                     &weather,
                     &sheet.reading(),
                     drift,
@@ -345,7 +346,7 @@ fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_s
                 );
                 assert_eq!(
                     rain_at(
-                        vale.whole(waits.off()),
+                        vale.whole(testkit::off()),
                         &weather,
                         &sheet.reading(),
                         drift,

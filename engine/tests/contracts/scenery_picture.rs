@@ -1840,8 +1840,18 @@ impl Land {
 
     /// The height of the land at `at`, or of the liquid over it, at the detail of `spacing`.
     fn surface(&self, at: Pos<Meters>, spacing: Meters) -> f64 {
-        let ground = self.area.heights.height_at_spacing(at, spacing).0;
-        let liquid = self.area.liquid.height_at_spacing(at, spacing).0;
+        let ground = self
+            .area
+            .heights
+            .whole(testkit::off())
+            .height_at_spacing(at, spacing)
+            .0;
+        let liquid = self
+            .area
+            .liquid
+            .whole(testkit::off())
+            .height_at_spacing(at, spacing)
+            .0;
         ground.max(liquid)
     }
 }

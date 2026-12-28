@@ -196,6 +196,8 @@ pub struct AreaViewState {
     pub camera: OrbitCamera,
     /// The card held and the gesture in hand: the stage selects while none is.
     pub drawing: draw::Drawing,
+    /// The gestures to lay once the ground they read is at hand, in order.
+    laying: VecDeque<draw::Laying>,
     /// The building the stage is inside of, on one storey of it.
     pub inside: Option<Inside>,
     /// The room selected of the building the stage is inside of, with the storey it is on.
@@ -312,10 +314,11 @@ impl AreaViewState {
         hovered || focused && self.under_pointer.is_none()
     }
 
-    /// Whether an edit made here is still on its way into the files: a stroke whose ground is
-    /// still being read, or a flood still spreading.
+    /// Whether an edit made here is still on its way into the files: a stroke or a gesture whose
+    /// ground is still being read, or a flood still spreading.
     pub fn laying(&self) -> bool {
-        self.stroke.as_ref().is_some_and(Stroke::ended)
+        !self.laying.is_empty()
+            || self.stroke.as_ref().is_some_and(Stroke::ended)
             || self.held_strokes.iter().any(HeldStroke::ended)
     }
 
@@ -687,6 +690,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     }
     show::hear(editor, view_key, &frame);
     request_viewport(editor, ui, view_key, &frame, rect);
+    draw::lay_waiting(editor, view_key, &frame);
     ground_beside(editor, ui, view_key, &frame);
     remember_camera(editor, view_key);
 }
@@ -798,11 +802,11 @@ fn overlay_lights_over(painter: &egui::Painter, frame: &AreaFrame) {
 /// How dark everything outside the building the view is inside of is drawn.
 const OUTSIDE_DIM: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 110);
 
-/// Has the ground the frame's canvas found missing worked out beside the frames, one batch at a
+/// Has the ground the frame found missing worked out beside the frames, one batch at a
 /// time, and the view drawn again once it is at hand.
 fn ground_beside(editor: &Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) {
-    let ground = frame.canvas.ground();
-    if !ground.missed_any() {
+    let area = &frame.picture.area;
+    if !area.missed_any() {
         return;
     }
     ui.ctx().request_repaint();
@@ -810,11 +814,11 @@ fn ground_beside(editor: &Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) {
     if grounding.swap(true, Ordering::AcqRel) {
         return;
     }
-    let (ground, grounding) = (ground.clone(), grounding.clone());
+    let (area, grounding) = (area.clone(), grounding.clone());
     editor
         .work
         .spawn(&GROUNDING, async move {
-            ground.work_out_missed();
+            area.work_out_missed();
             grounding.store(false, Ordering::Release);
         })
         .detach();
@@ -891,7 +895,10 @@ fn shown_stage(
         pointer: frame.pointer_ground,
         spots: shown::asked_spots(ctx)
             .into_iter()
-            .map(|spot| Some(frame.canvas.to_screen_read(spot)).filter(|at| rect.contains(*at)))
+            .map(|spot| {
+                let at = frame.canvas.to_screen_known(spot)?;
+                rect.contains(at).then_some(at)
+            })
             .collect(),
         drawing: shown_drawing(editor, view_key, frame),
         handles: handles::shown(editor, view_key, frame),
@@ -1014,11 +1021,11 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         *laid = (in_hand.clone(), ghost.clone());
     }
     let view = editor.views.area.view(view_key);
-    let stroking = view.stroke.as_ref().or(view.committing.as_ref()).or(view
-        .liquid
-        .flood
+    let stroking = view
+        .stroke
         .as_ref()
-        .map(|flood| &flood.stroke));
+        .or(view.committing.as_ref())
+        .or(view.liquid.shown().map(|flood| &flood.stroke));
     let is_being_written = |written: &WrittenStroke| written.step.is_none();
     let is_stroking = stroking.is_some() || view.written.as_ref().is_some_and(is_being_written);
     let stroke = stroking
@@ -1530,7 +1537,7 @@ fn stand_previewed(frame: &AreaFrame, place: &PreviewPlace) -> CastMade {
         }
         Spawns::Resource { resource } => CastMade::Model(Ghost {
             prop: resource,
-            place: WorldPlace::at(at, frame.area().heights.height_at(at)),
+            place: WorldPlace::at(at, frame.canvas.ground().height_at(at)),
         }),
     }
 }
@@ -1548,7 +1555,7 @@ fn standing(
     let def = npc.get(content);
     let look = def.appearance(content);
     let model = ActorModel::get(content, look.body);
-    let ground = area.height_at(at, stands.storey);
+    let ground = area.at_hand().height_at(at, stands.storey);
     let Hitbox(body) = look.hitbox(content);
     let hands = held::listed(content, model.hands().len(), &def.held).hands;
     let stance = stance::of_hands(content, &hands);

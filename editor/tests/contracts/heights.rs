@@ -67,7 +67,9 @@ fn an_empty_area_takes_the_pictures_size() {
         "the limits widen to what black and white stand for"
     );
     for (along, height) in [(0.0, -10.0), (41.25, 10.0), (82.5, 30.0), (83.0, 30.0)] {
-        let found = (imported.heights).height_at(Pos::new(GROUND_ORIGIN.x + along, 25.0));
+        let found = (imported.heights)
+            .whole(testkit::off())
+            .height_at(Pos::new(GROUND_ORIGIN.x + along, 25.0));
         assert!(
             (found.0 - height).abs() < 0.05,
             "{found:?} at {along} m from the area's corner"
@@ -214,8 +216,16 @@ fn a_picture_laid_on_a_shaped_area_moves_its_water_when_asked() {
     let laid = terrain(&editor);
     assert_eq!(laid.size, size, "a shaped area keeps its size");
     for (sample, ground, water) in [((9, 9), 3.0, 4.0), ((13, 13), 4.0, 5.0), ((4, 4), 1.0, 2.0)] {
-        assert_eq!(laid.heights.sample(sample.0, sample.1), Meters(ground));
-        assert_eq!(laid.liquid.sample(sample.0, sample.1), Meters(water));
+        assert_eq!(
+            laid.heights
+                .whole(testkit::off())
+                .sample(sample.0, sample.1),
+            Meters(ground)
+        );
+        assert_eq!(
+            laid.liquid.whole(testkit::off()).sample(sample.0, sample.1),
+            Meters(water)
+        );
     }
     editor.undo();
     assert_eq!(files(&mut editor, &scratch), before, "one undo");
@@ -345,7 +355,7 @@ fn a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled() {
     let laid = terrain(&editor).heights;
     let far = Pos::new(middle.x + 18.0, middle.y);
     assert_eq!(
-        laid.height_at(far),
+        laid.whole(testkit::off()).height_at(far),
         Meters(5.0),
         "it lies where it was dragged"
     );
@@ -451,7 +461,13 @@ fn stands_at(editor: &mut Editor, window: &mut Window, at: Pos<Meters>, height: 
     support::come(&editor.work.clone(), &awaited, || {
         let drawn = window.frame(editor, Vec::new());
         let asked = editor.views.area.viewports.asked().last()?;
-        let found = asked.picture.area.heights.height_at(at).0;
+        let found = asked
+            .picture
+            .area
+            .heights
+            .whole(testkit::off())
+            .height_at(at)
+            .0;
         ((found - height).abs() < 0.05).then_some(drawn)
     })
 }

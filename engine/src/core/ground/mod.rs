@@ -67,6 +67,8 @@ pub const MIN_SIDE: u32 = 8;
 /// a level leaves to the level above it.
 pub const MAX_TERRAINS: usize = 255;
 pub const SAMPLES_PER_METER: u32 = 2;
+/// How far apart the finest values of a ground lie.
+pub const FINEST_STEP: Meters = Meters(1.0 / SAMPLES_PER_METER as f64);
 /// The finest tiles are this wide, a whole number of chunks, each a file of its own.
 pub const TILE_CHUNKS: u32 = 8;
 pub const TILE_SIDE: Meters = Meters(CHUNK_SIDE.0 * TILE_CHUNKS as f64);

@@ -16,7 +16,6 @@ use engine::core::render::world::clouds::{
 use engine::core::render::world::lights::sun_transform;
 use engine::core::time::{TimeCourse, UnixMillis};
 use engine::core::units::{Celsius, Degrees, MeterSize, Meters, Seconds};
-use engine::core::work::NoFrames;
 use engine::systems::area::weather::Courses;
 use engine::systems::area::{self, AreaDef, WARMTH};
 use serde_json::json;
@@ -341,7 +340,6 @@ fn a_stretch_of_ground_lies_in_the_shadows_of_its_own_regions_clouds_wherever_th
     let course = TimeCourse::Since(began);
     let now = began.after(Seconds(60.0));
     let mut courses = Courses::default();
-    let waits = NoFrames::default();
     let reach = Meters(SHADOW_SPAN.0 / 2.0);
     let around = |at: Pos<Meters>| -> Vec<Vec3> {
         (-4..=4)
@@ -361,7 +359,7 @@ fn a_stretch_of_ground_lies_in_the_shadows_of_its_own_regions_clouds_wherever_th
     let shades_from = |eye: Pos<Meters>, courses: &mut Courses, world: &mut World| {
         let mut sheet = CloudSheet::new(world, testkit::look().clouds);
         sheet.cover(
-            courses.cloud_cover(marches.whole(waits.off()), course, now, eye, reach),
+            courses.cloud_cover(marches.whole(testkit::off()), course, now, eye, reach),
             DVec2::ZERO,
         );
         let light = sun_transform(

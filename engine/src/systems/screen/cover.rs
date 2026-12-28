@@ -140,6 +140,7 @@ fn work_said(words: &ScreenMessages, content: &Content, area: AreaId, working: W
     } else if among(&[
         &scenery::RAISING_GROUND,
         &scenery::READING_TILES,
+        &scenery::LACKING_GROUND,
         &clipmap::READING_GROUND,
     ]) {
         words.awaiting_ground().to_owned()
