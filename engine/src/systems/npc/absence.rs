@@ -293,7 +293,7 @@ impl OwnerRow {
 pub fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, _: &OffFrame) {
     bind.behave_table::<NpcDef>(loading, content);
     let settings = content.try_built::<GameSettings>();
-    for (id, def) in loading.rows::<NpcDef>(content) {
+    for (id, def) in loading.rows_to_build::<NpcDef>(content) {
         let key = id.path(content);
         let behaving = Behaving::of_row(content, id, Facts::default());
         let mut judged = true;

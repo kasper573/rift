@@ -445,7 +445,7 @@ impl EffectDef for ListCommands {
 /// Lowers what every command does and what it requires of whoever sends it: a command is
 /// compiled as it is sent, with what was typed after it.
 fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, _: &OffFrame) {
-    for (command, def) in loading.rows::<TerminalCommandDef>(content) {
+    for (command, def) in loading.rows_to_build::<TerminalCommandDef>(content) {
         let path = command.path(content);
         let mut inputs = BTreeMap::new();
         let mut filled = true;

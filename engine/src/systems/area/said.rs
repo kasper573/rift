@@ -111,20 +111,20 @@ pub fn warps_at(content: &Content, area: AreaId, at: Pos<Meters>) -> bool {
 /// Compiles what the scenes do that may do otherwise than it is compiled in `bind`, and tells what
 /// of them can't be.
 pub(super) fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, off: &OffFrame) {
-    let followed = loading.followed().is_some();
     let unstood = content
         .without_built::<Areas>()
         .without_built::<AreasSaid>();
     let earlier = loading.earlier().cloned();
-    let stood = followed
-        .then(|| content.try_built::<AreasSaid>().cloned())
-        .flatten();
-    let mut said = stood.unwrap_or_default();
+    let stood = loading.beside().cloned();
+    let known = stood
+        .as_ref()
+        .and_then(|stood| stood.try_built::<AreasSaid>());
+    let mut said = known.cloned().unwrap_or_default();
     said.0
         .resize_with(content.table::<AreaDef>().by_id(|_| ()).len(), || None);
     let mut sound = None;
     let mut bound = HashSet::new();
-    for (id, _) in loading.rows::<AreaDef>(content) {
+    for (id, _) in loading.rows_to_build::<AreaDef>(content) {
         let Some(laid) = standing(content, id).and_then(|standing| standing.laid.clone()) else {
             continue;
         };
@@ -136,7 +136,12 @@ pub(super) fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, of
         let edits = laid.edits_since(last.as_ref().map(|last| &*last.laid));
         let before = last.as_ref().map(|last| &*last.scripts);
         let scripts = PartSet::standing(&KINDS, before, edits, (&unstood, Arc::new(id)), off);
-        let was = said.of(id).map(|was| &*was.scripts);
+        let goes_as_before =
+            |stood: &Content| stood.by_path::<AreaDef>(id.path(content)) == Some(id);
+        let was = said
+            .of(id)
+            .filter(|_| stood.as_ref().is_some_and(goes_as_before));
+        let was = was.map(|was| &*was.scripts);
         if was.is_none() {
             bind.forget_row(AreaDef::TABLE, id.raw());
         }
@@ -151,7 +156,8 @@ pub(super) fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, of
                 !sound.contains(&look)
             });
             if !of_unsound {
-                bind.refuse(refused.site.clone(), refused.problem.clone());
+                let area = OwnerRow::of_area(id);
+                bind.refuse(area, refused.site.clone(), refused.problem.clone());
             }
         }
         said.0[id.index()] = Some(AreaSaid {

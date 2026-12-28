@@ -1293,7 +1293,7 @@ pub(super) fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, _: &OffFrame) {
-    for (id, def) in loading.rows::<PropDef>(content) {
+    for (id, def) in loading.rows_to_build::<PropDef>(content) {
         let row = def.owner_row(id);
         let behaving = Behaving {
             content,

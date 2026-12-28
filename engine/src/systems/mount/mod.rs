@@ -803,7 +803,7 @@ fn ridden_site(content: &Content, row: OwnerRow) -> ScriptSite {
 const RIDDEN: &str = "/ridden";
 
 fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind, _: &OffFrame) {
-    for (id, def) in loading.rows::<BodyDef>(content) {
+    for (id, def) in loading.rows_to_build::<BodyDef>(content) {
         let Some(ridden) = &def.ridden else {
             continue;
         };

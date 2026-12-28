@@ -71,18 +71,9 @@ fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
     let files = one_of_each().folder();
     let before = loaded(&files, None).expect("the game loads");
     let now = with_the_emote_renamed(&files);
-    let reader = FolderReader::new(registry(), Arc::new(now));
-    let changed = [RULES_FILE.to_owned()];
-    let followed = reader.following(&before, &changed, Vec::new(), |_| None, testkit::off());
-    let after = all_standing(&followed.content);
+    let after = followed(&before, (&files, &now), true).content;
 
-    let named = |content: &Content| {
-        let emotes = content.table::<EmoteRow>().rows();
-        emotes
-            .map(|emote| emote.name.to_string())
-            .collect::<Vec<_>>()
-    };
-    assert_ne!(named(&before), named(&after));
+    assert_ne!(emotes(&before), emotes(&after));
     for area in before.ids::<AreaDef>() {
         let [was, is] = [&before, &after].map(|content| area::shared(content, area));
         assert!(Arc::ptr_eq(was, is), "{}", area.path(&before));
@@ -91,12 +82,48 @@ fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
         let [was, is] = [&before, &after].map(|content| ActorModel::get(content, body));
         assert!(std::ptr::eq(was, is), "{}", body.path(&before));
     }
-    let [was, is] = [&before, &after].map(|content| content.built::<Scripts>());
-    assert!(was.owners().next().is_some());
-    for (owner, was) in was.owners() {
-        let is = is.of(*owner);
-        let same = was.iter().zip(is).all(|(was, is)| Arc::ptr_eq(was, is));
-        assert!(was.len() == is.len() && same, "{owner:?}");
+    assert_eq!(bound_again(&before, &after), Vec::<String>::new());
+}
+
+/// The load that judges an edit takes the scripts as an earlier one bound them, but for those that rest
+/// on what changed and those something was told of, which it tells again.
+#[test]
+fn a_load_binds_only_the_scripts_an_edit_reaches() {
+    let whole = one_of_each().folder();
+    let unread = json!({ "script": { "nodes": {
+        "begins": { "when_started": {}, "to": { "next": "waits" } },
+        "waits": { "wait": { "seconds": 1 }, "reads": { "whose": { "begins": "sharer" } } },
+    } } });
+    let flawed = one_of_each().routine("waits", unread).folder();
+    let added = |files: &MemoryFolder| {
+        let mut now = files.clone();
+        let sword = now.files[&path("item", "sword")].clone();
+        now.files.insert(path("item", "another"), sword);
+        now
+    };
+    type Edited<'e> = &'e dyn Fn(&MemoryFolder) -> MemoryFolder;
+    let cases: [(&str, &MemoryFolder, Edited, bool); 4] = [
+        ("renamed", &whole, &with_the_emote_renamed, false),
+        ("renamed, flawed", &flawed, &with_the_emote_renamed, true),
+        ("added", &whole, &added, false),
+        ("added, flawed", &flawed, &added, true),
+    ];
+    for (case, files, edited, flawed) in cases {
+        let before = loaded(files, None).expect(case);
+        assert_eq!(!before.flaws().is_empty(), flawed, "{case}");
+        let now = edited(files);
+        let held = followed(&before, (files, &now), true).content;
+        let judged = loaded(&now, Some(&InHand::edited(&before, &held))).expect(case);
+
+        assert_eq!(
+            told(&Ok(judged.clone())),
+            told(&loaded(&now, None)),
+            "{case}"
+        );
+        let again = bound_again(&before, &judged);
+        let of_flaws = |owner: &String| owner.contains(&path("npc", "boar"));
+        assert!(again.iter().all(of_flaws), "{case}: {again:?}");
+        assert_eq!(!again.is_empty(), flawed, "{case}");
     }
 }
 
@@ -174,6 +201,22 @@ fn with_the_emote_renamed(files: &MemoryFolder) -> MemoryFolder {
     lists["emotes"][0]["name"] = json!("Greet");
     *rules = lists.to_string().into_bytes().into();
     now
+}
+
+fn emotes(content: &Content) -> Vec<String> {
+    let emotes = content.table::<EmoteRow>().rows();
+    emotes.map(|emote| emote.name.to_string()).collect()
+}
+
+/// The owners in `was` whose scripts `is` holds others of.
+fn bound_again(was: &Content, is: &Content) -> Vec<String> {
+    let now = is.built::<Scripts>();
+    let owners = was.built::<Scripts>().owners();
+    let again = owners.filter(|(owner, was)| {
+        let is = now.of(**owner);
+        was.len() != is.len() || was.iter().zip(is).any(|(was, is)| !Arc::ptr_eq(was, is))
+    });
+    again.map(|(owner, _)| owner.told(was)).collect()
 }
 
 /// A scene is read again only once its own file changed, however large it is and whatever else of its

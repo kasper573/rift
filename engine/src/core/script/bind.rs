@@ -192,6 +192,8 @@ pub struct Bind {
     lowered: ByOwner<Arc<Lowered>>,
     conditions: AskedOfOwners,
     refused: Vec<(ScriptSite, ContentProblem)>,
+    /// The rows something was refused of, wherever that is written.
+    refused_of: BTreeSet<(&'static str, u32)>,
 }
 
 /// What the script of every owner that has one was lowered to as the game loaded: its rows, and
@@ -351,18 +353,18 @@ impl Conditions {
 }
 
 impl Bind {
-    /// What `content` holds compiled of every owner whose row stands as it did: nothing as it loads.
-    /// The binders compile the rest, which is all of what [`Loading::rows`] gives of each type, but
-    /// for the types whose binder tells by itself which of a row's things are otherwise.
-    fn beside(loading: &Loading, content: &Content) -> Bind {
-        let Some(over) = loading.over() else {
+    /// What was compiled of every owner whose row stands as it did. The binders compile the rest,
+    /// which is all of what [`Loading::rows_to_build`] gives of each type, but for the types whose
+    /// binder tells by itself which of a row's things are otherwise.
+    fn beside(loading: &Loading) -> Bind {
+        let Some((stood, over)) = loading.beside().zip(loading.over()) else {
             return Bind::default();
         };
         let mut bind = Bind {
-            all: content.built::<Scripts>().clone(),
-            lowered: content.built::<LoweredOwners>().0.clone(),
-            conditions: content.built::<Conditions>().0.clone(),
-            refused: Vec::new(),
+            all: stood.built::<Scripts>().clone(),
+            lowered: stood.built::<LoweredOwners>().0.clone(),
+            conditions: stood.built::<Conditions>().0.clone(),
+            ..Bind::default()
         };
         let apart = Vocabulary::get().bound_apart();
         for (table, row) in over.filter(|(table, _)| !apart.contains(table)) {
@@ -456,10 +458,10 @@ impl Bind {
     }
 
     fn fault(&mut self, behaving: &Behaving, faults: Vec<StepFault>) {
-        self.refused.extend(faults.into_iter().map(|fault| {
+        for fault in faults {
             let problem = fault_problem(&behaving.label, &fault);
-            (fault.site, problem)
-        }));
+            self.refuse(behaving.row, fault.site, problem);
+        }
     }
 
     /// Lowers what `behaving` does, unless something of it is refused, which is told.
@@ -468,7 +470,10 @@ impl Bind {
         behaving: &Behaving,
         behaviour: &Behaviour,
     ) -> Option<Vec<Arc<Lowered>>> {
-        self.check_layout(&behaving.label, &behaving.site, behaviour.script.as_ref());
+        let script = behaviour.script.as_ref();
+        for (site, problem) in stray_layout(&behaving.label, &behaving.site, script) {
+            self.refuse(behaving.row, site, problem);
+        }
         if behaviour.is_empty() {
             return Some(Vec::new());
         }
@@ -482,7 +487,7 @@ impl Bind {
         for of_trigger in &lowered {
             for site in &of_trigger.unread {
                 let problem = ContentProblem::new("never read", &of_trigger.label, UNREAD).flaw();
-                self.refuse(site.clone(), problem);
+                self.refuse(behaving.row, site.clone(), problem);
             }
         }
         Some(lowered)
@@ -493,7 +498,7 @@ impl Bind {
     pub fn behave(&mut self, behaving: &Behaving, behaviour: &Behaviour) -> bool {
         let bound = BoundBehaviour::of(behaving, behaviour);
         for (site, problem) in bound.refused {
-            self.refuse(site, problem);
+            self.refuse(behaving.row, site, problem);
         }
         let compiled = bound.does.is_some();
         self.keep(behaving.row, bound.does.iter());
@@ -516,23 +521,13 @@ impl Bind {
         self.lowered.insert(row, lowered);
     }
 
-    /// Tells of what is wrong with what is written at `site`, once however many things share it.
-    pub fn refuse(&mut self, site: ScriptSite, problem: ContentProblem) {
+    /// Tells of what is wrong of `row` with what is written at `site`, once however many things share
+    /// it.
+    pub fn refuse(&mut self, row: OwnerRow, site: ScriptSite, problem: ContentProblem) {
+        self.refused_of.insert((row.table, row.row));
         let told = (site, problem);
         if !self.refused.contains(&told) {
             self.refused.push(told);
-        }
-    }
-
-    /// Tells where the layout of `script`, which `site` holds, is of nothing the script has.
-    fn check_layout(&mut self, label: &str, site: &ScriptSite, script: Option<&Script>) {
-        for stray in script.into_iter().flat_map(Script::stray_layout) {
-            let site = site.with_pointer(format!("{}/script{stray}", site.pointer));
-            let expected = "the layout of a node or a wire the script has";
-            self.refuse(
-                site,
-                ContentProblem::new("stray layout", label, expected).flaw(),
-            );
         }
     }
 
@@ -550,7 +545,10 @@ impl Bind {
             Ok(procedure) => {
                 self.all.keep(row, vec![procedure]);
             }
-            Err(error) => self.refused.push(error_in_nodes(&site, error)),
+            Err(error) => {
+                let (site, problem) = error_in_nodes(&site, error);
+                self.refuse(row, site, problem);
+            }
         }
     }
 
@@ -561,7 +559,7 @@ impl Bind {
 
     /// Binds what every thing of the kind `Row` does.
     pub fn behave_table<Row: BehavingRow>(&mut self, loading: &mut Loading, content: &Content) {
-        for (id, def) in loading.rows::<Row>(content) {
+        for (id, def) in loading.rows_to_build::<Row>(content) {
             let behaving = Behaving::of_row(content, id, def.facts(content, id));
             if !self.behave(&behaving, &def.behaviour()) {
                 loading.fail(id);
@@ -614,15 +612,17 @@ pub fn content(registry: &mut ContentRegistry) {
 /// Compiles what everything that is to be worked out does, beside what was compiled of all else.
 fn build_all(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
-    let mut bind = Bind::beside(loading, &content);
-    for (id, routine) in loading.rows::<RoutineDef>(&content) {
+    let mut bind = Bind::beside(loading);
+    for (id, routine) in loading.rows_to_build::<RoutineDef>(&content) {
         let path = id.path(&content);
         let site = ScriptSite::of_file(fields_file(path));
-        bind.check_layout(path, &site, routine.script.as_ref());
+        bind.refused
+            .extend(stray_layout(path, &site, routine.script.as_ref()));
     }
     for binder in Vocabulary::get().binders() {
         binder(loading, &content, &mut bind, off);
     }
+    loading.told_of_rows(bind.refused_of);
     for (site, problem) in bind.refused {
         let pointer = site.pointer(&content);
         loading.thing_error(site.file, &pointer, problem);
@@ -630,6 +630,22 @@ fn build_all(loading: &mut Loading, off: &OffFrame) {
     loading.built(bind.all);
     loading.built(LoweredOwners(bind.lowered));
     loading.built(Conditions(bind.conditions));
+}
+
+/// Where the layout of `script`, which `site` holds, is of nothing the script has.
+fn stray_layout(
+    label: &str,
+    site: &ScriptSite,
+    script: Option<&Script>,
+) -> Vec<(ScriptSite, ContentProblem)> {
+    let stray = script.into_iter().flat_map(Script::stray_layout);
+    let told = stray.map(|stray| {
+        let site = site.with_pointer(format!("{}/script{stray}", site.pointer));
+        let expected = "the layout of a node or a wire the script has";
+        let problem = ContentProblem::new("stray layout", label, expected).flaw();
+        (site, problem)
+    });
+    told.collect()
 }
 
 /// What a step that can't be is told as.

@@ -2033,7 +2033,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         )
         .binder(|loading, content, bind, _| {
             bind.behave_table::<QuestDef>(loading, content);
-            for (id, def) in loading.rows::<QuestDef>(content) {
+            for (id, def) in loading.rows_to_build::<QuestDef>(content) {
                 let behaving = Behaving::of_row(content, id, Facts::default());
                 let asked = [(WHEN, &def.when), (REQUIRES, &def.requires)];
                 let judged = asked.into_iter().all(|(field, condition)| {

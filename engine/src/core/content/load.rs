@@ -65,7 +65,7 @@ use crate::core::work::OffFrame;
 // file naming it directly or through others, is set aside, its own problems reported already and
 // what rests on it not judged until it loads. So a reference read from any row a step sees leads
 // to a whole row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LoadStep {
     // Every row parsed and checked on its own, reading no other file.
     Rows,
@@ -1413,7 +1413,7 @@ fn load_rows(
     if loading.errors.is_empty() {
         loading.run_step(registry, LoadStep::Compile, off);
     }
-    let told = ToldOf(std::mem::take(&mut loading.told_of));
+    let told = loading.told();
     loading.found(told);
     if loading.errors.is_empty() {
         let mut warnings = std::mem::take(&mut loading.warnings);
@@ -1463,7 +1463,24 @@ pub struct LoadFlaws(pub Option<LoadReport>);
 
 /// Built into content: every thing something was told of as it loaded, wherever that is stated: a file
 /// it is laid over may state it.
-struct ToldOf(HashSet<FileKey>);
+#[derive(Default)]
+struct ToldOf {
+    /// By the step it was told at: none for what was told as the files were read.
+    at: HashMap<Option<LoadStep>, HashSet<FileKey>>,
+    /// The things no step after saw, for what was told of them.
+    failed: HashSet<FileKey>,
+}
+
+impl ToldOf {
+    fn take(&mut self, other: &ToldOf, stands: impl Fn(&FileKey) -> bool) {
+        for (step, things) in &other.at {
+            let stand = things.iter().filter(|thing| stands(thing)).cloned();
+            self.at.entry(*step).or_default().extend(stand);
+        }
+        let failed = other.failed.iter().filter(|thing| stands(thing));
+        self.failed.extend(failed.cloned());
+    }
+}
 
 /// Every value a game loaded to be worked on still lacks, each of which keeps it from being played.
 pub(super) struct LoadGaps(pub Vec<LoadError>);
@@ -2009,16 +2026,16 @@ impl Following<'_> {
         for hook in &registry.followers {
             loading.run_hook("follow", hook, off);
         }
-        let mut told = std::mem::take(&mut loading.told_of);
-        let before = self.content.try_built::<ToldOf>().into_iter();
-        let before = before.flat_map(|before| &before.0);
-        let stands = |file: &&FileKey| {
+        let mut told = loading.told();
+        let stands = |file: &FileKey| {
             registry
                 .thing_of(file)
                 .is_none_or(|thing| !things.contains(thing))
         };
-        told.extend(before.filter(stands).cloned());
-        loading.found(ToldOf(told));
+        if let Some(before) = self.content.try_built::<ToldOf>() {
+            told.take(before, stands);
+        }
+        loading.found(told);
         let content = loading.content();
         let unfit = self.told_by(&mut loading, things);
         unfit.or_fit(content.built::<RowsRead>())?;
@@ -2451,8 +2468,8 @@ pub struct Loading {
     /// Which file states what of each content file laid over others, by the file of its fields.
     layered: HashMap<String, Placed>,
     warnings: Vec<LoadError>,
-    /// The things something was told of.
-    told_of: HashSet<FileKey>,
+    /// The things something was told of, by the step that told it.
+    told_of: HashMap<Option<LoadStep>, HashSet<FileKey>>,
     indexes: HashMap<String, Arc<JsonIndex>>,
     /// Those of the files something was told at a place of.
     placed_in: HashMap<String, Arc<JsonIndex>>,
@@ -2482,11 +2499,11 @@ pub struct Loading {
     earlier: Option<Content>,
     /// What differs from the earlier content, where this is content following its files.
     following: Option<Differing>,
-    /// The types whose rows, or anything they rest on, differ from the earlier content's, where a load
-    /// can tell.
-    differing: Option<HashSet<&'static str>>,
-    /// What the step running does.
-    running: Option<HookDoes>,
+    /// What differs from the earlier content's rows, or in anything they rest on, where a load can
+    /// tell.
+    differing: Option<Apart>,
+    /// The step running, and what it does.
+    running: Option<(LoadStep, HookDoes)>,
 }
 
 /// A content file, by the name of its type and its path.
@@ -2516,7 +2533,7 @@ impl Loading {
             unfinished: HashSet::new(),
             layered: HashMap::new(),
             warnings: Vec::new(),
-            told_of: HashSet::new(),
+            told_of: HashMap::new(),
             indexes: HashMap::new(),
             placed_in: HashMap::new(),
             failed: HashSet::new(),
@@ -2618,7 +2635,7 @@ impl Loading {
     /// the same steps, so it holds nothing that only a load works out.
     pub fn built<T: BuiltOfRows>(&mut self, value: T) {
         assert!(
-            self.running != Some(HookDoes::Judge),
+            self.running.is_none_or(|(_, does)| does != HookDoes::Judge),
             "{} is built by a step that only judges, which content following its files leaves out",
             std::any::type_name::<T>()
         );
@@ -2663,13 +2680,13 @@ impl Loading {
 
     pub fn file_error(&mut self, file: impl Into<String>, at: ErrorPlace, problem: ContentProblem) {
         let file = file.into();
-        self.told_of.extend(self.thing_of(&file));
+        self.tells_of(self.thing_of(&file));
         self.error(LoadError { file, at, problem });
     }
 
     pub fn json_error(&mut self, file: impl Into<String>, pointer: &str, problem: ContentProblem) {
         let file = file.into();
-        self.told_of.extend(self.thing_of(&file));
+        self.tells_of(self.thing_of(&file));
         let file = self.stating(file, pointer);
         let at = self.place(&file, pointer);
         self.file_error(file, at, problem);
@@ -2689,6 +2706,29 @@ impl Loading {
         self.json_error(file, pointer, problem);
     }
 
+    /// Has the next load tell again of `rows`, by their types' names and their ids, what this one tells
+    /// of them where it is written in another file.
+    pub fn told_of_rows(&mut self, rows: impl IntoIterator<Item = (&'static str, u32)>) {
+        let content = self.content();
+        self.tells_of(rows.into_iter().filter_map(|(table, row)| {
+            let path = content.table_named(table)?.files().path(row)?;
+            Some((table, path.to_owned()))
+        }));
+    }
+
+    fn tells_of(&mut self, things: impl IntoIterator<Item = FileKey>) {
+        let step = self.running.map(|(step, _)| step);
+        self.told_of.entry(step).or_default().extend(things);
+    }
+
+    /// What this load told of so far, handed over.
+    fn told(&mut self) -> ToldOf {
+        ToldOf {
+            at: std::mem::take(&mut self.told_of),
+            failed: self.failed.clone(),
+        }
+    }
+
     /// The content file `file` is, or is a part of.
     fn thing_of(&self, file: &str) -> Option<FileKey> {
         let held = self.listing.bundle_holding(file);
@@ -2705,7 +2745,7 @@ impl Loading {
         problem: ContentProblem,
     ) {
         let file = file.into();
-        self.told_of.extend(self.thing_of(&file));
+        self.tells_of(self.thing_of(&file));
         let file = self.stating(file, pointer);
         let at = self.place(&file, pointer);
         self.warnings.push(LoadError { file, at, problem });
@@ -2720,7 +2760,7 @@ impl Loading {
     ) {
         let content = self.content();
         let (file, at) = id.kept_at(&content);
-        self.told_of.insert(id.file_in(&content));
+        self.tells_of([id.file_in(&content)]);
         self.json_warning(file, &format!("{at}{pointer}"), problem);
     }
 
@@ -2733,7 +2773,7 @@ impl Loading {
     ) {
         let content = self.content();
         let (file, at) = id.kept_at(&content);
-        self.told_of.insert(id.file_in(&content));
+        self.tells_of([id.file_in(&content)]);
         self.json_error(file, &format!("{at}{pointer}"), problem);
     }
 
@@ -2790,17 +2830,39 @@ impl Loading {
     pub fn any_differ<Row: ContentFile>(&self) -> bool {
         match (&self.following, &self.differing) {
             (Some(following), _) => following.any(Row::TABLE),
-            (None, Some(differing)) => differing.contains(Row::TABLE),
+            (None, Some(differing)) => differing.tables.contains(Row::TABLE),
             (None, None) => true,
         }
     }
 
-    /// Every row, by its type's name and its id, whose like in what was built before no longer
-    /// stands: it is to be worked out again, or it is gone. None as a game loads, which builds all.
+    /// The content whose like of every row but those of [`Loading::over`] stands with all that was
+    /// built of it: the one followed, or the one an earlier load made, where that held it to all this
+    /// one does. None where everything is to be built.
+    pub fn beside(&self) -> Option<&Content> {
+        match self.following {
+            Some(_) => self.earlier.as_ref(),
+            None => self.read_earlier().filter(|_| self.differing.is_some()),
+        }
+    }
+
+    /// Every row, by its type's name and its id, whose like in the content of [`Loading::beside`] no
+    /// longer stands: it is to be worked out again, or it is gone. None where there is no such content.
     pub fn over(&self) -> Option<impl Iterator<Item = (&'static str, u32)>> {
-        let touched = &self.following.as_ref()?.touched;
-        let rows = touched.iter();
+        let rows = self.rows_apart()?.into_iter().flatten().flatten();
         Some(rows.flat_map(|(table, rows)| rows.iter().map(|row| (*table, *row))))
+    }
+
+    /// The rows that differ, and those the earlier load told something of at the step that runs, which
+    /// it tells again.
+    fn rows_apart(&self) -> Option<[Option<&RowIds>; 2]> {
+        self.beside()?;
+        if let Some(following) = &self.following {
+            return Some([Some(&following.touched), None]);
+        }
+        let differing = self.differing.as_ref()?;
+        let step = self.running.map(|(step, _)| step);
+        let told = differing.told.get(&step).unwrap_or(&differing.failed);
+        Some([Some(&differing.rows), Some(told)])
     }
 
     /// Whether what was built of the row `id` of `table` before no longer stands: it is to be
@@ -2831,6 +2893,26 @@ impl Loading {
         if let Some(differing) = &self.following {
             rows.retain(|(id, _)| differing.touches(Row::TABLE, id.raw()));
         }
+        rows
+    }
+
+    /// Every row of the type that hasn't failed and is to be built: those of [`Loading::over`], or each
+    /// of them where nothing stands beside. For a step that takes what was built of the rest from
+    /// [`Loading::beside`], and tells nothing of them that no load told.
+    pub fn rows_to_build<'c, Row: ContentFile>(
+        &self,
+        content: &'c Content,
+    ) -> Vec<(ContentId<Row>, &'c Row)> {
+        let Some(apart) = self.rows_apart() else {
+            return self.standing(content);
+        };
+        let apart = apart.into_iter().flatten();
+        let apart: Vec<&HashSet<u32>> = apart.filter_map(|rows| rows.get(Row::TABLE)).collect();
+        if apart.is_empty() {
+            return Vec::new();
+        }
+        let mut rows = self.standing(content);
+        rows.retain(|(id, _)| apart.iter().any(|apart| apart.contains(&id.raw())));
         rows
     }
 
@@ -3454,7 +3536,8 @@ impl Loading {
         let content = self.content();
         let earlier = self.earlier.as_ref()?;
         let (_, mut files) = content.rows_otherwise(earlier);
-        files.extend(earlier.try_built::<ToldOf>()?.0.iter().cloned());
+        let told = earlier.try_built::<ToldOf>()?;
+        files.extend(told.at.get(&None).into_iter().flatten().cloned());
         Some(ids_among(&ContentScope::of(&content), &files))
     }
 
@@ -3486,8 +3569,7 @@ impl Loading {
             if errors.iter().any(refused) {
                 self.unruly.insert(row.clone());
             }
-            self.told_of
-                .extend((!errors.is_empty()).then(|| row.clone()));
+            self.tells_of((!errors.is_empty()).then(|| row.clone()));
             for error in errors {
                 if error.problem.weight == Weight::Gap && self.making() {
                     self.gapped.insert(row.clone());
@@ -3545,8 +3627,8 @@ impl Loading {
         self.snapshot = None;
     }
 
-    /// Tells the types that anything differs of from the earlier content. One that something was told of
-    /// is among them, for this load to tell it again.
+    /// Tells what differs from the earlier content. What something was told of is among it, for this load
+    /// to tell it again.
     fn tell_differing(&mut self, registry: &ContentRegistry) {
         let content = self.content();
         let Some(earlier) = self.earlier.as_ref() else {
@@ -3556,14 +3638,33 @@ impl Loading {
         let media = (now.differing_from(was)).filter(|file| AssetKind::of(file).is_some());
         let media = media.map(String::as_str).collect();
         let media = drawn_with(earlier, media);
-        let (mut differing, read_again) = content.rows_otherwise(earlier);
+        let (mut tables, mut read_again) = content.rows_otherwise(earlier);
+        let [was, now] = [earlier, &content].map(ContentScope::of);
+        let numbered = was.numbered_apart(&now);
+        read_again.extend(numbered.iter().cloned());
         let read_again = registry.resting_too((earlier, &content), read_again);
         let rows = content.built::<RowsRead>();
-        let resting = rows.resting_on(&read_again, &media, &registry.list_tables(), None);
-        differing.extend(resting.into_iter().map(|(table, _)| table));
-        let told = earlier.try_built::<ToldOf>().into_iter();
-        differing.extend(told.flat_map(|told| told.0.iter().map(|(table, _)| *table)));
-        self.differing = Some(differing);
+        let apart = rows.resting_on(&read_again, &media, &registry.list_tables(), None);
+        tables.extend(apart.iter().map(|(table, _)| *table));
+        let nothing = ToldOf::default();
+        let earlier_told = earlier.try_built::<ToldOf>().unwrap_or(&nothing);
+        let told = earlier_told.at.iter().map(|(step, things)| {
+            tables.extend(things.iter().map(|(table, _)| *table));
+            let things = things.union(&earlier_told.failed).cloned().collect();
+            (*step, ids_among(&now, &things))
+        });
+        let told = told.collect();
+        let failed = ids_among(&now, &earlier_told.failed);
+        let mut rows = ids_among(&now, &apart);
+        for (table, ids) in ids_among(&was, &numbered) {
+            rows.entry(table).or_default().extend(ids);
+        }
+        self.differing = Some(Apart {
+            tables,
+            rows,
+            told,
+            failed,
+        });
     }
 
     fn hash_files(&mut self) {
@@ -3735,7 +3836,7 @@ impl Loading {
 
     fn run_hook(&mut self, doing: &str, hook: &Hook, off: &OffFrame) {
         let began = Instant::now();
-        self.running = Some(hook.does);
+        self.running = Some((hook.step, hook.does));
         (hook.run)(self, off);
         self.running = None;
         let lasted = began.elapsed();
@@ -4052,6 +4153,17 @@ struct ListedPaths {
     paths: u64,
     listing: Arc<Listing>,
     errors: Vec<LoadError>,
+}
+
+/// What a load tells to be otherwise than in the content an earlier one made.
+struct Apart {
+    tables: HashSet<&'static str>,
+    /// The rows of both, by their type's name and the id each goes by in its own.
+    rows: RowIds,
+    /// The rows the earlier load told something of, by the step that told it, and with each those that
+    /// failed there.
+    told: HashMap<Option<LoadStep>, RowIds>,
+    failed: RowIds,
 }
 
 /// What differs from the content that stood before, where content follows its files.
