@@ -1413,6 +1413,8 @@ fn load_rows(
     if loading.errors.is_empty() {
         loading.run_step(registry, LoadStep::Compile, off);
     }
+    let told = ToldOf(std::mem::take(&mut loading.told_of));
+    loading.found(told);
     if loading.errors.is_empty() {
         let mut warnings = std::mem::take(&mut loading.warnings);
         warnings.sort_by(|a, b| (&a.file, &a.problem.found).cmp(&(&b.file, &b.problem.found)));
@@ -1445,13 +1447,6 @@ fn load_rows(
     }
 }
 
-/// All that was told of `content` as it loaded.
-fn told_of(content: &Content) -> impl Iterator<Item = &LoadError> {
-    let warnings = content.try_built::<LoadWarnings>();
-    let warnings = warnings.map_or(&[][..], |warnings| &warnings.0);
-    content.flaws().iter().chain(content.gaps()).chain(warnings)
-}
-
 /// `errors`, each once: what is wrong with a base or a default file is found again in every thing
 /// laid over it.
 fn distinct(errors: Vec<LoadError>) -> Vec<LoadError> {
@@ -1465,6 +1460,10 @@ fn distinct(errors: Vec<LoadError>) -> Vec<LoadError> {
 /// What is wrong with a game that loaded, in the world its files make: its flaws, which it is
 /// held to as to any rule, though it loads with them so its designer can mend them there.
 pub struct LoadFlaws(pub Option<LoadReport>);
+
+/// Built into content: every thing something was told of as it loaded, wherever that is stated: a file
+/// it is laid over may state it.
+struct ToldOf(HashSet<FileKey>);
 
 /// Every value a game loaded to be worked on still lacks, each of which keeps it from being played.
 pub(super) struct LoadGaps(pub Vec<LoadError>);
@@ -1995,6 +1994,16 @@ impl Following<'_> {
         for hook in &registry.followers {
             loading.run_hook("follow", hook, off);
         }
+        let mut told = std::mem::take(&mut loading.told_of);
+        let before = self.content.try_built::<ToldOf>().into_iter();
+        let before = before.flat_map(|before| &before.0);
+        let stands = |file: &&FileKey| {
+            registry
+                .thing_of(file)
+                .is_none_or(|thing| !things.contains(thing))
+        };
+        told.extend(before.filter(stands).cloned());
+        loading.found(ToldOf(told));
         let content = loading.content();
         let unfit = self.told_by(&mut loading, things);
         unfit.or_fit(content.built::<RowsRead>())?;
@@ -2427,6 +2436,8 @@ pub struct Loading {
     /// Which file states what of each content file laid over others, by the file of its fields.
     layered: HashMap<String, Placed>,
     warnings: Vec<LoadError>,
+    /// The things something was told of.
+    told_of: HashSet<FileKey>,
     indexes: HashMap<String, Arc<JsonIndex>>,
     /// Those of the files something was told at a place of.
     placed_in: HashMap<String, Arc<JsonIndex>>,
@@ -2490,6 +2501,7 @@ impl Loading {
             unfinished: HashSet::new(),
             layered: HashMap::new(),
             warnings: Vec::new(),
+            told_of: HashSet::new(),
             indexes: HashMap::new(),
             placed_in: HashMap::new(),
             failed: HashSet::new(),
@@ -2635,15 +2647,15 @@ impl Loading {
     }
 
     pub fn file_error(&mut self, file: impl Into<String>, at: ErrorPlace, problem: ContentProblem) {
-        self.error(LoadError {
-            file: file.into(),
-            at,
-            problem,
-        });
+        let file = file.into();
+        self.told_of.extend(self.thing_of(&file));
+        self.error(LoadError { file, at, problem });
     }
 
     pub fn json_error(&mut self, file: impl Into<String>, pointer: &str, problem: ContentProblem) {
-        let file = self.stating(file.into(), pointer);
+        let file = file.into();
+        self.told_of.extend(self.thing_of(&file));
+        let file = self.stating(file, pointer);
         let at = self.place(&file, pointer);
         self.file_error(file, at, problem);
     }
@@ -2664,7 +2676,8 @@ impl Loading {
 
     /// The content file `file` is, or is a part of.
     fn thing_of(&self, file: &str) -> Option<FileKey> {
-        let path = self.listing.bundle_holding(file).unwrap_or(file);
+        let held = self.listing.bundle_holding(file);
+        let path = held.or_else(|| without_extension(file)).unwrap_or(file);
         let (table, paths) = self.listing.content.get_key_value(table_of(path)?)?;
         paths.contains(path).then(|| (*table, path.to_owned()))
     }
@@ -2676,7 +2689,9 @@ impl Loading {
         pointer: &str,
         problem: ContentProblem,
     ) {
-        let file = self.stating(file.into(), pointer);
+        let file = file.into();
+        self.told_of.extend(self.thing_of(&file));
+        let file = self.stating(file, pointer);
         let at = self.place(&file, pointer);
         self.warnings.push(LoadError { file, at, problem });
     }
@@ -2688,7 +2703,9 @@ impl Loading {
         pointer: &str,
         problem: ContentProblem,
     ) {
-        let (file, at) = id.kept_at(&self.content());
+        let content = self.content();
+        let (file, at) = id.kept_at(&content);
+        self.told_of.insert(id.file_in(&content));
         self.json_warning(file, &format!("{at}{pointer}"), problem);
     }
 
@@ -2699,7 +2716,9 @@ impl Loading {
         pointer: &str,
         problem: ContentProblem,
     ) {
-        let (file, at) = id.kept_at(&self.content());
+        let content = self.content();
+        let (file, at) = id.kept_at(&content);
+        self.told_of.insert(id.file_in(&content));
         self.json_error(file, &format!("{at}{pointer}"), problem);
     }
 
@@ -3420,9 +3439,7 @@ impl Loading {
         let content = self.content();
         let earlier = self.earlier.as_ref()?;
         let (_, mut files) = content.rows_otherwise(earlier);
-        for error in told_of(earlier) {
-            files.insert(self.thing_of(&error.file)?);
-        }
+        files.extend(earlier.try_built::<ToldOf>()?.0.iter().cloned());
         Some(ids_among(&ContentScope::of(&content), &files))
     }
 
@@ -3454,6 +3471,8 @@ impl Loading {
             if errors.iter().any(refused) {
                 self.unruly.insert(row.clone());
             }
+            self.told_of
+                .extend((!errors.is_empty()).then(|| row.clone()));
             for error in errors {
                 if error.problem.weight == Weight::Gap && self.making() {
                     self.gapped.insert(row.clone());
@@ -3527,8 +3546,8 @@ impl Loading {
         let rows = content.built::<RowsRead>();
         let resting = rows.resting_on(&read_again, &media, &registry.list_tables(), None);
         differing.extend(resting.into_iter().map(|(table, _)| table));
-        let told = told_of(earlier).filter_map(|error| self.thing_of(&error.file));
-        differing.extend(told.map(|(table, _)| table));
+        let told = earlier.try_built::<ToldOf>().into_iter();
+        differing.extend(told.flat_map(|told| told.0.iter().map(|(table, _)| *table)));
         self.differing = Some(differing);
     }
 

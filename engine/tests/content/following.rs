@@ -3,26 +3,29 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use engine::core::content::bundle::{Bundle, PartSpec};
 use engine::core::content::files::{SETTINGS, table_of};
 use engine::core::content::{
-    BundlePartLists, Content, ContentFile, ContentFolder, ContentScope, FileHash, FileHashes,
-    FileShape, FileVersion, FolderEntry, FolderReader, Followed, LoadError, LoadPurpose,
-    LoadWarnings, MadeBefore, MemoryFolder, RULES_FILE, SETTINGS_FILE, default_file, fields_file,
+    self, BundlePartLists, Content, ContentFile, ContentFolder, ContentRegistry, ContentScope,
+    FileHash, FileHashes, FileShape, FileVersion, FolderEntry, FolderReader, Followed, LoadError,
+    LoadPurpose, LoadStep, LoadWarnings, Loading, MadeBefore, MemoryFolder, RULES_FILE, RowCheck,
+    SETTINGS_FILE, default_file, fields_file,
 };
 use engine::core::math::Rng;
 use engine::core::script::Scripts;
+use engine::core::vfx::VfxShaderDef;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::model::ActorModel;
 use engine::systems::actor::pieces::Pieces;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::{self, AreaDef, TerrainDef};
+use engine::systems::class::ClassDef;
 use engine::systems::emote::EmoteRow;
 use engine::systems::liquid::LiquidDef;
 use engine::systems::memory::MemoryDef;
-use engine::systems::{load_making, registry};
+use engine::systems::{load_making, registry, settled_tables};
 use serde_json::{Value, json};
 use testkit::{all_standing, at_once, drawn_seed, during, held_otherwise, one_of_each, path, png};
 
@@ -67,11 +70,7 @@ fn content_that_follows_its_files_holds_what_a_load_of_them_does() {
 fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
     let files = one_of_each().folder();
     let before = loaded(&files, None).expect("the game loads");
-    let mut now = files.clone();
-    let rules = now.files.get_mut(RULES_FILE).expect("the rules");
-    let mut lists: Value = serde_json::from_slice(rules).expect("json");
-    lists["emotes"][0]["name"] = json!("Greet");
-    *rules = lists.to_string().into_bytes().into();
+    let now = with_the_emote_renamed(&files);
     let reader = FolderReader::new(registry(), Arc::new(now));
     let changed = [RULES_FILE.to_owned()];
     let followed = reader.following(&before, &changed, Vec::new(), |_| None, testkit::off());
@@ -99,6 +98,82 @@ fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
         let same = was.iter().zip(is).all(|(was, is)| Arc::ptr_eq(was, is));
         assert!(was.len() == is.len() && same, "{owner:?}");
     }
+}
+
+/// What a load found wrong it tells again for as long as it stands, whatever else is edited: of a thing
+/// that is a media file or a source beside its fields, and of what a thing's default file states.
+#[test]
+fn what_is_wrong_is_told_again_by_a_load_that_keeps_the_rest() {
+    fn finds_wrong<Row: ContentFile>(loading: &mut Loading, at: &str) {
+        if !loading.any_differ::<Row>() {
+            return;
+        }
+        let content = loading.content();
+        for (id, _) in loading.standing::<Row>(&content) {
+            let mut check = RowCheck::default();
+            check.flaw(at, Row::TABLE, id.path(&content), "another");
+            loading.row_errors(id, check);
+        }
+    }
+    static REGISTRY: LazyLock<ContentRegistry> = LazyLock::new(|| {
+        let mut registry = settled_tables();
+        registry
+            .judges(LoadStep::Files, |loading: &mut Loading| {
+                finds_wrong::<BodyDef>(loading, "");
+            })
+            .judges(LoadStep::Files, |loading: &mut Loading| {
+                finds_wrong::<VfxShaderDef>(loading, "");
+            })
+            .judges(LoadStep::Files, |loading: &mut Loading| {
+                finds_wrong::<ClassDef>(loading, "/xp");
+            });
+        registry
+    });
+    let game = one_of_each().shader("still").edit("class", "hero", |hero| {
+        hero.as_object_mut().expect("fields").remove("xp");
+    });
+    let files = game.folder();
+    let load = |files: &MemoryFolder, before: Option<&Content>| {
+        let before = MadeBefore {
+            loaded: before.cloned(),
+            held: before.cloned(),
+            ids: None,
+        };
+        let folder = Arc::new(files.clone());
+        let purpose = LoadPurpose::Check;
+        let off = testkit::off();
+        content::load_making(&REGISTRY, folder, "refused", purpose, before, |_| None, off)
+            .map_err(|report| report.to_string())
+    };
+    let before = load(&files, None).expect("the game loads");
+    let flaws = before.flaws().iter();
+    let wrong: BTreeSet<(&str, bool)> = flaws
+        .map(|flaw| {
+            (
+                flaw.problem.rule,
+                flaw.file == default_file(ClassDef::TABLE),
+            )
+        })
+        .collect();
+    let every = [
+        (BodyDef::TABLE, false),
+        (ClassDef::TABLE, true),
+        (VfxShaderDef::TABLE, false),
+    ];
+    assert_eq!(wrong, every.into());
+
+    let after = load(&with_the_emote_renamed(&files), Some(&before));
+
+    assert_eq!(told(&after), told(&Ok(before)));
+}
+
+fn with_the_emote_renamed(files: &MemoryFolder) -> MemoryFolder {
+    let mut now = files.clone();
+    let rules = now.files.get_mut(RULES_FILE).expect("the rules");
+    let mut lists: Value = serde_json::from_slice(rules).expect("json");
+    lists["emotes"][0]["name"] = json!("Greet");
+    *rules = lists.to_string().into_bytes().into();
+    now
 }
 
 /// A scene is read again only once its own file changed, however large it is and whatever else of its

@@ -85,6 +85,11 @@ impl<Row: ContentFile> ContentId<Row> {
         }
     }
 
+    /// The type and the path of the file the id stands for.
+    pub(super) fn file_in(self, content: &Content) -> FileKey {
+        (Row::TABLE, self.path(content).to_owned())
+    }
+
     /// The type and the path of what a load reads whole or not at all where the file the id stands
     /// for is: the file itself, or for a row of one of the lists of its type, the file that keeps
     /// that list.
