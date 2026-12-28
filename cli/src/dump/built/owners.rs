@@ -17,7 +17,7 @@ use engine::core::text::TextFx;
 use engine::core::units::Seconds;
 use engine::systems::GameSettings;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{self, AreaDef, AreaId, ObjectShape};
+use engine::systems::area::{self, AreaDef, AreaId, ModuleKey, ObjectShape};
 use engine::systems::combat;
 use engine::systems::command::TerminalCommandDef;
 use engine::systems::crafting::RecipeBookDef;
@@ -31,6 +31,7 @@ use engine::systems::quest::QuestDef;
 use engine::systems::shield::effects::{HoldShield, ShieldGain};
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::SkillDef;
+use engine::systems::spawner::{RoundCleared, RoundStarted};
 use engine::systems::status::effects::{
     BanActs, Boost, Conceal, Empower, Exempt, Perceive, Resist, Ward,
 };
@@ -383,6 +384,7 @@ impl<'c> Book<'c> {
                     values: HashMap::new(),
                     open: BTreeSet::new(),
                     lowered: None,
+                    area: None,
                 }
                 .into_owned(&mut scripts)?;
                 owner.notices.push(Notice { during, scripts });
@@ -487,8 +489,13 @@ impl<'c> Book<'c> {
     fn owned(&mut self, row: OwnerRow, open: &BTreeSet<String>) -> io::Result<Owned> {
         self.told.insert(row);
         let mut owned = Owned::default();
+        let mut areas = self.content.ids::<AreaDef>();
+        let area = areas.find(|&id| {
+            let of = OwnerRow::of_area(id);
+            (of.table, of.row) == (row.table, row.row)
+        });
         for lowered in self.content.built::<LoweredOwners>().of(row) {
-            self.lowered(lowered, open)?.into_owned(&mut owned)?;
+            self.lowered(lowered, open, area)?.into_owned(&mut owned)?;
         }
         sort_written(&mut owned.triggers)?;
         owned.saved_conditions = self
@@ -508,6 +515,7 @@ impl<'c> Book<'c> {
         &'b self,
         lowered: &'b Lowered,
         open: &BTreeSet<String>,
+        area: Option<AreaId>,
     ) -> io::Result<Reading<'b, 'c>> {
         let given = (lowered.values.iter())
             .map(|(name, value)| Ok((name.clone(), json_of(value)?)))
@@ -522,6 +530,7 @@ impl<'c> Book<'c> {
             values: filled(&lowered.inputs, given, open)?,
             open: open.clone(),
             lowered: Some(lowered),
+            area,
         })
     }
 
@@ -577,6 +586,8 @@ struct Reading<'b, 'c> {
     open: BTreeSet<String>,
     /// What the nodes were lowered with, where a script was.
     lowered: Option<&'b Lowered>,
+    /// The area whose script it is.
+    area: Option<AreaId>,
 }
 
 /// A variable where a value stands.
@@ -703,8 +714,22 @@ impl Reading<'_, '_> {
             })
             .collect::<io::Result<_>>()?;
         let mut on = Kinded::of(event)?;
+        if let Some(life) = self.life_of(event)
+            && let Value::Object(values) = &mut on.values
+        {
+            values.insert("life".to_owned(), life.into());
+        }
         self.fill(&mut on.values);
         Ok(Trigger { on, nodes })
+    }
+
+    /// The life whose round `event` is told of, by its place among its area's modules.
+    fn life_of(&self, event: &ScriptEvent) -> Option<usize> {
+        let started = event.downcast_ref().map(|RoundStarted { life, .. }| life);
+        let cleared = || event.downcast_ref().map(|RoundCleared { life, .. }| life);
+        let life = ModuleKey::of_laid(started.or_else(cleared)?.0);
+        let keys = area::module_keys(self.book.content, self.area?);
+        keys.iter().position(|key| *key == life)
     }
 
     fn doing(&self, name: &str, node: &Node) -> io::Result<Doing> {
@@ -721,7 +746,7 @@ impl Reading<'_, '_> {
                 keeps,
                 ..
             }) => {
-                let part = self.book.lowered(callee, &self.open)?;
+                let part = self.book.lowered(callee, &self.open, self.area)?;
                 let mut does = (part.events())
                     .map(|(_, event, next)| part.trigger(event, next, &[]))
                     .collect::<io::Result<Vec<_>>>()?;
