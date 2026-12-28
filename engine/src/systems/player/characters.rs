@@ -19,6 +19,7 @@ use crate::core::store::{
     RecordsWritten,
 };
 use crate::core::time::{DayTold, UnixMillis};
+use crate::core::work::off_frame;
 use crate::systems::GameSettings;
 use crate::systems::account::{AccountId, AccountIdentity};
 use crate::systems::actor::Appearance;
@@ -552,7 +553,7 @@ impl AccountCharacters {
         let Some(body) = body else {
             return Ok(Err(SessionRefusal::Unknown));
         };
-        let loaded = load::load(&self.content, &body)?;
+        let loaded = off_frame(|off| load::load(&self.content, &body, off)).await?;
         if loaded.saved.account != *account {
             return Ok(Err(SessionRefusal::Unknown));
         }
@@ -657,35 +658,37 @@ impl AccountCharacters {
         let owner = RecordOwner(account.0.clone());
         let held = self.store.owned_rows(SavedCharacter::KIND, &owner).await?;
         let online = self.online.of(account);
-        Ok(held
-            .into_iter()
-            .filter_map(|(id, body)| {
-                let lingering = |character: &CharacterId| {
-                    online
-                        .as_ref()
-                        .filter(|online| online.character.as_ref() == Some(character))
-                        .and_then(|online| online.leaves)
-                };
-                let saved = match self.departed.of(&CharacterId(id.0)) {
-                    Some(newest) => Ok((*newest).clone()),
-                    None => load::load(&self.content, &body).map(|loaded| loaded.saved),
-                };
-                match saved {
-                    Ok(saved) => Some(self.card(&saved, lingering(&saved.id))),
-                    Err(_) => {
-                        let header: SavedHeader = serde_json::from_str(&body).ok()?;
-                        Some(CharacterCard {
-                            lingers_until: lingering(&header.id),
-                            id: header.id,
-                            name: header.character.name,
-                            place: header.place,
-                            last_played: header.saved_at,
-                            sheet: None,
-                        })
+        let cards = off_frame(|off| {
+            held.into_iter()
+                .filter_map(|(id, body)| {
+                    let lingering = |character: &CharacterId| {
+                        online
+                            .as_ref()
+                            .filter(|online| online.character.as_ref() == Some(character))
+                            .and_then(|online| online.leaves)
+                    };
+                    let saved = match self.departed.of(&CharacterId(id.0)) {
+                        Some(newest) => Ok((*newest).clone()),
+                        None => load::load(&self.content, &body, off).map(|loaded| loaded.saved),
+                    };
+                    match saved {
+                        Ok(saved) => Some(self.card(&saved, lingering(&saved.id))),
+                        Err(_) => {
+                            let header: SavedHeader = serde_json::from_str(&body).ok()?;
+                            Some(CharacterCard {
+                                lingers_until: lingering(&header.id),
+                                id: header.id,
+                                name: header.character.name,
+                                place: header.place,
+                                last_played: header.saved_at,
+                                sheet: None,
+                            })
+                        }
                     }
-                }
-            })
-            .collect())
+                })
+                .collect()
+        });
+        Ok(cards.await)
     }
 
     fn card(&self, saved: &SavedCharacter, lingers_until: Option<UnixMillis>) -> CharacterCard {

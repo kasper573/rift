@@ -201,7 +201,7 @@ pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
         check_laid(&ground, &area, &modules, &mut check);
         let again = Rechecked::of(loading, &content, id, def, &modules);
         if again.anything() {
-            check_footing(&content, id, &area, &modules, &again, &mut check);
+            check_footing(&content, id, area.whole(off), &modules, &again, &mut check);
             check_lived(&content, area.whole(off), &modules, &again, &mut check);
             check_used(&content, area.whole(off), &modules, &again, &mut check);
         }

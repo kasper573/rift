@@ -2,6 +2,7 @@
 //! at hand on a frame, whole off it.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bevy_ecs::world::World;
@@ -11,7 +12,7 @@ use super::area_def::REGION_READS;
 use super::laid_things::StoodDeck;
 use super::sky::SkyOver;
 use super::standing::{Area, LiquidLying};
-use super::stood_things::StoodPiece;
+use super::stood_things::{StoodPiece, spot};
 use super::{
     AreaClimb, ClimateRegion, PropId, PropPlacement, ReachEnd, RegionClimate, SnapSurfaces,
     WeatherRegion, rain, walk,
@@ -27,6 +28,7 @@ use crate::core::units::{
 use crate::core::work::{NoFrames, OffFrame};
 use crate::systems::build::{BuiltPiece, BuiltShape, LaidUpon};
 use crate::systems::liquid::Footing;
+use crate::systems::movement::field::WalkChunk;
 
 /// An area read a point at a time, through the door to its ground its reader took:
 /// [`Area::at_hand`] or [`Area::whole`].
@@ -35,6 +37,10 @@ pub struct AreaReads<'a> {
     area: &'a Area,
     pub heights: HeightReads<'a>,
     pub liquid: LiquidReads<'a>,
+    /// Where it is read whole, what works out here what isn't in memory.
+    pub(super) off: Option<&'a OffFrame>,
+    /// Set where a walk asked about ground nobody has worked out yet.
+    pub(super) walked_unknown: Option<&'a AtomicBool>,
 }
 
 impl Area {
@@ -45,6 +51,8 @@ impl Area {
             area: self,
             heights: self.heights.at_hand(),
             liquid: self.liquid.at_hand(),
+            off: None,
+            walked_unknown: None,
         }
     }
 
@@ -54,7 +62,25 @@ impl Area {
             area: self,
             heights: self.heights.whole(off),
             liquid: self.liquid.whole(off),
+            off: Some(off),
+            walked_unknown: None,
         }
+    }
+
+    /// What `ask` comes to, read at hand: none where a walk it asks about crosses ground nobody has
+    /// worked out where bodies walk on yet, which is noted as missed.
+    pub fn known<T>(&self, ask: impl FnOnce(AreaReads<'_>) -> T) -> Option<T> {
+        let unknown = AtomicBool::new(false);
+        let told = ask(AreaReads {
+            walked_unknown: Some(&unknown),
+            ..self.at_hand()
+        });
+        (!unknown.into_inner()).then_some(told)
+    }
+
+    /// The area read whole where `off` lets what isn't in memory be worked out, at hand otherwise.
+    pub fn read<'a>(&'a self, off: Option<&'a OffFrame>) -> AreaReads<'a> {
+        off.map_or_else(|| self.at_hand(), |off| self.whole(off))
     }
 
     /// Every piece its buildings and its laid works are built of, where it stands.
@@ -93,6 +119,7 @@ impl Area {
             || self.rain.missed_any()
             || self.warmth.missed_any()
             || !lock(&self.grown_missed).is_empty()
+            || !lock(&self.walks_missed).is_empty()
     }
 
     /// Works out what reads at hand of its ground found missing: for a thread beside the one that
@@ -106,6 +133,10 @@ impl Area {
         let grown = std::mem::take(&mut *lock(&self.grown_missed));
         for chunk in grown {
             self.grown_in(chunk, off);
+        }
+        let walked = std::mem::take(&mut *lock(&self.walks_missed));
+        for place in walked {
+            self.parts.at::<WalkChunk>(place, off);
         }
     }
 }
@@ -128,10 +159,7 @@ impl<'a> AreaReads<'a> {
     /// `area` read as `world` may read it: whole where it has no frames to hold up, at hand where
     /// it draws them. For what a server and a client both work out.
     pub fn in_world(world: &'a World, area: &'a Area) -> AreaReads<'a> {
-        match world.get_resource::<NoFrames>() {
-            Some(waits) => area.whole(waits.off()),
-            None => area.at_hand(),
-        }
+        area.read(world.get_resource::<NoFrames>().map(NoFrames::off))
     }
 
     pub fn area(self) -> &'a Area {
@@ -167,11 +195,17 @@ impl<'a> AreaReads<'a> {
         self.immersed(content, at.pos)
     }
 
+    /// Where a character lands in the area with nowhere else to go: the walkable ground nearest its
+    /// middle, within a tile of it.
+    pub fn fallback_spawn(self) -> Pos<Meters> {
+        let middle = self.area.center();
+        self.walk().nearest(middle).unwrap_or(middle)
+    }
+
     /// The storey a prop placed in the area stands on: that of the highest floor over the
     /// ground lying where it stands that its foot stands no lower than, the ground's without.
     pub fn storey_of(self, placed: &PropPlacement) -> Storey {
-        floor_under(self.area.stood_on(), self.heights, (placed.at, placed.rise))
-            .map_or(Storey::GROUND, |floor| floor.storey)
+        storey_under(&self, placed)
     }
 
     /// How high what a body stands on at `at` lies: the ground, a deck laid over it, or the
@@ -325,9 +359,7 @@ impl<'a> AreaReads<'a> {
         let StoreyPos { pos: at, storey } = at;
         self.area
             .footprints_within(Rect::new(at, Size::zero()))
-            .filter(|obstacle| {
-                inside_outline(&obstacle.outline, at) && self.storey_of(&obstacle.placed) == storey
-            })
+            .filter(|obstacle| inside_outline(&obstacle.outline, at) && obstacle.storey == storey)
             .filter_map(|obstacle| {
                 let model = obstacle.placed.prop.get(content).info(content)?;
                 let stands = self
@@ -411,6 +443,16 @@ impl<'a> AreaReads<'a> {
         let found = self.too_steep(Rect::new(cell.center(), Size::zero()));
         found.first().map(|(_, slope)| *slope)
     }
+}
+
+/// As [`AreaReads::storey_of`], over the ground of `upon`.
+pub(super) fn storey_under(upon: &impl LaidUpon, placed: &PropPlacement) -> Storey {
+    let stood = upon.stood(placed.at);
+    if stood.floors_within(spot(placed.at)).next().is_none() {
+        return Storey::GROUND;
+    }
+    floor_under(stood, upon.heights(placed.at), (placed.at, placed.rise))
+        .map_or(Storey::GROUND, |floor| floor.storey)
 }
 
 /// The part of a building what lies `over` the ground at `at` is in: the storey of the floor

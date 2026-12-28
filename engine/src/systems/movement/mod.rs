@@ -704,7 +704,7 @@ pub fn afoot(world: &World, entity: Entity) -> bool {
 /// Where the actor goes as it stands: over the storey of its area it is on, or through its air
 /// for a flyer, kept out of the safe zones when it is wild. A rider goes where what they ride
 /// goes: over the storey they are on, through the air, or on the liquid deep enough to float it.
-pub fn walk_of<'a>(content: &'a Content, world: &World, entity: Entity) -> Option<AreaWalk<'a>> {
+pub fn walk_of<'a>(content: &'a Content, world: &'a World, entity: Entity) -> Option<AreaWalk<'a>> {
     walk_on(content, world, entity, storey(world, entity))
 }
 
@@ -712,7 +712,7 @@ pub fn walk_of<'a>(content: &'a Content, world: &World, entity: Entity) -> Optio
 /// stands on.
 pub fn walk_on<'a>(
     content: &'a Content,
-    world: &World,
+    world: &'a World,
     entity: Entity,
     storey: Storey,
 ) -> Option<AreaWalk<'a>> {
@@ -720,24 +720,23 @@ pub fn walk_on<'a>(
 }
 
 /// How an actor finds its way about its area, under the sky of its world.
-#[derive(Clone, Copy)]
-pub(super) enum Wayfinder<'a, 'w> {
+pub(super) enum Wayfinder<'a> {
     /// On foot, or on a mount that goes over the ground: over the storeys and by the climbs
     /// between them.
-    Afoot { area: &'a Area, goer: Goer<'w> },
+    Afoot { on: AreaReads<'a>, goer: Goer<'a> },
     /// Through the air or on the liquid: over the one field of what carries it.
     Borne(AreaWalk<'a>),
 }
 
-impl<'a, 'w> Wayfinder<'a, 'w> {
+impl<'a> Wayfinder<'a> {
     pub(super) fn of(
         content: &'a Content,
-        world: &'w World,
+        world: &'a World,
         entity: Entity,
-    ) -> Option<Wayfinder<'a, 'w>> {
-        let area = area::of_in(content, world, entity)?;
+    ) -> Option<Wayfinder<'a>> {
+        let on = AreaReads::in_world(world, area::of_in(content, world, entity)?);
         let afoot = |wild: bool, climbs: bool| Wayfinder::Afoot {
-            area,
+            on,
             goer: Goer {
                 wild,
                 climbs,
@@ -747,10 +746,10 @@ impl<'a, 'w> Wayfinder<'a, 'w> {
         Some(match mount::travels(content, world, entity) {
             // No mount goes up a climb that is climbed.
             Some(Travels::Riding) => afoot(false, false),
-            Some(Travels::Flying(_)) => Wayfinder::Borne(area.walk_for(false, true)),
-            Some(Travels::Floating { draught }) => Wayfinder::Borne(area.afloat(draught)?),
+            Some(Travels::Flying(_)) => Wayfinder::Borne(on.walk_for(false, true)),
+            Some(Travels::Floating { draught }) => Wayfinder::Borne(on.afloat(draught)),
             None if airborne(world, entity) => {
-                Wayfinder::Borne(area.walk_for(area::wild(world, entity), true))
+                Wayfinder::Borne(on.walk_for(area::wild(world, entity), true))
             }
             None => afoot(area::wild(world, entity), climbs(content, world, entity)),
         })
@@ -758,17 +757,17 @@ impl<'a, 'w> Wayfinder<'a, 'w> {
 
     /// The field the actor goes over on `storey`.
     pub(super) fn field(&self, storey: Storey) -> AreaWalk<'a> {
-        match *self {
-            Wayfinder::Afoot { area, goer } => area.walk_on(storey, goer.wild),
-            Wayfinder::Borne(field) => field,
+        match self {
+            Wayfinder::Afoot { on, goer } => on.walk_on(storey, goer.wild),
+            Wayfinder::Borne(field) => field.clone(),
         }
     }
 
     /// The area whose climbs the actor goes by, and the actor as its ways know it: none for
     /// one that takes none.
-    pub(super) fn climbed(&self) -> Option<(&'a Area, Goer<'w>)> {
+    pub(super) fn climbed(&self) -> Option<(&'a Area, Goer<'a>)> {
         match *self {
-            Wayfinder::Afoot { area, goer } => Some((area, goer)),
+            Wayfinder::Afoot { on, goer } => Some((on.area(), goer)),
             Wayfinder::Borne(_) => None,
         }
     }
@@ -776,8 +775,8 @@ impl<'a, 'w> Wayfinder<'a, 'w> {
     /// A walk from `from` to `to`. What the air or the liquid carries knows no storey but the
     /// ground's.
     pub(super) fn way(&self, from: StoreyPos, to: StoreyPos) -> Option<FoundWay> {
-        match *self {
-            Wayfinder::Afoot { area, goer } => area.way(goer, from, to),
+        match self {
+            Wayfinder::Afoot { on, goer } => on.way(*goer, from, to),
             Wayfinder::Borne(field) => Some(FoundWay {
                 corners: to
                     .storey

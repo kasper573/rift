@@ -367,7 +367,7 @@ pub fn worked_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
             if !rect.contains(grown.placed.at) {
                 continue;
             }
-            let terrain = area.stands().grown()[grown.stand].slot;
+            let terrain = grown.stand.slot;
             found.push(Worked {
                 laid: LaidAutomatic::prop(grown.placed.clone()),
                 by: WorkedBy::Ground(terrain),

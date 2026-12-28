@@ -905,7 +905,8 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
             "nobody ends up past a wall no open door leads through: at {stands:?} with {told}"
         );
         assert!(
-            area.walk().walkable(hall) && area.walk().walkable(store),
+            area.whole(testkit::off()).walk().walkable(hall)
+                && area.whole(testkit::off()).walk().walkable(store),
             "the rooms themselves are stood in"
         );
     }

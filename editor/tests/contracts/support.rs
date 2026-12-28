@@ -446,6 +446,7 @@ pub fn lay_on(
         }
         laid.then_some(())
     });
+    editor.finish_busy();
     // What is poured is held by the view until the flood has spread.
     step(editor) != before || editor.views.area.view(&view).laying()
 }

@@ -40,7 +40,7 @@ use crate::systems::actor::rigging;
 use crate::systems::actor::skeleton::{Hand, PlayName};
 use crate::systems::actor::{Appearance, Hitbox, playing};
 use crate::systems::area::Place;
-use crate::systems::area::{self, AreaId, AreaTag, AreaWalk};
+use crate::systems::area::{self, AreaId, AreaReads, AreaTag, AreaWalk};
 use crate::systems::history::HistoryTopic;
 use crate::systems::messages::{self, messages};
 use crate::systems::movement;
@@ -286,28 +286,32 @@ pub fn draughts(content: &Content) -> Vec<Meters> {
     draughts
 }
 
-/// Where a mount that travels as `travels` goes in `area`: none in an area that bars its kind.
-pub fn walk_in(content: &Content, area: AreaId, travels: Travels) -> Option<AreaWalk<'_>> {
-    walk_on(content, area, travels, Storey::GROUND)
+/// Where a mount that travels as `travels` goes in `area`, read as `on`: none in an area that bars
+/// its kind.
+pub fn walk_in<'a>(
+    content: &Content,
+    (area, on): (AreaId, AreaReads<'a>),
+    travels: Travels,
+) -> Option<AreaWalk<'a>> {
+    walk_on(content, (area, on), travels, Storey::GROUND)
 }
 
 /// Where a mount that travels as `travels` goes on `storey` of `area`: one that goes over the
 /// ground over that storey's floors, and one the air or the liquid carries on the ground's
 /// storey alone.
-fn walk_on(
+fn walk_on<'a>(
     content: &Content,
-    area: AreaId,
+    (area, on): (AreaId, AreaReads<'a>),
     travels: Travels,
     storey: Storey,
-) -> Option<AreaWalk<'_>> {
+) -> Option<AreaWalk<'a>> {
     if !welcome_in(content, area, travels) {
         return None;
     }
-    let area = area::load(content, area);
     match travels {
-        Travels::Riding => Some(area.walk_on(storey, false)),
-        Travels::Flying(_) if storey.is_ground() => Some(area.walk_for(false, true)),
-        Travels::Floating { draught } if storey.is_ground() => area.afloat(draught),
+        Travels::Riding => Some(on.walk_on(storey, false)),
+        Travels::Flying(_) if storey.is_ground() => Some(on.walk_for(false, true)),
+        Travels::Floating { draught } if storey.is_ground() => Some(on.afloat(draught)),
         Travels::Flying(_) | Travels::Floating { .. } => None,
     }
 }
@@ -373,9 +377,9 @@ pub fn uncallable(world: &World, user: Entity, mount: BodyId, aim: SkillAim) -> 
         Travels::Riding | Travels::Flying(_) => None,
         Travels::Floating { draught } => {
             let floats = match aim {
-                SkillAim::Point(spot) => area::load(content, tag.area)
+                SkillAim::Point(spot) => AreaReads::in_world(world, area::load(content, tag.area))
                     .afloat(draught)
-                    .is_some_and(|liquid| liquid.walkable(spot.pos)),
+                    .walkable(spot.pos),
                 SkillAim::Actor(_) | SkillAim::None => false,
             };
             (!floats).then(|| words.no_liquid_in_reach().into())
@@ -447,7 +451,7 @@ pub fn landing(
     };
     let storey = movement::storey(world, rider);
     let area = area::load(content, tag.area);
-    let ground = area.walk_on(storey, false);
+    let ground = AreaReads::in_world(world, area).walk_on(storey, false);
     let toward = at.unwrap_or(from);
     if at.is_some_and(|at| !ground.walkable(at)) || ground.nearest(toward).is_none() {
         return Err(refusal());
@@ -465,8 +469,9 @@ pub fn landing(
 /// Whether a rider of a mount that travels as `travels` stays on it arriving at `place`: the
 /// area and the building the spot lies in must allow its kind, and the spot must be one it
 /// travels over. Every warp asks this.
-pub fn carried_to(content: &Content, place: Place, travels: Travels) -> bool {
-    welcome_at(content, place, travels) && rides_at(content, place, travels)
+pub fn carried_to(world: &World, place: Place, travels: Travels) -> bool {
+    let content = world.resource::<Content>();
+    welcome_at(content, place, travels) && rides_at(world, place, travels)
 }
 
 /// What a rider takes through a warp into another world, to ride on once they arrive.
@@ -491,7 +496,7 @@ pub fn arrive(world: &mut World, rider: Entity, ride: CrossingRide) {
         return;
     };
     let travels = ridden(&content, ride.mount).travels;
-    if carried_to(&content, place, travels) {
+    if carried_to(world, place, travels) {
         seat(world, rider, Riding { mount: ride.mount });
     } else {
         movement::hop_beside(world, rider, StoreyPos::new(place.at, place.storey));
@@ -527,7 +532,7 @@ pub fn put_down(world: &mut World, rider: Entity, at: StoreyPos) {
     };
     let place = Place::on(tag.area, at);
     let content = world.resource::<Content>().clone();
-    if !carried_to(&content, place, ridden(&content, riding.mount).travels) {
+    if !carried_to(world, place, ridden(&content, riding.mount).travels) {
         unseat(world, rider);
         tell_on_foot(world, rider, riding.mount, place);
     }
@@ -540,7 +545,10 @@ pub fn over_ground(world: &World, rider: Entity) -> bool {
         movement::position(world, rider),
         world.get::<AreaTag>(rider),
     ) {
-        (Some(at), Some(tag)) => area::load(content, tag.area).walk().walkable(at),
+        (Some(at), Some(tag)) => {
+            let area = area::load(content, tag.area);
+            AreaReads::in_world(world, area).walk().walkable(at)
+        }
         _ => false,
     }
 }
@@ -649,8 +657,11 @@ pub fn check_all(loading: &mut Loading) {
 }
 
 /// Whether a mount that travels as `travels` may be ridden at `at` in `area`.
-fn rides_at(content: &Content, place: Place, travels: Travels) -> bool {
-    walk_on(content, place.area, travels, place.storey).is_some_and(|walk| walk.walkable(place.at))
+fn rides_at(world: &World, place: Place, travels: Travels) -> bool {
+    let content = world.resource::<Content>();
+    let on = AreaReads::in_world(world, area::load(content, place.area));
+    walk_on(content, (place.area, on), travels, place.storey)
+        .is_some_and(|walk| walk.walkable(place.at))
 }
 
 /// Whether `area` lets in mounts that travel as `travels`.

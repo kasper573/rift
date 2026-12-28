@@ -27,7 +27,7 @@ use super::copy_card::{self, NamedPart};
 use super::kinds::{Armed, Drag, Kind};
 use super::nodes::{self, SceneModule};
 use super::pour::Pour;
-use super::warps::{WarpCard, WarpPlan};
+use super::warps::{WarpCard, WarpLooks, WarpPlan};
 use super::{AreaFrame, AreaSnapshot, enclose, lay, shapes};
 use crate::app::Editor;
 use crate::doc::SceneDoc;
@@ -826,6 +826,21 @@ pub fn apply(
     label: &str,
     folder: &str,
 ) -> bool {
+    let looks = changes.iter().find_map(|change| match change {
+        DrawnChange::Warp(plan) => plan.looks(editor, bundle).transpose(),
+        _ => None,
+    });
+    match looks {
+        Some(Ok(looks)) => {
+            apply_landed(editor, (bundle, label, folder), changes, looks);
+            return true;
+        }
+        Some(Err(why)) => {
+            editor.warn(why);
+            return false;
+        }
+        None => {}
+    }
     let Some(reader) = editor.reader() else {
         return false;
     };
@@ -916,6 +931,34 @@ pub fn apply(
         }
     }
     editor.apply(edit)
+}
+
+/// As [`apply`], once where the warp among `changes` comes out is looked for.
+fn apply_landed(
+    editor: &mut Editor,
+    (bundle, label, folder): (&str, &str, &str),
+    changes: Vec<DrawnChange>,
+    looks: WarpLooks,
+) {
+    let [bundle, label, folder] = [bundle, label, folder].map(str::to_owned);
+    editor.run_busy(
+        "Laying the warp",
+        move |_, off| -> Result<Vec<DrawnChange>, String> {
+            let mut looks = Some(looks);
+            let landed = changes.into_iter().map(|change| match change {
+                DrawnChange::Warp(plan) => match looks.take() {
+                    Some(looks) => Ok(DrawnChange::Warp(Box::new(plan.landing(looks, off)?))),
+                    None => Ok(DrawnChange::Warp(plan)),
+                },
+                change => Ok(change),
+            });
+            landed.collect()
+        },
+        move |editor, changes| match changes {
+            Ok(changes) => _ = apply(editor, &bundle, changes, &label, &folder),
+            Err(why) => editor.warn(why),
+        },
+    );
 }
 
 /// The gesture in hand, or the next one from under the pointer, of the card held in a view.

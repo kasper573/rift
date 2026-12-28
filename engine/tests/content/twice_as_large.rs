@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use engine::core::aged::AgedHold;
 use engine::core::content::bundle::Bundle;
 use engine::core::content::{
     Content, ContentFile, ContentScope, FolderReader, MemoryFolder, RULES_FILE, SETTINGS_FILE,
@@ -31,8 +32,8 @@ use testkit::{
 use crate::following::{Edit, KNOWN_SEED, edits_of, is_of, is_part, loaded, stem};
 
 /// How many times over the areas told apart, each from the next, hold what stands in the game's. The
-/// first two hold it on one tile of the ground and the third on more, so between those two an edit costs
-/// what stands on its tile only where it is of the whole tile.
+/// first two hold it on one tile of the same ground, so between those an edit costs what stands on its
+/// tile only where it is of the whole tile, and the third on more of a ground as much larger.
 const TIMES: [u32; 3] = [2, 4, 8];
 
 /// How many edits are made one upon another in each chain.
@@ -217,6 +218,13 @@ impl Worked {
         Worked { files, content }
     }
 
+    /// Holds where bodies walk all over the yard at hand, as whoever has walked it does.
+    fn walked(&self) -> Option<AgedHold> {
+        let yard = self.content.by_path::<AreaDef>(&path("area", YARD))?;
+        let stands = area::loaded(&self.content, yard)?;
+        Some(stands.hold_ground(yard.get(&self.content).size.bounds(), testkit::off()))
+    }
+
     /// The game after `edit`, in the first way that leaves it whole: none where no way does.
     fn edited(&self, edit: &Edit) -> Option<Edited> {
         let ways = edit.ways(&self.files).into_iter().enumerate();
@@ -226,6 +234,7 @@ impl Worked {
             (!load.stands_in()).then_some((way, load, files))
         });
         let (way, load, files) = whole.next()?;
+        let _walked = self.walked();
         let (content, cost) = followed(&self.content, &self.files, &files);
         let differs = held_otherwise(&load, &content);
         assert!(differs.is_empty(), "{edit:?}: {differs:#?}");
@@ -269,10 +278,13 @@ fn grown_in(
         else {
             continue;
         };
+        // A terrain that ways lay goes by its place after those the area lists, in the order they are laid,
+        // so once one before it comes or goes it is painted by another number wherever it lies.
+        let named_anew = numbers_moved(&stand[1].content, &many.now.content);
         // Every climb of an area is laid for the bodies that go up it.
         let bodies = |content: &Content| Bodies::of(content).map(|bodies| bodies.radius);
         let otherwise_bodied = bodies(&stand[0].content) != bodies(&few.now.content);
-        if few.way == many.way && !otherwise_bodied {
+        if few.way == many.way && !named_anew && !otherwise_bodied {
             grown.extend(more_in(&many.cost, &few.cost).map(|(kind, few, many)| {
                 let cost = |work: KindWork| {
                     let KindWork {
@@ -297,6 +309,20 @@ fn grown_in(
 fn is_laid_in_yard(file: &str) -> bool {
     let yard = path("area", YARD);
     is_of(&yard, file) && *file != fields_file(&yard)
+}
+
+/// Whether a terrain of the yard's goes by another number in `now` than it did.
+fn numbers_moved(was: &Content, now: &Content) -> bool {
+    let numbered = |content: &Content| -> BTreeMap<String, usize> {
+        let yard = content.by_path::<AreaDef>(&path("area", YARD));
+        let stands = yard.and_then(|yard| area::loaded(content, yard));
+        let terrains = stands.iter().flat_map(|stands| &stands.terrains);
+        let paths = terrains.map(|terrain| terrain.path(content).to_owned());
+        paths.zip(0..).collect()
+    };
+    let (was, now) = (numbered(was), numbered(now));
+    was.iter()
+        .any(|(terrain, number)| now.get(terrain).is_some_and(|now| now != number))
 }
 
 /// `content`, made of the files `was`, brought to `now` with every area of it standing so, and what that
@@ -333,8 +359,9 @@ fn of_yard(content: &Content, was: &Content) -> AreaWork {
 /// `game` with its area each of [`TIMES`] as wide, and each node of its scene standing in every part of it,
 /// or in the first or the first two where no more can. Those beyond the first rest on things of their own,
 /// alike but called otherwise: so however many stand they are of as many kinds, and an edit of a thing
-/// touches as much. Those the second of the areas has no room for stand well clear of the ground it holds:
-/// an edit at its edge reaches a little past it, where only a larger one has any ground.
+/// touches as much. The first two are as wide as each other and run on past their last part, and those they
+/// have no room for stand clear of all of it: an edit of a tile reaches all over it and a little past it,
+/// which each of the areas holds.
 fn standing(game: &MemoryFolder) -> [MemoryFolder; 3] {
     let content = loaded(game, None).expect("the game loads");
     let yard = path("area", YARD);
@@ -362,7 +389,7 @@ fn standing(game: &MemoryFolder) -> [MemoryFolder; 3] {
     let wide = |times: u32, stands: &dyn Fn(usize, u32) -> bool| {
         let mut large = with.clone();
         edit(&mut large, &fields_file(&yard), |fields| {
-            fields["size"]["width"] = json!(across * (part_of(times - 1) + 1));
+            fields["size"]["width"] = json!(across * part_of(times.max(TIMES[1])));
         });
         edit(&mut large, &scene_file(&yard), |scene| {
             let scene = scene.as_array_mut().expect("nodes");

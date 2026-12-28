@@ -894,7 +894,7 @@ fn a_character_asked_for_inside_a_copy_is_carried_to_its_way_out() {
 
     let standing = StandingCharacter::of(&host.sim(1).world, ClientId(1)).expect("a character");
     let carried = standing
-        .carried(&GameNames::of(&content), &content)
+        .carried(&GameNames::of(&content), &content, testkit::off())
         .expect("carried over");
 
     assert_eq!(carried.inside.as_deref(), Some("vault"));
@@ -903,7 +903,9 @@ fn a_character_asked_for_inside_a_copy_is_carried_to_its_way_out() {
         start: None,
     };
     assert_eq!(
-        request.staged(&content).map(|join_as| join_as.start),
+        request
+            .staged(&content, testkit::off())
+            .map(|join_as| join_as.start),
         Ok(way_out)
     );
 }

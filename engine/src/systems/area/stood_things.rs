@@ -647,6 +647,21 @@ impl ScenePart<AreaModules> for CutSource {
     }
 }
 
+fn taking(
+    upon: &AskedGround,
+    placed: &PropPlacement,
+    outlines: Vec<Vec<Pos<Meters>>>,
+) -> impl Iterator<Item = TakenGround> {
+    let storey = reads::storey_under(upon, placed);
+    outlines.into_iter().map(move |outline| {
+        TakenGround(Obstacle {
+            outline,
+            placed: placed.clone(),
+            storey,
+        })
+    })
+}
+
 /// Ground a prop takes up, which no other thing stands on: a part of its footprint, less what the
 /// gates set into it open through it.
 #[derive(PartialEq)]
@@ -655,6 +670,7 @@ pub(super) struct TakenGround(pub Obstacle);
 impl ScenePart<AreaModules> for TakenGround {
     fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<TakenGround> {
         let (sources, cuts) = (asking.own::<PropSource>(), asking.own::<CutSource>());
+        let upon = AskedGround::of(asking);
         let mut taken = Vec::new();
         for (source, placed) in own_props(asking) {
             if source.is_some_and(|nth| !sources[nth].takes_ground) {
@@ -667,22 +683,12 @@ impl ScenePart<AreaModules> for TakenGround {
                 Some(cut) => cut.carved.opened(outlines),
                 None => outlines,
             };
-            taken.extend(outlines.into_iter().map(|outline| {
-                TakenGround(Obstacle {
-                    outline,
-                    placed: placed.clone(),
-                })
-            }));
+            taken.extend(taking(&upon, placed, outlines));
         }
         for StrewnProp(placed) in asking.own::<StrewnProp>() {
             let footprint = &placed.prop.get(asking.content()).footprint;
             let outlines = footprint.outlines(placed.at, placed.yaw, placed.scale);
-            taken.extend(outlines.into_iter().map(|outline| {
-                TakenGround(Obstacle {
-                    outline,
-                    placed: placed.clone(),
-                })
-            }));
+            taken.extend(taking(&upon, placed, outlines));
         }
         taken
     }

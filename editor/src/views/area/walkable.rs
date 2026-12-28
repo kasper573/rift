@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{CellPos, Degrees, GroundCell, Meters};
-use engine::systems::area::{Area, AreaClimb, WalkReach};
+use engine::systems::area::{Area, AreaClimb, AreaReads, WalkReach};
 use engine::systems::movement::field::{CELL, WalkChunkAt};
 
 use super::camera::AreaCanvas;
@@ -58,7 +58,7 @@ struct Joined {
 
 impl WalkOutlines {
     /// The outlines over the ground `canvas` shows closely: each chunk's traced anew where the
-    /// area was loaded again since, as many as a frame allows, and those it no longer shows let
+    /// area was loaded again since, as many as a frame allows and as is at hand, and those it no longer shows let
     /// go; and the ground climbs join over them, found anew whenever the chunks shown or the
     /// area change.
     pub fn shown(&mut self, canvas: &AreaCanvas) -> ShownWalk {
@@ -73,15 +73,19 @@ impl WalkOutlines {
             Some(joined) if joined.load == self.load && joined.chunks == shown => {
                 joined.squares.clone()
             }
-            _ => {
-                let squares: Arc<[Rect<Meters>]> = climbs_join(area, &shown).into();
-                self.joined = Some(Joined {
-                    load: self.load,
-                    chunks: shown.clone(),
-                    squares: squares.clone(),
-                });
-                squares
-            }
+            before => match area.known(|on| climbs_join(on, &shown)) {
+                Some(squares) => {
+                    let squares: Arc<[Rect<Meters>]> = squares.into();
+                    self.joined = Some(Joined {
+                        load: self.load,
+                        chunks: shown.clone(),
+                        squares: squares.clone(),
+                    });
+                    squares
+                }
+                None => (before.as_ref())
+                    .map_or_else(|| Arc::new([]) as Arc<[_]>, |before| before.squares.clone()),
+            },
         };
         let mut budget = TRACED_PER_FRAME;
         let mut outlines = Vec::with_capacity(shown.len());
@@ -97,7 +101,11 @@ impl WalkOutlines {
                 continue;
             }
             budget -= 1;
-            let outline = Arc::new(trace_chunk(area, at));
+            let Some(traced) = area.known(|on| trace_chunk(on, at)) else {
+                outlines.extend(kept.map(|(_, outline)| outline.clone()));
+                continue;
+            };
+            let outline = Arc::new(traced);
             self.traced.insert(at, (self.load, outline.clone()));
             outlines.push(outline);
         }
@@ -127,14 +135,14 @@ fn shown_chunks(canvas: &AreaCanvas) -> Vec<WalkChunkAt> {
         .collect()
 }
 
-fn trace_chunk(area: &Area, at: WalkChunkAt) -> WalkTrace {
-    let clear = area.walk().clear_points(at);
+fn trace_chunk(on: AreaReads<'_>, at: WalkChunkAt) -> WalkTrace {
+    let clear = on.walk().clear_points(at);
     let side = WalkChunkAt::POINTS as u32 + 1;
     let first = at.rect().origin;
     let outline = contours::outline(side, &|x, y| clear[(y * side + x) as usize], &|x, y| {
         first + Offset::new(x * CELL.0, y * CELL.0)
     });
-    let mut steep = area.at_hand().too_steep(at.rect());
+    let mut steep = on.too_steep(at.rect());
     // A cell on the edge between two chunks is told by the one that holds its middle.
     steep.retain(|(cell, _)| WalkChunkAt::holding(cell.center()) == at);
     WalkTrace { outline, steep }
@@ -143,7 +151,7 @@ fn trace_chunk(area: &Area, at: WalkChunkAt) -> WalkTrace {
 /// The squares of ground within `chunks` that a climb makes one: the stretches round both its
 /// ends where it joins two of the ground no walk leads between, as rectangles of whole lattice
 /// squares no wider nor taller than [`TINT_BLOCK`] of them.
-fn climbs_join(area: &Area, chunks: &[WalkChunkAt]) -> Vec<Rect<Meters>> {
+fn climbs_join(on: AreaReads<'_>, chunks: &[WalkChunkAt]) -> Vec<Rect<Meters>> {
     let Some(window) = chunks
         .iter()
         .map(|at| at.rect())
@@ -151,8 +159,9 @@ fn climbs_join(area: &Area, chunks: &[WalkChunkAt]) -> Vec<Rect<Meters>> {
     else {
         return Vec::new();
     };
-    let walk = area.walk();
-    let reaches: Vec<WalkReach> = area
+    let walk = on.walk();
+    let reaches: Vec<WalkReach> = on
+        .area()
         .parts
         .near::<AreaClimb>(window)
         .into_iter()

@@ -384,6 +384,13 @@ pub struct OffFrame(pub(super) ());
 #[derive(Resource)]
 pub struct NoFrames(OffFrame);
 
+/// To go on working out while what the world plays changes the world.
+impl Clone for NoFrames {
+    fn clone(&self) -> NoFrames {
+        NoFrames::default()
+    }
+}
+
 impl NoFrames {
     pub fn off(&self) -> &OffFrame {
         &self.0

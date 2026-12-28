@@ -304,7 +304,7 @@ impl Tile {
             row,
             lies: wait_for(|off| Lies::of(content, area.whole(off), rect)),
             grows: wait_for(|off| grown_on(content, (area, off), rect)),
-            walks: walks_on(area, rect, draughts),
+            walks: wait_for(|off| walks_on(area.whole(off), rect, draughts)),
         }
     }
 }
@@ -492,23 +492,24 @@ fn grown_on(content: &Content, (area, off): (&Area, &OffFrame), rect: Rect<Meter
 
 /// Where bodies stand on `rect`, for each way they go about: those who keep out of safe ground
 /// only where they stand elsewhere than everyone else for it.
-fn walks_on(area: &Area, rect: Rect<Meters>, draughts: &[Meters]) -> Vec<Walk> {
-    let mut walks = vec![Walk::of(Goes::Afoot, area.walk_for(false, false), rect)];
-    walks.push(Walk::of(Goes::Flying, area.walk_for(false, true), rect));
+fn walks_on(on: AreaReads, rect: Rect<Meters>, draughts: &[Meters]) -> Vec<Walk> {
+    let area = on.area();
+    let mut walks = vec![Walk::of(Goes::Afoot, on.walk_for(false, false), rect)];
+    walks.push(Walk::of(Goes::Flying, on.walk_for(false, true), rect));
     let mut safe = area.safe_grounds(rect);
     if safe.any(|safe| safe.bounds.intersects(&rect)) {
-        walks.push(Walk::of(Goes::Wild, area.walk_for(true, false), rect));
-        walks.push(Walk::of(Goes::WildFlying, area.walk_for(true, true), rect));
+        walks.push(Walk::of(Goes::Wild, on.walk_for(true, false), rect));
+        walks.push(Walk::of(Goes::WildFlying, on.walk_for(true, true), rect));
     }
     for storey in (1..raised(area, rect)).map(Storey) {
         walks.push(Walk::of(
             Goes::Upstairs(storey),
-            area.walk_on(storey, false),
+            on.walk_on(storey, false),
             rect,
         ));
     }
     walks.extend(draughts.iter().filter_map(|&draught| {
-        let walk = Walk::of(Goes::Afloat(draught), area.afloat(draught)?, rect);
+        let walk = Walk::of(Goes::Afloat(draught), on.afloat(draught), rect);
         (walk.spots > 0).then_some(walk)
     }));
     walks

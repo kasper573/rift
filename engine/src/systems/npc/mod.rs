@@ -527,7 +527,7 @@ pub fn settle(
     pack: Pack,
 ) -> Entity {
     let lives = resident.stands();
-    let field = area.walk_on(lives.storey, false);
+    let field = AreaReads::in_world(world, area).walk_on(lives.storey, false);
     let at = movement::place_beside(world, area_id, &field, lives);
     let at = StoreyPos::new(at, lives.storey);
     let entity = spawn(world, resident.npc, at, area_id, Some(pack));

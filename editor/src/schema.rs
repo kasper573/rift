@@ -11,10 +11,11 @@ use engine::core::content::{
 };
 use engine::core::math::Pos;
 use engine::core::script::ComesTo;
-use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::core::units::Meters;
+use engine::core::work::{Work, WorkKind, WorkStep, wait_for};
 use engine::systems::area::Place;
 use engine::systems::area::character_select;
-use engine::systems::area::{self, AreaDef, AreaModule};
+use engine::systems::area::{self, Area, AreaDef, AreaModule, AreaWalk};
 use engine::systems::registry;
 use imbl::OrdSet;
 use schemars::JsonSchema;
@@ -1078,7 +1079,7 @@ impl<'a> Nearby<'a> {
                 content.by_path::<AreaDef>(&nearest)
             })?;
         let corner = Pos::new(0.0, 0.0);
-        let at = area::loaded(content, area)?.walk().nearest(corner)?;
+        let at = stood_now(area::loaded(content, area)?, |walk| walk.nearest(corner))?;
         let place = Place::ground(area, at);
         with_content(ContentScope::of(content), || serde_json::to_value(place))
             .0
@@ -1093,9 +1094,8 @@ impl<'a> Nearby<'a> {
         let mut place: Place = with_content(scope(), || serde_json::from_value(place.clone()))
             .0
             .ok()?;
-        place.at = area::loaded(content, place.area)?
-            .walk()
-            .nearest(place.at)?;
+        let area = area::loaded(content, place.area)?;
+        place.at = stood_now(area, |walk| walk.nearest(place.at))?;
         with_content(scope(), || serde_json::to_value(place)).0.ok()
     }
 
@@ -1163,6 +1163,15 @@ impl<'a> Nearby<'a> {
             folder = parent_of(folder);
         }
     }
+}
+
+/// Where a body stands in `area` that `find` finds, worked out as the form that was just pressed
+/// asks: it writes the place on the frame of the press.
+pub fn stood_now(
+    area: &Area,
+    find: impl FnOnce(&AreaWalk) -> Option<Pos<Meters>>,
+) -> Option<Pos<Meters>> {
+    wait_for(|off| find(&area.whole(off).walk()))
 }
 
 /// A fresh value of `schema`: its default, else its example, where leaving it out stands for

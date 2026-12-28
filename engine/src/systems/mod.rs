@@ -1250,14 +1250,14 @@ impl SettingsFile for GameSettings {
     }
 }
 
-fn check_settings(loading: &mut Loading) {
+fn check_settings(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
     let settings = content.built::<GameSettings>();
     area_instance::check_all(loading, &content, settings);
     item::deliver::check(loading, &content, settings);
     market::check(loading, &content, settings);
     if loading.thorough() {
-        check_reach(loading, &content, settings.start);
+        check_reach(loading, &content, settings.start, off);
     }
 }
 
@@ -1405,8 +1405,8 @@ fn check_look(check: &mut RowCheck, look: &Look) {
 
 /// Whether the initial spawn stands on ground, and everything placed in an area stands where the
 /// spawn or a warp into it reaches.
-fn check_reach(loading: &mut Loading, content: &Content, spawn: area::Place) {
-    if let Err(problem) = area::check_place(content, spawn) {
+fn check_reach(loading: &mut Loading, content: &Content, spawn: area::Place, off: &OffFrame) {
+    if let Err(problem) = area::check_place(content, spawn, Some(off)) {
         loading.json_error(
             SETTINGS_FILE,
             "/start",
@@ -1414,7 +1414,7 @@ fn check_reach(loading: &mut Loading, content: &Content, spawn: area::Place) {
                 .near(problem.nearest),
         );
     }
-    for (site, problem) in area::check_islands(content, spawn) {
+    for (site, problem) in area::check_islands(content, spawn, off) {
         match site {
             area::IslandSite::Scene(file, pointer) => loading.json_error(&file, &pointer, problem),
             area::IslandSite::Spawn => loading.json_error(SETTINGS_FILE, "/start", problem),

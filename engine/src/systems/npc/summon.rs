@@ -15,6 +15,7 @@ use crate::core::script::{Fill, VariableType};
 use crate::core::text::LineText;
 use crate::core::units::Meters;
 use crate::core::units::StoreyPos;
+use crate::core::work::NoFrames;
 use crate::systems::WorldArea;
 use crate::systems::aim as effects;
 use crate::systems::area::object::NamesPlace;
@@ -255,7 +256,8 @@ fn summon_around(
     let region = area::load(&content, area);
     let pack = super::next_pack(world);
     let mut spawned = Vec::with_capacity(count as usize);
-    let field = region.walk_on(at.storey, false);
+    let waits = world.resource::<NoFrames>().clone();
+    let field = region.whole(waits.off()).walk_on(at.storey, false);
     for index in 0..count {
         let near = StoreyPos::new(ring(&field, at.pos, spread, index, count), at.storey);
         let spot = StoreyPos::new(movement::place_beside(world, area, &field, near), at.storey);

@@ -35,6 +35,7 @@ use crate::core::time::{
 };
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey};
+use crate::core::work::NoFrames;
 use crate::systems::account::{AccountId, AccountIdentity};
 use crate::systems::actor::{Action, Actor, Appearance, BodyDef, LookRow, Name, Pose};
 use crate::systems::area::Place;
@@ -701,11 +702,13 @@ fn spawn_position(
     area: &area::Area,
 ) -> Pos<Meters> {
     let spawn = world.resource::<GameSettings>().start;
-    let fallback = || area.fallback_spawn();
+    let waits = world.resource::<NoFrames>().clone();
+    let on = area.whole(waits.off());
+    let fallback = || on.fallback_spawn();
     match policy {
         SpawnPolicy::Map if spawn.area == zone => spawn.at,
         SpawnPolicy::Map => fallback(),
-        SpawnPolicy::Dist => area
+        SpawnPolicy::Dist => on
             .walk()
             .random_point(&mut world.resource_mut::<Rng>(), |_| true)
             .unwrap_or_else(fallback),

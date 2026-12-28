@@ -7,6 +7,7 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use bevy::platform::collections::HashMap;
 
@@ -530,24 +531,28 @@ impl<'a> Crowds<'a> {
     /// How many props a square metre the stand of `grown` grows that show at least as large as it:
     /// what [`ShownProp::crowd`] rounds up.
     fn crowd_in_stand(&self, grown: &GrownProp) -> f64 {
-        let stand = &self.area.stands().grown()[grown.stand];
+        let stands = self.area.stands();
+        let index = stands.index_of(grown.stand);
+        let stand = &stands.grown()[index];
         let extent = self.extent_of(grown.placed.prop);
         let shows = shown_as(&grown.placed, grown.share, extent);
         let grows_to = |share: f64| f64::from(stand.grows_to(share));
-        let shown = grown_shown(&self.stood[grown.stand], shows, grows_to);
+        let shown = grown_shown(&self.stood[index], shows, grows_to);
         f64::from(stand.stand.per_square_meter) * shown
     }
 
     /// A prop a stand grows, which draws the share of its site.
     pub fn grown(&self, grown: GrownProp) -> ShownProp {
-        let stand = &self.area.stands().grown()[grown.stand];
+        let stands = self.area.stands();
+        let index = stands.index_of(grown.stand);
+        let stand = &stands.grown()[index];
         let shows = shown_as(
             &grown.placed,
             grown.share,
             self.extent_of(grown.placed.prop),
         );
         let grows_to = |share: f64| f64::from(stand.grows_to(share));
-        let kinds = &self.stood[grown.stand];
+        let kinds = &self.stood[index];
         let shown = kinds
             .iter()
             .map(|extent| crowded_share_shown(*extent, shows, grows_to))
@@ -715,7 +720,7 @@ pub fn node_props(
 /// least the node's thinning asks of it, reckoned when the stand is first asked about, so only
 /// for the stands whose terrain lies under the node.
 struct NodeStands<'a> {
-    grown: &'a [GrownStand],
+    grown: &'a [Arc<GrownStand>],
     least: Vec<OnceCell<Option<StandLeast>>>,
     thinning: Thinning,
     extents: &'a HashMap<PropId, ModelSize>,

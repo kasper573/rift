@@ -21,7 +21,8 @@ use crate::systems::area::Place;
 use crate::systems::area::scenery::expand::SceneryChunk;
 use crate::systems::area::terrain::TerrainId;
 use crate::systems::area::{
-    self, AreaDef, AreaId, AreaReads, LaidModule, PropId, PropPlacement, SnapSurfaces, StoodLight,
+    self, AreaDef, AreaId, AreaReads, AreaWalk, LaidModule, PropId, PropPlacement, SnapSurfaces,
+    StoodLight,
 };
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
@@ -517,22 +518,22 @@ fn answer_in_scope(
                 .collect(),
         ),
         &ProbeGameQuestion::Walkable { area, riding, at } => {
-            json(&walk(content, area, riding).is_some_and(|walk| walk.walkable(at)))
+            json(&walk(content, area, riding, off).is_some_and(|walk| walk.walkable(at)))
         }
         &ProbeGameQuestion::Connects {
             area,
             riding,
             from,
             to,
-        } => json(&route(content, area, riding, from, to).is_some()),
+        } => json(&route(content, (area, riding), (from, to), off).is_some()),
         &ProbeGameQuestion::Route {
             area,
             riding,
             from,
             to,
-        } => json(&route(content, area, riding, from, to)),
+        } => json(&route(content, (area, riding), (from, to), off)),
         &ProbeGameQuestion::Nearest { area, riding, at } => {
-            json(&walk(content, area, riding).and_then(|walk| walk.nearest(at)))
+            json(&walk(content, area, riding, off).and_then(|walk| walk.nearest(at)))
         }
         &ProbeGameQuestion::ReachableNear {
             area,
@@ -541,7 +542,7 @@ fn answer_in_scope(
             goal,
             spacing,
         } => {
-            let reached = walk(content, area, riding).and_then(|walk| {
+            let reached = walk(content, area, riding, off).and_then(|walk| {
                 let from = walk.nearest(from)?;
                 walk.nearest_where(goal, spacing, |point| walk.connects(from, point))
             });
@@ -752,16 +753,15 @@ fn area_of(content: &Content, id: AreaId, off: &OffFrame) -> ProbeArea {
 /// `riding` a mount walks it: none where no walk within the game's limits leads there.
 fn route(
     content: &Content,
-    id: AreaId,
-    riding: Option<BodyId>,
-    from: Pos<Meters>,
-    to: Pos<Meters>,
+    (id, riding): (AreaId, Option<BodyId>),
+    (from, to): (Pos<Meters>, Pos<Meters>),
+    off: &OffFrame,
 ) -> Option<Vec<Pos<Meters>>> {
     let limits = WalkLimits::of(content);
     if !limits.may_head(from, to) {
         return None;
     }
-    let corners = walk(content, id, riding)?.route(from, to)?;
+    let corners = walk(content, id, riding, off)?.route(from, to)?;
     let length: f64 = std::iter::once(from)
         .chain(corners.iter().copied())
         .zip(corners.iter().copied())
@@ -772,10 +772,19 @@ fn route(
 
 /// Where a walker goes in the area, or someone `riding` a mount: none for a mount the area bars
 /// or has no liquid for.
-fn walk(content: &Content, id: AreaId, riding: Option<BodyId>) -> Option<area::AreaWalk<'_>> {
+fn walk<'a>(
+    content: &'a Content,
+    id: AreaId,
+    riding: Option<BodyId>,
+    off: &'a OffFrame,
+) -> Option<AreaWalk<'a>> {
+    let on = area::load(content, id).whole(off);
     match riding {
-        Some(mount) => mount::walk_in(content, id, mount.get(content).ridden.as_ref()?.travels),
-        None => Some(area::load(content, id).walk()),
+        Some(mount) => {
+            let travels = mount.get(content).ridden.as_ref()?.travels;
+            mount::walk_in(content, (id, on), travels)
+        }
+        None => Some(on.walk()),
     }
 }
 

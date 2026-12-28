@@ -26,7 +26,7 @@ pub use asking::{Asking, HeldParts, Laying};
 pub use change::PartsChange;
 pub use kinds::PartKinds;
 pub use places::Places;
-pub use set::{KindWork, NodeEdits, PartSet, SceneRank};
+pub use set::{KindWork, NodeEdits, PartSet, PartsAtHand, SceneRank};
 pub use sums::{PartTally, Summed};
 
 /// The nodes a set of parts is made of.
@@ -83,6 +83,14 @@ pub trait SceneField<S: PartScene>: Send + Sync + Sized + 'static {
 /// and it is worked out after every change to tell, so it reads little.
 pub trait SceneSetting<S: PartScene>: PartialEq + Send + Sync + Sized + 'static {
     fn of(laying: &Laying<S>) -> Self;
+}
+
+/// A setting that lists things: whoever asked for some of them alone is made again when one of those
+/// is another, whatever becomes of the rest.
+pub trait SceneList<S: PartScene>: SceneSetting<S> {
+    type Listed: PartialEq;
+
+    fn listed(&self) -> &[Self::Listed];
 }
 
 /// A part of a place rather than of a node, made when someone first looks there.

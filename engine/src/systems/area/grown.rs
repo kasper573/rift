@@ -8,13 +8,15 @@ use super::cleared::{GrownOn, StrewClearing};
 use super::grounds::Lying;
 use super::laid_scene::{AreaModules, ModuleKey};
 use super::scenery::expand::SceneryChunk;
-use super::stand::{GrownProp, Stands};
+use super::stand::{GrownProp, PaintBlock, Stands, StandsOn};
 use super::stood_things::{PropSource, own_module};
 use super::{Area, Flattened, LaidModule, PropPlacement, automatic, scenery};
 use crate::core::aged::Kept;
 use crate::core::ground::{AirWarmth, GroundHeight, LaidGround, LiquidLevel, MadeTerrains};
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::parts::{Asking, Laying, LazyPart, PartKey, SceneField, ScenePart, SceneSetting};
+use crate::core::parts::{
+    Asking, Laying, LazyPart, PartKey, SceneField, SceneList, ScenePart, SceneSetting,
+};
 use crate::core::units::{Bytes, MeterSize, Meters};
 use crate::core::work::OffFrame;
 
@@ -149,6 +151,24 @@ impl SceneSetting<AreaModules> for Stands {
     }
 }
 
+impl SceneList<AreaModules> for Stands {
+    type Listed = StandsOn;
+
+    fn listed(&self) -> &[StandsOn] {
+        self.on_each()
+    }
+}
+
+/// Whether any of the area's terrains grows anything.
+#[derive(PartialEq)]
+pub(super) struct GrowsAnything(bool);
+
+impl SceneSetting<AreaModules> for GrowsAnything {
+    fn of(laying: &Laying<AreaModules>) -> GrowsAnything {
+        GrowsAnything(!laying.setting::<Stands>().is_empty())
+    }
+}
+
 impl ScenePart<AreaModules> for StrewnProp {
     fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<StrewnProp> {
         let LaidModule::Strewn(strewn) = &own_module(asking).module else {
@@ -182,15 +202,25 @@ impl LazyPart<AreaModules> for GrownChunk {
     }
 
     fn of(chunk: SceneryChunk, asking: &Asking<AreaModules>) -> GrownChunk {
-        let stands = asking.setting::<Stands>();
-        let reach = stands.reach().0;
-        let within = chunk.bounds(Size::zero().bounds()).inflate(reach, reach);
-        let within = scenery::as_wide_as_read(within);
-        let upon = asking.field::<GrownUpon>(within);
-        let clearing = asking.field::<StrewClearing>(within);
-        let ground = (upon.laid(), asking.off());
-        GrownChunk {
-            props: stands.props_in(ground, clearing, upon.size.bounds(), chunk),
+        let mut grown = GrownChunk { props: Vec::new() };
+        let GrowsAnything(true) = asking.setting() else {
+            return grown;
+        };
+        let lies = chunk.bounds(Size::zero().bounds());
+        let upon = asking.field::<GrownUpon>(scenery::as_wide_as_read(lies));
+        let ground = upon.size.bounds();
+        let paint = PaintBlock::under(upon.laid(), ground, chunk);
+        for stands in paint
+            .slots()
+            .filter_map(|slot| asking.listed::<Stands>(slot))
+        {
+            let reach = stands.reach().0;
+            let within = scenery::as_wide_as_read(lies.inflate(reach, reach));
+            let upon = asking.field::<GrownUpon>(within).whole(asking.off());
+            let clearing = asking.field::<StrewClearing>(within);
+            let grows = stands.props_in((&paint, upon), clearing, ground, chunk);
+            grown.props.extend(grows);
         }
+        grown
     }
 }

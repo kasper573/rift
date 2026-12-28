@@ -7,7 +7,7 @@ use engine::core::math::{Pos, Rect};
 use engine::core::render::transition::ScreenTransitionPhase;
 use engine::core::script::{OwnerRow, Scripts};
 use engine::core::units::{HourOfDay, MeterPos, Meters};
-use engine::core::work::wait_for;
+use engine::core::work::{NoFrames, wait_for};
 use engine::systems::actor::BodyId;
 use engine::systems::area;
 use engine::systems::area::sky::{Sky, SkyNow};
@@ -77,7 +77,8 @@ pub fn legs(content: &Content, from: Place, to: Pos<Meters>) -> Vec<Pos<Meters>>
             .0
             .min(limits.destination_radius.0),
     );
-    let ground = area::load(content, from.area).walk();
+    let waits = NoFrames::default();
+    let ground = area::load(content, from.area).whole(waits.off()).walk();
     let Some(corners) = ground.route_within(from.at, to, around(from.at, to)) else {
         return vec![to];
     };
@@ -110,7 +111,8 @@ pub fn legs(content: &Content, from: Place, to: Pos<Meters>) -> Vec<Pos<Meters>>
 pub fn beside_warp(content: &Content, area: area::AreaId) -> Option<Place> {
     let (_, warp) = area::warps(content, area).into_iter().next()?;
     let middle = warp.shape.center();
-    let ground = area::load(content, area).walk();
+    let waits = NoFrames::default();
+    let ground = area::load(content, area).whole(waits.off()).walk();
     let at = (0..8).find_map(|step| {
         let angle = step as f64 * std::f64::consts::FRAC_PI_4;
         let beside = Pos::new(
@@ -138,7 +140,8 @@ pub fn walkable_toward(
     from: Place,
     distances: &[Meters],
 ) -> Option<Pos<Meters>> {
-    let ground = area::load(content, from.area).walk();
+    let waits = NoFrames::default();
+    let ground = area::load(content, from.area).whole(waits.off()).walk();
     let start = ground.nearest(from.at)?;
     distances.iter().find_map(|distance| {
         (0..8).find_map(|step| {
@@ -158,6 +161,8 @@ pub fn walkable_toward(
 /// lies close by, each spot's height read no finer than that.
 pub fn lookout(content: &Content, area: area::AreaId) -> Option<Place> {
     let loaded = area::load(content, area);
+    let waits = NoFrames::default();
+    let walk = loaded.whole(waits.off()).walk();
     let spots = authored_spots(content, area).into_iter();
     let mut candidates: Vec<(Meters, Pos<Meters>)> = wait_for(|off| {
         let heights = loaded.heights.whole(off);
@@ -169,7 +174,7 @@ pub fn lookout(content: &Content, area: area::AreaId) -> Option<Place> {
         .into_iter()
         .take(LOOKOUT_TRIES)
         .find_map(|(_, at)| {
-            let ground = loaded.walk().nearest(at)?;
+            let ground = walk.nearest(at)?;
             (ground.distance(at) <= LOOKOUT_REACH).then_some(Place::ground(area, ground))
         })
 }
@@ -179,6 +184,8 @@ pub fn lookout(content: &Content, area: area::AreaId) -> Option<Place> {
 /// everything the area places, however far apart.
 pub fn journey(content: &Content, area: area::AreaId) -> Vec<Place> {
     let loaded = area::load(content, area);
+    let waits = NoFrames::default();
+    let walk = loaded.whole(waits.off()).walk();
     let spots = authored_spots(content, area);
     let mut taken: Vec<Pos<Meters>> = spots.first().into_iter().copied().collect();
     while taken.len() < JOURNEY_PLACES.min(spots.len()) {
@@ -200,7 +207,7 @@ pub fn journey(content: &Content, area: area::AreaId) -> Vec<Place> {
     taken
         .into_iter()
         .filter_map(|at| {
-            let ground = loaded.walk().nearest(at)?;
+            let ground = walk.nearest(at)?;
             Some(Place::ground(area, ground))
         })
         .collect()
@@ -213,7 +220,8 @@ const JOURNEY_PLACES: usize = 16;
 /// they stand at that a short walk reaches on to the nearest left, as far round as [`LIT_PLACES`]
 /// of them.
 pub fn past_the_lights(content: &Content, from: Place, hour: HourOfDay) -> Vec<Pos<Meters>> {
-    let ground = area::load(content, from.area).walk();
+    let waits = NoFrames::default();
+    let ground = area::load(content, from.area).whole(waits.off()).walk();
     let mut lit = lit_places(content, from.area, hour);
     let mut walk = Vec::new();
     let mut at = from.at;
@@ -243,7 +251,8 @@ pub fn nearest_light(content: &Content, to: Place, hour: HourOfDay) -> Option<Pl
 
 /// The walkable ground by each light that shines in `area` at `hour`.
 fn lit_places(content: &Content, area: area::AreaId, hour: HourOfDay) -> Vec<Pos<Meters>> {
-    let ground = area::load(content, area).walk();
+    let waits = NoFrames::default();
+    let ground = area::load(content, area).whole(waits.off()).walk();
     let sky = Sky {
         hour: Some(hour),
         ..Sky::default()
@@ -280,7 +289,8 @@ fn authored_spots(content: &Content, area: area::AreaId) -> Vec<Pos<Meters>> {
 /// Walkable ground where `area` has those who talk with a player live, and where it has everything
 /// else that lives in it, in the order its scene lists them.
 pub fn homes(content: &Content, area: area::AreaId) -> (Vec<Place>, Vec<Place>) {
-    let ground = area::load(content, area).walk();
+    let waits = NoFrames::default();
+    let ground = area::load(content, area).whole(waits.off()).walk();
     let scripts = content.built::<Scripts>();
     let talks = |npc| Interactive::of(content, scripts.of(OwnerRow::of_row(npc))).is_some();
     let (mut people, mut wild) = (Vec::new(), Vec::new());

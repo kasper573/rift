@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use engine::core::content::{Content, ContentScope, with_content};
+use engine::core::work::off_frame;
 use engine::systems::account::AccountId;
 use engine::systems::launch::{TEST_CHARACTER_ROUTE, TestCharacterRequest};
 use engine::systems::player::ClientId;
@@ -106,7 +107,8 @@ async fn test_character(State(desk): State<Desk>, headers: HeaderMap, body: Stri
         Ok(request) => request,
         Err(rejection) => return rejection.into_response(),
     };
-    let join_as = match request.staged(&desk.content) {
+    let staged = off_frame(|off| request.staged(&desk.content, off)).await;
+    let join_as = match staged {
         Ok(join_as) => join_as,
         Err(problem) => return (StatusCode::BAD_REQUEST, problem).into_response(),
     };

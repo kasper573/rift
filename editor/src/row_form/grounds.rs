@@ -13,8 +13,8 @@ use engine::systems::actor::model::{ActorModel, crossed_cues};
 use engine::systems::actor::{Action, Motion, Pose};
 use engine::systems::area::weather::{WeatherDef, Wind};
 use engine::systems::area::{
-    self, Area, PICTURED_BED, PICTURED_CLARITIES, PICTURED_REACH, PICTURED_SHORE, Pictured,
-    PicturedAir, TERRAIN_STAGE, TerrainDef, Weather,
+    self, Area, AreaReads, PICTURED_BED, PICTURED_CLARITIES, PICTURED_REACH, PICTURED_SHORE,
+    Pictured, PicturedAir, TERRAIN_STAGE, TerrainDef, Weather,
 };
 use engine::systems::liquid::LiquidDef;
 use engine::systems::player;
@@ -176,7 +176,7 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .as_ref()
         .map(|turntable| turntable.canvas.area().clone());
     let stood = turntable.map(|turntable| {
-        let stops = || {
+        let stops = |_: AreaReads<'_>| {
             (0..LOOP_STOPS)
                 .map(|stop| TAU * f64::from(stop) / f64::from(LOOP_STOPS))
                 .map(|turned| middle + Offset::new(LOOP.0 * turned.cos(), LOOP.0 * turned.sin()))
@@ -300,7 +300,7 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
             );
         }
         let area = turntable.canvas.area().clone();
-        let stops = || wade_out(&area, beds.len(), across);
+        let stops = |on: AreaReads<'_>| wade_out(on, beds.len(), across);
         let fair = area.weather.first();
         let lit = match sky {
             LiquidSky::Noon => (HourOfDay::NOON, fair),
@@ -339,7 +339,7 @@ fn walk(
     content: &Content,
     turntable: Turntable,
     view_key: &str,
-    stops: impl FnOnce() -> Vec<Pos<Meters>>,
+    stops: impl FnOnce(AreaReads<'_>) -> Vec<Pos<Meters>>,
     lit: StageLight,
 ) -> bool {
     let generation = editor
@@ -412,13 +412,17 @@ impl Walker {
         content: &Content,
         area: &Area,
         (view_key, generation): (&str, u64),
-        stops: impl FnOnce() -> Vec<Pos<Meters>>,
+        stops: impl FnOnce(AreaReads<'_>) -> Vec<Pos<Meters>>,
     ) -> (StandingActor, bool) {
         let known = (self.way.as_ref())
             .is_some_and(|(stage, read, _)| stage == view_key && *read == generation);
         if !known {
-            self.way = Some((view_key.to_owned(), generation, way_round(area, &stops())));
+            self.way = (area.known(|on| way_round(on, &stops(on))))
+                .map(|way| (view_key.to_owned(), generation, way));
             self.walked = Meters(0.0);
+        }
+        if self.way.is_none() {
+            ui.ctx().request_repaint();
         }
         let way = self.way.as_ref().map_or(&[][..], |(_, _, way)| way);
         let model = {
@@ -459,11 +463,11 @@ impl Walker {
     }
 }
 
-/// The way into the liquid pictured on `area` over `beds` beds, `across` metres out from the dry
+/// The way into the liquid pictured on the area `on` reads over `beds` beds, `across` metres out from the dry
 /// end: from the shore out to the last point a body can stand at, along the bed that lets it
 /// farthest, the one nearest the middle where several do.
-fn wade_out(area: &Area, beds: usize, across: f64) -> Vec<Pos<Meters>> {
-    let reach = area.walk();
+fn wade_out(on: AreaReads<'_>, beds: usize, across: f64) -> Vec<Pos<Meters>> {
+    let reach = on.walk();
     let beds = beds.max(1);
     let from_middle = |band: &usize| (*band as f64 + 0.5 - beds as f64 / 2.0).abs();
     let mut bands: Vec<usize> = (0..beds).collect();
@@ -486,8 +490,8 @@ fn wade_out(area: &Area, beds: usize, across: f64) -> Vec<Pos<Meters>> {
 
 /// The corners of the way through those of `stops` a body can stand at and back to the first:
 /// each a point to walk straight to from the one before, round whatever stands between.
-fn way_round(area: &Area, stops: &[Pos<Meters>]) -> Vec<Pos<Meters>> {
-    let reach = area.walk();
+fn way_round(on: AreaReads<'_>, stops: &[Pos<Meters>]) -> Vec<Pos<Meters>> {
+    let reach = on.walk();
     let mut way: Vec<Pos<Meters>> = Vec::new();
     for stop in stops.iter().chain(stops.first()) {
         match way.last() {

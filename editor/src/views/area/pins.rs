@@ -139,15 +139,17 @@ impl ArrivalPin {
 
 /// The ground under a pointer taken as a place in an area, with whether the game accepts it.
 pub(crate) struct PickedPlace {
-    pub at: Pos<Meters>,
+    pub place: Place,
+    /// As far as its ground is at hand.
     pub verdict: Result<(), engine::core::content::ContentProblem>,
 }
 
 impl PickedPlace {
     pub fn at(content: &Content, area: AreaId, ground: Pos<Meters>, fine: bool) -> PickedPlace {
         let at = crate::views::snap(ground, fine);
-        let verdict = check_place(content, Place::ground(area, at));
-        PickedPlace { at, verdict }
+        let place = Place::ground(area, at);
+        let verdict = check_place(content, place, None);
+        PickedPlace { place, verdict }
     }
 
     pub fn color(&self) -> Color32 {
@@ -158,11 +160,18 @@ impl PickedPlace {
         }
     }
 
-    pub fn commit(self, editor: &mut Editor, area_key: &str) {
-        match self.verdict {
-            Ok(()) => commit_pick(editor, area_key, self.at),
-            Err(problem) => editor.warn(problem.to_string()),
-        }
+    /// Takes the place once its ground is known to be one the game accepts.
+    pub fn commit(self, editor: &mut Editor, content: &Content, area_key: &str) {
+        let (content, area_key) = (content.clone(), area_key.to_owned());
+        let PickedPlace { place, .. } = self;
+        editor.run_busy(
+            "Taking the place",
+            move |_, off| check_place(&content, place, Some(off)),
+            move |editor, verdict| match verdict {
+                Ok(()) => commit_pick(editor, &area_key, place.at),
+                Err(problem) => editor.warn(problem.to_string()),
+            },
+        );
     }
 }
 

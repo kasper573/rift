@@ -3,7 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::object::{self, AreaObject, ObjectShape};
-use super::{AreaTag, PropId};
+use super::{AreaReads, AreaTag, PropId};
 use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::{
@@ -48,7 +48,7 @@ pub fn spawn(world: &mut World, prop: PropId, at: Pos<Meters>) -> Option<Entity>
     let content = world.resource::<Content>().clone();
     let def = prop.get(&content);
     let area = super::load(&content, world.resource::<WorldArea>().0);
-    let at = area.walk().nearest(at)?;
+    let at = AreaReads::in_world(world, area).walk().nearest(at)?;
     let now = world.resource::<WallClock>().now;
     let standing = AreaObject {
         index: None,

@@ -15,7 +15,7 @@ use crate::core::script::{Takes, VarValue};
 use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::actor::Name as ActorName;
 use crate::systems::area::Place;
-use crate::systems::area::{self, AreaDef, AreaId};
+use crate::systems::area::{self, AreaDef, AreaId, AreaReads};
 use crate::systems::movement::position;
 use crate::systems::player::Players;
 use crate::systems::player::roster::ServerRoster;
@@ -265,7 +265,7 @@ pub fn bind(
                     .and_then(|option| content.by_path(&option.key))
                     .ok_or_else(|| refuses(whole))?;
                 let at = match (typed(first + 1), typed(first + 2)) {
-                    (None, None) => landing(content, area),
+                    (None, None) => landing(world, content, area),
                     (Some(x), Some(y)) => Pos::new(
                         x.parse().map_err(|_| refuses(x))?,
                         y.parse().map_err(|_| refuses(y))?,
@@ -366,12 +366,12 @@ pub fn options(world: &World, caller: Entity, kind: InputKind, part: SlotPart) -
 }
 
 /// Where a place lands in `area` when a command line names no point of it.
-fn landing(content: &Content, area: AreaId) -> Pos<Meters> {
+fn landing(world: &World, content: &Content, area: AreaId) -> Pos<Meters> {
     let spawn = content.built::<GameSettings>().start;
     if spawn.area == area {
         spawn.at
     } else {
-        area::load(content, area).fallback_spawn()
+        AreaReads::in_world(world, area::load(content, area)).fallback_spawn()
     }
 }
 

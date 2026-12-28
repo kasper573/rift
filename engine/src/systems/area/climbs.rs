@@ -8,8 +8,8 @@ use std::collections::BinaryHeap;
 use super::sky::SkyOver;
 use super::stood_things::spot;
 use super::storey::{AreaClimb, AreaClimbKind};
-use super::walk::WalkLayer;
-use super::{Area, AreaWalk};
+use super::walk::LongestWalk;
+use super::{Area, AreaReads};
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Storey};
@@ -71,16 +71,6 @@ impl ClimbStep<'_> {
 }
 
 impl Area {
-    /// Where bodies of `storey` go on foot: over the ground on its own storey, over the floors
-    /// of a storey above it. The safe zones keep the wild out.
-    pub fn walk_on(&self, storey: Storey, wild: bool) -> AreaWalk<'_> {
-        if storey.is_ground() {
-            self.walk_for(wild, false)
-        } else {
-            AreaWalk::of(self, WalkLayer::Upper { storey, wild })
-        }
-    }
-
     /// The climbs over any of `within`: those of a kind first, then the ways through the doors that
     /// stand open only under a condition of the sky.
     fn climbs_near(&self, within: Rect<Meters>) -> Vec<&AreaClimb> {
@@ -140,13 +130,15 @@ impl Area {
                 })
             })
     }
+}
 
+impl<'a> AreaReads<'a> {
     /// A walk from `from` to `to`: over the field of each storey it leads over and along the
     /// climbs between them that `goer` takes. None when no walk the game lets one be leads
     /// there.
-    pub fn way(&self, goer: Goer, from: StoreyPos, to: StoreyPos) -> Option<FoundWay> {
+    pub fn way(self, goer: Goer<'a>, from: StoreyPos, to: StoreyPos) -> Option<FoundWay> {
         let direct = || self.walk_on(from.storey, goer.wild).route(from.pos, to.pos);
-        if !self.parts.any::<AreaClimb>() {
+        if !self.area().parts.any::<AreaClimb>() {
             return (from.storey == to.storey)
                 .then(direct)?
                 .map(FoundWay::afield);
@@ -163,14 +155,14 @@ impl Area {
 
     /// Whether a body standing at `at` stands where the field of its storey carries it, rather
     /// than part way along a climb.
-    fn afield(&self, goer: Goer, at: StoreyPos) -> bool {
-        self.climb_at(at).is_none() || self.walk_on(at.storey, goer.wild).walkable(at.pos)
+    fn afield(self, goer: Goer, at: StoreyPos) -> bool {
+        self.area().climb_at(at).is_none() || self.walk_on(at.storey, goer.wild).walkable(at.pos)
     }
 
     /// `direct`, the walk from `from` to `to` over the field of the one storey both are on, or
     /// a shorter one by a climb that leads from that storey back onto it, where one does.
     fn shortened(
-        &self,
+        self,
         goer: Goer,
         from: StoreyPos,
         to: StoreyPos,
@@ -180,7 +172,7 @@ impl Area {
         let mut best = (length_of(from.pos, &direct), FoundWay::afield(direct));
         // A climb that begins farther off than the walk is long shortens nothing.
         let within = spot(from.pos).inflate(best.0, best.0);
-        let across = self.climbs_near(within).into_iter().filter(|climb| {
+        let across = self.area().climbs_near(within).into_iter().filter(|climb| {
             goer.takes(climb)
                 && climb.line.foot.storey == from.storey
                 && climb.line.top.storey == from.storey
@@ -245,7 +237,7 @@ fn length_of(from: Pos<Meters>, corners: &[Pos<Meters>]) -> f64 {
 /// walk from one reaches, and only the walks of the way found are then routed: a goal no way
 /// leads to costs no route at all.
 struct ClimbSearch<'a> {
-    area: &'a Area,
+    on: AreaReads<'a>,
     goer: Goer<'a>,
     /// The climbs near enough where the way sets out to lead it anywhere, and those its ends lie on.
     climbs: Vec<&'a AreaClimb>,
@@ -314,13 +306,15 @@ impl Ord for Open {
 }
 
 impl<'a> ClimbSearch<'a> {
-    fn of(area: &'a Area, goer: Goer<'a>, from: StoreyPos, to: StoreyPos) -> ClimbSearch<'a> {
-        let reach = area.walk_cap.0;
+    fn of(on: AreaReads<'a>, goer: Goer<'a>, from: StoreyPos, to: StoreyPos) -> ClimbSearch<'a> {
+        let area = on.area();
+        let LongestWalk(longest) = *area.parts.setting();
+        let reach = longest.0;
         let mut climbs = area.climbs_near(spot(from.pos).inflate(reach, reach));
         let mut part_way = |at: StoreyPos| {
             let climb = area
                 .climb_at(at)
-                .filter(|_| !area.walk_on(at.storey, goer.wild).walkable(at.pos))?;
+                .filter(|_| !on.walk_on(at.storey, goer.wild).walkable(at.pos))?;
             let known = climbs.iter().position(|known| std::ptr::eq(*known, climb));
             Some(known.unwrap_or_else(|| {
                 climbs.push(climb);
@@ -343,7 +337,7 @@ impl<'a> ClimbSearch<'a> {
         for (index, climb) in climbs.iter().enumerate() {
             // A body part way along a climb leaves it by its ends, whoever it is.
             let taken = goer.takes(climb) || leaves == Some(index);
-            let near = |end: Pos<Meters>| end.distance(from.pos) <= area.walk_cap;
+            let near = |end: Pos<Meters>| end.distance(from.pos) <= longest;
             if !taken || !near(climb.line.foot.at) || !near(climb.line.top.at) {
                 continue;
             }
@@ -356,7 +350,7 @@ impl<'a> ClimbSearch<'a> {
             }
         }
         ClimbSearch {
-            area,
+            on,
             goer,
             climbs,
             settled: vec![None; nodes.len()],
@@ -446,7 +440,7 @@ impl<'a> ClimbSearch<'a> {
     /// from.
     fn beside(&mut self, node: usize) -> Vec<usize> {
         let here = self.nodes[node].at;
-        let walk = self.area.walk_on(here.storey, self.goer.wild);
+        let walk = self.on.walk_on(here.storey, self.goer.wild);
         let afield = |other: &Node| other.at.storey == here.storey && other.along.is_none();
         if self.stretch[node].is_none() {
             if !walk.walkable(here.pos) {
@@ -510,7 +504,7 @@ impl<'a> ClimbSearch<'a> {
             if climbed {
                 corners.push(there.pos);
             } else {
-                let walk = self.area.walk_on(there.storey, self.goer.wild);
+                let walk = self.on.walk_on(there.storey, self.goer.wild);
                 corners.extend(walk.route(here.pos, there.pos)?);
             }
             node = next;

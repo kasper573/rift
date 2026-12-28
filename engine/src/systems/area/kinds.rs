@@ -13,15 +13,15 @@ use super::budget::{BlocksOver, OnBlock, WithinBudget};
 use super::cleared::{ClearedGround, StrewClearing};
 use super::enlivened::{Enlivens, SpannedGround};
 use super::grounds::{
-    FileHeights, FlooredHeights, GoingBodies, GoneOver, PlayedHeights, PlayedLiquid,
-    PlayedLiquidMap, WalkedPaint,
+    FileHeights, FlooredHeights, GoingBodies, GoneOver, LiquidsAfoot, PlayedHeights, PlayedLiquid,
+    PlayedLiquidMap, PlayedPaint, WalkedTerrains,
 };
-use super::grown::{GrownChunk, GrownUpon, StrewnProp};
+use super::grown::{GrownChunk, GrownUpon, GrowsAnything, StrewnProp};
 use super::laid_over::LaidOver;
 use super::laid_scene::AreaModules;
 use super::laid_things::{
-    BlockedGround, ClimbLaid, FloorsLaid, FootedModule, HouseFoot, LaidFloor, RailedDeck,
-    RunningWay, StoodDeck, StoodFloor, StoodUpon, StoodWork, WayLaid,
+    BlockedGround, ClimbLaid, FloorsLaid, FootedModule, HouseFoot, LaidFloor, RunningWay,
+    StoodDeck, StoodFloor, StoodUpon, StoodWork, WayLaid,
 };
 use super::regions::{NamedRegion, StoodRegions};
 use super::snap::{RestedOn, SnapSurfaces};
@@ -33,8 +33,10 @@ use super::stood_things::{
 };
 use super::storey::{AreaBuilding, AreaClimb, SightWall};
 use super::tiles_said::{GroundBreaks, TilesSaid};
+use super::walk::LongestWalk;
 use crate::core::parts::PartKinds;
 use crate::systems::build::LaidFault;
+use crate::systems::movement::field::WalkChunk;
 
 pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
     PartKinds::default()
@@ -43,9 +45,12 @@ pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
         .field::<PlayedHeights>()
         .field::<PlayedLiquid>()
         .field::<PlayedLiquidMap>()
-        .field::<WalkedPaint>()
+        .list::<LiquidsAfoot>()
+        .field::<PlayedPaint>()
+        .list::<WalkedTerrains>()
         .setting::<GoneOver>()
         .setting::<GoingBodies>()
+        .setting::<LongestWalk>()
         .part::<FootedModule>()
         .part::<HouseFoot>()
         .part::<RunningWay>()
@@ -68,7 +73,6 @@ pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
         .part::<AreaBuilding>()
         .part::<AreaClimb>()
         .part::<LaidFault>()
-        .part::<RailedDeck>()
         .part::<StoodPiece>()
         .part::<PropSource>()
         .part::<StoodObject>()
@@ -80,12 +84,14 @@ pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
         .part::<CutSource>()
         .part::<ClearedGround>()
         .field::<GrownUpon>()
-        .setting::<Stands>()
+        .list::<Stands>()
+        .setting::<GrowsAnything>()
         .field::<StrewClearing>()
         .part::<StrewnProp>()
         .part::<ActingProp>()
         .part::<TakenGround>()
         .lazy::<GrownChunk>()
+        .lazy::<WalkChunk>()
         .part::<NamedRegion>()
         .field::<StoodRegions>()
         .judged()

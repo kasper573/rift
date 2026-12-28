@@ -17,8 +17,8 @@ use engine::core::text::{self, StyledLine, TextLook, Typesetting, Typing};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::{HourOfDay, Meters, Seconds};
 use engine::systems::area::{
-    self, AREA_RUNNER, AreaDef, AreaId, AreaObject, LaidModule, OBJECT_RUNNER, Place, Started,
-    spawned,
+    self, AREA_RUNNER, AreaDef, AreaId, AreaObject, AreaReads, LaidModule, OBJECT_RUNNER, Place,
+    Started, spawned,
 };
 use engine::systems::combat::Attitude;
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
@@ -1013,10 +1013,11 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     world.insert_resource(FlowTrace::default());
     world.insert_resource(FlowSteering::default());
     let area = area::load(&content, area_id);
-    let at = area
+    let on = AreaReads::in_world(&world, area);
+    let at = on
         .walk()
         .nearest(near)
-        .unwrap_or_else(|| area.fallback_spawn());
+        .unwrap_or_else(|| on.fallback_spawn());
     let place = Place::ground(area_id, at);
     // A skill is used as the game uses it, by someone who knows it at what it is aimed at.
     let (joined, aim) = if owner.row.kind == SKILL_RUNNER {

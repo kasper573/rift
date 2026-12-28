@@ -12,6 +12,7 @@ use super::broken::JudgedArea;
 use super::laid_scene::AreaModules;
 use super::laid_things::StoodUpon;
 use super::shaped::Ground;
+use super::standing::LiquidAfoot;
 use super::{scenery, tile_alike};
 use crate::core::content::FileHashes;
 use crate::core::ground::{
@@ -19,10 +20,9 @@ use crate::core::ground::{
     MadeTerrains, PaintMap, PaintNames, StoodOn, WarmthMap,
 };
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::parts::{Asking, Laying, SceneField, SceneSetting};
+use crate::core::parts::{Asking, Laying, SceneField, SceneList, SceneSetting};
 use crate::core::units::{Degrees, MeterSize, Meters};
 use crate::systems::build::LaidUpon;
-use crate::systems::liquid::Footing;
 use crate::systems::movement::Bodies;
 
 /// The ground a scene is stood on, worked out before any of its parts, and what its area is where that
@@ -152,12 +152,11 @@ ground_field! {
     PlayedLiquid: LiquidLevel = |ground| &ground.liquid
 }
 
-/// Which of the area's liquids lies where, and what each is to walk into.
+/// Which of the area's liquids lies where.
 #[derive(Clone)]
 pub(super) struct PlayedLiquidMap {
     map: Lying<u8>,
     liquid: Lying<LiquidLevel>,
-    pub footings: Vec<Footing>,
 }
 
 impl PlayedLiquidMap {
@@ -175,17 +174,11 @@ impl SceneField<AreaModules> for PlayedLiquidMap {
         PlayedLiquidMap {
             map: Lying::of(&given.ground.liquid_map, given),
             liquid: Lying::of(&given.ground.liquid, given),
-            footings: (given.ground.liquids.iter())
-                .map(|liquid| liquid.get(laying.content()).footing())
-                .collect(),
         }
     }
 
     fn apart(&self, was: &PlayedLiquidMap) -> Vec<Rect<Meters>> {
-        let otherwise = otherwise_at(&self.footings, &was.footings);
-        let mut apart = self.map.apart(&was.map);
-        apart.extend(self.naming(was, otherwise));
-        apart
+        self.map.apart(&was.map)
     }
 }
 
@@ -197,16 +190,34 @@ impl Deref for PlayedLiquidMap {
     }
 }
 
-/// What the ground is painted with, for whoever asks only whether it is walked on: a terrain that
-/// comes to go by another number is told nobody, where all that lies there is walked as before.
-pub(super) struct WalkedPaint {
+/// What each of the area's liquids is to whoever goes on it.
+#[derive(PartialEq)]
+pub(super) struct LiquidsAfoot(pub Vec<LiquidAfoot>);
+
+impl SceneSetting<AreaModules> for LiquidsAfoot {
+    fn of(laying: &Laying<AreaModules>) -> LiquidsAfoot {
+        let liquids = laying.given().ground.liquids.iter();
+        let afoot = liquids.map(|liquid| LiquidAfoot::of(liquid.get(laying.content())));
+        LiquidsAfoot(afoot.collect())
+    }
+}
+
+impl SceneList<AreaModules> for LiquidsAfoot {
+    type Listed = LiquidAfoot;
+
+    fn listed(&self) -> &[LiquidAfoot] {
+        &self.0
+    }
+}
+
+/// What the ground is painted with as it is played, and what the lie of the land lays over that.
+pub(super) struct PlayedPaint {
     paint: Lying<u8>,
     warmth: Lying<AirWarmth>,
     pub made: MadeTerrains,
-    pub walked: Vec<bool>,
 }
 
-impl WalkedPaint {
+impl PlayedPaint {
     pub fn paint(&self) -> &PaintMap {
         &self.paint
     }
@@ -214,58 +225,48 @@ impl WalkedPaint {
     pub fn warmth(&self) -> &WarmthMap {
         &self.warmth
     }
-
-    /// The numbers of the terrains nobody walks on.
-    fn blocked(&self) -> PaintNames {
-        let numbered = (0..=u8::MAX).zip(&self.walked);
-        let blocked = numbered.filter(|(_, walked)| !**walked);
-        PaintNames::of(&blocked.map(|(number, _)| number).collect::<Vec<u8>>())
-    }
-
-    fn everywhere(&self, was: &WalkedPaint) -> Vec<Rect<Meters>> {
-        vec![self.paint.size().bounds(), was.paint.size().bounds()]
-    }
 }
 
-impl SceneField<AreaModules> for WalkedPaint {
-    fn after(_: Option<&WalkedPaint>, laying: &Laying<AreaModules>) -> WalkedPaint {
+impl SceneField<AreaModules> for PlayedPaint {
+    fn after(_: Option<&PlayedPaint>, laying: &Laying<AreaModules>) -> PlayedPaint {
         let given = laying.given();
-        WalkedPaint {
+        PlayedPaint {
             paint: Lying::of(&given.ground.paint, given),
             warmth: Lying::of(&given.ground.warmth, given),
             made: given.ground.made_terrains.clone(),
-            walked: (given.ground.terrains.iter())
-                .map(|terrain| !terrain.get(laying.content()).blocks)
-                .collect(),
         }
     }
 
-    fn apart(&self, was: &WalkedPaint) -> Vec<Rect<Meters>> {
+    fn apart(&self, was: &PlayedPaint) -> Vec<Rect<Meters>> {
         if self.made != was.made {
-            return self.everywhere(was);
+            return vec![self.paint.size().bounds(), was.paint.size().bounds()];
         }
-        let blocked = [self.blocked(), was.blocked()];
-        let otherwise = (0..=u8::MAX).filter(|&number| {
-            let [now, was] = blocked.map(|blocked| blocked.contains(number));
-            now != was
-        });
-        let otherwise = PaintNames::of(&otherwise.collect::<Vec<u8>>());
-        let unpainted = || self.everywhere(was);
-        let mut apart = self.paint.naming(&was.paint, otherwise, unpainted);
-        let painted = self.paint.apart(&was.paint);
-        // What the lie of the land lays is painted nowhere, so no paint tells where that blocks.
+        let mut apart = self.paint.apart(&was.paint);
+        // Only what the lie of the land lays goes by how warm it is.
         if self.made != MadeTerrains::default() {
-            apart.extend(painted);
             apart.extend(self.warmth.apart(&was.warmth));
-            return apart;
         }
-        let near = [&self.paint, &was.paint].into_iter().zip(blocked);
-        let near: Vec<_> = near
-            .flat_map(|(paint, blocked)| paint.naming(paint, blocked, unpainted))
-            .collect();
-        let painted = painted.into_iter();
-        apart.extend(painted.filter(|painted| near.iter().any(|near| near.intersects(painted))));
         apart
+    }
+}
+
+/// Whether bodies walk on each of the area's terrains.
+#[derive(PartialEq)]
+pub(super) struct WalkedTerrains(pub Vec<bool>);
+
+impl SceneSetting<AreaModules> for WalkedTerrains {
+    fn of(laying: &Laying<AreaModules>) -> WalkedTerrains {
+        let terrains = laying.given().ground.terrains.iter();
+        let walked = terrains.map(|terrain| !terrain.get(laying.content()).blocks);
+        WalkedTerrains(walked.collect())
+    }
+}
+
+impl SceneList<AreaModules> for WalkedTerrains {
+    type Listed = bool;
+
+    fn listed(&self) -> &[bool] {
+        &self.0
     }
 }
 

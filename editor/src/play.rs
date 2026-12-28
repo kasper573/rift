@@ -579,12 +579,12 @@ impl PlayAsked {
             }
             PlayFrom::Near(place) => {
                 let place = place.in_game(&content).map_err(NotReady::Otherwise)?;
-                let near = try_this::stand_near(&content, place)
+                let near = try_this::stand_near(&content, off, place)
                     .ok_or_else(|| NotReady::Otherwise("there is no ground to stand on".into()))?;
                 (fresh, Some(near))
             }
             PlayFrom::Thing(path) => {
-                let tried = try_this::tried(&content, &path, fresh);
+                let tried = try_this::tried(&content, off, &path, fresh);
                 let trying = tried.map_err(NotReady::Untried)?;
                 hour = trying.hour;
                 later = try_this::said_of_hour(&content, &trying);
@@ -601,7 +601,7 @@ impl PlayAsked {
             begins.said.push(afresh.to_owned());
         }
         if let Some(StandingPlay { http, names, .. }) = self.standing {
-            let carried = standing_character(http, &names, &content).and_then(|carried| {
+            let carried = standing_character(http, &names, &content, off).and_then(|carried| {
                 Ok((
                     said_of(&carried),
                     written(&content, carried.character, start)?,
@@ -1196,6 +1196,7 @@ fn standing_character(
     http: u16,
     names: &GameNames,
     content: &Content,
+    off: &OffFrame,
 ) -> Result<CarriedCharacter, String> {
     let request = ureq::get(test_character_url(http)).header("Authorization", fake_token(PLAYER));
     let answer = request
@@ -1207,7 +1208,7 @@ fn standing_character(
     let body = answered(answer)?;
     StandingCharacter::read(&body, names)
         .map_err(|error| error.to_string())?
-        .carried(names, content)
+        .carried(names, content, off)
 }
 
 fn post_character(http: u16, body: &str) -> Result<(), String> {

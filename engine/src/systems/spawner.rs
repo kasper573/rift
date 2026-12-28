@@ -22,6 +22,7 @@ use crate::core::script::{
 use crate::core::time;
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Seconds};
+use crate::core::work::NoFrames;
 use crate::systems::area::AREA_RUNNER;
 use crate::systems::area::PropId;
 use crate::systems::area::group::CopyKey;
@@ -30,7 +31,7 @@ use crate::systems::area::sky;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::warp::Landing;
 use crate::systems::area::{
-    self, Area, AreaId, AreaReads, AreaWalk, LaidModule, Resident, TimeOfDayName, Wild,
+    self, Area, AreaId, AreaWalk, LaidModule, Resident, TimeOfDayName, Wild,
 };
 use crate::systems::movement::{self, Position, Spots};
 use crate::systems::npc::{self, AbsenceSpanAt, Npc, NpcId, Pack, Roams, absence};
@@ -1382,10 +1383,10 @@ fn spawn_drawn(
     pack: Pack,
     watching: &[Pos<Meters>],
 ) -> Option<Entity> {
+    let waits = world.resource::<NoFrames>().clone();
+    let on = area.whole(waits.off());
     let bounds = stocked.ground.bounds;
-    let lives = |world: &World, at: Pos<Meters>| {
-        population.suits(AreaReads::in_world(world, area), &stocked.ground, at)
-    };
+    let lives = |_: &World, at: Pos<Meters>| population.suits(on, &stocked.ground, at);
     let point =
         |world: &mut World, ground: &AreaWalk, suits: &dyn Fn(&World, Pos<Meters>) -> bool| {
             free_point(
@@ -1405,7 +1406,7 @@ fn spawn_drawn(
         };
     match what {
         Spawns::Npc { npc } => {
-            let at = point(world, &area.walk_for(true, false), &lives)?;
+            let at = point(world, &on.walk_for(true, false), &lives)?;
             let entity = npc::spawn(world, npc, at, area_id, Some(pack));
             match stocked.spawner.within.bounds() {
                 Some(bounds) => world.entity_mut(entity).insert((Wild, Roams(bounds))),
@@ -1417,15 +1418,12 @@ fn spawn_drawn(
             let room =
                 |world: &World, at| lives(world, at) && resource::room_at(world, def, at, area_id);
             if population.afloat() {
-                let liquid = area
-                    .standing_liquid()
-                    .expect("an area that spawns on liquid keeps a field of its liquid");
-                let at = point(world, &liquid, &room)?;
+                let at = point(world, &on.standing_liquid(), &room)?;
                 let afloat = resource::spawn(world, def, at, area_id)?;
                 world.entity_mut(afloat).insert(ResourceAfloat);
                 Some(afloat)
             } else {
-                let at = point(world, &area.walk(), &room)?;
+                let at = point(world, &on.walk(), &room)?;
                 resource::spawn(world, def, at, area_id)
             }
         }

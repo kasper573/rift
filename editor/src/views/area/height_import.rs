@@ -637,21 +637,24 @@ pub(super) fn person(
         let looked = stood.as_ref().is_some_and(|stood| stood.shows_to == camera);
         on_stage(*at) && (looked || !in_the_way(*at, 0.0).hides(*at, tall))
     });
-    let at = stays.unwrap_or_else(|| {
+    let in_the_open = || {
         let target = Pos::new(
             camera.target.x.clamp(ground.min_x(), ground.max_x()),
             camera.target.y.clamp(ground.min_y(), ground.max_y()),
         );
-        let (area, walk) = (frame.area(), frame.area().walk());
         let hidden = in_the_way(target, f64::from(NEAR));
-        let mut open = round(target)
-            .filter(|at| on_stage(*at) && walk.walkable(*at) && !area.covered(*at))
-            .peekable();
-        let nearest = open.peek().copied();
-        open.find(|at| !hidden.hides(*at, tall))
-            .or(nearest)
-            .unwrap_or(target)
-    });
+        frame.area().known(|on| {
+            let walk = on.walk();
+            let mut open = round(target)
+                .filter(|at| on_stage(*at) && walk.walkable(*at) && !on.area().covered(*at))
+                .peekable();
+            let nearest = open.peek().copied();
+            open.find(|at| !hidden.hides(*at, tall))
+                .or(nearest)
+                .unwrap_or(target)
+        })
+    };
+    let at = stays.or_else(in_the_open)?;
     let mut body = stood.map_or_else(
         || crate::views::stage::person(&frame.content, Meters(0.0)),
         |stood| stood.body,

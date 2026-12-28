@@ -242,6 +242,11 @@ impl<S: PartScene> PartSet<S> {
         hold
     }
 
+    /// What is kept in memory of a kind of lazy part.
+    pub fn all_at_hand<C: LazyPart<S>>(&self) -> PartsAtHand {
+        self.lazy::<C>().all_at_hand()
+    }
+
     /// Each value the parts tell of the whole scene, once and in order.
     pub fn summed<T: Summed>(&self) -> impl Iterator<Item = &T> {
         self.sums.each()
@@ -549,6 +554,15 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
     }
 }
 
+/// What is kept in memory of a kind of lazy part: how many parts, the bytes they take, and how many
+/// places someone holds, whose parts stay however long nobody asks about them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartsAtHand {
+    pub parts: usize,
+    pub bytes: Bytes,
+    pub held: usize,
+}
+
 /// `parts`, each with its key as one that `node` brings.
 pub(super) fn numbered<K: Copy, P>(node: K, parts: &[P]) -> impl Iterator<Item = (PartKey<K>, &P)> {
     let keys = (0..).map(move |nth| PartKey { node, nth });
@@ -586,24 +600,37 @@ impl<C: Send + Sync + 'static> Kept for MadeAt<C> {
     }
 }
 
+/// The lazy parts of a kind after a change.
+pub(super) struct LazyAfter<S: PartScene, C: LazyPart<S>> {
+    /// Those that still stand.
+    pub parts: LazyParts<S, C>,
+    /// How many don't.
+    pub went: usize,
+    /// The middle of every one that doesn't and that something rests on.
+    pub otherwise: Vec<Pos<Meters>>,
+}
+
 impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
-    /// The parts that still stand, and the middle of every other that something rests on.
-    pub fn after(
-        was: Option<&LazyParts<S, C>>,
-        changing: &Changing<S>,
-    ) -> (LazyParts<S, C>, Vec<Pos<Meters>>) {
+    pub fn after(was: Option<&LazyParts<S, C>>, changing: &Changing<S>) -> LazyAfter<S, C> {
         let Some(was) = was else {
             let none = LazyParts {
                 kept: Aged::new(C::AGES),
                 making: Mutex::default(),
                 rested_on: RwLock::default(),
             };
-            return (none, Vec::new());
+            return LazyAfter {
+                parts: none,
+                went: 0,
+                otherwise: Vec::new(),
+            };
         };
         let content = (changing.content, changing.was);
         let mut marked = Marked::of(content, &changing.marks);
-        let stand = was.kept.every().into_iter();
-        let stand = stand.filter(|(_, made)| !marked.meet(&made.asks));
+        let every = was.kept.every();
+        let stood = every.len();
+        let stand = every
+            .into_iter()
+            .filter(|(_, made)| !marked.meet(&made.asks));
         // Whatever is made of what was while this is told apart isn't among them.
         let stand: HashSet<C::At> = stand.map(|(at, _)| at).collect();
         let rested_on = was.rested_on.read();
@@ -617,7 +644,11 @@ impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
             making: Mutex::default(),
             rested_on: RwLock::new(rested_on),
         };
-        (parts, otherwise.into_iter().map(C::middle).collect())
+        LazyAfter {
+            parts,
+            went: stood - stand.len(),
+            otherwise: otherwise.into_iter().map(C::middle).collect(),
+        }
     }
 
     /// Notes that parts of a node rest on the one at `at`, which asked for `asks`.
@@ -641,6 +672,14 @@ impl<S: PartScene, C: LazyPart<S>> LazyParts<S, C> {
 
     fn at_hand(&self, at: C::At) -> Option<Arc<C>> {
         Some(self.kept.get(at)?.part.clone())
+    }
+
+    fn all_at_hand(&self) -> PartsAtHand {
+        PartsAtHand {
+            parts: self.kept.len(),
+            bytes: self.kept.bytes(),
+            held: self.kept.held(),
+        }
     }
 
     fn hold(&self, places: &[C::At]) -> AgedHold {

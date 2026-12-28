@@ -130,7 +130,7 @@ fn a_body_goes_from_storey_to_storey_by_the_climbs_between_them() {
         walks(&mut sim, player, StoreyPos::ground(ACROSS)),
         "a ladder over what parts the ground joins the ground on either side"
     );
-    let ground_walk = town.walk();
+    let ground_walk = town.whole(testkit::off()).walk();
     let ladder_foot = town
         .parts
         .every::<AreaClimb>()

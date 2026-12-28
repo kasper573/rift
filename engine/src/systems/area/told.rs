@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 
 use super::enlivened::Enlivens;
+use super::grounds::LiquidsAfoot;
 use super::group::{Flattened, PlacedModule};
-use super::laid_things::{BlockedGround, RailedDeck, StoodDeck, StoodFloor, StoodWork};
+use super::laid_things::{BlockedGround, StoodDeck, StoodFloor, StoodWork};
 use super::scenery::expand::SceneryChunk;
 use super::soundscape::SoundingProp;
 use super::stood_things::{ActingProp, PropSource, StoodLight, StoodObject, TakenGround};
 use super::storey::{AreaBuilding, AreaClimb, SightWall};
+use super::walk::LongestWalk;
 use super::{Area, AreaDef, AreaModules, Areas, UnderLaid, standing};
 use crate::core::content::{BuiltOfRows, Content};
 use crate::core::ground::{HousedIn, UpperFloor};
@@ -98,15 +100,12 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         regions,
         underfoot,
         wading,
-        afoot,
         liquids_act,
-        // Told by where they let a body walk.
-        fields: _,
-        walk_cap,
         // Told one by one.
         placed: _,
         // What a read at hand has yet to be given.
         grown_missed: _,
+        walks_missed: _,
         parts,
     } = area;
     let bounds: Rect<Meters> = size.bounds();
@@ -120,7 +119,6 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
             )
         })
         .collect();
-    let walk = area.walk();
     let finest = Meters(0.0);
     let ground: Vec<_> = wait_for(|off| {
         spots
@@ -144,7 +142,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
                     lies,
                     rain.whole(off).share_at(at, finest),
                     warmth.whole(off).warmth_at(at, finest),
-                    walk.walkable(at),
+                    area.whole(off).walk().walkable(at),
                 )
             })
             .collect()
@@ -189,6 +187,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
     let acting: Vec<_> = (parts.every::<ActingProp>().iter())
         .map(|(by, acting)| (area.place_of(by.node), &acting.0))
         .collect();
+    let afoot = &parts.setting::<LiquidsAfoot>().0;
     let built: Vec<_> = (area.pieces())
         .map(|piece| {
             let BuiltPiece {
@@ -250,7 +249,10 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         ("grown", format!("{grown:?}")),
         ("slope", format!("{max_slope:?}")),
         ("bodies", format!("{bodies:?}")),
-        ("walk cap", format!("{walk_cap:?}")),
+        (
+            "walk cap",
+            format!("{:?}", parts.setting::<LongestWalk>().0),
+        ),
         ("terrains", format!("{terrains:?}")),
         ("made terrains", format!("{made_terrains:?}")),
         ("liquids", format!("{liquids:?} {afoot:?} {liquids_act}")),
@@ -273,7 +275,6 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         ("sounding", format!("{sounding:?}")),
         ("acting", format!("{acting:?}")),
         ("decks", each::<StoodDeck>(area)),
-        ("deck rails", each::<RailedDeck>(area)),
         ("floors", format!("{floors:?}")),
         ("climbs", each::<AreaClimb>(area)),
         ("buildings", format!("{buildings:?}")),

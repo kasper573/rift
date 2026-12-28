@@ -127,8 +127,13 @@ fn game() -> Game {
 }
 
 fn try_it(content: &Content, table: &str, name: &str) -> Trying {
-    tried(content, &path(table, name), newcomer(content))
-        .unwrap_or_else(|refused| panic!("{name}: {refused:?}"))
+    tried(
+        content,
+        testkit::off(),
+        &path(table, name),
+        newcomer(content),
+    )
+    .unwrap_or_else(|refused| panic!("{name}: {refused:?}"))
 }
 
 fn newcomer(content: &Content) -> TestCharacterDef {
@@ -251,7 +256,7 @@ fn whoever_tries_a_thing_is_made_ready_for_it() {
         ("quest", "hunt"),
     ] {
         let ready = try_it(content, table, name).character;
-        let problems = ready.problems(content, true).into_errors();
+        let problems = ready.problems(content, Some(testkit::off())).into_errors();
         assert!(problems.is_empty(), "{name}: {problems:?}");
     }
 }

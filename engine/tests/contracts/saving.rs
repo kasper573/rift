@@ -80,7 +80,7 @@ fn what_a_server_saved_as_it_stopped_is_what_the_next_one_plays_on() {
     );
     let mut next = serving(&content, "village");
     next.later(3600.0);
-    let loaded = load::load(&content, &held).expect("a character this build saved");
+    let loaded = load::load(&content, &held, testkit::off()).expect("a character this build saved");
     assert_eq!(loaded.changes, [], "the game is as it was");
     let back = next.sign_in(1, "wren", Some(joining(loaded)));
     assert_eq!(state(&next, back), left);
@@ -161,7 +161,7 @@ fn a_checkpoint_the_store_refuses_is_made_good_by_the_next_and_players_are_told_
     let report = checkpoint(&mut [&mut village], &mut above);
     assert_eq!(report.outcome, Ok(1));
     let held = saves.character("wren").expect("saved");
-    let saved = load::load(&content, &held).expect("a character this build saved");
+    let saved = load::load(&content, &held, testkit::off()).expect("a character this build saved");
     assert_eq!(saved.saved.character.xp, 5);
 }
 
@@ -209,7 +209,7 @@ fn a_character_that_left_is_read_from_memory_until_the_store_has_it() {
         "once written, the store is where she is read from"
     );
     let held = saves.character("wren").expect("saved");
-    let saved = load::load(&content, &held).expect("a character this build saved");
+    let saved = load::load(&content, &held, testkit::off()).expect("a character this build saved");
     assert_eq!(saved.saved.character.xp, 40);
 }
 
@@ -260,7 +260,7 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
         .edit_settings(|settings| settings["slots"]["bag"] = json!(2))
         .edit("class", "hero", |hero| hero["tree"] = json!([]))
         .load();
-    let loaded = load::load(&changed, &saved).expect("she still loads");
+    let loaded = load::load(&changed, &saved, testkit::off()).expect("she still loads");
     let changes = vec![
         GameChange::Gone {
             table: "item".to_owned(),
@@ -282,7 +282,7 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
     assert_eq!(loaded.changes, changes);
     assert_eq!(loaded.start.area, id::<AreaDef>(&changed, "forest"));
     assert!(
-        area::check_place(&changed, loaded.start).is_ok()
+        area::check_place(&changed, loaded.start, Some(testkit::off())).is_ok()
             && loaded.start.at.distance_to(stood.at) <= 3.0,
         "she starts on the nearest ground to stand on, not at {:?}",
         loaded.start.at
@@ -348,14 +348,15 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
 
     let again = SavedCharacter::of_live(&woods.world, back).expect("her own character");
     let saved = RecordRow::of(&again, &ContentScope::saves(&changed)).body;
-    let reread = load::load(&changed, &saved).expect("she still loads");
+    let reread = load::load(&changed, &saved, testkit::off()).expect("she still loads");
     assert_eq!(
         reread.changes,
         [],
         "what she was told she is not told again"
     );
 
-    let restored = load::load(&before, &saved).expect("she loads under the game as it was");
+    let restored =
+        load::load(&before, &saved, testkit::off()).expect("she loads under the game as it was");
     assert_eq!(restored.changes, []);
     let mut carried: Vec<ItemStack> = restored
         .saved
@@ -380,7 +381,7 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
     assert_eq!(quests, [id::<QuestDef>(&before, "errand")]);
 
     let without_forest = game(None).load();
-    let moved = load::load(&without_forest, &saved).expect("she still loads");
+    let moved = load::load(&without_forest, &saved, testkit::off()).expect("she still loads");
     assert_eq!(
         moved.start,
         without_forest.built::<GameSettings>().start,
@@ -415,7 +416,7 @@ fn ranks_are_handed_back_where_the_game_now_asks_more_for_what_they_stand_on() {
             })
             .rename("skill", "guard", "bulwark")
             .load();
-        let loaded = load::load(&after, &saved).expect("she still loads");
+        let loaded = load::load(&after, &saved, testkit::off()).expect("she still loads");
         let skills = &loaded.saved.character.skills;
         let changes = &loaded.changes;
         if kept {
@@ -481,7 +482,7 @@ fn a_character_keeps_what_they_hold_of_renamed_files_and_nothing_made_where_thos
             json!({ "category": "material", "id": "token.item.json#2" }),
         )
         .load();
-    let loaded = load::load(&after, &saved).expect("she still loads");
+    let loaded = load::load(&after, &saved, testkit::off()).expect("she still loads");
     assert_eq!(loaded.changes, [], "the game lost nothing of hers");
     let character = &loaded.saved.character;
     assert_eq!(character.class, id::<ClassDef>(&after, "knight"));
@@ -552,7 +553,7 @@ fn a_character_looks_as_they_did_once_their_body_and_what_they_wear_are_renamed(
             hero["look"]["wears"] = json!(["cloak"]);
         });
     let after = renamed.load();
-    let loaded = load::load(&after, &saved).expect("she still loads");
+    let loaded = load::load(&after, &saved, testkit::off()).expect("she still loads");
     assert_eq!(loaded.changes, [], "the game lost nothing of hers");
     let look = loaded.saved.character.appearance.look(&after);
     let pieces = after.built::<Pieces>();

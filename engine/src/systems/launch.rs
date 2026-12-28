@@ -17,6 +17,7 @@ use crate::core::store::RecordStoreAddress;
 use crate::core::time::{TimeCourse, UnixMillis, UtcHour};
 use crate::core::timeline::Timeline;
 use crate::core::units::{Bytes, HourOfDay, Seconds};
+use crate::core::work::OffFrame;
 use crate::systems::GameSettings;
 use crate::systems::area::{self, Place};
 use crate::systems::area_instance;
@@ -159,14 +160,18 @@ pub struct TestCharacterRequest {
 impl TestCharacterRequest {
     /// What the account's next sign-in joins as. Refused, saying why, where the character breaks a
     /// rule its file would be held to, or starts where nobody may.
-    pub fn staged(&self, content: &Content) -> Result<JoinAs, String> {
+    pub fn staged(&self, content: &Content, off: &OffFrame) -> Result<JoinAs, String> {
         let snapshot = self.test_character.snapshot(content);
         let start = self.start.unwrap_or_else(|| start_of(content, &snapshot));
-        let problems = self.test_character.problems(content, true).into_errors();
+        let problems = self
+            .test_character
+            .problems(content, Some(off))
+            .into_errors();
         if let Some(first) = problems.into_iter().next() {
             return Err(format!("{}: {}", first.pointer, first.problem));
         }
-        area::check_place(content, start).map_err(|problem| format!("/start: {problem}"))?;
+        area::check_place(content, start, Some(off))
+            .map_err(|problem| format!("/start: {problem}"))?;
         if let Some(problem) = area_instance::starts_inside(content, start) {
             return Err(format!("/start: {problem}"));
         }

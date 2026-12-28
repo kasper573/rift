@@ -6,7 +6,9 @@ use super::change::places_apart;
 use super::index::{AskedThing, Asks, Mark};
 use super::kinds::{Field, Setting, Stands};
 use super::set::{LazyParts, PartsOf};
-use super::{LazyPart, PartKey, PartKinds, PartScene, SceneField, ScenePart, SceneSetting, meet};
+use super::{
+    LazyPart, PartKey, PartKinds, PartScene, SceneField, SceneList, ScenePart, SceneSetting, meet,
+};
 use crate::core::content::{Content, ContentRecord};
 use crate::core::math::{Rect, Size};
 use crate::core::units::Meters;
@@ -65,6 +67,13 @@ impl<'a, S: PartScene> Asking<'a, S> {
         let (kind, setting) = self.seen.setting::<T>();
         self.note(|asks| _ = asks.things.insert(AskedThing::Setting(kind)));
         setting
+    }
+
+    /// What a setting lists at `nth`, whatever else it lists: nothing past its end.
+    pub fn listed<T: SceneList<S>>(&self, nth: usize) -> Option<&'a T::Listed> {
+        let (kind, list) = self.seen.setting::<T>();
+        self.note(|asks| _ = asks.things.insert(AskedThing::Listed(kind, nth)));
+        list.listed().get(nth)
     }
 
     /// A part of an earlier kind that is made when someone looks at its place.

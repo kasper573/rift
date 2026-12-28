@@ -21,7 +21,7 @@ use crate::core::ground::BuildingKey;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::time;
 use crate::core::units::{Meters, PerSquareKm, Seconds, Storey};
-use crate::core::work::OffFrame;
+use crate::core::work::{NoFrames, OffFrame};
 use crate::systems::area::PropId;
 use crate::systems::area::sky::{self, SkyCondition};
 use crate::systems::area::{self, Area, AreaId, AreaReads, TerrainId, Wild};
@@ -823,18 +823,19 @@ fn live(world: &mut World, area: &Area, chunk: Chunk, place: u32, watching: &[Po
         return;
     };
     let what = share.of(population).what;
+    let waits = world.resource::<NoFrames>().clone();
+    let on = area.whole(waits.off());
     let suits = |world: &World, at: Pos<Meters>| {
-        population.suits(AreaReads::in_world(world, area), &laid.ground, at)
+        population.suits(on, &laid.ground, at)
             && match what {
                 Spawns::Resource { resource } => resource::room_at(world, resource, at, area_id),
                 Spawns::Npc { .. } => true,
             }
     };
     let walk = if population.afloat() {
-        area.standing_liquid()
-            .expect("an area that lays a population on liquid keeps a field of its liquid")
+        on.standing_liquid()
     } else {
-        area.walk_for(matches!(what, Spawns::Npc { .. }), false)
+        on.walk_for(matches!(what, Spawns::Npc { .. }), false)
     };
     let Some(at) =
         spawner::free_point(world, area_id, ground, watching, &suits, &|_, rng, fits| {

@@ -1,4 +1,5 @@
 use std::any::{Any, TypeId};
+use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -6,7 +7,7 @@ use super::asking::{Laying, Seen};
 use super::index::Mark;
 use super::set::{Changing, KindWork, LazyParts, PartSet, PartsOf};
 use super::sums::PartSums;
-use super::{LazyPart, PartScene, SceneField, ScenePart, SceneSetting};
+use super::{LazyPart, PartScene, SceneField, SceneList, ScenePart, SceneSetting};
 use crate::core::content::ContentAsk;
 use crate::core::math::{Rect, Size};
 use crate::core::work::OffFrame;
@@ -37,7 +38,19 @@ impl<S: PartScene> PartKinds<S> {
     }
 
     pub fn setting<T: SceneSetting<S>>(self) -> PartKinds<S> {
-        self.with::<T>(OfSetting::<T>(PhantomData))
+        self.with::<T>(OfSetting::<T> {
+            differing: |_, _| BTreeSet::new(),
+        })
+    }
+
+    pub fn list<T: SceneList<S>>(self) -> PartKinds<S> {
+        self.with::<T>(OfSetting::<T> {
+            differing: |was, now| {
+                let (was, now) = (was.listed(), now.listed());
+                let places = 0..was.len().max(now.len());
+                places.filter(|&nth| was.get(nth) != now.get(nth)).collect()
+            },
+        })
     }
 
     pub fn lazy<C: LazyPart<S>>(self) -> PartKinds<S> {
@@ -146,15 +159,18 @@ impl<S: PartScene, C: LazyPart<S>> Kind<S> for OfLazy<C> {
         _: &mut PartSums,
     ) -> KindAfter<S> {
         let was = was.and_then(|was| was.downcast_ref::<LazyParts<S, C>>());
-        let (parts, otherwise) = LazyParts::<S, C>::after(was, changing);
+        let after = LazyParts::<S, C>::after(was, changing);
         let spot = |at| Rect::new(at, Size::zero());
         KindAfter {
-            state: Arc::new(parts),
+            state: Arc::new(after.parts),
             mark: Mark {
-                places: otherwise.into_iter().map(spot).collect(),
+                places: after.otherwise.into_iter().map(spot).collect(),
                 ..Mark::default()
             },
-            work: KindWork::default(),
+            work: KindWork {
+                changed: after.went,
+                ..KindWork::default()
+            },
         }
     }
 
@@ -237,7 +253,10 @@ impl<S: PartScene, F: SceneField<S>> Kind<S> for OfField<F> {
 
 pub(super) struct Setting<T>(pub T);
 
-struct OfSetting<T>(PhantomData<fn() -> T>);
+struct OfSetting<T> {
+    /// The places the setting lists another thing at than it did, for one that lists any.
+    differing: fn(&T, &T) -> BTreeSet<usize>,
+}
 
 impl<S: PartScene, T: SceneSetting<S>> Kind<S> for OfSetting<T> {
     fn after(
@@ -257,6 +276,7 @@ impl<S: PartScene, T: SceneSetting<S>> Kind<S> for OfSetting<T> {
         let was = was.and_then(|was| was.downcast_ref::<Setting<T>>());
         let mark = Mark {
             setting: was.is_none_or(|was| was.0 != now),
+            listed: was.map_or_else(BTreeSet::new, |was| (self.differing)(&was.0, &now)),
             ..Mark::default()
         };
         KindAfter {

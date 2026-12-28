@@ -121,7 +121,7 @@ pub use stood_things::{ActingProp, LitFrom, PropSource, StoodLight, StoodObject}
 pub use storey::{AreaBuilding, AreaClimb, ReachEnd};
 pub use terrain::{TerrainDef, TerrainId};
 pub use thing::{StandsOn, Thing};
-pub use walk::{AreaWalk, WalkLayer, WalkQuestion, WalkReach, WalksHeld};
+pub use walk::{AreaWalk, WalkQuestion, WalkReach};
 pub use weather::{
     ClimateRegion, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall,
     RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength, TimeOfDay,

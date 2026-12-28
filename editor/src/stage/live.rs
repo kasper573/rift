@@ -13,6 +13,7 @@ use engine::core::script::condition;
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::{MeterPos, Meters, Seconds, StoreyPos};
 use engine::core::vfx::VfxInstance;
+use engine::core::work::NoFrames;
 use engine::systems::actor::mirror::{self, ActorShown};
 use engine::systems::actor::plate::{self, PlateLabel};
 use engine::systems::actor::{Action, Actor, ActorModel, BodyId, LookDef};
@@ -704,8 +705,9 @@ fn set_targets(
     spawn: Place,
     mut stand: impl FnMut(&mut World, Affects, Pos<Meters>) -> Result<Entity, String>,
 ) -> Result<(Vec<Entity>, SkillAim), String> {
-    let area = area::load(content, spawn.area);
-    let free = |at: Pos<Meters>| area.walk().nearest(at).unwrap_or(at);
+    let waits = world.resource::<NoFrames>().clone();
+    let walk = area::load(content, spawn.area).whole(waits.off()).walk();
+    let free = |at: Pos<Meters>| walk.nearest(at).unwrap_or(at);
     let beside = Pos::new(spawn.at.x + TARGET_REACH, spawn.at.y);
     let targeting = skill.targeting(content);
     Ok(match targeting {

@@ -15,7 +15,7 @@ use crate::core::content::Content;
 use crate::core::jobs::Handoff;
 use crate::core::math::Pos;
 use crate::core::units::Meters;
-use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask, off_frame};
 use crate::systems::area;
 use crate::systems::area::Area;
 use crate::systems::movement::Position;
@@ -107,18 +107,19 @@ pub fn hold_ground_around_me(world: &mut World) {
         .filter(|chunk| held.contains_key(chunk))
         .collect();
     let of = Arc::downgrade(&area);
-    let making = work.spawn_io(&HOLDING, async move {
+    let held = off_frame(move |off| {
         let around = wanted
             .into_iter()
             .map(|chunk| {
                 let ground = held
                     .remove(&chunk)
-                    .unwrap_or_else(|| area.hold_ground(chunk.rect()));
+                    .unwrap_or_else(|| area.hold_ground(chunk.rect(), off));
                 (chunk, ground)
             })
             .collect();
         (Arc::downgrade(&area), around)
     });
+    let making = work.spawn_io(&HOLDING, held);
     holding.making = Some(((of, carried), making));
 }
 

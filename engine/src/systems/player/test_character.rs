@@ -14,6 +14,7 @@ use crate::core::content::{
     SchemaMark, keyed_by, laid_as_value, serial, table_of,
 };
 use crate::core::units::Seconds;
+use crate::core::work::OffFrame;
 use crate::systems::GameSettings;
 use crate::systems::actor::{ActorModel, LookDef};
 use crate::systems::area::{self, AreaId, Place};
@@ -463,10 +464,14 @@ impl TestCharacterDef {
 
     /// Leaves out what the game `content` holds refuses of the character, saying what: a problem
     /// with something no character can be without when that is what is wrong.
-    pub fn leave_out_refused(&mut self, content: &Content) -> Result<Vec<String>, ContentProblem> {
+    pub fn leave_out_refused(
+        &mut self,
+        content: &Content,
+        off: &OffFrame,
+    ) -> Result<Vec<String>, ContentProblem> {
         let mut left_out = Vec::new();
         while let Some(refused) = self
-            .problems(content, true)
+            .problems(content, Some(off))
             .into_errors()
             .into_iter()
             .next()
@@ -554,12 +559,12 @@ impl TestCharacterDef {
     }
 
     /// Everything wrong with the character in the game `content` holds: whether it starts on the
-    /// ground too, when `thorough`.
-    pub fn problems(&self, content: &Content, thorough: bool) -> RowCheck {
+    /// ground too, where `ground` lets that be worked out.
+    pub fn problems(&self, content: &Content, ground: Option<&OffFrame>) -> RowCheck {
         let mut check = RowCheck::default();
         self.stats.check_base("/stats", &mut check);
         check_name(content, self, &mut check);
-        check_start(content, self, thorough, &mut check);
+        check_start(content, self, ground, &mut check);
         check_bag(content, self, &mut check);
         check_worn(content, self, &mut check);
         check_skills(content, self, &mut check);
@@ -574,20 +579,20 @@ impl TestCharacterDef {
 
 /// Every test character is one a player of the game could be. What it leaves out is the settings' to
 /// say, so this rests on them.
-pub fn check_all(loading: &mut Loading) {
+pub fn check_all(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
-    let thorough = loading.thorough();
+    let ground = loading.thorough().then_some(off);
     for (id, character) in loading.rows::<TestCharacterDef>(&content) {
-        loading.row_errors(id, character.problems(&content, thorough));
+        loading.row_errors(id, character.problems(&content, ground));
     }
 }
 
 /// Whether the character starts where the game holds a character to start; on the ground there,
-/// when `thorough`.
+/// where `ground` lets that be worked out.
 fn check_start(
     content: &Content,
     character: &TestCharacterDef,
-    thorough: bool,
+    ground: Option<&OffFrame>,
     check: &mut RowCheck,
 ) {
     let start = character
@@ -597,8 +602,8 @@ fn check_start(
         check.problem("/start", problem);
     }
     if let Some(place) = character.start
-        && thorough
-        && let Err(problem) = area::check_place(content, place)
+        && ground.is_some()
+        && let Err(problem) = area::check_place(content, place, ground)
     {
         check.problem("/start", problem);
     }

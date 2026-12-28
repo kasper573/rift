@@ -13,6 +13,7 @@ use crate::core::content::{Content, ContentProblem};
 use crate::core::ground::TILE_SIDE;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::{MeterSize, Meters};
+use crate::core::work::OffFrame;
 use crate::systems::movement::WalkLimits;
 use crate::systems::spawner::Stocked;
 
@@ -30,7 +31,11 @@ pub enum IslandSite {
 /// a warp into its area or the spawn. An area nothing enters is left alone. Each is looked at only
 /// as far round it as such a walk goes, so the check costs what the area places, however wide it
 /// is.
-pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, ContentProblem)> {
+pub fn check_islands(
+    content: &Content,
+    spawn: Place,
+    off: &OffFrame,
+) -> Vec<(IslandSite, ContentProblem)> {
     let reach = WalkLimits::of(content).distance_cap.0.max(TILE_SIDE.0);
     let rechecked = content.built::<AreasRechecked>();
     let mut problems = Vec::new();
@@ -39,7 +44,7 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
         let Some(area) = loaded(content, id).filter(|_| again.anything()) else {
             continue;
         };
-        let walk = area.walk();
+        let walk = area.whole(off).walk();
         let modules = placed(content, id);
         let mut entrances: Vec<(Option<ModuleKey>, Rect<Meters>)> = warps(content, id)
             .into_iter()
@@ -190,16 +195,16 @@ impl AskedPlace {
 
 /// `place` when a character can be put there, else the nearest place of its area where one can:
 /// on walkable ground, outside every warp object. None where the area has no such place.
-pub fn standable(content: &Content, place: Place) -> Option<Place> {
-    if check_place(content, place).is_ok() {
+pub fn standable(content: &Content, place: Place, off: Option<&OffFrame>) -> Option<Place> {
+    if check_place(content, place, off).is_ok() {
         return Some(place);
     }
     let area = loaded(content, place.area)?;
-    let at =
-        area.walk_on(place.storey, false)
-            .nearest_where(place.at, area.bodies.spacing(), |at| {
-                !warps_at(content, place.area, at)
-            })?;
+    let at = area.read(off).walk_on(place.storey, false).nearest_where(
+        place.at,
+        area.bodies.spacing(),
+        |at| !warps_at(content, place.area, at),
+    )?;
     Some(Place { at, ..place })
 }
 
@@ -209,7 +214,13 @@ pub(crate) fn walk_reach(area: &Area) -> Meters {
     Meters(CHUNK_SIDE.0 * 2.0 + area.strewn_reach().0 * 2.0 + area.bodies.spacing().0)
 }
 
-pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem> {
+/// Whether a character can be put at `place`, on ground worked out where `off` lets it be, and
+/// otherwise as far as it is at hand.
+pub fn check_place(
+    content: &Content,
+    place: Place,
+    off: Option<&OffFrame>,
+) -> Result<(), ContentProblem> {
     if character_select::is_select(content, place.area) {
         return Err(ContentProblem::new(
             "not a world",
@@ -220,7 +231,7 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
     let Some(area) = loaded(content, place.area) else {
         return Ok(());
     };
-    let walk = area.walk_on(place.storey, false);
+    let walk = area.read(off).walk_on(place.storey, false);
     let key = place.area.path(content);
     let problem = |rule: &'static str, found: String| {
         let nearest = walk

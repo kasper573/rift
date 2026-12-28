@@ -26,7 +26,7 @@ use std::sync::Arc;
 use bevy_platform::collections::{HashMap, HashSet};
 
 use crate::core::aged::{Ages, Kept};
-use crate::core::budget::{Held, Pool, Taken};
+use crate::core::budget::{Held, Pool};
 use crate::core::geometry::nearest_on;
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::units::{Bytes, GROUND_ORIGIN, MeterPos, Meters};
@@ -175,7 +175,7 @@ const SPIKE: f64 = 1.0e-3;
 
 /// What keeps bodies off the ground of a chunk and the ground round it, as far as a body's radius
 /// reaches into the chunk.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct WalkBlocking {
     /// The ground bodies keep within.
     pub bounds: Option<Rect<Meters>>,
@@ -194,6 +194,7 @@ pub struct WalkBlocking {
 
 /// A stretch bodies stand on whatever lies under it: no patch blocks within its outline, and
 /// no body reaches over the `rails` along its edge, from either side.
+#[derive(PartialEq)]
 pub struct WalkDeck {
     outline: BlockedOutline,
     rails: Vec<[Pos<Meters>; 2]>,
@@ -223,6 +224,7 @@ impl WalkDeck {
 }
 
 /// A closed outline with the rectangle that holds it.
+#[derive(PartialEq)]
 pub struct BlockedOutline {
     points: Vec<Pos<Meters>>,
     bounds: Rect<Meters>,
@@ -350,6 +352,7 @@ impl WalkBlocking {
 
 /// One chunk of a field: which of its lattice points are clear, the pieces they fall into, and
 /// what it was built from.
+#[derive(PartialEq)]
 pub struct WalkChunk {
     at: WalkChunkAt,
     points: Points,
@@ -360,9 +363,10 @@ pub struct WalkChunk {
     edges: [Vec<EdgeRun>; 4],
     blocking: WalkBlocking,
     radius: f64,
-    held: Taken,
+    bytes: Bytes,
 }
 
+#[derive(PartialEq)]
 enum Points {
     Open,
     Blocked,
@@ -372,14 +376,14 @@ enum Points {
 }
 
 /// The lattice points a piece reaches from and to, both included.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct PieceReach {
     low: Node,
     high: Node,
 }
 
 /// Clear points `from..=to` along an edge of a chunk, all of one piece.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct EdgeRun {
     from: u8,
     to: u8,
@@ -388,7 +392,7 @@ struct EdgeRun {
 
 impl Kept for WalkChunk {
     fn bytes(&self) -> Bytes {
-        self.held.bytes()
+        self.bytes
     }
 }
 
@@ -493,7 +497,7 @@ impl WalkChunk {
             edges: Default::default(),
             blocking,
             radius,
-            held: WALK_FIELDS.hold(0),
+            bytes: Bytes(0),
         };
         chunk.edges = [0, 1, 2, 3].map(|edge| chunk.edge_runs(edge));
         let bytes = size_of::<WalkChunk>()
@@ -509,8 +513,25 @@ impl WalkChunk {
                 .map(|runs| runs.len() * size_of::<EdgeRun>())
                 .sum::<usize>()
             + chunk.blocking.bytes();
-        chunk.held = WALK_FIELDS.hold(bytes as u64);
+        chunk.bytes = Bytes(bytes as u64);
         chunk
+    }
+
+    /// The chunk at `at` while nobody has worked it out: one no body is known to stand in.
+    pub fn unknown(at: WalkChunkAt) -> WalkChunk {
+        WalkChunk {
+            at,
+            points: Points::Blocked,
+            labels: None,
+            pieces: Vec::new(),
+            edges: Default::default(),
+            blocking: WalkBlocking {
+                floors: Some(Vec::new()),
+                ..WalkBlocking::default()
+            },
+            radius: 0.0,
+            bytes: Bytes(size_of::<WalkChunk>() as u64),
+        }
     }
 
     /// Whether every lattice point of the chunk is clear, with nothing blocking near it.

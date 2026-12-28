@@ -10,6 +10,7 @@ use super::snapshot::CharacterSnapshot;
 use super::test_character::TestCharacterDef;
 use super::{ClientId, Players};
 use crate::core::content::{Content, ContentFile, ContentScope, name_of, with_content};
+use crate::core::work::OffFrame;
 use crate::systems::WorldArea;
 use crate::systems::area::{self, AreaDef, AreaId};
 use crate::systems::area_instance::AreaInstanceWorld;
@@ -46,7 +47,12 @@ impl StandingCharacter {
 
     /// The character, of the game `was` names, as the game `now` holds takes it: what it has is
     /// what it had, wherever its files have moved, but for what `now` has no place for.
-    pub fn carried(self, was: &GameNames, now: &Content) -> Result<CarriedCharacter, String> {
+    pub fn carried(
+        self,
+        was: &GameNames,
+        now: &Content,
+        off: &OffFrame,
+    ) -> Result<CarriedCharacter, String> {
         let inside = self.inside.and_then(|area| {
             let areas = was.paths.files_named(AreaDef::TABLE)?;
             Some(name_of(areas.path(area.raw())?).to_owned())
@@ -91,12 +97,12 @@ impl StandingCharacter {
             statuses: crossing.each(had.statuses)?,
             recipes: crossing.each(had.recipes)?,
             known_areas: crossing.each(had.known_areas)?,
-            start: start.and_then(|start| area::standable(now, start)),
+            start: start.and_then(|start| area::standable(now, start, Some(off))),
         };
         let mut left_out = crossing.left_out;
         left_out.extend(
             character
-                .leave_out_refused(now)
+                .leave_out_refused(now, off)
                 .map_err(|problem| problem.to_string())?,
         );
         Ok(CarriedCharacter {

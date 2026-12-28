@@ -6,14 +6,12 @@ use super::kinds::KINDS;
 use super::laid_scene::AreaModules;
 use super::regions::StoodRegions;
 use super::shaped::{Ground, read_side_by_side};
-use super::standing::{Area, Areas, LiquidAfoot, SceneToStand, Stood};
+use super::standing::{Area, Areas, SceneToStand, Stood};
 use super::stood_things::StoodModule;
-use super::{PlacedModule, laid, walk};
+use super::{PlacedModule, laid};
 use crate::core::content::Content;
-use crate::core::ground::TILE_SIDE;
 use crate::core::parts::PartSet;
 use crate::core::work::OffFrame;
-use crate::systems::GameSettings;
 use crate::systems::build::LaidFault;
 use crate::systems::movement::Bodies;
 
@@ -83,22 +81,13 @@ pub(super) fn build_area(
             .iter()
             .map(|liquid| liquid.get(content).footstep)
             .collect(),
-        afoot: ground
-            .liquids
-            .iter()
-            .map(|liquid| LiquidAfoot::of(liquid.get(content)))
-            .collect(),
         liquids_act: ground.liquids.iter().any(|liquid| {
             let liquid = liquid.get(content);
             !liquid.gives.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
         }),
-        fields: walk::WalkFields::empty(walk::draughts(content, &placed)),
-        // A game whose settings didn't load is only told what is wrong with it.
-        walk_cap: content
-            .try_built::<GameSettings>()
-            .map_or(TILE_SIDE, |settings| settings.walk_distance_cap),
         placed,
         grown_missed: Mutex::default(),
+        walks_missed: Mutex::default(),
         parts,
     };
     Stood { area, faults }

@@ -361,7 +361,7 @@ fn what_a_bag_has_no_room_for_as_its_character_comes_back_is_sent_by_the_game() 
     let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
     let smaller = || game().edit_settings(|settings| settings["slots"]["bag"] = json!(2));
     let content = smaller().load();
-    let loaded = load::load(&content, &saved).expect("she loads");
+    let loaded = load::load(&content, &saved, testkit::off()).expect("she loads");
     let join_as = JoinAs {
         snapshot: loaded.saved.character,
         start: loaded.start,

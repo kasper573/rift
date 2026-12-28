@@ -373,6 +373,7 @@ const WAITERS: &[Waiter] = &[
     waiter("editor", "busy.rs", "finish_busy", Some(0)),
     waiter("editor", "drops.rs", "finished", Some(0)),
     waiter("editor", "schema.rs", "wait_for_missed", Some(0)),
+    waiter("editor", "schema.rs", "stood_now", None),
     waiter("editor", "overview.rs", "finish", None),
     waiter("editor", FOLLOWING, "finish_following", Some(0)),
     waiter("editor", PROJECT, "settle", Some(0)),
@@ -380,8 +381,6 @@ const WAITERS: &[Waiter] = &[
     waiter("editor", PROJECT, "settle_unverified", Some(0)),
     waiter("editor", PROJECT, "write_out", Some(0)),
     waiter("editor", PROJECT, "outside_changes", Some(1)),
-    // What of an area is worked out over its ground whole, for its load and for whoever first asks.
-    waiter("engine", "systems/area/walk.rs", "chunk", None),
 ];
 
 const CULL: &str = "core/render/world/gpu/cull.rs";

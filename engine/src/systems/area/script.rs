@@ -26,6 +26,7 @@ use crate::core::script::{
 };
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, Storey};
+use crate::core::work::OffFrame;
 use crate::systems::WorldArea;
 use crate::systems::area_instance::EntersInstance;
 use crate::systems::npc::{NPC_RUNNER, Npc};
@@ -364,7 +365,7 @@ fn sent_by(scripts: &Scripts, owner: OwnerRow) -> BTreeMap<AreaId, Vec<SentTo>> 
 
 /// Checks that every place a script may send someone to is somewhere they can stand: each place
 /// the earlier thorough load passed only where its area differs within reach of it.
-pub fn check_places(loading: &mut Loading) {
+pub fn check_places(loading: &mut Loading, off: &OffFrame) {
     if !loading.thorough() {
         return;
     }
@@ -375,17 +376,22 @@ pub fn check_places(loading: &mut Loading) {
             let place = Place::on(area, sent.at);
             let has_passed = passed.as_ref();
             if !has_passed.is_some_and(|passed| passed.holds(&content, place)) {
-                report(loading, &content, sent, place);
+                report(loading, &content, (sent, place), off);
             }
         }
     }
 }
 
-fn report(loading: &mut Loading, content: &Content, sent: &SentTo, place: Place) {
+fn report(
+    loading: &mut Loading,
+    content: &Content,
+    (sent, place): (&SentTo, Place),
+    off: &OffFrame,
+) {
     let SentTo {
         by, label, does, ..
     } = sent;
-    if let Err(problem) = super::check_place(content, place) {
+    if let Err(problem) = super::check_place(content, place, Some(off)) {
         let site = owner_site(content, *by);
         loading.json_error(
             &site.file,

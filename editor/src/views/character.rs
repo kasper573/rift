@@ -34,7 +34,7 @@ use crate::forms::{
 use crate::play;
 use crate::project::{ContentEdit, Project};
 use crate::row_form;
-use crate::schema::{self, SchemaKind};
+use crate::schema::{self, SchemaKind, stood_now};
 use crate::views::look::{self, LookEdit};
 use crate::views::{look_paste, spreadsheet};
 
@@ -699,9 +699,9 @@ fn apply_moment(
         let home = party.at?;
         let there = area::loaded(content, home.area)?;
         let spacing = there.bodies.spacing();
-        let beside = there
-            .walk()
-            .nearest_where(home.at, spacing, |at| at.distance(home.at) >= spacing)?;
+        let beside = stood_now(there, |walk| {
+            walk.nearest_where(home.at, spacing, |at| at.distance(home.at) >= spacing)
+        })?;
         let beside = beside.map(|along| (along * 10.0).round() / 10.0);
         Some(Place::ground(sheet.now(content, home.area)?, beside))
     });

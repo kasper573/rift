@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::object::Entered;
 use super::transition::Crossing;
-use super::{AreaTag, IsInstanced, ObjectShape, Warps};
+use super::{AreaReads, AreaTag, IsInstanced, ObjectShape, Warps};
 use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, Vocabulary};
@@ -338,7 +338,8 @@ fn put_down(world: &mut World, actor: Entity, landing: Landing) -> Option<Landin
     if let Some(instead) = landing.instead {
         let content = world.resource::<Content>().clone();
         let area = super::load(&content, world.resource::<WorldArea>().0);
-        if !area.walk_on(landing.storey, false).walkable(landing.at) {
+        let walk = AreaReads::in_world(world, area).walk_on(landing.storey, false);
+        if !walk.walkable(landing.at) {
             let instead = Landing {
                 at: instead,
                 storey: Storey::GROUND,

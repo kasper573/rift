@@ -12,7 +12,7 @@ use engine::systems::area::life::{
     ComesBack, EndlessRound, Life, LifeKind, LifeRound, LifeShare, LifeWaves, RoundCount,
 };
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{self, AreaDef, AreaModule};
+use engine::systems::area::{AreaDef, AreaModule, AreaReads};
 use engine::systems::npc::NpcDef;
 use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::spawner::{Schedule, Stocked, WakeLife, WhenRoundCleared, round_named};
@@ -1115,11 +1115,11 @@ pub(crate) struct PreviewPlace {
     pub at: Pos<Meters>,
 }
 
-/// What a preview of `stocked` stands in `area` and where, as its first population takes its
+/// What a preview of `stocked` stands in the area `on` reads and where, as its first population takes its
 /// turn: one roll among the shares `holds` says the sky has now, each as likely as its weight, on
 /// ground the population can live on.
 pub(crate) fn preview_places(
-    area: &area::Area,
+    on: AreaReads<'_>,
     stocked: &Stocked,
     holds: impl Fn(&SpawnShare) -> bool,
 ) -> Vec<PreviewPlace> {
@@ -1136,11 +1136,11 @@ pub(crate) fn preview_places(
                 .of(population)
                 .what;
             let ground = match what {
-                Spawns::Npc { .. } => area.walk_for(true, false),
-                Spawns::Resource { .. } => area.walk(),
+                Spawns::Npc { .. } => on.walk_for(true, false),
+                Spawns::Resource { .. } => on.walk(),
             };
             let at = ground.random_point_within(&mut rng, stocked.ground.bounds, |at| {
-                population.suits(area.at_hand(), &stocked.ground, at)
+                population.suits(on, &stocked.ground, at)
             })?;
             Some(PreviewPlace { what, at })
         })

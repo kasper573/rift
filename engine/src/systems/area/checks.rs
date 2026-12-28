@@ -128,11 +128,12 @@ pub(super) const LIVED_LOOKS: u32 = 16;
 pub(super) fn check_footing(
     content: &Content,
     id: AreaId,
-    area: &Area,
+    on: AreaReads<'_>,
     modules: &[PlacedModule],
     again: &Rechecked,
     check: &mut RowCheck,
 ) {
+    let area = on.area();
     let warps = warps(content, id);
     let in_warp = |at: Pos<Meters>| {
         warps
@@ -140,7 +141,7 @@ pub(super) fn check_footing(
             .find(|(_, warp)| warp.shape.covers(at))
             .map(|(_, warp)| warp.called())
     };
-    let nearest_ground = |at: Pos<Meters>| area.walk().nearest(at).map(describe_point);
+    let nearest_ground = |at: Pos<Meters>| on.walk().nearest(at).map(describe_point);
     let beside = |object: &ObjectDef| {
         let stood = object.standing()?;
         let footprint = &stood.prop.get(content).footprint;
@@ -199,7 +200,7 @@ pub(super) fn check_footing(
         .zip(&asked)
         .filter_map(|(question, asked)| asked.then_some(question))
         .collect();
-    let mut answers = walk::answer(area, &questions).into_iter();
+    let mut answers = walk::answer(on, &questions).into_iter();
     let mut answered = asked
         .into_iter()
         .map(|asked| !asked || answers.next().unwrap_or(true));

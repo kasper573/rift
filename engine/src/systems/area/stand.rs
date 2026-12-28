@@ -11,7 +11,7 @@ use std::convert::Infallible;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 
 use crate::core::aged::{Aged, Kept};
 use crate::core::content::Content;
@@ -31,7 +31,26 @@ use crate::systems::area::terrain::{GrowthLayer, KeepsTo, TerrainId};
 /// lists its terrains.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stands {
-    grown: Arc<[GrownStand]>,
+    on: Arc<[StandsOn]>,
+    grown: Arc<[Arc<GrownStand>]>,
+    /// The place of the first of each of `on` among `grown`.
+    firsts: Arc<[usize]>,
+}
+
+/// One of the stands of an area's terrains: the terrain's place among the area's, and the stand's among
+/// the terrain's own. So what a stand grows is told alike whatever the other terrains grow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandAt {
+    pub slot: usize,
+    pub nth: usize,
+}
+
+/// The stands of one of an area's terrains, with all that what they grow follows from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StandsOn {
+    /// The terrain, by its place among the area's.
+    slot: usize,
+    grown: Vec<Arc<GrownStand>>,
     footprints: HashMap<PropId, Footprint>,
 }
 
@@ -69,12 +88,12 @@ impl PartialEq for GrownStand {
     }
 }
 
-/// A prop a stand grows, the stand by its place among [`Stands::grown`], and the share its site
-/// draws among the stand's sites: the lower it is, the farther off a view still draws the prop.
+/// A prop a stand grows, and the share its site draws among the stand's sites: the lower it is, the
+/// farther off a view still draws the prop.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrownProp {
     pub placed: PropPlacement,
-    pub stand: usize,
+    pub stand: StandAt,
     pub share: f64,
 }
 
@@ -113,84 +132,55 @@ impl StandsShown for AllShown {
 
 impl Stands {
     pub fn of(content: &Content, terrains: &[TerrainId]) -> Stands {
-        let grown: Vec<GrownStand> = terrains
-            .iter()
-            .enumerate()
-            .flat_map(|(slot, terrain)| {
-                let terrain = terrain.get(content);
-                terrain
-                    .stands
-                    .iter()
-                    .filter(|stand| !stand.props.is_empty())
-                    .map(move |stand| (slot, stand, terrain.clumps))
-            })
-            .map(|(slot, stand, clumps)| {
-                let widths = stand
-                    .props
-                    .iter()
-                    .map(|kind| {
-                        kind.prop.get(content).info(content).map_or(0.0, |model| {
-                            let spread = model.bounds.max - model.bounds.min;
-                            f64::from(spread.x.max(spread.z))
-                        })
-                    })
-                    .collect();
-                let reaches = stand
-                    .props
-                    .iter()
-                    .map(|kind| {
-                        let footprint = &kind.prop.get(content).footprint;
-                        footprint.reach().map_or(0.0, |reach| reach.0)
-                    })
-                    .collect();
-                GrownStand::new(stand.clone(), slot, (widths, reaches), clumps)
-            })
+        let on = terrains.iter().enumerate();
+        let on: Arc<[StandsOn]> = on
+            .map(|(slot, terrain)| StandsOn::of(content, *terrain, slot))
             .collect();
-        let footprints = grown
-            .iter()
-            .flat_map(|grown| &grown.stand.props)
-            .map(|kind| (kind.prop, kind.prop.get(content).footprint.clone()))
-            .collect();
+        let firsts = on.iter().scan(0, |next, on| {
+            let first = *next;
+            *next += on.grown.len();
+            Some(first)
+        });
         Stands {
-            grown: grown.into(),
-            footprints,
+            firsts: firsts.collect(),
+            grown: on.iter().flat_map(|on| on.grown.iter().cloned()).collect(),
+            on,
         }
+    }
+
+    /// Those of each terrain, in the order the area lists them.
+    pub fn on_each(&self) -> &[StandsOn] {
+        &self.on
+    }
+
+    /// The place of a stand among [`Stands::grown`].
+    pub fn index_of(&self, stand: StandAt) -> usize {
+        self.firsts[stand.slot] + stand.nth
     }
 
     pub fn is_empty(&self) -> bool {
         self.grown.is_empty()
     }
 
-    /// Every stand the area grows; [`StandAsked`] names one by its place here.
-    pub fn grown(&self) -> &[GrownStand] {
+    /// Every stand the area grows, each at its [`Stands::index_of`].
+    pub fn grown(&self) -> &[Arc<GrownStand>] {
         &self.grown
     }
 
     /// Whether these grow on the first `terrains` of the area's what `before` grew on them.
     pub fn alike_on(&self, terrains: usize, before: &Stands) -> bool {
-        fn on(stands: &Stands, terrains: usize) -> &[GrownStand] {
-            let past = stands.grown.partition_point(|grown| grown.slot < terrains);
-            &stands.grown[..past]
-        }
-        let grown = on(self, terrains);
-        let mut kinds = grown.iter().flat_map(|grown| &grown.stand.props);
-        grown == on(before, terrains)
-            && kinds
-                .all(|kind| self.footprints.get(&kind.prop) == before.footprints.get(&kind.prop))
+        self.on[..terrains] == before.on[..terrains]
     }
 
     /// Every prop a stand grows, once each.
     pub fn kinds(&self) -> impl Iterator<Item = PropId> + '_ {
-        self.footprints.keys().copied()
+        let kinds = self.on.iter().flat_map(|on| on.footprints.keys());
+        kinds.copied().collect::<HashSet<PropId>>().into_iter()
     }
 
     /// How far from where it stands the footprint of any prop they grow reaches.
     pub(super) fn reach(&self) -> Meters {
-        let reaches = self.grown.iter().flat_map(|grown| {
-            let largest = f64::from(grown.stand.size.max);
-            grown.reaches.iter().map(move |reach| reach * largest)
-        });
-        Meters(reaches.fold(0.0, f64::max))
+        Meters(self.on.iter().map(|on| on.reach().0).fold(0.0, f64::max))
     }
 
     /// The props the stands grow in `chunk` of `ground`, as `laid` lays it, clear of the ground
@@ -208,12 +198,9 @@ impl Stands {
         }
         let paint = PaintBlock::under(laid, ground, chunk);
         let on = (laid.heights.whole(off), laid.liquid.whole(off));
-        self.grown_in(
-            &paint,
-            (ground, chunk.bounds(ground)),
-            &AllShown,
-            |grown, wades| clearing.lets_grow(on, grown, wades),
-        )
+        let each = self.on.iter();
+        each.flat_map(|stands| stands.props_in((&paint, on), clearing, ground, chunk))
+            .collect()
     }
 
     /// The props the stands grow `within` a stretch of `ground` that a view from far off
@@ -299,14 +286,6 @@ impl Stands {
             .collect()
     }
 
-    /// The outlines of the ground `placed`, a prop the stands grow, takes up.
-    pub fn outlines_of(&self, placed: &PropPlacement) -> Vec<Vec<Pos<Meters>>> {
-        self.footprints
-            .get(&placed.prop)
-            .map(|footprint| footprint.outlines(placed.at, placed.yaw, placed.scale))
-            .unwrap_or_default()
-    }
-
     /// The props the stands grow `within` a stretch of `ground` that `shown` shows, where
     /// `paint` has the stand's terrain and `lets` lets them grow.
     fn grown_in(
@@ -316,12 +295,88 @@ impl Stands {
         shown: &impl StandsShown,
         lets: impl Fn((&PropPlacement, &Footprint), &Wades) -> bool,
     ) -> Vec<GrownProp> {
+        let each = self.on.iter();
+        each.zip(self.firsts.iter())
+            .flat_map(|(on, first)| on.grown_in((paint, *first), (ground, within), shown, &lets))
+            .collect()
+    }
+}
+
+impl StandsOn {
+    fn of(content: &Content, terrain: TerrainId, slot: usize) -> StandsOn {
+        let terrain = terrain.get(content);
+        let stands = terrain.stands.iter();
+        let grown: Vec<Arc<GrownStand>> = stands
+            .filter(|stand| !stand.props.is_empty())
+            .map(|stand| {
+                let widths = stand.props.iter().map(|kind| {
+                    kind.prop.get(content).info(content).map_or(0.0, |model| {
+                        let spread = model.bounds.max - model.bounds.min;
+                        f64::from(spread.x.max(spread.z))
+                    })
+                });
+                let reaches = stand.props.iter().map(|kind| {
+                    let footprint = &kind.prop.get(content).footprint;
+                    footprint.reach().map_or(0.0, |reach| reach.0)
+                });
+                let wide = (widths.collect(), reaches.collect());
+                Arc::new(GrownStand::new(stand.clone(), slot, wide, terrain.clumps))
+            })
+            .collect();
+        let kinds = grown.iter().flat_map(|grown| &grown.stand.props);
+        let footprints = kinds
+            .map(|kind| (kind.prop, kind.prop.get(content).footprint.clone()))
+            .collect();
+        StandsOn {
+            slot,
+            grown,
+            footprints,
+        }
+    }
+
+    /// How far from where it stands the footprint of any prop they grow reaches.
+    pub(super) fn reach(&self) -> Meters {
+        let reaches = self.grown.iter().flat_map(|grown| {
+            let largest = f64::from(grown.stand.size.max);
+            grown.reaches.iter().map(move |reach| reach * largest)
+        });
+        Meters(reaches.fold(0.0, f64::max))
+    }
+
+    /// What of [`Stands::props_in`] these grow, where `paint` lies under `chunk`.
+    pub(super) fn props_in(
+        &self,
+        (paint, on): (&PaintBlock, GrownOn<'_>),
+        clearing: &StrewClearing,
+        ground: Rect<Meters>,
+        chunk: SceneryChunk,
+    ) -> Vec<GrownProp> {
+        self.grown_in(
+            (paint, 0),
+            (ground, chunk.bounds(ground)),
+            &AllShown,
+            &|grown: (&PropPlacement, &Footprint), wades: &Wades| {
+                clearing.lets_grow(on, grown, wades)
+            },
+        )
+    }
+
+    /// What these grow, `shown` told of each by its place among those of which the first of these is
+    /// the `first`.
+    fn grown_in(
+        &self,
+        (paint, first): (&PaintBlock, usize),
+        (ground, within): (Rect<Meters>, Rect<Meters>),
+        shown: &impl StandsShown,
+        lets: &impl Fn((&PropPlacement, &Footprint), &Wades) -> bool,
+    ) -> Vec<GrownProp> {
         let mut props = Vec::new();
-        let mut sites: Vec<Sites<'_>> = self.grown.iter().map(Sites::of).collect();
-        for (index, grown) in self.grown.iter().enumerate() {
-            if !paint.has(grown.slot) {
-                continue;
-            }
+        if !paint.has(self.slot) {
+            return props;
+        }
+        let mut sites: Vec<Sites<'_>> = self.grown.iter().map(|grown| Sites::of(grown)).collect();
+        for (nth, grown) in self.grown.iter().enumerate() {
+            let index = first + nth;
             let Some(below) = shown.below(index) else {
                 continue;
             };
@@ -348,7 +403,7 @@ impl Stands {
                 {
                     continue;
                 }
-                let rooted = *sites[index]
+                let rooted = *sites[nth]
                     .rooted
                     .entry(cell)
                     .or_insert_with(|| grown.takes_root(cell, drawn, early));
@@ -358,7 +413,7 @@ impl Stands {
                 if !shown.could_show(index, rooted.share, rooted.scale) {
                     continue;
                 }
-                let Some(sown) = sites[index].sown(cell) else {
+                let Some(sown) = sites[nth].sown(cell) else {
                     continue;
                 };
                 let prop = GrownProp {
@@ -369,11 +424,14 @@ impl Stands {
                         scale: sown.scale,
                         rise: Meters::default(),
                     },
-                    stand: index,
+                    stand: StandAt {
+                        slot: self.slot,
+                        nth,
+                    },
                     share: sown.share,
                 };
                 let grows = shown.shows(index, &prop)
-                    && stands(&mut sites, index, cell)
+                    && stands(&mut sites, nth, cell)
                     && lets((&prop.placed, &self.footprints[&prop.placed.prop]), &wades);
                 if grows {
                     props.push(prop);
@@ -386,20 +444,15 @@ impl Stands {
 
 /// Whether what the site of `cell` of the stand at `index` grows stands: it keeps its place in
 /// its own stand, and reaches into the footprint of no prop standing in an earlier stand of its
-/// terrain, so nothing grows inside something else. `sites` are those of every stand, in order.
+/// terrain, so nothing grows inside something else. `sites` are those of the terrain's stands, in
+/// order.
 fn stands(sites: &mut [Sites<'_>], index: usize, cell: (i64, i64)) -> bool {
     if let Some(&stood) = sites[index].stood.get(&cell) {
         return stood;
     }
     let stood = match sites[index].sown(cell) {
         Some(sown) if sites[index].keeps_its_place(cell, ROOM_ASKED) => {
-            let slot = sites[index].grown.slot;
-            let earlier: Vec<usize> = (0..index)
-                .filter(|&earlier| sites[earlier].grown.slot == slot)
-                .collect();
-            earlier
-                .into_iter()
-                .all(|earlier| !taken_by(sites, earlier, sown))
+            (0..index).all(|earlier| !taken_by(sites, earlier, sown))
         }
         _ => false,
     };
@@ -982,6 +1035,11 @@ impl PaintBlock {
             columns: side,
             rows: side,
         }
+    }
+
+    /// The places of the terrains that paint any of the stretch.
+    pub(super) fn slots(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.painted.len()).filter(|&slot| self.has(slot))
     }
 
     /// Whether the terrain at `slot` paints any of the stretch.

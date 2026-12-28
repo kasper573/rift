@@ -562,7 +562,7 @@ pub(super) fn check_used(
         .unzip();
     let mut standing_index = SpatialIndex::new(prop::FOOTPRINT_CELL);
     standing_index.refile(grounds);
-    let walk = area.walk();
+    let walk = on.walk();
     for placed in modules {
         match &placed.module {
             LaidModule::Floor(floor) if floor.storey.is_ground() => {

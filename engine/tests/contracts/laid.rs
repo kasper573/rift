@@ -109,7 +109,7 @@ fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_groun
         high.x < east as f32 - 1.0,
         "nothing is built along the edge the ground lies higher beside: {high}"
     );
-    let walk = yard.walk();
+    let walk = yard.whole(testkit::off()).walk();
     assert!(
         !walk.walkable(Pos::new(west - 0.25, 16.0)) && !walk.walkable(Pos::new(west + 0.1, 16.0)),
         "nobody steps over what stands along the drop"
@@ -196,7 +196,7 @@ fn a_slab_is_stood_on_over_whatever_lies_under_it() {
         Some(content.by_path(&path("sound", "creak")).expect("the creak")),
         "a step on it sounds as its kind says"
     );
-    let walk = yard.walk();
+    let walk = yard.whole(testkit::off()).walk();
     assert!(
         walk.connects(Pos::new(10.0, 16.0), Pos::new(shore + 9.0, 16.0)),
         "it is walked onto from the shore and out over the liquid"
@@ -268,7 +268,7 @@ fn a_wall_stands_along_its_line_and_stops_whom_its_kind_says() {
             tops(x)
         );
     }
-    let walk = yard.walk();
+    let walk = yard.whole(testkit::off()).walk();
     assert!(
         !walk.walkable(Pos::new(20.0, 8.0)) && !walk.walkable(Pos::new(20.0, 8.3)),
         "a wall that stops whoever goes on foot keeps a body's width clear"
@@ -343,7 +343,10 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
     let (start, end) = (Pos::new(6.0, 16.0), Pos::new(44.0, 16.0));
     let bare = river(yard(scene(json!([])))).load();
     assert!(
-        !standing(&bare).walk().connects(start, end),
+        !standing(&bare)
+            .whole(testkit::off())
+            .walk()
+            .connects(start, end),
         "nobody crosses the river nor climbs the terrace without a way"
     );
 
@@ -355,7 +358,7 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
     };
     let content = laid().load();
     let yard_laid = standing(&content);
-    let walk = yard_laid.walk();
+    let walk = yard_laid.whole(testkit::off()).walk();
     assert!(
         walk.connects(start, end),
         "the way leads over the river and up onto the terrace"
@@ -558,6 +561,7 @@ fn what_is_left_out_of_a_module_is_the_piece_it_worked_out_nearest_there() {
     assert!(
         left.whole(testkit::off()).stood_at(foot).0 < 0.1
             && !left
+                .whole(testkit::off())
                 .walk()
                 .connects(Pos::new(20.0, 16.0), Pos::new(44.0, 16.0)),
         "nobody climbs the lane's steps where they are left out"

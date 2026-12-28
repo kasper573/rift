@@ -24,6 +24,7 @@ use crate::core::script::ValueType;
 use crate::core::script::Vocabulary;
 use crate::core::script::behaviour::behaving;
 use crate::core::script::has_trigger;
+use crate::core::work::NoFrames;
 use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::equipment::category::{EquipmentCategoryDef, EquipmentCategoryId, HeldAs};
 use crate::systems::skill::SKILL_RUNNER;
@@ -58,7 +59,7 @@ use crate::systems::GameSettings;
 use crate::systems::actor::skeleton::{EquipmentSlot, LocalOffset, LocalTurn};
 use crate::systems::actor::stance::StanceId;
 use crate::systems::actor::{LookDef, rigging};
-use crate::systems::area::{self, AreaId, AreaTag, PropId};
+use crate::systems::area::{self, AreaId, AreaTag, AreaWalk, PropId};
 use crate::systems::equipment;
 use crate::systems::interface::InterfaceMessages;
 use crate::systems::item::deliver::Delivered;
@@ -2033,7 +2034,9 @@ pub fn scatter_at(
         return;
     }
     let content = world.resource::<Content>().clone();
-    let area = area::load(&content, area_id);
+    let waits = world.resource::<NoFrames>().clone();
+    let area = area::load(&content, area_id).whole(waits.off());
+    let ground = area.walk_on(from.storey, false);
     let settings = content.built::<GameSettings>().drops;
     let scatter = settings.scatter;
     let now = time::uptime(world);
@@ -2045,7 +2048,7 @@ pub fn scatter_at(
     let turn = Rng::fork_of(world).rand_float() * std::f32::consts::TAU;
     let mut items = Vec::with_capacity(count);
     for (index, &(item, stack)) in drops.iter().enumerate() {
-        let pos = scatter_pos(from, scatter, turn, index, count, area);
+        let pos = scatter_pos(from, scatter, turn, index, count, &ground);
         let entity = world
             .spawn((
                 Replicated,
@@ -2115,7 +2118,7 @@ fn scatter_pos(
     turn: f32,
     index: usize,
     count: usize,
-    area: &area::Area,
+    ground: &AreaWalk,
 ) -> Pos<Meters> {
     let angle = turn + std::f32::consts::TAU * index as f32 / count as f32;
     let spread = from.pos
@@ -2123,9 +2126,7 @@ fn scatter_pos(
             f64::from(angle.cos()) * scatter.0,
             f64::from(angle.sin()) * scatter.0,
         );
-    area.walk_on(from.storey, false)
-        .nearest(spread)
-        .unwrap_or(from.pos)
+    ground.nearest(spread).unwrap_or(from.pos)
 }
 
 /// `items` one after another, with a plus between each two.

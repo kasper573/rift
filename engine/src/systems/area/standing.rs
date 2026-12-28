@@ -5,15 +5,17 @@ use rayon::prelude::*;
 
 use super::area_def::AreaDef;
 use super::broken::JudgedArea;
+use super::grounds::LiquidsAfoot;
 use super::grown::StrewnProp;
 use super::laid_scene::{self, AreaModules, LaidScene, ModuleKey};
 use super::laid_things::{StoodDeck, StoodUpon};
 use super::shaped::{AreaBefore, Ground, UnderLaid, read_side_by_side};
 use super::sources::build_area;
 use super::stood_things::{PropSource, StoodModule, TakenGround, spot};
+use super::walk::WalkPlace;
 use super::{
-    AreaId, AreaLight, AreaWalk, Flattened, LaidModule, ObjectDef, Place, PlacedModule,
-    PropPlacement, TerrainId, WalkLayer, WalksHeld, WeatherDef, said, walk,
+    AreaId, AreaLight, Flattened, LaidModule, ObjectDef, Place, PlacedModule, PropPlacement,
+    TerrainId, WeatherDef, said,
 };
 use crate::core::aged::AgedHold;
 use crate::core::audio::playback::SfxId;
@@ -296,6 +298,8 @@ pub fn npcs(modules: &[PlacedModule]) -> impl Iterator<Item = NpcId> + '_ {
 pub struct Obstacle {
     pub outline: Vec<Pos<Meters>>,
     pub placed: PropPlacement,
+    /// The storey the prop stands on.
+    pub storey: Storey,
 }
 
 /// A liquid lying at a place, and how deep it stands there.
@@ -360,16 +364,13 @@ pub struct Area {
     pub(super) underfoot: Vec<SfxId>,
     /// What a step in each of `liquids` sounds like.
     pub(super) wading: Vec<SfxId>,
-    /// What each of `liquids` is to whoever goes on it.
-    pub(super) afoot: Vec<LiquidAfoot>,
     pub(super) liquids_act: bool,
-    pub(super) fields: walk::WalkFields,
-    /// How long a walk the game lets one be, at the most.
-    pub(super) walk_cap: Meters,
     /// What its scene lays, each standing on its ground, in the scene's order.
     pub placed: Arc<[PlacedModule]>,
     /// The chunks a read at hand found nothing grown in yet.
     pub(super) grown_missed: Mutex<BTreeSet<SceneryChunk>>,
+    /// The chunks a walk at hand found nobody has worked out yet.
+    pub(super) walks_missed: Mutex<BTreeSet<WalkPlace>>,
     /// All of it that is worked out a module at a time.
     pub parts: PartSet<AreaModules>,
 }
@@ -423,57 +424,12 @@ impl Area {
     /// What the liquid the area's map names `index` is to whoever goes on it: one nobody goes on
     /// where the map names none of the area's.
     pub(super) fn afoot_in(&self, index: u8) -> LiquidAfoot {
-        let known = self.afoot.get(usize::from(index)).copied();
+        let LiquidsAfoot(afoot) = self.parts.setting();
+        let known = afoot.get(usize::from(index)).copied();
         known.unwrap_or(LiquidAfoot {
             footing: Footing::Barred,
             floats: false,
         })
-    }
-
-    /// Where everyone walks on the area's ground.
-    pub fn walk(&self) -> AreaWalk<'_> {
-        self.walk_for(false, false)
-    }
-
-    /// Where an actor goes: on the ground or, flying, through the air, each kept out of the safe
-    /// zones for the wild.
-    pub fn walk_for(&self, wild: bool, flies: bool) -> AreaWalk<'_> {
-        AreaWalk::of(
-            self,
-            if flies {
-                WalkLayer::Air { wild }
-            } else {
-                WalkLayer::Ground { wild }
-            },
-        )
-    }
-
-    /// Where whatever draws `draught` of liquid floats: none for a draught no mount of the game
-    /// floats at.
-    pub fn afloat(&self, draught: Meters) -> Option<AreaWalk<'_>> {
-        walk::liquid(self, draught)
-    }
-
-    /// Wherever liquid stands: none in an area that spawns nothing on liquid.
-    pub fn standing_liquid(&self) -> Option<AreaWalk<'_>> {
-        walk::liquid(self, walk::ANY_LIQUID)
-    }
-
-    /// What the area keeps in memory of where its bodies walk.
-    pub fn walks_held(&self) -> WalksHeld {
-        self.fields.held()
-    }
-
-    /// Holds the ground of `rect` at hand for as long as what this hands back lives: where
-    /// bodies walk over it, everyone and the wild, and how high it and its liquid lie, worked out
-    /// where they aren't. Whoever can't wait for any of it (a tick, a frame) asks for it ahead,
-    /// off the tick or the frame, and keeps the hold while it has bodies there.
-    pub fn hold_ground(&self, rect: Rect<Meters>) -> AgedHold {
-        self.walk()
-            .hold(rect)
-            .and(self.walk_for(true, false).hold(rect))
-            .and(self.heights.hold(rect))
-            .and(self.liquid.hold(rect))
     }
 
     /// Holds the ground under everything laid on it at hand, as it is played and as it lies
@@ -592,13 +548,6 @@ impl Area {
             *share /= counted.max(1) as f32;
         }
         shares
-    }
-
-    /// Where a character lands in the area with nowhere else to go: the walkable ground nearest its
-    /// middle, within a tile of it.
-    pub fn fallback_spawn(&self) -> Pos<Meters> {
-        let middle = self.center();
-        self.walk().nearest(middle).unwrap_or(middle)
     }
 
     pub fn center(&self) -> Pos<Meters> {

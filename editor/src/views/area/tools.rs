@@ -402,7 +402,7 @@ fn pick_place(
         return;
     };
     let picked = pins::PickedPlace::at(&frame.content, area_id, ground, fine);
-    let (at, color) = (picked.at, picked.color());
+    let (at, color) = (picked.place.at, picked.color());
     painter.circle_stroke(frame.canvas.to_screen(at), 6.0, EStroke::new(2.0, color));
     let what = match &picked.verdict {
         Ok(()) => "click to pick".to_owned(),
@@ -423,7 +423,7 @@ fn pick_place(
         EditorKey::Cancel.name()
     ));
     if frame.response.clicked() {
-        picked.commit(editor, &frame.bundle);
+        picked.commit(editor, &frame.content, &frame.bundle);
     }
 }
 

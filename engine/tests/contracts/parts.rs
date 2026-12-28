@@ -396,9 +396,11 @@ fn broken(judged: &PartSet<Garden>) -> String {
     format!("{:?}", judged.every::<Dazzles>())
 }
 
-/// What the last act on a garden had each kind do, whatever the garden holds beside it.
+/// What the last act on a garden had each kind do, whatever the garden holds beside it. Not the
+/// corners: how many of them an act lets go of goes by how many their pool had kept until then.
 fn done(stands: &PartSet<Garden>) -> Vec<(&'static str, KindWork)> {
-    let work = stands.work().iter();
+    let corners = std::any::type_name::<Corner>();
+    let work = stands.work().iter().filter(|(kind, _)| **kind != corners);
     work.map(|(kind, work)| (*kind, KindWork { nodes: 0, ..*work }))
         .collect()
 }
@@ -430,6 +432,11 @@ fn parts_follow_every_edit_at_the_cost_of_the_edit() {
         let mut beside_more = Tended::opened(doubled, reaches);
         for round in 0..40 {
             let act = act(&mut rng, &garden, round);
+            // What is made as someone looks there goes by whether anyone did, so all is looked at in both.
+            for tended in [&garden, &beside_more] {
+                told(&tended.stands);
+                told(&tended.judged);
+            }
             garden.tend(act);
             beside_more.tend(act);
             let seen = garden.opened_anew(StoodTo::BeSeen);

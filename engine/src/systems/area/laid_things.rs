@@ -4,10 +4,11 @@
 
 use std::sync::Arc;
 
+use super::LaidModule;
 use super::automatic::{AutomaticPiece, LaidAutomatic, left_out};
 use super::grounds::{
-    AskedGround, FileHeights, FlooredHeights, GoingBodies, GoneOver, Lying, PlayedHeights,
-    PlayedLiquid, PlayedLiquidMap, otherwise_at,
+    AskedGround, FileHeights, FlooredHeights, GoingBodies, GoneOver, LiquidsAfoot, Lying,
+    PlayedHeights, PlayedLiquid, PlayedLiquidMap, otherwise_at,
 };
 use super::group::Flattened;
 use super::laid_scene::AreaModules;
@@ -15,7 +16,6 @@ use super::recheck::covered;
 use super::standing::from_foot;
 use super::stood_things::{ModuleAtHeight, own_module, spot};
 use super::storey::{AreaBuilding, AreaClimb, SightWall, open_edges, sight_walls};
-use super::{LaidModule, walk};
 use crate::core::audio::playback::SfxId;
 use crate::core::ground::{
     BuildingKey, ClimbLine, Deck, OverGround, StoodOn, UpperFloor, WalkedLiquids,
@@ -213,9 +213,9 @@ struct SolidLiquids {
 impl SolidLiquids {
     fn of(laying: &Laying<AreaModules>) -> SolidLiquids {
         let map = laying.field::<PlayedLiquidMap>();
-        let footings = map.footings.iter();
+        let afoot = laying.setting::<LiquidsAfoot>().0.iter();
         SolidLiquids {
-            solid: footings.map(|footing| *footing == Footing::Solid).collect(),
+            solid: afoot.map(|on| on.footing == Footing::Solid).collect(),
             map: map.clone(),
         }
     }
@@ -670,32 +670,5 @@ impl ScenePart<AreaModules> for LaidFault {
         let works = asking.own::<StoodWork>().iter();
         let works = works.flat_map(|stood| &stood.work.faults);
         ways.chain(climbs).chain(works).cloned().collect()
-    }
-}
-
-/// A deck as the field of the ground meets it.
-#[derive(Debug, PartialEq)]
-pub(super) struct RailedDeck {
-    pub outline: Vec<Pos<Meters>>,
-    /// The stretches of its edge no body crosses.
-    pub rails: Vec<[Pos<Meters>; 2]>,
-}
-
-impl ScenePart<AreaModules> for RailedDeck {
-    fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<RailedDeck> {
-        let decks = asking.own::<StoodDeck>().iter();
-        decks
-            .map(|StoodDeck { deck, .. }| {
-                let beside = deck.covers().inflate(walk::READ_BESIDE, walk::READ_BESIDE);
-                RailedDeck {
-                    outline: deck.outline.clone(),
-                    rails: walk::rails(walk::WalkedGround::asked(asking, beside), deck),
-                }
-            })
-            .collect()
-    }
-
-    fn covers(&self) -> Option<Rect<Meters>> {
-        Some(Rect::from_points(self.outline.iter().copied()))
     }
 }

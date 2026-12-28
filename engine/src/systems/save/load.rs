@@ -5,6 +5,7 @@ use crate::core::content::{
     Content, ContentScope, MissingFile, SavedList, name_of, serial, with_content,
 };
 use crate::core::store::{self, RecordStoreProblem};
+use crate::core::work::OffFrame;
 use crate::systems::actor::ActorModel;
 use crate::systems::area;
 use crate::systems::area::Place;
@@ -30,7 +31,11 @@ pub struct LoadedCharacter {
 /// The character `body` holds, read under the game `content` holds: whatever names a file the
 /// game no longer has is set aside, and what no longer fits is put right. Refused when it is not
 /// a record this build reads whole, or names something no character is without.
-pub fn load(content: &Content, body: &str) -> Result<LoadedCharacter, RecordStoreProblem> {
+pub fn load(
+    content: &Content,
+    body: &str,
+    off: &OffFrame,
+) -> Result<LoadedCharacter, RecordStoreProblem> {
     let scope = ContentScope::saves(content);
     let mut saved: SavedCharacter = store::read(body, &scope.clone().setting_aside())?;
     let character = &mut saved.character;
@@ -41,7 +46,7 @@ pub fn load(content: &Content, body: &str) -> Result<LoadedCharacter, RecordStor
     {
         character.basic_attack = None;
     }
-    let start = settle_start(content, &scope, character);
+    let start = settle_start((content, off), &scope, character);
     let (whole, _) = with_content(scope, || serde_json::to_string(&saved.character));
     whole.map_err(|problem| {
         RecordStoreProblem(format!(
@@ -104,13 +109,15 @@ fn gone(character: &CharacterSnapshot) -> Vec<GameChange> {
 /// stand, or the game's start when its area is gone or has no such place. Where it rises after a
 /// fall follows it when that spot is no longer one to stand on.
 fn settle_start(
-    content: &Content,
+    (content, off): (&Content, &OffFrame),
     scope: &ContentScope,
     character: &mut CharacterSnapshot,
 ) -> Place {
     let spawn = content.built::<GameSettings>().start;
     let kept = match character.start {
-        CharacterStart::At(place) if scope.holds(place.area) => area::standable(content, place),
+        CharacterStart::At(place) if scope.holds(place.area) => {
+            area::standable(content, place, Some(off))
+        }
         CharacterStart::At(_) => None,
         CharacterStart::InitialSpawn(_) => Some(spawn),
     };
@@ -126,7 +133,7 @@ fn settle_start(
         .rises_at
         .map(|spot| Place::ground(start.area, (spot.x, spot.y).into()));
     character.rises_at = rises
-        .filter(|&rises| area::check_place(content, rises).is_ok())
+        .filter(|&rises| area::check_place(content, rises, Some(off)).is_ok())
         .map(|rises| SnapshotSpot {
             x: rises.at.x,
             y: rises.at.y,

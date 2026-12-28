@@ -1,10 +1,12 @@
 //! *Try this*: a thing played with at once, as whoever *Play* plays as, made ready for it in
 //! memory alone. No file is written: the character is handed to the game as any test character is.
 
+use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentFile, table_of};
 use engine::core::math::Pos;
 use engine::core::script::OwnerRow;
 use engine::core::units::{HourOfDay, Meters, StoreyPos};
+use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::GameSettings;
 use engine::systems::actor::ActorModel;
 use engine::systems::area::sky::{Sky, SkyCondition};
@@ -108,36 +110,57 @@ pub(crate) struct KnownTry {
     path: String,
     of: Content,
     played: Option<String>,
+    /// As it was last found: by the game before while this one is asked.
     refused: Option<String>,
+    asking: Option<WorkTask<Option<CantTry>>>,
 }
+
+static ASKING: WorkKind = WorkKind::new("Asking what can be tried", WorkStep::Refining);
 
 /// Why the thing at `path` can't be tried, by the game in hand: nothing for one that can.
 fn refused(editor: &mut Editor, path: &str) -> Option<String> {
     let played = play::current_character(editor);
     let project = editor.project.as_ref()?;
     let content = project.content.as_ref()?;
-    if let Some(known) = &editor.play.known_try
-        && known.path == path
-        && known.played == played
-        && known.of.is(content)
-    {
-        return known.refused.clone();
+    let known = &mut editor.play.known_try;
+    let asked = known
+        .as_ref()
+        .is_some_and(|known| known.path == path && known.played == played && known.of.is(content));
+    if !asked {
+        let (of, asks, who) = (content.clone(), path.to_owned(), played.clone());
+        let asking = off_frame(move |off| {
+            let character = play::picked(&of, who.as_deref()).ok()?;
+            // A thing the last load came without is no reason: to play waits for a load that has it.
+            tried(&of, off, &asks, character)
+                .err()
+                .filter(|why| *why != GONE)
+        });
+        *known = Some(KnownTry {
+            path: path.to_owned(),
+            of: content.clone(),
+            played,
+            refused: (known.take().filter(|known| known.path == path))
+                .and_then(|known| known.refused),
+            asking: Some(editor.work.spawn(&ASKING, asking)),
+        });
     }
-    let refused = || {
-        let character = play::picked(content, played.as_deref()).ok()?;
-        // A thing the last load came without is no reason: to play waits for a load that has it.
-        let refused = tried(content, path, character)
-            .err()
-            .filter(|why| *why != GONE)?;
-        Some(refused.said(project))
-    };
-    let (of, refused) = (content.clone(), refused());
-    editor.play.known_try = Some(KnownTry {
-        path: path.to_owned(),
-        of,
-        played,
-        refused: refused.clone(),
-    });
+    let known = known.as_mut()?;
+    if let Some(task) = &mut known.asking
+        && let Some(refused) = check_ready(task)
+    {
+        known.refused = refused.map(|why| why.said(project));
+        known.asking = None;
+    }
+    known.refused.clone()
+}
+
+/// [`refused`] as a page shows it, drawn again until the answer is in.
+fn refused_on_page(editor: &mut Editor, ui: &Ui, path: &str) -> Option<String> {
+    let refused = refused(editor, path);
+    let known = editor.play.known_try.as_ref();
+    if known.is_some_and(|known| known.asking.is_some()) {
+        ui.ctx().request_repaint();
+    }
     refused
 }
 
@@ -150,7 +173,7 @@ pub(crate) fn why_not(editor: &mut Editor, ui: &mut Ui, path: &str) {
     if !is_tried(path) {
         return;
     }
-    if let Some(said) = refused(editor, path) {
+    if let Some(said) = refused_on_page(editor, ui, path) {
         ui.label(face::small_faint(said));
     }
 }
@@ -160,7 +183,8 @@ pub(crate) fn button(editor: &mut Editor, ui: &mut Ui, path: &str) {
     if !is_tried(path) {
         return;
     }
-    let refused = (play::refused(editor).map(str::to_owned)).or_else(|| refused(editor, path));
+    let refused =
+        (play::refused(editor).map(str::to_owned)).or_else(|| refused_on_page(editor, ui, path));
     let in_front = page_in_front(editor).and_then(|page| page.file());
     let keyed = refused.is_none()
         && in_front.as_deref() == Some(path)
@@ -222,6 +246,7 @@ fn looked_at(editor: &Editor, path: &str) -> Option<Place> {
 /// `character`, made ready in memory to try the thing at `path` of the game `content` holds.
 pub fn tried(
     content: &Content,
+    off: &OffFrame,
     path: &str,
     character: TestCharacterDef,
 ) -> Result<Trying, CantTry> {
@@ -234,11 +259,11 @@ pub fn tried(
     let trying = match table {
         ItemDef::TABLE => {
             let item = content.by_path::<ItemDef>(path).ok_or(GONE)?;
-            standing(with_item(content, character, item)?)
+            standing(with_item(content, off, character, item)?)
         }
         SkillDef::TABLE => {
             let skill = content.by_path::<SkillDef>(path).ok_or(GONE)?;
-            standing(with_skill(content, character, skill)?)
+            standing(with_skill(content, off, character, skill)?)
         }
         StatusEffectDef::TABLE => {
             let status = content.by_path::<StatusEffectDef>(path).ok_or(GONE)?;
@@ -253,11 +278,11 @@ pub fn tried(
             if lives_of(content, npc).is_empty() {
                 return Err(STANDS_NOWHERE);
             }
-            let (place, hour) = met(content, |when| home_of(content, npc, when))
+            let (place, hour) = met(content, |when| home_of(content, off, npc, when))
                 .ok_or_else(|| never_met(content, npc, "It"))?;
             Trying {
                 character,
-                start: Some(stand_beside(content, place).ok_or(NO_GROUND)?),
+                start: Some(stand_beside(content, off, place).ok_or(NO_GROUND)?),
                 hour,
             }
         }
@@ -267,17 +292,17 @@ pub fn tried(
             offers.extend(who_does(content, |Accepts(taken)| {
                 (*taken == quest).then_some(())
             }));
-            offered(content, character, &offers)?
+            offered(content, off, character, &offers)?
         }
         ShopDef::TABLE => {
             let shop = content.by_path::<ShopDef>(path).ok_or(GONE)?;
             let opens = who_does(content, |OpensShop(opened)| (*opened == shop).then_some(()));
-            offered(content, character, &opens)?
+            offered(content, off, character, &opens)?
         }
         RecipeBookDef::TABLE => {
             let book = content.by_path::<RecipeBookDef>(path).ok_or(GONE)?;
             let opens = who_does(content, |Crafts(opened)| (*opened == book).then_some(()));
-            offered(content, character, &opens)?
+            offered(content, off, character, &opens)?
         }
         AreaDef::TABLE => {
             let area = content.by_path::<AreaDef>(path).ok_or(GONE)?;
@@ -292,7 +317,7 @@ pub fn tried(
                 settings.start
             } else {
                 let ground = area.get(content).size.bounds();
-                stand_near(content, Place::ground(area, ground.center())).ok_or(NO_GROUND)?
+                stand_near(content, off, Place::ground(area, ground.center())).ok_or(NO_GROUND)?
             };
             Trying {
                 character,
@@ -319,22 +344,24 @@ pub(crate) fn said_of_hour(content: &Content, trying: &Trying) -> Option<String>
 /// `character` with `item` on where it can wear it, first in the bag where it can't.
 fn with_item(
     content: &Content,
+    off: &OffFrame,
     character: TestCharacterDef,
     item: ItemId,
 ) -> Result<TestCharacterDef, CantTry> {
-    if let Some(wearing) = wearing(content, &character, item) {
+    if let Some(wearing) = wearing(content, off, &character, item) {
         return Ok(wearing);
     }
     let mut carrying = character;
     carrying.bag.retain(|stack| stack.item != item);
     carry(content, &mut carrying, item);
-    whole(content, carrying, |kept| {
+    whole(content, off, carrying, |kept| {
         kept.bag.iter().any(|stack| stack.item == item)
     })
 }
 
 fn wearing(
     content: &Content,
+    off: &OffFrame,
     character: &TestCharacterDef,
     item: ItemId,
 ) -> Option<TestCharacterDef> {
@@ -353,7 +380,7 @@ fn wearing(
         carry(content, &mut wearing, displaced);
     }
     let worn = |kept: &TestCharacterDef| kept.worn(content).contains(&item);
-    whole(content, wearing, worn).ok()
+    whole(content, off, wearing, worn).ok()
 }
 
 /// Puts one `item` first in the bag, whose last stack goes where there is no room for it.
@@ -366,10 +393,13 @@ fn carry(content: &Content, character: &mut TestCharacterDef, item: ItemId) {
 /// `character` without what the game refuses of it, while that leaves what it is to try.
 fn whole(
     content: &Content,
+    off: &OffFrame,
     mut character: TestCharacterDef,
     has: impl Fn(&TestCharacterDef) -> bool,
 ) -> Result<TestCharacterDef, CantTry> {
-    character.leave_out_refused(content).map_err(|_| NOT_HELD)?;
+    character
+        .leave_out_refused(content, off)
+        .map_err(|_| NOT_HELD)?;
     if has(&character) {
         Ok(character)
     } else {
@@ -381,6 +411,7 @@ fn whole(
 /// bar.
 fn with_skill(
     content: &Content,
+    off: &OffFrame,
     character: TestCharacterDef,
     skill: SkillId,
 ) -> Result<TestCharacterDef, CantTry> {
@@ -397,20 +428,24 @@ fn with_skill(
             .or_else(|| learned(content, &character, skill, false))
             .ok_or(OUT_OF_REACH)?;
         first_on_bar(content, &mut learned, OnBar::Skill(skill));
-        return whole(content, learned, |kept| kept.skills.contains_key(&skill));
+        return whole(content, off, learned, |kept| {
+            kept.skills.contains_key(&skill)
+        });
     }
     let items = || content.ids::<ItemDef>();
     if let Some(item) = items().find(|item| item.get(content).grants(content).contains(&skill))
-        && let Some(mut wearing) = wearing(content, &character, item)
+        && let Some(mut wearing) = wearing(content, off, &character, item)
     {
         first_on_bar(content, &mut wearing, OnBar::Skill(skill));
-        return whole(content, wearing, |kept| kept.worn(content).contains(&item));
+        return whole(content, off, wearing, |kept| {
+            kept.worn(content).contains(&item)
+        });
     }
     let using = items().find(|item| item.get(content).uses_skill == Some(skill));
     let item = using.ok_or(NOTHING_TEACHES)?;
-    let mut carrying = with_item(content, character, item)?;
+    let mut carrying = with_item(content, off, character, item)?;
     first_on_bar(content, &mut carrying, OnBar::Item(item));
-    whole(content, carrying, |kept| {
+    whole(content, off, carrying, |kept| {
         kept.bag.iter().any(|stack| stack.item == item)
     })
 }
@@ -451,7 +486,7 @@ fn learned(
         .map(|reached| character.xp.max(*reached))
         .find(|xp| class.granted_points(*xp).0 >= cost)?;
     learned.xp = xp;
-    let problems = learned.problems(content, false).into_errors();
+    let problems = learned.problems(content, None).into_errors();
     let refused = |pointer: &str| pointer.starts_with("/skills");
     (!problems.iter().any(|problem| refused(&problem.pointer))).then_some(learned)
 }
@@ -482,6 +517,7 @@ fn under(mut character: TestCharacterDef, status: StatusEffectId) -> TestCharact
 /// that offers it.
 fn offered(
     content: &Content,
+    off: &OffFrame,
     character: TestCharacterDef,
     offers: &[(OwnerRow, Doer, ())],
 ) -> Result<Trying, CantTry> {
@@ -491,7 +527,7 @@ fn offered(
     let stands = |when: When| {
         offers.iter().find_map(|(row, ..)| {
             let place = match (row.kind, row.object) {
-                (NPC_RUNNER, _) => home_of(content, row.id(), when)?,
+                (NPC_RUNNER, _) => home_of(content, off, row.id(), when)?,
                 (OBJECT_RUNNER, Some(_)) => {
                     let (_, placed) = area::owned(content, *row)?;
                     Place::ground(row.id(), placed.module.anchor()?)
@@ -499,7 +535,7 @@ fn offered(
                 _ => return None,
             };
             shared(content, place.area)
-                .then(|| stand_beside(content, place))
+                .then(|| stand_beside(content, off, place))
                 .flatten()
         })
     };
@@ -524,7 +560,7 @@ fn offered(
     carry(content, &mut carrying, item);
     let has = |kept: &TestCharacterDef| kept.bag.iter().any(|stack| stack.item == item);
     Ok(Trying {
-        character: whole(content, carrying, has)?,
+        character: whole(content, off, carrying, has)?,
         start: None,
         hour: None,
     })
@@ -570,7 +606,7 @@ fn met<T>(content: &Content, at: impl Fn(When) -> Option<T>) -> Option<(T, Optio
 
 /// Where the `npc` that lives nearest the game's start of those out at `when` lives: one with a home
 /// of its own before one that roams an area.
-fn home_of(content: &Content, npc: NpcId, when: When) -> Option<Place> {
+fn home_of(content: &Content, off: &OffFrame, npc: NpcId, when: When) -> Option<Place> {
     let start = content.built::<GameSettings>().start;
     let away = |place: &Place| {
         let here = (place.area == start.area).then(|| place.at.distance_to(start.at));
@@ -587,7 +623,7 @@ fn home_of(content: &Content, npc: NpcId, when: When) -> Option<Place> {
         .or_else(|| {
             let roams = lives
                 .iter()
-                .map(|(area, module)| roamed(content, *area, module));
+                .map(|(area, module)| roamed(content, off, *area, module));
             roams.min_by(|a, b| away(a).total_cmp(&away(b)))
         })
 }
@@ -669,7 +705,7 @@ fn never_met(content: &Content, npc: NpcId, who: &'static str) -> CantTry {
 /// The nearest found of the ground that what `module` has living all over `area` lives on, looked
 /// for outward from where the game starts, or from the middle of an area it doesn't start in:
 /// there, where none is found.
-fn roamed(content: &Content, area: AreaId, module: &LaidModule) -> Place {
+fn roamed(content: &Content, off: &OffFrame, area: AreaId, module: &LaidModule) -> Place {
     let start = content.built::<GameSettings>().start;
     let bounds = area.get(content).size.bounds();
     let from = if start.area == area {
@@ -681,11 +717,10 @@ fn roamed(content: &Content, area: AreaId, module: &LaidModule) -> Place {
         return from;
     };
     let ground = lives.within.ground(bounds);
-    let walk = laid.walk();
+    let on = laid.whole(off);
+    let walk = on.walk();
     let lived_on = |at: &Pos<Meters>| {
-        bounds.contains(*at)
-            && lives.population.suits(laid.at_hand(), &ground, *at)
-            && walk.walkable(*at)
+        bounds.contains(*at) && lives.population.suits(on, &ground, *at) && walk.walkable(*at)
     };
     let found = LOOKS_ACROSS.iter().find_map(|&looks| {
         let apart = bounds.width().max(bounds.height()) / f64::from(looks);
@@ -715,20 +750,23 @@ const STEPS: u32 = 24;
 const WAYS: u32 = 16;
 
 /// Ground to stand on beside `place`, not on it.
-pub(crate) fn stand_beside(content: &Content, place: Place) -> Option<Place> {
-    round(place, 1).find(|place| stands(content, *place))
+pub(crate) fn stand_beside(content: &Content, off: &OffFrame, place: Place) -> Option<Place> {
+    round(place, 1).find(|place| stands(content, off, *place))
 }
 
 /// Ground to stand on at `place`, or the nearest to it.
-pub(crate) fn stand_near(content: &Content, place: Place) -> Option<Place> {
-    round(place, 0).find(|place| stands(content, *place))
+pub(crate) fn stand_near(content: &Content, off: &OffFrame, place: Place) -> Option<Place> {
+    round(place, 0).find(|place| stands(content, off, *place))
 }
 
-fn stands(content: &Content, place: Place) -> bool {
+fn stands(content: &Content, off: &OffFrame, place: Place) -> bool {
     // What is wrong with a place is found with the nearest that is right, which costs a search.
-    let walkable = area::loaded(content, place.area)
-        .is_none_or(|laid| laid.walk_on(place.storey, false).walkable(place.at));
-    walkable && area::check_place(content, place).is_ok()
+    let walkable = area::loaded(content, place.area).is_none_or(|laid| {
+        laid.whole(off)
+            .walk_on(place.storey, false)
+            .walkable(place.at)
+    });
+    walkable && area::check_place(content, place, Some(off)).is_ok()
 }
 
 /// The places round `place`, from the ring `first` steps out to the farthest looked at, each ring

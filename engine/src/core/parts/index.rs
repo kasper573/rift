@@ -22,6 +22,8 @@ pub(super) struct Asks {
 pub(super) enum AskedThing {
     Content(ContentAsk),
     Setting(usize),
+    /// What the setting of a turn lists at a place.
+    Listed(usize, usize),
     /// What the same node brings of the kind of a turn.
     Own(usize),
 }
@@ -42,6 +44,8 @@ pub(super) struct Mark<K> {
     /// The nodes that bring otherwise of it.
     pub nodes: Vec<K>,
     pub setting: bool,
+    /// The places a list has another thing at, or only one of the two anything.
+    pub listed: BTreeSet<usize>,
 }
 
 impl<K> Default for Mark<K> {
@@ -50,6 +54,7 @@ impl<K> Default for Mark<K> {
             places: Vec::new(),
             nodes: Vec::new(),
             setting: false,
+            listed: BTreeSet::new(),
         }
     }
 }
@@ -62,6 +67,7 @@ fn is_otherwise<K>(
     match thing {
         AskedThing::Content(ask) => !content.answers_alike(was, ask),
         AskedThing::Setting(kind) => marks[*kind].setting,
+        AskedThing::Listed(kind, nth) => marks[*kind].listed.contains(nth),
         AskedThing::Own(_) => false,
     }
 }

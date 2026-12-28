@@ -83,7 +83,7 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
         .find(|tree| bounds.inflate(-8.0, -8.0).contains(tree.at))
         .expect("a tree away from the edges");
     assert!(
-        !wood.walk().walkable(tree.at),
+        !wood.whole(testkit::off()).walk().walkable(tree.at),
         "nobody walks through a tree it grows"
     );
 
@@ -102,7 +102,7 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
         "a skip of the area's leaves out the one tree nearest it, and no other"
     );
     assert!(
-        thinned.walk().walkable(tree.at),
+        thinned.whole(testkit::off()).walk().walkable(tree.at),
         "and nobody bumps into the tree left out"
     );
 }
@@ -552,9 +552,14 @@ fn an_area_keeps_where_bodies_walk_while_only_what_lives_there_is_edited() {
     };
     let was = lived_in().folder().files;
     let content = lived_in().load();
-    assert!(wood(&content).walk().walkable(Pos::new(30.0, 30.0)));
+    assert!(
+        wood(&content)
+            .whole(testkit::off())
+            .walk()
+            .walkable(Pos::new(30.0, 30.0))
+    );
     let held = wood(&content).walks_held();
-    assert!(held.chunks > 0);
+    assert!(held.parts > 0);
     for (what, edited) in edits {
         let now = edited.folder().files;
         let changed = now

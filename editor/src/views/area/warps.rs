@@ -18,12 +18,13 @@ use engine::core::ground::{self, GroundSize};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::script::{Behaviour, Facts, Formula, Handed, NEXT, NodeDoes, Script};
 use engine::core::units::{Degrees, Meters};
+use engine::core::work::OffFrame;
 use engine::field;
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::steps::{Destination, SendToStep, WhenEntered, Where};
 use engine::systems::area::{
-    self, AREA_RUNNER, AreaDef, AreaModule, AreaPlace, ObjectShape, Place, Thing,
+    self, AREA_RUNNER, Area, AreaDef, AreaModule, AreaPlace, ObjectShape, Place, Thing,
 };
 use engine::systems::area_instance::steps::EnterInstanceStep;
 use engine::systems::interact::ThingUse;
@@ -76,6 +77,8 @@ pub struct WarpPlan {
     at: Pos<Meters>,
     turn: Degrees,
     back_to: Option<Pos<Meters>>,
+    /// Where whoever goes through it comes out, once it is looked for.
+    lands: Option<WarpLands>,
     /// What the area it is laid in is called, which its other end is named after.
     here_name: String,
 }
@@ -187,6 +190,7 @@ pub fn warp(gesture: &Gesture, cx: &DrawCx) -> Laid {
             at,
             turn,
             back_to: cx.card.warp.back_to,
+            lands: None,
             here_name: cx.names.called(cx.bundle),
         })),
         name.clone(),
@@ -198,7 +202,79 @@ pub fn warp(gesture: &Gesture, cx: &DrawCx) -> Laid {
     Ok(lays)
 }
 
+/// Where whoever goes through a warp comes out.
+#[derive(Clone, Copy)]
+struct WarpLands {
+    /// In the area it leads to: none in one made with it, whose middle that is.
+    there: Option<Pos<Meters>>,
+    /// Back in the area it stands in.
+    back: Pos<Meters>,
+}
+
+/// Where a warp's ends are looked for.
+pub struct WarpLooks {
+    there: Option<(Arc<Area>, Pos<Meters>, String)>,
+    here: Option<Arc<Area>>,
+}
+
 impl WarpPlan {
+    /// What tells where the warp of the area at `bundle` comes out: none where that is known.
+    pub fn looks(&self, editor: &Editor, bundle: &str) -> Result<Option<WarpLooks>, String> {
+        if self.lands.is_some() {
+            return Ok(None);
+        }
+        let project = editor.project.as_ref().ok_or("no folder is open")?;
+        let content = (project.content.clone()).ok_or("The game doesn't load")?;
+        let there = match &self.leads_to {
+            LeadsTo::NewArea(_) => None,
+            LeadsTo::Area(path) => {
+                let title = title_of_file(path);
+                let loaded = (content.by_path::<AreaDef>(path))
+                    .ok_or_else(|| format!("{title} doesn't load"))?;
+                let there = area::loaded(&content, loaded)
+                    .ok_or_else(|| format!("{title} doesn't stand yet"))?;
+                let def = (project.read_so_far::<AreaDef>(path))
+                    .ok_or_else(|| format!("{title} doesn't read"))?;
+                let reader = project.reader();
+                let start = (project.settings().ok())
+                    .filter(|settings| reader.path_of(settings.start.area) == Some(path.as_str()))
+                    .map_or_else(|| middle_of(&def), |settings| settings.start.at);
+                Some((there.clone(), start, title))
+            }
+        };
+        let here = content.by_path::<AreaDef>(bundle);
+        let here = here
+            .and_then(|loaded| area::loaded(&content, loaded))
+            .cloned();
+        Ok(Some(WarpLooks { there, here }))
+    }
+
+    /// The warp with where it comes out looked for.
+    pub fn landing(mut self, looks: WarpLooks, off: &OffFrame) -> Result<WarpPlan, String> {
+        let there = match looks.there {
+            None => None,
+            Some((there, start, title)) => {
+                let walk = there.whole(off).walk();
+                let lands = walk.nearest_where(start, there.bodies.spacing(), |_| true);
+                Some(lands.ok_or_else(|| format!("{title} has no ground to walk on"))?)
+            }
+        };
+        let outside = self.at + self.turn.rotate(Offset::new(0.0, OUTSIDE));
+        let wide = WARP_PLACE.0.0;
+        let warp = Rect::new(
+            self.at - Offset::new(wide / 2.0, wide / 2.0),
+            Size::new(wide, wide),
+        );
+        let beside = || {
+            let here = looks.here?;
+            let walk = here.whole(off).walk();
+            walk.nearest_where(outside, here.bodies.spacing(), |at| !warp.contains(at))
+        };
+        let back = self.back_to.or_else(beside).unwrap_or(outside);
+        self.lands = Some(WarpLands { there, back });
+        Ok(self)
+    }
+
     /// Writes both ends into `edit`: this end into the group at `folder` of the area at
     /// `bundle`, the other into the area it leads to, which is made first where it is new.
     pub fn write(
@@ -232,46 +308,15 @@ impl WarpPlan {
                 .ok_or_else(|| format!("{} doesn't read", title_of_file(path)))
         };
         let (here_id, there_id) = (id(bundle)?, id(&there_path)?);
-        let arrives = match &self.leads_to {
-            LeadsTo::NewArea(_) => middle_of(&there_def),
-            LeadsTo::Area(path) => {
-                let loaded = content
-                    .by_path::<AreaDef>(path)
-                    .ok_or_else(|| format!("{} doesn't load", title_of_file(path)))?;
-                let there = area::loaded(&content, loaded)
-                    .ok_or_else(|| format!("{} doesn't stand yet", title_of_file(path)))?;
-                let start = (project.settings().ok())
-                    .filter(|settings| reader.path_of(settings.start.area) == Some(path.as_str()))
-                    .map_or_else(|| middle_of(&there_def), |settings| settings.start.at);
-                there
-                    .walk()
-                    .nearest_where(start, there.bodies.spacing(), |_| true)
-                    .ok_or_else(|| format!("{} has no ground to walk on", title_of_file(path)))?
-            }
-        };
+        let lands = self
+            .lands
+            .ok_or("Where it comes out isn't looked for yet")?;
+        let arrives = lands.there.unwrap_or_else(|| middle_of(&there_def));
         let size = Size::new(WARP_PLACE.0.0, WARP_PLACE.1.0);
         let there_at = arrives + Offset::new(0.0, -OUTSIDE);
-        let outside = self.at + self.turn.rotate(Offset::new(0.0, OUTSIDE));
-        let back = match self.back_to {
-            Some(back) => back,
-            None => {
-                let here = content
-                    .by_path::<AreaDef>(bundle)
-                    .and_then(|loaded| area::loaded(&content, loaded));
-                let warp = Rect::new(
-                    self.at - Offset::new(size.width / 2.0, size.width / 2.0),
-                    Size::new(size.width, size.width),
-                );
-                here.and_then(|here| {
-                    here.walk()
-                        .nearest_where(outside, here.bodies.spacing(), |at| !warp.contains(at))
-                })
-                .unwrap_or(outside)
-            }
-        };
         let (to, back) = (
             Place::ground(there_id, arrives),
-            Place::ground(here_id, back),
+            Place::ground(here_id, lands.back),
         );
         let (here_step, there_step) = if private {
             (WarpStep::EnterCopy { to, back }, WarpStep::WayOut)
@@ -529,45 +574,65 @@ pub(crate) fn has_way_back(project: &Project, here: &str, to: &str) -> bool {
 /// Lays the other end of the warp at `node` again in the area it leads to, as one step: a warp
 /// marked alike beside where this one arrives, which sends back to just outside this one.
 pub(crate) fn return_warp(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
-    match warp_back(editor, frame, node) {
-        Ok(edit) => {
-            editor.apply(edit);
-        }
-        Err(why) => editor.warn(why),
-    }
+    let Some((place, _)) = warp_end(frame, node) else {
+        editor.warn(NOWHERE);
+        return;
+    };
+    let (place, content, bundle) = (place.clone(), frame.content.clone(), frame.bundle.clone());
+    let (frame, node) = (frame.clone(), node.to_owned());
+    editor.run_busy(
+        "Laying the way back",
+        move |_, off| {
+            let here = content.by_path::<AreaDef>(&bundle)?;
+            let area = area::loaded(&content, here)?;
+            let sends = ObjectShape::Outlines(place.outlines.clone().into());
+            let walk = area.whole(off).walk();
+            walk.nearest_where(place.bounds()?.center(), area.bodies.spacing(), |at| {
+                !sends.covers(at) && !area::warps_at(&content, here, at)
+            })
+        },
+        move |editor, back| {
+            let back = back.ok_or("No ground to walk on outside the warp to come back to");
+            let edit = back
+                .map_err(str::to_owned)
+                .and_then(|back| warp_back(editor, &frame, &node, back));
+            match edit {
+                Ok(edit) => {
+                    editor.apply(edit);
+                }
+                Err(why) => editor.warn(why),
+            }
+        },
+    );
 }
 
-fn warp_back(editor: &Editor, frame: &AreaSnapshot, node: &str) -> Result<ContentEdit, String> {
+const NOWHERE: &str = "It leads nowhere to come back from";
+
+/// The edit that lays the other end of the warp at `node`, which comes out at `back`.
+fn warp_back(
+    editor: &Editor,
+    frame: &AreaSnapshot,
+    node: &str,
+    back: Pos<Meters>,
+) -> Result<ContentEdit, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let content = (project.content.clone()).ok_or("The game doesn't load")?;
     let reader = project.reader();
-    let nowhere = "It leads nowhere to come back from";
-    let (place, mark) = warp_end(frame, node).ok_or(nowhere)?;
+    let (place, mark) = warp_end(frame, node).ok_or(NOWHERE)?;
     let mark = match mark {
         WarpMark::Of(prop) => prop,
         WarpMark::Unknown => {
             usual_mark(&content).and_then(|usual| content.by_path::<PropDef>(&usual))
         }
     };
-    let bounds = place.bounds().ok_or(nowhere)?;
     let (there_path, arrives) = warp_destinations(&place.behaviour(), reader.as_ref())
         .into_iter()
         .next()
-        .ok_or(nowhere)?;
+        .ok_or(NOWHERE)?;
     let doesnt_read = |path: &str| format!("{} doesn't read", title_of_file(path));
     let there_def =
         (project.read_so_far::<AreaDef>(&there_path)).ok_or_else(|| doesnt_read(&there_path))?;
     let private = there_def.private.is_some();
-    let here_now = content.by_path::<AreaDef>(&frame.bundle);
-    let here_now = here_now.ok_or_else(|| doesnt_read(&frame.bundle))?;
-    let here = area::loaded(&content, here_now).ok_or_else(|| doesnt_read(&frame.bundle))?;
-    let sends = ObjectShape::Outlines(place.outlines.clone().into());
-    let back = here
-        .walk()
-        .nearest_where(bounds.center(), here.bodies.spacing(), |at| {
-            !sends.covers(at) && !area::warps_at(&content, here_now, at)
-        })
-        .ok_or("No ground to walk on outside the warp to come back to")?;
     let here_name = frame.called(&frame.bundle);
     let mut edit = ContentEdit::new(format!("Add a warp back to {here_name}"));
     let after = project.reader_after(&edit);

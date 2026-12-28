@@ -502,7 +502,7 @@ fn a_character_asked_for_as_it_stands_is_played_on_in_the_game_as_it_has_become(
     let names = GameNames::of(&was);
     let carried = StandingCharacter::read(&answered, &names)
         .expect("read")
-        .carried(&names, &now)
+        .carried(&names, &now, testkit::off())
         .expect("carried over");
 
     assert_eq!(carried.left_out, ["bone"]);
@@ -511,7 +511,9 @@ fn a_character_asked_for_as_it_stands_is_played_on_in_the_game_as_it_has_become(
         test_character: carried.character,
         start: None,
     };
-    let join_as = request.staged(&now).expect("a server of the game takes it");
+    let join_as = request
+        .staged(&now, testkit::off())
+        .expect("a server of the game takes it");
     assert_eq!(join_as.start.area, id(&now, "forest"));
     assert_eq!(join_as.start.at, stood);
     assert_eq!(
@@ -542,8 +544,12 @@ fn a_status_a_character_is_brought_under_with_no_time_left_does_nothing_for_it()
             power: 7.0,
             left: Some(Seconds(left)),
         });
-        let plain = brought(Vec::new()).staged(&content).expect("taken");
-        let under = brought(over.to_vec()).staged(&content).expect("taken");
+        let plain = brought(Vec::new())
+            .staged(&content, testkit::off())
+            .expect("taken");
+        let under = brought(over.to_vec())
+            .staged(&content, testkit::off())
+            .expect("taken");
         let (plain, under) = (sim.join_as(1, plain), sim.join_as(2, under));
         let stats = |sim: &Sim, character| {
             [

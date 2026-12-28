@@ -153,7 +153,7 @@ fn every_world_of_an_area_walks_its_ground_at_once_whichever_of_them_works_it_ou
         let far = Pos::new(40.0 + 35.0 * f64::from(round), 6.0);
         let underfoot: Vec<bool> = std::thread::scope(|scope| {
             let worlds: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| field.walk().walkable(far)))
+                .map(|_| scope.spawn(|| field.whole(testkit::off()).walk().walkable(far)))
                 .collect();
             worlds
                 .into_iter()

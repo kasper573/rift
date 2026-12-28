@@ -112,7 +112,7 @@ fn survey(area: &Area, stretch: Option<Rect<Meters>>, off: &OffFrame) -> WalkSur
         (size.width / step).floor() as usize,
         (size.height / step).floor() as usize,
     );
-    let walk = area.walk();
+    let walk = area.whole(off).walk();
     let mut steep = 0usize;
     let mut steepest: Option<(Degrees, Pos<Meters>)> = None;
     let mut parts: Vec<(usize, Pos<Meters>, WalkReach)> = Vec::new();

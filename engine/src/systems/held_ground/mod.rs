@@ -341,7 +341,7 @@ fn take_up(world: &mut World, waiting: bool) {
             .par_iter()
             .map(|&chunk| Hold {
                 chunk,
-                ground: area.hold_ground(chunk.rect()),
+                ground: area.hold_ground(chunk.rect(), off),
                 offered: population::ground_of(&content, area_id, chunk, off),
             })
             .collect();

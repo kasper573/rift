@@ -324,7 +324,7 @@ fn told_of(
         .too_steep(Rect::new(ground, Size::zero()).inflate(round, round));
     let steepest = steep.iter().map(|(_, slope)| slope.0).reduce(f32::max);
     let lying = area.whole(off).lying_at(ground);
-    let mut what = if area.walk().walkable(ground) {
+    let mut what = if area.whole(off).walk().walkable(ground) {
         "walkable".to_owned()
     } else if let Some(slope) = steepest {
         format!("too steep to walk ({slope:.0}°)")

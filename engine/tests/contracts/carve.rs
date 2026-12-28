@@ -99,7 +99,10 @@ fn a_gate_standing_in_a_wall_opens_the_way_through_it_and_the_wall_beside_it_sta
         let id = content
             .by_path::<AreaDef>(&path("area", "yard"))
             .expect("the yard");
-        area::load(&content, id).walk().walkable(at)
+        area::load(&content, id)
+            .whole(testkit::off())
+            .walk()
+            .walkable(at)
     };
     let through = WALL_AT;
     let beside = Pos::new(WALL_AT.x + GATE_WIDE / 2.0 + 1.0, WALL_AT.y);

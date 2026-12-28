@@ -397,14 +397,19 @@ fn the_smallest_house_the_editor_lays_is_walked_up_to_its_top_storey() {
     };
     let middle = corner + Offset::new(long / 2.0, HOUSE_DEEP / 2.0);
     let stood = |storey: u8| {
-        let at = area.walk_on(Storey(storey), false).nearest(middle);
+        let at = area
+            .whole(testkit::off())
+            .walk_on(Storey(storey), false)
+            .nearest(middle);
         StoreyPos::new(
             at.expect("somewhere to stand on every storey"),
             Storey(storey),
         )
     };
     assert!(
-        area.way(goer, stood(0), stood(2)).is_some(),
+        area.whole(testkit::off())
+            .way(goer, stood(0), stood(2))
+            .is_some(),
         "a walk from the ground storey of a house {long} m long leads up to its top storey"
     );
 }

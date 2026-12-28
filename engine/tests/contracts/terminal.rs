@@ -226,7 +226,7 @@ fn whoever_brings_a_character_of_their_own_making_can_be_named_in_a_command() {
             },
             start: None,
         };
-        let join_as = match posted.staged(&content) {
+        let join_as = match posted.staged(&content, testkit::off()) {
             Ok(join_as) => join_as,
             Err(refused) => {
                 assert!(!let_in, "{name:?}: {refused}");

@@ -1615,9 +1615,12 @@ fn preview_of<'a>(
             .filter(|share| sky.spawns(share))
             .cloned()
             .collect();
-        let working = work.spawn(&PREVIEWING, async move {
-            life::preview_places(&area, &drawn, |share| holding.contains(share))
-        });
+        let working = work.spawn(
+            &PREVIEWING,
+            off_frame(move |off| {
+                life::preview_places(area.whole(off), &drawn, |share| holding.contains(share))
+            }),
+        );
         let stood = previews.remove(pointer);
         previews.insert(
             pointer.to_owned(),

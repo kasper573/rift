@@ -21,6 +21,7 @@ use engine::systems::held_ground::{self, HeldGround};
 use engine::systems::input::claims::{self, ClickClaim};
 use engine::systems::item::plates::PointedItem;
 use engine::systems::movement::Position;
+use engine::systems::movement::field::WalkChunk;
 use engine::systems::player::ClientId;
 use engine::systems::player::session::{MyCharacter, MyClient};
 use engine::systems::skill::aim::Aiming;
@@ -208,7 +209,7 @@ fn walks_asked_the_same_way_cost_the_same_however_large_their_area_and_far_out_t
             .by_path::<area::AreaDef>(&path("area", "field"))
             .expect("the area loads");
         let field = area::load(&content, field);
-        let walk = field.walk();
+        let walk = field.whole(testkit::off()).walk();
         let (from, to) = (
             Pos::new(corner + 290.0, corner + 312.0),
             Pos::new(corner + 388.0, corner + 311.0),
@@ -263,12 +264,11 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
                 .area_of_size("field", size, &Map::open(4, 4), json!(scene))
                 .hero("field", 1.0, 1.0)
         };
-        let walked = |content: &Content| {
-            let field = content
-                .by_path::<area::AreaDef>(&path("area", "field"))
-                .expect("the area loads");
-            area::load(content, field).walks_held()
+        let field = |content: &Content| {
+            let field = content.by_path::<area::AreaDef>(&path("area", "field"));
+            field.expect("the area loads")
         };
+        let walked = |content: &Content| area::load(content, field(content)).walks_held().parts;
         let earlier = game(false).load();
         let edited = game(true);
         let again = load_again(
@@ -276,11 +276,14 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
             Arc::new(edited.folder()),
             "the edited game did not load",
             LoadPurpose::Check,
-            Some(earlier),
+            Some(earlier.clone()),
             testkit::off(),
         )
         .unwrap_or_else(|report| panic!("{report}"));
-        (walked(&again), walked(&game(true).load()))
+        let work = area::work_since(&again, &earlier, &[field(&again)]);
+        let went = work[std::any::type_name::<WalkChunk>()].changed;
+        let kept = walked(&earlier) - went;
+        (walked(&again) - kept, walked(&game(true).load()))
     };
     let (small, small_alone) = cost(SMALL, 0);
     let (large, _) = cost(LARGE, FAR);
@@ -289,11 +292,9 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
         "the check after the edit walks the same ground in both"
     );
     assert!(
-        small.chunks < small_alone.chunks,
-        "and less than a check of the game alone, which walks out from every resident: {} chunks \
-         of {}",
-        small.chunks,
-        small_alone.chunks
+        small < small_alone,
+        "and less than a check of the game alone, which walks out from every resident: {small} chunks \
+         of {small_alone}"
     );
 }
 
@@ -423,7 +424,7 @@ fn players_each_alone_hold_their_number_of_shares_of_ground_however_large_the_ar
         let walks = area::load(&content, field).walks_held();
         (
             sim.world.resource::<HeldGround>().held(),
-            walks.chunks,
+            walks.parts,
             walks.held,
         )
     };
