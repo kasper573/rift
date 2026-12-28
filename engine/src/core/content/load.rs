@@ -54,7 +54,7 @@ use super::stated_once::TWICE;
 use super::table::{
     Content, ContentBuilder, ContentFile, ListedRow, NamedContent, ReadRow, RowList, Table,
 };
-use super::taken::{KeptRow, KeptRows, TakenIn, files_otherwise};
+use super::taken::{KeptRow, KeptRows, TakenIn, files_otherwise, of_a_list_reads_alike};
 use super::text::{ThingRef, references_in};
 use super::version::ContentVersion;
 use crate::core::timeline;
@@ -2063,11 +2063,14 @@ impl Following<'_> {
                 now.is_some() && now == written(stood.as_ref())
             });
             let (names, named) = (was.names_of(&file), taken.named.get(&file));
-            let keeper = names
-                .as_ref()
-                .and_then(|names| names.keeper(loader.shape()));
-            let mut rests_on = [Some(&file), keeper].into_iter().flatten();
-            let reads_otherwise = rests_on.any(|file| self.otherwise.contains(file));
+            let reads_otherwise = self.otherwise.contains(&file)
+                || !of_a_list_reads_alike(
+                    loader.as_ref(),
+                    &file,
+                    stood.as_ref(),
+                    (&self.known, self.reader.scope()),
+                    &self.moved,
+                );
             let names_alike = (names.as_ref().zip(named)).is_some_and(|(was, now)| {
                 was.files().eq(now.files()) && was.media().eq(now.media())
             });
@@ -5281,6 +5284,8 @@ pub(super) trait TableLoader: Laying {
     ) -> io::Result<()>;
     /// The fields of `row` as JSON, written in the scope this is called in.
     fn to_json(&self, row: &dyn Any) -> serde_json::Result<serde_json::Value>;
+    /// What the fields of `row`, read in `scope`, name by themselves: none where they don't read again.
+    fn named_by(&self, row: &dyn Any, scope: &ContentScope) -> Option<RowNames>;
 }
 
 /// What is wrong with one content file on its own.
@@ -5692,6 +5697,12 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
 
     fn to_json(&self, row: &dyn Any) -> serde_json::Result<serde_json::Value> {
         super::serial::json_of(own_row::<Row>(row))
+    }
+
+    fn named_by(&self, row: &dyn Any, scope: &ContentScope) -> Option<RowNames> {
+        let (fields, _) = with_content(scope.clone(), || self.to_json(row).ok());
+        let (read, scope) = with_content(scope.clone(), || parse_value::<Row>(&fields?).ok());
+        read.map(|_| RowNames::of(scope.leaves()))
     }
 }
 

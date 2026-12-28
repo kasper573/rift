@@ -239,6 +239,22 @@ pub(super) fn files_otherwise(
     otherwise
 }
 
+/// Whether `row`, the one of `file`, reads as it did, as [`files_otherwise`] tells, where a file of
+/// another type keeps it in a list: what such a row names is told of its list whole, so it is read by itself.
+pub(super) fn of_a_list_reads_alike(
+    loader: &dyn TableLoader,
+    file: &FileKey,
+    row: &dyn Any,
+    (was, now): (&ContentScope, &ContentScope),
+    moved: &OrdSet<String>,
+) -> bool {
+    let FileShape::RowOf(_) = loader.shape() else {
+        return true;
+    };
+    let named = loader.named_by(row, was);
+    named.is_some_and(|named| files_otherwise(file, &named, (was, now), moved).is_empty())
+}
+
 /// The rows a load takes in as they are: those whose own files, and those they are laid over, hold
 /// what the earlier load read, and that read as they did.
 pub(super) struct KeptRows<'t> {
@@ -303,10 +319,12 @@ impl KeptRows<'_> {
         if names.is_some_and(|names| !names.alike(&was)) {
             return None;
         }
-        if let Some(keeper) = was.keeper(loader.shape()) {
-            self.names(keeper)?;
-        }
         let stood = self.before.earlier.read_row(loader.row_type(), &file.1)?;
+        let known = &self.before.read().scope;
+        let scopes = (known, self.scope);
+        if !of_a_list_reads_alike(loader, file, stood.as_ref(), scopes, &self.before.moved) {
+            return None;
+        }
         let written = |row: &dyn Any| loader.to_json(row).ok();
         let (alike, _) = with_content(self.scope.clone(), || {
             let now = written(row);

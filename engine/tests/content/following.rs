@@ -129,6 +129,43 @@ fn a_load_binds_only_the_scripts_an_edit_reaches() {
     }
 }
 
+/// The memories of a list stand on as they were when a thing that another of them is called by is found at
+/// another path, where the list names it, or is called something else, for a load that follows the files
+/// and for one that judges them alike.
+#[test]
+fn a_memory_stands_as_it_did_when_what_another_of_its_list_is_called_by_is_renamed() {
+    let list = |item: &str| {
+        let got = format!("Got <ref>{}</ref>", path("item", item));
+        json!({
+            "name": "The hall",
+            "memories": [{ "word": "got", "name": got }, { "word": "visits", "name": "Visits" }],
+        })
+    };
+    let game = |item: &str, name: &str| {
+        one_of_each()
+            .item(item, json!({ "name": name, "category": "material" }))
+            .row("memory_list", "hall", list(item))
+            .folder()
+    };
+    let files = game("molar", "Molar");
+    let before = loaded(&files, None).expect("the game loads");
+    let [got, visits] = ["got", "visits"].map(|word| {
+        let memory = before.by_path::<MemoryDef>(word);
+        memory.expect("the memory")
+    });
+    for now in [game("grinder", "Molar"), game("molar", "Grinder")] {
+        let following = followed(&before, (&files, &now), false).content;
+        let in_hand = InHand::edited(&before, &following);
+        let judged = loaded(&now, Some(&in_hand)).expect("the game loads");
+        let anew = loaded(&now, None).expect("the game loads");
+        for content in [&following, &judged] {
+            let [is, reads] = [content, &anew].map(|content| got.get(content).name.to_string());
+            assert_eq!(is, reads);
+            assert!(std::ptr::eq(visits.get(&before), visits.get(content)));
+        }
+    }
+}
+
 /// What a load found wrong it tells again for as long as it stands, whatever else is edited: of a thing
 /// that is a media file or a source beside its fields, and of what a thing's default file states.
 #[test]
