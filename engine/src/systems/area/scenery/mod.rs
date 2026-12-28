@@ -789,6 +789,8 @@ struct Restand {
     otherwise: MadeOtherwise,
     /// Whether the lights and the props that act are as they were, so a plan of them holds.
     planned_alike: bool,
+    /// Whether all that stands or grows looks as it did from above, so the canopy laid holds.
+    canopy_alike: bool,
 }
 
 impl Restand {
@@ -860,6 +862,8 @@ impl Restand {
         let grows_otherwise = !stands.alike_but_on(moved, earlier.area.stands())
             || stands.kinds().any(|prop| props.contains(&prop));
         let grown = grows_otherwise.then(|| size.bounds());
+        let canopy_alike =
+            apart.is_empty() && !grows_otherwise && before.terrains.len() == terrains.len();
         let resting = Resting::of(content, area);
         let decks = change.apart::<StoodUpon>();
         let floors = change.places::<RestedOn>();
@@ -907,6 +911,7 @@ impl Restand {
         Some(Restand {
             under_alone: under_alone.unwrap_or_default(),
             planned_alike: lights_alike && acting_alike,
+            canopy_alike,
             covered: resting.lying_over(area, &over),
             resting,
             numbers,
@@ -995,6 +1000,9 @@ impl Restand {
             &self.otherwise,
             apart,
         );
+        if !self.canopy_alike {
+            streaming.instances.canopy_changed();
+        }
         streaming
             .instances
             .lids_changed(area.size.bounds(), &self.covered);

@@ -468,8 +468,12 @@ impl Instances {
             }
         }
         self.props_revision += 1;
-        self.canopy.sources_revision += 1;
         self.pick_again();
+    }
+
+    /// Has the canopy laid again, of what stands and grows in the area now.
+    pub(super) fn canopy_changed(&mut self) {
+        self.canopy.revision += 1;
     }
 
     /// Strews `copies` in place of the pieces strewn, what those strewed standing until what
@@ -1106,8 +1110,8 @@ type CanopyWorked = (Arc<Canopy>, Option<Vec<Rect<Meters>>>);
 struct CanopyLaying {
     making: Option<(CanopyFor, WorkTask<CanopyWorked>)>,
     laid: Option<(CanopyFor, Arc<Canopy>)>,
-    /// Counts each time the area's prop sources change.
-    sources_revision: u64,
+    /// Counts each time what stands or grows in the area comes to look otherwise from above.
+    revision: u64,
 }
 
 /// Stands in the arena every lot the plan reaches, as far as the frame's budget goes: how many of
@@ -1849,25 +1853,19 @@ pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortf
     let known = take_looks(world, streaming);
     let instances = &mut streaming.instances;
     let wanted = CanopyFor {
-        revision: instances.canopy.sources_revision,
+        revision: instances.canopy.revision,
         whole: known,
     };
-    let finished = match &mut instances.canopy.making {
-        Some((made_for, _)) if made_for.revision != wanted.revision => Some(None),
-        Some((made_for, task)) => {
-            let made_for = *made_for;
-            check_ready(task).map(|made| Some((made_for, made)))
-        }
-        None => None,
-    };
-    if let Some(made) = finished {
+    // One worked out for what stood a while ago is laid all the same, and the next worked out from
+    // it: however fast the edits follow one another, the canopy goes on after them.
+    let finished = (instances.canopy.making.as_mut())
+        .and_then(|(made_for, task)| Some((*made_for, check_ready(task)?)));
+    if let Some((made_for, (canopy, changed))) = finished {
         instances.canopy.making = None;
-        if let Some((made_for, (canopy, changed))) = made {
-            if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
-                clipmap.cover(canopy.clone(), changed);
-            }
-            instances.canopy.laid = Some((made_for, canopy));
+        if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
+            clipmap.cover(canopy.clone(), changed);
         }
+        instances.canopy.laid = Some((made_for, canopy));
     }
     let laid_for = instances
         .canopy

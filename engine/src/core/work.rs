@@ -99,8 +99,11 @@ impl WorkKind {
 #[derive(Resource, Clone, Default)]
 pub struct Work(Arc<Mutex<Vec<Tally>>>, Arc<Mutex<Option<HeldBack>>>);
 
-/// The step whose work waits before it begins, and what ends once nothing holds it back any more.
-type HeldBack = (WorkStep, async_channel::Receiver<()>);
+/// Which kinds' work waits before it begins, and what ends once nothing holds it back any more.
+type HeldBack = (
+    Box<dyn Fn(&WorkKind) -> bool + Send>,
+    async_channel::Receiver<()>,
+);
 
 /// Holds back the work handed on through a [`Work`] for as long as it lives.
 pub struct WorkHold {
@@ -123,12 +126,12 @@ struct Tally {
 }
 
 impl Work {
-    /// Holds back every piece of work of `step` handed to the pools from now on, under way all the
-    /// same, until what this gives is dropped: how a test has work end when it says, however fast the
-    /// machine.
-    pub fn hold(&self, step: WorkStep) -> WorkHold {
+    /// Holds back every piece of work of the kinds that `holds` picks handed to the pools from now
+    /// on, under way all the same, until what this gives is dropped: how a test has work end when it
+    /// says, however fast the machine.
+    pub fn hold(&self, holds: impl Fn(&WorkKind) -> bool + Send + 'static) -> WorkHold {
         let (let_go, held) = async_channel::bounded(1);
-        *lock(&self.1) = Some((step, held));
+        *lock(&self.1) = Some((Box::new(holds), held));
         WorkHold {
             held: Arc::clone(&self.1),
             _let_go: let_go,
@@ -361,7 +364,7 @@ impl Work {
     /// What ends once work of `kind` begun now is held back no more: none where nothing holds it.
     fn held_back(&self, kind: &WorkKind) -> Option<async_channel::Receiver<()>> {
         let held = lock(&self.1);
-        let held = held.as_ref().filter(|(step, _)| *step == kind.step);
+        let held = held.as_ref().filter(|(holds, _)| holds(kind));
         held.map(|(_, let_go)| let_go.clone())
     }
 

@@ -127,7 +127,7 @@ fn how_much_a_size_cuts_off_is_said_once_it_is_counted() {
         let mut texts = drawn.0.into_iter().map(|(text, _)| text);
         texts.find(|text| text.starts_with("Cuts off"))
     };
-    let hold = editor.work.hold(WorkStep::Preparing);
+    let hold = editor.work.hold(|kind| kind.step == WorkStep::Preparing);
     area_size::resize(&mut editor, &area(), size(10, 10));
     for _ in 0..3 {
         assert_eq!(said(&mut editor), None);

@@ -22,7 +22,7 @@ use engine::core::render::world::sky::Daylight;
 use engine::core::render::{camera, world};
 use engine::core::units::{Meters, StoreyPos};
 use engine::core::vfx::Stage;
-use engine::core::work::{WorkUnderWay, wait_for};
+use engine::core::work::{Work, WorkHold, WorkUnderWay, wait_for};
 use engine::systems::area::lighting::AreaLight;
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scenery::{self, PropKinds, Restood, ShapedGround};
@@ -435,6 +435,56 @@ fn ground_read_before_it_is_at_hand_is_put_right_by_the_scenery_on_it() {
     assert!(area.rain.is_warm(under));
     let whole = wait_for(|off| area.whole(off).rain_share(spot));
     assert_eq!(area.at_hand().rain_share(spot), whole);
+}
+
+/// The canopy goes on after edits that come faster than it is worked out. One under way as others
+/// follow is laid all the same, and the next is that of all of them; an edit that changes nothing
+/// seen from above has none worked out.
+#[test]
+fn the_canopy_goes_on_after_edits_that_outrun_it() {
+    let slab = |x: f64| {
+        rested(
+            json!([{ "type": "thing", "prop": path("prop", "slab"), "at": { "x": x, "y": 8.0 } }]),
+        )
+    };
+    let disk = tempfile::tempdir().expect("a scratch folder");
+    slab(SLAB).write_to(disk.path());
+    let mut here = Viewed::of(&slab(SLAB).load(), disk.path());
+    let canopy_of = |game: Game| Viewed::of(&game.load(), disk.path()).canopy();
+    let [first, last] = [SLAB + 10.0, SLAB + 30.0].map(|x| canopy_of(slab(x)));
+    assert_ne!(first, last, "the canopy tells the two apart");
+
+    let stood = here.canopy();
+    let hold = here.hold_canopy();
+    here.outrun_canopy(slab(SLAB + 10.0));
+    assert!(here.works_out_canopy());
+    here.outrun_canopy(slab(SLAB + 20.0));
+    here.outrun_canopy(slab(SLAB + 30.0));
+    drop(hold);
+    let hold = here.hold_canopy();
+    while here.canopy() == stood {
+        here.app.update();
+    }
+    here.outrun_all_but_canopy();
+    assert!(here.canopy() == first, "the one under way is laid");
+    drop(hold);
+    settle(&mut here.app, |app| !scenery::standing(app.world_mut()));
+    assert!(
+        here.canopy() == last,
+        "the one laid last is of the last edit"
+    );
+
+    let mut worked_out = 0;
+    for stroke in 0..10 {
+        let hold = here.hold_canopy();
+        let raised = raised(4.0..5.0 + f64::from(stroke));
+        here.outrun_canopy(slab(SLAB + 30.0).ground("field", &raised));
+        worked_out += u32::from(here.works_out_canopy());
+        drop(hold);
+        settle(&mut here.app, |app| !scenery::standing(app.world_mut()));
+        assert!(here.canopy() == last);
+    }
+    assert_eq!(worked_out, 0, "of ten strokes that move no prop");
 }
 
 /// The field of [`made`], with what `ways` lay over it: heather under a "ride" and clover under a
@@ -1038,6 +1088,47 @@ impl Viewed {
         };
         let miscolored = frames.iter().filter(miscolored).count() as u32;
         (restood, short.missing, miscolored, short.stale)
+    }
+
+    /// Holds the canopies worked out from now on back.
+    fn hold_canopy(&self) -> WorkHold {
+        let work = self.app.world().resource::<Work>();
+        work.hold(|kind| std::ptr::eq(kind, &scenery::CANOPY))
+    }
+
+    fn works_out_canopy(&self) -> bool {
+        let under_way = &self.app.world().resource::<WorkUnderWay>().0;
+        (under_way.iter()).any(|working| std::ptr::eq(working.kind, &scenery::CANOPY))
+    }
+
+    fn canopy(&mut self) -> BTreeMap<GroundPiece, u64> {
+        self.handed.canopy(&mut self.app, self.stood)
+    }
+
+    /// Takes in `game` where the scenery stands, whatever canopy is held back.
+    fn outrun_canopy(&mut self, game: Game) {
+        self.content = game.load();
+        self.area = pictured(&self.content);
+        hold(&mut self.app, &self.content);
+        let restood = restand(&mut self.app, &mut self.stood, &self.content, &self.area);
+        assert_eq!(restood, Restood::Stood);
+        self.outrun_all_but_canopy();
+    }
+
+    /// Steps the world until the canopy alone is still to come.
+    fn outrun_all_but_canopy(&mut self) {
+        settle(&mut self.app, |app| {
+            let under_way = &app.world().resource::<WorkUnderWay>().0;
+            // A view that lacks its canopy is told as not drawn yet either.
+            let canopy = [
+                &scenery::CANOPY,
+                &scenery::GROWING_CANOPY,
+                &scenery::DRAWING_SCENERY,
+                &scenery::SURROUNDINGS,
+            ];
+            (under_way.iter())
+                .all(|working| canopy.iter().any(|it| std::ptr::eq(working.kind, *it)))
+        });
     }
 
     fn stand_anew(&mut self, content: Content) {

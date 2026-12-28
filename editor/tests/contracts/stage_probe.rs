@@ -489,7 +489,7 @@ fn a_shelf_shows_the_cards_in_sight_and_keeps_them_until_others_are_listed() {
     );
 
     let stage = probed(&mut frames, &mut editor, Vec::new()).rect;
-    let hold = editor.work.hold(WorkStep::Preparing);
+    let hold = editor.work.hold(|kind| kind.step == WorkStep::Preparing);
     let pressed = |key| support::key(key, egui::Modifiers::NONE);
     for events in [
         vec![egui::Event::PointerMoved(stage.center())],
@@ -672,7 +672,7 @@ fn a_click_takes_what_is_under_it_whenever_the_stage_is_worked_out() {
             let mut editor = opened(&scratch);
             let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
             editor.select_nodes(&area(), vec!["/1".to_owned()]);
-            let mut hold = Some(editor.work.hold(held));
+            let mut hold = Some(editor.work.hold(move |kind| kind.step == held));
             let draw = |frames: &mut Frames, editor: &mut Editor, events| {
                 support::frame_by_now(frames, editor, &area(), events)
             };

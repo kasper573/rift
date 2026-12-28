@@ -541,7 +541,7 @@ fn the_warps_in_and_out_of_an_area_hold_those_its_copies_bring() {
         area: path("area", "hall"),
         node: node.to_owned(),
     };
-    let hold = editor.work.hold(WorkStep::Preparing);
+    let hold = editor.work.hold(|kind| kind.step == WorkStep::Preparing);
     assert!(area_told::warps(&mut editor, &area()).is_none());
     drop(hold);
     let warps = support::come(&editor.work.clone(), "the warps", || {

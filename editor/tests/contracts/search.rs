@@ -484,7 +484,7 @@ fn a_text_is_answered_by_its_own_answers_alone_however_late_they_come() {
     assert_eq!(lit(&venom), Some("Venom Vial"));
     let before = page_in_front(&editor);
 
-    let hold = editor.work.hold(WorkStep::Preparing);
+    let hold = (editor.work).hold(|kind| kind.step == WorkStep::Preparing);
     let enter = support::key(Key::Enter, Modifiers::NONE);
     for (events, text) in [
         (typed("embers"), "embers"),

@@ -156,6 +156,20 @@ impl HandedOver {
             })
     }
 
+    /// What each piece of `stood`'s ground holds now of the canopy over it.
+    pub fn canopy(&mut self, app: &mut App, stood: Scenery) -> BTreeMap<GroundPiece, u64> {
+        self.take(app);
+        let ground = self.grounds.get(&stood.terrain).expect("ground laid");
+        let clipmap = app
+            .world()
+            .get(stood.terrain)
+            .expect("the ground's clipmap");
+        ground.told_of(clipmap, |texture, texels| match texture {
+            ClipmapTexture::Canopy | ClipmapTexture::CanopyProps => Some(hashed(texels)),
+            ClipmapTexture::Heights | ClipmapTexture::Surface => None,
+        })
+    }
+
     /// What `stood` shows now, and what `camera`, lit by it, does.
     pub fn shown(&mut self, app: &mut App, stood: Scenery, camera: Entity) -> Shown {
         self.take(app);
@@ -230,21 +244,32 @@ impl Ground {
 
     /// The look of each sample of each piece drawn of the ground.
     fn painted(&self, clipmap: &GroundClipmap, looks: &[u64]) -> BTreeMap<GroundPiece, u64> {
+        self.told_of(clipmap, |texture, texels| {
+            let look = |texel: &&[u8]| look_of(texel, looks);
+            (texture == ClipmapTexture::Surface)
+                .then(|| hashed(&texels.iter().map(look).collect::<Vec<u64>>()))
+        })
+    }
+
+    /// Each piece drawn of the ground, by what `tells` of the texels each layer holds of it.
+    fn told_of(
+        &self,
+        clipmap: &GroundClipmap,
+        tells: impl Fn(ClipmapTexture, &[&[u8]]) -> Option<u64>,
+    ) -> BTreeMap<GroundPiece, u64> {
         let layout = clipmap.shown().layout.expect("the ground laid");
-        let mut painted = BTreeMap::new();
+        let mut told_of = BTreeMap::new();
         for shown in &clipmap.shown().levels {
             for (at, _) in shown.pieces.iter() {
-                let samples: Vec<Vec<u64>> = self
+                let mut told: Vec<(u32, u64)> = self
                     .texels(layout, shown.level, at)
-                    .filter(|(texture, ..)| *texture == ClipmapTexture::Surface)
-                    .map(|(.., texels)| {
-                        (texels.iter()).map(|texel| look_of(texel, looks)).collect()
-                    })
+                    .filter_map(|(texture, layer, texels)| Some((layer, tells(texture, &texels)?)))
                     .collect();
-                painted.insert((shown.level, at), hashed(&samples));
+                told.sort_unstable();
+                told_of.insert((shown.level, at), hashed(&told));
             }
         }
-        painted
+        told_of
     }
 
     /// The texels each layer of `level` holds of its piece at `column`, `row`.
