@@ -584,14 +584,12 @@ impl Content {
                 continue;
             }
             tables.insert(table.name());
-            let differs = |path: &&String| {
-                let was = stood.and_then(|stood| stood.read_row(path));
-                let now = table.read_row(path);
-                !now.zip(was)
-                    .is_some_and(|(now, was)| Arc::ptr_eq(&now, &was))
-            };
-            let otherwise = table.paths().iter().filter(differs);
-            files.extend(otherwise.map(|path| (table.name(), path.clone())));
+            let apart = table.rows_apart(stood.map(|stood| &**stood)).into_iter();
+            let there = apart.filter_map(|id| {
+                let path = table.files().path(id)?;
+                (table.raw_of(path) == Some(id)).then(|| (table.name(), path.to_owned()))
+            });
+            files.extend(there);
         }
         (tables, files)
     }

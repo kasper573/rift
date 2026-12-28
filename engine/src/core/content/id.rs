@@ -628,6 +628,16 @@ impl ContentScope {
                 }))
     }
 
+    /// Whether both hold the same content files, whatever ids those go by.
+    pub(super) fn same_paths(&self, other: &ContentScope) -> bool {
+        Arc::ptr_eq(&self.tables, &other.tables)
+            || (self.tables.len() == other.tables.len()
+                && self.tables.iter().all(|(row_type, table)| {
+                    let other = other.files_of_type(*row_type);
+                    other.is_some_and(|other| table.files.paths() == other.paths())
+                }))
+    }
+
     /// Every content file here that goes by another id in `other`, or isn't there, by its type's
     /// name and its path: a value that names none of them reads the same in both.
     pub fn numbered_apart(&self, other: &ContentScope) -> HashSet<FileKey> {

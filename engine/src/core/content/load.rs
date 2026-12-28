@@ -1855,10 +1855,25 @@ impl Following<'_> {
         let (registry, scope) = (self.reader.registry, self.reader.scope());
         let moved = self.moved.iter().map(String::as_str).collect();
         let was = self.content.try_built::<RowsRead>();
+        let was = was.filter(|_| !self.reads_all_alike());
         self.otherwise = was.map_or_else(HashSet::new, |was| was.reading_otherwise(scope, &moved));
         let rows = self.otherwise.iter();
         let laid = rows.filter(|(table, _)| registry.shape_of(table) != Some(FileShape::Row));
         laid.map(|(_, path)| path.clone()).collect()
+    }
+
+    /// Whether nothing a row reads beside its own files is otherwise by now: which files are there, and
+    /// what players and saves call the things they hold.
+    fn reads_all_alike(&self) -> bool {
+        let scope = self.reader.scope();
+        let stood_in =
+            !self.content.stood_in().is_empty() || !self.reader.folder.stood_in().is_empty();
+        let changed: Vec<String> = self.changed.iter().cloned().collect();
+        !stood_in
+            && self.moved.is_empty()
+            && self.known.same_paths(scope)
+            && scope.known_otherwise(&self.known).is_empty()
+            && self.reader.calls_alike(&self.known, &changed)
     }
 
     /// The content with `things` as their files hold them, whose files are among those that

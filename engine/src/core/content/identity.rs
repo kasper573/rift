@@ -3,7 +3,7 @@
 //! it moves, so what a player holds of it stays theirs under its new name. Content itself names a
 //! file by where it is.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -60,8 +60,8 @@ pub struct FileNames {
     turns: Vec<u32>,
     /// What each file based on another states it is based on, by its path.
     bases: Arc<BTreeMap<String, String>>,
-    /// Where the row of each id is listed, by id: nothing for a type whose things are files.
-    listed: Arc<Vec<Option<RowPlace>>>,
+    /// Where the row of each id is listed: nothing for a type whose things are files.
+    listed: Arc<ListedRows>,
     /// Whether they are the rows of one list, in its order.
     in_one_list: bool,
 }
@@ -81,6 +81,36 @@ struct IdFile {
     path: String,
     identity: String,
     stands: bool,
+}
+
+/// Where rows are listed, found by either.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ListedRows {
+    /// By id: nowhere for one that is gone.
+    places: Vec<Option<RowPlace>>,
+    /// The id at each place of the list each file keeps.
+    ids: HashMap<String, HashMap<usize, u32>>,
+}
+
+impl ListedRows {
+    fn at(places: impl IntoIterator<Item = Option<RowPlace>>) -> Arc<ListedRows> {
+        let places: Vec<Option<RowPlace>> = places.into_iter().collect();
+        let mut ids: HashMap<String, HashMap<usize, u32>> = HashMap::new();
+        for (id, place) in (0..).zip(&places) {
+            if let Some(RowPlace { file, index }) = place {
+                let of_file = match ids.get_mut(file) {
+                    Some(of_file) => of_file,
+                    None => ids.entry(file.clone()).or_default(),
+                };
+                of_file.entry(*index).or_insert(id);
+            }
+        }
+        Arc::new(ListedRows { places, ids })
+    }
+
+    fn place(&self, id: u32) -> Option<&RowPlace> {
+        self.places.get(id as usize)?.as_ref()
+    }
 }
 
 /// Where a row is listed: the file that keeps its list, and its place in that.
@@ -148,7 +178,7 @@ impl FileNames {
             })
             .collect();
         FileNames {
-            listed: Arc::new(rows.into_iter().map(|row| Some(row.place)).collect()),
+            listed: ListedRows::at(rows.into_iter().map(|row| Some(row.place))),
             ..FileNames::by_id(named, BTreeMap::new())
         }
     }
@@ -158,7 +188,7 @@ impl FileNames {
         self.in_one_list = in_one_list;
         if in_one_list {
             let listed = self.listed.clone();
-            let place = |id: u32| listed.get(id as usize)?.as_ref().map(|place| place.index);
+            let place = |id: u32| listed.place(id).map(|place| place.index);
             self.turns.sort_by_key(|&id| place(id));
         }
         self
@@ -283,16 +313,12 @@ impl FileNames {
 
     /// Where the row of `id` is listed: nowhere for a file.
     pub fn listed_at(&self, id: u32) -> Option<&RowPlace> {
-        self.listed.get(id as usize)?.as_ref()
+        self.listed.place(id)
     }
 
     /// The word of the row at `index` of the list `file` keeps.
     pub fn row_listed(&self, file: &str, index: usize) -> Option<&str> {
-        let is_there = |place: &Option<RowPlace>| {
-            let place = place.as_ref();
-            place.is_some_and(|place| place.index == index && place.file == file)
-        };
-        self.path(self.listed.iter().position(is_there)? as u32)
+        self.path(*self.listed.ids.get(file)?.get(&index)?)
     }
 
     pub fn id_at(&self, path: &str) -> Option<u32> {
@@ -356,7 +382,7 @@ impl FileNames {
     pub(super) fn without(&self, gone: &HashSet<&str>) -> FileNames {
         let mut files = self.by_ids();
         let mut bases = (*self.bases).clone();
-        let mut listed = (*self.listed).clone();
+        let mut listed = self.listed.places.clone();
         for path in gone {
             bases.remove(*path);
             let Some(id) = self.id_at(path) else {
@@ -368,7 +394,7 @@ impl FileNames {
             }
         }
         let files = FileNames {
-            listed: Arc::new(listed),
+            listed: ListedRows::at(listed),
             ..FileNames::by_id(files, bases)
         };
         files.in_turn(self.in_one_list)
@@ -419,10 +445,10 @@ impl FileNames {
             };
         }
         let listed = |file: &IdFile| now.listed_at(now.id_at(&file.path)?).cloned();
-        let listed = if now.listed.is_empty() {
+        let listed = if now.listed.places.is_empty() {
             Arc::default()
         } else {
-            Arc::new(files.iter().map(listed).collect())
+            ListedRows::at(files.iter().map(listed))
         };
         let files = FileNames {
             listed,
