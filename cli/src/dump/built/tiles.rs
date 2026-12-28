@@ -332,8 +332,8 @@ impl Lies {
             heights: Range::of(samples.iter().map(|&at| on.heights.height_at(at).0)),
             from_afar: Range::of((afar.iter()).map(|&at| on.heights.height_at_spacing(at, AFAR).0)),
             stood_on: Range::of(samples.iter().map(|&at| on.stood_at(at).0)),
-            paint: painted(content, area, rect, 0),
-            paint_from_afar: painted(content, area, rect, AFAR_LEVEL),
+            paint: painted(content, on, rect, 0),
+            paint_from_afar: painted(content, on, rect, AFAR_LEVEL),
             liquid: Shares::of(
                 (lying.iter()).map(|lying| lying.map(|lying| lying.liquid.path(content))),
             ),
@@ -381,7 +381,8 @@ fn spots(area: &Area, rect: Rect<Meters>, apart: Meters) -> Vec<Pos<Meters>> {
 /// The level of the paint that is read from afar: each pixel of it as wide as [`AFAR`].
 const AFAR_LEVEL: u8 = (AFAR.0 as u32 * SAMPLES_PER_METER).ilog2() as u8;
 
-fn painted(content: &Content, area: &Area, rect: Rect<Meters>, level: u8) -> Shares {
+fn painted(content: &Content, on: AreaReads, rect: Rect<Meters>, level: u8) -> Shares {
+    let area = on.area();
     let level = level.min(area.paint.top());
     let (column, row) = area.paint.pixel_at(rect.min());
     let first = (i64::from(column >> level), i64::from(row >> level));
@@ -390,7 +391,7 @@ fn painted(content: &Content, area: &Area, rect: Rect<Meters>, level: u8) -> Sha
     let within = |from: f64, side: f64, end: f64| side.min((end - from).ceil());
     let columns = pixels(within(rect.min_x(), rect.width(), ground.max_x()));
     let rows = pixels(within(rect.min_y(), rect.height(), ground.max_y()));
-    let laid = area.laid().block_at(level, first, columns, rows);
+    let laid = on.laid().block_at(level, first, columns, rows);
     Shares::of(laid.into_iter().map(|terrain| {
         let terrain = area.terrains.get(usize::from(terrain))?;
         Some(terrain.path(content))

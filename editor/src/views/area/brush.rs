@@ -908,7 +908,7 @@ impl GroundReads {
             Some(Some(true)) | None => {
                 let done = Arc::new(OnceLock::new());
                 let finished = done.clone();
-                READING_GROUND.spawn(work, move || {
+                READING_GROUND.spawn(work, move |_| {
                     let _ = finished.set(read());
                 });
                 self.0.insert(tile, done);
@@ -1076,7 +1076,7 @@ impl Keeps {
     ) -> impl Fn(u32, u32) -> bool + Sync {
         let from = (i64::from(first.0), i64::from(first.1));
         let pressed = (self.mask == PaintMask::Pressed).then(|| {
-            let laid = ground.area().laid();
+            let laid = ground.laid();
             (
                 laid.block_at(level, from, columns, rows),
                 laid.at(self.began),

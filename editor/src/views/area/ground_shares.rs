@@ -7,7 +7,7 @@ use engine::core::content::Content;
 use engine::core::ground::{Level, SAMPLES_PER_METER};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{GROUND_ORIGIN, Meters};
-use engine::core::work::{Work, WorkStep};
+use engine::core::work::{OffFrame, Work, WorkStep};
 use engine::systems::area::Area;
 use ui::egui;
 
@@ -68,8 +68,8 @@ impl KeptShares {
                 self.asked = Some((area.clone(), shares.clone()));
                 let (area, content, ctx) = (area.clone(), snapshot.content.clone(), ctx.clone());
                 // Among the passes a picture waits on, reading a whole area would hold it up.
-                COUNTING.spawn(work, move || {
-                    shares.get_or_init(|| count(&area, &content).into());
+                COUNTING.spawn(work, move |off| {
+                    shares.get_or_init(|| count((&area, off), &content).into());
                     ctx.request_repaint();
                 });
             }
@@ -85,14 +85,14 @@ const SAMPLES: u64 = 1 << 18;
 
 /// Each terrain and liquid lying on top of `area`'s ground, the terrains first, each the most
 /// first.
-fn count(area: &Area, content: &Content) -> Vec<GroundShare> {
+fn count((area, off): (&Area, &OffFrame), content: &Content) -> Vec<GroundShare> {
     let (width, height) = area.paint.size().paint_pixels();
     let mut level = 0u8;
     while u64::from(width.div_ceil(1 << level)) * u64::from(height.div_ceil(1 << level)) > SAMPLES {
         level += 1;
     }
     let (columns, rows) = (width.div_ceil(1 << level), height.div_ceil(1 << level));
-    let lying = lying(area, level, columns, rows);
+    let lying = lying((area, off), level, columns, rows);
     let paths: Vec<&str> = (area.terrains.iter().map(|terrain| terrain.path(content)))
         .chain(area.liquids.iter().map(|liquid| liquid.path(content)))
         .collect();
@@ -129,9 +129,12 @@ fn count(area: &Area, content: &Content) -> Vec<GroundShare> {
 
 /// What lies on top of each sample of `level`, row by row: the index of a terrain, or past the
 /// terrains that of the liquid standing over it.
-fn lying(area: &Area, level: u8, columns: u32, rows: u32) -> Vec<u16> {
+fn lying((area, off): (&Area, &OffFrame), level: u8, columns: u32, rows: u32) -> Vec<u16> {
     let terrains = area.terrains.len();
-    let painted = area.laid().block_at(level, (0, 0), columns, rows);
+    let painted = area
+        .laid()
+        .whole(off)
+        .block_at(level, (0, 0), columns, rows);
     let liquids = area.liquid_map.block_at(level, (0, 0), columns, rows);
     let ground = area.heights.block_at(level, (0, 0), columns + 1, rows + 1);
     let surface = area.liquid.block_at(level, (0, 0), columns + 1, rows + 1);

@@ -16,7 +16,7 @@ use bevy::platform::collections::{HashMap, HashSet};
 use crate::core::aged::{Aged, Kept};
 use crate::core::content::Content;
 use crate::core::ground::{
-    ClumpField, Clumps, LaidGround, PaintNames, RankedNoise, SAMPLES_PER_METER,
+    ClumpField, Clumps, LaidGround, LaidReads, PaintNames, RankedNoise, SAMPLES_PER_METER,
 };
 use crate::core::math::{Pos, Rect, Rng};
 use crate::core::units::{Bytes, Degrees, Meters};
@@ -204,7 +204,7 @@ impl Stands {
         if self.is_empty() {
             return Vec::new();
         }
-        let paint = PaintBlock::under(laid, ground, chunk);
+        let paint = PaintBlock::under(laid.whole(off), ground, chunk);
         let on = (laid.heights.whole(off), laid.liquid.whole(off));
         let each = self.on.iter();
         each.flat_map(|stands| stands.props_in((&paint, on), clearing, ground, chunk))
@@ -275,7 +275,7 @@ impl Stands {
             .flat_map(|node| {
                 let paint = paints.get(node).unwrap_or_else(|| {
                     let paint = Arc::new(PaintBlock::over(
-                        laid,
+                        laid.whole(off),
                         ground,
                         (node.first_chunk(), node.chunks_across()),
                         node.ground_level(),
@@ -1015,7 +1015,7 @@ impl Kept for PaintBlock {
 
 impl PaintBlock {
     /// The finest paint under `chunk` of `ground`, as `laid` lays it.
-    pub fn under(laid: LaidGround<'_>, ground: Rect<Meters>, chunk: SceneryChunk) -> PaintBlock {
+    pub fn under(laid: LaidReads<'_>, ground: Rect<Meters>, chunk: SceneryChunk) -> PaintBlock {
         PaintBlock::over(laid, ground, (chunk, 1), 0)
     }
 
@@ -1023,7 +1023,7 @@ impl PaintBlock {
     /// `laid` lays it: `chunks` a power of two, and `level` no coarser than leaves the stretch a
     /// pixel.
     pub fn over(
-        laid: LaidGround<'_>,
+        laid: LaidReads<'_>,
         ground: Rect<Meters>,
         (first, chunks): (SceneryChunk, u32),
         level: u8,

@@ -20,7 +20,9 @@ use super::{
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::geometry::inside_outline;
-use crate::core::ground::{HeightReads, HousedIn, LiquidReads, StoodOn, TileKey, UpperFloor};
+use crate::core::ground::{
+    HeightReads, HousedIn, LaidReads, LiquidReads, StoodOn, TileKey, UpperFloor,
+};
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::{
     CellPos, Celsius, Degrees, GridDims, GroundCell, MeterSize, Meters, Storey, StoreyPos,
@@ -116,6 +118,7 @@ impl Area {
         self.heights.missed_any()
             || self.liquid.missed_any()
             || self.liquid_map.missed_any()
+            || self.paint.missed_any()
             || self.rain.missed_any()
             || self.warmth.missed_any()
             || !lock(&self.grown_missed).is_empty()
@@ -128,6 +131,7 @@ impl Area {
         self.heights.work_out_missed();
         self.liquid.work_out_missed();
         self.liquid_map.work_out_missed();
+        self.paint.read_missed();
         self.rain.work_out_missed();
         self.warmth.work_out_missed();
         let grown = std::mem::take(&mut *lock(&self.grown_missed));
@@ -166,6 +170,13 @@ impl<'a> AreaReads<'a> {
 
     pub fn area(self) -> &'a Area {
         self.area
+    }
+
+    /// The area's paint as it lies on its heights under its air.
+    pub fn laid(self) -> LaidReads<'a> {
+        let laid = self.area.laid();
+        self.off
+            .map_or_else(|| laid.at_hand(), |off| laid.whole(off))
     }
 
     /// The liquid lying at `at` and how deep it stands there: none on dry ground.
@@ -420,7 +431,7 @@ impl<'a> AreaReads<'a> {
             return self.area.floor_footstep(at, storey).copied();
         }
         let cell = self.area.size.grid().cell_under(at)?;
-        let underfoot = || self.area.underfoot_of(self.area.laid().dominant(cell));
+        let underfoot = || self.area.underfoot_of(self.laid().dominant(cell));
         if let Some(StoodDeck { footstep, .. }) = self.area.deck_laid_at(at) {
             return Some(footstep.unwrap_or_else(underfoot));
         }

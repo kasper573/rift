@@ -326,7 +326,7 @@ pub(super) fn keep_up(editor: &mut Editor) {
     kept.reading = Some(slot.clone());
     let (files, reader) = (project.files.clone(), project.reader());
     let (shapes, last) = (*shapes, kept.now.clone());
-    READING.spawn(&project.work, move || {
+    READING.spawn(&project.work, move |_| {
         let read = GameIndex::of(&files, &reader, shapes, last.as_deref());
         *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(read);
     });

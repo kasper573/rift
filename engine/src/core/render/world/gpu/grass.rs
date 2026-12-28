@@ -232,7 +232,7 @@ impl GrassGround {
     pub fn of(cell: GrassCell, laid: LaidGround, off: &OffFrame) -> GrassGround {
         let (columns, rows) = laid.paint.pixels();
         let (first_column, first_row) = cell.first_pixel();
-        let laid_out = laid.block_at(
+        let laid_out = laid.whole(off).block_at(
             0,
             (i64::from(first_column), i64::from(first_row)),
             GRASS_CELL_PIXELS,

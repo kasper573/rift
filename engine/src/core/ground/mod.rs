@@ -49,7 +49,7 @@ pub use grid::{
 pub use groundwork::{
     BedPoint, Channel, GROUNDWORK_REACH, Groundwork, Groundworks, LaysGroundwork,
 };
-pub use laid::{Air, LaidGround, MadeTerrainRule, MadeTerrains};
+pub use laid::{Air, LaidGround, LaidReads, MadeTerrainRule, MadeTerrains};
 pub use painted::{LaidPaint, PaintedOver, painted_over};
 pub use reads::{GroundReader, GroundReads, HeightReads, LiquidReads};
 pub use shore::shore_distances;

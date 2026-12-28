@@ -1416,6 +1416,7 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
         liquid: &LiquidSurface::new(size, relief),
         made: &made,
     };
+    let laid = laid.whole(testkit::off());
     let at = |x: f64, y: f64| laid.at(Pos::new(GROUND_ORIGIN.x + x, GROUND_ORIGIN.y + y));
     assert_eq!(at(500.0, 2000.0), 0, "low flat ground keeps its paint");
     assert_eq!(at(1500.0, 2000.0), 1, "a steep slope lies bare");
@@ -1486,6 +1487,7 @@ fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
         liquid: &LiquidSurface::new(size, relief),
         made: &made,
     };
+    let laid = laid.whole(testkit::off());
     let level = 3;
     let spacing = TileKey::spacing(level).0;
     let said_spacing = TileKey::spacing(said).0;
@@ -1715,7 +1717,8 @@ fn made_ground_lays_its_bed_under_the_liquid_and_a_strand_along_its_edge() {
                 made: &made,
             };
             let pixel = |at: f64| (at / TileKey::spacing(level).0) as i64;
-            laid.block_at(level, (pixel(x), pixel(middle)), 1, 1)[0]
+            laid.whole(testkit::off())
+                .block_at(level, (pixel(x), pixel(middle)), 1, 1)[0]
         };
         [
             read(0, middle),
@@ -1787,6 +1790,7 @@ fn made_ground_lays_a_way_along_its_network_alike_whoever_asks() {
         liquid: &LiquidSurface::new(size, relief),
         made: &made,
     };
+    let laid = laid.whole(testkit::off());
     let side = 1024usize;
     let whole = laid.block_at(0, (0, 0), side as u32, side as u32);
     let trodden = whole.iter().filter(|&&terrain| terrain == 1).count();

@@ -41,7 +41,7 @@ impl PooledWork {
         work.work_out_on((self.pool)(), &self.kind, make)
     }
 
-    pub(crate) fn spawn(&'static self, work: &Work, run: impl FnOnce() + Send + 'static) {
+    pub(crate) fn spawn(&'static self, work: &Work, run: impl FnOnce(&OffFrame) + Send + 'static) {
         work.spawn_on((self.pool)(), &self.kind, run);
     }
 

@@ -25,7 +25,7 @@ use super::stood_things::TakenGround;
 use super::{Area, SafeGround};
 use crate::core::aged::{AgedHold, Ages};
 use crate::core::ground::{
-    Deck, HeightReads, LaidGround, LiquidMap, LiquidReads, StoodOn, TILE_SIDE, TileKey,
+    Deck, HeightReads, LaidGround, LaidReads, LiquidMap, LiquidReads, StoodOn, TILE_SIDE, TileKey,
 };
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::parts::{Asking, Laying, LazyPart, PartsAtHand, SceneSetting};
@@ -426,7 +426,7 @@ fn near(bodies: Bodies, at: WalkChunkAt) -> Rect<Meters> {
 /// The ground bodies go over, and all that tells where on it they walk but for what stands there.
 #[derive(Clone, Copy)]
 struct WalkedGround<'a> {
-    laid: LaidGround<'a>,
+    laid: LaidReads<'a>,
     liquid_map: &'a LiquidMap,
     heights: HeightReads<'a>,
     liquid: LiquidReads<'a>,
@@ -481,7 +481,7 @@ impl<'a> WalkedGround<'a> {
     fn of(on: AreaReads<'a>) -> WalkedGround<'a> {
         let area = on.area();
         WalkedGround {
-            laid: area.laid(),
+            laid: on.laid(),
             liquid_map: &area.liquid_map,
             heights: on.heights,
             liquid: on.liquid,
@@ -501,7 +501,10 @@ impl<'a> WalkedGround<'a> {
         let liquid = asking.field::<PlayedLiquid>(within);
         let liquid_map = asking.field::<PlayedLiquidMap>(within);
         WalkedGround {
-            laid: asking.field::<PlayedPaint>(within).laid(),
+            laid: asking
+                .field::<PlayedPaint>(within)
+                .laid()
+                .whole(asking.off()),
             liquid_map,
             heights: heights.whole(asking.off()),
             liquid: liquid.whole(asking.off()),
@@ -719,7 +722,7 @@ fn unwalked(on: WalkedGround, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
         || {
             rayon::join(
                 || on.laid.dominant_in(origin, dims),
-                || on.laid.heights.steepest_in(origin, dims),
+                || on.laid.ground().heights.steepest_in(origin, dims),
             )
         },
     );
@@ -736,7 +739,7 @@ fn unwalked_at(on: WalkedGround, at: Pos<Meters>) -> bool {
         on,
         liquids_in(on, origin, dims),
         on.laid.dominant_in(origin, dims),
-        on.laid.heights.steepest_in(origin, dims),
+        on.laid.ground().heights.steepest_in(origin, dims),
     );
     under_no_deck(on, origin, dims, cells).contains(&true)
 }
@@ -750,7 +753,7 @@ pub(super) fn too_steep(on: AreaReads<'_>, rect: Rect<Meters>) -> Vec<(CellPos, 
     let Some((origin, dims)) = cells_within(on.bounds, rect) else {
         return Vec::new();
     };
-    let slopes = on.laid.heights.steepest_in(origin, dims);
+    let slopes = on.laid.ground().heights.steepest_in(origin, dims);
     if slopes.iter().all(|slope| *slope <= steepest) {
         return Vec::new();
     }
@@ -772,7 +775,7 @@ type LiquidsIn = Vec<Option<(Footing, Meters)>>;
 fn liquids_in(on: WalkedGround, origin: CellPos, dims: GridSize) -> LiquidsIn {
     let LaidGround {
         heights, liquid, ..
-    } = on.laid;
+    } = on.laid.ground();
     if liquid.is_dry() {
         return Vec::new();
     }
@@ -872,7 +875,11 @@ fn shallow(on: WalkedGround, rect: Rect<Meters>, draught: Meters) -> Vec<Rect<Me
     };
     let lying = on.liquid_map.dominant_in(origin, dims);
     let mut floats = once_each(|lying| on.named.afoot(lying).is_some_and(|liquid| liquid.floats));
-    let depths = on.laid.liquid.depths_in(on.laid.heights, origin, dims);
+    let depths = on
+        .laid
+        .ground()
+        .liquid
+        .depths_in(on.laid.ground().heights, origin, dims);
     let cells: Vec<bool> = (depths.into_iter().zip(lying))
         .map(|(depth, lying)| depth <= Meters(0.0) || depth < draught || !floats(lying))
         .collect();

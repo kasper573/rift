@@ -548,9 +548,9 @@ fn answer_in_scope(
             json(&reached)
         }
         &ProbeGameQuestion::Safe { area, at } => json(&area::load(content, area).safe(at)),
-        &ProbeGameQuestion::Pictured { area, at } => json(&pictured(content, area, at)),
+        &ProbeGameQuestion::Pictured { area, at } => json(&pictured(content, area, at, off)),
         &ProbeGameQuestion::Liquid { area, at } => json(&liquid(content, area, at, off)),
-        &ProbeGameQuestion::Terrain { area, at } => json(&terrain(content, area, at)),
+        &ProbeGameQuestion::Terrain { area, at } => json(&terrain(content, area, at, off)),
         &ProbeGameQuestion::Standing { area, within } => {
             json(&standing(content, area, within, off))
         }
@@ -799,9 +799,11 @@ fn liquid(content: &Content, id: AreaId, at: Pos<Meters>, off: &OffFrame) -> Pro
     }
 }
 
-fn terrain(content: &Content, id: AreaId, at: Pos<Meters>) -> Option<TerrainId> {
+fn terrain(content: &Content, id: AreaId, at: Pos<Meters>, off: &OffFrame) -> Option<TerrainId> {
     let area = area::load(content, id);
-    area.terrains.get(usize::from(area.laid().at(at))).copied()
+    area.terrains
+        .get(usize::from(area.whole(off).laid().at(at)))
+        .copied()
 }
 
 fn standing(
@@ -849,10 +851,10 @@ fn standing(
     Some(standing)
 }
 
-fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {
+fn pictured(content: &Content, id: AreaId, at: Pos<Meters>, off: &OffFrame) -> bool {
     let area = area::load(content, id);
     area.terrains
-        .get(usize::from(area.laid().at(at)))
+        .get(usize::from(area.whole(off).laid().at(at)))
         .is_some_and(|terrain| terrain.get(content).picture.is_some())
 }
 

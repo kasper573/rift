@@ -354,7 +354,7 @@ impl Survey {
             origin: rect.origin,
             pixel: (rect.width() / f64::from(MAP_PICTURE_PIXELS)) as f32,
         };
-        let grids = Grids::sample(&canvas, &self.ground, level_drawn(self.size, rect))?;
+        let grids = Grids::sample(&canvas, (&self.ground, off), level_drawn(self.size, rect))?;
         let mut picture =
             Pixmap::new(MAP_PICTURE_PIXELS, MAP_PICTURE_PIXELS).expect("a picture's pixels");
         self.fill_terrains(&mut picture, &grids);
@@ -1299,13 +1299,20 @@ impl Grids {
     }
 
     /// The grids of `canvas`, read from the values of `level` of `ground`.
-    fn sample(canvas: &Canvas, ground: &SurveyGround, level: u8) -> Result<Grids, ContentProblem> {
+    fn sample(
+        canvas: &Canvas,
+        (ground, off): (&SurveyGround, &OffFrame),
+        level: u8,
+    ) -> Result<Grids, ContentProblem> {
         let first = canvas.ground_at(0, 0);
         let last = canvas.ground_at(GRID - 1, GRID - 1);
         let heights = Block::of(&ground.heights, level, first, last, true);
         let surface = Block::of(&ground.liquid, level, first, last, true);
         let paint = Block::read(level, first, last, false, |first, columns, rows| {
-            ground.laid().block_at(level, first, columns, rows)
+            ground
+                .laid()
+                .whole(off)
+                .block_at(level, first, columns, rows)
         });
         let liquids = Block::of(&ground.liquids, level, first, last, false);
         let cells = GRID * GRID;

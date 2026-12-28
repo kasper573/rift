@@ -623,7 +623,7 @@ fn standing(content: &Content) -> &Area {
 
 /// The path of the terrain lying at a point of `yard`.
 fn terrain_at(content: &Content, yard: &Area, x: f64, y: f64) -> String {
-    let index = yard.laid().at(Pos::new(x, y));
+    let index = yard.whole(testkit::off()).laid().at(Pos::new(x, y));
     yard.terrains[usize::from(index)].path(content).to_owned()
 }
 

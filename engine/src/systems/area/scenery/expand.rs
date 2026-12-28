@@ -244,7 +244,8 @@ impl<'a> LaidChunk<'a> {
         let terrains = if columns == 0 || rows == 0 {
             Vec::new()
         } else {
-            laid.block_at(0, (i64::from(first.0), i64::from(first.1)), columns, rows)
+            laid.whole(off)
+                .block_at(0, (i64::from(first.0), i64::from(first.1)), columns, rows)
         };
         LaidChunk {
             heights: laid.heights.whole(off),

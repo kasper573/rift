@@ -1,10 +1,11 @@
 use engine::core::audio::soundscape::{SoundLayer, SoundSource};
+use engine::core::content::Content;
 use engine::core::ground::{GroundSize, LiquidSurface, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::Pos;
 use engine::core::units::{GROUND_ORIGIN, Meters};
 use engine::systems::GameSettings;
 use engine::systems::area::soundscape::{self, GROUND, HeardAround, LIQUIDS, PLACES, PROPS};
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self, Area, AreaDef, AreaId, TerrainDef};
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, POND, path};
 
@@ -13,42 +14,15 @@ const DEEP: u32 = 64;
 const MOSS_FROM: f64 = 200.0;
 const REACH: f64 = 20.0;
 const WIND: &str = "sound/wind.wav";
+const SQUELCH: &str = "squelch";
 
 #[test]
 fn a_terrain_is_heard_where_it_lies_as_loud_as_the_ground_near_the_listener_it_covers() {
-    let paint = PaintMap::from_fn(
-        GroundSize {
-            width: WIDE,
-            height: DEEP,
-        },
-        |column, _| u8::from(f64::from(column / SAMPLES_PER_METER) >= MOSS_FROM) * 2,
-    );
-    let content = Game::new()
-        .terrains()
-        .file(WIND, testkit::wav())
-        .row(
-            "terrain",
-            "moss",
-            json!({
-                "color": [70, 110, 60, 255],
-                "footstep": path("sound", testkit::STEP),
-                "sounds": [{ "sound": WIND, "volume": 0.5, "reach": REACH, "layer": "detail" }],
-            }),
-        )
-        .area("wilds", &Map::open(WIDE as usize, DEEP as usize), json!([]))
-        .edit("area", "wilds", |row| {
-            row["terrains"] = json!({ "0": path("terrain", testkit::TURF), "1": path("terrain", testkit::ROCK), "2": path("terrain", "moss") });
-        })
-        .tiles("wilds", area::PAINT, &paint)
-        .hero("wilds", 4.0, 32.0)
-        .load();
-    let wilds = content
-        .by_path::<AreaDef>(&path("area", "wilds"))
-        .expect("the wilds");
+    let (content, wilds) = turf_and_moss();
     let area = area::load(&content, wilds);
     let heard = |x: f64| {
         let at = Pos::new(GROUND_ORIGIN.x + x, GROUND_ORIGIN.y + 32.0);
-        let around = HeardAround::of(area, &content, at);
+        let around = heard_round(area, &content, at);
         let zones = soundscape::zones(area, &content, &around, |_| 1.0);
         let layers: Vec<_> = zones.iter().flat_map(|zone| &zone.layers).collect();
         assert!(
@@ -79,6 +53,40 @@ fn a_terrain_is_heard_where_it_lies_as_loud_as_the_ground_near_the_listener_it_c
         steps.windows(2).all(|pair| pair[0] <= pair[1]),
         "louder the nearer the listener stands to the moss: {steps:?}"
     );
+}
+
+/// A frame neither reads a file of the paint for what is stepped on or heard nor stays wrong about it:
+/// what it missed is read beside it, and then it tells the ground as it lies.
+#[test]
+fn what_the_ground_sounds_like_is_told_on_a_frame_without_reading_a_file_of_it() {
+    let (content, wilds) = turf_and_moss();
+    let area = area::load(&content, wilds);
+    let on_moss = Pos::new(
+        GROUND_ORIGIN.x + MOSS_FROM + REACH + 2.0,
+        GROUND_ORIGIN.y + 32.0,
+    );
+    let step = |terrain: &str| {
+        let terrain = content.by_path::<TerrainDef>(&path("terrain", terrain));
+        terrain.expect("the terrain").get(&content).footstep
+    };
+    let stepped = || area.at_hand().footstep_at(on_moss);
+    let before = area.paint.held().tiles;
+
+    stepped();
+    HeardAround::of(area, &content, on_moss);
+    assert_eq!(
+        area.paint.held().tiles,
+        before,
+        "nothing of the paint is read"
+    );
+    assert!(area.missed_any(), "what is missing is noted");
+
+    while area.missed_any() {
+        area.work_out_missed(testkit::off());
+        stepped();
+        HeardAround::of(area, &content, on_moss);
+    }
+    assert_eq!(stepped(), Some(step("moss")));
 }
 
 /// A lake over the east of a meadow and a forge in its west are heard without a sound being
@@ -125,7 +133,7 @@ fn a_liquid_is_heard_from_its_nearest_shore_and_a_prop_from_where_it_stands() {
     let area = area::load(&content, meadow);
     let hearing = content.built::<GameSettings>().hearing;
     let heard = |at: Pos<Meters>, source: SoundSource| -> Option<(String, f32, f32)> {
-        let around = HeardAround::of(area, &content, at);
+        let around = heard_round(area, &content, at);
         soundscape::zones(area, &content, &around, |_| 1.0)
             .iter()
             .filter(|zone| {
@@ -223,7 +231,7 @@ fn sounds_give_way_on_a_layer_to_those_of_their_own_kind_alone() {
     let area = area::load(&content, wilds);
     let hearing = content.built::<GameSettings>().hearing;
     let at = Pos::new(50.0, 20.0);
-    let around = HeardAround::of(area, &content, at);
+    let around = heard_round(area, &content, at);
     let zones = soundscape::zones(area, &content, &around, |_| 1.0);
     let of = |src: &str| {
         let zone = zones
@@ -243,4 +251,49 @@ fn sounds_give_way_on_a_layer_to_those_of_their_own_kind_alone() {
         "the whole area's sound yields to a place's"
     );
     assert_eq!(town.1.source, PLACES);
+}
+
+/// A ground of turf in the west and of moss, which the wind is heard over, from [`MOSS_FROM`] on.
+fn turf_and_moss() -> (Content, AreaId) {
+    let paint = PaintMap::from_fn(
+        GroundSize {
+            width: WIDE,
+            height: DEEP,
+        },
+        |column, _| u8::from(f64::from(column / SAMPLES_PER_METER) >= MOSS_FROM) * 2,
+    );
+    let content = Game::new()
+        .terrains()
+        .clip(SQUELCH, testkit::wav())
+        .file(WIND, testkit::wav())
+        .row(
+            "terrain",
+            "moss",
+            json!({
+                "color": [70, 110, 60, 255],
+                "footstep": path("sound", SQUELCH),
+                "sounds": [{ "sound": WIND, "volume": 0.5, "reach": REACH, "layer": "detail" }],
+            }),
+        )
+        .area("wilds", &Map::open(WIDE as usize, DEEP as usize), json!([]))
+        .edit("area", "wilds", |row| {
+            row["terrains"] = json!({ "0": path("terrain", testkit::TURF), "1": path("terrain", testkit::ROCK), "2": path("terrain", "moss") });
+        })
+        .tiles("wilds", area::PAINT, &paint)
+        .hero("wilds", 4.0, 32.0)
+        .load_to_play();
+    let wilds = content.by_path::<AreaDef>(&path("area", "wilds"));
+    let wilds = wilds.expect("the wilds");
+    (content, wilds)
+}
+
+/// What is heard round `at` once all it is told by is in memory, as a listener who stays hears it.
+fn heard_round(area: &Area, content: &Content, at: Pos<Meters>) -> HeardAround {
+    loop {
+        let heard = HeardAround::of(area, content, at);
+        if !area.missed_any() {
+            return heard;
+        }
+        area.work_out_missed(testkit::off());
+    }
 }

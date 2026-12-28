@@ -1054,7 +1054,7 @@ pub(super) fn pick_up_at(
             .lying_at(ground)
             .map(|lying| lying.liquid.path(&frame.content))
             .or_else(|| {
-                let laid = usize::from(area.laid().at(ground));
+                let laid = usize::from(area.at_hand().laid().at(ground));
                 Some(area.terrains.get(laid)?.path(&frame.content))
             })
             .map(|path| Armed::File(path.to_owned())),

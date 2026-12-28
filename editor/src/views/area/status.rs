@@ -353,7 +353,7 @@ fn told_of(
     } else {
         "not walked: something stands here".to_owned()
     };
-    let index = usize::from(area.laid().at(ground)).min(area.terrains.len() - 1);
+    let index = usize::from(area.whole(off).laid().at(ground)).min(area.terrains.len() - 1);
     what.push_str(&format!(
         " · {}",
         names.called(area.terrains[index].path(content))

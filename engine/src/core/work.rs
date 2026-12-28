@@ -268,7 +268,7 @@ impl Work {
         &self,
         pool: &rayon::ThreadPool,
         kind: &'static WorkKind,
-        work: impl FnOnce() + Send + 'static,
+        work: impl FnOnce(&OffFrame) + Send + 'static,
     ) {
         let guard = self.begin(kind);
         let held = self.held_back(kind);
@@ -277,7 +277,7 @@ impl Work {
             if let Some(held) = held {
                 let _ = held.recv_blocking();
             }
-            work();
+            work(&OffFrame(()));
         });
     }
 

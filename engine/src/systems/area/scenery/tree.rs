@@ -669,7 +669,7 @@ pub fn node_props(
     });
     let grown = if shows_some {
         let paint = PaintBlock::over(
-            laid,
+            laid.whole(off),
             ground,
             (node.first_chunk(), node.chunks_across()),
             node.ground_level(),

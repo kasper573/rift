@@ -324,6 +324,16 @@ pub struct GroundHeld {
     pub bytes: Bytes,
 }
 
+/// A stretch of a level's values, `columns` × `rows` of them from `first`, which may begin before the
+/// level does.
+#[derive(Clone, Copy)]
+pub(super) struct Stretch {
+    pub level: u8,
+    pub first: (i64, i64),
+    pub columns: u32,
+    pub rows: u32,
+}
+
 /// A window of a level's values, row by row, as [`GroundGrid::window`] reads it.
 pub struct GroundWindow<T> {
     pub columns: u32,
@@ -2097,6 +2107,46 @@ impl<T: Value> GroundGrid<T> {
             }
         }
         values
+    }
+
+    /// Whether [`GroundGrid::block_kept`] reads `stretch` from memory alone; what lacks is noted for
+    /// [`GroundGrid::work_out_missed`].
+    pub(super) fn is_at_hand(&self, stretch: Stretch) -> bool {
+        let mut lies = true;
+        for key in self.blocks_over(stretch) {
+            if self.held_block(key).is_none() {
+                self.miss(key);
+                lies = false;
+            }
+        }
+        lies
+    }
+
+    /// The blocks `stretch` reads, cut to the ground.
+    fn blocks_over(&self, stretch: Stretch) -> impl Iterator<Item = BlockKey> + use<T> {
+        let ((left, upper), (right, lower)) = self.ends_of(stretch);
+        let blocks = self.blocks_at(stretch.level);
+        let (low, ..) = BlockKey::holding::<T>(stretch.level, (left, upper), blocks);
+        let (high, ..) = BlockKey::holding::<T>(stretch.level, (right, lower), blocks);
+        (low.row..=high.row)
+            .flat_map(move |row| (low.column..=high.column).map(move |column| (column, row)))
+            .map(move |(column, row)| BlockKey { column, row, ..low })
+    }
+
+    /// The first and the last values `stretch` reads, cut to the ground.
+    fn ends_of(&self, stretch: Stretch) -> ((u32, u32), (u32, u32)) {
+        let (last_x, last_y) = self.last_at(stretch.level);
+        let end = |(x, y): (i64, i64)| {
+            (
+                x.clamp(0, i64::from(last_x)) as u32,
+                y.clamp(0, i64::from(last_y)) as u32,
+            )
+        };
+        let last = (
+            stretch.first.0 + i64::from(stretch.columns) - 1,
+            stretch.first.1 + i64::from(stretch.rows) - 1,
+        );
+        (end(stretch.first), end(last))
     }
 
     /// The `columns` × `rows` finest values from `first`, row by row, which may begin before the
@@ -4312,6 +4362,68 @@ impl GroundGrid<u8> {
     /// new edge is cut, and new ground is made from the levels above.
     pub fn resized(&self, size: GroundSize) -> GroundGrid<u8> {
         resized(self, size)
+    }
+
+    /// Whether [`GroundGrid::window`] reads `stretch` from memory alone; where it doesn't, its blocks
+    /// are noted for [`GroundGrid::read_missed`].
+    pub(super) fn is_window_at_hand(&self, stretch: Stretch) -> bool {
+        let (mut low, mut high) = self.ends_of(stretch);
+        for level in stretch.level..=self.top() {
+            let (first, ..) = self.locate(level, low.0, low.1);
+            let (last, ..) = self.locate(level, high.0, high.1);
+            let keys = (first.row..=last.row)
+                .flat_map(|row| (first.column..=last.column).map(move |column| (column, row)))
+                .map(|(column, row)| TileKey { level, column, row });
+            let mut is_said = true;
+            for key in keys {
+                if !self.is_read(key) {
+                    self.blocks_over(stretch).for_each(|key| self.miss(key));
+                    return false;
+                }
+                let said = self.said_under(key).ok().flatten();
+                is_said &= said.is_some_and(|tile| tile.is_said());
+            }
+            if is_said || level == self.top() {
+                break;
+            }
+            // As far over its edges as a made value reads of the level above.
+            let (last_x, last_y) = self.last_at(level + 1);
+            low = (
+                (low.0 >> 1).saturating_sub(1),
+                (low.1 >> 1).saturating_sub(1),
+            );
+            high = (
+                ((high.0 >> 1) + 2).min(last_x),
+                ((high.1 >> 1) + 2).min(last_y),
+            );
+        }
+        true
+    }
+
+    /// The indices of `stretch` read at hand ([`GroundGrid::at_hand`]), row by row.
+    pub(super) fn values_at_hand(&self, stretch: Stretch) -> Vec<u8> {
+        let (last_x, last_y) = self.last_at(stretch.level);
+        let along = |first: i64, count: u32, last: u32| {
+            (0..count).map(move |at| (first + i64::from(at)).clamp(0, i64::from(last)) as u32)
+        };
+        along(stretch.first.1, stretch.rows, last_y)
+            .flat_map(|row| {
+                along(stretch.first.0, stretch.columns, last_x).map(move |column| (column, row))
+            })
+            .map(|(column, row)| self.at_hand().value_at(stretch.level, column, row))
+            .collect()
+    }
+
+    /// Works out what reads at hand of this paint found missing, what the files say there read
+    /// with it: for a thread beside the one that reads.
+    pub fn read_missed(&self) {
+        let missed = std::mem::take(&mut *lock(&self.missed));
+        missed.into_par_iter().for_each(|key| {
+            self.block_of(key);
+            let (column, row) = key.first();
+            let first = (i64::from(column), i64::from(row));
+            self.window(key.level, first, BLOCK_PIXELS, BLOCK_PIXELS);
+        });
     }
 
     /// Sets pixel `(column, row)` to the index `index`.

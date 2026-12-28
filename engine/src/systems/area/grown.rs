@@ -200,7 +200,7 @@ impl LazyPart<AreaModules> for GrownChunk {
         let lies = chunk.bounds(Size::zero().bounds());
         let upon = asking.field::<GrownUpon>(scenery::as_wide_as_read(lies));
         let ground = upon.bounds();
-        let paint = PaintBlock::under(upon.laid(), ground, chunk);
+        let paint = PaintBlock::under(upon.laid().whole(asking.off()), ground, chunk);
         for stands in paint
             .slots()
             .filter_map(|slot| asking.listed::<Stands>(slot))

@@ -1711,7 +1711,7 @@ fn ground_under(cx: &FormCx, life: &Life) -> Option<LifeGround> {
     let area = engine::systems::area::loaded(content, bundle)?;
     let outline = (!life.outline.is_empty())
         .then(|| Rect::from_points(life.outline.iter().copied()).center());
-    let painted = (life.at.or(outline)).map_or(0, |at| usize::from(area.laid().at(at)));
+    let painted = (life.at.or(outline)).map_or(0, |at| usize::from(area.at_hand().laid().at(at)));
     let terrain = area.terrains.get(painted).or(area.terrains.first())?;
     let named = cx.project.reader().id_of(terrain.path(content))?;
     Some(LifeGround::Terrain(named))

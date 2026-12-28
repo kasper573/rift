@@ -529,7 +529,7 @@ impl Area {
     }
 
     /// How much of the ground within `reach` of `at` each of the area's terrains covers, 0 none
-    /// to 1 all of it, by its index among them.
+    /// to 1 all of it, by its index among them, read at hand.
     pub fn ground_shares(&self, at: Pos<Meters>, reach: Meters) -> Vec<f32> {
         let mut shares = vec![0.0; self.terrains.len()];
         if shares.is_empty() || reach.0 <= 0.0 {
@@ -541,7 +541,7 @@ impl Area {
         let (column, row) = self.paint.pixel_at(at - Offset::splat(reach.0));
         let first = (i64::from(column >> level), i64::from(row >> level));
         let across = (2.0 * reach.0 / spacing).ceil() as u32 + 1;
-        let laid = self.laid().block_at(level, first, across, across);
+        let laid = self.laid().at_hand().block_at(level, first, across, across);
         let mut counted = 0u32;
         for (at_index, terrain) in laid.into_iter().enumerate() {
             let (x, y) = (at_index as u32 % across, at_index as u32 / across);

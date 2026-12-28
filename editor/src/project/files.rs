@@ -617,7 +617,7 @@ impl ProjectFiles {
             .insert(stamp)
         {
             let (files, path) = (self.clone(), path.to_owned());
-            PARSING.spawn(work, move || {
+            PARSING.spawn(work, move |_| {
                 files.json(&path);
                 files
                     .cache
@@ -646,7 +646,7 @@ impl ProjectFiles {
             }
             held.insert(stamp, None);
             let files = self.clone();
-            READING_AHEAD.spawn(work, move || {
+            READING_AHEAD.spawn(work, move |_| {
                 let bytes = files.read_disk(&path);
                 if let Some(held) = files.cache.at_hand().get_mut(&stamp) {
                     *held = bytes;

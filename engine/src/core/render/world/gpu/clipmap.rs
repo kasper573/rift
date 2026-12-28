@@ -39,7 +39,7 @@ use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::sample::UploadedBytes;
 use crate::core::units::{GROUND_ORIGIN, Meters};
-use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
+use crate::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
 
 /// The ground's heights and paint read into the layers its draw reads.
 pub static READING_GROUND: WorkKind = WorkKind::new("Reading the ground", WorkStep::Standing);
@@ -787,7 +787,7 @@ impl ClipGround {
         layout: ClipmapLayout,
         level: u8,
         rect: SampleRect,
-        parts: Parts,
+        (parts, off): (Parts, &OffFrame),
         canopy: Option<&Canopy>,
     ) -> Vec<Band> {
         let top = self.heights.top();
@@ -798,7 +798,9 @@ impl ClipGround {
         let ringed = ((rect.columns() + 2) as u32, (rect.rows() + 2) as u32);
         let terrains: Vec<u8> = if parts == Parts::All || canopy.is_some_and(Canopy::grows) {
             level_block(
-                |level, first, columns, rows| self.laid().block_at(level, first, columns, rows),
+                |level, first, columns, rows| {
+                    self.laid().whole(off).block_at(level, first, columns, rows)
+                },
                 (level, top),
                 ring,
                 ringed,
@@ -1194,9 +1196,13 @@ enum Job<T> {
 }
 
 impl<T: Send + 'static> Job<T> {
-    fn spawn(jobs: &Work, work: impl FnOnce() -> T + Send + 'static, now: FrameCount) -> Job<T> {
+    fn spawn(
+        jobs: &Work,
+        work: impl FnOnce(&OffFrame) -> T + Send + 'static,
+        now: FrameCount,
+    ) -> Job<T> {
         Job::Working {
-            task: jobs.spawn(&READING_GROUND, async move { work() }),
+            task: jobs.spawn(&READING_GROUND, off_frame(work)),
             handed: now,
         }
     }
@@ -1295,11 +1301,11 @@ impl Laid {
                 to: window,
                 job: Job::spawn(
                     work,
-                    move || {
+                    move |off| {
                         regions
                             .iter()
                             .flat_map(|&(region, parts)| {
-                                ground.read(layout, level, region, parts, canopy.as_deref())
+                                ground.read(layout, level, region, (parts, off), canopy.as_deref())
                             })
                             .collect()
                     },

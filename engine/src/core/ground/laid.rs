@@ -7,6 +7,7 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::grid::Stretch;
 use super::{
     Heightfield, Level, LiquidLevel, LiquidSurface, PaintMap, PaintNames, SAMPLES_PER_METER,
     TileKey, WarmthMap, Ways, shore_distances,
@@ -14,6 +15,7 @@ use super::{
 use crate::core::content::SchemaMark;
 use crate::core::math::{Pos, Rect, Size, Within};
 use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters};
+use crate::core::work::OffFrame;
 
 /// How warm an area's air lies: as warm at height zero as its warmth map says, or `warmth` where it
 /// says nothing, and `lapse` colder for every kilometre up. Air lies no lower than height zero, so
@@ -207,13 +209,36 @@ impl MadeTerrains {
     }
 }
 
-impl LaidGround<'_> {
+/// The laid ground read by the door its reader took: at hand ([`LaidGround::at_hand`]) or whole
+/// ([`LaidGround::whole`]).
+#[derive(Clone, Copy)]
+pub struct LaidReads<'a> {
+    ground: LaidGround<'a>,
+    at_hand: bool,
+}
+
+impl<'a> LaidReads<'a> {
+    /// The ground read.
+    pub fn ground(self) -> LaidGround<'a> {
+        self.ground
+    }
+
     /// The `columns` × `rows` terrains of `level` from `first`, laid out as
     /// [`super::GroundGrid::block_at`] lays its values: the paint there, each made pixel taking
     /// the terrain the heights at its corners and the air over them give it.
-    pub fn block_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<u8> {
-        let mut painted = self.painted_at(level, first, columns, rows);
-        if let Some(numbers) = &self.made.read_as {
+    pub fn block_at(self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<u8> {
+        let LaidReads { ground, at_hand } = self;
+        let mut painted = ground
+            .painted_at(at_hand, level, first, columns, rows)
+            .unwrap_or_else(|| {
+                ground.paint.values_at_hand(Stretch {
+                    level,
+                    first,
+                    columns,
+                    rows,
+                })
+            });
+        if let Some(numbers) = &ground.made.read_as {
             for terrain in &mut painted {
                 *terrain = numbers
                     .get(usize::from(*terrain))
@@ -224,13 +249,88 @@ impl LaidGround<'_> {
         painted
     }
 
-    fn painted_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<u8> {
+    /// The terrain on the finest pixel under `at`.
+    pub fn at(self, at: Pos<Meters>) -> u8 {
+        let (column, row) = self.ground.paint.pixel_at(at);
+        self.block_at(0, (i64::from(column), i64::from(row)), 1, 1)[0]
+    }
+
+    /// The terrain lying on most of each metre cell of the `size` cells from `origin`, row by
+    /// row; of equals, the first.
+    pub fn dominant_in(self, origin: CellPos, size: GridSize) -> Vec<u8> {
+        let columns = size.width * SAMPLES_PER_METER;
+        let pixels = self.block_at(
+            0,
+            (
+                i64::from(origin.x.max(0)) * i64::from(SAMPLES_PER_METER),
+                i64::from(origin.y.max(0)) * i64::from(SAMPLES_PER_METER),
+            ),
+            columns,
+            size.height * SAMPLES_PER_METER,
+        );
+        size.cells()
+            .map(|cell| {
+                super::dominant_of(cell, |column, row| {
+                    pixels[(row * columns + column) as usize]
+                })
+            })
+            .collect()
+    }
+
+    /// The terrain lying on most of the metre cell `cell`; of equals, the first.
+    pub fn dominant(self, cell: CellPos) -> u8 {
+        self.dominant_in(cell, GridSize::new(1, 1))[0]
+    }
+}
+
+impl<'a> LaidGround<'a> {
+    /// The ground read at hand: a read reads no file and works nothing out. Where memory lacks what
+    /// it reads, it tells the paint as memory has it, coarser and with no rule laid over it, and what
+    /// lacks is noted for whoever works out what the grounds missed. For whoever can't wait (a frame).
+    pub fn at_hand(self) -> LaidReads<'a> {
+        LaidReads {
+            ground: self,
+            at_hand: true,
+        }
+    }
+
+    /// The ground read whole: what isn't in memory is worked out by the read, which is why nobody
+    /// gets one on a frame.
+    pub fn whole(self, _: &'a OffFrame) -> LaidReads<'a> {
+        LaidReads {
+            ground: self,
+            at_hand: false,
+        }
+    }
+
+    /// The paint as the rules lay it: none where the read is `at_hand` and memory lacks any of what
+    /// it rests on.
+    fn painted_at(
+        &self,
+        at_hand: bool,
+        level: u8,
+        first: (i64, i64),
+        columns: u32,
+        rows: u32,
+    ) -> Option<Vec<u8>> {
+        let stretch = Stretch {
+            level,
+            first,
+            columns,
+            rows,
+        };
+        if at_hand && !self.paint.is_window_at_hand(stretch) {
+            return None;
+        }
         if self.made.rules.is_empty() {
-            return self.paint.block_at(level, first, columns, rows);
+            return Some(self.paint.block_at(level, first, columns, rows));
         }
         let painted = self.paint.window(level, first, columns, rows);
         if !painted.any_made() {
-            return painted.values;
+            return Some(painted.values);
+        }
+        if at_hand && !self.rests_at_hand(level, first, columns, rows) {
+            return None;
         }
         let corners = self.heights.block_kept(level, first, columns + 1, rows + 1);
         let liquids = self
@@ -304,40 +404,36 @@ impl LaidGround<'_> {
                 paint[at] = self.made.terrain(pixel, on_way, by_liquid);
             }
         }
-        paint
+        Some(paint)
     }
 
-    /// The terrain on the finest pixel under `at`.
-    pub fn at(&self, at: Pos<Meters>) -> u8 {
-        let (column, row) = self.paint.pixel_at(at);
-        self.block_at(0, (i64::from(column), i64::from(row)), 1, 1)[0]
-    }
-
-    /// The terrain lying on most of each metre cell of the `size` cells from `origin`, row by
-    /// row; of equals, the first.
-    pub fn dominant_in(&self, origin: CellPos, size: GridSize) -> Vec<u8> {
-        let columns = size.width * SAMPLES_PER_METER;
-        let pixels = self.block_at(
-            0,
-            (
-                i64::from(origin.x.max(0)) * i64::from(SAMPLES_PER_METER),
-                i64::from(origin.y.max(0)) * i64::from(SAMPLES_PER_METER),
-            ),
-            columns,
-            size.height * SAMPLES_PER_METER,
-        );
-        size.cells()
-            .map(|cell| {
-                super::dominant_of(cell, |column, row| {
-                    pixels[(row * columns + column) as usize]
-                })
-            })
-            .collect()
-    }
-
-    /// The terrain lying on most of the metre cell `cell`; of equals, the first.
-    pub fn dominant(&self, cell: CellPos) -> u8 {
-        self.dominant_in(cell, GridSize::new(1, 1))[0]
+    /// Whether all the rules read to lay the paint of a stretch is in memory, noting what isn't.
+    fn rests_at_hand(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> bool {
+        let corners = Stretch {
+            level,
+            first,
+            columns: columns + 1,
+            rows: rows + 1,
+        };
+        let shores = self.made.rules.iter().filter_map(|rule| rule.shore);
+        let shores = shores.filter_map(|reach| shore_read(level, first, (columns, rows), reach));
+        // Each is asked whatever the others lack, so all that lacks is noted at once.
+        let mut lie = self.heights.is_at_hand(corners);
+        if self.made.reads_liquid() {
+            lie &= self.liquid.is_at_hand(corners);
+        }
+        if self.made.reads_warmth() {
+            lie &= self.warmth.is_at_hand(Stretch {
+                level,
+                first,
+                columns,
+                rows,
+            });
+        }
+        for read in shores {
+            lie &= self.heights.is_at_hand(read) & self.liquid.is_at_hand(read);
+        }
+        lie
     }
 
     /// Every terrain that may lie on the tile at `key`.
@@ -359,25 +455,16 @@ impl LaidGround<'_> {
         reach: Meters,
     ) -> Vec<bool> {
         let count = (columns * rows) as usize;
-        let spacing = |level: u8| f64::from(1u32 << level.min(31)) / f64::from(SAMPLES_PER_METER);
-        if spacing(level) > reach.0 {
+        let Some(read) = shore_read(level, first, (columns, rows), reach) else {
             return vec![false; count];
-        }
-        let mut judged = level;
-        while spacing(judged + 1) <= reach.0 / SAMPLES_PER_REACH {
-            judged += 1;
-        }
+        };
+        let Stretch {
+            level: judged,
+            first: from,
+            columns: across,
+            rows: down,
+        } = read;
         let step = 1i64 << (judged - level);
-        let margin = (reach.0 / spacing(judged)).ceil() as i64 + 1;
-        let from = (
-            first.0.div_euclid(step) - margin,
-            first.1.div_euclid(step) - margin,
-        );
-        let to = (
-            (first.0 + i64::from(columns)).div_euclid(step) + 1 + margin,
-            (first.1 + i64::from(rows)).div_euclid(step) + 1 + margin,
-        );
-        let (across, down) = ((to.0 - from.0 + 1) as u32, (to.1 - from.1 + 1) as u32);
         let ground = self.heights.block_kept(judged, from, across, down);
         let liquid = self.liquid.block_kept(judged, from, across, down);
         let depths: Vec<f64> = ground
@@ -385,7 +472,7 @@ impl LaidGround<'_> {
             .zip(&liquid)
             .map(|(ground, liquid)| depth_of(*liquid, ground.meters().0))
             .collect();
-        let judged_spacing = Meters(spacing(judged));
+        let judged_spacing = TileKey::spacing(judged);
         let distances = shore_distances(
             &depths,
             across as usize,
@@ -409,6 +496,40 @@ impl LaidGround<'_> {
             })
             .collect()
     }
+}
+
+/// What [`LaidGround::by_liquid`] reads of the heights and of the liquid for the `columns` × `rows`
+/// pixels of `level` from `first`: nothing of pixels wider than the reach.
+fn shore_read(
+    level: u8,
+    first: (i64, i64),
+    (columns, rows): (u32, u32),
+    reach: Meters,
+) -> Option<Stretch> {
+    let spacing = |level: u8| TileKey::spacing(level).0;
+    if spacing(level) > reach.0 {
+        return None;
+    }
+    let mut judged = level;
+    while spacing(judged + 1) <= reach.0 / SAMPLES_PER_REACH {
+        judged += 1;
+    }
+    let step = 1i64 << (judged - level);
+    let margin = (reach.0 / spacing(judged)).ceil() as i64 + 1;
+    let from = (
+        first.0.div_euclid(step) - margin,
+        first.1.div_euclid(step) - margin,
+    );
+    let to = (
+        (first.0 + i64::from(columns)).div_euclid(step) + 1 + margin,
+        (first.1 + i64::from(rows)).div_euclid(step) + 1 + margin,
+    );
+    Some(Stretch {
+        level: judged,
+        first: from,
+        columns: (to.0 - from.0 + 1) as u32,
+        rows: (to.1 - from.1 + 1) as u32,
+    })
 }
 
 /// What a made pixel lies on: the paint made from the level above, how its ground slopes (rise

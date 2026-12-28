@@ -233,7 +233,7 @@ impl Population {
     /// Whether one of it may be put down at `at` of `area`, as [`Self::lives_at`] tells with the
     /// terrain read there.
     pub fn suits(&self, on: AreaReads<'_>, ground: &LivedGround, at: Pos<Meters>) -> bool {
-        self.lives_at(on, ground, at, on.area().laid().at(at))
+        self.lives_at(on, ground, at, on.laid().at(at))
     }
 }
 
@@ -439,7 +439,7 @@ pub fn ground_of(content: &Content, area_id: AreaId, chunk: Chunk, off: &OffFram
             {
                 Some((_, _, looks)) => looks,
                 None => {
-                    looked.push((ground, across, looks(area, ground, across)));
+                    looked.push((ground, across, looks(on, ground, across)));
                     &looked[looked.len() - 1].2
                 }
             };
@@ -902,7 +902,7 @@ struct Look {
 
 /// The points `ground` is looked at for the share of it a population lives on: `across` of them
 /// across and down, each at the middle of its part.
-fn looks(area: &Area, ground: Rect<Meters>, across: u32) -> Vec<Look> {
+fn looks(on: AreaReads<'_>, ground: Rect<Meters>, across: u32) -> Vec<Look> {
     let step: Size<Meters> = Size::new(
         ground.width() / f64::from(across),
         ground.height() / f64::from(across),
@@ -916,7 +916,7 @@ fn looks(area: &Area, ground: Rect<Meters>, across: u32) -> Vec<Look> {
             );
             Look {
                 at,
-                terrain: area.laid().at(at),
+                terrain: on.laid().at(at),
             }
         })
         .collect()
