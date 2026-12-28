@@ -19,9 +19,8 @@ use super::{
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::geometry::inside_outline;
-use crate::core::ground::{HeightReads, LiquidReads, StoodOn, TileKey, UpperFloor};
+use crate::core::ground::{HeightReads, HousedIn, LiquidReads, StoodOn, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{
     CellPos, Celsius, Degrees, GridDims, GroundCell, MeterSize, Meters, Storey, StoreyPos,
 };
@@ -303,12 +302,12 @@ impl<'a> AreaReads<'a> {
     }
 
     /// The part of a building `placed` stands in, by the floor it stands on.
-    pub fn housing(self, placed: &PropPlacement) -> Housed {
+    pub fn housing(self, placed: &PropPlacement) -> Option<HousedIn> {
         self.housing_at(placed.at, placed.rise)
     }
 
     /// The part of a building what lies `over` the ground at `at` is in, by the floor under it.
-    pub fn housing_at(self, at: Pos<Meters>, over: Meters) -> Housed {
+    pub fn housing_at(self, at: Pos<Meters>, over: Meters) -> Option<HousedIn> {
         housing(self.area.stood_on(), self.heights, (at, over))
     }
 
@@ -420,10 +419,9 @@ pub(super) fn housing(
     stood: &StoodOn,
     heights: HeightReads<'_>,
     placed: (Pos<Meters>, Meters),
-) -> Housed {
+) -> Option<HousedIn> {
     floor_under(stood, heights, placed)
-        .and_then(|floor| Some(Housed::on(floor.under?, floor.storey.0)))
-        .unwrap_or(Housed::NOWHERE)
+        .and_then(|floor| Some(HousedIn::on(floor.under?, floor.storey)))
 }
 
 /// How far under a floor the foot of a prop may stand and the prop still stand on the floor.

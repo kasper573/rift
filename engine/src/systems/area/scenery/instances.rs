@@ -37,7 +37,8 @@ use crate::core::content::load::FileHashes;
 use crate::core::content::{Content, ImageRef};
 use crate::core::derived::DerivedKey;
 use crate::core::ground::{
-    HeightReads, Heightfield, LaidGround, LiquidReads, LiquidSurface, MadeTerrains, PaintMap,
+    HeightReads, Heightfield, HousedIn, LaidGround, LiquidReads, LiquidSurface, MadeTerrains,
+    PaintMap,
 };
 use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Size};
@@ -46,9 +47,9 @@ use crate::core::render::camera::Lens;
 use crate::core::render::video::{PropDetail, VideoPreferences, ViewDistance};
 use crate::core::render::world::cover::{self, Place};
 use crate::core::render::world::gpu::arena::{
-    ColorVariety, DoorPart, DressedProp, Housed, InstanceArena, InstanceChange, InstanceChanges,
-    InstanceRecord, LeafHash, MadeModel, ModelKey, ModelSize, PartMaterial, PreparedModel,
-    PreparedPart, PropModels,
+    BuildingNumbers, ColorVariety, DoorPart, DressedProp, Housed, InstanceArena, InstanceChange,
+    InstanceChanges, InstanceRecord, LeafHash, MadeModel, ModelKey, ModelSize, PartMaterial,
+    PreparedModel, PreparedPart, PropModels,
 };
 use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot, StandLook};
 use crate::core::render::world::gpu::clipmap::GroundClipmap;
@@ -133,7 +134,7 @@ pub(super) struct Made {
     looks_asked: Vec<(PropId, DerivedKey)>,
     /// The props that name the node of their model that is the leaf of a door, each with that name
     /// and drawn as the rest of it with its leaf apart.
-    leafed: Arc<HashMap<PropId, Arc<str>>>,
+    leafed: Arc<Leafed>,
     /// The rows the area's cut walls are drawn at, for the lots worked out off the frame.
     cuts: Arc<CutRows>,
     /// The rows the shapes the area's buildings build are drawn at, for the lots worked out off
@@ -957,9 +958,9 @@ impl CutRows {
 }
 
 /// The part of a building the prop of `source` stands in: none for one a stand grows.
-fn housing_of(area: &Area, source: Option<PartKey<ModuleKey>>) -> Housed {
-    let stands = source.and_then(|source| area.parts.part::<PropSource>(source));
-    stands.map_or(Housed::NOWHERE, |stands| stands.housed)
+fn housing_of(area: &Area, source: Option<PartKey<ModuleKey>>) -> Option<HousedIn> {
+    let stands = area.parts.part::<PropSource>(source?)?;
+    stands.housed
 }
 
 /// How wide across its widest side `shape` is.
@@ -1959,8 +1960,11 @@ fn props_hiding(
     })
 }
 
+/// The part of its model each door's prop names as its leaf.
+type Leafed = HashMap<PropId, Arc<str>>;
+
 /// The props of `content` that name the leaf of a door in their model, each with that name.
-fn leafed_among(content: &Content) -> HashMap<PropId, Arc<str>> {
+fn leafed_among(content: &Content) -> Leafed {
     let props = content.table::<PropDef>().ids();
     props
         .filter_map(|prop| Some((prop, leaf_of(prop.get(content))?.into())))
@@ -2059,6 +2063,7 @@ fn expansion(
     let built = streaming.instances.made.built.clone();
     let cuts = streaming.instances.made.cuts.clone();
     let leafed = streaming.instances.made.leafed.clone();
+    let numbers = streaming.numbers.clone();
     let lens = seen.lens();
     off_frame(move |off| match lot {
         Lot::Node(node) => match node.chunk() {
@@ -2067,7 +2072,7 @@ fn expansion(
                 &lying,
                 (ground, chunk),
                 &extents,
-                (&built, &cuts, &leafed),
+                (&built, &cuts, &leafed, &numbers),
                 off,
             ),
             None => node_expanded(
@@ -2076,7 +2081,7 @@ fn expansion(
                 (ground, node),
                 &extents,
                 Thinning::of(node.level, lens, budget.props),
-                (&built, &cuts, &leafed),
+                (&built, &cuts, &leafed, &numbers),
             ),
         },
         Lot::Copies(chunk, detail) => {
@@ -2160,7 +2165,7 @@ fn props_expanded(
     lying: &SharedGround,
     (ground, chunk): (Rect<Meters>, SceneryChunk),
     extents: &HashMap<PropId, ModelSize>,
-    (built, cuts, leafed): (&BuiltRows, &CutRows, &HashMap<PropId, Arc<str>>),
+    (built, cuts, leafed, numbers): (&BuiltRows, &CutRows, &Leafed, &BuildingNumbers),
     off: &OffFrame,
 ) -> Expanded {
     let anchor = chunk.bounds(ground).origin;
@@ -2183,7 +2188,7 @@ fn props_expanded(
                     area.snap_surfaces()
                         .stand(lying.surfaces(off), &shown.placed),
                     (shown, drawn.id()),
-                    (anchor, housing_of(area, shown.source)),
+                    (anchor, numbers.housed(housing_of(area, shown.source))),
                 )
             })
             .collect(),
@@ -2192,7 +2197,13 @@ fn props_expanded(
         leaves: HashSet::default(),
     };
     stand_leaves(&mut expanded, leafed);
-    stand_built(&mut expanded, area, built, (&span, anchor), |_| true);
+    stand_built(
+        &mut expanded,
+        area,
+        (built, numbers),
+        (&span, anchor),
+        |_| true,
+    );
     expanded
 }
 
@@ -2205,7 +2216,7 @@ fn node_expanded(
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
-    (built, cuts, leafed): (&BuiltRows, &CutRows, &HashMap<PropId, Arc<str>>),
+    (built, cuts, leafed, numbers): (&BuiltRows, &CutRows, &Leafed, &BuildingNumbers),
 ) -> Expanded {
     let anchor = node.bounds(ground).origin;
     let mut shown = tree::node_props(
@@ -2231,7 +2242,7 @@ fn node_expanded(
                 prop_record(
                     stands(&shown.placed),
                     (shown, drawn.id()),
-                    (anchor, housing_of(area, shown.source)),
+                    (anchor, numbers.housed(housing_of(area, shown.source))),
                 )
             })
             .collect(),
@@ -2241,17 +2252,23 @@ fn node_expanded(
     };
     stand_leaves(&mut expanded, leafed);
     let span = node.chunks(ground);
-    stand_built(&mut expanded, area, built, (&span, anchor), |piece| {
-        let shows =
-            lod::coarsest_grain_drawn_at(extent_of(&piece.shape).0, tree::share_at(piece.at));
-        shows >= thinning.least_placed()
-    });
+    stand_built(
+        &mut expanded,
+        area,
+        (built, numbers),
+        (&span, anchor),
+        |piece| {
+            let shows =
+                lod::coarsest_grain_drawn_at(extent_of(&piece.shape).0, tree::share_at(piece.at));
+            shows >= thinning.least_placed()
+        },
+    );
     expanded
 }
 
 /// Adds to `expanded` the leaf of each door among its props whose model names one, `leafed`,
 /// standing where its door stands.
-fn stand_leaves(expanded: &mut Expanded, leafed: &HashMap<PropId, Arc<str>>) {
+fn stand_leaves(expanded: &mut Expanded, leafed: &Leafed) {
     for instance in 0..expanded.records.len() {
         let record = expanded.records[instance];
         let Some(door) = Drawn::whole(record.prop).filter(|prop| leafed.contains_key(prop)) else {
@@ -2273,7 +2290,7 @@ fn stand_leaves(expanded: &mut Expanded, leafed: &HashMap<PropId, Arc<str>>) {
 fn stand_built(
     expanded: &mut Expanded,
     area: &Area,
-    built: &BuiltRows,
+    (built, numbers): (&BuiltRows, &BuildingNumbers),
     (span, anchor): (&ChunkSpan, Pos<Meters>),
     keeps: impl Fn(&BuiltPiece) -> bool,
 ) {
@@ -2296,7 +2313,7 @@ fn stand_built(
             prop: drawn.id(),
             seed: tree::seed_standing_at(piece.at),
             lean: [0.0, 0.0],
-            housed: piece.housed,
+            housed: numbers.housed(piece.housed),
         });
         expanded.drawn.insert(drawn);
         expanded.sources.push(Some(source));
@@ -3399,7 +3416,7 @@ fn want_part(world: &mut World, model: &Handle<Gltf>, leaf: &Arc<str>, part: Doo
 
 /// The part of a door that `drawn` is drawn as, with the name of the door's leaf: none for what is
 /// drawn as the whole of its model.
-fn door_part(leafed: &HashMap<PropId, Arc<str>>, drawn: Drawn) -> Option<(&Arc<str>, DoorPart)> {
+fn door_part(leafed: &Leafed, drawn: Drawn) -> Option<(&Arc<str>, DoorPart)> {
     match drawn {
         Drawn::Leaf(prop) => Some((leafed.get(&prop)?, DoorPart::Leaf)),
         Drawn::Prop(prop) => Some((leafed.get(&prop)?, DoorPart::Frame)),

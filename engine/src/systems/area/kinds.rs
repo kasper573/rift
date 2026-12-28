@@ -28,8 +28,8 @@ use super::snap::{RestedOn, SnapSurfaces};
 use super::soundscape::SoundingProp;
 use super::stand::Stands;
 use super::stood_things::{
-    ActingProp, BuildingOrder, CutSource, IsBuilding, PropSource, StoodGate, StoodHouse,
-    StoodLight, StoodModule, StoodObject, StoodPiece, TakenGround,
+    ActingProp, CutSource, PropSource, StoodGate, StoodHouse, StoodLight, StoodModule, StoodObject,
+    StoodPiece, TakenGround,
 };
 use super::storey::{AreaBuilding, AreaClimb, SightWall};
 use super::tiles_said::{GroundBreaks, TilesSaid};
@@ -47,8 +47,6 @@ pub(super) static KINDS: LazyLock<PartKinds<AreaModules>> = LazyLock::new(|| {
         .setting::<GoneOver>()
         .setting::<GoingBodies>()
         .part::<FootedModule>()
-        .part::<IsBuilding>()
-        .setting::<BuildingOrder>()
         .part::<HouseFoot>()
         .part::<RunningWay>()
         .part::<WayLaid>()

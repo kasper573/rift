@@ -29,12 +29,12 @@ use serde::{Deserialize, Serialize};
 use super::origin::{OriginMoved, RenderOrigin, WorldRay};
 use crate::core::geometry::TurnedBox;
 use crate::core::ground::{
-    GroundReads, HeightReads, Heightfield, Level, LiquidSurface, StoodOn, UpperFloor,
+    BuildingKey, GroundReads, HeightReads, Heightfield, HousedIn, Level, LiquidSurface, StoodOn,
+    UpperFloor,
 };
 use crate::core::gui;
 use crate::core::math::{Pos, Rect, Rgb};
 use crate::core::render::video::VideoPreferences;
-use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters, Radians, Seconds, Stops, Storey};
 
 /// How near the eye the camera draws anything.
@@ -1020,8 +1020,7 @@ pub struct ShownStoreys {
 /// The building a viewer stands inside, as far as the picture shows it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SeenInside {
-    /// Its place among the buildings of its area.
-    pub building: u32,
+    pub building: BuildingKey,
     /// The storey the viewer is on.
     pub storey: Storey,
     /// The box round its rooms.
@@ -1071,10 +1070,9 @@ impl ShownStoreys {
     }
 
     /// The part of a building the viewer stands in, none for one under the open sky.
-    pub fn housed(&self) -> Housed {
-        self.inside.map_or(Housed::NOWHERE, |inside| {
-            Housed::on(inside.building, inside.storey.0)
-        })
+    pub fn housed(&self) -> Option<HousedIn> {
+        let inside = self.inside?;
+        Some(HousedIn::on(inside.building, inside.storey))
     }
 }
 

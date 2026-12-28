@@ -269,12 +269,10 @@ fn grown_in(
         else {
             continue;
         };
-        // The buildings of an area go by their order in it, so those after one laid or taken out are others.
-        let renumbered = buildings(&few.now.files) != buildings(&stand[0].files);
         // Every climb of an area is laid for the bodies that go up it.
         let bodies = |content: &Content| Bodies::of(content).map(|bodies| bodies.radius);
         let otherwise_bodied = bodies(&stand[0].content) != bodies(&few.now.content);
-        if few.way == many.way && !renumbered && !otherwise_bodied {
+        if few.way == many.way && !otherwise_bodied {
             grown.extend(more_in(&many.cost, &few.cost).map(|(kind, few, many)| {
                 let cost = |work: KindWork| {
                     let KindWork {
@@ -299,16 +297,6 @@ fn grown_in(
 fn is_laid_in_yard(file: &str) -> bool {
     let yard = path("area", YARD);
     is_of(&yard, file) && *file != fields_file(&yard)
-}
-
-/// How many buildings the yard of `game` lays by itself.
-fn buildings(game: &MemoryFolder) -> usize {
-    let scene = game.files.get(&scene_file(&path("area", YARD)));
-    let nodes: Value = scene.map_or(Value::Null, |scene| {
-        serde_json::from_slice(scene).expect("json")
-    });
-    let nodes = nodes.as_array().into_iter().flatten();
-    nodes.filter(|node| node["type"] == "building").count()
 }
 
 /// `content`, made of the files `was`, brought to `now` with every area of it standing so, and what that

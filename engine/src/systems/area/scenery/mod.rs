@@ -68,7 +68,7 @@ use super::prop::{PropDef, PropId, PropLight};
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
 use super::stand::GrownLately;
-use super::stood_things::{CutSource, PropSource, StoodLight, StoodPiece};
+use super::stood_things::{CutSource, PropSource, StoodHouse, StoodLight, StoodPiece};
 use super::terrain::TerrainId;
 use super::{
     Area, AreaLight, LaidFog, PlayedGround, SnapSurfaces, Weather, WeatherDef, Wind, tile_alike,
@@ -77,7 +77,7 @@ use crate::core::aged::AgedHold;
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHashes};
 use crate::core::ground::{
-    HeightReads, Heightfield, HeldTiles, LiquidMap, LiquidSurface, PaintMap,
+    HeightReads, Heightfield, HeldTiles, HousedIn, LiquidMap, LiquidSurface, PaintMap,
 };
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb, Rng, Size};
@@ -93,7 +93,7 @@ use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::air::FlatAir;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
 use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudCover, CloudDrift, CloudSheet};
-use crate::core::render::world::gpu::arena::{Housed, PropArena, PropModels};
+use crate::core::render::world::gpu::arena::{BuildingNumbers, PropArena, PropModels};
 use crate::core::render::world::gpu::clearing::{self, Clearing};
 use crate::core::render::world::gpu::clipmap::{
     ClipmapLayout, GroundClipmap, KnownAs, WINDOW_SAMPLES,
@@ -261,7 +261,11 @@ pub fn spawn(
     }
     let grass = Grass::new(world, terrain, covers.grass());
     let work = world.resource::<Work>().clone();
-    lay_floor(world, root, area);
+    let houses = area.parts.every::<StoodHouse>().into_iter();
+    let mut numbers = BuildingNumbers::default();
+    numbers.number(houses.map(|(house, _)| house.node.into()));
+    let numbers = Arc::new(numbers);
+    tell_arena(world, root, area, &numbers);
     let streaming = Streaming {
         work,
         content: content.clone(),
@@ -271,6 +275,7 @@ pub fn spawn(
         liquid: area.liquid.clone(),
         liquid_map: area.liquid_map.clone(),
         laid_over: None,
+        numbers,
         aside: Aside::default(),
         grown: Arc::default(),
         terrains: area.terrains.clone(),
@@ -303,10 +308,12 @@ pub fn spawn(
     scenery
 }
 
-/// Tells the arena of the props under `root` how low the ground of `area` may lie.
-fn lay_floor(world: &mut World, root: Entity, area: &Area) {
+/// Tells the arena of the props under `root` how low the ground of `area` may lie, and the `numbers`
+/// of its buildings.
+fn tell_arena(world: &mut World, root: Entity, area: &Area, numbers: &Arc<BuildingNumbers>) {
     world.entity_mut(root).insert(PropArena {
         floor: area.heights.relief().lowest,
+        numbers: numbers.clone(),
     });
 }
 
@@ -734,6 +741,7 @@ struct Earlier {
     /// The area's own ground, whatever is laid over it.
     ground: Grids,
     instances: Outlasting,
+    numbers: Arc<BuildingNumbers>,
     sight: Option<Sight>,
 }
 
@@ -745,6 +753,7 @@ impl Earlier {
             area: streaming.area.clone(),
             ground: own.unwrap_or_else(|| streaming.grids()),
             instances: streaming.instances.outlasting(),
+            numbers: streaming.numbers.clone(),
             sight: streaming.sight,
         }
     }
@@ -766,6 +775,7 @@ struct Restand {
     /// The ground something else lies over than before, which its covers grow round.
     covered: Vec<Rect<Meters>>,
     resting: Resting,
+    numbers: Arc<BuildingNumbers>,
     otherwise: MadeOtherwise,
     /// Whether the lights and the props that act are as they were, so a plan of them holds.
     planned_alike: bool,
@@ -875,11 +885,18 @@ impl Restand {
             change.went::<StoodLight>().is_empty() && change.came::<StoodLight>().is_empty();
         let acting_alike =
             change.went::<ActingProp>().is_empty() && change.came::<ActingProp>().is_empty();
+        let mut numbers = earlier.numbers.clone();
+        let houses = change.came::<StoodHouse>();
+        if !houses.is_empty() {
+            let houses = houses.into_iter().map(|(house, _)| house.node.into());
+            Arc::make_mut(&mut numbers).number(houses);
+        }
         Some(Restand {
             under_alone: under_alone.unwrap_or_default(),
             planned_alike: lights_alike && acting_alike,
             covered: resting.lying_over(area, &over),
             resting,
+            numbers,
             otherwise,
             made: Made::of(content, area, &earlier.instances),
             ground: Grids {
@@ -974,7 +991,8 @@ impl Restand {
             streaming.plan = None;
         }
         streaming.resting = self.resting;
-        lay_floor(world, scenery.root, area);
+        streaming.numbers = self.numbers;
+        tell_arena(world, scenery.root, area, &streaming.numbers);
         let replaced = (
             std::mem::replace(&mut streaming.area, area.clone()),
             std::mem::replace(&mut streaming.content, content.clone()),
@@ -1278,6 +1296,8 @@ struct Streaming {
     covers: Covers,
     grass: Grass,
     instances: Instances,
+    /// What the shaders know the area's buildings by.
+    numbers: Arc<BuildingNumbers>,
     /// How far what stands on the area's ground reads it.
     resting: Resting,
     sight: Option<Sight>,
@@ -3060,7 +3080,7 @@ pub(super) struct SkyLit(SkyCondition);
 fn light_by_sky(
     now: Res<SkyNow>,
     shown: Res<ShownStoreys>,
-    mut lights: Query<(&SkyLit, Option<&Housed>, &mut Opacity, &mut Visibility)>,
+    mut lights: Query<(&SkyLit, Option<&HousedIn>, &mut Opacity, &mut Visibility)>,
 ) {
     let inside = shown.housed();
     for (lit, housed, mut opacity, mut visibility) in &mut lights {

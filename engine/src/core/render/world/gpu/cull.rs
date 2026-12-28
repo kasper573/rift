@@ -1817,7 +1817,7 @@ pub(super) fn prepare_culls(
                 } else {
                     cleared
                 }
-                .lifting(clearing.inside, clearing.step);
+                .lifting(drawn.numbers.housed(clearing.inside), clearing.step);
             }
             let view_cull = cull
                 .views

@@ -233,7 +233,7 @@ fn stood(content: &Content, card: &Armed) -> Vec<Posed> {
             })),
             LaidModule::Building(building) => {
                 let foot = building.base.unwrap_or(Meters(0.0));
-                let stands = building.stand(content, foot, 0, |_| Meters(0.0));
+                let stands = building.stand(content, foot, None, |_| Meters(0.0));
                 pieces.extend(stands.pieces);
                 placed.extend(stands.openings.into_iter().map(|opening| opening.placed));
                 placed.extend(stands.lengths.into_iter().map(|(_, length)| length));

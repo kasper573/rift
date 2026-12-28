@@ -22,10 +22,10 @@ use crate::core::audio::playback::SfxId;
 use crate::core::carve::CarveAxis;
 use crate::core::content::{Content, ContentScope, RowCheck, serial, with_content};
 use crate::core::ground::{
-    ClimbEnd, ClimbLine, Deck, Groundwork, HeightReads, LaysGroundwork, UpperFloor,
+    BuildingKey, ClimbEnd, ClimbLine, Deck, Groundwork, HeightReads, HousedIn, LaysGroundwork,
+    UpperFloor,
 };
 use crate::core::math::{Offset, Pos, Rect};
-use crate::core::render::world::gpu::arena::Housed;
 use crate::core::render::world::lids::StoodMass;
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::area::automatic::{AutomaticPiece, LeftOut};
@@ -467,12 +467,12 @@ impl LaidBuilding {
 
     /// What a body stands on in each room of its storeys over the ground, the building's
     /// ground floor lying `foot` high, open over the flights that come up through it, and what
-    /// a step on it sounds like. The building is the `index`th of its area.
+    /// a step on it sounds like. The building goes by `key` in its area.
     pub fn upper_floors(
         &self,
         content: &Content,
         foot: Meters,
-        index: u32,
+        key: BuildingKey,
     ) -> Vec<(UpperFloor, Option<SfxId>)> {
         let plan = BuildingPlan::of(content, self);
         (1..self.storeys.len())
@@ -492,7 +492,7 @@ impl LaidBuilding {
                             outline: self.placed(room),
                             height,
                             wells: wells.clone(),
-                            under: Some(index),
+                            under: Some(key),
                         },
                         slab.and_then(|slab| slab.footstep),
                     )
@@ -694,16 +694,17 @@ impl LaidBuilding {
 
     /// The building as it stands with its ground floor `foot` high: the pieces the engine builds
     /// of it, a piece for each storey and one for its roof, and the props set in its walls, each
-    /// standing over the ground `ground` tells. The building is the `index`th of its area.
+    /// standing over the ground `ground` tells. The building goes by `building` in its area: none
+    /// for one that is no area's.
     pub fn stand(
         &self,
         content: &Content,
         foot: Meters,
-        index: u32,
+        building: Option<BuildingKey>,
         ground: impl Fn(Pos<Meters>) -> Meters,
     ) -> StoodBuilding {
         let plan = BuildingPlan::of(content, self);
-        let building = Arc::new(self.clone());
+        let shape = Arc::new(self.clone());
         let written = plan.written();
         let pieces = (0..=self.storeys.len())
             .filter_map(|piece| {
@@ -715,7 +716,7 @@ impl LaidBuilding {
                     shape: Arc::new(BuiltShape {
                         key: BuiltKey(*key.finalize().as_bytes()),
                         of: BuiltOf::Building {
-                            building: building.clone(),
+                            building: shape.clone(),
                             piece,
                         },
                         low,
@@ -724,7 +725,7 @@ impl LaidBuilding {
                     at: self.at,
                     yaw: self.yaw,
                     foot,
-                    housed: Housed::on(index, piece as u8),
+                    housed: building.map(|building| HousedIn::on(building, Storey(piece as u8))),
                 })
             })
             .collect();
@@ -749,7 +750,7 @@ impl LaidBuilding {
                     rise: Meters(foot.0 + level + opening.up - ground(at).0),
                 };
                 StoodOpening {
-                    housed: Housed::on(index, storey as u8),
+                    storey: Storey(storey as u8),
                     placed,
                     passes: opening.passes,
                 }
@@ -774,7 +775,7 @@ impl LaidBuilding {
                         scale: 1.0,
                         rise: Meters(foot.0 + low + length.up - ground(at).0),
                     };
-                    (Housed::on(index, storey as u8), placed)
+                    (Storey(storey as u8), placed)
                 })
             })
             .collect();
@@ -864,14 +865,14 @@ pub struct StoodBuilding {
     pub pieces: Vec<BuiltPiece>,
     pub openings: Vec<StoodOpening>,
     /// The lengths of its ladders, each with the storey it leads up from.
-    pub lengths: Vec<(Housed, PropPlacement)>,
+    pub lengths: Vec<(Storey, PropPlacement)>,
 }
 
 /// A prop set in a building's wall where it stands, with the storey whose wall it is set in and
 /// what passes through it.
 #[derive(PartialEq)]
 pub struct StoodOpening {
-    pub housed: Housed,
+    pub storey: Storey,
     pub placed: PropPlacement,
     pub passes: OpeningPasses,
 }
@@ -892,7 +893,7 @@ pub struct BuiltPiece {
     pub at: Pos<Meters>,
     pub yaw: Degrees,
     pub foot: Meters,
-    pub housed: Housed,
+    pub housed: Option<HousedIn>,
 }
 
 impl BuiltPiece {

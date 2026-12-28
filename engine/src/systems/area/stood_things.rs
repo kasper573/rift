@@ -9,16 +9,16 @@ use super::grounds::{AskedGround, PlayedHeights, PlayedLiquid};
 use super::group::Flattened;
 use super::grown::StrewnProp;
 use super::laid_scene::{AreaModules, ModuleKey};
-use super::laid_things::{FootedModule, HouseFoot, StoodUpon, StoodWork, own_foot};
+use super::laid_things::{FootedModule, StoodUpon, StoodWork, own_foot, own_key};
 use super::prop::PropLight;
 use super::snap::{RestedOn, SnapSurfaces, rests_within};
 use super::standing::{Obstacle, on_storey};
 use super::{Area, LaidModule, PointLightDef, PropPlacement, PropStance, Strewn, reads};
 use crate::core::carve::Opening;
+use crate::core::ground::HousedIn;
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::parts::{Asking, Laying, PartKey, PartTally, SceneField, ScenePart, SceneSetting};
-use crate::core::render::world::gpu::arena::Housed;
-use crate::core::units::{Meters, Storey};
+use crate::core::parts::{Asking, Laying, PartKey, PartTally, SceneField, ScenePart};
+use crate::core::units::Meters;
 use crate::systems::build::{BuiltPiece, DoorLeaf, LaidFault, LaidUpon, LaidWork, StoodBuilding};
 
 /// A module standing at its height: over the ground its copy's foot is on, and on the floor it
@@ -100,28 +100,6 @@ fn own_at_height<'a>(asking: &Asking<'a, AreaModules>) -> &'a ModuleAtHeight {
     &stood.first().expect("every module stands").module
 }
 
-/// A building among the modules.
-#[derive(PartialEq)]
-pub(super) struct IsBuilding;
-
-impl ScenePart<AreaModules> for IsBuilding {
-    fn of(module: &Arc<Flattened>, _: &Asking<AreaModules>) -> Vec<IsBuilding> {
-        let building = matches!(module.module, LaidModule::Building(_));
-        building.then_some(IsBuilding).into_iter().collect()
-    }
-}
-
-/// The area's buildings in the scene's order, which each goes by where a view lifts one off.
-#[derive(PartialEq)]
-pub(super) struct BuildingOrder(pub Vec<ModuleKey>);
-
-impl SceneSetting<AreaModules> for BuildingOrder {
-    fn of(laying: &Laying<AreaModules>) -> BuildingOrder {
-        let buildings = laying.every::<IsBuilding>().into_iter();
-        BuildingOrder(buildings.map(|(key, _)| key.node).collect())
-    }
-}
-
 /// A building as it stands on its ground.
 #[derive(PartialEq)]
 pub(super) struct StoodHouse(pub StoodBuilding);
@@ -131,13 +109,13 @@ impl ScenePart<AreaModules> for StoodHouse {
         let LaidModule::Building(building) = &own_module(asking).module else {
             return Vec::new();
         };
-        let HouseFoot { number, foot } = own_foot(asking);
         let upon = AskedGround::of(asking);
         let under = |at| match upon.stood(at).deck_at(at) {
             Some(deck) => deck.height_at(at),
             None => upon.heights(at).height_at(at),
         };
-        let stood = building.stand(asking.content(), foot, number, under);
+        let (foot, key) = (own_foot(asking), own_key(asking));
+        let stood = building.stand(asking.content(), foot, Some(key), under);
         vec![StoodHouse(stood)]
     }
 }
@@ -179,7 +157,7 @@ impl ScenePart<AreaModules> for StoodPiece {
 #[derive(PartialEq)]
 pub struct PropSource {
     pub(super) stands: SourceStands,
-    pub housed: Housed,
+    pub housed: Option<HousedIn>,
     pub door: Option<DoorLeaf>,
     /// What it is cut by to fit where it is laid.
     cut: Option<Opening>,
@@ -285,13 +263,17 @@ impl PropSource {
     }
 
     /// What it stands, told whatever ids its things go by.
-    pub(super) fn told(&self) -> String {
+    pub(super) fn told(&self, area: &Area) -> String {
         let stands = match &self.stands {
             SourceStands::Prop(placed) => format!("{placed:?}"),
             SourceStands::Module(module) => serde_json::to_string(&module.stands.module)
                 .unwrap_or_else(|error| error.to_string()),
         };
-        format!("{stands} {:?} {:?}", self.housed, self.door)
+        format!(
+            "{stands} {:?} {:?}",
+            area.told_housed(self.housed),
+            self.door
+        )
     }
 
     /// How far from where they stand the footprints of the props it strews reach.
@@ -315,7 +297,7 @@ impl PropSource {
         };
         PropSource {
             stands: SourceStands::Module(own_at_height(asking).clone()),
-            housed: Housed::NOWHERE,
+            housed: None,
             door: None,
             cut: None,
             takes_ground: true,
@@ -330,10 +312,10 @@ impl PropSource {
     fn prop(
         asking: &Asking<AreaModules>,
         placed: PropPlacement,
-        set_in: Option<Housed>,
+        set_in: Option<HousedIn>,
         light: Option<&PropLight>,
     ) -> PropSource {
-        let housed = set_in.unwrap_or_else(|| {
+        let housed = set_in.or_else(|| {
             let upon = &asking.field::<StoodUpon>(spot(placed.at)).on;
             let heights = asking.field::<PlayedHeights>(spot(placed.at));
             let heights = heights.whole(asking.off());
@@ -380,6 +362,7 @@ impl ScenePart<AreaModules> for PropSource {
             LaidModule::Building(_) => {
                 let house = asking.own::<StoodHouse>().first();
                 let house = &house.expect("a building stands").0;
+                let set_in = |storey| HousedIn::on(own_key(asking), storey);
                 let openings = house.openings.iter().map(|opening| {
                     let passes = &opening.passes;
                     let when = passes.bodies_when();
@@ -387,15 +370,15 @@ impl ScenePart<AreaModules> for PropSource {
                     let light = carried(&placed);
                     PropSource {
                         door: (passes.bodies() || when.is_some()).then(|| DoorLeaf {
-                            storey: Storey(opening.housed.storey()),
+                            storey: opening.storey,
                             when: when.cloned(),
                         }),
-                        ..PropSource::prop(asking, placed, Some(opening.housed), light)
+                        ..PropSource::prop(asking, placed, Some(set_in(opening.storey)), light)
                     }
                 });
-                let lengths = house.lengths.iter().map(|(housed, placed)| {
+                let lengths = house.lengths.iter().map(|(storey, placed)| {
                     let light = carried(placed);
-                    PropSource::prop(asking, placed.clone(), Some(*housed), light)
+                    PropSource::prop(asking, placed.clone(), Some(set_in(*storey)), light)
                 });
                 let of_house = openings.chain(lengths);
                 std::iter::once(PropSource::itself(asking))

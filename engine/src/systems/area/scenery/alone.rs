@@ -7,10 +7,9 @@ use bevy::prelude::*;
 
 use super::told::written;
 use super::{AreaPart, follow_sky};
-use crate::core::ground::HeightReads;
+use crate::core::ground::{HeightReads, HousedIn};
 use crate::core::math::Rng;
 use crate::core::render::RenderOrigin;
-use crate::core::render::world::gpu::arena::Housed;
 use crate::core::render::world::lights::Lamp;
 use crate::core::units::Meters;
 use crate::systems::area::{Area, PointLightDef, reads};
@@ -158,7 +157,7 @@ impl<T: StandsAlone> StoodAlone<T> {
 pub(super) struct LightStands {
     light: PointLightDef,
     ground: Meters,
-    housed: Housed,
+    housed: Option<HousedIn>,
 }
 
 impl LightStands {
@@ -170,12 +169,13 @@ impl LightStands {
         }
     }
 
-    pub(super) fn told(&self) -> String {
+    pub(super) fn told(&self, area: &Area) -> String {
         let LightStands {
             light,
             ground,
             housed,
         } = self;
+        let housed = area.told_housed(*housed);
         format!("{} over {ground:?} {housed:?}", written(light))
     }
 
@@ -195,8 +195,8 @@ impl LightStands {
         .spawn(world, phase);
         world.entity_mut(lamp).insert((place, ChildOf(root)));
         follow_sky(world, lamp, light.when.as_ref());
-        if self.housed != Housed::NOWHERE {
-            world.entity_mut(lamp).insert(self.housed);
+        if let Some(housed) = self.housed {
+            world.entity_mut(lamp).insert(housed);
         }
         lamp
     }

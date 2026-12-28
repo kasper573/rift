@@ -15,8 +15,8 @@ use engine::systems::area::prop::{LetsThrough, PropDef, PropId, PropLight};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{
-    Area, AreaDef, AreaModule, AreaModuleKind, AreaPlace, GroupCopy, LaidModule, Life,
-    PlacedModule, Thing,
+    Area, AreaBuilding, AreaDef, AreaModule, AreaModuleKind, AreaPlace, GroupCopy, LaidModule,
+    Life, PlacedModule, Thing,
 };
 use engine::systems::build::{
     Building, BuildingDef, BuildingPartition, BuildingStairs, Floor, FloorDef, FloorId,
@@ -1783,7 +1783,8 @@ fn settle(cx: &FormCx, module: &mut AreaModule, before: &AreaModule, bundle: &st
             let stands = cx.content.as_ref().and_then(|content| {
                 let id = content.by_path::<AreaDef>(bundle)?;
                 let area = engine::systems::area::loaded(content, id)?;
-                let mut buildings = (0..).map_while(|index| area.building(index));
+                let buildings = area.parts.every::<AreaBuilding>();
+                let mut buildings = buildings.into_iter().map(|(_, stood)| stood);
                 let stood = buildings.find(|stood| stood.at == building.at)?;
                 Some(stood.storeys.first()?.low)
             });

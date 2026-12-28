@@ -59,7 +59,7 @@ impl AreaReads<'_> {
             match &hand.module {
                 LaidModule::Building(building) => {
                     let foot = building.foot(self.heights);
-                    let stood = building.stand(content, foot, 0, |at| Meters(on.under(at)));
+                    let stood = building.stand(content, foot, None, |at| Meters(on.under(at)));
                     held.pieces.extend(stood.pieces);
                     let openings = stood.openings.into_iter().map(|opening| opening.placed);
                     held.props.extend(openings);

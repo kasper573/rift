@@ -14,7 +14,7 @@ use bevy::window::PrimaryWindow;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::arena::Housed;
+use crate::core::ground::HousedIn;
 use crate::core::render::Look;
 use crate::core::render::camera::{CameraRig, ShownStoreys, WorldCamera};
 use crate::core::units::{Meters, Seconds};
@@ -95,7 +95,7 @@ pub struct ClearingAim {
     pub span: Vec3,
     pub girth: f32,
     pub everything: bool,
-    pub inside: Housed,
+    pub inside: Option<HousedIn>,
     /// How far a lift moves this frame, as a share of the way from whole to gone.
     pub step: f32,
     /// How far round the subject what stands before it clears.

@@ -17,7 +17,6 @@ use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::ground::{Deck, HeightReads, LiquidReads, StoodOn, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos};
 use crate::core::render::origin::COARSEST_STEP;
-use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::area::automatic::LaidAutomatic;
 use crate::systems::area::material::MaterialId;
@@ -353,7 +352,7 @@ impl LaidBuilder {
             at: self.origin,
             yaw: Degrees(0.0),
             foot: Meters(self.foot),
-            housed: Housed::NOWHERE,
+            housed: None,
         })
     }
 

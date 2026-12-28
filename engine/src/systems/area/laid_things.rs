@@ -13,11 +13,13 @@ use super::group::Flattened;
 use super::laid_scene::AreaModules;
 use super::recheck::covered;
 use super::standing::from_foot;
-use super::stood_things::{BuildingOrder, ModuleAtHeight, own_module, spot};
+use super::stood_things::{ModuleAtHeight, own_module, spot};
 use super::storey::{AreaBuilding, AreaClimb, SightWall, open_edges, sight_walls};
 use super::{LaidModule, walk};
 use crate::core::audio::playback::SfxId;
-use crate::core::ground::{ClimbLine, Deck, OverGround, StoodOn, UpperFloor, WalkedLiquids};
+use crate::core::ground::{
+    BuildingKey, ClimbLine, Deck, OverGround, StoodOn, UpperFloor, WalkedLiquids,
+};
 use crate::core::math::{Pos, Rect};
 use crate::core::parts::{Asking, HeldParts, Laying, SceneField, ScenePart};
 use crate::core::units::{Meters, Storey};
@@ -51,31 +53,28 @@ fn footed<'a>(asking: &Asking<'a, AreaModules>) -> &'a LaidModule {
     &footed.expect("every module has its height").0.stands.module
 }
 
-/// How high the ground floor of a building lies, and its place among the area's buildings.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct HouseFoot {
-    pub number: u32,
-    pub foot: Meters,
-}
+/// How high the ground floor of a building lies.
+#[derive(PartialEq)]
+pub(super) struct HouseFoot(Meters);
 
 impl ScenePart<AreaModules> for HouseFoot {
     fn of(_: &Arc<Flattened>, asking: &Asking<AreaModules>) -> Vec<HouseFoot> {
         let LaidModule::Building(building) = footed(asking) else {
             return Vec::new();
         };
-        let order = &asking.setting::<BuildingOrder>().0;
-        let number = order.iter().position(|key| Some(*key) == asking.node());
         let floored = asking.field::<FlooredHeights>(building.bounds());
-        vec![HouseFoot {
-            number: number.expect("a building is one of the area's") as u32,
-            foot: building.foot(floored.whole(asking.off())),
-        }]
+        vec![HouseFoot(building.foot(floored.whole(asking.off())))]
     }
 }
 
-pub(super) fn own_foot(asking: &Asking<AreaModules>) -> HouseFoot {
+pub(super) fn own_foot(asking: &Asking<AreaModules>) -> Meters {
     let foot = asking.own::<HouseFoot>().first();
-    *foot.expect("a building has its foot")
+    foot.expect("a building has its foot").0
+}
+
+/// What the building of the parts goes by.
+pub(super) fn own_key(asking: &Asking<AreaModules>) -> BuildingKey {
+    asking.node().expect("a building is a module's").into()
 }
 
 /// A way of the scene, and the ground it takes along all of it.
@@ -158,7 +157,7 @@ impl ScenePart<AreaModules> for StoodDeck {
         let content = asking.content();
         let decks: Vec<(Deck, Option<SfxId>)> = match footed(asking) {
             LaidModule::Floor(floor) => floor.deck(content).into_iter().collect(),
-            LaidModule::Building(building) => building.decks(content, own_foot(asking).foot),
+            LaidModule::Building(building) => building.decks(content, own_foot(asking)),
             LaidModule::Way(_) => {
                 let laid = asking.own::<WayLaid>().iter().flat_map(|laid| &laid.decks);
                 laid.map(|laid| (laid.deck.clone(), laid.footstep))
@@ -190,8 +189,7 @@ impl ScenePart<AreaModules> for LaidFloor {
         let floors: Vec<(UpperFloor, Option<SfxId>)> = match footed(asking) {
             LaidModule::Floor(floor) => floor.upper(content).into_iter().collect(),
             LaidModule::Building(building) => {
-                let HouseFoot { number, foot } = own_foot(asking);
-                building.upper_floors(content, foot, number)
+                building.upper_floors(content, own_foot(asking), own_key(asking))
             }
             _ => Vec::new(),
         };
@@ -311,7 +309,7 @@ impl ScenePart<AreaModules> for ClimbLaid {
         match footed(asking) {
             LaidModule::Building(building) => {
                 let climbs = building
-                    .climbs(content, asked_bodies(asking), own_foot(asking).foot)
+                    .climbs(content, asked_bodies(asking), own_foot(asking))
                     .into_iter();
                 climbs
                     .map(|laid| ClimbLaid {
@@ -629,9 +627,13 @@ impl ScenePart<AreaModules> for AreaBuilding {
         let LaidModule::Building(building) = &own_module(asking).module else {
             return Vec::new();
         };
-        let HouseFoot { number, foot } = own_foot(asking);
-        let stands = AreaBuilding::standing(asking.content(), (number, building), foot);
-        vec![stands]
+        let key = own_key(asking);
+        let foot = own_foot(asking);
+        vec![AreaBuilding::standing(
+            asking.content(),
+            (key, building),
+            foot,
+        )]
     }
 
     fn covers(&self) -> Option<Rect<Meters>> {
@@ -644,11 +646,9 @@ impl ScenePart<AreaModules> for AreaClimb {
         let climbs = asking.own::<ClimbLaid>().iter();
         let climbs = climbs.map(|climb| AreaClimb::going_up(&climb.laid));
         let doors = match &own_module(asking).module {
-            LaidModule::Building(building) => building.timed_doors(
-                asking.content(),
-                asked_bodies(asking),
-                own_foot(asking).foot,
-            ),
+            LaidModule::Building(building) => {
+                building.timed_doors(asking.content(), asked_bodies(asking), own_foot(asking))
+            }
             _ => Vec::new(),
         };
         climbs

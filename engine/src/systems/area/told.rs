@@ -12,11 +12,12 @@ use super::stood_things::{ActingProp, PropSource, StoodLight, StoodObject, Taken
 use super::storey::{AreaBuilding, AreaClimb, SightWall};
 use super::{Area, AreaDef, AreaModules, Areas, UnderLaid, standing};
 use crate::core::content::{BuiltOfRows, Content};
+use crate::core::ground::{HousedIn, UpperFloor};
 use crate::core::math::{Pos, Rect};
 use crate::core::parts::ScenePart;
-use crate::core::units::{MeterSize, Meters};
+use crate::core::units::{MeterSize, Meters, Storey};
 use crate::core::work::wait_for;
-use crate::systems::build::LaidFault;
+use crate::systems::build::{BuiltPiece, LaidFault};
 
 /// How many stretches of an area are read along each of its sides.
 const READ_ALONG: u32 = 12;
@@ -42,6 +43,14 @@ impl BuiltOfRows for Areas {
             pieces.extend(told.map(|(what, piece)| (format!("{path}: {what}"), piece)));
         }
         pieces
+    }
+}
+
+impl Area {
+    /// The part of a building something is in, the building told by its place among the placed.
+    pub fn told_housed(&self, housed: Option<HousedIn>) -> Option<(Option<u32>, Storey)> {
+        let HousedIn { building, storey } = housed?;
+        Some((self.place_of(building.into()), storey))
     }
 }
 
@@ -151,7 +160,7 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
                 area.place_of(by.node),
                 by.nth,
                 node,
-                source.told(),
+                source.told(area),
                 area.openings_in(*by),
             )
         })
@@ -180,7 +189,53 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
     let acting: Vec<_> = (parts.every::<ActingProp>().iter())
         .map(|(by, acting)| (area.place_of(by.node), &acting.0))
         .collect();
-    let built: Vec<_> = area.pieces().collect();
+    let built: Vec<_> = (area.pieces())
+        .map(|piece| {
+            let BuiltPiece {
+                shape,
+                at,
+                yaw,
+                foot,
+                housed,
+            } = piece;
+            (shape, at, yaw, foot, area.told_housed(*housed))
+        })
+        .collect();
+    let floors: Vec<_> = (parts.every::<StoodFloor>().iter())
+        .map(|(by, stood)| {
+            let StoodFloor {
+                floor,
+                footstep,
+                rails,
+            } = stood;
+            let UpperFloor {
+                storey,
+                outline,
+                height,
+                wells,
+                under,
+            } = floor;
+            let under = under.map(|under| area.place_of(under.into()));
+            let floor = (storey, outline, height, wells, under);
+            (area.place_of(by.node), floor, footstep, rails)
+        })
+        .collect();
+    let buildings: Vec<_> = (parts.every::<AreaBuilding>().iter())
+        .map(|(_, stood)| {
+            let AreaBuilding {
+                key,
+                building,
+                at,
+                yaw,
+                low,
+                high,
+                bounds,
+                storeys,
+            } = stood;
+            let place = area.place_of((*key).into());
+            (place, building, (at, yaw), (low, high, bounds), storeys)
+        })
+        .collect();
     let steps = (underfoot, wading);
     // The area holds them by their ids, which each load hands out as it reads.
     let mut props: Vec<_> = area
@@ -219,9 +274,9 @@ fn told(area: &Area) -> Vec<(&'static str, String)> {
         ("acting", format!("{acting:?}")),
         ("decks", each::<StoodDeck>(area)),
         ("deck rails", each::<RailedDeck>(area)),
-        ("floors", each::<StoodFloor>(area)),
+        ("floors", format!("{floors:?}")),
         ("climbs", each::<AreaClimb>(area)),
-        ("buildings", each::<AreaBuilding>(area)),
+        ("buildings", format!("{buildings:?}")),
         ("walls", each::<SightWall>(area)),
         ("blocks", each::<BlockedGround>(area)),
         ("works", each::<StoodWork>(area)),

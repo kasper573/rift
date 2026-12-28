@@ -28,7 +28,7 @@ use bevy::render::camera::MipBias;
 use bevy::render::view::ColorGrading;
 use bevy::shader::Shader;
 use bevy::world_serialization::WorldAssetRoot;
-use engine::core::ground::PaintNames;
+use engine::core::ground::{HousedIn, PaintNames};
 use engine::core::math::Pos;
 use engine::core::render::camera::WorldPicture;
 use engine::core::render::world::air::FlatAir;
@@ -55,6 +55,7 @@ use engine::core::render::world::sky_picture::SkyPicture;
 
 use engine::core::vfx::render::SiteExtent;
 use engine::core::vfx::standing::StandingVfx;
+use engine::systems::area::Area;
 use engine::systems::area::heavens::{RainMaterial, SkyMaterial};
 use engine::systems::area::scenery::{self, Scenery, ShowsProp};
 use engine::systems::liquid::ripples::RippleSpot;
@@ -129,6 +130,10 @@ struct Grass {
     cells: HashMap<(GrassPieceKey, GrassCell), Arc<SownCell>>,
 }
 
+/// The area a scenery stands, which tells its buildings apart whatever they go by.
+#[derive(Resource)]
+struct StandingArea(Arc<Area>);
+
 impl HandedOver {
     /// Has the sceneries `app` comes to stand hand what they draw over, with no render world there
     /// to take it.
@@ -154,6 +159,9 @@ impl HandedOver {
     /// What `stood` shows now, and what `camera`, lit by it, does.
     pub fn shown(&mut self, app: &mut App, stood: Scenery, camera: Entity) -> Shown {
         self.take(app);
+        let area = scenery::standing_of(app.world(), stood).expect("an area it stands");
+        let area = StandingArea(area.clone());
+        app.insert_resource(area);
         let world = app.world();
         let mut told = Vec::new();
         if let Some(arena) = self.arenas.get(&stood.root) {
@@ -379,6 +387,15 @@ impl Arena {
     }
 
     fn tell(&self, world: &World, stood: Scenery, told: &mut Vec<String>) {
+        let area = &world.resource::<StandingArea>().0;
+        let arena: &PropArena = world.get(stood.root).expect("its arena");
+        let parts: HashMap<u32, String> = (area.pieces())
+            .map(|piece| {
+                let part = format!("{:?}", area.told_housed(piece.housed));
+                (arena.numbers.housed(piece.housed).bits(), part)
+            })
+            .chain([(Housed::NOWHERE.bits(), "nowhere".to_owned())])
+            .collect();
         for chunk in self.chunks.values().filter(|chunk| chunk.shown) {
             let drawn: HashMap<u32, u64> = (chunk.contents.props.iter())
                 .map(|&PropInChunk { prop, model, .. }| {
@@ -406,7 +423,7 @@ impl Arena {
                 );
                 told.push(format!(
                     "{:x} at {}, {} up {up} turned {} sized {} leaning {:x} seeded {:x} housed \
-                     {:x} for {:?}",
+                     in {} for {:?}",
                     drawn[&record.prop],
                     at.x,
                     at.y,
@@ -414,7 +431,7 @@ impl Arena {
                     record.scale,
                     record.lean,
                     record.seed,
-                    record.housed,
+                    parts[&record.housed],
                     scenery::origin_of(world, stood, instance),
                 ));
             }
@@ -684,14 +701,19 @@ fn teller_of(component: TypeId) -> Option<Teller> {
         debugs::<Transform>(),
         debugs::<Visibility>(),
         debugs::<SiteExtent>(),
-        debugs::<Housed>(),
+        told::<HousedIn>(|world, entity| {
+            let housed: &HousedIn = world.get(entity)?;
+            let area = &world.resource::<StandingArea>().0;
+            Some(format!("{:?}", area.told_housed(Some(*housed))))
+        }),
         debugs::<RippleSpot>(),
         debugs::<ShowsProp>(),
         debugs::<StandingVfx>(),
         debugs::<DirectionalLight>(),
         told::<GroundDraw>(|world, entity| Some(ground(world, world.get(entity)?))),
         told::<PropArena>(|world, entity| {
-            let PropArena { floor } = world.get(entity)?;
+            // Its buildings' numbers are told by what is housed in them.
+            let PropArena { floor, numbers: _ } = world.get(entity)?;
             Some(format!("props over ground no lower than {floor:?}"))
         }),
         told::<Shine>(|world, entity| {

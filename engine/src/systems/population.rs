@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::chunk::{CHUNK_SIDE, Chunk};
 use crate::core::content::{Content, serial};
 use crate::core::geometry::inside_outline;
+use crate::core::ground::BuildingKey;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::time;
 use crate::core::units::{Meters, PerSquareKm, Seconds, Storey};
@@ -212,7 +213,7 @@ impl Population {
         }
         let housed = area
             .building_at(at, Storey::GROUND)
-            .map(|(building, _)| building);
+            .map(|building| building.key);
         if housed != ground.home(area) {
             return false;
         }
@@ -327,12 +328,12 @@ impl LivedGround {
         }
     }
 
-    /// The building of `area` it was laid in, by its place among the area's: none for ground laid
+    /// The building of `area` it was laid in: none for ground laid
     /// under the open sky, or over more than a building holds.
-    fn home(&self, area: &Area) -> Option<u32> {
+    fn home(&self, area: &Area) -> Option<BuildingKey> {
         let housed = |at: Pos<Meters>| {
             area.building_at(at, Storey::GROUND)
-                .map(|(building, _)| building)
+                .map(|building| building.key)
         };
         match &self.shape {
             LivedShape::All => None,

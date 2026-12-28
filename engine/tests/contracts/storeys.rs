@@ -9,8 +9,8 @@ use bevy_ecs::prelude::*;
 use engine::core::audio::playback::{Hush, HushedRooms};
 use engine::core::content::Content;
 use engine::core::geometry::{PlacedShape, Shape, inside_outline};
+use engine::core::ground::HousedIn;
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::{
     self as render, GroundHeights, Pointed, PointerReach, RenderOrigin, ShownStoreys,
 };
@@ -759,8 +759,10 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
         scale: 1.0,
         rise: Meters(STOREY_HIGH),
     });
-    let built: Vec<Housed> = town.pieces().map(|piece| piece.housed).collect();
-    let [downstairs, upstairs, roof] = [0, 1, 2].map(|storey| Housed::on(0, storey));
+    let built: Vec<Option<HousedIn>> = town.pieces().map(|piece| piece.housed).collect();
+    let house = town.building_at(HALL, Storey::GROUND).expect("the house");
+    let [downstairs, upstairs, roof] =
+        [0, 1, 2].map(|storey| Some(HousedIn::on(house.key, Storey(storey))));
     assert!(
         [downstairs, upstairs, roof]
             .iter()
@@ -778,19 +780,21 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
                 .housing_at(UPSTAIRS, Meters(STOREY_HIGH + 2.0)),
             town.whole(testkit::off()).housing_at(HALL, Meters(2.0)),
         ),
-        (upstairs, Housed::NOWHERE),
+        (upstairs, None),
         "a light is of the storey whose floor lies under it, and of none over the ground floor"
     );
 
     let viewed_from = |at: StoreyPos| ShownStoreys {
         inside: town.seen_inside(at),
     };
+    let lifted_off = |view: &ShownStoreys| {
+        [downstairs, upstairs, roof, chest]
+            .map(|part| part.is_some_and(|part| part.lifted_from(view.housed())))
+    };
     let lane = viewed_from(StoreyPos::ground(LANE));
     assert_eq!(lane, ShownStoreys::default(), "the lane is under the sky");
     assert!(
-        ![downstairs, upstairs, roof, chest]
-            .iter()
-            .any(|part| part.lifted_from(lane.housed())),
+        lifted_off(&lane) == [false; 4],
         "from the lane the whole house is drawn"
     );
     assert_eq!(
@@ -810,7 +814,7 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
 
     let hall = viewed_from(StoreyPos::ground(HALL));
     assert_eq!(
-        [downstairs, upstairs, roof, chest].map(|part| part.lifted_from(hall.housed())),
+        lifted_off(&hall),
         [false, true, true, true],
         "past the door the roof and the storey above are lifted off, with what stands there"
     );
@@ -827,7 +831,7 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
 
     let above = viewed_from(StoreyPos::new(UPSTAIRS, UP));
     assert_eq!(
-        [downstairs, upstairs, roof, chest].map(|part| part.lifted_from(above.housed())),
+        lifted_off(&above),
         [false, false, true, false],
         "upstairs only the roof stays off"
     );

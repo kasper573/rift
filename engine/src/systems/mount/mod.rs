@@ -669,7 +669,7 @@ fn welcome_at(content: &Content, place: Place, travels: Travels) -> bool {
 fn barred_indoors(content: &Content, place: Place, travels: Travels) -> bool {
     area::load(content, place.area)
         .building_at(place.at, place.storey)
-        .is_some_and(|(_, building)| {
+        .is_some_and(|building| {
             let mounts = &building.building.get(content).mounts;
             !mounts.allow(MountKind::from(travels))
         })

@@ -36,6 +36,7 @@ use super::upload::{UploadBudget, UploadPlugin};
 use crate::core::budget::{self, Pool};
 use crate::core::carve::{self, Opening};
 use crate::core::content::SchemaMark;
+use crate::core::ground::{BuildingKey, HousedIn};
 use crate::core::math::Pos;
 use crate::core::render::world::lod::{self, Surface};
 use crate::core::render::world::model::{self, Piece};
@@ -70,10 +71,11 @@ impl Plugin for ModelArenaPlugin {
 }
 
 /// A scenery whose props are drawn from its arena, on its root, over ground no lower than
-/// `floor`.
-#[derive(Component, Clone, Copy, Debug)]
+/// `floor`, its buildings known to the shaders by `numbers`.
+#[derive(Component, Clone, Debug)]
 pub struct PropArena {
     pub floor: Meters,
+    pub numbers: Arc<BuildingNumbers>,
 }
 
 /// A scenery's arena as the render world draws it: on the layers the scenery shows on, over
@@ -82,6 +84,7 @@ pub struct PropArena {
 pub struct ExtractedPropArena {
     pub layers: RenderLayers,
     pub floor: Meters,
+    pub numbers: Arc<BuildingNumbers>,
 }
 
 impl SyncComponent<RenderApp> for PropArena {
@@ -103,6 +106,7 @@ impl ExtractComponent<RenderApp> for PropArena {
         visible.get().then(|| ExtractedPropArena {
             layers: layers.cloned().unwrap_or_default(),
             floor: arena.floor,
+            numbers: arena.numbers.clone(),
         })
     }
 }
@@ -504,40 +508,44 @@ impl<K: Eq + Hash> ModelSlabs<K> {
     }
 }
 
-/// The part of a building something is or stands in: the building by its place among its area's,
-/// and the storey, its roof counting as the storey over its highest. A view from inside a
-/// building lifts off what of that building lies over its viewer.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// The part of a building something is or stands in, as the shaders read it: the number the
+/// scenery's [`BuildingNumbers`] give the building and one in the upper bits, none for no
+/// building, and the storey in the lowest eight.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Housed(u32);
 
 impl Housed {
     /// What no view lifts off: all that stands under the open sky.
     pub const NOWHERE: Housed = Housed(0);
 
-    pub fn on(building: u32, storey: u8) -> Housed {
-        Housed((building + 1) << 8 | u32::from(storey))
+    pub fn on(number: u32, storey: u8) -> Housed {
+        Housed((number + 1) << 8 | u32::from(storey))
     }
 
-    /// The part as the shaders read it: the building's place and one in the upper bits, none
-    /// for no building, and the storey in the lowest eight.
     pub fn bits(self) -> u32 {
         self.0
     }
+}
 
-    /// The building's place among its area's: none for what stands under the open sky.
-    pub fn building(self) -> Option<u32> {
-        (self.0 >> 8).checked_sub(1)
+/// The number the shaders know each building of a scenery by. One once given is never another
+/// building's, since what is drawn of a building is drawn on for a while after it is gone.
+#[derive(Clone, Debug, Default)]
+pub struct BuildingNumbers(HashMap<BuildingKey, u32>);
+
+impl BuildingNumbers {
+    /// Gives each of `buildings` a number, but those that have one.
+    pub fn number(&mut self, buildings: impl IntoIterator<Item = BuildingKey>) {
+        for building in buildings {
+            let next = self.0.len() as u32;
+            self.0.entry(building).or_insert(next);
+        }
     }
 
-    /// The storey of its building it is, the ground's for what stands in none.
-    pub fn storey(self) -> u8 {
-        (self.0 & 0xff) as u8
-    }
-
-    /// Whether a view whose viewer stands in the part `inside` lifts it off: a part of the same
-    /// building, over the viewer's storey.
-    pub fn lifted_from(self, inside: Housed) -> bool {
-        inside != Housed::NOWHERE && self.0 >> 8 == inside.0 >> 8 && self.0 & 0xff > inside.0 & 0xff
+    pub fn housed(&self, part: Option<HousedIn>) -> Housed {
+        let numbered = part.and_then(|part| Some((*self.0.get(&part.building)?, part.storey)));
+        numbered.map_or(Housed::NOWHERE, |(number, storey)| {
+            Housed::on(number, storey.0)
+        })
     }
 }
 

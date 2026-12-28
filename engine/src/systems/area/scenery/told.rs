@@ -7,11 +7,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use bevy::prelude::*;
 use serde::Serialize;
 
-use super::alone::LightStands;
-use super::props::Acts;
 use super::{Scenery, Stood, Streaming, Streams};
 use crate::core::content::{Content, ContentFile, ContentId, ContentScope, with_content};
 use crate::core::ground::{GroundGrid, GroundValue};
+use crate::systems::area::Area;
 
 /// What `scenery` holds: nothing for one that stands no more.
 pub fn told(world: &World, scenery: Scenery) -> Vec<String> {
@@ -39,6 +38,8 @@ impl Streaming {
             liquids,
             mirrored,
             instances,
+            // Told by which building each number stands for.
+            numbers: _,
             resting,
             shortfalls,
             stood,
@@ -79,17 +80,17 @@ impl Streaming {
             format!("{resting:?}"),
             format!("{shortfalls:?}"),
         ];
-        told.extend(stood.told());
+        told.extend(stood.told(area));
         told.extend(instances.told(content, area));
         told
     }
 }
 
 impl Stood {
-    fn told(&self) -> Vec<String> {
+    fn told(&self, area: &Area) -> Vec<String> {
         let Stood { lights, acting } = self;
-        let lights = lights.each(LightStands::told);
-        let acting = acting.each(Acts::told);
+        let lights = lights.each(|light| light.told(area));
+        let acting = acting.each(|acts| acts.told(area));
         [("light", lights), ("acting", acting)]
             .into_iter()
             .flat_map(|(what, stands)| {

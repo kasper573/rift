@@ -52,7 +52,9 @@ pub use laid::{Air, LaidGround, MadeTerrainRule, MadeTerrains};
 pub use painted::{LaidPaint, PaintedOver, painted_over};
 pub use reads::{GroundReader, GroundReads, HeightReads, LiquidReads};
 pub use shore::shore_distances;
-pub use stood::{ClimbEnd, ClimbLine, Deck, DeckRamp, OverGround, StoodOn, UpperFloor};
+pub use stood::{
+    BuildingKey, ClimbEnd, ClimbLine, Deck, DeckRamp, HousedIn, OverGround, StoodOn, UpperFloor,
+};
 pub use values::{
     AirWarmth, GroundHeight, Level, LiquidLevel, MadePoint, RainShare, Value as GroundValue,
 };

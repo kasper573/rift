@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use bevy::math::{DVec2, DVec3};
+use bevy_ecs::prelude::Component;
 
 use super::{HeightReads, LiquidReads, WalkedLiquids};
 use crate::core::geometry::inside_outline;
@@ -88,6 +89,31 @@ impl DeckRamp {
     }
 }
 
+/// What a building of an area goes by for as long as it stands, whatever else is built or taken down
+/// round it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BuildingKey(pub u64);
+
+/// The part of a building something is or stands in: one of its storeys, or its roof, which goes by
+/// the storey over its highest.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HousedIn {
+    pub building: BuildingKey,
+    pub storey: Storey,
+}
+
+impl HousedIn {
+    pub fn on(building: BuildingKey, storey: Storey) -> HousedIn {
+        HousedIn { building, storey }
+    }
+
+    /// Whether a view whose viewer stands in the part `inside` lifts it off: a part of the same
+    /// building, over the viewer's storey.
+    pub fn lifted_from(self, inside: Option<HousedIn>) -> bool {
+        inside.is_some_and(|inside| self.building == inside.building && self.storey > inside.storey)
+    }
+}
+
 /// A floor laid a storey or more over the ground: what a body of its storey stands on inside
 /// `outline`, `height` high, but for the `wells` left open in it over what climbs up through it.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,9 +122,8 @@ pub struct UpperFloor {
     pub outline: Vec<Pos<Meters>>,
     pub height: Meters,
     pub wells: Vec<Vec<Pos<Meters>>>,
-    /// The building whose roof or storeys above lie over it, by its place among the buildings
-    /// of its area: none for a floor open to the sky.
-    pub under: Option<u32>,
+    /// The building whose roof or storeys above lie over it: none for a floor open to the sky.
+    pub under: Option<BuildingKey>,
 }
 
 impl UpperFloor {

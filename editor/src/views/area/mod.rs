@@ -76,10 +76,9 @@ use bevy::math::{DVec3, Vec3Swizzles};
 use bevy::prelude::UVec2;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentFile, FolderReader, table_of};
-use engine::core::ground::{GroundHeight, GroundReader};
+use engine::core::ground::{GroundHeight, GroundReader, HousedIn};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::camera::View;
-use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::{WorldPlace, WorldRay, facing_rotation};
 use engine::core::units::{Degrees, MeterSize, Meters, Radians, Storey, StoreyPos};
 use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, WorkTask, off_frame};
@@ -579,7 +578,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     }
     let view = editor.views.area.view(view_key);
     let floor = view.inside.as_ref().and_then(|inside| {
-        let (_, building) = snapshot.stood(&inside.building)?;
+        let building = snapshot.stood(&inside.building)?;
         WorkedFloor::of(&inside.building, building, inside.storey)
     });
     let canvas = AreaCanvas::new(rect, camera, snapshot.picture.area.clone()).on_floor(floor);
@@ -1041,9 +1040,9 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
     let stroke_step = written.map(|written| written.step);
     let camera = view.camera;
     let lifted = view.inside.as_ref().and_then(|inside| {
-        let (index, stood) = frame.stood(&inside.building)?;
+        let stood = frame.stood(&inside.building)?;
         let indoors = stood.building.get(&frame.content).indoors;
-        Some((Housed::on(index, inside.storey.0), indoors))
+        Some((HousedIn::on(stood.key, inside.storey), indoors))
     });
     let weather = view.weather(frame.area());
     let hour = editor.views.area.day.lit(&frame.content);
@@ -1997,16 +1996,13 @@ impl AreaSnapshot {
         self.names.called(path)
     }
 
-    /// The building at `pointer` as it stands, with its place among the area's.
-    pub(crate) fn stood(&self, pointer: &str) -> Option<(u32, &AreaBuilding)> {
+    /// The building at `pointer` as it stands.
+    pub(crate) fn stood(&self, pointer: &str) -> Option<&AreaBuilding> {
         let Picture { area, placed } = &*self.picture;
         let index = placed.iter().position(|placed| {
             *placed.origin == *pointer && matches!(placed.module, LaidModule::Building(_))
         })?;
-        let stood = area
-            .parts
-            .brought::<AreaBuilding>(area.key_of(index as u32)?);
-        stood.first().map(|building| (building.number, building))
+        area.building(area.key_of(index as u32)?.into())
     }
 
     pub fn module_bounds(&self, pointer: &str) -> Option<Rect<Meters>> {

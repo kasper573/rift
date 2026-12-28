@@ -17,10 +17,10 @@ use super::told::written;
 use crate::core::assets;
 use crate::core::content::gltf::GltfInfo;
 use crate::core::content::{Content, FileHashes, ImageRef};
-use crate::core::ground::{HeightReads, LiquidReads};
+use crate::core::ground::{HeightReads, HousedIn, LiquidReads};
 use crate::core::math::Pos;
 use crate::core::render::video::{PropDetail, VideoPreferences};
-use crate::core::render::world::gpu::arena::{Housed, ModelVertex};
+use crate::core::render::world::gpu::arena::ModelVertex;
 use crate::core::render::world::gpu::clearing::{self, ClearedAway, Clearing, ClearingAim};
 use crate::core::render::world::gpu::impostor::LookBakeKey;
 use crate::core::render::world::material::{
@@ -241,7 +241,7 @@ pub(super) fn clear_in_the_way(
 #[derive(Clone, PartialEq)]
 pub(super) struct Acts {
     stands: WorldPlace,
-    housed: Housed,
+    housed: Option<HousedIn>,
     extent: SiteExtent,
     effects: Vec<PropEffect>,
     /// How each point rests in the model: none for one it doesn't have.
@@ -303,10 +303,11 @@ impl Acts {
         }
     }
 
-    pub(super) fn told(&self) -> String {
+    pub(super) fn told(&self, area: &Area) -> String {
+        let housed = area.told_housed(self.housed);
         let Acts {
             stands,
-            housed,
+            housed: _,
             extent,
             effects,
             sockets,
@@ -362,10 +363,12 @@ impl Acts {
                 Visibility::default(),
                 *extent,
                 StandingVfx::default(),
-                *housed,
                 ChildOf(root),
             ))
             .id();
+        if let Some(housed) = *housed {
+            world.entity_mut(stood).insert(housed);
+        }
         play_effects(world, effects, stood);
         if let Some(ripples) = ripples {
             world.entity_mut(stood).insert(RippleSpot(*ripples));
@@ -513,7 +516,7 @@ pub fn play_effects(world: &mut World, effects: &[PropEffect], prop: Entity) {
         .cloned()
         .partition(|effect| effect.at.is_some());
     let extent = world.get::<SiteExtent>(prop).copied();
-    let housed = world.get::<Housed>(prop).copied();
+    let housed = world.get::<HousedIn>(prop).copied();
     for effect in at_points {
         let Some(at) = effect.at else {
             continue;
@@ -566,7 +569,7 @@ pub(super) fn lift_housed(
     shown: Res<ShownStoreys>,
     time: Res<Time>,
     look: Option<Res<Look>>,
-    housed: Query<(Entity, &Housed, Option<&Opacity>), Without<SkyLit>>,
+    housed: Query<(Entity, &HousedIn, Option<&Opacity>), Without<SkyLit>>,
     mut commands: Commands,
 ) {
     let inside = shown.housed();

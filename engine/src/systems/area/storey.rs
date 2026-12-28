@@ -8,11 +8,10 @@ use bevy::math::DVec2;
 use super::Area;
 use super::laid_things::StoodFloor;
 use super::sky::{SkyCondition, SkyOver};
-use super::stood_things::BuildingOrder;
 use crate::core::audio::playback::{Hush, HushedRooms, SfxId};
 use crate::core::content::Content;
 use crate::core::geometry::{TurnedBox, inside_outline};
-use crate::core::ground::{ClimbLine, TileKey, UpperFloor};
+use crate::core::ground::{BuildingKey, ClimbLine, TileKey, UpperFloor};
 use crate::core::math::{Pos, Rect};
 use crate::core::render::SeenInside;
 use crate::core::units::StoreyPos;
@@ -142,8 +141,7 @@ const SHORTEST_STRETCH: f64 = 1e-4;
 /// A building of an area as what is asked of it while the game plays meets it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AreaBuilding {
-    /// Its place among the area's buildings.
-    pub number: u32,
+    pub key: BuildingKey,
     pub building: BuildingId,
     pub at: Pos<Meters>,
     pub yaw: Degrees,
@@ -156,10 +154,10 @@ pub struct AreaBuilding {
 }
 
 impl AreaBuilding {
-    /// `building`, the `number`th of its area's, its ground floor lying `foot` high.
+    /// `building`, which goes by `key` in its area, its ground floor lying `foot` high.
     pub(super) fn standing(
         content: &Content,
-        (number, building): (u32, &LaidBuilding),
+        (key, building): (BuildingKey, &LaidBuilding),
         foot: Meters,
     ) -> AreaBuilding {
         let storeys = building.sight(content, foot);
@@ -173,7 +171,7 @@ impl AreaBuilding {
             |(low, high), corner| (low.min(corner), high.max(corner)),
         );
         AreaBuilding {
-            number,
+            key,
             building: building.building,
             at: building.at,
             yaw: building.yaw,
@@ -298,24 +296,24 @@ impl Area {
         Meters(TileKey::spacing(0).0 * f64::from(self.max_slope.0).to_radians().tan())
     }
 
-    /// The building whose rooms of `storey` hold `at`, with its place among the area's.
-    pub fn building_at(&self, at: Pos<Meters>, storey: Storey) -> Option<(u32, &AreaBuilding)> {
+    /// The building whose rooms of `storey` hold `at`.
+    pub fn building_at(&self, at: Pos<Meters>, storey: Storey) -> Option<&AreaBuilding> {
         let over = self.parts.near::<AreaBuilding>(Rect::from_points([at]));
         let holds = |building: &AreaBuilding| {
             let held = building.storeys.get(storey.index());
             held.is_some_and(|held| held.rooms.iter().any(|room| inside_outline(room, at)))
         };
         over.into_iter()
-            .map(|(_, building)| (building.number, building))
-            .find(|(_, building)| holds(building))
+            .map(|(_, building)| building)
+            .find(|building| holds(building))
     }
 
     /// The building whoever stands at `at` stands inside, as far as their picture shows it:
     /// none for one under the open sky.
     pub fn seen_inside(&self, at: StoreyPos) -> Option<SeenInside> {
-        let (index, building) = self.building_at(at.pos, at.storey)?;
+        let building = self.building_at(at.pos, at.storey)?;
         Some(SeenInside {
-            building: index,
+            building: building.key,
             storey: at.storey,
             rooms: TurnedBox {
                 at: building.at,
@@ -339,11 +337,9 @@ impl Area {
         }))
     }
 
-    /// The `index`th of the area's buildings.
-    pub fn building(&self, index: u32) -> Option<&AreaBuilding> {
-        let order = self.parts.setting::<BuildingOrder>();
-        let key = order.0.get(index as usize)?;
-        self.parts.brought::<AreaBuilding>(*key).first()
+    /// The building that goes by `key`: none once the area has it no more.
+    pub fn building(&self, key: BuildingKey) -> Option<&AreaBuilding> {
+        self.parts.brought::<AreaBuilding>(key.into()).first()
     }
 
     /// Whether something built lies over the ground at `at`: the storeys or the roof of a
@@ -361,7 +357,7 @@ impl Area {
         }
         let roofed = self
             .building_at(at, Storey::GROUND)
-            .and_then(|(_, building)| building.storeys.last().map(|top| top.high));
+            .and_then(|building| building.storeys.last().map(|top| top.high));
         let floored = self
             .stood_on()
             .floors_within(Rect::from_points([at]))

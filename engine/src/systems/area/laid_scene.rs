@@ -9,6 +9,7 @@ use super::group::{self, FlattenError, Flattened, Flattening, GroupId, LaidBy, P
 use super::keyed::{KeyedNodes, SceneNodeKey};
 use super::{AreaDef, AreaModule};
 use crate::core::content::Content;
+use crate::core::ground::BuildingKey;
 use crate::core::math::Rect;
 use crate::core::parts::{
     Asking, KindWork, Laying, NodeEdits, PartKinds, PartScene, PartSet, PartsChange, ScenePart,
@@ -22,6 +23,21 @@ use crate::core::work::OffFrame;
 pub struct ModuleKey {
     pub node: SceneNodeKey,
     pub nth: u32,
+}
+
+impl From<ModuleKey> for BuildingKey {
+    fn from(ModuleKey { node, nth }: ModuleKey) -> BuildingKey {
+        BuildingKey(u64::from(node.0) << 32 | u64::from(nth))
+    }
+}
+
+impl From<BuildingKey> for ModuleKey {
+    fn from(BuildingKey(key): BuildingKey) -> ModuleKey {
+        ModuleKey {
+            node: SceneNodeKey((key >> 32) as u32),
+            nth: key as u32,
+        }
+    }
 }
 
 /// The modules of an area, which all that stands in it is made of.

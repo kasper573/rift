@@ -19,7 +19,7 @@ use engine::core::aged::AgedHold;
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
 use engine::core::geometry::PlacedShape;
-use engine::core::ground::HeldTiles;
+use engine::core::ground::{HeldTiles, HousedIn};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::origin::{self, OriginFrame};
 use engine::core::render::video::VideoPreferences;
@@ -74,7 +74,6 @@ use crate::project::FilesStep;
 use crate::stage::live::{LivePop, LiveShown};
 use crate::tabs::EditorPage;
 use crate::views::area::camera::LENS;
-use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::world::gpu::clearing::{Clearing, ClearingAim};
 
 const FIRST_LAYER: usize = 400;
@@ -142,7 +141,7 @@ pub struct Request {
     pub pointer: Option<UVec2>,
     /// The storey of a building the view is inside of: what lies over it is lifted off the
     /// picture.
-    pub lifted: Option<Housed>,
+    pub lifted: Option<HousedIn>,
     /// What the inside of that building is, where its kind says.
     pub indoors: Option<Indoors>,
 }
@@ -567,7 +566,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 span: Vec3::ZERO,
                 girth: 0.0,
                 everything: false,
-                inside,
+                inside: Some(inside),
                 step: 1.0,
                 radius: Meters(0.0),
             });

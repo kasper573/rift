@@ -11,9 +11,8 @@ use engine::core::audio::soundscape::SoundLayer;
 use engine::core::content::Content;
 use engine::core::content::serial::json_of;
 use engine::core::geometry::corners;
-use engine::core::ground::{self, GroundGrid, GroundValue};
+use engine::core::ground::{self, BuildingKey, GroundGrid, GroundValue, HousedIn};
 use engine::core::math::{Pos, Rect};
-use engine::core::render::world::gpu::arena::Housed;
 use engine::core::units::{MeterSize, Meters, Storey};
 use engine::core::work::wait_for;
 use engine::systems::area::scene::SCENE_FILE;
@@ -733,15 +732,16 @@ fn building_called(content: &Content, building: &AreaBuilding) -> String {
     format!("{} at {stands}", building.building.path(content))
 }
 
-fn building_of(content: &Content, area: &Area, index: u32) -> Option<String> {
-    Some(building_called(content, area.building(index)?))
+fn building_of(content: &Content, area: &Area, key: BuildingKey) -> Option<String> {
+    Some(building_called(content, area.building(key)?))
 }
 
 impl Housing {
-    fn of(content: &Content, area: &Area, housed: Housed) -> Option<Housing> {
+    fn of(content: &Content, area: &Area, housed: Option<HousedIn>) -> Option<Housing> {
+        let HousedIn { building, storey } = housed?;
         Some(Housing {
-            building: building_of(content, area, housed.building()?)?,
-            storey: housed.storey(),
+            building: building_of(content, area, building)?,
+            storey: storey.0,
         })
     }
 }
