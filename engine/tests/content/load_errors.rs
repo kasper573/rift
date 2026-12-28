@@ -20,7 +20,7 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 use testkit::{
     BoxedNode, Game, Map, ROCK, TURF, body_clips, chain, glb_of, named_boxes_glb, one_of_each,
-    path, png, rig, roof_glb, told,
+    path, png, rig, roof_glb, told, village,
 };
 
 use crate::support::game;
@@ -1537,4 +1537,30 @@ impl ContentFolder for Going {
     fn version(&self, file: &str) -> Option<FileVersion> {
         self.files.version(file).filter(|_| !self.is_gone(file))
     }
+}
+
+/// A row of windows no distance apart has no end. The load tells of it where the row is stated, whoever
+/// lays a house of the kind: here a saved group that nothing lays.
+#[test]
+fn a_saved_group_with_a_house_whose_windows_have_no_end_is_told_of_and_ends_the_load() {
+    let homes = json!([{
+        "type": "building", "building": path("building", "hut"), "at": { "x": 0.0, "y": 0.0 },
+        "storeys": [{ "rooms": [[[0, 0], [8, 0], [8, 8], [0, 8]]], "openings": [{ "at": [4, 8] }] }],
+    }]);
+    let report = village()
+        .edit("building", "hut", |hut| {
+            hut["windows"] = json!({ "prop": path("prop", "door"), "apart": 0.0, "up": 0.5 });
+        })
+        .group("homes", homes)
+        .try_load()
+        .err()
+        .expect("refused");
+    let told: Vec<(&str, &str)> = (report.errors.iter())
+        .map(|error| (&*error.file, error.problem.rule))
+        .collect();
+    assert_eq!(
+        told,
+        [(&*path("building", "hut"), "out of range")],
+        "{report}"
+    );
 }

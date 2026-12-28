@@ -15,7 +15,7 @@ use super::stood_things::{PropSource, StoodModule, TakenGround, spot};
 use super::walk::WalkPlace;
 use super::{
     AreaId, AreaLight, Flattened, LaidModule, ObjectDef, Place, PlacedModule, PropPlacement,
-    TerrainId, WeatherDef, said,
+    TerrainId, WeatherDef, said, saved_groups,
 };
 use crate::core::aged::AgedHold;
 use crate::core::audio::playback::SfxId;
@@ -186,9 +186,10 @@ pub fn standing_again(content: &Content, areas: &[AreaId], off: &OffFrame) -> Co
 /// What it took each kind of part of an area to stand, by the kind's name.
 pub type AreaWork = BTreeMap<&'static str, KindWork>;
 
-/// What it took `areas` to stand as `content` has them, those that stood otherwise in `was`.
+/// What it took `areas` to stand as `content` has them, those that stood otherwise in `was`, the saved
+/// groups they copy laid by themselves.
 pub fn work_since(content: &Content, was: &Content, areas: &[AreaId]) -> AreaWork {
-    let mut work = AreaWork::new();
+    let mut work = saved_groups::work_since(content, was);
     for &area in areas {
         for (kind, again) in work_of(content, was, area) {
             *work.entry(kind).or_default() += again;

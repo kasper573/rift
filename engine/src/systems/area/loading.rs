@@ -10,6 +10,7 @@ use super::group::{FlattenAt, FlattenError, SceneOf};
 use super::laid_scene::LaidScene;
 use super::recheck::{AreasRechecked, Rechecked};
 use super::said::warps;
+use super::saved_groups::{LaidAlone, SavedGroups};
 use super::scene::scene_file;
 use super::shaped::AreaBefore;
 use super::skies::{check_skies, follow_scenes, follow_things};
@@ -42,23 +43,17 @@ pub(super) fn flatten_all(loading: &mut Loading, off: &OffFrame) {
         }
     };
     let mut loaded: BTreeSet<GroupId> = BTreeSet::new();
-    for (id, _) in loading.rows::<GroupDef>(&content) {
-        if loading.lays_unruly::<GroupDef, NpcDef>(&content, id) {
-            continue;
-        }
-        let mut errors = Vec::new();
-        let flattening = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut errors);
+    let groups = SavedGroups::of(loading, &content, off);
+    for (id, LaidAlone { errors, refused }) in groups.laid() {
         if errors.is_empty() {
             loaded.insert(id);
         }
-        for error in errors.into_iter().chain(flattening.refused) {
-            tell(
-                loading,
-                error.at.site(&content, SceneOf::Group(id)),
-                error.problem,
-            );
+        for error in errors.iter().chain(refused) {
+            let site = error.at.site(&content, SceneOf::Group(id));
+            tell(loading, site, error.problem.clone());
         }
     }
+    loading.found(groups);
     for (id, def) in loading.rows::<AreaDef>(&content) {
         if loading.lays_unruly::<AreaDef, NpcDef>(&content, id) {
             loading.fail(id);
@@ -216,6 +211,9 @@ pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
         }));
     }
     for (id, _) in loading.rows::<GroupDef>(&content) {
+        if loading.lays_unruly::<GroupDef, NpcDef>(&content, id) {
+            continue;
+        }
         let alone = group::flatten_group(&content, id, Pos::origin(), &|_| true, &mut Vec::new());
         let followed = check_skies(&content, SceneOf::Group(id), &alone.modules, &mut sky);
         let wrong = made_wrong(&content, id, &alone.modules);

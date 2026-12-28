@@ -63,6 +63,11 @@ impl UserFolder {
         self.root.join("shipped_programs")
     }
 
+    /// The folder an editor sets aside what it holds of a game in for as long as that is open.
+    pub fn aside_dir(&self) -> PathBuf {
+        self.root.join("aside")
+    }
+
     /// The folder the versions kept of the models of the game at `folder` lie in.
     pub fn models_dir(&self, folder: &Path) -> PathBuf {
         self.every_model_dir().join(UserFolder::folder_key(folder))

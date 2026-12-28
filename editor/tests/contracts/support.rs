@@ -160,7 +160,8 @@ pub fn open_project(folder: &Path) -> Project {
 fn open_project_beside(folder: &Path, work: Work) -> Project {
     let shapes = SchemaShapes::load();
     let progress = Progress::default();
-    wait_for(|off| Project::open(folder, (shapes, work), &progress, off)).expect("opens")
+    let folders = (folder, &*folder.with_file_name("aside"));
+    wait_for(|off| Project::open(folders, (shapes, work), &progress, off)).expect("opens")
 }
 
 /// Deletes what is at `paths`, waiting for the game to load again: what the line tells of it.

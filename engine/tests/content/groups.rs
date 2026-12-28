@@ -5,6 +5,7 @@ use engine::systems::area::{self, AreaDef, AreaId, LaidModule};
 use serde_json::{Value, json};
 use testkit::{Game, path};
 
+use crate::following::{InHand, loaded};
 use crate::support::game;
 
 /// The scene an area comes to holds exactly its things in the order they are written: an ordinary
@@ -57,6 +58,30 @@ fn a_scene_comes_to_exactly_its_things_in_order_groups_dissolved_and_copies_laid
             (6.0, "/2")
         ]
     );
+}
+
+/// A load that has an earlier one's lays by themselves only the saved groups an edit reaches: the one
+/// it is of, and those that hold a copy of it.
+#[test]
+fn a_load_lays_again_the_saved_groups_an_edit_reaches_alone() {
+    let game = |others: usize, x: f32| {
+        let game = with_rock()
+            .engine_rows()
+            .group("tree", json!([rock_at_x(x)]))
+            .group("grove", json!([rock_at_x(0.0), copy("tree", 2.0, 1.0)]));
+        let game = (0..others).fold(game, |game, nth| {
+            game.group(&format!("other{nth}"), json!([rock_at_x(0.0)]))
+        });
+        placing(game, json!([copy("grove", 6.0, 4.0)])).folder()
+    };
+    for others in [2, 20] {
+        let before = loaded(&game(others, 0.0), None).expect("the game loads");
+        let after = loaded(&game(others, 1.0), Some(&InHand::opened(&before)));
+        let after = after.expect("the game loads after the edit");
+        let laid = area::work_since(&after, &before, &[]);
+        let laid: Vec<(usize, usize)> = laid.values().map(|work| (work.made, work.nodes)).collect();
+        assert_eq!(laid, [(2, others + 2)]);
+    }
 }
 
 /// A copy turns what it brings about its foot, by any angle.

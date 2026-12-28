@@ -838,9 +838,9 @@ pub(crate) fn errors_in(report: &LoadReport, file: &str) -> Vec<(String, String)
 
 impl Project {
     /// The game folder at `root` open to work on, its files listed and loaded, each step told to
-    /// `progress`.
+    /// `progress`. What is set aside of them while it is open lies in the folder at `aside`.
     pub fn open(
-        root: &Path,
+        (root, aside): (&Path, &Path),
         (shapes, work): (&'static LazyLock<SchemaShapes>, Work),
         progress: &Progress,
         off: &OffFrame,
@@ -857,7 +857,7 @@ impl Project {
         let version_made = work.thread(&READYING_FORMS, |_| {
             crate::app::content_version();
         });
-        let opened = Project::load_folder(root, (shapes, work), progress, off);
+        let opened = Project::load_folder((root, aside), (shapes, work), progress, off);
         for made in [shapes_made, version_made] {
             if let Err(panic) = made.join() {
                 std::panic::resume_unwind(panic);
@@ -867,7 +867,7 @@ impl Project {
     }
 
     fn load_folder(
-        root: &Path,
+        (root, aside): (&Path, &Path),
         (shapes, work): (&'static LazyLock<SchemaShapes>, Work),
         progress: &Progress,
         off: &OffFrame,
@@ -919,7 +919,7 @@ impl Project {
             generation: 0,
             content_generation: 0,
             asset_copies: Arc::default(),
-            clips: Arc::default(),
+            clips: Arc::new(HeldClips::none_in(aside)),
             outside_rewrote: 0,
             moved_outside: Vec::new(),
             typed: typed::TypedFiles::default(),

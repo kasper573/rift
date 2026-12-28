@@ -622,15 +622,17 @@ impl Editor {
         self.close_project();
         let (root, shapes, work) = (folder.clone(), self.shapes, self.work.clone());
         let history = self.user.history_file(&folder);
+        let aside = self.user.aside_dir();
         self.start.opening = Some(folder.clone());
         self.run_busy(
             format!("Opening {}", shell::start::game_name(&folder)),
             move |progress, off| {
                 let watcher = FolderWatcher::on(&root, FOLDER_QUIET);
-                let opened = Project::open(&root, (shapes, work), progress, off).map(|project| {
-                    let history = HistoryRead::of(history, &root, &project.files);
-                    (project, history)
-                });
+                let opened =
+                    Project::open((&root, &aside), (shapes, work), progress, off).map(|project| {
+                        let history = HistoryRead::of(history, &root, &project.files);
+                        (project, history)
+                    });
                 (opened, watcher)
             },
             move |editor, (opened, watcher)| editor.opened(&folder, opened, watcher),

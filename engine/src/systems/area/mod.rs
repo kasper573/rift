@@ -42,6 +42,7 @@ pub mod recheck;
 mod regions;
 pub mod render;
 mod said;
+mod saved_groups;
 pub mod scene;
 pub mod scenery;
 pub mod script;

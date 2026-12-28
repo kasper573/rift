@@ -484,7 +484,7 @@ pub struct InHand {
 }
 
 impl InHand {
-    fn opened(content: &Content) -> InHand {
+    pub fn opened(content: &Content) -> InHand {
         InHand {
             whole: content.clone(),
             loaded: content.clone(),
