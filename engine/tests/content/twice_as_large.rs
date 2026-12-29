@@ -374,7 +374,13 @@ fn touches_all(edit: &Edit, game: &MemoryFolder, under: &BTreeSet<String>) -> bo
             let of_its_ground = ["/relief", "/steepest_walk"]
                 .iter()
                 .any(|field| at.starts_with(field));
-            under.contains(file) || of_its_ground
+            // A place left without an outline is all of its area, so every other lies in it.
+            let field = at.split('/').nth(2);
+            let leaves_no_outline = matches!(edit, Edit::TakeOut(..))
+                && at.split('/').count() <= 4
+                && field == Some("outlines")
+                && *file == scene_file(&path("area", YARD));
+            under.contains(file) || of_its_ground || leaves_no_outline
         }
         Edit::Delete(thing) | Edit::Copy(thing) | Edit::Rename(thing) => {
             *thing == path("area", YARD) || under.contains(thing)
