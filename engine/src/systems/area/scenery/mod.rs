@@ -277,7 +277,6 @@ pub fn spawn(
         liquid_map: area.liquid_map.clone(),
         laid_over: None,
         numbers,
-        aside: Aside::default(),
         grown: Arc::default(),
         terrains: area.terrains.clone(),
         looks,
@@ -539,50 +538,6 @@ pub enum Restood {
     Between,
     Standing,
     Anew,
-}
-
-/// Draws nothing `scenery` stands for the nodes of its area's scene at the paths `nodes`, from this
-/// frame on, and all it stands for any other: what one who edits a node shows in its place needs
-/// no room made for it. A thing whose node is moved or removed by what the scenery comes to stand
-/// stays undrawn where it stood, whether its node is named still or not.
-pub fn set_aside(world: &mut World, scenery: Scenery, nodes: &std::collections::HashSet<String>) {
-    world.resource_scope(|world, mut streams: Mut<Streams>| {
-        let Some(streaming) = streams.0.get_mut(&scenery.root) else {
-            return;
-        };
-        if streaming.aside.nodes == *nodes {
-            return;
-        }
-        streaming.aside.nodes.clone_from(nodes);
-        streaming.aside.stands(&streaming.area);
-        instances::settle_aside(world, streaming, scenery.root);
-        take_in_alone(world, streaming, scenery.root);
-    });
-}
-
-/// The nodes of an area's scene a scenery draws nothing of.
-#[derive(Default)]
-struct Aside {
-    /// By their paths.
-    nodes: std::collections::HashSet<String>,
-    /// What they are or bring in the area it stands.
-    modules: HashSet<ModuleKey>,
-    /// Those, and all they were or brought since what stands was last drawn by them.
-    unsettled: HashSet<ModuleKey>,
-}
-
-impl Aside {
-    /// Takes in that the scenery stands `area`, or that its nodes are others.
-    fn stands(&mut self, area: &Area) {
-        let nodes = self.nodes.iter();
-        self.modules = nodes.flat_map(|node| area.modules_of(node)).collect();
-        self.unsettled.extend(&self.modules);
-    }
-
-    /// Whether `part` is brought by one of the nodes.
-    fn holds(&self, part: AreaPart) -> bool {
-        self.modules.contains(&part.node)
-    }
 }
 
 /// Stands `area`, read from `content`, in place of the area `scenery` stands, keeping all both
@@ -1020,7 +975,6 @@ impl Restand {
             self.earlier,
         );
         streaming.grown = Arc::default();
-        streaming.aside.stands(&streaming.area);
         take_in_alone(world, streaming, scenery.root);
         work::drop_off_thread((replaced, self.under_alone));
         streaming.unsettle();
@@ -1302,7 +1256,6 @@ struct Streaming {
     /// The ground above, where it isn't the area's own.
     laid_over: Option<LaidOver>,
     /// The nodes whose things it draws nothing of.
-    aside: Aside,
     /// What the area's stands grow on that ground in the chunks asked about lately, where it isn't
     /// the area's own.
     grown: Arc<GrownLately>,
@@ -1682,7 +1635,7 @@ fn stream_lights(
         let Some(light) = area.parts.part::<StoodLight>(part) else {
             continue;
         };
-        if streaming.aside.holds(part) || streaming.stood.lights.holds(part) {
+        if streaming.stood.lights.holds(part) {
             continue;
         }
         if footing_at_hand(streaming, light.light.at) {
@@ -1723,7 +1676,7 @@ fn stream_acting(
         let Some(acting) = area.parts.part::<ActingProp>(part) else {
             continue;
         };
-        if streaming.aside.holds(part) || streaming.stood.acting.holds(part) {
+        if streaming.stood.acting.holds(part) {
             continue;
         }
         if footing_at_hand(streaming, acting.0.at) {
@@ -1824,7 +1777,7 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let kept = sight.kept();
     let lights = area.parts.near::<StoodLight>(kept).into_iter();
     let lights = lights
-        .filter(|(part, light)| sight.keeps(light.light.at) && !streaming.aside.holds(*part))
+        .filter(|(_, light)| sight.keeps(light.light.at))
         .map(|(part, light)| Near {
             part,
             stands: streaming.light(light),
@@ -1837,7 +1790,7 @@ fn take_in_alone(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let content = world.resource::<Content>().clone();
     let acting = area.parts.near::<ActingProp>(kept).into_iter();
     let acting = acting
-        .filter(|(part, acting)| sight.keeps(acting.0.at) && !streaming.aside.holds(*part))
+        .filter(|(_, acting)| sight.keeps(acting.0.at))
         .map(|(part, acting)| Near {
             part,
             stands: streaming.acts(&content, acting),

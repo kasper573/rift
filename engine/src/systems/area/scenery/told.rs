@@ -31,7 +31,6 @@ impl Streaming {
             liquid,
             liquid_map,
             laid_over,
-            aside,
             terrains,
             // Told by what the ground is drawn in.
             looks: _,
@@ -74,7 +73,6 @@ impl Streaming {
             format!("is flooded {:x}", digest(liquid.whole(off))),
             format!("by {:x}", digest(liquid_map.whole(off))),
             format!("over the area's own: {}", laid_over.is_some()),
-            format!("undrawn: {:?}", aside.nodes),
             format!("of {:?}", paths(content, terrains)),
             format!("and {:?}", paths(content, liquids)),
             format!("mirroring a sky: {}", mirrored.is_some()),

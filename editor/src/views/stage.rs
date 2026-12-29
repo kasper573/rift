@@ -515,7 +515,6 @@ pub(crate) fn ask(
         stroke_step: None,
         stroking: false,
         dabbed: None,
-        ahead: Default::default(),
         weather,
         hour: lit.hour,
         rained: lit.rained.unwrap_or(weather.rain),

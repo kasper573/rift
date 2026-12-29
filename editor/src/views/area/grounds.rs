@@ -71,7 +71,6 @@ pub(super) fn show_again(editor: &mut Editor, view_key: &str, frame: &AreaFrame)
         view.written = Some(WrittenStroke {
             terrain: known.terrain.clone(),
             step: now,
-            is_all: true,
         });
     }
 }

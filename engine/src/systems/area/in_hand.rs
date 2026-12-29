@@ -18,8 +18,6 @@ pub struct InHand {
     pub pieces: Vec<BuiltPiece>,
     /// The props of its buildings and walls: what is set in them, their gates and their lengths.
     pub props: Vec<PropPlacement>,
-    /// The things it would place by themselves.
-    pub things: Vec<PropPlacement>,
     /// What it would keep stocked by a count.
     pub stocked: Vec<Stocked>,
 }
@@ -84,8 +82,6 @@ impl AreaReads<'_> {
                     held.props
                         .extend(work.props.into_iter().map(|laid| laid.placed));
                 }
-                LaidModule::Object(object) => held.things.extend(object.standing()),
-                LaidModule::Prop(placed) => held.things.push(placed.clone()),
                 module => held
                     .stocked
                     .extend(Stocked::of(module, || area.size.bounds())),

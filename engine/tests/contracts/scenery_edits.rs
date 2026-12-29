@@ -2,7 +2,7 @@
 //! what one stood from the start of the files as they are then does, whatever was edited, one edit
 //! upon another.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ use engine::systems::area::scenery::{self, PropKinds, Restood, ShapedGround};
 use engine::systems::area::sky::{Sky, SkyNow};
 use engine::systems::area::stages::{COVER, PROP, RAIN, SKY};
 use engine::systems::area::weather::Wind;
-use engine::systems::area::{self, Area, AreaDef, ModulesChanged, PropDef, PropSource};
+use engine::systems::area::{self, Area, AreaDef, ModulesChanged, PropDef};
 use engine::systems::liquid::LIQUID;
 use engine::systems::registry;
 use serde_json::{Value, json};
@@ -390,71 +390,6 @@ fn a_strand_follows_the_shore_as_the_ground_is_raised_out_of_the_liquid() {
         painted(&mut stroked) == painted(&mut edited.beside),
         "a stroke lays the strand otherwise than the edited game has it"
     );
-}
-
-/// What a scenery stands for a node set aside is drawn no more from that frame on, its light and
-/// all it plays with it, and everything else is. Named no longer, it is drawn as it was; moved or
-/// deleted meanwhile, it never shows again where it stood, and the scenery shows all that one
-/// stood from the start of the edited game does.
-#[test]
-fn what_a_node_set_aside_stands_is_drawn_no_more_and_never_again_where_an_edit_took_it_from() {
-    let at = |prop: &str, x: f64| json!({ "type": "thing", "prop": path("prop", prop), "at": { "x": x, "y": 8.0 } });
-    let deleted = json!([at("slab", GATE)]);
-    let moved = json!([at("lamp", LAMP + 3.0), at("slab", GATE)]);
-    for (edited, now_at) in [(deleted, None), (moved, Some(LAMP + 3.0))] {
-        let disk = tempfile::tempdir().expect("a scratch folder");
-        let game = rested(json!([at("lamp", LAMP), at("slab", GATE)]));
-        game.write_to(disk.path());
-        let mut here = Viewed::of(&game.load(), disk.path());
-        let whole = here.shown();
-        let sources = here.area.parts.every::<PropSource>().into_iter();
-        let mut lamps =
-            sources.filter(|(_, source)| source.placed().is_some_and(|prop| prop.at.x == LAMP));
-        let lamp = here.area.place_of(lamps.next().expect("the lamp").0.node);
-        let yard = here.content.ids::<AreaDef>().next().expect("the yard");
-        let placed = area::placed(&here.content, yard);
-        let lamp = placed.origin_of(&placed[lamp.expect("it is placed") as usize]);
-        let lamp = HashSet::from([lamp.to_string()]);
-        let aside = |here: &mut Viewed, nodes: &HashSet<String>| {
-            scenery::set_aside(here.app.world_mut(), here.stood, nodes);
-            here.handed.shown(&mut here.app, here.stood, here.camera)
-        };
-        let alone = |here: &Viewed| {
-            let told = scenery::told(here.app.world(), here.stood, testkit::off());
-            let alone = |told: &&String| told.starts_with("light") || told.starts_with("acting");
-            told.iter().filter(alone).count()
-        };
-        assert!(whole.stands_at(LAMP, 8.0) && whole.stands_at(GATE, 8.0));
-        assert_eq!(alone(&here), 2);
-
-        let without = aside(&mut here, &lamp);
-        assert!(!without.stands_at(LAMP, 8.0) && without.stands_at(GATE, 8.0));
-        assert_eq!(alone(&here), 0);
-        assert!(!here.shown().stands_at(LAMP, 8.0));
-
-        aside(&mut here, &HashSet::new());
-        let apart = here.shown().apart(&whole);
-        assert!(apart.is_empty(), "named no longer: {apart:#?}");
-
-        aside(&mut here, &lamp);
-        let game = rested(edited);
-        game.write_to(disk.path());
-        let content = game.load();
-        let area = pictured(&content);
-        hold(&mut here.app, &content);
-        let restood = restand(&mut here.app, &mut here.stood, &content, &area);
-        assert_eq!(restood, Restood::Stood);
-        (here.content, here.area) = (content, area);
-        assert!(!aside(&mut here, &HashSet::new()).stands_at(LAMP, 8.0));
-        settle(&mut here.app, |app| {
-            !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
-        });
-        let shown = here.shown();
-        assert!(!shown.stands_at(LAMP, 8.0));
-        assert!(now_at.is_none_or(|now_at| shown.stands_at(now_at, 8.0)));
-        let apart = shown.apart(&Viewed::of(&here.content, disk.path()).shown());
-        assert!(apart.is_empty(), "{apart:#?}");
-    }
 }
 
 /// Ground a frame reads that isn't at hand is worked out beside the frames by the scenery that

@@ -224,15 +224,6 @@ impl StandingScene {
         }
     }
 
-    /// Draws nothing of what the nodes at the paths `nodes` stand, from this frame on, and all of
-    /// any other: named for as long as what stands lacks an edit of theirs that is shown in its
-    /// place.
-    pub fn set_aside(&self, world: &mut World, nodes: &HashSet<String>) {
-        for standing in [&self.stood, &self.coming].into_iter().flatten() {
-            scenery::set_aside(world, standing.scenery, nodes);
-        }
-    }
-
     /// Draws `outlines` as the set `set`, in place of what it drew as that set before, round what
     /// stands of the nodes that `placed` finds: where the scene that stands has each, or that it isn't
     /// told yet of one.

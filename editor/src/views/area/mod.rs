@@ -1,4 +1,3 @@
-mod ahead;
 pub mod area_fields;
 pub mod area_parts;
 pub mod area_places;
@@ -100,7 +99,7 @@ use self::flags::SceneFlags;
 use self::handles::Fitting;
 use self::held_groups::HeldGroups;
 use self::hour::{DayPreview, ShownSky};
-use self::in_hand::{AskedAhead, AskedInHand};
+use self::in_hand::AskedInHand;
 use self::kinds::{Armed, Kind};
 use self::overlays::{
     AreaLabels, overlay_bounds, overlay_contours, overlay_footprints, overlay_modules,
@@ -179,8 +178,6 @@ pub enum AreaAction {
 pub struct WrittenStroke {
     pub terrain: StrokeTerrain,
     pub step: FilesStep,
-    /// Whether that is all there is to see of the change, as of a stroke.
-    pub is_all: bool,
 }
 
 /// The building a stage is inside of and the storey of it worked on, with what is picked there.
@@ -268,7 +265,6 @@ pub struct AreaViewState {
     /// The grounds its strokes began on and left.
     grounds: grounds::StrokedGrounds,
     /// What the files hold beyond the scene the view stands.
-    ahead: ahead::Ahead,
     /// What was in hand as the last edit was made: shown where it was laid until the edit itself
     /// is, so there is no moment that shows neither.
     laid_by_hand: (AskedInHand, Option<Ghost>),
@@ -1163,8 +1159,13 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         editor.views.area.view_mut(view_key).written = None;
     }
     grounds::show_again(editor, view_key, frame);
-    ahead::follow(editor, view_key, frame);
-    let is_coming = frame.behind || editor.views.area.view(view_key).ahead.is_coming();
+    let written = editor.views.area.view(view_key).written.as_ref();
+    let written = written.map(|written| written.step);
+    // What a stroke wrote shows already, by the stroke itself.
+    let is_shown = holds(editor, &frame.bundle)
+        || written.is_some()
+            && written == editor.project.as_ref().map(|project| project.files.step());
+    let is_coming = frame.behind || !is_shown;
     let laid = &mut editor.views.area.view_mut(view_key).laid_by_hand;
     if is_coming {
         (in_hand, ghost) = laid.clone();
@@ -1189,8 +1190,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         .or_else(|| view.held_strokes.back()?.last_dab())
         .or_else(|| view.stroke.as_ref()?.last_dab())
         .or_else(|| view.written.as_ref()?.terrain.dab);
-    let written = view.written.as_ref().filter(|written| written.is_all);
-    let stroke_step = written.map(|written| written.step);
+    let stroke_step = view.written.as_ref().map(|written| written.step);
     let camera = view.camera;
     let lifted = frame.inside(editor).and_then(|inside| {
         let stood = frame.stood(&inside.building)?;
@@ -1221,7 +1221,6 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         stroke_step,
         stroking: is_stroking,
         dabbed,
-        ahead: AskedAhead::of(frame, &view.ahead, view.written.as_ref()),
         weather,
         hour,
         rained: weather.rain,

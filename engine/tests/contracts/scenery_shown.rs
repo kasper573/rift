@@ -82,14 +82,6 @@ impl Shown {
     }
 }
 
-impl Shown {
-    /// Whether a prop is drawn standing at `east` and `south`.
-    pub fn stands_at(&self, east: f64, south: f64) -> bool {
-        let at = format!(" at {east}, {south} up ");
-        self.0.keys().any(|told| told.contains(&at))
-    }
-}
-
 const MOST_TOLD: usize = 6;
 
 /// What the sceneries of a world have handed the GPU so far, as the render world would hold it.

@@ -326,7 +326,7 @@ pub(super) fn lay_strokes(editor: &mut Editor, view_key: &str, frame: &AreaSnaps
     {
         let files = editor.project.as_ref().map(|project| project.files.step());
         let last = (view.written.as_ref())
-            .filter(|written| written.is_all && Some(written.step) == files)
+            .filter(|written| Some(written.step) == files)
             .filter(|written| written.terrain.is_named_as_in(&frame.content))
             .map(|written| written.terrain.ground.clone());
         let Some(stroke) = held.begin(&work, &area, Arc::new(on), last) else {

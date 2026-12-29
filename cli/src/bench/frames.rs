@@ -287,7 +287,7 @@ impl Window {
                 }
                 let shown = told[at..].iter().position(|(_, edits)| {
                     let shows = &edits.shows;
-                    [shows.scene, shows.stroke, shows.ahead]
+                    [shows.scene, shows.stroke]
                         .into_iter()
                         .any(|step| holds(step, made))
                 });

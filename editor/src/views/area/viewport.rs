@@ -27,7 +27,6 @@ use engine::core::render::world::gpu::pick::Picking;
 use engine::core::render::world::layers::Layered;
 use engine::core::render::world::mannequin::Mannequin;
 use engine::core::render::world::mannequin::mannequin;
-use engine::core::render::world::opacity::Opacity;
 use engine::core::render::world::plumb::Plumb;
 use engine::core::render::world::rig_clip::{self, PendingClips};
 use engine::core::render::world::sky::Daylight;
@@ -65,7 +64,7 @@ use ui::egui;
 
 use super::brush::DabNumber;
 use super::camera::{OrbitCamera, view_from};
-use super::in_hand::{AskedAhead, AskedInHand, HELD, StandingInHand};
+use super::in_hand::{AskedInHand, StandingInHand};
 use super::overlays::{GroundLines, OutlineSet};
 use super::render_sync::{StagePick, StandingScene, Stands};
 use crate::app::Editor;
@@ -125,8 +124,6 @@ pub struct Request {
     pub ghost: Option<Ghost>,
     /// What the card in hand would build.
     pub in_hand: AskedInHand,
-    /// What stands over the scene of an edit it is yet to hold.
-    pub ahead: Vec<AskedAhead>,
     pub cast: Arc<[StandingActor]>,
     /// The effect played on the cast or the ground, of a view that shows one.
     pub effect: Option<PlayedEffect>,
@@ -351,8 +348,6 @@ pub struct ShownStep {
     pub scene: Option<FilesStep>,
     /// The change that wrote the stroke whose ground it shows.
     pub stroke: Option<FilesStep>,
-    /// The change whose edit it shows ahead of its scene.
-    pub ahead: Option<FilesStep>,
     /// Whether it shows other ground than its scene's.
     pub stroked: bool,
     /// Whether that is the ground of a stroke not written yet, with all that was laid by hand on it.
@@ -387,7 +382,6 @@ struct RenderedView {
     reading_changes: Option<ReadingChanges>,
     ghost: Option<(PropId, Entity)>,
     in_hand: StandingInHand,
-    ahead: StandingInHand,
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
     effect: Option<PlayingEffect>,
@@ -717,8 +711,7 @@ impl RenderedView {
             reading_tops: None,
             reading_changes: None,
             ghost: None,
-            in_hand: StandingInHand::new(HELD),
-            ahead: StandingInHand::new(Opacity(1.0)),
+            in_hand: StandingInHand::default(),
             stood: None,
             cast: None,
             effect: None,
@@ -784,11 +777,6 @@ impl RenderedView {
         let stands = self.scene.stand(world, &area, &request.content);
         let stands_of = self.stands_of(&area, request.pictured_of.take());
         let scene = stands_of.as_ref().map(|of| of.step).or(self.shows.scene);
-        let ahead = AskedAhead::standing(&request.ahead, scene);
-        let stood_for = ahead.and_then(|(_, stood_for)| stood_for);
-        self.scene
-            .set_aside(world, stood_for.unwrap_or(&HashSet::new()));
-        let ahead = ahead.map(|(ahead, _)| ahead);
         if stands == Stands::Coming && request.stroke.is_some() {
             // What comes stands on its area's own ground until the stroke is laid on it too.
             self.shaped = None;
@@ -878,28 +866,16 @@ impl RenderedView {
         self.shape(world, &request);
         let asked = request.stroke.as_ref().map(|stroke| stroke.revision);
         let laid = asked.is_some() && self.shaped == asked;
-        let is_built = match ahead {
-            Some(ahead) => self.ahead.stand(world, &ahead.models, self.root),
-            None => {
-                self.ahead.clear(world);
-                true
-            }
-        };
-        let stands_ahead = |ahead: &&AskedAhead| is_built && ahead.ground == self.shaped;
         self.shows = ShownStep {
             scene,
             stroke: request.stroke_step.filter(|_| laid),
-            ahead: ahead.filter(stands_ahead).and_then(|ahead| ahead.step),
             stroked: self.shaped.is_some(),
             stroking: request.stroking && laid && self.dab == request.dabbed,
             dabbed: request.dabbed,
             dab: self.dab,
         };
         self.haunt(world, request.ghost);
-        // What was laid by hand shows until it stands.
-        if is_built {
-            self.in_hand.stand(world, &request.in_hand, self.root);
-        }
+        self.in_hand.stand(world, &request.in_hand, self.root);
         self.stand(world, request.stood);
         sound(world, &area, &request.cast);
         self.people(world, request.cast);
@@ -1095,7 +1071,6 @@ impl RenderedView {
             self.haunt(world, None);
         }
         self.in_hand.clear(world);
-        self.ahead.clear(world);
         if let Some((_, models)) = self.stood.take_if(|(_, models)| outdated(world, models)) {
             for model in models {
                 world.despawn(model);

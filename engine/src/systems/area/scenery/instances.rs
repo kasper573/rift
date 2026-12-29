@@ -627,14 +627,6 @@ struct StandsFor<'a> {
 }
 
 impl StandsFor<'_> {
-    /// How it stands, its leaf turned as its door is.
-    fn record(&self, doors: &Doors) -> InstanceRecord {
-        self.leaf().map_or_else(
-            || self.lot.records[self.instance as usize],
-            |leaf| leaf.swung(doors.turned(Some(self.source))),
-        )
-    }
-
     /// Itself as the leaf of a door, where it is one.
     fn leaf(&self) -> Option<&StoodLeaf> {
         let mut leaves = self.lot.leaves.iter();
@@ -742,11 +734,7 @@ struct Standing {
     instances: u32,
     sources: Vec<Option<PartKey<ModuleKey>>>,
     modules: ModuleInstances,
-    /// How each instance standing for a module stands, its leaves shut.
-    records: Vec<InstanceRecord>,
     leaves: Vec<StoodLeaf>,
-    /// The instances set aside, by their places among the lot's.
-    aside: HashSet<u32>,
     /// The key of what stood at the lot's place before, drawn on until this lot is dressed, so
     /// the place is never bare while the models it needs load.
     replacing: Option<u64>,
@@ -2630,13 +2618,6 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 .turned(expanded.sources[leaf.instance as usize]);
             drawn.to_mut()[leaf.instance as usize] = leaf.swung(turned);
         }
-        let aside: HashSet<u32> = (streaming.aside.modules.iter())
-            .flat_map(|module| expanded.modules.of_module(*module))
-            .collect();
-        for &instance in &aside {
-            let stands = &mut drawn.to_mut()[instance as usize];
-            *stands = set_aside(stands);
-        }
         let placed = instances
             .arena
             .insert(key, &drawn, |prop| models_of[&prop], (anchor, shown))
@@ -2658,15 +2639,9 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 lot,
                 drawn: expanded.drawn,
                 instances: expanded.records.len() as u32,
-                records: if expanded.sources.is_empty() {
-                    Vec::new()
-                } else {
-                    expanded.records
-                },
                 sources: expanded.sources,
                 modules: expanded.modules,
                 leaves,
-                aside,
                 replacing: instances
                     .standing
                     .contains_key(&replaced)
@@ -2678,53 +2653,6 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
             instances.dressing.leaves(&stood.drawn);
         }
         changed(world, root, placed);
-    }
-}
-
-/// Has every instance drawn that the nodes set aside stand drawn no more, and those of nodes no
-/// longer set aside drawn again: but for one whose module has changed since, which stays undrawn
-/// until what replaces its lot stands.
-pub(super) fn settle_aside(world: &mut World, streaming: &mut Streaming, root: Entity) {
-    let aside = &mut streaming.aside;
-    let unsettled = std::mem::replace(&mut aside.unsettled, aside.modules.clone());
-    let instances = &mut streaming.instances;
-    let mut settled = Vec::new();
-    for module in unsettled {
-        let goes = aside.modules.contains(&module);
-        let standing = instances.standing.of_module(module);
-        for stands in standing.filter(|stands| stands.lot.aside.contains(&stands.instance) != goes)
-        {
-            settled.push((
-                stands.key,
-                stands.instance,
-                goes,
-                stands.record(&instances.made.doors),
-            ));
-        }
-    }
-    let mut moved = Vec::new();
-    for (key, instance, goes, stands) in settled {
-        let Some(lot) = instances.standing.get_mut(key) else {
-            continue;
-        };
-        let undrawn = set_aside(&stands);
-        let between = if goes {
-            lot.aside.insert(instance);
-            [&stands, &undrawn]
-        } else {
-            lot.aside.remove(&instance);
-            [&undrawn, &stands]
-        };
-        moved.extend(instances.arena.moved(key, instance, between));
-    }
-    changed(world, root, moved);
-}
-
-/// An instance standing as `stands`, drawn no more: of no size, so it covers and shades nothing.
-fn set_aside(stands: &InstanceRecord) -> InstanceRecord {
-    InstanceRecord {
-        scale: 0.0,
-        ..*stands
     }
 }
 
@@ -2751,7 +2679,6 @@ pub(super) fn swing_doors(
             let standing = instances.standing.of_module(door.node);
             standing
                 .filter(|stands| stands.source == *door)
-                .filter(|stands| !stands.lot.aside.contains(&stands.instance))
                 .filter_map(move |stands| {
                     let leaf = stands.leaf()?;
                     let swings = [&leaf.swung(from), &leaf.swung(to)];

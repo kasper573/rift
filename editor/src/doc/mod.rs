@@ -14,11 +14,9 @@ pub mod ops;
 mod tree;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use engine::core::content::{FolderReader, with_content};
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::par;
 use engine::core::units::Meters;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, AreaModuleKind, GroupId};
@@ -27,7 +25,6 @@ use imbl::{OrdMap, OrdSet};
 use self::near::NearBy;
 use self::tree::{DocTree, ModuleIs};
 use crate::views::area::nodes::SceneBundle;
-use rayon::prelude::*;
 
 pub use edit::{NodesChanged, SceneChanges, SceneEdit, node_at, path_of, pointer_of};
 pub use held::{HeldNode, HeldPlace, HeldValue, Unplaced};
@@ -58,15 +55,6 @@ struct DocHeld {
     /// The modules that edit took away, and the nodes that came with it.
     gone: Vec<NodeId>,
     come: Vec<NodeId>,
-    /// What tells what each module states from anything else it could, once sought.
-    told: OnceLock<Vec<blake3::Hash>>,
-}
-
-/// What a scene holds otherwise than another, whatever else the two hold in another order.
-pub struct ModulesChanged<'a> {
-    pub come: Vec<DocModule<'a>>,
-    /// Where the other holds the modules this one doesn't.
-    pub gone: HashSet<&'a str>,
 }
 
 /// What an edit did to the modules of a scene.
@@ -314,58 +302,6 @@ impl SceneDoc {
             id,
             pointer: self.pointer(id)?,
             module: self.module(id)?,
-        })
-    }
-
-    /// What this scene, read by `reader`, holds otherwise than `was`, read by `was_reader`: a module
-    /// that states anything else is one gone and one come.
-    pub fn changed_from<'a>(
-        &'a self,
-        reader: &FolderReader,
-        was: &'a SceneDoc,
-        was_reader: &FolderReader,
-    ) -> ModulesChanged<'a> {
-        if self.reads_as(was) {
-            return ModulesChanged {
-                come: Vec::new(),
-                gone: HashSet::new(),
-            };
-        }
-        let mut left: HashMap<blake3::Hash, Vec<NodeId>> = HashMap::new();
-        for ((id, _), told) in was.modules_by_id().zip(was.told(was_reader)) {
-            left.entry(*told).or_default().push(id);
-        }
-        let come = (self.modules_by_id().zip(self.told(reader)))
-            .filter(|(_, told)| left.get_mut(told).and_then(Vec::pop).is_none())
-            .filter_map(|((id, _), _)| self.doc_module(id))
-            .collect();
-        ModulesChanged {
-            come,
-            gone: (left.into_values().flatten())
-                .filter_map(|id| was.pointer(id))
-                .collect(),
-        }
-    }
-
-    fn told(&self, reader: &FolderReader) -> &[blake3::Hash] {
-        par::made_once(&self.held.told, || {
-            let modules: Vec<_> = self.modules_by_id().map(|(_, module)| module).collect();
-            modules
-                .par_chunks(64)
-                .flat_map_iter(|modules| {
-                    let tell = |module: &&AreaModule| {
-                        let mut hasher = blake3::Hasher::new();
-                        let told = serde_json::to_writer(&mut hasher, module);
-                        told.expect("a module of a scene read writes");
-                        hasher.finalize()
-                    };
-                    let told: Vec<_> = with_content(reader.scope().clone(), || {
-                        modules.iter().map(tell).collect()
-                    })
-                    .0;
-                    told
-                })
-                .collect()
         })
     }
 
