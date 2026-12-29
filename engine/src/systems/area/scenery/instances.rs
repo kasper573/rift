@@ -48,9 +48,9 @@ use crate::core::render::camera::Lens;
 use crate::core::render::video::{PropDetail, VideoPreferences, ViewDistance};
 use crate::core::render::world::cover::{self, Place};
 use crate::core::render::world::gpu::arena::{
-    BuildingNumbers, ColorVariety, DoorPart, DressedProp, Housed, InstanceArena, InstanceChange,
-    InstanceChanges, InstanceRecord, LeafHash, MadeModel, ModelKey, ModelSize, PartMaterial,
-    PreparedModel, PreparedPart, PropModels,
+    BuildingNumbers, ChunkPlaced, ColorVariety, DoorPart, DressedProp, Housed, InstanceArena,
+    InstanceChange, InstanceChanges, InstanceRecord, LeafHash, MadeModel, ModelKey, ModelSize,
+    PartMaterial, PreparedModel, PreparedPart, PropModels,
 };
 use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot, StandLook};
 use crate::core::render::world::gpu::clipmap::GroundClipmap;
@@ -1261,9 +1261,9 @@ fn stand_lots(
         let horizon = tree_reach(sight.horizon, largest, sight.lens).unwrap_or(sight.reach);
         (now, horizon.0)
     });
-    let taken_in = streaming
-        .sight
-        .map(|sight| Reaches::of(&streaming.instances.copies, sight));
+    let strewn = streaming.sight.map_or(0.0, |sight| {
+        strewn_within(&streaming.instances.copies, sight)
+    });
     let view = streaming
         .view
         .map(|view| (view, *world.resource::<RenderOrigin>()));
@@ -1358,9 +1358,10 @@ fn stand_lots(
                         (*horizon, split_over),
                     )
                 }),
-                Lot::Copies(..) => {
-                    taken_in.is_none_or(|reaches| reaches.copies_over(lot.bounds(ground)))
-                }
+                Lot::Copies(..) => now.as_ref().is_none_or(|(now, _)| {
+                    let heights = streaming.heights.at_hand();
+                    copies_over(now, heights, lot.bounds(ground), strewn)
+                }),
             };
         let mut finer_drawn = || match lot {
             Lot::Node(node) => over_shown
@@ -1595,7 +1596,7 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
     }
     let ground = streaming.area.size.bounds();
     let keep = plan.seen.reach.0 * KEEP_SHARE;
-    let largest = largest_extent(&streaming.instances);
+    let within = strewn_within(&streaming.instances.copies, plan.seen.sight) * KEEP_SHARE;
     let heights = streaming.heights.at_hand();
     let instances = &streaming.instances;
     let strewn: HashSet<SceneryChunk> = (instances.wanted.iter())
@@ -1613,8 +1614,9 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
         Lot::Node(_) => true,
         Lot::Copies(..) => {
             let bounds = lot.bounds(ground);
+            let (low, high) = super::held_heights(heights, bounds);
             distance_to(bounds, plan.seen.at()) <= keep
-                && shown(largest, heights, &plan.seen, bounds, KEEP_SHARE)
+                && plan.seen.over(bounds, low, high) <= within
         }
     };
     let gone: Vec<u64> = instances
@@ -1710,17 +1712,11 @@ fn wanted_lots(
             split_over,
         };
     }
-    let reaches = Reaches::of(
-        copies,
-        Sight {
-            reach: seen.reach,
-            ..seen.sight
-        },
-    );
+    let within = strewn_within(copies, seen.sight);
     let whole = seen.detail(whole_within(copies, lens).0);
     // Copies stand only as far as the view shows them, so the chunks gone over are as many
     // whatever the sight's reach.
-    let reach = reaches.copies;
+    let reach = seen.reach.0;
     let around = Rect::new(
         at - Offset::new(reach, reach),
         Size::new(2.0 * reach, 2.0 * reach),
@@ -1728,7 +1724,7 @@ fn wanted_lots(
     let mut strewn: Vec<(SceneryChunk, Lot)> = Vec::new();
     for chunk in SceneryChunk::within(ground, around) {
         let bounds = chunk.bounds(ground);
-        if !reaches.copies_over(bounds) || !shown(largest, heights, seen, bounds, 1.0) {
+        if !copies_over(seen, heights, bounds, within) {
             continue;
         }
         let (low, high) = super::held_heights(heights, bounds);
@@ -1775,22 +1771,6 @@ fn nearest_first(
     lots
 }
 
-/// Whether any eye of `seen` stands near enough to `bounds` on `heights` for a prop as large as
-/// `largest` to show a pixel there, its reach stretched `share` times: what lies farther stands
-/// for nothing. Where the area stands no prop, everything may show.
-fn shown(
-    largest: Option<Meters>,
-    heights: HeightReads<'_>,
-    seen: &Seen,
-    bounds: Rect<Meters>,
-    share: f64,
-) -> bool {
-    largest.is_none_or(|extent| {
-        let (low, high) = super::held_heights(heights, bounds);
-        seen.over(bounds, low, high) <= seen.lens().shown_within(extent).0 * share
-    })
-}
-
 /// How far off a sight the tree of its props reaches: to its `horizon` where it has one, else
 /// as far as its `lens` still draws the largest prop of the area, `largest` across. None where
 /// the area stands no prop.
@@ -1809,29 +1789,22 @@ fn largest_extent(instances: &Instances) -> Option<Meters> {
         .max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
-/// How far around an eye at `at` the copies are taken in: as far as the view shows their
-/// blades, within the reach.
-#[derive(Clone, Copy)]
-struct Reaches {
-    at: Pos<Meters>,
-    copies: f64,
+/// How far off an eye of `sight` any of `copies` still shows: as far as the view shows the largest
+/// of their pieces, and no farther than covers stand.
+fn strewn_within(copies: &CopyRows, sight: Sight) -> f64 {
+    copies
+        .strewn()
+        .map(|(_, piece)| sight.lens.shown_within(piece.largest()).0)
+        .fold(0.0, f64::max)
+        .min(sight.covered.0)
 }
 
-impl Reaches {
-    fn of(copies: &CopyRows, sight: Sight) -> Reaches {
-        let reach = sight.reach.0;
-        Reaches {
-            at: sight.at,
-            copies: copies
-                .strewn()
-                .map(|(_, piece)| sight.lens.shown_within(piece.largest()).0)
-                .fold(0.0, f64::max)
-                .min(reach),
-        }
-    }
-
-    fn copies_over(self, bounds: Rect<Meters>) -> bool {
-        distance_to(bounds, self.at) < self.copies
+/// Whether `seen` takes in copies strewn over `bounds`, shown `within` as far off its eyes: an eye
+/// far over the ground it looks at takes in none, however near the middle of its view they lie.
+fn copies_over(seen: &Seen, heights: HeightReads<'_>, bounds: Rect<Meters>, within: f64) -> bool {
+    distance_to(bounds, seen.at()) < seen.reach.0 && {
+        let (low, high) = super::held_heights(heights, bounds);
+        seen.over(bounds, low, high) <= within
     }
 }
 
@@ -2608,7 +2581,12 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         }
         let instances = &mut streaming.instances;
         let anchor = lot.bounds(streaming.area.size.bounds()).origin;
-        let shown = matches!(lot, Lot::Copies(..));
+        let strewn = matches!(lot, Lot::Copies(..));
+        let stands = ChunkPlaced {
+            anchor,
+            shown: strewn,
+            strewn,
+        };
         let leaves = instances.made.doors.leaves_of(&expanded);
         let mut drawn = Cow::Borrowed(&expanded.records);
         for leaf in &leaves {
@@ -2620,7 +2598,7 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         }
         let placed = instances
             .arena
-            .insert(key, &drawn, |prop| models_of[&prop], (anchor, shown))
+            .insert(key, &drawn, |prop| models_of[&prop], stands)
             .expect("the arena had room for the lot before anything else changed in it");
         if instances.retouched.remove(&key) {
             instances.stale.insert(key);
@@ -2646,7 +2624,7 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                     .standing
                     .contains_key(&replaced)
                     .then_some(replaced),
-                shown,
+                shown: strewn,
             },
         );
         if let Some(stood) = stood {

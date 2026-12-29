@@ -65,7 +65,7 @@ use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::cover::CoverMaterial;
 use crate::core::render::world::lids::{CardShape, GroundLids, UprightCard};
-use crate::core::render::world::lod::GRAIN_PIXELS;
+use crate::core::render::world::lod::{GRAIN_PIXELS, cover_band};
 use crate::core::units::{GROUND_ORIGIN, Meters};
 use crate::core::work::OffFrame;
 
@@ -546,8 +546,16 @@ pub enum GrassChange {
         piece: GrassPieceKey,
         cell: GrassCell,
     },
-    Thinned(f32),
+    Thinned(GrassThinning),
     Dropped,
+}
+
+/// How thickly the player has a terrain's grass stand, and how far off the eye it has thinned out
+/// to nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrassThinning {
+    pub density: f32,
+    pub covered: Meters,
 }
 
 /// The changes the terrains made to their grass since the render world last took them, each by
@@ -588,29 +596,16 @@ pub struct GrassArenas(pub HashMap<Entity, GpuGrass>);
 
 /// A terrain's grass on the GPU: its pieces, each one's slab of blades, the cells whose blades the
 /// slabs hold, the cells waiting for the kernel, and how thickly blades stand.
+#[derive(Default)]
 pub struct GpuGrass {
     pieces: Arc<GrassPieces>,
     slabs: BTreeMap<GrassPieceKey, Slab>,
     cells: HashMap<(GrassPieceKey, GrassCell), GpuGrassCell>,
     growing: Vec<Growing>,
-    density: f32,
+    thinning: Option<GrassThinning>,
     /// The places among the anchors no cell holds, and how many places there are.
     free_anchors: Vec<u32>,
     anchors: u32,
-}
-
-impl Default for GpuGrass {
-    fn default() -> GpuGrass {
-        GpuGrass {
-            pieces: Arc::default(),
-            slabs: BTreeMap::new(),
-            cells: HashMap::default(),
-            growing: Vec::new(),
-            density: 1.0,
-            free_anchors: Vec::new(),
-            anchors: 0,
-        }
-    }
 }
 
 /// Where a cell's blades lie in its piece's slab, the box they stand in from its corner, and its
@@ -728,7 +723,7 @@ fn extract_grass(mut main: ResMut<MainWorld>, mut arenas: ResMut<GrassArenas>) {
                     grass.free_anchors.push(held.anchor);
                 }
             }
-            GrassChange::Thinned(density) => grass.density = density,
+            GrassChange::Thinned(thinning) => grass.thinning = Some(thinning),
             GrassChange::Dropped => {}
         }
     }
@@ -1062,6 +1057,8 @@ struct BladeLook {
     density: f32,
     grain_pixels: f32,
     grain_growth: f32,
+    covered_start: f32,
+    covered: f32,
 }
 
 /// A terrain's pieces as they are bound to draw, each once its slab and its cover's material are
@@ -1133,6 +1130,7 @@ fn bind_grass(
         );
         let anchors = bindings.anchors.insert(anchors).buffer();
         (bindings.pieces).retain(|piece, _| grass.pieces.contains_key(piece));
+        let (covered_start, covered) = cover_band(grass.thinning.map(|thinning| thinning.covered));
         for (key, piece) in grass.pieces.iter() {
             let binding = bindings.pieces.entry(*key).or_default();
             let look = BladeLook {
@@ -1141,9 +1139,11 @@ fn bind_grass(
                 width: piece.shape.width,
                 height: piece.shape.height,
                 piece: piece.piece,
-                density: grass.density,
+                density: grass.thinning.map_or(1.0, |thinning| thinning.density),
                 grain_pixels: GRAIN_PIXELS,
                 grain_growth: GRAIN_GROWTH,
+                covered_start,
+                covered,
             };
             kept::hold_uniform(&mut binding.look, look, &device, &queue);
             binding.bound = None;

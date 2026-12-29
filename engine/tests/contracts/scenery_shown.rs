@@ -552,6 +552,7 @@ const WORKED_OUT: &[&str] = &[
     "InheritedVisibility",
     "PreviousGlobalTransform",
     "PreviousViewData",
+    "CoverReach",
     "ShadowReach",
     "TemporalJitter",
     "TransformTreeChanged",

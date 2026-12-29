@@ -87,6 +87,10 @@ struct CullView {
     subject_girth: f32,
     // How far the lamp whose shadows the view is of shines, in metres: 0 for every other view.
     range: f32,
+    // From where what is strewn over the ground thins out, and where nothing of it is left, off
+    // the eye the props are crowded from: 0 and 0 for as far as it stands.
+    covered_start: f32,
+    covered: f32,
 }
 
 
@@ -159,7 +163,7 @@ struct Commands {
 @group(0) @binding(0) var<uniform> view: CullView;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
 // The chunks the view may see: each one's first instance among `instances`, how many it has,
-// and last how many instances the chunks before it hold, so every thread finds its instance.
+// whether they are strewn over the ground, and last how many instances the chunks before it hold, so every thread finds its instance.
 @group(0) @binding(2) var<storage, read> chunks: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read> props: array<Prop>;
 @group(0) @binding(4) var<storage, read> parts: array<Part>;
@@ -204,13 +208,13 @@ fn nth_of(group: vec3<u32>, thread: u32) -> u32 {
 fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) thread: u32) {
     let chunk = chunk_of(nth_of(group, thread));
     if chunk.y > 0u {
-        count_instance(chunk.x);
+        count_instance(chunk.x, chunk.z != 0u);
     }
 }
 
 // The chunk holding the `nth` instance of all the chunks hold: the instance's place among
-// `instances`, and 1 while there is one.
-fn chunk_of(nth: u32) -> vec2<u32> {
+// `instances`, 1 while there is one, and whether it is strewn over the ground.
+fn chunk_of(nth: u32) -> vec3<u32> {
     var low = 0u;
     var high = view.chunks_seen;
     while high - low > 1u {
@@ -223,7 +227,7 @@ fn chunk_of(nth: u32) -> vec2<u32> {
     }
     let chunk = chunks[low];
     let at = nth - chunk.w;
-    return vec2<u32>(chunk.x + at, u32(at < chunk.y));
+    return vec3<u32>(chunk.x + at, u32(at < chunk.y), chunk.z);
 }
 
 var<workgroup> stripes: array<u32, 256>;
@@ -262,7 +266,7 @@ fn place(@builtin(local_invocation_index) thread: u32) {
 fn list(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) thread: u32) {
     let chunk = chunk_of(nth_of(group, thread));
     if chunk.y > 0u {
-        list_instance(chunk.x);
+        list_instance(chunk.x, chunk.z != 0u);
     }
 }
 
@@ -389,9 +393,9 @@ struct Sighted {
     missing: bool,
 }
 
-fn count_instance(index: u32) {
+fn count_instance(index: u32, strewn: bool) {
     let instance = instance_at(index);
-    let sighted = sight(index, instance);
+    let sighted = sight(index, instance, strewn);
     if !sighted.seen {
         return;
     }
@@ -414,9 +418,9 @@ fn count_instance(index: u32) {
     }
 }
 
-fn list_instance(index: u32) {
+fn list_instance(index: u32, strewn: bool) {
     let instance = instance_at(index);
-    let sighted = sight(index, instance);
+    let sighted = sight(index, instance, strewn);
     if view.lift_step > 0.0 && sighted.seen {
         shown[index] = sighted.shown;
     }
@@ -471,7 +475,7 @@ fn instance_at(index: u32) -> Instance {
     return instance;
 }
 
-fn sight(index: u32, instance: Instance) -> Sighted {
+fn sight(index: u32, instance: Instance, strewn: bool) -> Sighted {
     var sighted: Sighted;
     sighted.seen = false;
     if instance.prop >= arrayLength(&props) {
@@ -493,7 +497,12 @@ fn sight(index: u32, instance: Instance) -> Sighted {
     if !in_frustum(center, prop.radius * instance.scale) {
         return sighted;
     }
-    if view.horizon > 0.0 && past_horizon(center, instance.seed) {
+    if view.horizon > 0.0
+        && thinned_out(distance(center, view.eye), view.horizon_start, view.horizon, instance.seed) {
+        return sighted;
+    }
+    if strewn && view.covered > 0.0
+        && thinned_out(distance(center, view.crowded_from), view.covered_start, view.covered, instance.seed) {
         return sighted;
     }
     let off = distance(center, view.eye);
@@ -793,14 +802,13 @@ fn coarsest_within(part: Part, allowed: f32) -> u32 {
     return chosen;
 }
 
-// Whether an instance standing at `center` is left out for lying toward the view's horizon: all
-// of them past it, and a share of them growing from none to all over the band before it, by
-// their seeds, so the far field thins out instead of ending on a line. Those drawing the highest
+// Whether an instance `off` metres from the eye is left out for lying toward where its kind ends:
+// all of them past `end`, and a share of them growing from none to all from `start` to it, by
+// their seeds, so they thin out instead of ending on a line. Those drawing the highest
 // shares go first: the ones a view thins away soonest for their size too, which of a stand are
 // its smallest.
-fn past_horizon(center: vec3<f32>, seed: u32) -> bool {
-    let off = distance(center, view.eye);
-    let thinned = clamp((off - view.horizon_start) / (view.horizon - view.horizon_start), 0.0, 1.0);
+fn thinned_out(off: f32, start: f32, end: f32, seed: u32) -> bool {
+    let thinned = clamp((off - start) / (end - start), 0.0, 1.0);
     return seed_share(seed) >= 1.0 - thinned;
 }
 

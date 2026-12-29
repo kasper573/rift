@@ -2295,6 +2295,7 @@ fn sight(eye: DVec3, at: Pos<Meters>) -> Sight {
     Sight {
         at,
         reach: Meters(f64::from(FIELD)),
+        covered: Meters(1.0e6),
         horizon: None,
         lens: Lens::new(SIDE as f32, FOV),
         eyes: Eyes::standing(eye, at, Meters(0.0)),

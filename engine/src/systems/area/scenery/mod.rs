@@ -94,7 +94,7 @@ use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::air::FlatAir;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
 use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudCover, CloudDrift, CloudSheet};
-use crate::core::render::world::gpu::arena::{BuildingNumbers, PropArena, PropModels};
+use crate::core::render::world::gpu::arena::{BuildingNumbers, CoverReach, PropArena, PropModels};
 use crate::core::render::world::gpu::clearing::{self, Clearing};
 use crate::core::render::world::gpu::clipmap::{
     ClipmapLayout, GroundClipmap, KnownAs, WINDOW_SAMPLES,
@@ -425,6 +425,10 @@ pub fn view_from(world: &mut World, scenery: Scenery, sight: Sight) {
         streaming.seen = true;
         if !moved {
             return;
+        }
+        let covered = CoverReach(sight.covered);
+        if world.get::<CoverReach>(scenery.root) != Some(&covered) {
+            world.entity_mut(scenery.root).insert(covered);
         }
         follow_sight(world, streaming);
     });

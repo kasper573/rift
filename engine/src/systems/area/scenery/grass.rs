@@ -18,7 +18,7 @@ use crate::core::math::{Rect, Size};
 use crate::core::render::video::{GrassQuality, VideoPreferences};
 use crate::core::render::world::gpu::grass::{
     GRASS_CELL_PIXELS, GrassArena, GrassCell, GrassChange, GrassChanges, GrassGround,
-    GrassPieceKey, GrassPieces, SownCell,
+    GrassPieceKey, GrassPieces, GrassThinning, SownCell,
 };
 use crate::core::render::world::gpu::upload;
 use crate::core::units::Meters;
@@ -38,7 +38,7 @@ pub(super) struct Grass {
     stale: HashSet<(GrassPieceKey, GrassCell)>,
     /// The pieces that came to a ground standing without them, until all they grow over it has.
     came: HashSet<GrassPieceKey>,
-    density: Option<f32>,
+    thinning: Option<GrassThinning>,
 }
 
 impl Grass {
@@ -59,7 +59,7 @@ impl Grass {
             sown: HashMap::default(),
             stale: HashSet::default(),
             came: HashSet::default(),
-            density: None,
+            thinning: None,
         }
     }
 
@@ -157,9 +157,13 @@ pub(super) fn grow(world: &mut World, streaming: &mut Streaming, seen: &Seen) ->
         .map_or(GrassQuality::default(), |video| video.grass);
     let terrain = streaming.terrain;
     let mut changes = Vec::new();
-    if streaming.grass.density != Some(quality.density()) {
-        streaming.grass.density = Some(quality.density());
-        changes.push(GrassChange::Thinned(quality.density()));
+    let thinning = GrassThinning {
+        density: quality.density(),
+        covered: seen.sight.covered,
+    };
+    if streaming.grass.thinning != Some(thinning) {
+        streaming.grass.thinning = Some(thinning);
+        changes.push(GrassChange::Thinned(thinning));
     }
     let Wanted { wanted, mut kept } = wanted_cells(streaming, seen, quality);
     let grass = &mut streaming.grass;
@@ -256,7 +260,8 @@ fn wanted_cells(streaming: &Streaming, seen: &Seen, quality: GrassQuality) -> Wa
         .filter(|(key, _)| !streaming.grass.past.contains(*key))
         .map(|(key, piece)| {
             let shown = lens.shown_within(piece.extent());
-            (*key, Meters(shown.0 * f64::from(quality.range())))
+            let within = shown.0 * f64::from(quality.range());
+            (*key, Meters(within.min(seen.sight.covered.0)))
         })
         .collect();
     let farthest = (ranges.iter()).fold(0.0f64, |farthest, (_, range)| farthest.max(range.0));

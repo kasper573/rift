@@ -678,6 +678,7 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
         Sight {
             at: EYE,
             reach: Meters(REACH),
+            covered: Meters(1.0e6),
             horizon: None,
             lens,
             eyes: Eyes::standing(bevy::math::DVec3::new(EYE.x, 2.0, EYE.y), EYE, Meters(0.0)),
@@ -745,6 +746,7 @@ fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
         Sight {
             at,
             reach: Meters(48.0),
+            covered: Meters(1.0e6),
             horizon: None,
             lens,
             eyes: Eyes::standing(bevy::math::DVec3::new(at.x, 2.0, at.y), at, Meters(0.0)),
@@ -890,6 +892,7 @@ fn the_far_field_out_of_a_view_stands_ahead_of_it() {
     let sight = Sight {
         at,
         reach: Meters(48.0),
+        covered: Meters(1.0e6),
         horizon: None,
         lens: Lens::new(720.0, Degrees(60.0)),
         eyes: Eyes::standing(bevy::math::DVec3::new(at.x, 2.0, at.y), at, Meters(0.0)),
@@ -1296,6 +1299,7 @@ fn overhead(at: Pos<Meters>, reach: Meters, height: f32) -> Sight {
     Sight {
         at,
         reach,
+        covered: Meters(1.0e6),
         horizon: None,
         lens: Lens::new(720.0, Degrees(0.1)),
         eyes: Eyes::standing(

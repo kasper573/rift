@@ -68,7 +68,8 @@ use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::{
-    CROWD_LEAST, CROWD_STEPS, DRAWN_STRAY_PIXELS, GRAIN_PIXELS, SPLIT_SHARE, horizon_band,
+    CROWD_LEAST, CROWD_STEPS, DRAWN_STRAY_PIXELS, GRAIN_PIXELS, SPLIT_SHARE, cover_band,
+    horizon_band,
 };
 use crate::core::units::Meters;
 use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
@@ -191,6 +192,8 @@ pub struct CullView {
     clears: u32,
     subject_girth: f32,
     range: f32,
+    covered_start: f32,
+    covered: f32,
 }
 
 impl CullView {
@@ -240,6 +243,8 @@ impl CullView {
             clears: 0,
             subject_girth: 0.0,
             range: 0.0,
+            covered_start: 0.0,
+            covered: 0.0,
         }
     }
 
@@ -271,6 +276,17 @@ impl CullView {
             crowded_from: from,
             crowd_most: most as f32,
             split_share: SPLIT_SHARE as f32,
+            ..self
+        }
+    }
+
+    /// The view with what is strewn over the ground thinning out to nothing `covered` off the eye
+    /// its props are crowded from.
+    pub fn covered(self, covered: Option<Meters>) -> CullView {
+        let (covered_start, covered) = cover_band(covered);
+        CullView {
+            covered_start,
+            covered,
             ..self
         }
     }
@@ -1535,7 +1551,10 @@ pub fn seen_chunks(
         }
         if any {
             let first = (chunk.offset / InstanceRecord::BYTES) as u32;
-            seen.push((key, UVec4::new(first, chunk.instances, 0, 0)));
+            seen.push((
+                key,
+                UVec4::new(first, chunk.instances, u32::from(contents.strewn), 0),
+            ));
         }
     }
     seen.sort_by_key(|(key, _)| *key);
@@ -1788,14 +1807,15 @@ pub(super) fn prepare_culls(
                     let culled = match cast {
                         ShadowLight::Sun {
                             seen: Some(seen), ..
-                        } => culled.crowded(seen.eye, most),
+                        } => culled.crowded(seen.eye, most).covered(drawn.covered),
                         _ => culled,
                     };
                     (culled, frustum)
                 }
                 None => {
                     let culled = CullView::of(view, frustum)
-                        .crowded(view.world_from_view.translation(), most);
+                        .crowded(view.world_from_view.translation(), most)
+                        .covered(drawn.covered);
                     (culled, *frustum)
                 }
             };

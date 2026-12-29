@@ -245,6 +245,7 @@ fn follow_view(world: &mut World) {
     let sight = Sight {
         at,
         reach: view_reach(rig.framing(), video),
+        covered: covers_reach(rig.framing(), video),
         horizon: video.view_distance.horizon(),
         lens,
         eyes: Eyes::orbiting(rig.framing(), lift),
@@ -275,6 +276,12 @@ const VIEW_SPARE: f32 = 1.25;
 /// player's view distance takes in.
 pub fn view_reach(framing: &CameraFraming, video: &VideoPreferences) -> Meters {
     Meters(framing.zooms.wide.0 * 4.0 * f64::from(video.view_distance.share()))
+}
+
+/// How far off the camera the covers have thinned out to nothing: before the edge of the ground
+/// they stand on comes in view, even from as near the character as the camera comes.
+pub fn covers_reach(framing: &CameraFraming, video: &VideoPreferences) -> Meters {
+    Meters(view_reach(framing, video).0 + framing.zooms.close.0)
 }
 
 /// Turns the shown area's sun with the hour as it moves, its clouds with the wind, and lets its

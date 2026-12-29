@@ -53,7 +53,7 @@ use engine::systems::GameSettings;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::skeleton::ClipName;
 use engine::systems::area::rain::{RainField, Shelter};
-use engine::systems::area::render::view_reach;
+use engine::systems::area::render::{covers_reach, view_reach};
 use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
 use engine::systems::area::sky::{self, Sky};
 use engine::systems::area::{self, Area, AreaDef, AreaId, Kept, Pictured, Weather, rain};
@@ -881,6 +881,7 @@ fn see(
         Sight {
             at,
             reach,
+            covered: covers_reach(&framing, video),
             horizon: video.view_distance.horizon(),
             lens: camera::Lens::new(shot.height as f32, framed.fov),
             eyes: Eyes::standing(

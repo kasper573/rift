@@ -78,12 +78,17 @@ pub struct PropArena {
     pub numbers: Arc<BuildingNumbers>,
 }
 
+/// How far off a view's eye what is strewn over a scenery's ground has thinned out to nothing.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct CoverReach(pub Meters);
+
 /// A scenery's arena as the render world draws it: on the layers the scenery shows on, over
-/// ground no lower than `floor`.
+/// ground no lower than `floor`, its covers as far off the eye as they are `covered`.
 #[derive(Component, Clone, Debug)]
 pub struct ExtractedPropArena {
     pub layers: RenderLayers,
     pub floor: Meters,
+    pub covered: Option<Meters>,
     pub numbers: Arc<BuildingNumbers>,
 }
 
@@ -94,6 +99,7 @@ impl SyncComponent<RenderApp> for PropArena {
 impl ExtractComponent<RenderApp> for PropArena {
     type QueryData = (
         &'static PropArena,
+        Option<&'static CoverReach>,
         Option<&'static RenderLayers>,
         &'static InheritedVisibility,
     );
@@ -101,11 +107,12 @@ impl ExtractComponent<RenderApp> for PropArena {
     type Out = ExtractedPropArena;
 
     fn extract_component(
-        (arena, layers, visible): QueryItem<'_, '_, Self::QueryData>,
+        (arena, covered, layers, visible): QueryItem<'_, '_, Self::QueryData>,
     ) -> Option<ExtractedPropArena> {
         visible.get().then(|| ExtractedPropArena {
             layers: layers.cloned().unwrap_or_default(),
             floor: arena.floor,
+            covered: covered.map(|covered| covered.0),
             numbers: arena.numbers.clone(),
         })
     }
@@ -695,6 +702,15 @@ pub struct ColorVariety {
     pub hue: Degrees,
 }
 
+/// How a chunk's instances are placed: told from `anchor`, drawn from now on if `shown` and held
+/// unseen otherwise, and whether they are `strewn` over the ground as a cover.
+#[derive(Clone, Copy, Debug)]
+pub struct ChunkPlaced {
+    pub anchor: Pos<Meters>,
+    pub shown: bool,
+    pub strewn: bool,
+}
+
 /// What a chunk's instances are, as culling reads them: the box their places fill from its
 /// anchor, the largest scale among them, and each prop among them.
 #[derive(Clone, Debug, PartialEq)]
@@ -705,6 +721,8 @@ pub struct ChunkContents {
     pub props: Vec<PropInChunk>,
     /// The corner of the ground the chunk's instances are told from.
     pub anchor: Pos<Meters>,
+    /// Whether they are strewn over the ground as a cover, which thins out as it lies farther off.
+    pub strewn: bool,
 }
 
 /// A prop among a chunk's instances: its model, how many instances it has there, the box their
@@ -724,7 +742,7 @@ impl ChunkContents {
     pub fn of(
         records: &[InstanceRecord],
         model_of: impl Fn(u32) -> ModelKey,
-        anchor: Pos<Meters>,
+        (anchor, strewn): (Pos<Meters>, bool),
     ) -> ChunkContents {
         let mut props: Vec<PropInChunk> = Vec::new();
         let mut place_of: HashMap<u32, usize> = HashMap::new();
@@ -759,6 +777,7 @@ impl ChunkContents {
             largest_scale,
             props,
             anchor,
+            strewn,
         }
     }
 
@@ -823,8 +842,7 @@ impl InstanceArena {
         self.room
     }
 
-    /// Places `records`, told from `anchor`, as `chunk`'s instances, drawn from now on if `shown`
-    /// and held unseen otherwise, in place of those it held, each prop's model by `model_of`:
+    /// Places `records` as `chunk`'s instances, where and how `placed` says, in place of those it held, each prop's model by `model_of`:
     /// the change that writes them, none when there are none to write. Where the arena has no
     /// room for them beside what else it holds, nothing changes.
     pub fn insert(
@@ -832,7 +850,7 @@ impl InstanceArena {
         chunk: u64,
         records: &[InstanceRecord],
         model_of: impl Fn(u32) -> ModelKey,
-        (anchor, shown): (Pos<Meters>, bool),
+        placed: ChunkPlaced,
     ) -> Result<Option<InstanceChange>, NoRoom> {
         if records.is_empty() {
             let removed = self.remove(chunk);
@@ -855,8 +873,12 @@ impl InstanceArena {
             bytes: bytemuck::cast_slice(&laid).into(),
             instances: records.len() as u32,
             capacity: u64::from(self.room) * InstanceRecord::BYTES,
-            contents: Arc::new(ChunkContents::of(records, model_of, anchor)),
-            shown,
+            contents: Arc::new(ChunkContents::of(
+                records,
+                model_of,
+                (placed.anchor, placed.strewn),
+            )),
+            shown: placed.shown,
         }))
     }
 

@@ -26,6 +26,10 @@ struct BladeLook {
     density: f32,
     grain_pixels: f32,
     grain_growth: f32,
+    // From where the blades thin out, and where none is left, off the eye: 0 and 0 for as far as
+    // they stand.
+    covered_start: f32,
+    covered: f32,
 }
 
 @group(2) @binding(100) var<storage, read> blades: array<Blade>;
@@ -62,6 +66,10 @@ fn blade_point(vertex: u32) -> BladePoint {
         let grown = min(look.grain_pixels / max(across_pixels, 1e-6), look.grain_growth);
         kept /= grown * grown;
         size *= grown;
+    }
+    if look.covered > 0.0 {
+        let off = distance(blade.root, view.world_position);
+        kept *= 1.0 - clamp((off - look.covered_start) / (look.covered - look.covered_start), 0.0, 1.0);
     }
     let across = vec3<f32>(cos(blade.yaw), 0.0, -sin(blade.yaw)) * (look.width * 0.5 * size);
     var point: BladePoint;

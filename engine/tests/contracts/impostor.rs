@@ -447,6 +447,7 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
             at: middle,
             reach: Meters(FIELD),
             horizon: None,
+            covered: Meters(1.0e6),
             lens: Lens::new(SIDE as f32, FOV),
             eyes: Eyes::standing(ORIGIN.world_space(eye), middle, Meters(0.0)),
         },

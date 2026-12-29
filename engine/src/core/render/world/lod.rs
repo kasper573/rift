@@ -63,6 +63,19 @@ fn fewest_spanned() -> f64 {
 /// seeds in the kernel and by the canopy over the ground.
 const HORIZON_BAND: f32 = 0.2;
 
+/// The share of how far off the eye covers stand over which they thin out to nothing, by their
+/// seeds: wide enough that a view drawing back sees them go a few at a time.
+const COVER_BAND: f32 = 0.25;
+
+/// Where covers begin to thin out toward `covered` off the eye, and `covered`, in metres: 0 and 0
+/// for as far as they stand.
+pub fn cover_band(covered: Option<Meters>) -> (f32, f32) {
+    covered.map_or((0.0, 0.0), |covered| {
+        let end = covered.0 as f32;
+        (end * (1.0 - COVER_BAND), end)
+    })
+}
+
 /// Where the far field begins to thin toward a horizon `horizon` off the eye, and the horizon,
 /// in metres: 0 and 0 for none.
 pub fn horizon_band(horizon: Option<Meters>) -> (f32, f32) {

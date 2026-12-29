@@ -10,8 +10,9 @@ use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
 use engine::core::math::{Pos, Rng};
 use engine::core::render::world::gpu::arena::{
-    Housed, INDEX_BYTES, InstanceArena, InstanceChange, InstanceRecord, ModelKey, ModelSlabs,
-    ModelVertex, NoRoom, PartMaterial, PartRanges, PreparedLevel, PreparedModel, PreparedPart,
+    ChunkPlaced, Housed, INDEX_BYTES, InstanceArena, InstanceChange, InstanceRecord, ModelKey,
+    ModelSlabs, ModelVertex, NoRoom, PartMaterial, PartRanges, PreparedLevel, PreparedModel,
+    PreparedPart,
 };
 use engine::core::render::world::gpu::residency::{Admitted, Residency};
 use engine::core::render::world::gpu::slab::{SlabBlock, SlabSpace};
@@ -86,7 +87,16 @@ fn a_prop_arena_holds_its_lots_in_its_room_and_a_lot_without_room_waits_for_room
         });
         let chunk = replaced.unwrap_or(chunk + FRESH_KEYS);
         let records = lot(rng.rand_range(1..2000));
-        match arena.insert(chunk, &records, prop_model, (Pos::new(0.0, 0.0), true)) {
+        match arena.insert(
+            chunk,
+            &records,
+            prop_model,
+            ChunkPlaced {
+                anchor: Pos::new(0.0, 0.0),
+                shown: true,
+                strewn: false,
+            },
+        ) {
             Ok(Some(InstanceChange::Placed {
                 offset,
                 instances,
@@ -135,7 +145,16 @@ fn a_prop_arena_holds_its_lots_in_its_room_and_a_lot_without_room_waits_for_room
                 }
                 assert!(
                     arena
-                        .insert(chunk, &records, prop_model, (Pos::new(0.0, 0.0), true))
+                        .insert(
+                            chunk,
+                            &records,
+                            prop_model,
+                            ChunkPlaced {
+                                anchor: Pos::new(0.0, 0.0),
+                                shown: true,
+                                strewn: false
+                            }
+                        )
                         .is_ok(),
                     "the lot stands once lots let go make room"
                 );

@@ -18,8 +18,8 @@ use engine::core::ground::GroundSize;
 use engine::core::math::{Pos, Rng};
 use engine::core::render::camera::Lens;
 use engine::core::render::world::gpu::arena::{
-    ColorVariety, GpuChunk, Housed, InstanceArena, InstanceChange, InstanceRecord, LevelRange,
-    ModelKey, ModelSize, PartMaterial, PartRanges, PlacedModel, PropInChunk,
+    ChunkPlaced, ColorVariety, GpuChunk, Housed, InstanceArena, InstanceChange, InstanceRecord,
+    LevelRange, ModelKey, ModelSize, PartMaterial, PartRanges, PlacedModel, PropInChunk,
 };
 use engine::core::render::world::gpu::clearing::{self, BodySpan};
 use engine::core::render::world::gpu::cull::{
@@ -84,7 +84,16 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
             placed.push(around_the_eye(&models));
         }
         let change = arena
-            .insert(u64::from(chunk), &placed, model_id, (ORIGIN, true))
+            .insert(
+                u64::from(chunk),
+                &placed,
+                model_id,
+                ChunkPlaced {
+                    anchor: ORIGIN,
+                    shown: true,
+                    strewn: false,
+                },
+            )
             .expect("room for the chunk");
         if let Some(InstanceChange::Placed {
             anchor,
@@ -341,7 +350,16 @@ fn culled_of(
         contents,
         ..
     }) = arena
-        .insert(0, records, model_id, (ORIGIN, true))
+        .insert(
+            0,
+            records,
+            model_id,
+            ChunkPlaced {
+                anchor: ORIGIN,
+                shown: true,
+                strewn: false,
+            },
+        )
         .expect("room for the props")
     else {
         panic!("the props placed");
@@ -1072,7 +1090,16 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
             contents,
             ..
         }) = arena
-            .insert(chunk, records, model_id, (cornered(), shown))
+            .insert(
+                chunk,
+                records,
+                model_id,
+                ChunkPlaced {
+                    anchor: cornered(),
+                    shown,
+                    strewn: false,
+                },
+            )
             .expect("room for the chunk")
         else {
             panic!("the chunk {chunk} placed");
@@ -1543,7 +1570,16 @@ impl<'a> Casters<'a> {
             contents,
             ..
         }) = arena
-            .insert(0, &casters, model_id, (ORIGIN, true))
+            .insert(
+                0,
+                &casters,
+                model_id,
+                ChunkPlaced {
+                    anchor: ORIGIN,
+                    shown: true,
+                    strewn: false,
+                },
+            )
             .expect("room for the casters")
         else {
             panic!("the casters placed");
@@ -1729,7 +1765,16 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
         contents,
         ..
     }) = arena
-        .insert(0, &records, model_id, (ORIGIN, true))
+        .insert(
+            0,
+            &records,
+            model_id,
+            ChunkPlaced {
+                anchor: ORIGIN,
+                shown: true,
+                strewn: false,
+            },
+        )
         .expect("room for the chunk")
     else {
         panic!("the chunk placed");
