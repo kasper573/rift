@@ -26,7 +26,7 @@ fn used() -> Value {
 }
 
 #[test]
-fn a_category_picked_for_an_item_changes_nothing_else_and_leads_to_what_it_brings() {
+fn a_category_picked_for_an_item_changes_nothing_else_and_its_own_begin_as_it_has_them() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
         .stance("guard", "main_hand")
@@ -49,11 +49,6 @@ fn a_category_picked_for_an_item_changes_nothing_else_and_leads_to_what_it_bring
     after["category"] = before["category"].clone();
     assert_eq!(after, before);
     assert_eq!(places(&page), stood, "no field moves");
-    assert!(
-        page.drawn.any(|text| text.starts_with("Held in a hand")),
-        "{:?}",
-        page.drawn
-    );
 
     page.add(&mut editor, "Stance");
     let own = page.file(&mut editor)["stance"].clone();

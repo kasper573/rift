@@ -17,11 +17,11 @@ use serde::de::value::{Error as NameError, StrDeserializer};
 use serde_json::{Map, Value};
 use strum::VariantArray;
 use ui::egui::{self, Key, Rect, Sense, Ui, Vec2};
+use ui::field::{Beside, FieldRoom, FieldShown};
 use ui::{chip, controls, face, field, glyph, theme};
 
-use super::own_row::OwnRow;
 use crate::app::Editor;
-use crate::forms::{FieldOf, FormChange, FormCx};
+use crate::forms::{self, FieldOf, FormChange, FormCx, Standing};
 use crate::row_form::settings;
 use crate::schema;
 
@@ -158,9 +158,17 @@ fn table(
                 words,
                 shared: &shared,
             };
-            ui.indent(("keys of", &pointer), |ui| {
+            let place = Rect::from_min_max(
+                egui::pos2(row.rect.left() + NAMES + 14.0, row.rect.top()),
+                egui::pos2(row.rect.right(), f32::INFINITY),
+            );
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            let within = egui::UiBuilder::new().max_rect(place).layout(layout);
+            let shown = ui.scope_builder(within, |ui| {
+                ui.spacing_mut().interact_size.y = ROW;
                 changed |= opened.show(ui, cx, view, &mut held);
             });
+            ui.advance_cursor_after_rect(row.rect.union(shown.response.rect));
         }
     }
     if changed.is_some() {
@@ -203,7 +211,11 @@ fn line(ui: &mut Ui, name: &str, said: &str, open: bool, wrong: bool) -> egui::R
     let named = Rect::from_min_size(rect.min + Vec2::new(8.0, 0.0), Vec2::new(NAMES, ROW));
     for (within, text, color) in [
         (named, name, theme::TEXT),
-        (keys, said, if wrong { theme::BLOCKED } else { theme::TEXT }),
+        (
+            keys,
+            if open { "" } else { said },
+            if wrong { theme::BLOCKED } else { theme::TEXT },
+        ),
     ] {
         let words = egui::WidgetText::from(egui::RichText::new(text).color(color));
         let label = egui::Label::new(words).truncate().selectable(false);
@@ -234,44 +246,56 @@ impl Opened<'_> {
     ) -> FormChange {
         let word: &'static str = self.action.into();
         let pointer = self.action.pointer();
-        let reader = cx.project.reader();
-        let under = cx.laid.clone();
-        let back = under.as_ref().and_then(|laid| {
-            let (beneath, whose) = laid.beneath(&pointer)?;
-            let one = Value::Object(Map::from_iter([(word.to_owned(), beneath.clone())]));
-            let was: Controls = reader.from_json(&one).ok()?;
-            let was = read(self.words, was.bindings(self.action));
-            Some(format!("{was}, from {whose}"))
-        });
         let list_of = schema::property(cx.root, &field!(GameSettings, controls)[1..]);
-        let schema = schema::property(schema::resolve(cx.root, list_of), word);
-        let row = OwnRow {
-            label: self.name,
-            about: None,
-            field: FieldOf {
-                name: word,
-                schema,
-                required: true,
-            },
-            path: &pointer,
-            width: None,
-            back: back.as_deref(),
+        let field = FieldOf {
+            name: word,
+            schema: schema::property(schema::resolve(cx.root, list_of), word),
+            required: true,
         };
-        row.show(ui, cx, held, |ui, _, value| {
-            let mut bindings = self.bindings.to_vec();
-            if !self.keys(ui, view, &mut bindings) {
-                return FormChange::default();
-            }
-            let mut bound = Controls::default();
-            bound.bind(self.action, bindings);
-            match reader.to_json(&bound) {
-                Ok(json) => {
-                    *value = json.get(word).cloned().unwrap_or_default();
-                    FormChange::at(&pointer)
+        let mut stands = forms::standing(cx, field, held.get(word), &pointer);
+        if let (Standing::Changed { back }, Some(said)) = (&mut stands, self.beneath(cx)) {
+            *back = said;
+        }
+        let refused = forms::refused_at(cx, &stands, &pointer);
+        let mut changed = FormChange::default();
+        let mut bindings = self.bindings.to_vec();
+        let mut beside = Beside::default();
+        let row = ui.horizontal_wrapped(|ui| {
+            if self.keys(ui, view, &mut bindings) {
+                let mut bound = Controls::default();
+                bound.bind(self.action, bindings);
+                if let Ok(json) = cx.project.reader().to_json(&bound) {
+                    let keys = json.get(word).cloned().unwrap_or_default();
+                    held.insert(word.to_owned(), keys);
+                    changed = FormChange::at(&pointer);
                 }
-                Err(_) => FormChange::default(),
             }
-        })
+            let room = ui.available_width().max(0.0);
+            beside = field::beside_of(ui, self.name, stands.state(), FieldRoom::Page, room);
+        });
+        if let Some(refused) = &refused {
+            field::refusal(ui, refused);
+        }
+        let shown = FieldShown {
+            rect: row.response.rect,
+            boxed: row.response.rect,
+            beside,
+        };
+        let said = forms::shown_value(ui, cx, field, &stands, held);
+        forms::report(ui, cx, (self.name, &stands, &pointer), said, &shown);
+        changed |= forms::settled(cx, word, held, &pointer, beside.act);
+        changed
+    }
+
+    /// The keys the action goes by where the game says none of its own, and whose they are.
+    fn beneath(&self, cx: &FormCx) -> Option<String> {
+        let laid = cx.laid.as_ref()?;
+        let (beneath, whose) = laid.beneath(&self.action.pointer())?;
+        let word: &'static str = self.action.into();
+        let one = Value::Object(Map::from_iter([(word.to_owned(), beneath.clone())]));
+        let was: Controls = cx.project.reader().from_json(&one).ok()?;
+        let was = read(self.words, was.bindings(self.action));
+        Some(format!("{was}, from {whose}"))
     }
 
     /// Whether anything was bound or taken off.
@@ -283,47 +307,45 @@ impl Opened<'_> {
         let mut remove = None;
         let mut again = None;
         let last = bindings.len() == 1;
-        ui.horizontal_wrapped(|ui| {
-            for (index, binding) in bindings.iter_mut().enumerate() {
-                let others = (self.shared)(self.action, binding);
-                let edge = if others.is_empty() {
-                    theme::BORDER
-                } else {
-                    theme::BLOCKED
-                };
-                let shown = chip::holding(ui, theme::RAISED, edge, |ui| {
-                    if let Some(words) = self.words {
-                        let cap = ui.scope(|ui| controls::key_hint(ui, &binding.cap(words)));
-                        let name = format!("Press another in the place of {}", binding.name(words));
-                        let cap = cap.response.interact(Sense::click());
-                        cap.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
-                        });
-                        if cap
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            again = Some(Taking::InPlaceOf(index));
-                        }
+        for (index, binding) in bindings.iter_mut().enumerate() {
+            let others = (self.shared)(self.action, binding);
+            let edge = if others.is_empty() {
+                theme::BORDER
+            } else {
+                theme::BLOCKED
+            };
+            let shown = chip::holding(ui, theme::RAISED, edge, |ui| {
+                if let Some(words) = self.words {
+                    let cap = ui.scope(|ui| controls::key_hint(ui, &binding.cap(words)));
+                    let name = format!("Press another in the place of {}", binding.name(words));
+                    let cap = cap.response.interact(Sense::click());
+                    cap.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
+                    });
+                    if cap
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        again = Some(Taking::InPlaceOf(index));
                     }
-                    if let InputBinding::Click(click) = binding {
-                        changed |= times(ui, index, &mut click.times);
-                    }
-                    let off = "The last one can't go: every action needs a key";
-                    if last {
-                        let mark = glyph::show(ui, glyph::Mark::Lock, 12.0, theme::FAINT);
-                        mark.on_hover_text(off);
-                    } else if controls::remove(ui, "Take the key off").clicked() {
-                        remove = Some(index);
-                    }
-                });
-                if !others.is_empty() {
-                    shown
-                        .response
-                        .on_hover_text(format!("As {}", others.join(" and ")));
                 }
+                if let InputBinding::Click(click) = binding {
+                    changed |= times(ui, index, &mut click.times);
+                }
+                let off = "The last one can't go: every action needs a key";
+                if last {
+                    let mark = glyph::show(ui, glyph::Mark::Lock, 12.0, theme::FAINT);
+                    mark.on_hover_text(off);
+                } else if controls::remove(ui, "Take the key off").clicked() {
+                    remove = Some(index);
+                }
+            });
+            if !others.is_empty() {
+                shown
+                    .response
+                    .on_hover_text(format!("As {}", others.join(" and ")));
             }
-        });
+        }
         if let Some(index) = remove {
             bindings.remove(index);
             view.taking = None;
@@ -342,21 +364,13 @@ impl Opened<'_> {
             .collect();
         let takes = takes.join(", ").to_lowercase();
         let mut here = None;
-        ui.horizontal(|ui| {
-            if controls::marked(ui, glyph::Mark::Plus, "Key").clicked() {
-                again = Some(Taking::More);
-            }
-            if view.taking.is_some() {
-                here = Some(waits(ui, &reads));
-            }
-        });
-        ui.label(face::small_faint(if view.taking.is_some() {
-            format!(
-                "The next of these is taken: {takes}. A click anywhere else leaves it as it is."
-            )
-        } else {
-            format!("It takes: {takes}")
-        }));
+        if controls::marked(ui, glyph::Mark::Plus, "Key").clicked() {
+            again = Some(Taking::More);
+        }
+        if view.taking.is_some() {
+            here = Some(waits(ui, &reads));
+        }
+        ui.label(face::small_faint(format!("It takes: {takes}")));
         if let Some(asked) = again {
             let stops = [view.taking, view.left].contains(&Some(asked));
             view.taking = (!stops).then_some(asked);

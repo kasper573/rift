@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use egui::containers::menu::{MenuConfig, menu_style};
+use egui::containers::menu::menu_style;
 use egui::containers::scroll_area::{ScrollAreaOutput, ScrollBarVisibility};
 use egui::{
     Align, Context, FocusDirection, Id, InnerResponse, Key, LayerId, Layout, Order,
@@ -31,7 +31,7 @@ pub struct MenuButton {
     text: RichText,
     mark: Option<Mark>,
     width: Option<f32>,
-    stays: bool,
+    card: Option<f32>,
 }
 
 impl MenuButton {
@@ -40,7 +40,7 @@ impl MenuButton {
             text: text.into(),
             mark: None,
             width: None,
-            stays: false,
+            card: None,
         }
     }
 
@@ -67,10 +67,9 @@ impl MenuButton {
         self
     }
 
-    /// Keeps the menu open through the clicks in it, for one that is worked in: it closes by a
-    /// click elsewhere.
-    pub fn stays(mut self) -> Self {
-        self.stays = true;
+    /// Opens a [`card`] this wide in place of a menu, for one that is worked in.
+    pub fn card(mut self, width: f32) -> Self {
+        self.card = Some(width);
         self
     }
 
@@ -88,11 +87,20 @@ impl MenuButton {
         if let Some(width) = self.width {
             button = button.truncate().min_size(Vec2::new(width, 0.0));
         }
-        let mut menu = egui::containers::menu::MenuButton::from_button(button);
-        if self.stays {
-            menu = menu
-                .config(MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside));
+        if let Some(card) = self.card {
+            let widest = self.width.unwrap_or(f32::INFINITY);
+            let response = ui
+                .scope(|ui| {
+                    ui.set_max_width(widest.min(ui.available_width()));
+                    ui.add(button)
+                })
+                .inner;
+            let enabled = ui.is_enabled();
+            response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &words));
+            let shown = self::card(&response, card).as_menu().show(contents);
+            return InnerResponse::new(shown, response);
         }
+        let menu = egui::containers::menu::MenuButton::from_button(button);
         let (response, inner) = match self.width {
             Some(width) => {
                 ui.scope(|ui| {

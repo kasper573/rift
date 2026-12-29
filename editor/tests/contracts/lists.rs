@@ -712,13 +712,17 @@ fn an_areas_things_stand_where_the_list_does_while_its_page_is_in_front() {
     window.frame(&mut editor, Vec::new());
     assert!(editor.lists.shows_scene());
     assert_eq!(editor.lists.section(), EditorSection::World);
+    let name = editor.name_of(&area());
 
     window.click(&mut editor, "World");
     assert!(!editor.lists.shows_scene(), "World brings the lists back");
     assert_eq!(lists::open_list(&editor).title, "Areas");
 
-    lists::show_scene(&mut editor);
-    assert!(editor.lists.shows_scene());
+    window.click(&mut editor, &name);
+    assert!(
+        editor.lists.shows_scene(),
+        "clicked in its list, the area in front shows its things again"
+    );
     editor.open_path(&path("npc", "orc"));
     assert!(!editor.lists.shows_scene(), "another page has no scene");
     editor.open_path(&area());

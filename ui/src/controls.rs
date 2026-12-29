@@ -275,9 +275,7 @@ pub fn form(ui: &mut Ui, id_salt: impl egui::AsIdSalt, add: impl FnOnce(&mut Ui)
 /// A checkbox reading `name` beside it, either of them switching it.
 pub fn toggle(ui: &mut Ui, name: impl Into<WidgetText>, on: &mut bool) -> Response {
     let label = ui.add(egui::Label::new(name).sense(Sense::click()));
-    let tick = ui
-        .add(egui::Checkbox::without_text(on))
-        .labelled_by(label.id);
+    let tick = mark(ui, egui::Checkbox::without_text(on)).labelled_by(label.id);
     let mut row = tick.union(label.clone());
     if label.clicked() {
         *on = !*on;
@@ -322,7 +320,7 @@ const SWITCH: Vec2 = Vec2::new(34.0, 18.0);
 
 /// A checkbox with no words beside it, told to assistive tech as `name`.
 pub fn tick(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
-    let tick = ui.add(egui::Checkbox::without_text(on));
+    let tick = mark(ui, egui::Checkbox::without_text(on));
     ui.ctx()
         .accesskit_node_builder(tick.id, |node| node.set_label(name));
     tick
@@ -330,7 +328,7 @@ pub fn tick(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
 
 /// The dot of one of several of which one is picked, called `name` where no words stand beside it.
 pub fn radio(ui: &mut Ui, name: &str, on: bool) -> Response {
-    let radio = ui.add(egui::RadioButton::new(on, ""));
+    let radio = mark(ui, egui::RadioButton::new(on, ""));
     ui.ctx()
         .accesskit_node_builder(radio.id, |node| node.set_label(name));
     radio
@@ -339,12 +337,28 @@ pub fn radio(ui: &mut Ui, name: &str, on: bool) -> Response {
 /// A checkbox with no words beside it that shows, by a dash, that what it stands for is only
 /// partly on.
 pub fn tick_mixed(ui: &mut Ui, on: &mut bool, mixed: bool) -> Response {
-    ui.add(egui::Checkbox::without_text(on).indeterminate(mixed))
+    mark(ui, egui::Checkbox::without_text(on).indeterminate(mixed))
 }
 
 /// A checkbox with `name` after it, as a choice in a list or a menu reads.
 pub fn check(ui: &mut Ui, on: &mut bool, name: impl Into<WidgetText>) -> Response {
-    ui.checkbox(on, name)
+    mark(ui, egui::Checkbox::new(on, name))
+}
+
+/// egui fills a tick's box with what it fills the handle of a scroll bar with.
+fn mark(ui: &mut Ui, tick: impl egui::Widget) -> Response {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        for state in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            state.bg_fill = state.weak_bg_fill;
+        }
+        ui.add(tick)
+    })
+    .inner
 }
 
 /// As wide as the longest label a form holds, so the fields of every form on a page line up.

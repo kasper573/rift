@@ -266,7 +266,8 @@ pub(crate) fn navigate(
         return true;
     }
     if response.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta);
+        // Whatever scrolls round the stage takes what is left of the wheel once the stage is drawn.
+        let scroll = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta));
         let pinch = ui.input(|i| i.zoom_delta());
         if pinch != 1.0 {
             camera.zoom(1.0 / pinch, farthest);

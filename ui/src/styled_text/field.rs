@@ -5,7 +5,7 @@ use std::sync::Arc;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::util::undoer::Undoer;
 use egui::{
-    Align2, Event, Galley, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Response, Stroke,
+    Align2, Event, Galley, Id, Key, KeyboardShortcut, Modifiers, Rect, Response, Stroke,
     TextBuffer, TextEdit, Ui, Vec2,
 };
 
@@ -22,8 +22,6 @@ pub struct StyledField<'a, T: TextStyles> {
     pub styles: &'a T,
     /// What stands in it while it is empty.
     pub hint: &'a str,
-    /// Whether what it says stands between quotation marks.
-    pub quoted: bool,
     /// Whether it is only as wide as what it says, where that is less than the room there is.
     pub hugs: bool,
     /// The keys that are the caller's while it has the keyboard: the first that is pressed leaves
@@ -99,7 +97,6 @@ pub struct StyledMarkShown {
 }
 
 const MARK_PAD: f32 = 4.0;
-const QUOTE: f32 = 11.0;
 /// Stands in the laid out text for a mark, as wide as what the mark says, and is not seen.
 const ROOM: char = '—';
 
@@ -158,7 +155,6 @@ impl<T: TextStyles> StyledField<'_, T> {
 
         let worn_whole = self.worn_whole(words);
         let shaded = kept.in_menu.then(|| kept.marked.clone());
-        let quote = if self.quoted { QUOTE } else { 0.0 };
         let marks_wide: Vec<f32> = self.marks_wide(ui, words);
         let held = RefCell::new(std::mem::take(words));
         let copied = ui.data(|data| data.get_temp(copied_id()));
@@ -172,7 +168,7 @@ impl<T: TextStyles> StyledField<'_, T> {
                 self.marks_wide(ui, &words)
             };
             let mut job = self.laid(ui, &words, &wides, shaded.as_ref());
-            job.wrap.max_width = (wide - quote).max(1.0);
+            job.wrap.max_width = wide.max(1.0);
             ui.fonts_mut(|fonts| fonts.layout_job(job))
         };
         let room = ui.available_width();
@@ -183,9 +179,9 @@ impl<T: TextStyles> StyledField<'_, T> {
                 let whole = Some(egui::TextWrapMode::Extend);
                 hint.into_galley(ui, whole, f32::INFINITY, egui::TextStyle::Body)
             } else {
-                lay(ui, room - quote)
+                lay(ui, room)
             };
-            (says.size().x + 2.0 * quote + CARET).min(room)
+            (says.size().x + CARET).min(room)
         } else {
             room
         };
@@ -195,7 +191,7 @@ impl<T: TextStyles> StyledField<'_, T> {
             .desired_rows(1)
             .desired_width(wide)
             .margin(egui::Margin {
-                left: quote as i8,
+                left: 0,
                 right: 0,
                 top: 2,
                 bottom: 2,
@@ -260,13 +256,6 @@ impl<T: TextStyles> StyledField<'_, T> {
                 })
                 .collect();
             self.paint_marks(ui, words, &marks);
-            if self.quoted && !words.0.is_empty() {
-                let ends = (!response.has_focus()).then(|| {
-                    let end = galley.pos_from_cursor(galley.end());
-                    end.translate(at.to_vec2()).left_top()
-                });
-                paint_quotes(ui, at, ends);
-            }
             if response.clicked()
                 && let Some(pointer) = response.interact_pointer_pos()
                 && let Some(mark) = marks.iter().find(|mark| mark.rect.contains(pointer))
@@ -582,20 +571,6 @@ fn take_offer<S: Clone, M: Clone>(
     };
     words.0.splice(from..caret, [mark]);
     Some(from + 1)
-}
-
-fn paint_quotes(ui: &Ui, begins: Pos2, ends: Option<Pos2>) {
-    let laid = |quote: &str| {
-        let mut job = LayoutJob::default();
-        job.append(quote, 0.0, TextRole::Body.format(ink::INK));
-        ui.fonts_mut(|fonts| fonts.layout_job(job))
-    };
-    let opens = laid("“");
-    let before = begins - Vec2::new(opens.size().x, 0.0);
-    ui.painter().galley(before, opens, ink::INK);
-    if let Some(ends) = ends {
-        ui.painter().galley(ends, laid("”"), ink::INK);
-    }
 }
 
 fn mark_font() -> egui::FontId {

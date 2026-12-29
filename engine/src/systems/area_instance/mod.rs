@@ -269,7 +269,7 @@ pub struct AreaInstanceRules {
 /// How many players an instance opens with: no fewer than `least`, no more than `most`.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "[u32; 2]", into = "[u32; 2]")]
-#[schemars(with = "[u32; 2]")]
+#[schemars(with = "[u32; 2]", transform = crate::core::content::each_in("min", "max"))]
 pub struct PlayerCount {
     /// The fewest players it opens with.
     pub least: u32,
@@ -288,16 +288,19 @@ pub struct EntranceWords {
     /// hint at the price.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Lacked.with("words for when nothing is inserted"))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     pub empty: Phrase,
     /// What it says while what is inserted is not the price, as an ICU message: `{items}` is what
     /// is inserted.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Lacked.with("words for a wrong price"))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     pub wrong: Phrase,
     /// What it says once the price is inserted, and starting is open, as an ICU message that takes
     /// no argument.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Lacked.with("words for the right price"))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     pub right: Phrase,
 }
 

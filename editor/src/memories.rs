@@ -36,23 +36,8 @@ pub(crate) struct MemoryUse {
 }
 
 impl MemoryUse {
-    /// Whether something the page does uses it.
-    pub fn is_done(self) -> bool {
-        self.sets + self.reads > 0
-    }
-
     fn places(self) -> usize {
         self.sets + self.reads + self.held
-    }
-
-    /// It in words, as a cell of the page's table has it.
-    pub fn said(self) -> &'static str {
-        match (self.sets > 0, self.reads > 0) {
-            (true, true) => "set and read",
-            (true, false) => "set",
-            (false, true) => "read",
-            (false, false) => "–",
-        }
     }
 }
 
@@ -96,12 +81,6 @@ impl UsedMemories {
 
     pub fn uses(&self, list: &MemoryList) -> bool {
         self.places_in(list) > 0
-    }
-
-    /// Whether something the page does uses a memory of `list`.
-    pub fn is_done_with(&self, list: &MemoryList) -> bool {
-        let mut memories = list.memories.iter();
-        memories.any(|memory| self.of_word(&memory.word).is_done())
     }
 
     /// Every list of the game: those the page uses first, the one it uses most at their head, then

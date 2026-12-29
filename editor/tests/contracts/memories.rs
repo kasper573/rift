@@ -85,28 +85,16 @@ fn act(page: &mut Page, editor: &mut Editor, name: &str, act: &str) {
 }
 
 #[test]
-fn a_page_shows_whole_the_lists_whose_memories_it_uses_and_changes_them() {
+fn the_page_of_a_list_alone_shows_its_memories_and_changes_them() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(village(), &scratch);
-    let mut page = Page::of(&mut editor, "npc", "miller");
-
-    let said = |page: &Page, text: &str| page.drawn.rect(text).is_some();
-    assert!(said(&page, "The miller") && said(&page, "a list of 3"));
-    assert!(!said(&page, "The well"), "nothing here uses it");
+    let user = Page::of(&mut editor, "npc", "miller");
+    assert!(user.drawn.rect("Bribed the miller").is_none());
+    let mut page = Page::of(&mut editor, "memory_list", "miller");
     let used = |page: &Page, name: &str| row(&page.drawn, name).join(" · ");
-    assert_eq!(
-        used(&page, "Bribed the miller"),
-        "Yes or no · Never · set · 1"
-    );
-    assert_eq!(
-        used(&page, "Holds a grudge"),
-        "Yes or no · Every day · read · 1"
-    );
-    assert_eq!(used(&page, "Caught at it"), "Yes or no · Never · – · 1");
-    assert!(
-        page.drawn.at("Bribed the miller").y < page.drawn.at("Caught at it").y,
-        "its own come first"
-    );
+    assert_eq!(used(&page, "Bribed the miller"), "Yes or no · Never · 1");
+    assert_eq!(used(&page, "Holds a grudge"), "Yes or no · Every day · 1");
+    assert_eq!(used(&page, "Caught at it"), "Yes or no · Never · 1");
 
     let holds = page.drawn.following("Bribed the miller", "Yes or no");
     page.click(&mut editor, holds);
@@ -134,9 +122,9 @@ fn a_page_shows_whole_the_lists_whose_memories_it_uses_and_changes_them() {
     );
     assert!(page.drawn.rect("Paid miller").is_some());
 
-    let miller = vec![path("npc", "miller")];
+    let miller = vec![list("miller")];
     let narrow = egui::vec2(560.0, 3000.0);
-    let mut page = Page::in_window(&mut editor, "npc", miller, narrow);
+    let mut page = Page::in_window(&mut editor, "memory_list", miller, narrow);
     for shown in [
         "What Paid miller holds",
         "When Paid miller is forgotten",
@@ -146,46 +134,6 @@ fn a_page_shows_whole_the_lists_whose_memories_it_uses_and_changes_them() {
         let shown = page.called(&mut editor, shown);
         assert!(shown.right() <= narrow.x, "{shown:?} is cut off");
     }
-
-    page.click_on(&mut editor, "The miller");
-    assert_eq!(
-        editor.tabs.in_front().and_then(|page| page.file()),
-        Some(list("miller"))
-    );
-}
-
-/// A thing that does things and uses no memory has the button alone, which asks for the list too;
-/// the list begun with it stays on the page before anything there uses it, and goes on being called
-/// as the thing is.
-#[test]
-fn a_page_that_uses_no_memory_begins_a_list_called_as_it_is() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(village(), &scratch);
-    let mut page = Page::of(&mut editor, "npc", "crier");
-    assert!(page.drawn.rect("Memories").is_some(), "{:?}", page.drawn);
-    assert!(page.drawn.rect("The miller").is_none());
-
-    page.click_on(&mut editor, "Memory");
-    page.type_text(&mut editor, "Heard the news");
-    assert!(page.drawn.rect("a new list, crier").is_some());
-    page.press(&mut editor, Key::Enter, Modifiers::NONE);
-
-    let made = file_of(&mut editor, &list("crier"));
-    assert_eq!(
-        made,
-        json!({ "name": "<ref>crier.npc.json</ref>", "memories": [{ "word": "heard_the_news", "name": "Heard the news" }] })
-    );
-    assert!(page.drawn.rect("a list of 1").is_some());
-    editor::rows::rename(&mut editor, &path("npc", "crier"), "herald").expect("renamed");
-    support::settled(&mut editor);
-    assert_eq!(editor.name_of(&list("crier")), "herald");
-    editor.undo();
-    editor.undo();
-    let files = support::files(&mut editor);
-    assert!(!files.contains(&list("crier")), "both went in one step");
-
-    let has_none = Page::of(&mut editor, "test_character", "juno");
-    assert!(has_none.drawn.rect("Memories").is_none());
 }
 
 /// Which list a memory made while picking one goes into: by itself, and once another is picked.

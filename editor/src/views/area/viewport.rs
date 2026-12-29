@@ -820,14 +820,15 @@ impl RenderedView {
             let viewport = Vec2::new(request.size[0] as f32, request.size[1] as f32);
             let view = view_from(request.transform, viewport, request.camera.lens());
             let at = request.camera.target;
+            let covered = view_reach(
+                &world.resource::<Look>().camera,
+                world.resource::<VideoPreferences>(),
+            );
             let near_eye = within_reach_of(
                 request.camera.origin().world_space(view.eye()),
                 at,
                 ground,
-                view_reach(
-                    &world.resource::<Look>().camera,
-                    world.resource::<VideoPreferences>(),
-                ),
+                covered,
             );
             let told = request.camera.origin();
             let reach = view
@@ -842,6 +843,7 @@ impl RenderedView {
                 Sight {
                     at,
                     reach,
+                    covered,
                     horizon: None,
                     lens: view.lens(),
                     eyes: Eyes::standing(told.world_space(view.eye()), at, ground),

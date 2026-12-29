@@ -281,17 +281,18 @@ fn with_legend(
         let top = ui.min_rect().top();
         fields(editor, ui);
         keep_keys_in_sight(ui, id.with("keys at"));
-        top
+        let mut headings: Vec<(String, f32)> = std::mem::take(&mut editor.form.headings)
+            .into_iter()
+            .map(|heading| (heading.title, heading.rect.top() - top))
+            .collect();
+        if headings.first().is_some_and(|(_, first)| *first > REACHED) {
+            headings.insert(0, (name.to_owned(), 0.0));
+        }
+        flash_heading(ui, id, top, &headings);
+        headings
     });
     ui.advance_cursor_after_rect(room);
-    let top = scrolled.inner;
-    let mut headings: Vec<(String, f32)> = std::mem::take(&mut editor.form.headings)
-        .into_iter()
-        .map(|heading| (heading.title, heading.rect.top() - top))
-        .collect();
-    if headings.first().is_some_and(|(_, first)| *first > REACHED) {
-        headings.insert(0, (name.to_owned(), 0.0));
-    }
+    let headings = scrolled.inner;
     let wide = scrolled.content_size.x;
     let covered = beside && wide > aside + legend::GAP / 2.0;
     if covered {
@@ -336,7 +337,7 @@ fn keep_keys_in_sight(ui: &Ui, id: egui::Id) {
 /// How much of the page shows round what the keys came to.
 const BESIDE_KEYS: f32 = 24.0;
 
-/// How far under the top of the window a heading may stand and still be the one in view.
+/// How far down a page its first heading may stand with nothing above it that needs one.
 const REACHED: f32 = 24.0;
 /// Between what stands on the page and its scroll bar.
 const BESIDE_BAR: f32 = 6.0;
@@ -353,31 +354,62 @@ struct PageLength {
 }
 
 impl PageLength {
-    /// The heading what is at the top of the window stands under: the last one, once the page is
-    /// scrolled to its end.
-    fn in_view(&self) -> usize {
-        if self.offset + self.window >= self.content - 1.0 && self.offset > 0.0 {
-            return self.headings.len().saturating_sub(1);
-        }
-        let above = |(_, top): &&(String, f32)| *top <= self.offset + REACHED;
-        let above = self.headings.iter().filter(above).count();
-        above.saturating_sub(1)
+    fn scrolls(&self) -> bool {
+        self.content > self.window + 1.0
     }
+
+    /// Whether any of the part under the heading at `index` is in the window.
+    fn in_view(&self, index: usize) -> bool {
+        let top = self.headings[index].1;
+        let next = self.headings.get(index + 1);
+        let bottom = next.map_or(self.content, |(_, next)| *next);
+        top + SLIVER < self.offset + self.window && bottom > self.offset + SLIVER
+    }
+}
+
+/// How much of a part may stand in the window with nothing of it to be seen yet.
+const SLIVER: f32 = 12.0;
+
+/// A heading picked on the legend that the page can't scroll up to the top of the window.
+#[derive(Clone, Copy)]
+struct HeadingFlash {
+    heading: usize,
+    since: f64,
+}
+
+/// How long it is lit for, in seconds.
+const FLASH: f64 = 1.2;
+
+fn flash_heading(ui: &Ui, id: egui::Id, top: f32, headings: &[(String, f32)]) {
+    let Some(flash) = ui.data(|data| data.get_temp::<HeadingFlash>(id.with("flash"))) else {
+        return;
+    };
+    let left = 1.0 - (ui.input(|input| input.time) - flash.since) / FLASH;
+    let heading = headings.get(flash.heading).filter(|_| left > 0.0);
+    let Some((_, at)) = heading else {
+        ui.data_mut(|data| data.remove::<HeadingFlash>(id.with("flash")));
+        return;
+    };
+    let across = ui.min_rect().x_range();
+    let band = egui::Rangef::new(top + at, top + at + controls::CONTROL_HEIGHT);
+    let color = ui::ink::wash(theme::ACCENT, 0.35 * left as f32);
+    let place = Rect::from_x_y_ranges(across, band);
+    ui.painter().rect_filled(place, controls::RADIUS, color);
+    ui.ctx().request_repaint();
 }
 
 fn legend_of(ui: &mut Ui, id: egui::Id, view: Rect) {
     let Some(known) = ui.data(|data| data.get_temp::<PageLength>(id)) else {
         return;
     };
-    if known.headings.is_empty() {
+    if known.headings.is_empty() || !known.scrolls() {
         return;
     }
-    let in_view = known.in_view();
     let headings = known.headings.iter().enumerate();
     let entries: Vec<LegendEntry> = headings
         .map(|(index, (title, _))| LegendEntry {
             title,
-            in_view: index == in_view,
+            in_view: known.in_view(index),
         })
         .collect();
     let (rects, picked) = legend::show(ui, view, &entries);
@@ -390,7 +422,16 @@ fn legend_of(ui: &mut Ui, id: egui::Id, view: Rect) {
     });
     if let Some(picked) = picked {
         let most = (known.content - known.window).max(0.0);
-        let goal = known.headings[picked].1.min(most);
+        let at = known.headings[picked].1;
+        let goal = at.min(most);
+        if at > most {
+            let since = ui.input(|input| input.time);
+            let flash = HeadingFlash {
+                heading: picked,
+                since,
+            };
+            ui.data_mut(|data| data.insert_temp(id.with("flash"), flash));
+        }
         ui.data_mut(|data| data.insert_temp(id.with("goal"), goal));
         ui.ctx().request_repaint();
     }
@@ -482,9 +523,8 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         act(editor, action, table, key);
     }
     if whole.is_none() {
-        match table {
-            MemoryListDef::TABLE => memories::of_list(editor, ui, key),
-            _ => memories::on_page(editor, ui, key),
+        if table == MemoryListDef::TABLE {
+            memories::of_list(editor, ui, key);
         }
         crate::does::run::player(editor, ui, table, key, PlayerPlace::EndOfPage);
     }

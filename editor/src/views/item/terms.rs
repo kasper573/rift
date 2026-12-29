@@ -2,18 +2,12 @@
 
 use std::sync::Arc;
 
-use engine::core::content::ContentFile;
-use engine::systems::actor::stance::StanceRow;
-use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::equipment::category::{EquipmentCategoryDef, HeldAs};
 use engine::systems::item::{ItemDef, MATERIAL};
-use engine::systems::resource::work::WorkDef;
-use engine::systems::skill::SkillDef;
 use engine::{field, field_name};
 use serde_json::Value;
 
-use crate::forms::{LentValue, PageTerms, name_in};
-use crate::names::in_words;
+use crate::forms::{LentValue, PageTerms};
 use crate::project::Project;
 
 const CATEGORY: &str = field_name!(ItemDef, category);
@@ -67,7 +61,6 @@ pub(crate) fn terms_of(project: &Project, item: &Value) -> PageTerms {
 fn given_by(project: &Project, category: &Arc<EquipmentCategoryDef>, terms: &mut PageTerms) {
     let reader = project.reader();
     let whose = &category.name;
-    terms.said.insert(CATEGORY, brings(project, category));
     let none_of: &[&'static str] = match category.held {
         Some(HeldAs::Hand) => &[ItemDef::LOOKS],
         Some(HeldAs::Tool) => &[ItemDef::LOOKS, ItemDef::DAMAGE_TYPE],
@@ -106,52 +99,4 @@ fn given_by(project: &Project, category: &Arc<EquipmentCategoryDef>, terms: &mut
         let at = format!("/{}", ItemDef::SKILLS);
         terms.begins.insert(at, begins);
     }
-}
-
-/// What every item of `category` has from it, in a line.
-fn brings(project: &Project, category: &EquipmentCategoryDef) -> String {
-    let reader = project.reader();
-    let worn = match (category.held, &category.slot) {
-        (Some(HeldAs::Hand), _) => "Held in a hand".to_owned(),
-        (Some(HeldAs::Tool), _) => "Held as a tool".to_owned(),
-        (None, Some(slot)) => format!("Worn on the {}", in_words(&slot.0).to_lowercase()),
-        (None, None) => "Neither held nor worn yet".to_owned(),
-    };
-    let stance = category.stance.and_then(|stance| reader.path_of(stance));
-    let work = category.work.and_then(|work| reader.path_of(work));
-    let harm = category.damage_type.and_then(|harm| reader.path_of(harm));
-    let taught = taught(project, category);
-    let parts = [
-        Some(worn),
-        stance.map(|path| {
-            format!(
-                "{} stance",
-                name_in(project, StanceRow::TABLE, path).to_lowercase()
-            )
-        }),
-        work.map(|word| {
-            format!(
-                "does {}",
-                name_in(project, WorkDef::TABLE, word).to_lowercase()
-            )
-        }),
-        (!taught.is_empty()).then(|| format!("teaches {taught}")),
-        harm.map(|word| {
-            let harm = name_in(project, DamageTypeDef::TABLE, word);
-            format!("deals {} damage", harm.to_lowercase())
-        }),
-    ];
-    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
-}
-
-fn taught(project: &Project, category: &EquipmentCategoryDef) -> String {
-    let reader = project.reader();
-    let skills = category
-        .skills
-        .iter()
-        .filter_map(|skill| reader.path_of(*skill));
-    let names: Vec<String> = skills
-        .map(|path| name_in(project, SkillDef::TABLE, path))
-        .collect();
-    names.join(", ")
 }

@@ -665,6 +665,25 @@ fn a_long_page_leads_to_each_of_its_parts() {
     }
 }
 
+/// *On this page* marks every part there is anything of in the window, and is gone where the whole
+/// page is.
+#[test]
+fn on_this_page_marks_all_that_is_in_the_window() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(valley(), &scratch);
+    let lit = |editor: &mut Editor, height: f32| -> Vec<bool> {
+        let wolf = vec![path("npc", "wolf")];
+        let window = egui::vec2(1000.0, height);
+        let page = Page::in_window(editor, "npc", wolf, window);
+        page.thing.legend.iter().map(|(_, lit, _)| *lit).collect()
+    };
+    let some = lit(&mut editor, 600.0);
+    let first = some.iter().take_while(|lit| **lit).count();
+    assert!(first > 1 && first < some.len(), "{some:?}");
+    assert!(!some[first..].contains(&true), "one stretch: {some:?}");
+    assert_eq!(lit(&mut editor, 6000.0), Vec::<bool>::new());
+}
+
 /// A row of a recipe takes more room than a page with a legend leaves in a narrow window.
 #[test]
 fn on_this_page_never_stands_on_a_field_however_narrow_the_window() {
@@ -673,7 +692,7 @@ fn on_this_page_never_stands_on_a_field_however_narrow_the_window() {
     let mut beside = 0;
     for (table, name) in [("recipe_book", "furs"), ("shop", "stall"), ("npc", "wolf")] {
         for width in [1200.0, 1000.0, 900.0, 800.0, 700.0, 600.0] {
-            let window = egui::vec2(width, 600.0);
+            let window = egui::vec2(width, 240.0);
             let page = Page::in_window(&mut editor, table, vec![path(table, name)], window);
             let legend = page.thing.legend.iter().map(|(.., at)| at.left());
             let Some(legend) = legend.reduce(f32::min) else {

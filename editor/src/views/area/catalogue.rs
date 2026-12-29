@@ -373,6 +373,7 @@ pub fn browse_all(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &A
             ui.set_min_size(ui.available_size());
             egui::ScrollArea::vertical()
                 .id_salt((view_key, "browse all"))
+                .auto_shrink(false)
                 .show_viewport(ui, |ui, view| {
                     let Some(ListedCards { found, by_word, .. }) =
                         listed.as_deref().map(|listed| &listed.answer)

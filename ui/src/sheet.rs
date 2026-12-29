@@ -881,15 +881,7 @@ pub fn scroll<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     let kept = ui.visuals().clone();
-    let visuals = ui.visuals_mut();
-    for widget in [
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-    ] {
-        widget.bg_fill = ink::ink_wash(0.38);
-    }
-    visuals.extreme_bg_color = ink::ink_wash(0.05);
+    ui.visuals_mut().extreme_bg_color = ink::ink_wash(0.05);
     let shown = area.show(ui, |ui| {
         *ui.visuals_mut() = kept.clone();
         add(ui)

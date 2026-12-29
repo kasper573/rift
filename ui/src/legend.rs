@@ -1,7 +1,7 @@
-//! What stands on a page: its headings at the top right of it, the one in view marked, each a press
+//! What stands on a page: its headings at the top right of it, those in view marked, each a press
 //! away.
 
-use egui::{Align2, Pos2, Rect, Sense, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType};
+use egui::{Align2, Pos2, Rect, Sense, Shape, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType};
 
 use crate::face::Face;
 use crate::{controls, ink, sheet};
@@ -28,6 +28,8 @@ pub fn show(ui: &mut Ui, view: Rect, entries: &[LegendEntry]) -> (Vec<Rect>, Opt
         ui.spacing_mut().item_spacing.y = 0.0;
         sheet::section(ui, "On this page");
         ui.add_space(2.0);
+        let lit = ui.painter().add(Shape::Noop);
+        let mut stretch: Option<Rect> = None;
         for (index, entry) in entries.iter().enumerate() {
             let size = Vec2::new(ui.available_width(), ROW);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -38,9 +40,8 @@ pub fn show(ui: &mut Ui, view: Rect, entries: &[LegendEntry]) -> (Vec<Rect>, Opt
             if response.hovered() {
                 painter.rect_filled(rect, controls::RADIUS, ink::ink_wash(0.06));
             }
-            if entry.in_view && !response.has_focus() {
-                let bar = Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height()));
-                painter.rect_filled(bar, 0.0, ink::RUBRIC);
+            if entry.in_view {
+                stretch = Some(stretch.map_or(rect, |stretch| stretch.union(rect)));
             }
             let (face, color) = if entry.in_view {
                 (Face::BookMedium, ink::INK)
@@ -64,6 +65,14 @@ pub fn show(ui: &mut Ui, view: Rect, entries: &[LegendEntry]) -> (Vec<Rect>, Opt
             {
                 picked = Some(index);
             }
+        }
+        if let Some(stretch) = stretch {
+            let bar = Rect::from_min_size(stretch.min, Vec2::new(2.0, stretch.height()));
+            let marks = vec![
+                Shape::rect_filled(stretch, controls::RADIUS, ink::ink_wash(0.05)),
+                Shape::rect_filled(bar, 0.0, ink::RUBRIC),
+            ];
+            ui.painter().set(lit, Shape::Vec(marks));
         }
     });
     (rects, picked)

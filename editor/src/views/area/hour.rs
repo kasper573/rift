@@ -555,7 +555,7 @@ fn cycle(content: &Content) -> Option<&DayCycle> {
 }
 
 /// How wide the list is: the picture it changes stays in sight beside it.
-const MENU_WIDTH: f32 = 300.0;
+pub(super) const MENU_WIDTH: f32 = 300.0;
 const HOUR_WIDTH: f32 = 64.0;
 const MIN_SLIDER: f32 = 60.0;
 

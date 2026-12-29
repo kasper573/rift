@@ -122,7 +122,7 @@ fn style(style: &mut Style) {
     visuals.hyperlink_color = ink::AZURE;
     visuals.warn_fg_color = ink::OCHRE;
     visuals.error_fg_color = ink::RUBRIC;
-    visuals.selection.bg_fill = ink::on(ink::CREAM, ink::GOLD, 0.35);
+    visuals.selection.bg_fill = ink::on(ink::CREAM, ink::AZURE, 0.4);
     visuals.selection.stroke = Stroke::new(1.0, ink::INK);
     visuals.text_cursor.stroke = Stroke::new(1.5, ink::INK);
     visuals.slider_trailing_fill = true;
@@ -133,15 +133,15 @@ fn style(style: &mut Style) {
     widgets.noninteractive.weak_bg_fill = egui::Color32::TRANSPARENT;
     widgets.noninteractive.bg_stroke = Stroke::new(1.0, ink::ink_wash(0.18));
     widgets.noninteractive.fg_stroke = Stroke::new(1.0, ink::INK);
-    widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+    widgets.inactive.bg_fill = ink::ink_wash(0.38);
     widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
     widgets.inactive.bg_stroke = Stroke::new(1.0, ink::INK);
     widgets.inactive.fg_stroke = Stroke::new(1.0, ink::INK);
-    widgets.hovered.bg_fill = ink::gold_wash(0.2);
+    widgets.hovered.bg_fill = ink::ink_wash(0.55);
     widgets.hovered.weak_bg_fill = ink::gold_wash(0.2);
     widgets.hovered.bg_stroke = Stroke::new(1.0, ink::INK);
     widgets.hovered.fg_stroke = Stroke::new(1.0, ink::INK);
-    widgets.active.bg_fill = ink::gold_wash(0.28);
+    widgets.active.bg_fill = ink::ink_wash(0.7);
     widgets.active.weak_bg_fill = ink::gold_wash(0.28);
     widgets.active.bg_stroke = Stroke::new(1.0, ink::INK);
     widgets.active.fg_stroke = Stroke::new(1.0, ink::INK);

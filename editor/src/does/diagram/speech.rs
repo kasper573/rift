@@ -194,7 +194,7 @@ impl Talk<'_> {
         }
         let line = LineBox {
             at: &at,
-            look: LineLook::Said,
+            look: LineLook::Field,
             holds: LineHolds::of(None),
             names: LineNames::Here,
             keys: &own,

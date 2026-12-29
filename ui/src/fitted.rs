@@ -89,7 +89,7 @@ impl FittedRow {
         &mut self,
         ui: &mut Ui,
         (mark, said): (Option<Mark>, &str),
-        stays: bool,
+        card: Option<f32>,
         contents: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<Option<R>> {
         let cut = self.cut_to();
@@ -104,8 +104,8 @@ impl FittedRow {
             (Some(mark), Some(_)) => left_out = menu::MenuButton::mark_room(ui, mark),
             (None, _) => {}
         }
-        if stays {
-            button = button.stays();
+        if let Some(card) = card {
+            button = button.card(card);
         }
         let mut shown = button.show(ui, contents);
         shown.response = self.placed(shown.response, cut, said, left_out);

@@ -450,14 +450,6 @@ pub fn show_section(editor: &mut Editor, section: EditorSection) {
     show_list(editor, list_open_in(editor, section));
 }
 
-/// Shows the things in the area in front where the list stands, when an area is.
-pub fn show_scene(editor: &mut Editor) {
-    if page_in_front(editor).is_some_and(|page| page.scene().is_some()) {
-        editor.lists.scene = true;
-        editor.lists.folded = false;
-    }
-}
-
 /// Has the panel follow the page that came to the front: an area's things stand where the list
 /// does, and what the page is about is marked in its list.
 pub(crate) fn follow_page(editor: &mut Editor) {

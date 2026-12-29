@@ -274,6 +274,21 @@ pub fn called(words: &'static [(&'static str, &'static str)]) -> impl FnMut(&mut
     SchemaMark::Called.with(called.collect::<Value>())
 }
 
+/// Marks a type whose values are two numbers, each with its unit, as a derive's `transform`.
+pub fn each_in(first: &'static str, second: &'static str) -> impl FnMut(&mut Schema) {
+    move |schema: &mut Schema| {
+        let Some(number) = schema.remove("items") else {
+            return;
+        };
+        let ends = [first, second].map(|unit| {
+            let mut end = Schema::try_from(number.clone()).unwrap_or_default();
+            SchemaMark::Unit.set(&mut end, Value::from(unit));
+            end.to_value()
+        });
+        schema.insert("prefixItems".to_owned(), Value::from(ends.to_vec()));
+    }
+}
+
 /// Marks a map whose keys name content of the type `Row`, as a derive's `transform`.
 pub fn keyed_by<Row: super::ContentFile>(schema: &mut Schema) {
     let mut keys = Value::Object(serde_json::Map::new());

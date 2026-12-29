@@ -155,7 +155,7 @@ fn seen_at(
         None => Vec::new(),
     };
     let said = hour::seen_at_said(editor, view_key, &spells);
-    let opened = row.menu(ui, (Some(Mark::Sun), &said), true, |ui| {
+    let opened = row.menu(ui, (Some(Mark::Sun), &said), Some(hour::MENU_WIDTH), |ui| {
         hour::seen_at_menu(editor, ui, view_key, &spells)
     });
     told(ui, "Seen at", &opened.response, false);
@@ -179,7 +179,7 @@ fn shown_over(
             .filter(|tick| view.show.contains(tick))
             .collect()
     };
-    let opened = row.menu(ui, (Some(Mark::Eye), &show::said(&ticks)), false, |ui| {
+    let opened = row.menu(ui, (Some(Mark::Eye), &show::said(&ticks)), None, |ui| {
         show::menu(editor, ui, view_key)
     });
     told(ui, "Show", &opened.response, !ticks.is_empty());

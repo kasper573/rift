@@ -8,7 +8,7 @@ use engine::core::gui;
 use engine::systems::probe::{EditorListChip, EditorListShown, EditorRegion};
 use strum::VariantArray;
 use ui::egui::text::LayoutJob;
-use ui::egui::{self, Align, Id, Layout, Ui};
+use ui::egui::{self, Id, Ui};
 use ui::face::TextRole;
 use ui::glyph::Mark;
 use ui::{chip, controls, ends, ink, input, link, words};
@@ -16,7 +16,7 @@ use ui::{chip, controls, ends, ink, input, link, words};
 use super::source::{ListAction, ListRows, new_label, pictured, said_in_place};
 use super::{
     EditorList, EditorSection, ListedThings, current_folder, list_of_kind, new_file, open_list,
-    page_of, show_list, show_scene, show_section,
+    page_of, show_list, show_section,
 };
 use crate::app::Editor;
 use crate::deletion;
@@ -160,18 +160,6 @@ fn title(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
                     if ui.add(row).clicked() {
                         picked = Some(*other);
                     }
-                }
-            });
-        }
-        let front = page_in_front(editor).and_then(|page| page.scene().map(str::to_owned));
-        if let Some(scene) = front {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let name = editor.name_of(&scene);
-                if controls::button(ui, words::clip(&format!("In {name}"), 16))
-                    .on_hover_text(format!("The things in {name}"))
-                    .clicked()
-                {
-                    show_scene(editor);
                 }
             });
         }

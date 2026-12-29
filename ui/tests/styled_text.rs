@@ -77,7 +77,6 @@ impl StyledPage {
                 id: field_id(),
                 styles: &self.styles,
                 hint: "",
-                quoted: false,
                 hugs: false,
                 keys: &[],
                 offers: &|_| MarkOffers::default(),

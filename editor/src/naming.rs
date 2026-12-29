@@ -8,7 +8,7 @@ use engine::systems::registry;
 use serde_json::Value;
 use ui::egui::{self, Id, Ui};
 use ui::input::InputField;
-use ui::{face, input, theme};
+use ui::{input, theme};
 
 use crate::app::Editor;
 use crate::forms::LaidFields;
@@ -232,18 +232,13 @@ pub(crate) fn name_box(editor: &mut Editor, ui: &mut Ui) {
     }
 }
 
-/// What stands under the box: why the name can't be, or what a new thing is as yet.
+/// Why the name can't be, under its box.
 pub(crate) fn beneath(editor: &Editor, ui: &mut Ui) {
     let Some(naming) = &editor.naming else {
         return;
     };
     if let Some(problem) = &naming.problem {
         ui.add(egui::Label::new(theme::warn(problem)).truncate());
-        return;
-    }
-    if let Named::New { table } = &naming.named {
-        let one = lists::list_of_kind(table).map_or(table.as_str(), |list| list.one);
-        ui.label(face::small_faint(one));
     }
 }
 

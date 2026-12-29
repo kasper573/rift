@@ -228,8 +228,6 @@ pub(crate) struct LineBox<'a> {
 pub(crate) enum LineLook {
     /// A box of its own, as every field has.
     Field,
-    /// The same, for what is said out loud.
-    Said,
     /// Words on a row that has other things after them.
     OnRow,
 }
@@ -359,7 +357,6 @@ impl LineBox<'_> {
                 id: box_id,
                 styles: &styles,
                 hint: &hint,
-                quoted: self.look == LineLook::Said,
                 hugs: self.look == LineLook::OnRow,
                 keys: self.keys,
                 offers: &offers,
@@ -373,7 +370,7 @@ impl LineBox<'_> {
             };
             let response = match self.look {
                 LineLook::OnRow => show(ui),
-                LineLook::Field | LineLook::Said => input::boxed(ui, None, show),
+                LineLook::Field => input::boxed(ui, None, show),
             };
             if words != held {
                 *draft = source_of(&words);
