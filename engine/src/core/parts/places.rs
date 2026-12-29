@@ -19,11 +19,14 @@ pub struct Places<T> {
     sizes: BTreeMap<u8, u32>,
 }
 
-/// A cell by how many times the finest side is doubled to make its own, its row and its column.
+/// A cell by its size, the finest first, its row and its column.
 type PlaceCell = (u8, i32, i32);
 
-const FINEST_SIDE: f64 = 4.0;
-const COARSEST: u8 = 40;
+const FINEST_SIDE: f64 = 8.0;
+// Every size anything is filed under is looked through wherever something is asked for, and worlds ask
+// many times a tick: few sizes far apart cost less than the more that is passed over in each cell.
+const SIDE_GROWS: f64 = 4.0;
+const COARSEST: u8 = 20;
 /// How many cells of a size are looked up one by one: more are passed over in their order, which costs
 /// as much to begin as looking a few of them up.
 const LOOKED_UP: i64 = 16;
@@ -116,7 +119,7 @@ impl<T: Copy + Ord> Places<T> {
 
 fn filed_under(covers: Rect<Meters>) -> impl Iterator<Item = PlaceCell> {
     let widest = covers.size.width.max(covers.size.height);
-    let fits = |size: &u8| widest <= FINEST_SIDE * f64::from(*size).exp2();
+    let fits = |size: &u8| widest <= side_of(*size);
     let size = (0..COARSEST).find(fits).unwrap_or(COARSEST);
     let (low, high) = (cell_at(size, covers.min()), cell_at(size, covers.max()));
     cells_between(low, high)
@@ -127,7 +130,7 @@ fn cells_between(low: PlaceCell, high: PlaceCell) -> impl Iterator<Item = PlaceC
 }
 
 fn cell_at(size: u8, at: Pos<Meters>) -> PlaceCell {
-    let side = FINEST_SIDE * f64::from(size).exp2();
+    let side = side_of(size);
     let cell = |along: f64| {
         let cell = (along / side).floor();
         let cell = if size == COARSEST {
@@ -138,4 +141,8 @@ fn cell_at(size: u8, at: Pos<Meters>) -> PlaceCell {
         cell as i32
     };
     (size, cell(at.y), cell(at.x))
+}
+
+fn side_of(size: u8) -> f64 {
+    FINEST_SIDE * SIDE_GROWS.powi(size.into())
 }
