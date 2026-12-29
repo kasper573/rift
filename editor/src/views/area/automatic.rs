@@ -366,16 +366,19 @@ pub(super) fn make_separate(editor: &mut Editor, frame: &AreaSnapshot, node: &st
     });
     let bundle = frame.bundle.clone();
     editor.once_placed(frame.held(node), move |editor, node| {
-        draw::apply(
-            editor,
-            &bundle,
-            vec![
-                DrawnChange::Remove(node.clone()),
-                DrawnChange::AddNodes(vec![group]),
-            ],
-            &label,
-            nodes::place_of(&node).map_or("", |(folder, _)| folder),
-        );
+        let folder = nodes::place_of(&node).map_or("", |(folder, _)| folder);
+        let mut landed = Vec::new();
+        let applied = nodes::change_scene(editor, &bundle, |scene| {
+            let (made, _) = nodes::restructure(scene, |tree| {
+                tree.remove(std::slice::from_ref(&node));
+                tree.append_in(folder, vec![group])
+            });
+            landed = made.ok()?;
+            Some(label)
+        });
+        if applied {
+            editor.select_nodes(&bundle, landed);
+        }
     });
 }
 

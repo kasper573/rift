@@ -2119,6 +2119,11 @@ fn a_scatter_is_made_the_things_it_strews_while_the_picture_catches_up() {
         })
         .collect();
     assert_eq!(props, BTreeSet::from([path("prop", "rail").as_str()]));
+    assert_eq!(
+        editor.selection.parts,
+        ["/0"],
+        "the group of them is selected"
+    );
 }
 
 /// The stage stays inside its house and on the room picked there, whatever else of the scene goes,
