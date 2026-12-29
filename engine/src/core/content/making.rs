@@ -61,8 +61,7 @@ pub struct MadeBefore {
     /// What an earlier load of the same folder made, whose rows are taken in where they still hold
     /// alike.
     pub loaded: Option<Content>,
-    /// The game as it stood last: what a thing that lacks a value since is read as it was in, and
-    /// what was worked out since the earlier load is taken in from.
+    /// The game as it stood last: what a thing that lacks a value since is read as it was in.
     pub held: Option<Content>,
     /// What the files that are there go by for as long as the game is worked on.
     pub ids: Option<ContentScope>,

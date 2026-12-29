@@ -13,10 +13,8 @@ use engine::core::content::{
     LoadPurpose, LoadStep, LoadWarnings, Loading, MadeBefore, MemoryFolder, RULES_FILE, RowCheck,
     SETTINGS_FILE, default_file, fields_file,
 };
-use engine::core::ground::{GroundSize, Heightfield, TileKey};
-use engine::core::math::{Rect, Rng, Size};
+use engine::core::math::Rng;
 use engine::core::script::Scripts;
-use engine::core::units::Meters;
 use engine::core::vfx::VfxShaderDef;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::model::ActorModel;
@@ -30,11 +28,8 @@ use engine::systems::memory::MemoryDef;
 use engine::systems::{load_making, registry, settled_tables};
 use serde_json::{Value, json};
 use testkit::{
-    HEIGHTS, Map, YARD, all_standing, at_once, drawn_seed, during, held_otherwise, one_of_each,
-    path, png,
+    YARD, all_standing, at_once, drawn_seed, during, held_otherwise, one_of_each, path, png,
 };
-
-use crate::support::game;
 
 /// Edits of every type are made one upon another, among edits of any other: of the values, the lines
 /// and the places in a list its files hold, and of whole things, taken out, copied or called
@@ -357,44 +352,6 @@ fn what_breaks_a_rule_of_its_own_stands_as_it_did() {
         let differs = held_otherwise(&before, &content);
         assert!(differs.is_empty(), "{case}: {differs:#?}");
     }
-}
-
-/// Whoever judges a game it went on with takes in the ground it worked out since, rather than work it
-/// out a second time.
-#[test]
-fn a_load_takes_in_the_ground_worked_out_since_the_one_before() {
-    let size = GroundSize {
-        width: 512,
-        height: 512,
-    };
-    let rising = |column: u32, _: u32| Meters(f64::from(column) * 0.01);
-    let heights = Heightfield::from_fn(size, HEIGHTS, rising);
-    let open = Map::open(size.width as usize, size.height as usize);
-    let game = game().engine_rows().whole().area("rise", &open, json!([]));
-    let files = game.ground("rise", &heights).folder();
-    let tile = files.files.keys().find(|file| is_part(&area::HEIGHT, file));
-    let stroke = Edit::Stroke(tile.expect("a tile of heights").clone());
-    let stroked = stroke.ways(&files).pop().expect("a stroke");
-    let first = TileKey {
-        level: 0,
-        column: 0,
-        row: 0,
-    };
-    let under = Rect::new(first.whole_rect().min(), Size::zero());
-    let heights = |content: &Content| {
-        let rise = content.by_path::<AreaDef>(&path("area", "rise"));
-        let stands = area::loaded(content, rise.expect("the area"));
-        stands.expect("it stands").heights.clone()
-    };
-    let opened = loaded(&files, None).expect("the game loads");
-    let held = followed(&opened, (&files, &stroked), false).content;
-    heights(&held).warm(under);
-    let in_hand = InHand::edited(&opened, &held);
-    let judged = loaded(&stroked, Some(&in_hand)).expect("the game loads");
-    assert!(
-        heights(&judged).is_warm(under),
-        "the ground under the stroke is to be worked out again"
-    );
 }
 
 /// A body that stands as it did wears what it did, though another gains a piece in the same edit

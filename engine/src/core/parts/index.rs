@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use imbl::{OrdMap, OrdSet};
 
@@ -60,11 +60,32 @@ impl Asks {
     }
 }
 
+/// The ground a kind changed on, told apart the first time a later kind asks for it: telling two fields
+/// apart costs reading both.
+pub(super) struct ChangedGround(LazyLock<Vec<Rect<Meters>>, Telling>);
+
+type Telling = Box<dyn FnOnce() -> Vec<Rect<Meters>> + Send>;
+
+impl ChangedGround {
+    pub fn told_by(tell: impl FnOnce() -> Vec<Rect<Meters>> + Send + 'static) -> ChangedGround {
+        ChangedGround(LazyLock::new(Box::new(tell)))
+    }
+
+    pub fn told(&self) -> &[Rect<Meters>] {
+        &self.0
+    }
+}
+
+impl From<Vec<Rect<Meters>>> for ChangedGround {
+    fn from(places: Vec<Rect<Meters>>) -> ChangedGround {
+        ChangedGround::told_by(move || places)
+    }
+}
+
 /// What changed of a kind.
-#[derive(Clone)]
 pub(super) struct Mark<K> {
     /// The ground its parts left and took.
-    pub places: Vec<Rect<Meters>>,
+    pub places: ChangedGround,
     /// Whether a part of it that lies nowhere came or went.
     pub nowhere: bool,
     /// The nodes that bring otherwise of it.
@@ -79,7 +100,7 @@ pub(super) struct Mark<K> {
 impl<K> Default for Mark<K> {
     fn default() -> Mark<K> {
         Mark {
-            places: Vec::new(),
+            places: Vec::new().into(),
             nowhere: false,
             nodes: Vec::new(),
             setting: false,
@@ -208,8 +229,12 @@ impl<K: SceneKey> AskIndex<K> {
                 askers.extend(by);
             }
         }
-        for (&kind, places) in &self.by_place {
-            for &changed in &marks[kind].places {
+        let asked = self
+            .by_place
+            .iter()
+            .filter(|(_, places)| !places.is_empty());
+        for (&kind, places) in asked {
+            for &changed in marks[kind].places.told() {
                 let near = places.within(changed).into_iter();
                 askers.extend(near.filter(|key| {
                     let mut asked = self.asks[key].places.iter();

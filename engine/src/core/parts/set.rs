@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{AddAssign, RangeBounds};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 use imbl::ordmap::DiffItem;
 use imbl::{OrdMap, OrdSet};
@@ -21,8 +22,12 @@ use crate::core::aged::{Aged, AgedHold, Kept};
 use crate::core::budget::Taken;
 use crate::core::content::{Content, ContentAsk, ContentChange};
 use crate::core::math::{Pos, Rect};
+use crate::core::timeline;
 use crate::core::units::{Bytes, Meters};
 use crate::core::work::OffFrame;
+
+/// The shortest a kind must take to be noted on the program's timeline.
+const NOTED: Duration = Duration::from_millis(10);
 
 /// Where a node comes in the scene: what lies later lies over what lies before. The second number
 /// orders those that stand at one place.
@@ -58,7 +63,7 @@ pub struct KindWork {
     pub found: usize,
     /// How many of the things asked for were held against what changed.
     pub compared: usize,
-    /// How many parts came, went or are otherwise, a field or a setting being one.
+    /// How many parts came, went or are otherwise, a setting being one.
     pub changed: usize,
 }
 
@@ -172,11 +177,15 @@ impl<S: PartScene> PartSet<S> {
         for (turn, (name, kind)) in kinds.each(to).enumerate() {
             let was = before.and_then(|before| {
                 let (state, told) = (before.states.get(turn)?, before.sums.get(turn)?);
-                Some((state.as_ref(), told.clone()))
+                Some((state, told.clone()))
             });
             let (was, mut told) = was.unzip();
             let told = told.get_or_insert_default();
+            let began = Instant::now();
             let after = kind.after(was, &changing, told);
+            if began.elapsed() >= NOTED {
+                timeline::since(format!("parts: {name}"), began);
+            }
             changing.sums.push(std::mem::take(told));
             changing.states.push(after.state);
             changing.marks.push(after.mark);
@@ -500,6 +509,7 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
 
         let mut putting = Putting::<S> {
             mark: Mark::default(),
+            places: Vec::new(),
             work: KindWork {
                 nodes: changing.nodes.len(),
                 compared,
@@ -531,7 +541,11 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
             });
             parts.put(key, brought, &mut putting);
         }
-        (parts, putting.mark, putting.work)
+        let mark = Mark {
+            places: putting.places.into(),
+            ..putting.mark
+        };
+        (parts, mark, putting.work)
     }
 
     /// Whether every node brings the same in both, at the same place in the scene's order.
@@ -590,7 +604,7 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
                     putting.mark.nowhere = true;
                     continue;
                 };
-                putting.mark.places.push(covers);
+                putting.places.push(covers);
                 if comes {
                     self.lie.put(key, covers);
                 } else {
@@ -674,6 +688,7 @@ pub(super) fn numbered<K: Copy, P>(node: K, parts: &[P]) -> impl Iterator<Item =
 
 struct Putting<'s, S: PartScene> {
     mark: Mark<S::Key>,
+    places: Vec<Rect<Meters>>,
     work: KindWork,
     sums: &'s mut PartSums,
 }

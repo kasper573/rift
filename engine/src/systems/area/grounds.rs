@@ -98,13 +98,6 @@ impl<T: GroundValue> Lying<T> {
         self
     }
 
-    /// Takes in what `worked`, another ground of the same area, has read and worked out where the two
-    /// read the same.
-    pub fn take_in(&self, worked: &Lying<T>) {
-        let files = (&worked.hashes.0, &self.hashes.0);
-        take_in(&self.grid, &worked.grid, files);
-    }
-
     /// The ground the tiles that say anything lie on.
     fn said_on(&self) -> Vec<Rect<Meters>> {
         let said = self.grid.sources().into_iter();

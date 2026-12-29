@@ -14,12 +14,11 @@ use super::laid_scene::ModuleKey;
 use super::shaped::{Ground, read_side_by_side};
 use super::standing::from_foot;
 use super::stood_things::spot;
-use super::terrain::TerrainId;
-use crate::core::content::{Content, FileHashes};
+use super::terrain::{TerrainDef, TerrainId};
+use crate::core::content::{AnyTable, Content, FileHashes};
 use crate::core::ground::{
-    AirWarmth, FreezingLiquids, GroundHeight, Groundwork, GroundworkChange, Groundworks,
-    Heightfield, LaidPaint, LaysGroundwork, LiquidLevel, PaintPiece, PaintPieces, PaintedOver,
-    RainShare, frozen_over,
+    AirWarmth, FreezingLiquids, GroundHeight, Groundwork, GroundworkChange, Groundworks, LaidPaint,
+    LaysGroundwork, LiquidLevel, PaintPiece, PaintPieces, PaintedOver, RainShare, frozen_over,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::parts::{
@@ -112,23 +111,6 @@ impl GroundStands {
     /// The heights with the floors laid on the ground worked in, which a building stands on.
     pub(super) fn floored(&self) -> &Lying<GroundHeight> {
         &self.0.field::<FlooredGround>().shaped.heights
-    }
-
-    /// Takes in what `worked`, the same area's ground at another's hand, has worked out since this one
-    /// stood `before`: nothing of a ground that stands as it did, which has all its own.
-    pub(super) fn take_in(&self, before: Option<&GroundStands>, worked: &GroundStands) {
-        let since = |of: &GroundStands| of.0.field::<WorkedGround>().shaped.heights.grid();
-        let has_all = |now: &Heightfield| before.is_some_and(|was| now.shares_sources(&since(was)));
-        if !has_all(&since(self)) {
-            self.floored().take_in(worked.floored());
-            let heights = |of: &GroundStands| of.0.field::<WorkedGround>().shaped.heights.clone();
-            heights(self).take_in(&heights(worked));
-        }
-        let paint = |of: &GroundStands| of.0.field::<PaintedGround>().painted.paint.clone();
-        let now = paint(self);
-        if before.is_none_or(|was| !now.grid().shares_sources(&paint(was).grid())) {
-            now.take_in(&paint(worked));
-        }
     }
 
     pub(super) fn work(&self) -> impl Iterator<Item = (&'static str, KindWork)> {
@@ -461,7 +443,11 @@ impl Painted {
         let mut terrains = bare.terrains.clone();
         let laid_only = laying.summed::<TerrainId>();
         let laid_only = laid_only.filter(|terrain| !bare.terrains.contains(terrain));
-        terrains.extend(laid_only.copied());
+        let mut laid_only: Vec<TerrainId> = laid_only.copied().collect();
+        // Not by id: content that follows its files gives a new one the next id, whatever a load gives it.
+        let files = laying.content().table::<TerrainDef>().files();
+        laid_only.sort_by_key(|terrain| files.identity(terrain.raw()));
+        terrains.extend(laid_only);
 
         let laid = laying.held::<TerrainLaid>();
         let since = laid.since(before.map(|before| &before.laid));

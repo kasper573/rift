@@ -18,7 +18,7 @@ use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
 use engine::core::geometry::PlacedShape;
-use engine::core::ground::{HeldTiles, HousedIn};
+use engine::core::ground::HousedIn;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::origin::{self, OriginFrame};
 use engine::core::render::video::VideoPreferences;
@@ -48,7 +48,7 @@ use engine::systems::actor::{Action, ActorModel, BodyId, Hitbox, Pose, foot_heig
 use engine::systems::area::prop::{PropDef, PropEffect, PropId};
 use engine::systems::area::rain::RainField;
 use engine::systems::area::render::view_reach;
-use engine::systems::area::scenery::{self, Eyes, ShapedGround, ShowsProp, Sight, UnreadGround};
+use engine::systems::area::scenery::{self, Eyes, ShapedGround, ShowsProp, Sight, UntoldGround};
 use engine::systems::area::sky;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{Area, Picture, PlayedGround, Weather};
@@ -367,7 +367,7 @@ pub struct ShownStep {
 struct ReadingChanges {
     /// The stroke whose ground it is: none where it is the scene's own.
     stroke: Option<StrokeTerrain>,
-    reading: WorkTask<Vec<[HeldTiles; 4]>>,
+    reading: WorkTask<()>,
 }
 
 struct RenderedView {
@@ -970,7 +970,6 @@ impl RenderedView {
         if self.shaped == asked || (!stroking && !Arc::ptr_eq(&area, &request.picture.area)) {
             return;
         }
-        // The read is held until the ground is laid, for it holds the tiles laying compares.
         let (stroke, read) = match self.reading_changes.take() {
             Some(ReadingChanges { stroke, reading }) if reading.is_finished() => {
                 (stroke, Some(reading))
@@ -1017,10 +1016,10 @@ impl RenderedView {
             return;
         }
         if read.is_none() {
-            let unread = self.scene.unread_ground(world, ground);
-            if !unread.is_empty() {
+            let untold = self.scene.untold_ground(world, ground);
+            if !untold.is_empty() {
                 let reading = (world.resource::<Work>()).spawn(&READING_CHANGES, async move {
-                    unread.iter().map(UnreadGround::read).collect()
+                    untold.iter().for_each(UntoldGround::tell);
                 });
                 self.reading_changes = Some(ReadingChanges { stroke, reading });
                 return;

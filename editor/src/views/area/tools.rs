@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use engine::core::ground::LaysGroundwork;
-use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
 use engine::systems::area::{AreaModule, AreaModuleKind, FogBank, LaidModule};
@@ -599,12 +598,10 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     let ink = super::overlays::module_color(AreaModuleKind::Place);
     for bank in &lying {
         let laid = area.fogs().find(|laid| laid.bank == **bank);
-        let lie = laid.and_then(|laid| laid.lie((&editor.work, Handoff::AsDone)));
-        let Some(lie) = lie else {
-            painter.ctx().request_repaint();
+        let Some(laid) = laid else {
             continue;
         };
-        let top = lie.floor + bank.depth;
+        let top = laid.floor + bank.depth;
         for (index, ring) in bank.over.rings().iter().enumerate() {
             let corners: Vec<egui::Pos2> = (ring.iter().chain(ring.first()))
                 .map(|&corner| canvas.point(canvas.world_point(corner, top)))

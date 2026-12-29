@@ -77,8 +77,8 @@ use crate::core::aged::AgedHold;
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHashes};
 use crate::core::ground::{
-    HeightReads, Heightfield, HeldTiles, HousedIn, LiquidMap, LiquidSurface, MadeTerrains,
-    PaintMap, PaintNames,
+    HeightReads, Heightfield, HousedIn, LiquidMap, LiquidSurface, MadeTerrains, PaintMap,
+    PaintNames,
 };
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb, Rng, Size};
@@ -1932,8 +1932,6 @@ fn parts_of(world: &World, entity: Entity) -> usize {
 /// `cover` says and carried on by its `prevailing` wind, and the ambient light, the haze and the
 /// area's sky put on `camera`; cheap enough to do every frame. Only what comes
 /// out different is written, so what follows the light sees a change only when there is one.
-/// Whether it settled: false while the floor of a fog bank it shows is still being worked out,
-/// so lighting again shows the bank once it is.
 pub fn light(
     world: &mut World,
     area: &Area,
@@ -1942,8 +1940,7 @@ pub fn light(
     daylight: Daylight,
     scenery: Scenery,
     camera: Entity,
-) -> bool {
-    let mut settled = true;
+) {
     // Copied out rather than taken out by `resource_scope`, whose putting back counts as a
     // change to the look and has everything that follows it remade every frame.
     let look = *world.resource::<Look>();
@@ -2097,13 +2094,9 @@ pub fn light(
     });
     if let Some(eye) = eye {
         if let Some(air) = scenery.air {
-            match air_round(world, area, origin.ground_pos(eye), moist, rains) {
-                Some((volume, placed)) => {
-                    hold_by(world, air, volume, same_air);
-                    hold(world, air, placed);
-                }
-                None => settled = false,
-            }
+            let (volume, placed) = air_round(world, area, origin.ground_pos(eye), moist, rains);
+            hold_by(world, air, volume, same_air);
+            hold(world, air, placed);
         }
         let mut banks: Vec<(&LaidFog, f32)> = area
             .fogs()
@@ -2125,38 +2118,22 @@ pub fn light(
         let sight = sight_of(world, camera, area.heights.relief().lowest);
         // A white face square to the full sun shines at this, which a colour of 1 stands for.
         let white = look.light.sun_lux / PI;
-        let handoff = Handoff::of(world);
-        let work = world.resource::<Work>().clone();
-        // Every bank is asked how it lies before any is found missing, so all of them are worked
-        // out at once.
-        let seen: Vec<Option<HazeBank>> = banks
+        let banks: Vec<HazeBank> = banks
             .into_iter()
             .take(MAX_HAZE_BANKS)
-            .map(|(laid, share)| {
-                let lie = laid.lie((&work, handoff));
-                lie.map(|lie| laid.seen(lie, moist, rains, share, white, &origin))
+            .map(|(laid, share)| laid.seen(moist, rains, share, white, &origin))
+            .filter(|HazeBank { within, .. }| {
+                sight.is_none_or(|sight| sight.crosses(within.low, within.high))
             })
             .collect();
-        // Until how every bank lies is worked out, the haze held stays, so a bank never blinks
-        // out for the frames its ground takes to read.
-        let seen: Option<Vec<HazeBank>> = seen.into_iter().collect();
-        settled &= seen.is_some();
-        if let Some(banks) = seen {
-            let banks: Vec<HazeBank> = banks
-                .into_iter()
-                .filter(|HazeBank { within, .. }| {
-                    sight.is_none_or(|sight| sight.crosses(within.low, within.high))
-                })
-                .collect();
-            let picture = scenery
-                .sky_camera
-                .and_then(|sky_camera| picture_of(world, sky_camera));
-            let lights = fog_lights(landed, &banks, eye);
-            hold(world, camera, Haze::new(lights, picture.is_some(), banks));
-            match picture {
-                Some(picture) => hold(world, camera, HazeSky(picture)),
-                None => let_go::<HazeSky>(world, camera),
-            }
+        let picture = scenery
+            .sky_camera
+            .and_then(|sky_camera| picture_of(world, sky_camera));
+        let lights = fog_lights(landed, &banks, eye);
+        hold(world, camera, Haze::new(lights, picture.is_some(), banks));
+        match picture {
+            Some(picture) => hold(world, camera, HazeSky(picture)),
+            None => let_go::<HazeSky>(world, camera),
         }
     }
     hold_by(world, camera, ambient, same_ambient);
@@ -2178,7 +2155,6 @@ pub fn light(
         }
         None => let_go::<FlatAir>(world, camera),
     }
-    settled
 }
 
 /// Where `camera`'s rays run over ground lying nowhere lower than `floor`, once it has a lens
@@ -2263,18 +2239,16 @@ fn same_air(a: &FogVolume, b: &FogVolume) -> bool {
 /// The low air the sun's shafts show in round the eye standing over `at`: in the bank of fog the
 /// eye stands in, as thick as the bank lies under the sky now, as far round as the fog leaves what
 /// is seen clear and as the eye stands in from the bank's sides, as moist as `moist` while it
-/// `rains` round the eye; no air outside every bank lying now, and none at all while how the bank
-/// lies is still being worked out.
+/// `rains` round the eye; no air outside every bank lying now.
 fn air_round(
     world: &World,
     area: &Area,
     at: Pos<Meters>,
     moist: f32,
     rains: f32,
-) -> Option<(FogVolume, Transform)> {
+) -> (FogVolume, Transform) {
     let shape = world.resource::<sky::AirShape>();
     let origin = world.resource::<RenderOrigin>();
-    let clear = || sky::air(Rect::zero(), Meters(0.0), Meters(0.0), 0.0, shape, origin);
     let Some((laid, share)) = area
         .fogs()
         .filter(|laid| laid.bank.over.holds(at))
@@ -2286,23 +2260,21 @@ fn air_round(
         })
         .find(|(_, share)| *share > 0.0)
     else {
-        return Some(clear());
+        return sky::air(Rect::zero(), Meters(0.0), Meters(0.0), 0.0, shape, origin);
     };
     let bank = &laid.bank;
     let reach = (bank.sight_in(moist, rains).0 / f64::from(SIGHT_LENGTHS))
         .max(1.0)
         .min(bank.over.inward(at).0);
     let round = Rect::new(at, Size::zero()).inflate(reach, reach);
-    let work = world.resource::<Work>().clone();
-    let lie = laid.lie((&work, Handoff::of(world)))?;
-    Some(sky::air(
+    sky::air(
         round,
-        lie.floor,
+        laid.floor,
         bank.depth,
         bank.shafts.air(moist) * share,
         shape,
         origin,
-    ))
+    )
 }
 
 /// The sun and the moon as the fog round `eye` throws their light onward: each as it has
@@ -2746,50 +2718,59 @@ fn resite(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
     });
 }
 
-/// A ground a scenery has and another to be laid on it, some of what tells the two apart not in
-/// memory: for whoever lays it to read off the frame first.
-pub struct UnreadGround {
+/// A ground a scenery has and another to be laid on it, not told apart yet: for whoever lays it to have
+/// told off the frame first.
+pub struct UntoldGround {
     heights: [Heightfield; 2],
     paint: [PaintMap; 2],
     liquid: [LiquidSurface; 2],
     liquid_map: [LiquidMap; 2],
+    renumbered: PaintNames,
 }
 
-impl UnreadGround {
-    /// What tells the two apart: while it is held, [`lay_ground`] reads nothing.
-    pub fn read(&self) -> [HeldTiles; 4] {
+impl UntoldGround {
+    /// Tells the two apart: for as long as they stand, [`lay_ground`] compares nothing.
+    pub fn tell(&self) {
         let ([was, now], [was_paint, paint]) = (&self.heights, &self.paint);
         let ([was_liquid, liquid], [was_map, map]) = (&self.liquid, &self.liquid_map);
-        [
-            now.read_differing(was),
-            paint.read_differing(was_paint),
-            liquid.read_differing(was_liquid),
-            map.read_differing(was_map),
-        ]
+        now.differing(was);
+        paint.differing(was_paint);
+        paint.painted_in_both(was_paint, self.renumbered);
+        liquid.differing(was_liquid);
+        map.differing(was_map);
     }
 }
 
-/// What must be read before `ground` is laid on `scenery`: none where all of it is in memory.
-pub fn unread_ground(
+/// What must be told before `ground` is laid on `scenery`: none where all of it is.
+pub fn untold_ground(
     world: &World,
     scenery: Scenery,
     ground: ShapedGround,
-) -> Option<UnreadGround> {
+) -> Option<UntoldGround> {
     let was = world.resource::<Streams>().0.get(&scenery.root)?;
-    (!ground_at_hand(was, ground)).then(|| UnreadGround {
+    (!ground_told(was, ground)).then(|| UntoldGround {
         heights: [was.heights.clone(), ground.heights.clone()],
         paint: [was.paint.clone(), ground.paint.clone()],
         liquid: [was.liquid.clone(), ground.liquid.clone()],
         liquid_map: [was.liquid_map.clone(), ground.liquid_map.clone()],
+        renumbered: numbered_otherwise(was, ground),
     })
 }
 
-/// Whether all that tells `ground` apart from what `streaming` stands on is in memory.
-fn ground_at_hand(streaming: &Streaming, ground: ShapedGround) -> bool {
-    ground.heights.differing_at_hand(&streaming.heights)
-        && ground.paint.differing_at_hand(&streaming.paint)
-        && ground.liquid.differing_at_hand(&streaming.liquid)
-        && ground.liquid_map.differing_at_hand(&streaming.liquid_map)
+/// Whether `ground` is told apart from what `streaming` stands on.
+fn ground_told(streaming: &Streaming, ground: ShapedGround) -> bool {
+    ground.heights.told_differing(&streaming.heights)
+        && ground.paint.told_differing(&streaming.paint)
+        && ground.liquid.told_differing(&streaming.liquid)
+        && ground.liquid_map.told_differing(&streaming.liquid_map)
+        && (ground.paint).told_in_both(&streaming.paint, numbered_otherwise(streaming, ground))
+}
+
+/// The numbers that name one terrain in `ground`'s paint and another in what `streaming` stands on: no
+/// paint names a number its own terrains lack, so none that only one of the two has.
+fn numbered_otherwise(streaming: &Streaming, ground: ShapedGround) -> PaintNames {
+    let both = ground.terrains.len().min(streaming.terrains.len());
+    otherwise_at(&ground.terrains[..both], &streaming.terrains[..both])
 }
 
 /// Lays `scenery`'s ground anew as `ground`, as a stroke shapes it, which stays whatever area comes
@@ -2798,7 +2779,7 @@ pub fn lay_ground(world: &mut World, scenery: Scenery, ground: ShapedGround) {
     world.resource_scope(|world, mut streams: Mut<Streams>| {
         if let Some(streaming) = streams.0.get_mut(&scenery.root) {
             let content = streaming.content.clone();
-            let renumbered = otherwise_at(ground.terrains, &streaming.terrains);
+            let renumbered = numbered_otherwise(streaming, ground);
             let area = streaming.area.clone();
             lay_terrains(world, streaming, &content, (&area, ground.terrains));
             if ground.liquids != streaming.liquids {

@@ -10,9 +10,7 @@ use super::laid_scene::LaidScene;
 use super::said::scripts_of;
 use super::saved_groups::{GroupLaid, GroupsHeld, SavedGroups};
 use super::skies::{follow_scenes, follow_things};
-use super::standing::{
-    Area, AreaStanding, Areas, SceneToStand, StandingArea, loaded, stand, standing,
-};
+use super::standing::{Area, AreaStanding, Areas, SceneToStand, StandingArea, stand, standing};
 use super::tiles_said::GroundBreaks;
 use super::{AreaId, GroupId, group};
 use crate::core::content::{Content, ContentFile, ContentProblem, Loading, fields_file};
@@ -138,7 +136,6 @@ pub(super) fn stand_again(loading: &mut Loading, off: &OffFrame) {
 pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
     let content = loading.content();
     let earlier = loading.earlier().cloned();
-    let at_hand = loading.at_hand().cloned();
     // An area that can't be built still places what its scene lays, which the rules about what
     // an area holds judge it by.
     let mut areas: Vec<Arc<AreaStanding>> = content.built::<Areas>().0.clone();
@@ -156,11 +153,7 @@ pub(super) fn build_all(loading: &mut Loading, off: &OffFrame) {
         });
         let last = last.filter(|last| last.area.is_some());
         let before = last.and_then(|last| last.area.as_deref());
-        let mut scene = SceneToStand::of(&laid, last);
-        scene.at_hand = at_hand.as_ref().and_then(|at_hand| {
-            let area = at_hand.by_path::<AreaDef>(path)?;
-            loaded(at_hand, area).map(Arc::as_ref)
-        });
+        let scene = SceneToStand::of(&laid, last);
         // What an earlier load held it to it stays held to, by what differs alone.
         let was_thorough = before.is_some_and(|before| {
             let thorough = before.parts.setting_judged::<Thorough>();

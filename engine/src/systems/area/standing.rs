@@ -137,8 +137,6 @@ pub(super) struct SceneToStand<'a> {
     pub(super) edits: NodeEdits<AreaModules>,
     pub(super) lays: NodeEdits<GroundScene>,
     pub(super) from: Option<StoodFrom<'a>>,
-    /// The area as another had it since, whose ground may be worked out already.
-    pub(super) at_hand: Option<&'a Area>,
 }
 
 /// The area a scene about to stand stands on from.
@@ -163,7 +161,6 @@ impl<'a> SceneToStand<'a> {
             edits: laid.edits_since(before.map(|before| &*before.laid)),
             lays: laid.edits_since(before.map(|before| &*before.laid)),
             from,
-            at_hand: None,
         }
     }
 
@@ -174,7 +171,6 @@ impl<'a> SceneToStand<'a> {
             lays: laid_scene::all_laid(&modules),
             modules,
             from: None,
-            at_hand: None,
         }
     }
 }
@@ -638,9 +634,6 @@ pub(super) fn stand(
     let was = before.map(|before| &before.shapes);
     let lays = std::mem::take(&mut scene.lays);
     let shapes = GroundStands::after(was, (&unstood, bare), lays, off);
-    if let Some(at_hand) = scene.at_hand {
-        shapes.take_in(was, &at_hand.shapes);
-    }
     let was = before.map(|before| &before.parts);
     Some(build_area(
         content,

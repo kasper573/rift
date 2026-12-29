@@ -1,31 +1,22 @@
 //! Fog as it lies in an area: banks of thicker air placed over the ground, each fogging what is
 //! seen through it by how much of it the eye looks through, and lit by the sky over it.
 
-use std::sync::{Arc, Mutex, PoisonError};
-
 use bevy::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{ContentProblem, Loading};
 use crate::core::geometry::GroundPiece;
-use crate::core::ground::{FINEST_STEP, GroundHeight, HeightReads, LiquidLevel, LiquidReads};
-use crate::core::jobs::Handoff;
+use crate::core::ground::{FINEST_STEP, HeightReads, LiquidReads};
 use crate::core::math::{Pos, Rect, Rgb};
-use crate::core::parts::ReadByPlace;
 use crate::core::render::RenderOrigin;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::haze::{HazeBank, HazeBox, HazeShape};
 use crate::core::units::Meters;
-use crate::core::work::{Work, WorkKind, WorkStep, WorkTask, off_frame};
 use crate::systems::GameSettings;
-use crate::systems::area::grounds::Lying;
 use crate::systems::area::group::SceneOf;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::{AreaDef, LaidModule, placed};
-
-/// How banks of fog lie, worked out over the ground and liquid under them.
-pub static LAYING: WorkKind = WorkKind::new("Laying fog banks", WorkStep::Standing);
 
 /// A bank of fog lying over the ground of `over`: thickest at the lowest ground it lies over,
 /// thinning upward until `depth` over that ground little of it is left, and thinning out over
@@ -70,58 +61,21 @@ impl FogShafts {
     }
 }
 
-/// A bank as it lies in an area: over ground and liquid that lie nowhere lower than its floor
-/// within it, its floor and its shape worked out off the main thread the first time they are asked
-/// for, so neither a game loading nor a frame waits on going over the ground under every bank.
-#[derive(Clone)]
+/// A bank as it lies in an area: over ground and liquid that lie nowhere lower than `floor` within it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct LaidFog {
     pub bank: FogBank,
-    heights: Lying<GroundHeight>,
-    liquid: Lying<LiquidLevel>,
-    lie: Arc<Mutex<LieAsked>>,
-}
-
-/// How a bank lies follows from the bank and the ground it was laid on, whether anybody asked for it yet
-/// or not.
-impl PartialEq for LaidFog {
-    fn eq(&self, other: &LaidFog) -> bool {
-        self.bank == other.bank && {
-            let read = self.bank.reads();
-            let heights = self.heights.apart(&other.heights).into_iter();
-            let mut apart = heights.chain(self.liquid.apart(&other.liquid));
-            !apart.any(|apart| apart.intersects(&read))
-        }
-    }
-}
-
-/// How a bank lies: over ground and liquid that lie nowhere lower than `floor` within it, over
-/// ground of `shape`.
-#[derive(Clone, Debug)]
-pub struct FogLie {
     pub floor: Meters,
     shape: HazeShape,
 }
 
-#[derive(Default)]
-enum LieAsked {
-    #[default]
-    Unasked,
-    Working(WorkTask<FogLie>),
-    Found(FogLie),
-}
-
 impl FogBank {
     /// The bank as it lies over the ground and the liquid of an area.
-    pub(super) fn laid(
-        self,
-        heights: &Lying<GroundHeight>,
-        liquid: &Lying<LiquidLevel>,
-    ) -> LaidFog {
+    pub(super) fn laid(self, heights: HeightReads<'_>, liquid: LiquidReads<'_>) -> LaidFog {
         LaidFog {
+            floor: self.floor(heights, liquid),
+            shape: HazeShape::of(&self.over),
             bank: self,
-            heights: heights.clone(),
-            liquid: liquid.clone(),
-            lie: Arc::default(),
         }
     }
 
@@ -177,47 +131,11 @@ impl FogBank {
 }
 
 impl LaidFog {
-    /// How the bank lies once it is worked out, on the floor [`FogBank::floor`] finds; none until
-    /// then, while the working out, begun at the first ask, goes on off the main thread and is
-    /// taken back as `handoff` says.
-    pub fn lie(&self, (work, handoff): (&Work, Handoff)) -> Option<FogLie> {
-        let mut lie = self.lie.lock().unwrap_or_else(PoisonError::into_inner);
-        match std::mem::take(&mut *lie) {
-            LieAsked::Found(found) => {
-                *lie = LieAsked::Found(found.clone());
-                Some(found)
-            }
-            LieAsked::Working(task) => match handoff.take(task) {
-                Ok(found) => {
-                    *lie = LieAsked::Found(found.clone());
-                    Some(found)
-                }
-                Err(task) => {
-                    *lie = LieAsked::Working(task);
-                    None
-                }
-            },
-            LieAsked::Unasked => {
-                let bank = self.bank.clone();
-                let (heights, liquid) = (self.heights.clone(), self.liquid.clone());
-                *lie = LieAsked::Working(work.spawn(
-                    &LAYING,
-                    off_frame(move |off| FogLie {
-                        floor: bank.floor(heights.whole(off), liquid.whole(off)),
-                        shape: HazeShape::of(&bank.over),
-                    }),
-                ));
-                None
-            }
-        }
-    }
-
     /// The bank as it fogs what is seen through it in air as moist as `humidity` while it
     /// `rains` round the eye, lying `share` as thick as it gets, a glow of full strength
-    /// shining `white` candela per square metre, told from `origin`, lying as `lie` says.
+    /// shining `white` candela per square metre, told from `origin`.
     pub fn seen(
         &self,
-        lie: FogLie,
         humidity: f32,
         rains: f32,
         share: f32,
@@ -233,13 +151,13 @@ impl LaidFog {
             within: HazeBox {
                 low: origin.ground_point(bounds.min()),
                 high: origin.ground_point(bounds.max()),
-                floor: lie.floor.0 as f32,
+                floor: self.floor.0 as f32,
                 fall: bank.depth.0 as f32 / SIGHT_LENGTHS,
                 thickest: SIGHT_LENGTHS / bank.sight_in(humidity, rains).0 as f32 * share,
                 edge: bank.edge.0 as f32,
                 glow,
             },
-            shape: lie.shape,
+            shape: self.shape.clone(),
         }
     }
 }

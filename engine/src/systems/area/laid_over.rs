@@ -67,7 +67,9 @@ impl ScenePart<AreaModules> for LaidOver {
             LaidModule::Fog(bank) => {
                 let heights = asking.field::<PlayedHeights>(bank.reads());
                 let liquid = asking.field::<PlayedLiquid>(bank.reads());
-                LaidOver::Fog(Box::new(bank.clone().laid(heights, liquid)))
+                let off = asking.off();
+                let laid = (bank.clone()).laid(heights.whole(off), liquid.whole(off));
+                LaidOver::Fog(Box::new(laid))
             }
             LaidModule::Heard(heard) => LaidOver::Heard(heard.clone()),
             _ => return Vec::new(),

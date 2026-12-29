@@ -136,7 +136,7 @@ pub struct HazeShape(Arc<[f32]>);
 
 impl PartialEq for HazeShape {
     fn eq(&self, other: &HazeShape) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
     }
 }
 

@@ -1365,7 +1365,6 @@ fn load_rows(
     let mut loading = Loading {
         errors,
         earlier: before.loaded.clone(),
-        at_hand: before.held.clone(),
         ..Loading::of(seen.clone(), listing, unvouched, (purpose, stance))
     };
     if let Some(paths) = paths {
@@ -2531,8 +2530,6 @@ pub struct Loading {
     purpose: LoadPurpose,
     stance: Stance,
     earlier: Option<Content>,
-    /// The game as whoever loads it has it since the earlier load.
-    at_hand: Option<Content>,
     /// What differs from the earlier content, where this is content following its files.
     following: Option<Differing>,
     /// What differs from the earlier content's rows, or in anything they rest on, where a load can
@@ -2586,7 +2583,6 @@ impl Loading {
             purpose,
             stance,
             earlier: None,
-            at_hand: None,
             following: None,
             differing: None,
             running: None,
@@ -2597,12 +2593,6 @@ impl Loading {
     /// step may take in rather than work out again, where it holds alike.
     pub fn earlier(&self) -> Option<&Content> {
         self.earlier.as_ref()
-    }
-
-    /// The game as whoever loads it has had it since the earlier load: what was worked out of its
-    /// files already may be taken in rather than worked out again.
-    pub fn at_hand(&self) -> Option<&Content> {
-        self.at_hand.as_ref()
     }
 
     /// The content an earlier thorough load of the same folder made, every rule held: what this

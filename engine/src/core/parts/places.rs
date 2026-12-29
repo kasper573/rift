@@ -38,6 +38,10 @@ impl<T> Default for Places<T> {
 }
 
 impl<T: Copy + Ord> Places<T> {
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
     pub fn put(&mut self, thing: T, covers: Rect<Meters>) {
         for cell in filed_under(covers) {
             let filed = self.cells.entry(cell).or_default();

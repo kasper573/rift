@@ -208,7 +208,7 @@ impl<'a, S: PartScene, K: KindOf<S>> Laying<'a, S, K> {
     /// The ground `P`, an earlier kind, changed on.
     pub fn changed_of<P: KindOf<S>>(&self) -> &'a [Rect<Meters>] {
         self.noted::<P>();
-        &self.marks[P::TURN].places
+        self.marks[P::TURN].places.told()
     }
 
     pub fn near<P: ScenePart<S>>(&self, within: Rect<Meters>) -> Vec<(PartKey<S::Key>, &'a P)> {
@@ -426,7 +426,7 @@ impl<'a, S: PartScene> Seen<'a, S> {
 /// The ground of `marks` in one.
 fn all_changed<K>(marks: &[Mark<K>]) -> Vec<Rect<Meters>> {
     let mut changed: Vec<Rect<Meters>> = Vec::new();
-    for &place in marks.iter().flat_map(|mark| &mark.places) {
+    for &place in marks.iter().flat_map(|mark| mark.places.told()) {
         if !changed
             .iter()
             .any(|known| meet(*known, place) && known.contains_rect(&place))

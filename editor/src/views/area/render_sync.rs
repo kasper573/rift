@@ -16,7 +16,7 @@ use engine::core::render::world::sky::Daylight;
 use engine::core::units::Meters;
 use engine::systems::area::rain::{self, FallShells, RainedRound};
 use engine::systems::area::scenery::{
-    self, IndoorLight, Restood, Scenery, ShapedGround, Sight, UnreadGround,
+    self, IndoorLight, Restood, Scenery, ShapedGround, Sight, UntoldGround,
 };
 use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{Area, Weather};
@@ -299,10 +299,10 @@ impl StandingScene {
         })
     }
 
-    /// What must be read before `ground` is laid without a read on the frame.
-    pub fn unread_ground(&self, world: &World, ground: ShapedGround) -> Vec<UnreadGround> {
+    /// What must be told before `ground` is laid without comparing any on the frame.
+    pub fn untold_ground(&self, world: &World, ground: ShapedGround) -> Vec<UntoldGround> {
         self.standing()
-            .filter_map(|stood| scenery::unread_ground(world, stood.scenery, ground))
+            .filter_map(|stood| scenery::untold_ground(world, stood.scenery, ground))
             .collect()
     }
 

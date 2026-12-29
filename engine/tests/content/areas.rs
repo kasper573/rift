@@ -473,16 +473,14 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
         )
         .load();
     let meadow = area::load(&content, area_id(&content, "meadow"));
-    let on = meadow.whole(testkit::off());
     let lying: Vec<(Rect<Meters>, Meters, Meters, Meters)> = meadow
         .fogs()
         .map(|laid| {
-            let floor = laid.bank.floor(on.heights, on.liquid);
             (
                 laid.bank.over.bounds(),
                 laid.bank.sight,
                 laid.bank.depth,
-                floor,
+                laid.floor,
             )
         })
         .collect();

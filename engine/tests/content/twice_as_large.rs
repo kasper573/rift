@@ -17,7 +17,7 @@ use engine::core::ground::{
     Heightfield, LiquidMap, LiquidSurface, PaintMap, RainMap, SAMPLES_PER_METER, TILE_SIDE,
     WarmthMap,
 };
-use engine::core::math::{Offset, Rng};
+use engine::core::math::{Offset, Pos, Rect, Rng};
 use engine::core::parts::KindWork;
 use engine::core::units::{Celsius, MeterSize, Meters};
 use engine::core::work::wait_for;
@@ -591,13 +591,10 @@ const READ_ROUND: f64 = 6.0;
 /// How many of the squares that what is kept of the yard's ground as `kind` is made by read any ground
 /// painted otherwise in `now` than it `was`: none for what isn't kept by squares.
 fn squares_painted_otherwise(kind: &str, was: &Content, now: &Content) -> usize {
-    let side = if [type_name::<WalkChunk>(), type_name::<WalkPasses>()].contains(&kind) {
-        WalkChunkAt::SIDE
-    } else if kind == type_name::<GrownChunk>() {
-        SceneryChunk::SIDE
-    } else {
+    let is_of_walks = [type_name::<WalkChunk>(), type_name::<WalkPasses>()].contains(&kind);
+    if !is_of_walks && kind != type_name::<GrownChunk>() {
         return 0;
-    };
+    }
     let yard = |content: &Content| {
         let yard = content.by_path::<AreaDef>(&path("area", YARD));
         let yard = yard.expect("the yard");
@@ -610,13 +607,26 @@ fn squares_painted_otherwise(kind: &str, was: &Content, now: &Content) -> usize 
     let read = differing
         .iter()
         .filter_map(|rect| rect.inflate(READ_ROUND, READ_ROUND).intersection(&bounds));
-    let squares = read.flat_map(|rect| {
+    let squares_in = |rect: Rect<Meters>, side: Meters| {
         let along = |from: f64, to: f64| (from / side.0) as u32..(to / side.0).ceil() as u32;
         let rows = along(rect.min_y(), rect.max_y());
         along(rect.min_x(), rect.max_x())
             .flat_map(move |column| rows.clone().map(move |row| (column, row)))
+    };
+    let grown = read.flat_map(|rect| squares_in(rect, SceneryChunk::SIDE));
+    let grown: BTreeSet<(u32, u32)> = grown.collect();
+    if !is_of_walks {
+        return grown.len();
+    }
+    // What grows keeps bodies off the ground beside its square too.
+    let walked = grown.into_iter().filter_map(|(column, row)| {
+        let side = SceneryChunk::SIDE.0;
+        let corner = Pos::new(f64::from(column) * side, f64::from(row) * side);
+        let square = Rect::from_points([corner, corner + Offset::new(side, side)]);
+        square.inflate(READ_ROUND, READ_ROUND).intersection(&bounds)
     });
-    squares.collect::<BTreeSet<(u32, u32)>>().len()
+    let walked = walked.flat_map(|rect| squares_in(rect, WalkChunkAt::SIDE));
+    walked.collect::<BTreeSet<(u32, u32)>>().len()
 }
 
 /// `content`, made of the files `was`, brought to `now` with every area of it standing so, and what that

@@ -186,11 +186,7 @@ pub(super) fn follow(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
             view.ahead.shown.push(shown);
         }
     }
-    static OFF: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var_os("AHEAD_OFF").is_some());
-    if !*OFF {
-        view.ahead.begin(&work);
-    }
+    view.ahead.begin(&work);
 }
 
 impl Stood {

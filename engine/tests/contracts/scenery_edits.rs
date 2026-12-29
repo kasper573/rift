@@ -1106,7 +1106,8 @@ impl Viewed {
                 Daylight::Fixed,
                 stood,
                 camera,
-            )
+            );
+            true
         });
         self.handed.shown(&mut self.app, stood, camera)
     }

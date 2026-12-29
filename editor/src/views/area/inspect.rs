@@ -2,12 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use engine::core::content::{AssetKind, ContentFile, FolderReader, Over, SchemaMark, table_of};
-use engine::core::jobs::Handoff;
 use engine::core::math::{Rect, Rng, Size};
 use engine::core::render::world::haze::MAX_HAZE_BANKS;
 use engine::core::script::Behaviour;
 use engine::core::units::{Degrees, Meters, Storey};
-use engine::core::work::Work;
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::character_select;
 use engine::systems::area::life::LifeGround;
@@ -1206,7 +1204,7 @@ fn module_inspector(
             let there =
                 there.and_then(|(now, there)| cx.project.nodes_between(now, there).place(node));
             let built = built.map(|(placed, built)| (placed, &**built));
-            fog_extras(ui, &cx.project.work, built, there.as_deref());
+            fog_extras(ui, built, there.as_deref());
         }
     };
     if framed {
@@ -1565,12 +1563,7 @@ fn side_names(outline: &[engine::core::math::Pos<Meters>]) -> Vec<String> {
 /// What the fields of the fog of a place leave unsaid: how high its top stands over the ground it lies
 /// on in the area as it is `built`, which has the place at `node`, and how many banks the
 /// picture draws of those the area lays.
-fn fog_extras(
-    ui: &mut Ui,
-    work: &Work,
-    built: Option<(&PlacedModules, &Area)>,
-    node: Option<&str>,
-) {
+fn fog_extras(ui: &mut Ui, built: Option<(&PlacedModules, &Area)>, node: Option<&str>) {
     let laid = built.zip(node).and_then(|((placed, built), node)| {
         let bank = placed.iter().find_map(|one| match &one.module {
             LaidModule::Fog(bank) if **placed.origin_of(one) == *node => Some(bank),
@@ -1578,18 +1571,9 @@ fn fog_extras(
         })?;
         built.fogs().find(|laid| laid.bank == *bank)
     });
-    let lie = laid.map(|laid| laid.lie((work, Handoff::AsDone)));
-    let working = matches!(lie, Some(None));
-    match lie.flatten().map(|lie| lie.floor) {
-        Some(floor) => form::hint(
-            ui,
-            &format!(
-                "Its top stands at {} m",
-                forms::metres(floor.0 + laid.map_or(0.0, |laid| laid.bank.depth.0)),
-            ),
-        ),
-        None if working => ui.ctx().request_repaint(),
-        None => {}
+    if let Some(laid) = laid {
+        let top = laid.floor + laid.bank.depth;
+        form::hint(ui, &format!("Its top stands at {} m", forms::metres(top.0)));
     }
     let banks = built.map_or(0, |(_, built)| built.fogs().count());
     if banks + NEARLY_TOO_MANY >= MAX_HAZE_BANKS {

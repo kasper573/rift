@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::asking::{Laying, Seen};
-use super::index::Mark;
+use super::index::{ChangedGround, Mark};
 use super::set::{Changing, KindWork, LazyParts, PartSet, PartsOf};
 use super::sums::PartSums;
 use super::{LazyPart, PartScene, SceneField, SceneList, ScenePart, SceneSetting};
@@ -153,7 +153,7 @@ pub(super) trait Kind<S: PartScene>: Send + Sync {
     /// The kind after the change, which found it standing as `was`.
     fn after(
         &self,
-        was: Option<&Stands>,
+        was: Option<&Arc<Stands>>,
         changing: &Changing<S>,
         sums: &mut PartSums,
     ) -> KindAfter<S>;
@@ -178,7 +178,7 @@ struct OfParts<P>(PhantomData<fn() -> P>);
 impl<S: PartScene, P: ScenePart<S>> Kind<S> for OfParts<P> {
     fn after(
         &self,
-        was: Option<&Stands>,
+        was: Option<&Arc<Stands>>,
         changing: &Changing<S>,
         sums: &mut PartSums,
     ) -> KindAfter<S> {
@@ -201,7 +201,7 @@ struct OfLazy<C>(PhantomData<fn() -> C>);
 impl<S: PartScene, C: LazyPart<S>> Kind<S> for OfLazy<C> {
     fn after(
         &self,
-        was: Option<&Stands>,
+        was: Option<&Arc<Stands>>,
         changing: &Changing<S>,
         _: &mut PartSums,
     ) -> KindAfter<S> {
@@ -211,7 +211,9 @@ impl<S: PartScene, C: LazyPart<S>> Kind<S> for OfLazy<C> {
         KindAfter {
             state: Arc::new(after.parts),
             mark: Mark {
-                places: after.otherwise.into_iter().map(spot).collect(),
+                places: (after.otherwise.into_iter().map(spot))
+                    .collect::<Vec<_>>()
+                    .into(),
                 ..Mark::default()
             },
             work: KindWork {
@@ -242,10 +244,11 @@ struct OfField<F>(PhantomData<fn() -> F>);
 impl<S: PartScene, F: SceneField<S>> Kind<S> for OfField<F> {
     fn after(
         &self,
-        was: Option<&Stands>,
+        was: Option<&Arc<Stands>>,
         changing: &Changing<S>,
         _: &mut PartSums,
     ) -> KindAfter<S> {
+        let stood = was;
         let was = was.and_then(|was| was.downcast_ref::<Field<F>>());
         // What changed on the ground the field itself looks at.
         let alike = |was: &&Field<F>| {
@@ -268,19 +271,28 @@ impl<S: PartScene, F: SceneField<S>> Kind<S> for OfField<F> {
         read.dedup();
         content.sort_unstable();
         content.dedup();
-        let places = was.map_or_else(Vec::new, |was| field.apart(&was.field));
         let work = KindWork {
             found,
             compared: was.map_or(0, |was| was.content.len()),
-            changed: usize::from(!places.is_empty()),
             ..KindWork::default()
         };
+        let state: Arc<Stands> = Arc::new(Field {
+            field,
+            content,
+            read,
+        });
+        let places = match stood {
+            Some(was) => {
+                let (now, was) = (state.clone(), was.clone());
+                ChangedGround::told_by(move || {
+                    let [now, was] = [&now, &was].map(|stands| standing::<Field<F>>(&**stands));
+                    now.field.apart(&was.field)
+                })
+            }
+            None => Vec::new().into(),
+        };
         KindAfter {
-            state: Arc::new(Field {
-                field,
-                content,
-                read,
-            }),
+            state,
             mark: Mark {
                 places,
                 ..Mark::default()
@@ -305,7 +317,7 @@ struct OfSetting<T> {
 impl<S: PartScene, T: SceneSetting<S>> Kind<S> for OfSetting<T> {
     fn after(
         &self,
-        was: Option<&Stands>,
+        was: Option<&Arc<Stands>>,
         changing: &Changing<S>,
         _: &mut PartSums,
     ) -> KindAfter<S> {
