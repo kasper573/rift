@@ -9,12 +9,37 @@ use crate::core::content::{AskSource, ContentAsk, ContentChange};
 use crate::core::math::Rect;
 use crate::core::units::{Bytes, Meters};
 
-/// Everything a part asked for as it was made.
+/// Everything a part asked for as it was made, each thing and place once and in order.
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Asks {
-    pub things: BTreeSet<AskedThing>,
+    // Every node of every area keeps some for each kind, so they hold no room to spare.
+    pub things: Box<[AskedThing]>,
     /// Each stretch of ground asked about, with the kind it was asked of by its turn.
+    pub places: Box<[(usize, Rect<Meters>)]>,
+}
+
+/// What a part being made has asked for so far.
+#[derive(Default)]
+pub(super) struct AskedSoFar {
+    pub things: BTreeSet<AskedThing>,
     pub places: Vec<(usize, Rect<Meters>)>,
+}
+
+impl AskedSoFar {
+    pub fn all(mut self) -> Asks {
+        self.places
+            .sort_unstable_by(|a, b| in_order(a).cmp(&in_order(b)));
+        self.places.dedup();
+        Asks {
+            things: self.things.into_iter().collect(),
+            places: self.places.into(),
+        }
+    }
+}
+
+fn in_order((kind, asked): &(usize, Rect<Meters>)) -> impl Ord {
+    let (min, max) = (asked.min(), asked.max());
+    (*kind, [min.x, min.y, max.x, max.y].map(f64::to_bits))
 }
 
 /// Something asked for by what it is rather than by where it lies.
@@ -31,13 +56,14 @@ pub(super) enum AskedThing {
 }
 
 impl AskedThing {
-    fn source(&self) -> ThingSource {
+    /// None for what a node asked of itself, which the node's own asks tell.
+    fn source(&self) -> Option<ThingSource> {
         match self {
-            AskedThing::Content(ask) => ThingSource::Content(ask.source()),
-            AskedThing::Setting(kind) => ThingSource::Setting(*kind),
-            AskedThing::Listed(kind, nth) => ThingSource::Listed(*kind, *nth),
-            AskedThing::Named(kind, name) => ThingSource::Named(*kind, *name),
-            AskedThing::Own(kind) => ThingSource::Own(*kind),
+            AskedThing::Content(ask) => Some(ThingSource::Content(ask.source())),
+            AskedThing::Setting(kind) => Some(ThingSource::Setting(*kind)),
+            AskedThing::Listed(kind, nth) => Some(ThingSource::Listed(*kind, *nth)),
+            AskedThing::Named(kind, name) => Some(ThingSource::Named(*kind, *name)),
+            AskedThing::Own(_) => None,
         }
     }
 }
@@ -49,7 +75,6 @@ enum ThingSource {
     Setting(usize),
     Listed(usize, usize),
     Named(usize, PartName),
-    Own(usize),
 }
 
 impl Asks {
@@ -152,7 +177,10 @@ impl<K: SceneKey> AskIndex<K> {
             return;
         }
         for thing in &asks.things {
-            let askers = self.by_source.entry(thing.source()).or_default();
+            let Some(source) = thing.source() else {
+                continue;
+            };
+            let askers = self.by_source.entry(source).or_default();
             let askers = Arc::make_mut(askers).entry(thing.clone());
             askers.or_default().insert(key);
         }
@@ -181,7 +209,9 @@ impl<K: SceneKey> AskIndex<K> {
             return;
         };
         for thing in &asks.things {
-            let source = thing.source();
+            let Some(source) = thing.source() else {
+                continue;
+            };
             let Some(things) = self.by_source.get_mut(&source).map(Arc::make_mut) else {
                 continue;
             };
@@ -247,9 +277,11 @@ impl<K: SceneKey> AskIndex<K> {
 
     /// Those among `nodes` that asked for what they themselves bring of the kind of the turn `kind`.
     pub fn asked_of_own<'a>(&'a self, kind: usize, nodes: &'a [K]) -> impl Iterator<Item = K> + 'a {
-        let things = self.by_source.get(&ThingSource::Own(kind));
-        let askers = things.and_then(|things| things.get(&AskedThing::Own(kind)));
-        let asks = move |node: &&K| askers.is_some_and(|askers| askers.contains(*node));
+        let own = AskedThing::Own(kind);
+        let asks = move |node: &&K| {
+            let asks = self.asks.get(*node);
+            asks.is_some_and(|asks| asks.things.binary_search(&own).is_ok())
+        };
         nodes.iter().filter(asks).copied()
     }
 }

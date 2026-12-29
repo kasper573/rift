@@ -285,7 +285,10 @@ impl ModelTop {
             let face = top.faces.len() as u32;
             for row in from.1..=to.1 {
                 for column in from.0..=to.0 {
-                    filed[row * columns + column].push(face);
+                    let cell_low = low + Vec2::new(column as f32, row as f32) * cell;
+                    if lies_over([a, b, c], cell_low, cell) {
+                        filed[row * columns + column].push(face);
+                    }
                 }
             }
             top.faces.push(ModelFace {
@@ -460,6 +463,24 @@ impl ModelTop {
         let top = &mut self.heights[row * self.columns + column];
         *top = Some(top.map_or(height, |top| top.max(height)));
     }
+}
+
+/// Whether the triangle of `corners`, whose own box reaches the square cell `side` along at `low`, may
+/// lie over some of it: not where the whole cell is past one of its edges.
+fn lies_over(corners: [Vec2; 3], low: Vec2, side: f32) -> bool {
+    let [a, b, c] = corners;
+    let middle = low + side / 2.0;
+    // The corners of a cell are worked out anew wherever one is found, each time as nearly.
+    let half = side / 2.0 * 1.001;
+    [(a, b, c), (b, c, a), (c, a, b)]
+        .into_iter()
+        .all(|(from, to, inner)| {
+            let out = (to - from).perp();
+            let [edge, within, at] = [from, inner, middle].map(|point| out.dot(point));
+            let reach = out.abs().dot(Vec2::splat(half));
+            let slack = f32::EPSILON * 8.0 * (edge.abs() + at.abs() + reach);
+            at + reach + slack >= edge.min(within) && at - reach - slack <= edge.max(within)
+        })
 }
 
 /// Whether `triangle` faces up: by its normals where it has them, else by its winding.

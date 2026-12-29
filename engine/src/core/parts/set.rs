@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::asking::{Asking, HeldParts, Seen};
-use super::index::{AskIndex, Asks, Mark};
+use super::index::{AskIndex, AskedThing, Asks, Mark};
 use super::kinds::{Stands, StoodTo};
 use super::places::Places;
 use super::sums::{PartSums, Summed, told, told_in};
@@ -530,11 +530,23 @@ impl<S: PartScene, P: ScenePart<S>> PartsOf<S, P> {
                 parts.put(*key, Some(moved), &mut putting);
             }
         }
+        // Most nodes ask for the very same: of themselves and of the scene, and nothing of a place.
+        let mut alike: BTreeMap<Box<[AskedThing]>, Arc<Asks>> = BTreeMap::new();
         for ((key, stood), (made, (asks, found))) in again.into_iter().zip(made) {
             putting.work.made += 1;
             putting.work.asked += asks.things.len() + asks.places.len();
             putting.work.found += found;
-            parts.asked.put(key, Arc::new(asks));
+            let asks = match alike.get(&asks.things).filter(|_| asks.places.is_empty()) {
+                Some(alike) => alike.clone(),
+                None => {
+                    let asks = Arc::new(asks);
+                    if asks.places.is_empty() {
+                        alike.insert(asks.things.clone(), asks.clone());
+                    }
+                    asks
+                }
+            };
+            parts.asked.put(key, asks);
             let brought = (!made.is_empty()).then(|| Brought {
                 rank: stood.rank,
                 parts: Arc::new(made),

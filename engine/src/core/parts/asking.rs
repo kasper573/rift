@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::change::{KeyedParts, PartsSince, differing_parts, parts_since, places_apart};
-use super::index::{AskedThing, Asks, Mark};
+use super::index::{AskedSoFar, AskedThing, Asks, Mark};
 use super::kinds::{Field, Setting, Stands};
 use super::set::{Changing, LazyParts, PartsOf};
 use super::sums::{PartSums, Summed, told};
@@ -25,7 +25,7 @@ pub struct Asking<'a, S: PartScene, K> {
     node: Option<S::Key>,
     content: &'a Content,
     off: &'a OffFrame,
-    asks: Mutex<Asks>,
+    asks: Mutex<AskedSoFar>,
     found: AtomicUsize,
     /// The fields asked for, by their turns, each held to where it was, in a build that checks itself.
     held: OnceLock<Box<[OnceLock<HeldField>]>>,
@@ -153,10 +153,7 @@ impl<'a, S: PartScene, K: KindOf<S>> Asking<'a, S, K> {
             .unwrap_or_else(PoisonError::into_inner);
         let of_content = record.take().into_iter().map(AskedThing::Content);
         asks.things.extend(of_content);
-        asks.places
-            .sort_unstable_by(|a, b| in_order(a).cmp(&in_order(b)));
-        asks.places.dedup();
-        (asks, self.found.into_inner())
+        (asks.all(), self.found.into_inner())
     }
 
     /// The kinds made so far, to ask `P` of.
@@ -164,14 +161,9 @@ impl<'a, S: PartScene, K: KindOf<S>> Asking<'a, S, K> {
         self.seen.before::<P, K>()
     }
 
-    fn note(&self, ask: impl FnOnce(&mut Asks)) {
+    fn note(&self, ask: impl FnOnce(&mut AskedSoFar)) {
         ask(&mut self.asks.lock().unwrap_or_else(PoisonError::into_inner));
     }
-}
-
-fn in_order((kind, asked): &(usize, Rect<Meters>)) -> impl Ord {
-    let (min, max) = (asked.min(), asked.max());
-    (*kind, [min.x, min.y, max.x, max.y].map(f64::to_bits))
 }
 
 /// All a field or a setting may read as it is worked out: `K`, which reads only what is listed before it,
