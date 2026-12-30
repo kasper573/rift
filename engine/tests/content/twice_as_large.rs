@@ -669,9 +669,10 @@ fn of_yard(content: &Content, was: &Content) -> AreaWork {
 /// `game` with its area each of [`TIMES`] as large along `side`, and each node of its scene standing in
 /// every part of it, or in the first or the first two where no more can. Those beyond the first rest on
 /// things of their own, alike but called otherwise: so however many stand they are of as many kinds, and an
-/// edit of a thing touches as much. The first two are as large as each other and run on past their last
-/// part, and those they have no room for stand clear of all of it: an edit of a tile reaches all over it,
-/// a little past it, and as far on as a walk is followed, which each of the areas holds.
+/// edit of a thing touches as much. The first two are as large as each other, and each runs on past its
+/// last part, so that nothing stands by the edge an edit of its size moves. Those the first two have no
+/// room for stand clear of all of it: an edit of a tile reaches all over it, a little past it, and as far
+/// on as a walk is followed, which each of the areas holds.
 fn standing(game: &MemoryFolder, side: &str) -> [MemoryFolder; 3] {
     let content = loaded(game, None).expect("the game loads");
     let yard = path("area", YARD);
@@ -707,7 +708,8 @@ fn standing(game: &MemoryFolder, side: &str) -> [MemoryFolder; 3] {
     let wide = |times: u32, stands: &dyn Fn(usize, u32) -> bool| {
         let mut large = with.clone();
         edit(&mut large, &fields_file(&yard), |fields| {
-            fields["size"][side] = json!((across + down) * part_of(times.max(TIMES[1])));
+            let parts = part_of(times.max(TIMES[1]) - 1) + 1 + clear;
+            fields["size"][side] = json!((across + down) * parts);
         });
         edit(&mut large, &scene_file(&yard), |scene| {
             let scene = scene.as_array_mut().expect("nodes");

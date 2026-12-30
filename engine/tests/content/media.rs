@@ -1,7 +1,11 @@
+use bevy::math::{Quat, Vec3};
 use engine::core::content::LoadWarnings;
-use engine::core::content::gltf::externalize;
+use engine::core::content::gltf::{externalize, inspect};
 use serde_json::json;
-use testkit::{Game, glb, glb_naming_image, glb_with_image_inside, path, png, wav, wav_over_full};
+use testkit::{
+    Game, glb, glb_naming_image, glb_with_image_inside, path, png, rig, skin_glb, skin_glb_resting,
+    wav, wav_over_full,
+};
 
 /// The rule and file of every error the game is refused for.
 fn refusals(game: Game) -> Vec<(&'static str, String)> {
@@ -210,4 +214,27 @@ fn a_clip_saved_by_an_audio_program_plays() {
             panic!("{case}: {report}");
         }
     }
+}
+
+/// A skin is drawn where its joints rest, however its points lie in the file: one made lying down
+/// whose joints stand it up is as tall as it stands.
+#[test]
+fn a_skins_box_is_where_its_joints_rest() {
+    let made_on = rig();
+    let bounds = |glb: &[u8]| inspect(glb).expect("a model").bounds;
+    let lying = bounds(&skin_glb(&made_on, &[]));
+
+    let mut stood = rig();
+    let turn = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let up = Vec3::new(0.0, 3.0, 0.0);
+    stood.nodes[0].rest.rotation = turn;
+    stood.nodes[0].rest.translation = up;
+    let standing = bounds(&skin_glb_resting(&made_on, &stood));
+
+    let corners = [lying.min, lying.max].map(|corner| turn * corner + up);
+    let (low, high) = (corners[0].min(corners[1]), corners[0].max(corners[1]));
+    assert!(
+        standing.min.abs_diff_eq(low, 1e-4) && standing.max.abs_diff_eq(high, 1e-4),
+        "{standing:?} is {lying:?} stood up"
+    );
 }

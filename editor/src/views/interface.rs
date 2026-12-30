@@ -254,7 +254,7 @@ fn slot_row(
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(SMALL), Sense::hover());
                 sheet::sunk(ui.painter(), rect, 3.0);
-                let still = effect.and_then(|path| cx.state.renders.of(ui.ctx(), &path));
+                let still = effect.and_then(|path| cx.state.thumbnails.renders.of(ui.ctx(), &path));
                 if let Some(still) = still {
                     let shown = rect.shrink(3.0);
                     ui.painter()

@@ -163,6 +163,9 @@ fn drawer(editor: &mut Editor, ui: &mut Ui, view_key: &str, stage: ERect) {
         Edge::Right => stage.with_min_x(stage.right() - deep.x),
     };
     crate::shown::cover(ui.ctx(), over);
+    // It takes the pointer from the stage under it, whose wheel would else zoom.
+    let id = ui.id().with((view_key, "drawer"));
+    ui.interact(over, id, egui::Sense::click_and_drag());
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(over));
     catalogue::browse_all(editor, &mut child, view_key, &snapshot);
 }

@@ -1231,7 +1231,8 @@ impl RenderedView {
         for actor in &live.actors {
             let onto = stood.remove(&actor.entity).unwrap_or_else(|| {
                 let body = (Transform::default(), Visibility::default());
-                world.spawn((body, ChildOf(self.root))).id()
+                let stood = (body, ground_of(area), ChildOf(self.root));
+                world.spawn(stood).id()
             });
             actor.now.lay(&actor.was, live.into, world, onto);
             self.live.actors.insert(actor.entity, onto);

@@ -608,6 +608,13 @@ impl Editor {
             view.whole.then(|| thing.to_owned())
         })
     }
+
+    /// Gives the list and the page the room back that a script has.
+    pub(crate) fn leave_whole_script(&mut self) {
+        for view in self.form.scripts.values_mut() {
+            view.whole = false;
+        }
+    }
 }
 
 /// What the page of the thing at `key` knows of its fields by its kind.

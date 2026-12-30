@@ -387,20 +387,30 @@ fn a_list_is_copied_and_deleted_with_its_memories() {
     assert!(guard.is_some(), "it set one of them");
 }
 
-/// What is remembered before a play is set list by list, the page's own first.
+/// Before a play, what is remembered is set for the memories the play comes to and no others, under
+/// the lists that hold them; a play that comes to none asks about none.
 #[test]
-fn a_play_is_set_up_from_the_lists_of_its_page_first() {
+fn a_play_is_set_up_with_the_memories_it_comes_to() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(village(), &scratch);
-    for (thing, first, second) in [
-        ("miller", "The miller", "The well"),
-        ("crier", "The miller", "The well"),
-    ] {
-        let mut page = TallPage::of(&mut editor, EditorPage::for_row("npc", &path("npc", thing)));
-        let none = page.drawn.following("Memories", "none");
-        page.click(&mut editor, none);
-        let at = |name: &str| page.drawn.at(name).y;
-        assert!(at(first) < at(second), "{thing}");
-        assert!(at("Bribed the miller") > at(first), "{thing}");
+    let page_of = |editor: &mut Editor, thing: &str| {
+        TallPage::of(editor, EditorPage::for_row("npc", &path("npc", thing)))
+    };
+    let mut page = page_of(&mut editor, "miller");
+    let none = page.drawn.following("Memories", "none");
+    page.click(&mut editor, none);
+    let list = page.drawn.at("The miller").y;
+    for memory in ["Bribed the miller", "Holds a grudge"] {
+        assert!(page.drawn.at(memory).y > list, "{memory}");
     }
+    for other in ["The well", "Caught at it"] {
+        assert_eq!(page.drawn.rect(other), None, "the miller never asks for it");
+    }
+    let page = page_of(&mut editor, "crier");
+    let asked = page.drawn.0.iter().filter(|(text, _)| text == "Memories");
+    assert_eq!(
+        asked.count(),
+        1,
+        "the main menu's alone: the crier asks for none"
+    );
 }

@@ -1,3 +1,4 @@
+pub mod actors;
 pub mod effects;
 pub mod props;
 
@@ -16,7 +17,9 @@ use engine::core::gui::{GuiImage, ImageSource};
 use engine::core::render::SurfaceFinish;
 use engine::core::render::world::paint::{Mask, Paint, bake};
 use engine::core::vfx::VfxDef;
+use engine::systems::actor::BodyDef;
 use engine::systems::area::prop::PropDef;
+use engine::systems::npc::NpcDef;
 use image::RgbaImage;
 use image::imageops::FilterType;
 use ui::egui::{ColorImage, TextureHandle, TextureOptions};
@@ -28,12 +31,13 @@ use crate::project::ProjectFiles;
 pub struct Renders {
     pub props: props::PropThumbnails,
     pub effects: effects::EffectStills,
+    pub actors: actors::ActorStills,
 }
 
 impl Renders {
     /// Whether the things of `table` are pictured so.
     pub fn picture(table: &str) -> bool {
-        [PropDef::TABLE, VfxDef::TABLE].contains(&table)
+        [PropDef::TABLE, VfxDef::TABLE, NpcDef::TABLE, BodyDef::TABLE].contains(&table)
     }
 
     /// The picture of the thing at `path`, made before long when there is none yet.
@@ -41,6 +45,7 @@ impl Renders {
         match table_of(path)? {
             PropDef::TABLE => self.props.thumbnail(path),
             VfxDef::TABLE => self.effects.still(ctx, path),
+            NpcDef::TABLE | BodyDef::TABLE => self.actors.still(ctx, path),
             _ => None,
         }
     }
@@ -51,6 +56,7 @@ pub struct Thumbnails {
     entries: HashMap<String, Entry>,
     /// Each picture's size in pixels as its header says, by path, with the hash it was read at.
     dimensions: HashMap<String, (String, Option<[u32; 2]>)>,
+    pub renders: Renders,
 }
 
 enum Entry {

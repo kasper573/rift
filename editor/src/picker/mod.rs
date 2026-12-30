@@ -1218,13 +1218,6 @@ fn face(
     rect: Rect,
     budget: &mut u32,
 ) {
-    if let Some(texture) = cx.state.renders.of(ui.ctx(), &pick.key) {
-        let side = rect.width().min(rect.height());
-        let square = Rect::from_center_size(rect.center(), Vec2::splat(side));
-        ui.painter()
-            .image(texture, square, crate::thumbs::FULL_UV, Color32::WHITE);
-        return;
-    }
     let picture = icons::picture(
         ui.ctx(),
         &mut cx.state.thumbnails,
@@ -1309,11 +1302,18 @@ fn groups_of(
     for one in candidates {
         groups.entry(&one.folder).or_insert(&one.pick);
     }
+    let mut titles: HashMap<&str, HashMap<String, String>> = HashMap::new();
     let mut groups: Vec<(String, String)> = groups
         .into_iter()
         .map(|(folder, within)| {
             let title = match lists::list_of(&index, &within.key) {
-                Some(list) => lists::group_name(&index, list, folder),
+                Some(list) if folder.is_empty() => lists::group_name(&index, list, folder),
+                Some(list) => {
+                    let titles = titles
+                        .entry(list.title)
+                        .or_insert_with(|| lists::group_names(&index, list));
+                    titles.get(folder).cloned().unwrap_or_default()
+                }
                 None if rules::lists(&within.category) => rules::title(&within.category),
                 None => folder.to_owned(),
             };

@@ -136,6 +136,12 @@ fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
             (2, true),
         ),
         (
+            "one foe, with a bow",
+            json!({ "target": "enemy", "range": 6.0, "wielding": [path("categories", "bow")] }),
+            hurts("target"),
+            (2, true),
+        ),
+        (
             "foes in a circle",
             json!({ "target": "enemy", "range": 8.0, "area": circle }),
             hurts("targets"),
@@ -162,8 +168,10 @@ fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
         for (field, value) in fields.as_object().expect("fields") {
             skill[field] = value.clone();
         }
+        let bow = json!({ "category": path("categories", "bow") });
+        let game = game().equipment_category("bow").equipment("longbow", bow);
         let content =
-            wait_for(|off| with_practice_ground(&game().row("skill", "trick", skill).load(), off));
+            wait_for(|off| with_practice_ground(&game.row("skill", "trick", skill).load(), off));
         let skill = content
             .by_path::<SkillDef>(&path("skill", "trick"))
             .expect("the skill");

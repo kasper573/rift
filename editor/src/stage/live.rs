@@ -16,21 +16,26 @@ use engine::core::vfx::VfxInstance;
 use engine::core::work::NoFrames;
 use engine::systems::actor::mirror::{self, ActorShown};
 use engine::systems::actor::plate::{self, PlateLabel};
-use engine::systems::actor::{Action, Actor, ActorModel, BodyId, LookDef};
+use engine::systems::actor::{Action, Actor, ActorModel, Appearance, BodyId, LookDef};
 use engine::systems::area::practice::PracticeGround;
 use engine::systems::area::{self, AreaId, LaidModule, Place};
 use engine::systems::class::ClassDef;
 use engine::systems::combat::{self, Relation};
 use engine::systems::equipment::query::Equipped;
+use engine::systems::equipment::{self, Equipment, category};
 use engine::systems::item::query::Holding;
 use engine::systems::item::{Inventory, ItemDef, ItemId, ItemKind, ItemStack};
 use engine::systems::launch::{ServerDay, ServerWeather};
+use engine::systems::movement::Position;
 use engine::systems::notification::NotificationSent;
 use engine::systems::npc::{self, Npc, NpcDef, NpcSkill};
 use engine::systems::player::snapshot::{
     CharacterSnapshot, JoinAs, JoinOrigin, SavedLook, SnapshotSkill,
 };
-use engine::systems::player::{AreaDrawn, ClientId, JoinRequest, Players, SpawnPolicy, SpawnRules};
+use engine::systems::player::test_character::TestCharacterDef;
+use engine::systems::player::{
+    self, AreaDrawn, ClientId, JoinRequest, Players, SpawnPolicy, SpawnRules,
+};
 use engine::systems::reach;
 use engine::systems::skill::aim;
 use engine::systems::skill::using::{self, SkillAim};
@@ -47,7 +52,7 @@ const REST_BETWEEN_USES: Seconds = Seconds(1.0);
 const AIMED_FOR: Seconds = Seconds(1.2);
 const STATUS_HELD_FOR: Seconds = Seconds(4.0);
 const REST_BETWEEN_STATUSES: Seconds = Seconds(1.5);
-const TARGET_REACH: f64 = 2.0;
+pub(crate) const TARGET_REACH: f64 = 2.0;
 const AREA_REACH: f64 = 3.0;
 const CROWD: u32 = 3;
 const CLEAR_OF_USER: f64 = 1.3;
@@ -64,12 +69,8 @@ pub struct LiveWorld {
     pub generation: u64,
     scenario: Scenario,
     setup: Setup,
-    /// Who is there only for a client to be told what goes on, and is no part of what is shown.
-    onlooker: Option<Entity>,
+    mirror: WorldMirror,
     phase: Phase,
-    was: HashMap<Entity, ActorShown>,
-    /// How much of the way to the last tick the moment shown is.
-    into: f32,
     /// Why the game refuses what the scene does, in its words.
     pub refused: Option<String>,
     /// Raised once the scene no longer holds (a target fell), so it is built again.
@@ -97,6 +98,94 @@ pub struct LiveActor {
     pub plate: Option<PlateLabel>,
 }
 
+/// Follows a world from one tick to the next, to tell what it shows in between as the game's client
+/// would draw it.
+#[derive(Default)]
+pub(crate) struct WorldMirror {
+    was: HashMap<Entity, ActorShown>,
+    /// How much of the way to the last tick the moment shown is.
+    pub into: f32,
+    /// Who is there only for a client to be told what goes on, and is no part of what is shown.
+    onlooker: Option<Entity>,
+    /// The spot those shown stand round, and how near, where not all there are shown.
+    pub round: Option<(Pos<Meters>, Meters)>,
+}
+
+impl WorldMirror {
+    /// Mirrors only who and what stands within `reach` of `at`.
+    pub(crate) fn round(at: Pos<Meters>, reach: Meters) -> WorldMirror {
+        WorldMirror {
+            round: Some((at, reach)),
+            ..WorldMirror::default()
+        }
+    }
+
+    /// Takes in how those shown stand, as `world` is about to go a tick on.
+    pub fn ticks(&mut self, world: &mut World) {
+        self.was = (self.actors(world).into_iter())
+            .filter_map(|actor| Some((actor, ActorShown::of(world, actor)?)))
+            .collect();
+    }
+
+    /// What `world` shows now, with what was told since it was last asked, to `user` and with the
+    /// statuses of the one it is `about`.
+    pub fn shown(&self, world: &mut World, (user, about): (Entity, Entity)) -> LiveShown {
+        let content = world.resource::<Content>().clone();
+        let actors: Vec<LiveActor> = (self.actors(world).into_iter())
+            .filter_map(|entity| {
+                let now = ActorShown::of(world, entity)?;
+                Some(LiveActor {
+                    entity,
+                    was: self.was.get(&entity).unwrap_or(&now).clone(),
+                    now,
+                    plate: plate::label_of(world, &content, entity),
+                })
+            })
+            .collect();
+        let effects = (world.query::<(Entity, &VfxInstance)>())
+            .iter(world)
+            .map(|(entity, instance)| (entity, instance.clone()))
+            .collect();
+        let pops = (mirror::overheard(world).into_iter())
+            .map(|told| LivePop {
+                struck_foe: told.actor.is_some_and(|actor| {
+                    world.get_entity(actor).is_ok()
+                        && combat::relation(world, user, actor) == Relation::Enemy
+                }),
+                told,
+            })
+            .collect();
+        let statuses = world.get::<Statuses>(about);
+        LiveShown {
+            actors,
+            into: self.into,
+            effects,
+            pops,
+            statuses: statuses.map_or_else(Vec::new, |held| {
+                held.0.iter().map(|status| status.effect).collect()
+            }),
+        }
+    }
+
+    fn actors(&self, world: &mut World) -> Vec<Entity> {
+        let near = |at: &Position| {
+            (self.round).is_none_or(|(spot, reach)| at.pos.distance_to(spot) <= reach.0)
+        };
+        let mut actors: Vec<Entity> = (world.query_filtered::<(Entity, &Position), With<Actor>>())
+            .iter(world)
+            .filter(|(actor, at)| Some(*actor) != self.onlooker && near(at))
+            .map(|(actor, _)| actor)
+            .collect();
+        actors.sort_unstable();
+        actors
+    }
+
+    fn framing(&self, world: &mut World, spots: &[Pos<Meters>]) -> Option<Framed> {
+        let actors = self.actors(world);
+        Framed::of(world, &actors, spots)
+    }
+}
+
 /// What of the scene its picture shows.
 #[derive(Clone, Copy)]
 pub struct Framed {
@@ -104,6 +193,40 @@ pub struct Framed {
     /// How high over the ground its middle lies.
     pub lift: Meters,
     pub reach: Meters,
+}
+
+impl Framed {
+    /// All of the `actors` of `world`, and the ground at `spots`: none where there is nobody and
+    /// nothing.
+    pub fn of(world: &World, actors: &[Entity], spots: &[Pos<Meters>]) -> Option<Framed> {
+        let content = world.resource::<Content>().clone();
+        let mut tallest = 0.0_f64;
+        let mut stands: Vec<(Pos<Meters>, Meters)> = (actors.iter())
+            .filter_map(|actor| {
+                let shown = ActorShown::of(world, *actor)?;
+                let hovers = ActorModel::get(&content, shown.appearance.body).hovers();
+                tallest = tallest.max((hovers + shown.hitbox.0.height).0);
+                Some((shown.position.pos, shown.hitbox.0.radius))
+            })
+            .collect();
+        stands.extend(spots.iter().map(|spot| (*spot, Meters(0.0))));
+        if stands.is_empty() {
+            return None;
+        }
+        let middle = Pos::new(
+            halfway(stands.iter().map(|(at, _)| at.x)),
+            halfway(stands.iter().map(|(at, _)| at.y)),
+        );
+        let reach = (stands.iter())
+            .map(|(at, girth)| middle.distance_to(*at) + girth.0)
+            .fold(0.0, f64::max);
+        let half = (tallest + ROOM_OVER.0) / 2.0;
+        Some(Framed {
+            middle,
+            lift: Meters(half),
+            reach: Meters(half.max(reach + ROOM_ROUND.0)),
+        })
+    }
 }
 
 /// What was told over an actor's head, and whether that is a foe of the one the scene is about.
@@ -140,12 +263,35 @@ enum Phase {
 }
 
 impl LiveWorld {
+    /// The world `scenario` plays out in. A skill nobody at hand may use yet, as what must hold for
+    /// it doesn't, is shown as it goes once that holds.
     pub fn build(
+        content: &Content,
+        scenario: &Scenario,
+        at: (u64, UnixMillis),
+    ) -> Result<LiveWorld, String> {
+        let built = LiveWorld::set_up(content, scenario, at);
+        let Scenario::Skill { skill } = *scenario else {
+            return built;
+        };
+        let def = skill.get(content);
+        if built.is_ok() || def.requires.is_none() {
+            return built;
+        }
+        let freely = SkillDef {
+            requires: None,
+            ..def.clone()
+        };
+        let (content, _) = content.with_row(skill.path(content), freely);
+        LiveWorld::set_up(&content, scenario, at)
+    }
+
+    fn set_up(
         content: &Content,
         scenario: &Scenario,
         (generation, now): (u64, UnixMillis),
     ) -> Result<LiveWorld, String> {
-        let ground = PracticeGround::of(content).ok_or("the game has no terrain yet")?;
+        let ground = PracticeGround::of(content).ok_or("The game has no terrain to stand on.")?;
         let spawn = ground.middle();
         let clock = WallClock {
             now,
@@ -182,12 +328,13 @@ impl LiveWorld {
             generation,
             scenario: scenario.clone(),
             setup,
-            onlooker,
+            mirror: WorldMirror {
+                onlooker,
+                ..WorldMirror::default()
+            },
             phase: Phase::Resting {
                 until: now.after(REST_BETWEEN_USES),
             },
-            was: HashMap::new(),
-            into: 0.0,
             refused: None,
             stale: false,
             framed: Framed {
@@ -214,69 +361,19 @@ impl LiveWorld {
             self.clock.now = now.before(most);
         }
         while now.since(self.clock.now) >= period {
-            self.was = (self.actors().into_iter())
-                .filter_map(|actor| Some((actor, ActorShown::of(&self.world, actor)?)))
-                .collect();
+            self.mirror.ticks(&mut self.world);
             self.clock.now = self.clock.now.after(period);
             self.world.insert_resource(self.clock);
             tick(&mut self.world);
             self.play_on();
         }
-        self.into = now.since(self.clock.now).ratio(period).clamp(0.0, 1.0);
+        self.mirror.into = now.since(self.clock.now).ratio(period).clamp(0.0, 1.0);
     }
 
     /// What it shows now, with what was told since it was last asked.
     pub fn shown(&mut self) -> LiveShown {
-        let about = self.about();
-        let content = self.world.resource::<Content>().clone();
-        let actors = (self.actors().into_iter())
-            .filter_map(|entity| {
-                let now = ActorShown::of(&self.world, entity)?;
-                Some(LiveActor {
-                    entity,
-                    was: self
-                        .was
-                        .get(&entity)
-                        .cloned()
-                        .unwrap_or_else(|| now.clone()),
-                    now,
-                    plate: plate::label_of(&self.world, &content, entity),
-                })
-            })
-            .collect();
-        let effects = (self.world.query::<(Entity, &VfxInstance)>())
-            .iter(&self.world)
-            .map(|(entity, instance)| (entity, instance.clone()))
-            .collect();
-        let user = self.user();
-        let pops = (mirror::overheard(&mut self.world).into_iter())
-            .map(|told| LivePop {
-                struck_foe: told.actor.is_some_and(|actor| {
-                    self.world.get_entity(actor).is_ok()
-                        && combat::relation(&self.world, user, actor) == Relation::Enemy
-                }),
-                told,
-            })
-            .collect();
-        let statuses = self.world.get::<Statuses>(about);
-        LiveShown {
-            actors,
-            into: self.into,
-            effects,
-            pops,
-            statuses: statuses.map_or_else(Vec::new, |held| {
-                held.0.iter().map(|status| status.effect).collect()
-            }),
-        }
-    }
-
-    fn actors(&mut self) -> Vec<Entity> {
-        let mut actors: Vec<Entity> = (self.world.query_filtered::<Entity, With<Actor>>())
-            .iter(&self.world)
-            .filter(|actor| Some(*actor) != self.onlooker)
-            .collect();
-        actors.sort_unstable();
-        actors
+        let of = (self.user(), self.about());
+        self.mirror.shown(&mut self.world, of)
     }
 
     fn user(&self) -> Entity {
@@ -295,39 +392,15 @@ impl LiveWorld {
     }
 
     fn framing(&mut self) -> Framed {
-        let content = self.world.resource::<Content>().clone();
-        let mut tallest = 0.0_f64;
-        let mut spots: Vec<(Pos<Meters>, Meters)> = (self.actors().into_iter())
-            .filter_map(|actor| {
-                let shown = ActorShown::of(&self.world, actor)?;
-                let hovers = ActorModel::get(&content, shown.appearance.body).hovers();
-                tallest = tallest.max((hovers + shown.hitbox.0.height).0);
-                Some((shown.position.pos, shown.hitbox.0.radius))
-            })
-            .collect();
-        if let Setup::Skill {
-            aim: SkillAim::Point(point),
-            ..
-        } = &self.setup
-        {
-            spots.push((point.pos, Meters(0.0)));
-        }
-        if spots.is_empty() {
-            return self.framed;
-        }
-        let middle = Pos::new(
-            halfway(spots.iter().map(|(at, _)| at.x)),
-            halfway(spots.iter().map(|(at, _)| at.y)),
-        );
-        let reach = (spots.iter())
-            .map(|(at, girth)| middle.distance_to(*at) + girth.0)
-            .fold(0.0, f64::max);
-        let half = (tallest + ROOM_OVER.0) / 2.0;
-        Framed {
-            middle,
-            lift: Meters(half),
-            reach: Meters(half.max(reach + ROOM_ROUND.0)),
-        }
+        let aimed: Option<Pos<Meters>> = match &self.setup {
+            Setup::Skill {
+                aim: SkillAim::Point(point),
+                ..
+            } => Some(point.pos),
+            _ => None,
+        };
+        let framed = self.mirror.framing(&mut self.world, aimed.as_slice());
+        framed.unwrap_or(self.framed)
     }
 
     /// Goes on with what the scene does over and over, a tick on.
@@ -589,13 +662,25 @@ fn use_scene(
     let user = npc::spawn_actor(world, def.get(content), spawn.at, spawn.area);
     let pack = npc::next_pack(world);
     world.entity_mut(user).insert((Npc { def }, pack));
+    let used = skill.get(content);
+    if !used.wielding.is_empty() {
+        let body = world.get::<Appearance>(user).map(|look| look.body);
+        let model = body.and_then(|body| ActorModel::loaded(content, body));
+        let wielded = category::of_any(content, &used.wielding)
+            .next()
+            .ok_or_else(|| format!("No item in the game can be wielded to use {}.", used.name))?;
+        if let Some(model) = model {
+            let slots = equipment::put_on(content, model, &[wielded]).slots;
+            world.entity_mut(user).insert(Equipment { slots });
+        }
+    }
     let settings = content.built::<GameSettings>();
     let foe = CharacterSnapshot::of_def(content, "Foe", &settings.player);
     let mut client = None;
     let mut next = 1;
     let (targets, aim) = set_targets(world, content, skill, spawn, |world, affects, at| {
         if affects == Affects::Ally {
-            let body = world.get::<engine::systems::actor::Appearance>(user);
+            let body = world.get::<Appearance>(user);
             let body = body.map(|look| look.body).ok_or("the user has no body")?;
             let ally = spawn_sturdy(world, content, body, at, spawn.area);
             world.entity_mut(ally).insert(pack);
@@ -638,8 +723,8 @@ const USER: &str = "/practice/user.npc";
 /// How far off a scene someone stands who only looks on.
 const OUT_OF_SIGHT: Meters = Meters(14.0);
 
-/// The scene a skill needs to be used: a character who knows it, as far along as `level` says,
-/// wearing and carrying what it asks, with whatever it targets standing before them.
+/// The scene a skill needs to be used: a character who can use it, as far along as `level` says,
+/// with whatever it targets standing before them.
 pub(crate) fn skill_scene(
     world: &mut World,
     content: &Content,
@@ -647,41 +732,9 @@ pub(crate) fn skill_scene(
     spawn: Place,
     level: SkillUserLevel,
 ) -> Result<SkillScene, String> {
-    let def = skill.get(content);
+    let user = join_user(world, content, skill, spawn, level)?;
     let settings = content.built::<GameSettings>();
-    let mut snapshot = CharacterSnapshot::of_def(content, "User", &settings.player);
-    // Short of mana, it would show nothing of the skill.
-    snapshot.stats = Stats::default();
-    match taught_by(content, skill) {
-        Some((class, node)) => {
-            snapshot.class = class;
-            if level == SkillUserLevel::Last {
-                snapshot.xp = class.get(content).xp.last().copied().unwrap_or(0);
-            }
-            snapshot.skills = vec![SnapshotSkill {
-                node,
-                rank: Rank::FIRST,
-            }];
-        }
-        None => match granted_by(content, skill) {
-            Some(item) => carry(&mut snapshot, content, item),
-            None => {
-                return Err(format!(
-                    "nothing teaches {}: no class tree has it and no gear grants it",
-                    def.name
-                ));
-            }
-        },
-    }
-    for item in required_items(content, def) {
-        carry(&mut snapshot, content, item);
-    }
-    for stack in &def.uses_up {
-        snapshot.carry(ItemStack::new(stack.item, stack.count));
-    }
-    let user = join(world, snapshot.clone(), spawn, ClientId(1))?;
-    let mut friend = CharacterSnapshot::of_def(content, "Friend", &settings.player);
-    friend.start = snapshot.start;
+    let friend = CharacterSnapshot::of_def(content, "Friend", &settings.player);
     let mut next = 2;
     let (targets, aim) = set_targets(world, content, skill, spawn, |world, affects, at| {
         if affects == Affects::Enemy {
@@ -694,6 +747,111 @@ pub(crate) fn skill_scene(
         Ok(joined.actor)
     })?;
     Ok(SkillScene { user, targets, aim })
+}
+
+/// Joins the first of those who could use `skill` that the game lets.
+fn join_user(
+    world: &mut World,
+    content: &Content,
+    skill: SkillId,
+    spawn: Place,
+    level: SkillUserLevel,
+) -> Result<Joined, String> {
+    let mut why = None;
+    for snapshot in could_use(content, skill, level)? {
+        let user = join(world, snapshot, spawn, ClientId(1))?;
+        let now = world.resource::<WallClock>().now;
+        let refused = using::ready(world, user.actor, skill, now).err();
+        let Some(refused) = refused.filter(|_| level == SkillUserLevel::Last) else {
+            return Ok(user);
+        };
+        why.get_or_insert(refused.plain_words(content));
+        player::depart(world, user.actor);
+        world.despawn(user.conn);
+        tick(world);
+    }
+    Err(why.unwrap_or_else(|| {
+        let name = &skill.get(content).name;
+        if skill.get(content).wielding.is_empty() {
+            format!("Nobody in the game can use {name}.")
+        } else {
+            format!("No item in the game can be wielded to use {name}.")
+        }
+    }))
+}
+
+/// Characters who know `skill`, carrying what a use of it asks: those the game has for trying it
+/// out first, where they are to be as far along as can be, and then ones made for it, each wielding
+/// another item it can be used with.
+fn could_use(
+    content: &Content,
+    skill: SkillId,
+    level: SkillUserLevel,
+) -> Result<Vec<CharacterSnapshot>, String> {
+    let def = skill.get(content);
+    let mut made =
+        CharacterSnapshot::of_def(content, "User", &content.built::<GameSettings>().player);
+    // Short of mana, it would show nothing of the skill.
+    made.stats = Stats::default();
+    match taught_by(content, skill) {
+        Some((class, node)) => {
+            made.class = class;
+            if level == SkillUserLevel::Last {
+                made.xp = class.get(content).xp.last().copied().unwrap_or(0);
+            }
+            made.skills = vec![SnapshotSkill {
+                node,
+                rank: Rank::FIRST,
+            }];
+        }
+        None => match granted_by(content, skill) {
+            Some(item) => carry(&mut made, content, item),
+            None => {
+                return Err(format!(
+                    "Nothing teaches {}: no class tree has it and no gear grants it.",
+                    def.name
+                ));
+            }
+        },
+    }
+    for item in required_items(content, def) {
+        carry(&mut made, content, item);
+    }
+    let ready_made = content.table::<TestCharacterDef>().rows();
+    let ready_made = ready_made
+        .filter(|_| level == SkillUserLevel::Last)
+        .map(|character| character.snapshot(content))
+        .filter(|character| knows(content, character, skill))
+        .map(|character| CharacterSnapshot {
+            stats: Stats::default(),
+            ..character
+        });
+    let with_each = |item: ItemId| {
+        let mut wields = made.clone();
+        carry(&mut wields, content, item);
+        wields
+    };
+    let as_it_is = def.wielding.is_empty() || level == SkillUserLevel::First;
+    let wielding = (!as_it_is).then(|| category::of_any(content, &def.wielding));
+    let made = (as_it_is.then(|| made.clone()).into_iter())
+        .chain(wielding.into_iter().flatten().map(with_each));
+    let mut users: Vec<CharacterSnapshot> = ready_made.chain(made).collect();
+    for user in &mut users {
+        for stack in &def.uses_up {
+            user.carry(ItemStack::new(stack.item, stack.count));
+        }
+    }
+    Ok(users)
+}
+
+fn knows(content: &Content, character: &CharacterSnapshot, skill: SkillId) -> bool {
+    let tree = &character.class.get(content).tree;
+    let learned = character.skills.iter().any(|learned| {
+        let mut nodes = tree.0.iter();
+        nodes.any(|node| node.key == learned.node && node.skill == skill)
+    });
+    let mut worn = character.equipped.iter();
+    learned || worn.any(|item| skill::grants_of(content, *item).contains(&skill))
 }
 
 /// Stands someone for `skill` to be used on, each by `stand` as whom it affects, and where it is
@@ -827,7 +985,7 @@ fn required_items(content: &Content, def: &SkillDef) -> Vec<ItemId> {
 }
 
 /// Gives the character an item the way it is used: worn when it is gear, in the bag otherwise.
-fn carry(snapshot: &mut CharacterSnapshot, content: &Content, item: ItemId) {
+pub(crate) fn carry(snapshot: &mut CharacterSnapshot, content: &Content, item: ItemId) {
     match item.kind(content) {
         ItemKind::Equipment(_) => snapshot.equipped.push(item),
         ItemKind::Usable { .. } | ItemKind::Resource => snapshot.carry(ItemStack::new(item, 1)),

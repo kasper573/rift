@@ -434,6 +434,16 @@ pub fn skin_glb(tree: &NodeTree, clips: &[(&str, Seconds)]) -> Vec<u8> {
     placeholder_body(tree, clips, 1, None)
 }
 
+/// A skin made on `tree` like [`skin_glb`], whose joints its file has rest as those of `resting`.
+pub fn skin_glb_resting(tree: &NodeTree, resting: &NodeTree) -> Vec<u8> {
+    let (mut root, bin) = opened(skin_glb(tree, &[]));
+    for (node, joint) in root.nodes.iter_mut().zip(&resting.nodes) {
+        node.translation = Some(joint.rest.translation.to_array());
+        node.rotation = Some(json::scene::UnitQuaternion(joint.rest.rotation.to_array()));
+    }
+    write_glb(&root, bin)
+}
+
 /// A skin on `tree` like [`skin_glb`], whose triangle lies at `spot` on the picture it is drawn
 /// with: a part a material paints only where its masks mark that spot.
 pub fn skin_glb_at(tree: &NodeTree, spot: Vec2) -> Vec<u8> {

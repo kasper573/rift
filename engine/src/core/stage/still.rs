@@ -81,7 +81,6 @@ pub fn stand(world: &mut World, frame: StillFrame) -> Entity {
         layers.clone(),
         ChildOf(still),
     ));
-    let away = frame.side / 2.0 / (LENS.radians().0 / 2.0).tan();
     world.spawn((
         Camera3d::default(),
         Camera {
@@ -104,11 +103,31 @@ pub fn stand(world: &mut World, frame: StillFrame) -> Entity {
             ..default()
         },
         layers,
-        Transform::from_translation(frame.center + Vec3::Z * away)
-            .looking_at(frame.center, Vec3::Y),
+        eye_on(frame),
         ChildOf(still),
     ));
     still
+}
+
+/// Turns the still `still` to `frame`: for a subject whose size shows only once it stands.
+pub fn aim(world: &mut World, still: Entity, frame: StillFrame) {
+    let mut cameras = world.query_filtered::<(Entity, &ChildOf), With<Camera3d>>();
+    let of_it = cameras
+        .iter(world)
+        .find(|(_, under)| under.parent() == still);
+    if let Some((camera, _)) = of_it {
+        let focus = world_camera::CameraFocus(frame.center);
+        world.entity_mut(camera).insert((focus, eye_on(frame)));
+    }
+    if let Some(mut taking) = world.get_mut::<StillTaking>(still) {
+        taking.whole_since = None;
+    }
+}
+
+/// Where the eye stands that sees `frame`.
+fn eye_on(frame: StillFrame) -> Transform {
+    let away = frame.side / 2.0 / (LENS.radians().0 / 2.0).tan();
+    Transform::from_translation(frame.center + Vec3::Z * away).looking_at(frame.center, Vec3::Y)
 }
 
 /// The picture of the still `still`, for the interface to draw from then on, once the renderer

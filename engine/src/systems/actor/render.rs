@@ -33,10 +33,7 @@ use crate::core::render::world::layers::Layered;
 use crate::core::render::world::plumb::Plumb;
 use crate::core::render::world::rig_clip;
 use crate::core::render::world::shine::HeldPiece;
-use crate::core::render::{
-    Animator, Loops, NextTurn, Previous, RenderOrigin, facing_rotation, stood_height,
-    surface_height,
-};
+use crate::core::render::{Animator, Loops, NextTurn, Previous, RenderOrigin, facing_rotation};
 use crate::core::text::Typewriter;
 use crate::core::time::{self, UnixMillis};
 use crate::core::units::StoreyPos;
@@ -613,8 +610,10 @@ pub fn hover(world: &mut World) {
         let Some(hover) = body.get(&content).hovers else {
             continue;
         };
-        let stood = stood_height(world, at.0, at.1);
-        let below = Meters(stood.0.max(surface_height(world, at.0).0));
+        let below = super::ground_under(world, entity).map_or(Meters(0.0), |ground| {
+            let (stood, surface) = (ground.height_on(at.0, at.1), ground.surface_at(at.0));
+            Meters(stood.0.max(surface.0))
+        });
         let from = aloft.map_or(below + hover.height, |aloft| aloft.0);
         let feet = if dead {
             hover.sunk(from, below, delta)

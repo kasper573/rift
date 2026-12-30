@@ -45,6 +45,8 @@ pub enum Taking {
 }
 
 const NAMES: f32 = 270.0;
+/// The least room for what stands beside the keys of an action.
+const BESIDE_KEYS: f32 = 90.0;
 const ROW: f32 = 30.0;
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui) {
@@ -270,7 +272,13 @@ impl Opened<'_> {
                     changed = FormChange::at(&pointer);
                 }
             }
-            let room = ui.available_width().max(0.0);
+            // What is left of the line, or a line of its own where the keys leave too little.
+            let left = ui.available_size_before_wrap().x;
+            let room = if left < BESIDE_KEYS {
+                ui.available_width()
+            } else {
+                left
+            };
             beside = field::beside_of(ui, self.name, stands.state(), FieldRoom::Page, room);
         });
         if let Some(refused) = &refused {

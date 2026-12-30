@@ -23,7 +23,7 @@ mod wait;
 pub use art::{
     BoxedNode, box_glb, boxes_glb, cut_out_boxes_glb, glb, glb_naming_image, glb_of,
     glb_with_image_inside, library_glb, named_boxes_glb, pixels_png, plain_png, png, pose_glb, rig,
-    rig_glb, roof_glb, skin_glb, skin_glb_at, wav, wav_over_full,
+    rig_glb, roof_glb, skin_glb, skin_glb_at, skin_glb_resting, wav, wav_over_full,
 };
 pub use bag::saved_bag;
 pub use cases::{at_once, during};

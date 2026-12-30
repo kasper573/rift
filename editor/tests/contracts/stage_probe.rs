@@ -580,6 +580,80 @@ fn a_pin_under_a_handle_of_what_is_selected_is_the_one_dragged() {
     assert_eq!(corners(&editor), stood, "the place keeps its shape");
 }
 
+/// What is dragged on the stage stands in the scene where the pointer has it, all the way there: a
+/// place taken by its edge as a whole, by a corner that corner alone. Let go of it is one step to
+/// undo, and `Esc` on the way puts it back.
+#[test]
+fn what_is_dragged_stands_where_the_pointer_has_it_and_is_one_step_to_undo() {
+    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let gate = json!([{
+        "type": "place",
+        "name": "gate",
+        "safe": true,
+        "outlines": [[corner(8.0, 10.0), corner(14.0, 10.0), corner(14.0, 16.0), corner(8.0, 16.0)]],
+    }]);
+    let moved = [(10.0, 12.0), (16.0, 12.0), (16.0, 18.0), (10.0, 18.0)];
+    let reshaped = [(6.0, 8.0), (14.0, 10.0), (14.0, 16.0), (8.0, 16.0)];
+    for (what, from, to, leaves) in [
+        ("its edge", Pos::new(9.5, 10.0), Pos::new(11.5, 12.0), moved),
+        (
+            "a corner",
+            Pos::new(8.0, 10.0),
+            Pos::new(6.0, 8.0),
+            reshaped,
+        ),
+    ] {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let game = field().edit_scene(support::AREA, |scene| *scene = gate.clone());
+        let mut editor = support::open(game, &scratch);
+        let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+        editor.select_nodes(&area(), vec!["/0".to_owned()]);
+        support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        let halfway = Pos::new((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+        let spots = vec![from, halfway, to];
+        let stage = support::stage_told(&mut frames, &mut editor, &area(), spots, Vec::new());
+        let [at, halfway, there] = [0, 1, 2].map(|spot| stage.spots[spot].expect("it shows"));
+        let outline = |editor: &Editor| match support::scene(editor, &area())[0].as_module() {
+            Some(AreaModule::Place(place)) => place.outlines[0].clone(),
+            _ => panic!("the scene holds the one place"),
+        };
+        let stood = outline(&editor);
+        let leaves = leaves.map(|(x, y)| Pos::new(x, y));
+        let near = |outline: &[Pos<Meters>]| {
+            let mut pairs = outline.iter().zip(&leaves);
+            pairs.all(|(corner, wanted)| corner.distance_to(*wanted) < 0.3)
+        };
+        for lets_go in [false, true] {
+            let [over, press, _] = support::click(at);
+            let moves = [halfway, there].map(|at| vec![egui::Event::PointerMoved(at)]);
+            for events in [over, press].into_iter().chain(moves) {
+                support::area_frames(&mut frames, &mut editor, &area(), events);
+            }
+            support::come(&editor.work.clone(), "what is dragged where it is", || {
+                support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+                near(&outline(&editor)).then_some(())
+            });
+            if !lets_go {
+                let escape = support::key(egui::Key::Escape, egui::Modifiers::NONE);
+                support::area_frames(&mut frames, &mut editor, &area(), escape);
+                support::come(&editor.work.clone(), "what was dragged put back", || {
+                    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+                    (outline(&editor) == stood).then_some(())
+                });
+            }
+            let [_, _, release] = support::click(there);
+            support::area_frames(&mut frames, &mut editor, &area(), release);
+            support::settled(&mut editor);
+            support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+            let stands = outline(&editor);
+            assert_eq!(near(&stands), lets_go, "by {what}: {stands:?}");
+        }
+        assert_eq!(support::refused(&mut editor), None);
+        editor.undo();
+        assert_eq!(outline(&editor), stood, "by {what}: one step");
+    }
+}
+
 /// A place of several pieces is taken away a piece at a time by its edge, and whole by its name. The
 /// piece that is gone is picked no more, however it went: the key takes what is left then.
 #[test]

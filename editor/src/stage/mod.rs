@@ -13,7 +13,7 @@ use engine::core::ground::HeightReads;
 use engine::core::gui::ImageSource;
 use engine::core::math::Pos;
 use engine::core::render::WorldPlace;
-use engine::core::units::{Meters, Seconds};
+use engine::core::units::{HourOfDay, Meters, Seconds};
 use engine::core::vfx::render::{SiteExtent, VfxPreview};
 use engine::core::vfx::{VfxId, VfxParams};
 use engine::systems::actor::plate::{self, PlateLabel};
@@ -23,15 +23,15 @@ use engine::systems::area::{Picture, Pictured};
 use engine::systems::skill::SkillId;
 use engine::systems::status::{StatusEffectId, widget};
 use ui::egui::{self, Ui, Vec2 as EVec2};
-use ui::theme;
 
-use self::live::LiveWorld;
+use self::live::{LiveShown, LiveWorld};
 use crate::app::Editor;
 use crate::project::Project;
 use crate::thumbs::ProjectImages;
 use crate::views::area::camera::{AreaCanvas, OrbitCamera};
 use crate::views::area::viewport::{Ghost, PlayedEffect, PlayedOn, StandingActor};
-use crate::views::stage::{self as view_stage, StagePicture, StageShot, StageStands};
+use crate::views::stage::{self as view_stage, StagePicture, StageShot, StageStands, StageState};
+use crate::views::steps::run::RunOwner;
 
 /// The widest a stage is drawn, in points, and how tall it is to that.
 const SIZE: [f32; 2] = [384.0, 288.0];
@@ -49,7 +49,8 @@ pub struct Stages {
 #[derive(Clone, PartialEq)]
 pub enum Scene {
     Posed(PosedScene),
-    Live(Scenario),
+    /// Played out at an hour of the game's day, or that of its ground where none is told.
+    Live(Scenario, Option<HourOfDay>),
 }
 
 /// A scene arranged by the designer: actors standing as told, one vfx played
@@ -115,7 +116,7 @@ pub struct DrawnStage {
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option<DrawnStage> {
     match scene {
         Scene::Posed(posed) => show_seen_from(editor, ui, key, posed, view_stage::framing(REACH.0)),
-        Scene::Live(scenario) => show_live(editor, ui, key, &scenario),
+        Scene::Live(scenario, hour) => show_live(editor, ui, key, &scenario, hour),
     }
 }
 
@@ -146,6 +147,7 @@ fn show_live(
     ui: &mut Ui,
     key: &str,
     scenario: &Scenario,
+    hour: Option<HourOfDay>,
 ) -> Option<DrawnStage> {
     let Some(((content, generation), now)) = loaded(editor).zip(editor.views.now) else {
         let (rect, painter) = room(ui);
@@ -160,8 +162,9 @@ fn show_live(
     };
     let mut live = match live {
         Ok(live) => live,
-        Err(problem) => {
-            ui.label(theme::warn(problem));
+        Err(why) => {
+            let size = size(ui);
+            view_stage::impossible(ui, size, &why);
             return None;
         }
     };
@@ -170,33 +173,82 @@ fn show_live(
     let refused = live.refused.clone();
     let framed = live.framed;
     stages.live.insert(key.to_owned(), live);
-    let camera = OrbitCamera {
-        target: framed.middle,
-        lift: framed.lift,
-        ..view_stage::framing(framed.reach.0)
-    };
+    if let Some(why) = refused {
+        let size = size(ui);
+        view_stage::impossible(ui, size, &why);
+        ui.ctx().request_repaint();
+        return None;
+    }
+    let camera = view_stage::framing_live(framed);
     ui.ctx().request_repaint();
     let statuses = shown.statuses.clone();
     let drawn = draw(editor, ui, key, camera, |ui, canvas, picture| {
-        for actor in &shown.actors {
-            if let Some(label) = &actor.plate {
-                let model = ActorModel::get(&content, actor.now.appearance.body);
-                let head = model.hovers() + actor.now.hitbox.0.height;
-                plate::draw_label(ui, canvas.lifted(actor.now.position.pos, head), label);
-            }
-        }
+        draw_plates(ui, canvas, &content, &shown);
         StageShot {
             live: Some(shown),
+            lit: view_stage::StageLight {
+                hour,
+                ..view_stage::StageLight::default()
+            },
             ..shot(&content, picture, PosedScene::default())
         }
     });
     if let Some(drawn) = &drawn {
         status_icons(editor, ui, &content, drawn.canvas.screen, &statuses);
     }
-    if let Some(refused) = refused {
-        ui.label(theme::warn(refused));
-    }
     drawn
+}
+
+/// Draws what goes on in the play of `owner` over `size`, where it goes on: whether there is such a
+/// play.
+pub(crate) fn show_play(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, size: EVec2) -> bool {
+    let Some(run) = editor.views.steps.run_of_mut(owner) else {
+        return false;
+    };
+    let content = run.world().resource::<Content>().clone();
+    let (area, hour, inside) = (run.area, run.hour, run.inside());
+    let kept = run.stage.take();
+    let framed = run.framed();
+    let first = || framed.map(StageState::framing_live);
+    let mut state = kept.or_else(first).unwrap_or_default();
+    if let Some(framed) = framed {
+        state.follow(framed, ui.input(|input| input.stable_dt));
+    }
+    let shown = run.shown();
+    let view_key = play_key(owner);
+    let on = Pictured::Area(area);
+    let turntable = view_stage::turntable(editor, ui, &view_key, size, &mut state, on);
+    if let Some(run) = editor.views.steps.run_of_mut(owner) {
+        run.stage = Some(state);
+        run.unseen = !turntable.as_ref().is_some_and(|drawn| drawn.whole);
+    }
+    ui.ctx().request_repaint();
+    let Some(turntable) = turntable else {
+        return true;
+    };
+    let mut over = turntable.over(ui);
+    draw_plates(&mut over, &turntable.canvas, &content, &shown);
+    let lit = view_stage::StageLight {
+        hour: Some(hour),
+        ..view_stage::StageLight::default()
+    };
+    turntable.play(editor, ui, shown, (lit, inside));
+    true
+}
+
+/// The view the play of `owner` is drawn in.
+pub(crate) fn play_key(owner: &RunOwner) -> String {
+    format!("play:{}", owner.file)
+}
+
+fn draw_plates(ui: &mut Ui, canvas: &AreaCanvas, content: &Content, shown: &LiveShown) {
+    for actor in &shown.actors {
+        if let Some(label) = &actor.plate {
+            let model = ActorModel::get(content, actor.now.appearance.body);
+            let head = model.hovers() + actor.now.hitbox.0.height;
+            plate::draw_label(ui, canvas.lifted(actor.now.position.pos, head), label);
+        }
+    }
 }
 
 /// The content the stage plays from, and which load of the game it is of.
@@ -305,7 +357,6 @@ pub(crate) fn shot(content: &Content, picture: Arc<Picture>, posed: PosedScene) 
         at: posed.at,
     });
     StageShot {
-        camera: view_stage::framing(REACH.0),
         cast: actors
             .iter()
             .map(|actor| standing(content, heights, actor))
@@ -315,9 +366,7 @@ pub(crate) fn shot(content: &Content, picture: Arc<Picture>, posed: PosedScene) 
             prop,
             place: WorldPlace::at(view_stage::center(), Meters(0.0)),
         }),
-        lit: view_stage::StageLight::default(),
-        live: None,
-        picture,
+        ..StageShot::empty(view_stage::framing(REACH.0), picture)
     }
 }
 

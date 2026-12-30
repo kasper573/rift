@@ -457,19 +457,19 @@ impl ModelEditor {
         let framing = look::framing(content, look, option);
         let picked = look::picked(content, option, look);
         let cell = Vec2::new(TILE, TILE + LABEL_ROOM);
-        let across = ((rect.width() + TILE_GAP) / (cell.x + TILE_GAP))
-            .floor()
-            .max(1.0) as usize;
         let shown = choices.len() + usize::from(picked == LookPicked::Custom);
-        let rows = shown.div_ceil(across);
         let mut chosen = None;
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             egui::ScrollArea::vertical()
                 .id_salt(("look tiles", &option.key))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    let width = ui.available_width();
+                    let across = ((width + TILE_GAP) / (cell.x + TILE_GAP)).floor().max(1.0);
+                    let across = across as usize;
+                    let rows = shown.div_ceil(across);
                     let (area, _) = ui.allocate_exact_size(
-                        Vec2::new(rect.width(), rows as f32 * (cell.y + TILE_GAP)),
+                        Vec2::new(width, rows as f32 * (cell.y + TILE_GAP)),
                         Sense::hover(),
                     );
                     let painter = ui.painter_at(area.expand(4.0));

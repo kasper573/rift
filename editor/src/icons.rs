@@ -45,7 +45,7 @@ use ui::theme;
 
 use crate::project::files::FolderIndex;
 use crate::project::{Project, ProjectFiles};
-use crate::thumbs::{self, Thumbnails};
+use crate::thumbs::{self, Renders, Thumbnails};
 
 /// The largest picture, in pixels each way, that still reads as an icon; a bigger one leaves its
 /// file to its kind's icon.
@@ -417,7 +417,9 @@ pub fn picture(
     if let Some(colour) = colour_of(project, path) {
         return Some(colour);
     }
-    let picture = picture_of(project, path)?;
+    let Some(picture) = picture_of(project, path) else {
+        return rendered(ctx, thumbnails, path);
+    };
     shown(ctx, thumbnails, &project.files, &picture, budget)
 }
 
@@ -457,7 +459,9 @@ pub(crate) fn listed(
         return Some(colour);
     }
     let files = &project.files;
-    let picture = picture_of(project, path)?;
+    let Some(picture) = picture_of(project, path) else {
+        return rendered(ctx, thumbnails, path);
+    };
     let most = if large { CARD_PICTURE_MAX } else { PREVIEW_MAX };
     let whole = thumbnails
         .dimensions(files, &picture.path)
@@ -473,8 +477,23 @@ pub(crate) fn listed(
     })
 }
 
+/// The picture the renderer made of the thing at `path`, where nobody draws one.
+fn rendered(
+    ctx: &egui::Context,
+    thumbnails: &mut Thumbnails,
+    path: &str,
+) -> Option<PictureTexture> {
+    let texture = thumbnails.renders.of(ctx, path)?;
+    Some(PictureTexture::Image {
+        texture,
+        uv: thumbs::FULL_UV,
+        size: Vec2::splat(1.0),
+    })
+}
+
+/// Whether the things of `table` have a picture each, drawn or rendered.
 pub(crate) fn has_pictures(table: &str) -> bool {
-    [ItemDef::TABLE, SkillDef::TABLE].contains(&table)
+    [ItemDef::TABLE, SkillDef::TABLE].contains(&table) || Renders::picture(table)
 }
 
 /// What stands for the file at `path` in a list: its preview, or else its kind's icon.

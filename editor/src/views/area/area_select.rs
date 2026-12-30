@@ -369,6 +369,7 @@ pub(super) fn stand_in_slots(
     bundle: &str,
     content: &Content,
     area: &Area,
+    dragged: Option<(usize, Pos<Meters>)>,
 ) -> Vec<StandingActor> {
     let Some(body) = waiting_body(editor, bundle, content) else {
         return Vec::new();
@@ -381,16 +382,18 @@ pub(super) fn stand_in_slots(
     let look = worn_as(content, body);
     let figure = model.dressed(&appearance::look(content, &look, &BTreeMap::new()));
     let idle = Motion::Action(Action::Idle);
-    (overlook.slots.iter())
-        .map(|slot| {
+    (overlook.slots.iter().enumerate())
+        .map(|(index, slot)| {
+            let to = dragged.filter(|(slot, _)| *slot == index);
+            let at = to.map_or(slot.at, |(_, to)| to);
             let clip = StageClip::played(model.rig(), model.standing_clip(None, &idle, slot.pose));
-            let ground = area.at_hand().height_at(slot.at, Storey::GROUND);
+            let ground = area.at_hand().height_at(at, Storey::GROUND);
             StandingActor {
                 body: figure.clone(),
                 clip: Some(clip),
                 place: WorldPlace {
                     rotation: facing_rotation(slot.facing.radians()),
-                    ..WorldPlace::at(slot.at, ground + model.hovers())
+                    ..WorldPlace::at(at, ground + model.hovers())
                 },
                 held: None,
                 crossed: Vec::new(),

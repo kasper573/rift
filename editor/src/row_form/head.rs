@@ -181,13 +181,25 @@ fn picture(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
 }
 
 const SIGN: f32 = 28.0;
+const LEAST_TITLE: f32 = 80.0;
 
 fn titled(editor: &Editor, ui: &mut Ui, name: &str, table: &str, key: &str) {
     let kind = editor.project.as_ref().map(|project| {
         let index = project.files.index();
         lists::list_of(&index, key).map_or_else(|| schema::title(table), |list| list.one.into())
     });
-    let room = (ui.available_width() - 110.0).max(80.0);
+    let kind = kind.map(|kind| {
+        face::TextRole::Band
+            .widget_text(&kind, theme::MUTED)
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            )
+    });
+    let beside = (kind.as_ref()).map_or(0.0, |kind| kind.size().x + ui.spacing().item_spacing.x);
+    let room = (ui.available_width() - beside).max(LEAST_TITLE);
     let title = egui::WidgetText::from(theme::strong(name).size(24.0)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
@@ -196,7 +208,7 @@ fn titled(editor: &Editor, ui: &mut Ui, name: &str, table: &str, key: &str) {
     );
     ui.add(Label::new(title));
     if let Some(kind) = kind {
-        ui.label(face::TextRole::Band.widget_text(&kind, theme::MUTED));
+        ui.add(Label::new(kind));
     }
 }
 

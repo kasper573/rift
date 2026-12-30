@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use engine::core::content::Content;
 use engine::core::geometry::Capsule;
+use engine::core::ground::HousedIn;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos};
 use engine::core::render::WorldPlace;
@@ -14,7 +15,8 @@ use engine::core::work::{WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::practice::PRACTICE_SIZE;
 use engine::systems::area::{self, Kept, Picture, Pictured, Weather};
 use ui::egui::{self, Color32, Pos2, Rect, Stroke, Ui, UiBuilder};
-use ui::{chip, ends, theme};
+use ui::face::TextRole;
+use ui::{chip, ends, ink, theme};
 
 use std::collections::BTreeMap;
 
@@ -34,7 +36,7 @@ use super::area::viewport::{
 };
 use crate::app::Editor;
 use crate::project::Project;
-use crate::stage::live::LiveShown;
+use crate::stage::live::{Framed, LiveShown};
 
 /// How fast a stage turns on its own.
 const TURN: Degrees = Degrees(24.0);
@@ -190,7 +192,12 @@ pub fn bar<T>(
 #[derive(Default)]
 pub struct StageState {
     pub camera: OrbitCamera,
+    /// What the camera looks at until it is moved, and again once asked to.
+    home: Pos<Meters>,
     pub following: Offset<Meters>,
+    /// How far off a live world it frames fits the view, from which the designer goes nearer or
+    /// farther.
+    fits: Meters,
     picture: StagePicture,
 }
 
@@ -198,6 +205,8 @@ impl StageState {
     /// A stage seen through `camera`.
     pub fn looking(camera: OrbitCamera) -> StageState {
         StageState {
+            home: camera.target,
+            fits: camera.distance,
             camera,
             following: Offset::zero(),
             picture: StagePicture::default(),
@@ -206,11 +215,24 @@ impl StageState {
 
     /// A stage framing a thing `radius` metres big.
     pub fn framing(radius: f64) -> StageState {
-        StageState {
-            camera: framing(radius),
-            following: Offset::zero(),
-            picture: StagePicture::default(),
-        }
+        StageState::looking(framing(radius))
+    }
+
+    /// A stage framing what `framed` tells of a live world.
+    pub(crate) fn framing_live(framed: Framed) -> StageState {
+        StageState::looking(framing_live(framed))
+    }
+
+    /// Goes on seeing what `framed` tells of the live world it was made framing, as that moves:
+    /// eased over the `dt` seconds since the frame before, for the world moves a tick at a time.
+    pub(crate) fn follow(&mut self, framed: Framed, dt: f32) {
+        let nearer = f64::from(1.0 - (-dt / FOLLOWS_IN).exp());
+        self.following += (framed.middle - self.home - self.following) * nearer;
+        let wanted = framing_live(framed).distance;
+        let fits = self.fits + Meters((wanted - self.fits).0 * nearer);
+        let farther = fits.0 / self.fits.0;
+        self.camera.distance = Meters(self.camera.distance.0 * farther);
+        self.fits = fits;
     }
 
     /// A stage framing a body of `hitbox` whole, from its feet, `off` the ground, to its head.
@@ -236,7 +258,8 @@ pub struct Turntable {
     pub canvas: AreaCanvas,
     pub picture: Arc<Picture>,
     view_key: String,
-    whole: bool,
+    /// Whether the picture was there to draw.
+    pub whole: bool,
 }
 
 /// Draws `pictured` on the stage `view_key` keeps in `state` over `size`, or says why there is
@@ -268,7 +291,7 @@ pub fn turntable(
         toggles.turning = false;
     }
     if response.double_clicked() {
-        state.camera.target = center();
+        state.camera.target = state.home;
     }
     if toggles.turning {
         spin(&mut state.camera, dt);
@@ -301,21 +324,30 @@ impl Turntable {
 
     /// Asks for the picture with `cast` standing on it, lit as `lit` says.
     pub fn stand(self, editor: &mut Editor, ui: &Ui, cast: Vec<StandingActor>, lit: StageLight) {
-        request(
-            editor,
-            ui,
-            &self.view_key,
-            self.rect,
-            StageShot {
-                camera: self.canvas.camera,
-                picture: self.picture,
-                cast,
-                effect: None,
-                prop: None,
-                lit,
-                live: None,
-            },
-        );
+        let shot = StageShot {
+            cast,
+            lit,
+            ..StageShot::empty(self.canvas.camera, self.picture)
+        };
+        request(editor, ui, &self.view_key, self.rect, shot);
+    }
+
+    /// Asks for the picture with what a `live` world shows going on in it, lit as `lit` says and
+    /// looking into the part of a building it goes on `inside` of.
+    pub fn play(
+        self,
+        editor: &mut Editor,
+        ui: &Ui,
+        live: LiveShown,
+        (lit, inside): (StageLight, Option<HousedIn>),
+    ) {
+        let shot = StageShot {
+            live: Some(live),
+            lit,
+            inside,
+            ..StageShot::empty(self.canvas.camera, self.picture)
+        };
+        request(editor, ui, &self.view_key, self.rect, shot);
     }
 }
 
@@ -331,6 +363,24 @@ pub struct StageShot {
     pub lit: StageLight,
     /// What a live world shows on the stage.
     pub live: Option<LiveShown>,
+    /// The part of a building the view looks into, whose roof and storeys above are lifted off.
+    pub inside: Option<HousedIn>,
+}
+
+impl StageShot {
+    /// `picture` seen from `camera` with nothing on it.
+    pub fn empty(camera: OrbitCamera, picture: Arc<Picture>) -> StageShot {
+        StageShot {
+            camera,
+            picture,
+            cast: Vec::new(),
+            effect: None,
+            prop: None,
+            lit: StageLight::default(),
+            live: None,
+            inside: None,
+        }
+    }
 }
 
 /// The light a stage is drawn in: at an hour of the game's day, under a weather, each as its
@@ -412,6 +462,18 @@ pub fn framing(radius: f64) -> OrbitCamera {
     }
 }
 
+/// How long the view takes to all but catch up with what it follows, in seconds.
+const FOLLOWS_IN: f32 = 0.35;
+
+/// A camera that sees what `framed` tells of a live world.
+pub(crate) fn framing_live(framed: Framed) -> OrbitCamera {
+    OrbitCamera {
+        target: framed.middle,
+        lift: framed.lift,
+        ..framing(framed.reach.0)
+    }
+}
+
 /// Turns `camera` on by the frame's `dt` seconds.
 pub fn spin(camera: &mut OrbitCamera, dt: f32) {
     camera.yaw = Radians(camera.yaw.0 + TURN.radians().0 * dt);
@@ -449,7 +511,10 @@ pub(crate) fn shown_or_told(
 ) -> Option<Arc<Picture>> {
     let waits = match stands {
         StageStands::Shown(picture) => return Some(picture),
-        StageStands::Nowhere => "The game has no terrain to stand on",
+        StageStands::Nowhere => {
+            tell_impossible(painter, rect, "The game has no terrain to stand on.");
+            return None;
+        }
         StageStands::OnItsWay if editor.loaded().is_none() => "Loading the game…",
         StageStands::OnItsWay => {
             ui.ctx().request_repaint();
@@ -459,6 +524,45 @@ pub(crate) fn shown_or_told(
     placeholder(painter, rect, waits);
     None
 }
+
+/// Stands over `size` in place of a view the game's content can't give, with `why`: it is the game
+/// that is to be mended.
+pub(crate) fn impossible(ui: &mut Ui, size: Vec2, why: &str) {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, why));
+    tell_impossible(&ui.painter_at(rect), rect, why);
+}
+
+const IMPOSSIBLE: Color32 = Color32::from_rgb(0xe0, 0x14, 0x14);
+
+fn tell_impossible(painter: &egui::Painter, rect: Rect, why: &str) {
+    painter.rect_filled(rect, 4.0, ink::CREAM);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(3.0, IMPOSSIBLE),
+        egui::StrokeKind::Inside,
+    );
+    let across = (rect.width() - 48.0).max(80.0);
+    let lines = [("The game's content can't show this", 26.0), (why, 20.0)].map(|(said, size)| {
+        let mut line = TextRole::Name.job(said, IMPOSSIBLE);
+        for section in &mut line.sections {
+            section.format.font_id.size = size;
+        }
+        line.wrap.max_width = across;
+        line.halign = egui::Align::Center;
+        painter.layout_job(line)
+    });
+    let tall: f32 = lines.iter().map(|line| line.size().y + LINE_GAP).sum();
+    let mut at = Pos2::new(rect.center().x, rect.center().y - tall / 2.0);
+    for line in lines {
+        let height = line.size().y;
+        painter.galley(at, line, IMPOSSIBLE);
+        at.y += height + LINE_GAP;
+    }
+}
+
+const LINE_GAP: f32 = 12.0;
 
 /// What stands in the room `rect` of a picture that isn't there yet: `words` for what it waits on.
 pub(crate) fn placeholder(painter: &egui::Painter, rect: Rect, words: &str) {
@@ -496,6 +600,7 @@ pub(crate) fn ask(
         prop,
         lit,
         live,
+        inside,
     } = shot;
     let Some(project) = editor.project.as_ref() else {
         return;
@@ -530,7 +635,7 @@ pub(crate) fn ask(
         outlines: Default::default(),
         shapes: Default::default(),
         pointer: None,
-        lifted: None,
+        lifted: inside,
         indoors: None,
     });
 }

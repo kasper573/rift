@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use engine::core::content::{AssetKind, ContentFile, STARTER_DIR, parent_of, table_of};
 use engine::systems::memory::MemoryListDef;
 use engine::systems::registry;
-use ui::egui::{self, Ui, Vec2};
+use ui::egui::{self, Ui};
 use ui::menu;
 use ui::theme;
 use ui::words;
@@ -24,7 +24,7 @@ use crate::project::files::{FilesHeld, FolderIndex};
 use crate::rows::shown_name;
 use crate::rules;
 use crate::thing_menu::{MenuOn, ThingAction, ThingMenu};
-use crate::thumbs::{self, Renders, Thumbnails};
+use crate::thumbs::Thumbnails;
 use crate::tree::{self, TreeDrop, TreeLook, TreeRow, TreeSource};
 use crate::unused::UnusedContent;
 use crate::views::world;
@@ -112,7 +112,6 @@ pub(super) struct ListRows<'a> {
 struct Pictures<'a> {
     ctx: egui::Context,
     thumbnails: &'a mut Thumbnails,
-    renders: &'a mut Renders,
     budget: u32,
 }
 
@@ -162,12 +161,10 @@ impl<'a> ListRows<'a> {
         mut self,
         ctx: &egui::Context,
         thumbnails: &'a mut Thumbnails,
-        renders: &'a mut Renders,
     ) -> Self {
         self.pictures = Some(RefCell::new(Pictures {
             ctx: ctx.clone(),
             thumbnails,
-            renders,
             budget: icons::DECODES_PER_FRAME,
         }));
         self
@@ -422,16 +419,8 @@ impl<'a> ListRows<'a> {
         let Pictures {
             ctx,
             thumbnails,
-            renders,
             budget,
         } = &mut *pictures;
-        if table_of(id).is_some_and(Renders::picture) {
-            return renders.of(ctx, id).map(|texture| PictureTexture::Image {
-                texture,
-                uv: thumbs::FULL_UV,
-                size: Vec2::splat(1.0),
-            });
-        }
         let large = matches!(
             self.look,
             TreeLook::List {
@@ -808,15 +797,27 @@ pub(crate) fn group_name(index: &FolderIndex, list: &EditorList, folder: &str) -
     if folder.is_empty() {
         return "the top of the game".to_owned();
     }
-    let mut folders = BTreeSet::from([folder.to_owned()]);
+    let mut folders = folders_of(index, list);
+    folders.insert(folder.to_owned());
+    let mut titles = group_titles(folders.iter());
+    titles.remove(folder).unwrap_or_default()
+}
+
+/// How the group of each folder of `list` reads.
+pub(crate) fn group_names(index: &FolderIndex, list: &EditorList) -> HashMap<String, String> {
+    group_titles(folders_of(index, list).iter())
+}
+
+/// The folders the things of `list` lie in.
+fn folders_of(index: &FolderIndex, list: &EditorList) -> BTreeSet<String> {
+    let mut folders = BTreeSet::new();
     for row in list.paths(index) {
         let parent = parent_of(&row);
         if parent != TOP && !folders.contains(parent) {
             folders.insert(parent.to_owned());
         }
     }
-    let mut titles = group_titles(folders.iter());
-    titles.remove(folder).unwrap_or_default()
+    folders
 }
 
 /// How the group of each folder reads: the folder's name in words, after as many of those it lies in
@@ -867,7 +868,7 @@ fn common_folder<'f>(folders: impl IntoIterator<Item = &'f String>) -> String {
 /// Whether the things of `list` have pictures worth showing larger, side by side.
 pub(super) fn pictured(list: &EditorList) -> bool {
     match list.holds {
-        ListedThings::Kind(table) => Renders::picture(table) || icons::has_pictures(table),
+        ListedThings::Kind(table) => icons::has_pictures(table),
         ListedThings::Media(kind) => kind == AssetKind::Image,
         _ => false,
     }

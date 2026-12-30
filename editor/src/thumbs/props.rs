@@ -403,7 +403,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     let Some(content) = project.content.clone() else {
         return;
     };
-    let thumbnails = &mut editor.form.renders.props;
+    let thumbnails = &mut editor.form.thumbnails.renders.props;
     let cards = thumbnails.cards();
     (thumbnails.cards).follow(&editor.work, (project, &content), cards);
     let asked = std::mem::take(&mut thumbnails.asked);

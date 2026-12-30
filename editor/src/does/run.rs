@@ -6,8 +6,10 @@ use std::collections::HashMap;
 use engine::core::content::{ContentFile, fields_file, table_of};
 use engine::core::script::{Behaviour, NEXT, RoutineDef, Scripts, WrittenNode, written_nodes};
 use engine::field;
+use engine::systems::area::prop::PropDef;
+use engine::systems::item::ItemDef;
 use serde_json::Value;
-use ui::egui::{Id, Rect, Ui};
+use ui::egui::{self, Id, Rect, Ui, Vec2};
 use ui::{controls, form, sheet};
 
 use super::script::{node_at, node_of};
@@ -16,7 +18,8 @@ use crate::forms::PageHeading;
 use crate::keymap::EditorKey;
 use crate::row_form::preview;
 use crate::shown;
-use crate::views::steps::run::{self, NodeWalk, RunOwner, StepsRun};
+use crate::stage;
+use crate::views::steps::run::{self, NodeWalk, RunOwner, RunSetup, StepsRun};
 use crate::views::steps::session::PlayAsk;
 
 /// Where the play of a page stands: under what shows the thing, on a page that has such a
@@ -29,7 +32,7 @@ pub(crate) enum PlayerPlace {
 
 impl PlayerPlace {
     fn of(table: &str) -> PlayerPlace {
-        if preview::is_shown(table) {
+        if preview::is_shown(table) || [ItemDef::TABLE, PropDef::TABLE].contains(&table) {
             PlayerPlace::UnderPreview
         } else {
             PlayerPlace::EndOfPage
@@ -49,6 +52,72 @@ pub(crate) fn played_to(ui: &Ui, key: &str) -> Option<PlayedTo> {
     ui.data(|data| data.get_temp(running_id(key)))
 }
 
+/// Who the thing at a page is played as, where it does anything.
+pub(crate) struct Played {
+    /// What can be played of it: itself, or for a routine each of the things that share it.
+    users: Vec<RunOwner>,
+    at: usize,
+    /// The file it shares with those.
+    shared: Option<String>,
+}
+
+impl Played {
+    /// How the thing of `table` at `key` is played, where it does anything.
+    fn of(editor: &Editor, ui: &Ui, table: &str, key: &str) -> Option<Played> {
+        let project = editor.project.as_ref()?;
+        let content = project.content.as_ref()?;
+        let owns = |table: &str, key: &str| {
+            let owner = run::owner_row(content, table, key, "")?;
+            (!content.built::<Scripts>().of(owner.row).is_empty()).then_some(owner)
+        };
+        if table != RoutineDef::TABLE {
+            return Some(Played {
+                users: vec![owns(table, key)?],
+                at: 0,
+                shared: None,
+            });
+        }
+        let mut users: Vec<RunOwner> = Vec::new();
+        for file in project.usages.of_content(key).files() {
+            let user = table_of(file).and_then(|table| owns(table, file));
+            users.extend(user.filter(|user| !users.contains(user)));
+        }
+        let on: Option<String> = ui.data(|data| data.get_temp(on_id(key)));
+        let at = (users.iter()).position(|user| Some(&user.file) == on.as_ref());
+        Some(Played {
+            users,
+            at: at.unwrap_or(0),
+            shared: Some(fields_file(key)),
+        })
+    }
+
+    fn owner(&self) -> Option<&RunOwner> {
+        self.users.get(self.at)
+    }
+}
+
+/// What the play of the thing of `table` at `key` starts from, where it can be played.
+pub(crate) fn setup_of(editor: &Editor, ui: &Ui, table: &str, key: &str) -> Option<RunSetup> {
+    let played = Played::of(editor, ui, table, key)?;
+    Some(editor.views.steps.setup_of(played.owner()?))
+}
+
+/// Draws the play of the thing of `table` at `key` over `size` where one goes on, and `at_rest`
+/// otherwise.
+pub(crate) fn seen(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    (table, key): (&str, &str),
+    size: Vec2,
+    at_rest: impl FnOnce(&mut Editor, &mut Ui),
+) {
+    let played = Played::of(editor, ui, table, key);
+    let owner = played.as_ref().and_then(Played::owner);
+    if !owner.is_some_and(|owner| stage::show_play(editor, ui, owner, size)) {
+        at_rest(editor, ui);
+    }
+}
+
 /// What plays the thing of `table` at `key`, drawn at `place` where the page of its kind has it
 /// there: nothing for a thing that does nothing yet. A routine is played on one of the things
 /// that share it, picked at the head of its preview.
@@ -56,27 +125,7 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
     if place != PlayerPlace::of(table) {
         return;
     }
-    let content = editor
-        .project
-        .as_ref()
-        .and_then(|project| project.content.clone());
-    let played = content.as_ref().and_then(|content| {
-        let owns = |table: &str, key: &str| {
-            let owner = run::owner_row(content, table, key, "")?;
-            (!content.built::<Scripts>().of(owner.row).is_empty()).then_some(owner)
-        };
-        if table != RoutineDef::TABLE {
-            return Some((vec![owns(table, key)?], None));
-        }
-        let project = editor.project.as_ref()?;
-        let mut users: Vec<RunOwner> = Vec::new();
-        for file in project.usages.of_content(key).files() {
-            let user = table_of(file).and_then(|table| owns(table, file));
-            users.extend(user.filter(|user| !users.contains(user)));
-        }
-        Some((users, Some(fields_file(key))))
-    });
-    let Some((users, shared)) = played else {
+    let Some(played) = Played::of(editor, ui, table, key) else {
         ui.data_mut(|data| data.remove::<PlayedTo>(running_id(key)));
         return;
     };
@@ -88,12 +137,7 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
             rect: Rect::from_min_max(top, ui.min_rect().max),
         });
     }
-    let on_id = Id::new(("played on", key));
-    let on: Option<String> = ui.data(|data| data.get_temp(on_id));
-    let at_hand = users
-        .iter()
-        .position(|user| Some(&user.file) == on.as_ref());
-    let Some(owner) = users.get(at_hand.unwrap_or(0)) else {
+    let Some(owner) = played.owner() else {
         form::hint(
             ui,
             "Nothing shares this routine yet, so there is nothing to play it on.",
@@ -101,18 +145,23 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
         ui.data_mut(|data| data.remove::<PlayedTo>(running_id(key)));
         return;
     };
+    let shared = &played.shared;
     if shared.is_some() {
         form::kv(ui, "On", |ui| {
             controls::combo(("played on", key))
                 .selected_text(owner.label.as_str())
                 .show_ui(ui, |ui| {
-                    for user in &users {
+                    for user in &played.users {
                         if ui.selectable_label(user == owner, &user.label).clicked() {
-                            ui.data_mut(|data| data.insert_temp(on_id, user.file.clone()));
+                            ui.data_mut(|data| data.insert_temp(on_id(key), user.file.clone()));
                         }
                     }
                 });
         });
+    }
+    if place == PlayerPlace::EndOfPage {
+        let wide = ui.available_width().min(WIDEST);
+        stage::show_play(editor, ui, owner, Vec2::new(wide, wide * 0.6));
     }
     if ui.input_mut(|input| EditorKey::TryIt.consume(input)) {
         let pass = ui.ctx().cumulative_pass_nr();
@@ -160,9 +209,38 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
     });
 }
 
+/// The player of the thing of `table` at `key` at the foot of the room beside its page, where it does
+/// anything, the rest of the room left for what shows it.
+pub(crate) fn player_at_foot(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    if Played::of(editor, ui, table, key).is_none() {
+        return;
+    }
+    let tallest = ui.available_height() * MOST_OF_ROOM;
+    egui::Panel::bottom("player at foot")
+        .show_separator_line(false)
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
+        .show(ui, |ui| {
+            let within = egui::ScrollArea::vertical().max_height(tallest);
+            within.show(ui, |ui| {
+                player(editor, ui, table, key, PlayerPlace::UnderPreview);
+            });
+        });
+}
+
+/// How much of the room beside a page its player takes at most.
+const MOST_OF_ROOM: f32 = 0.5;
+
 /// What the part of a page that plays it is called, as the room beside a page that shows its
 /// thing is.
 const PREVIEW: &str = "Preview";
+
+/// The widest a play is drawn on the page itself.
+const WIDEST: f32 = 560.0;
+
+/// Where it is kept which of the things that share the routine at `key` it is played on.
+fn on_id(key: &str) -> Id {
+    Id::new(("played on", key))
+}
 
 fn running_id(key: &str) -> Id {
     Id::new(("does running", key))

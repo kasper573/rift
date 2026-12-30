@@ -14,8 +14,8 @@ use crate::systems::actor::skeleton::EquipmentSlot;
 use crate::systems::actor::stance::StanceId;
 use crate::systems::area::PropId;
 use crate::systems::combat::damage_type::DamageTypeId;
-use crate::systems::item::MATERIAL;
 use crate::systems::item::sounds::ItemSoundsId;
+use crate::systems::item::{ItemDef, ItemId, MATERIAL};
 use crate::systems::messages;
 use crate::systems::resource::work::WorkId;
 use crate::systems::skill::SkillId;
@@ -152,6 +152,18 @@ pub fn equips_any(world: &World, actor: Entity, categories: &[EquipmentCategoryI
         let category = item.get(content).category.equipment();
         category.is_some_and(|category| categories.contains(&category))
     })
+}
+
+/// Every item of any of `categories`.
+pub fn of_any<'c>(
+    content: &'c Content,
+    categories: &'c [EquipmentCategoryId],
+) -> impl Iterator<Item = ItemId> + 'c {
+    let is_of = |item: &ItemId| {
+        let category = item.get(content).category.equipment();
+        category.is_some_and(|category| categories.contains(&category))
+    };
+    content.table::<ItemDef>().ids().filter(is_of)
 }
 
 /// Refuses a category worn in a slot no body has.

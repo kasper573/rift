@@ -1130,7 +1130,7 @@ fn module_inspector(
     let mut changed = false;
     let pictured = (page.as_deref())
         .filter(|page| table_of(page) == Some(PropDef::TABLE))
-        .and_then(|prop| cx.state.renders.props.thumbnail(prop));
+        .and_then(|prop| cx.state.thumbnails.renders.props.thumbnail(prop));
     if let AreaModule::Life(_) = &*module {
         sheet::section(ui, &ui::words::clip(&name, LONGEST_HEAD));
         let area = forms::name_of_thing(cx.project, bundle);

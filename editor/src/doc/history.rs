@@ -1,7 +1,9 @@
+use std::collections::HashSet;
+
 use engine::core::content::ContentScope;
 use engine::systems::area::scene::SceneNode;
 
-use super::ops::SceneOp;
+use super::ops::{NodePath, SceneOp};
 use crate::project::journal::JournalOp;
 use crate::project::{FileBytes, FileStamp, LaterHash};
 
@@ -53,6 +55,16 @@ impl SceneStep {
         if let (SceneOps::Held { ops, .. }, SceneOps::Held { ops: mut first, .. }) =
             (&mut self.ops, later.ops)
         {
+            // Where nothing moved, a node stands as it did before the first change to it once that is
+            // taken back, whatever changed it since.
+            let replaced = |op: &SceneOp| match op {
+                SceneOp::Replace { at, .. } => Some(at.clone()),
+                _ => None,
+            };
+            let known: Option<HashSet<NodePath>> = ops.iter().map(replaced).collect();
+            if let Some(known) = known.filter(|_| first.iter().all(|op| replaced(op).is_some())) {
+                first.retain(|op| replaced(op).is_none_or(|at| !known.contains(&at)));
+            }
             first.append(ops);
             *ops = first;
         }

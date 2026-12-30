@@ -24,8 +24,8 @@ use crate::core::units::{Meters, Radians, Storey};
 #[derive(Component, Clone, Copy, Debug)]
 pub struct DrawnElsewhere;
 
-/// The ground the vfx of an entity, and of all that stands under it, are drawn over, of a view that
-/// shows another than the world's: several views may stand in one world, each on a ground of its
+/// The ground an actor stands on, and the vfx of an entity and of all that stands under it are drawn
+/// over, of a view that shows another than the world's: several views may stand in one world, each on a ground of its
 /// own.
 #[derive(Component, Clone)]
 pub struct DrawnOver(pub Arc<GroundHeights>);

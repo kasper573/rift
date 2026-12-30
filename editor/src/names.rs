@@ -251,14 +251,18 @@ pub(crate) fn told_apart(index: &FolderIndex, things: &[(&str, &str)]) -> Vec<Op
         alike.entry(name.to_lowercase()).or_default().push(at);
     }
     let mut told = vec![None; things.len()];
+    let mut titles: HashMap<&str, HashMap<String, String>> = HashMap::new();
     for mut alike in alike.into_values().filter(|alike| alike.len() > 1) {
         alike.sort_by_key(|at| things[*at].0);
-        let group = |at: &usize| {
+        let mut group = |at: &usize| {
             let (path, folder) = (things[*at].0, parent_of(things[*at].0));
             let list = lists::list_of(index, path).filter(|_| !folder.is_empty())?;
-            Some(lists::group_name(index, list, folder))
+            let titles = titles
+                .entry(list.title)
+                .or_insert_with(|| lists::group_names(index, list));
+            titles.get(folder).cloned()
         };
-        let groups: Vec<Option<String>> = alike.iter().map(group).collect();
+        let groups: Vec<Option<String>> = alike.iter().map(&mut group).collect();
         for (nth, (at, group)) in alike.iter().zip(&groups).enumerate() {
             let number = groups[..=nth]
                 .iter()

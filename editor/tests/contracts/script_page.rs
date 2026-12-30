@@ -3,6 +3,7 @@
 
 use editor::app::Editor;
 use editor::does::row;
+use editor::lists;
 use editor::schema::{self, SchemaKind};
 use editor::shown::{ShownPickerRow, ShownScriptWire};
 use editor::tabs::EditorPage;
@@ -991,6 +992,16 @@ fn a_script_goes_with_its_cross_and_has_the_window_while_asked() {
             .filter(|script| script.whole)
             .count(),
         0
+    );
+
+    page.click_on(&mut editor, "Whole window");
+    let ctx = egui::Context::default();
+    let routines = lists::list_of_kind("routine").expect("a list");
+    assert!(!lists::is_shown(&editor, &ctx), "the script has its room");
+    lists::press_list(&mut editor, &ctx, routines);
+    assert!(
+        lists::is_shown(&editor, &ctx),
+        "an entry of the main menu opens its list there too"
     );
 }
 

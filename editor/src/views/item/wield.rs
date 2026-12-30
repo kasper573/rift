@@ -13,6 +13,7 @@ use ui::{controls, face, form, link};
 
 use super::{grip, propose};
 use crate::app::Editor;
+use crate::does::run;
 use crate::play;
 use crate::project::ContentEdit;
 use crate::shown::{self, ShownPreview};
@@ -20,6 +21,7 @@ use crate::views::area::viewport::{StageClip, StandingProp};
 use crate::views::body::motion::PlayedMotion;
 use crate::views::cues::{self, Scrub};
 use crate::views::stage::{self, StageState};
+use crate::views::steps;
 
 const ASKED: f32 = 190.0;
 
@@ -91,12 +93,16 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         let at = bodies.iter().position(|(known, _)| known == path);
         at.map_or("", |at| names[at].as_str())
     };
+    let plays = run::setup_of(editor, ui, ItemDef::TABLE, key);
+    let player = plays.map(|setup| steps::run::body_of(&content, &setup));
+    let player = player.map(|body| body.path(&content).to_owned());
     let view = &editor.views.item.view_mut(key).wield;
     let known = |path: &String| bodies.iter().any(|(known, _)| known == path);
-    let mut body_path = view
-        .body
-        .clone()
-        .filter(known)
+    let own = player.clone().filter(known);
+    // Whoever plays with the item is who holds it.
+    let is_picked = own.is_none();
+    let mut body_path = own
+        .or_else(|| view.body.clone().filter(known))
         .or_else(|| Some(played).filter(known))
         .or_else(|| bodies.first().map(|(path, _)| path.clone()));
     let mut stance = view.stance.clone().or_else(|| Some(stance_path.to_owned()));
@@ -105,11 +111,12 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         .as_ref()
         .and_then(|path| bodies.iter().find(|(known, _)| known == path))
     else {
-        form::hint(ui, "No body has hands, so nothing holds the item.");
+        let size = crate::stage::size(ui);
+        stage::impossible(ui, size, "No body in the game has hands to hold it.");
         return;
     };
     let choices = PlayedMotion::every(model, None);
-    form::kv(ui, "on", |ui| {
+    let on_whom = |ui: &mut Ui| {
         controls::combo(("wield-body", key))
             .selected_text(body_path.as_deref().map(body_named).unwrap_or_default())
             .width(ASKED)
@@ -118,8 +125,11 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
                     ui.selectable_value(&mut body_path, Some(path.clone()), name);
                 }
             });
-    });
-    form::kv(ui, "stance", |ui| {
+    };
+    if is_picked {
+        form::kv(ui, "On", on_whom);
+    }
+    form::kv(ui, "Stance", |ui| {
         let held = stance.as_deref();
         controls::combo(("wield-stage-stance", key))
             .selected_text(held.map_or_else(|| "none".to_owned(), stance_named))
@@ -132,7 +142,7 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
                 }
             });
     });
-    form::kv(ui, "plays", |ui| {
+    form::kv(ui, "Motion", |ui| {
         controls::combo(("wield-shown", key))
             .selected_text(shown.label())
             .width(ASKED)
@@ -160,7 +170,9 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         view.shown = shown.clone();
         view.scrub.restart();
     }
-    view.body = body_path.clone();
+    if is_picked {
+        view.body = body_path.clone();
+    }
     view.stance = stance.clone();
     let resolved = model.resolve(stance_id, &shown.motion, shown.pose, 0);
     let clip = Some((

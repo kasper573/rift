@@ -76,7 +76,7 @@ impl EffectStills {
 /// Draws the stills shown that are missing or older than their effect, one at a time. To be called
 /// before the viewports are drawn, and after every view asked for its own.
 pub fn sync(editor: &mut Editor, world: &mut World) {
-    let asked = std::mem::take(&mut editor.form.renders.effects.asked);
+    let asked = std::mem::take(&mut editor.form.thumbnails.renders.effects.asked);
     let Some(project) = editor.project.as_ref() else {
         return;
     };
@@ -84,7 +84,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         return;
     };
     let generation = project.content_generation;
-    let stills = &mut editor.form.renders.effects;
+    let stills = &mut editor.form.thumbnails.renders.effects;
     let known: HashSet<&str> = content
         .table::<VfxDef>()
         .paths()
@@ -141,7 +141,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     };
     if drawing.at >= lasts && drawing.readback.is_none() && drawing.brightest.is_some() {
         let (effect, still) = drawing.done(world);
-        let stills = &mut editor.form.renders.effects;
+        let stills = &mut editor.form.thumbnails.renders.effects;
         if let Some(old) = stills.ready.insert(effect, still) {
             old.let_go(world);
         }
@@ -160,7 +160,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         .map(|shot| view_stage::StageShot { camera, ..shot });
     if let Some(shot) = shot {
         view_stage::ask(editor, VIEW, ([SIZE, SIZE], 1.0), shot);
-        editor.form.renders.effects.drawing = Some(drawing);
+        editor.form.thumbnails.renders.effects.drawing = Some(drawing);
     } else {
         drawing.give_up(world);
     }

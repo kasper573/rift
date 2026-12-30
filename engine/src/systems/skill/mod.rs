@@ -63,7 +63,7 @@ use crate::systems::class::{self, NodeKey, SkillPoints, SkillTree};
 use crate::systems::combat::Regard;
 use crate::systems::crafting::{self, RecipeKey};
 use crate::systems::equipment;
-use crate::systems::equipment::category::EquipmentCategoryId;
+use crate::systems::equipment::category::{self, EquipmentCategoryId};
 use crate::systems::item::steps::WhenUsed;
 use crate::systems::item::{Inventory, ItemId, ItemStack};
 use crate::systems::item::{USED_POINT, USED_RANK, USED_TARGET, Used};
@@ -1569,6 +1569,11 @@ pub fn check_all(loading: &mut Loading) {
             && let Err(fault) = condition::check_stated(&content, requires)
         {
             check.error("/requires", fault.rule, "the condition", fault.expected);
+        }
+        if !def.wielding.is_empty() && category::of_any(&content, &def.wielding).next().is_none() {
+            let wielded = "an item to wield for it, or it can't be used";
+            let none = ContentProblem::new("nothing to wield", "no item of its kinds", wielded);
+            check.problem("/wielding", none.flaw());
         }
         if !routines_read(&content, &def.routines) {
             loading.row_errors(id, check);

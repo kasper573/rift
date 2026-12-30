@@ -469,6 +469,13 @@ impl DayCycle {
         self.holding(hour).map(|at| &self.times[at])
     }
 
+    /// The hour halfway through `time`, one of the day's.
+    pub fn middle_of(&self, time: &TimeOfDay) -> HourOfDay {
+        let at = self.times.iter().position(|other| other.name == time.name);
+        let lasts = at.map_or(DayHours(0.0), |at| self.lasts(at));
+        HourOfDay::wrapped(time.from.0 + lasts.0 / 2.0)
+    }
+
     /// How much of the time named `time` has come at `hour`, 0 to 1; the shares of all the day's
     /// times add up to 1.
     pub fn share(&self, time: &TimeOfDayName, hour: HourOfDay) -> f32 {

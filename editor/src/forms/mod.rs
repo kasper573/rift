@@ -671,7 +671,6 @@ pub struct FormState {
     /// has no world to put its card on the game's card stage in, so they wait here for the pass
     /// to be drawn.
     pub staged: Vec<(StagedCard, LayerId)>,
-    pub renders: thumbs::Renders,
     /// The effect played beside the box that picks it.
     pub(crate) played: PlayedBeside,
     /// The headings of the page drawn last, in their order.

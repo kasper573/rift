@@ -12,7 +12,7 @@ use engine::systems::actor::{ActorModel, Appearance, BodyDef, BodyId, LookDef, L
 use engine::systems::area::Pictured;
 use engine::systems::item::{ItemDef, ItemId, Wear};
 use ui::egui::{self, Ui, Vec2};
-use ui::{chip, face, form, theme};
+use ui::{chip, face, theme};
 
 use crate::app::Editor;
 use crate::names::in_words;
@@ -40,12 +40,14 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     if looks.is_empty() {
-        form::hint(ui, "No body shows it yet");
+        let size = crate::stage::size(ui);
+        stage::impossible(ui, size, "It has no look for any body.");
         return;
     }
     let bodies = shown_on(&content, looks);
     if bodies.is_empty() {
-        form::hint(ui, "It shows here once a body it has a look for loads.");
+        let size = crate::stage::size(ui);
+        stage::impossible(ui, size, "No body it has a look for can be worn on.");
         return;
     }
     stand(editor, ui, key, &content, &bodies, item);

@@ -31,6 +31,8 @@ pub const LENS: Degrees = Degrees(32.0);
 pub const PITCH: Degrees = Degrees(55.0);
 /// How close the camera may come to its target, and how far a stage's may draw back.
 const NEAREST: Meters = Meters(3.0);
+/// How many times the stretch a shape's side comes before the camera in is halved to find where.
+const CUT_HALVINGS: usize = 24;
 pub const STAGE_FARTHEST: Meters = Meters(400.0);
 /// How far down the camera looks when it looks straight down.
 const TOP_DOWN: Degrees = Degrees(89.0);
@@ -495,10 +497,50 @@ impl AreaCanvas {
         }
     }
 
+    /// Where the shape with `corners` on the ground shows on the screen, cut off where it runs
+    /// behind the camera.
+    pub(crate) fn cut_to_screen(&self, corners: &[Pos<Meters>]) -> Vec<Pos2> {
+        let stood: Vec<Vec3> = corners
+            .iter()
+            .map(|&at| self.world_point(at, self.height_at(at)))
+            .collect();
+        let mut shown = Vec::with_capacity(stood.len() + 1);
+        for (nth, &at) in stood.iter().enumerate() {
+            let next = stood[(nth + 1) % stood.len()];
+            let (here, there) = (self.view.project(at), self.view.project(next));
+            shown.extend(here);
+            if here.is_some() != there.is_some() {
+                let (front, behind) = if here.is_some() {
+                    (at, next)
+                } else {
+                    (next, at)
+                };
+                let (seen, _) = (0..CUT_HALVINGS).fold((front, behind), |(seen, unseen), _| {
+                    let middle = seen.midpoint(unseen);
+                    match self.view.project(middle) {
+                        Some(_) => (middle, unseen),
+                        None => (seen, middle),
+                    }
+                });
+                shown.extend(self.view.project(seen));
+            }
+        }
+        let onto = |at: Vec2| self.screen.min + ui::egui::Vec2::new(at.x, at.y);
+        shown.into_iter().map(onto).collect()
+    }
+
     /// The ray through a screen point.
     pub fn ray(&self, screen: Pos2) -> Ray3d {
         let window = screen - self.screen.min;
         self.view.ray(Vec2::new(window.x, window.y))
+    }
+
+    /// The same view over the ground of `area` instead.
+    pub(crate) fn over(&self, area: Arc<Area>) -> AreaCanvas {
+        AreaCanvas {
+            floor: self.floor.clone(),
+            ..AreaCanvas::new(self.screen, self.camera, area)
+        }
     }
 
     /// The ground under a screen point, or what of the floor worked on lies there, when it points

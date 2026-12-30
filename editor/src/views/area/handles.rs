@@ -11,10 +11,11 @@ use engine::systems::area::AreaModule;
 use engine::systems::build::Lattice;
 use ui::egui::{self, Color32, Pos2, Stroke as EStroke};
 
+use super::carried::{self, Carried};
 use super::select::selected_nodes;
 use super::{AreaFrame, AreaSnapshot, draw, enclose, nodes, shapes};
 use crate::app::Editor;
-use crate::doc::{HeldNode, HeldPlace};
+use crate::doc::HeldPlace;
 use crate::shown::ShownHandle;
 use crate::views::snap;
 
@@ -434,7 +435,7 @@ pub(super) fn step(editor: &mut Editor, view_key: &str, frame: &AreaFrame, forwa
 
 /// The module at `node` as dragging `handle` from `from` to `to` leaves it; why not, when the
 /// drag can't be made.
-fn dragged(
+pub(super) fn dragged(
     (module, piece): (&AreaModule, Option<usize>),
     handle: Handle,
     from: Pos<Meters>,
@@ -486,36 +487,6 @@ fn dragged(
         }
     }
     Ok(changed)
-}
-
-/// Makes the drag of `handle` of the module `node`, from `from` to `to`, as one step.
-pub(super) fn finish(
-    editor: &mut Editor,
-    frame: &AreaFrame,
-    node: &HeldNode,
-    handle: Handle,
-    from: Pos<Meters>,
-    to: Pos<Meters>,
-    fine: bool,
-) {
-    let (piece, frame) = (editor.selection.piece(), AreaSnapshot::clone(frame));
-    editor.once_placed_as_it_was(node.clone(), move |editor, node| {
-        let mut refused = None;
-        nodes::change_scene(editor, &frame.bundle, |scene| {
-            let module = scene.module_mut(&node)?;
-            match dragged((module, piece), handle, from, to, fine) {
-                Ok(changed) => *module = changed,
-                Err(why) => {
-                    refused = Some(why);
-                    return None;
-                }
-            }
-            Some(format!("Reshape {}", frame.label(module)))
-        });
-        if let Some(why) = refused {
-            editor.warn(why);
-        }
-    });
 }
 
 /// Adds a point in the middle of the stretch after the `after`th point of the shape at `node`,
@@ -633,20 +604,12 @@ pub(super) fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, 
         ));
     };
     let arrow = |middle: Pos<Meters>, out: Offset<Meters>| arrow_at(middle, out, ARROW_OFF);
-    let dragging = match &view.drag {
-        Some(super::AreaDrag::Handle { node, handle, from }) => (frame.drag_ground())
-            .zip(frame.place_of(editor, node))
-            .map(|(to, node)| (node, *handle, *from, to)),
-        _ => None,
-    };
-    let fine = painter
-        .ctx()
-        .input(|input| crate::keymap::EditorKey::Unsnapped.held(input));
-    if let Some((node, handle, from, to)) = dragging
-        && let Some(module) = frame.module(&node)
+    if let Some(super::AreaDrag::Handle { handle, from, .. }) = &view.drag
+        && let Some((module, piece)) = view.carried.as_ref().and_then(Carried::reshaped)
+        && let Some(to) = carried::carried_ground(editor, view_key, frame)
     {
-        let piece = editor.selection.piece();
-        match dragged((module, piece), handle, from, to, fine) {
+        let (handle, fine) = (*handle, carried::is_fine(frame));
+        match dragged((module, piece), handle, *from, to, fine) {
             Ok(AreaModule::Building(building)) => {
                 if let Handle::RoomSide { storey, .. } = handle {
                     for room in building.rooms(storey) {

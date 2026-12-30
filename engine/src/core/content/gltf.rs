@@ -724,9 +724,10 @@ pub fn inspect(bytes: &[u8]) -> Result<GltfInfo, String> {
     let document = gltf.document;
     check_weights(&document, blob)?;
     let mut bounds: Option<MeshBounds> = None;
+    let worlds = tree_of(&document).worlds();
     for scene in document.scenes() {
         for node in scene.nodes() {
-            gather_bounds(&node, Mat4::IDENTITY, &mut bounds);
+            gather_bounds(&node, Mat4::IDENTITY, (&worlds, blob), &mut bounds);
         }
     }
     let triangles = document
@@ -1809,40 +1810,94 @@ fn gather_triangles_under(
     }
 }
 
-fn gather_bounds(node: &gltf::Node, parent: Mat4, bounds: &mut Option<MeshBounds>) {
+/// Takes in the box of what is drawn under `node`: a mesh where its node has it, and a skin where
+/// the joints at rest have it, whose places among all are `worlds`.
+fn gather_bounds(
+    node: &gltf::Node,
+    parent: Mat4,
+    (worlds, blob): (&[Mat4], Option<&[u8]>),
+    bounds: &mut Option<MeshBounds>,
+) {
+    let mut take = |placed: Vec3| {
+        *bounds = Some(match *bounds {
+            None => MeshBounds {
+                min: placed,
+                max: placed,
+            },
+            Some(known) => MeshBounds {
+                min: known.min.min(placed),
+                max: known.max.max(placed),
+            },
+        });
+    };
     let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
-    if let Some(mesh) = node.mesh() {
-        for primitive in mesh.primitives() {
-            let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
-                continue;
-            };
-            let (Some(min), Some(max)) = (vec3_of(positions.min()), vec3_of(positions.max()))
-            else {
-                continue;
-            };
-            for corner in 0..8 {
-                let local = Vec3::new(
-                    if corner & 1 == 0 { min.x } else { max.x },
-                    if corner & 2 == 0 { min.y } else { max.y },
-                    if corner & 4 == 0 { min.z } else { max.z },
-                );
-                let placed = world.transform_point3(local);
-                *bounds = Some(match *bounds {
-                    None => MeshBounds {
-                        min: placed,
-                        max: placed,
-                    },
-                    Some(known) => MeshBounds {
-                        min: known.min.min(placed),
-                        max: known.max.max(placed),
-                    },
-                });
-            }
+    let bends = node.skin().map(|skin| bends_at_rest(&skin, worlds, blob));
+    for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
+        if let Some(bends) = &bends
+            && let Some(skinned) = skinned_at_rest(&primitive, bends, blob)
+        {
+            skinned.into_iter().for_each(&mut take);
+            continue;
+        }
+        let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
+            continue;
+        };
+        let (Some(min), Some(max)) = (vec3_of(positions.min()), vec3_of(positions.max())) else {
+            continue;
+        };
+        for corner in 0..8 {
+            let local = Vec3::new(
+                if corner & 1 == 0 { min.x } else { max.x },
+                if corner & 2 == 0 { min.y } else { max.y },
+                if corner & 4 == 0 { min.z } else { max.z },
+            );
+            take(world.transform_point3(local));
         }
     }
     for child in node.children() {
-        gather_bounds(&child, world, bounds);
+        gather_bounds(&child, world, (worlds, blob), bounds);
     }
+}
+
+/// Where each joint of `skin` at rest has what it was bound to, by its place in the skin.
+fn bends_at_rest(skin: &gltf::Skin, worlds: &[Mat4], blob: Option<&[u8]>) -> Vec<Mat4> {
+    let reader = skin.reader(|buffer| match buffer.source() {
+        gltf::buffer::Source::Bin => blob,
+        gltf::buffer::Source::Uri(_) => None,
+    });
+    let binds = reader.read_inverse_bind_matrices().into_iter().flatten();
+    let binds = binds.map(|bind| Mat4::from_cols_array_2d(&bind));
+    let binds = binds.chain(std::iter::repeat(Mat4::IDENTITY));
+    let joints = skin.joints().map(|joint| worlds[joint.index()]);
+    joints
+        .zip(binds)
+        .map(|(world, bind)| world * bind)
+        .collect()
+}
+
+/// Where the points of `primitive` lie as `bends` have them, none where it is bound to no joint.
+fn skinned_at_rest(
+    primitive: &gltf::Primitive,
+    bends: &[Mat4],
+    blob: Option<&[u8]>,
+) -> Option<Vec<Vec3>> {
+    let reader = primitive.reader(|buffer| match buffer.source() {
+        gltf::buffer::Source::Bin => blob,
+        gltf::buffer::Source::Uri(_) => None,
+    });
+    let joints = reader.read_joints(0)?.into_u16();
+    let weights = reader.read_weights(0)?.into_f32();
+    let points = reader.read_positions()?.zip(joints.zip(weights));
+    let placed = points.map(|(point, (joints, weights))| {
+        let point = Vec3::from(point);
+        let held = joints.into_iter().zip(weights);
+        held.filter(|(_, weight)| *weight > 0.0)
+            .filter_map(|(joint, weight)| {
+                Some(bends.get(usize::from(joint))?.transform_point3(point) * weight)
+            })
+            .sum()
+    });
+    Some(placed.collect())
 }
 
 fn vec3_of(value: Option<serde_json::Value>) -> Option<Vec3> {

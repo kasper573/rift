@@ -12,8 +12,8 @@ use super::flags::Flag;
 use super::kinds::Armed;
 use super::placement;
 use super::{
-    AreaDrag, AreaFrame, AreaSnapshot, AreaViewState, PickedInside, StagePress, automatic, draw,
-    handles, nodes, pins, scene_tree, shapes,
+    AreaDrag, AreaFrame, AreaSnapshot, AreaViewState, PickedInside, StagePress, automatic, carried,
+    draw, handles, nodes, pins, scene_tree, shapes,
 };
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
@@ -35,6 +35,7 @@ pub(super) fn select_input(
     modifiers: egui::Modifiers,
 ) {
     let response = frame.response;
+    carried::settle(editor, view_key);
     let Some(ground) = frame.pointer_ground else {
         if response.drag_stopped() {
             finish_select_drag(editor, view_key, frame, modifiers);
@@ -75,6 +76,8 @@ pub(super) fn select_input(
     }
     if response.dragged_by(egui::PointerButton::Primary) {
         track_move(editor.views.area.view_mut(view_key), ground);
+        let fine = EditorKey::Unsnapped.held_among(modifiers);
+        carried::follow(editor, view_key, frame, fine);
         return;
     }
     if response.drag_stopped() {
@@ -391,6 +394,17 @@ fn finish_select_drag(
     frame: &AreaFrame,
     modifiers: egui::Modifiers,
 ) {
+    // The key ends the pointer's drag as letting go does, but what it held is to be dropped.
+    if (frame.response.ctx).input(|input| EditorKey::Cancel.pressed(input)) {
+        return;
+    }
+    let fine = EditorKey::Unsnapped.held_among(modifiers);
+    if let Some(AreaDrag::Handle { .. } | AreaDrag::Move { .. }) =
+        &editor.views.area.view(view_key).drag
+    {
+        carried::finish(editor, view_key, frame, fine);
+        return;
+    }
     let Some(drag) = editor.views.area.view_mut(view_key).drag.take() else {
         return;
     };
@@ -406,30 +420,17 @@ fn finish_select_drag(
             frame.select(editor, parts);
             skipped.tell(editor, view_key, count);
         }
-        AreaDrag::Handle { node, handle, from } => {
-            let fine = EditorKey::Unsnapped.held_among(modifiers);
-            handles::finish(editor, frame, &node, handle, from, ground, fine);
-        }
-        AreaDrag::Move { from, moved } => {
-            if !moved {
-                return;
-            }
-            let (dx, dy) = snapped_delta(from, ground, EditorKey::Unsnapped.held_among(modifiers));
-            if dx == 0.0 && dy == 0.0 {
-                return;
-            }
-            move_selection(editor, frame, dx, dy);
-        }
+        AreaDrag::Handle { .. } | AreaDrag::Move { .. } => {}
         AreaDrag::Pin(place) => {
-            let at = crate::views::snap(ground, EditorKey::Unsnapped.held_among(modifiers));
+            let at = crate::views::snap(ground, fine);
             pins::move_pin(editor, frame, &place, at);
         }
         AreaDrag::InitialSpawn => {
-            let at = crate::views::snap(ground, EditorKey::Unsnapped.held_among(modifiers));
+            let at = crate::views::snap(ground, fine);
             pins::set_spawn(editor, &frame.bundle, at);
         }
         AreaDrag::Slot(slot) => {
-            let at = crate::views::snap(ground, EditorKey::Unsnapped.held_among(modifiers));
+            let at = crate::views::snap(ground, fine);
             pins::move_slot(editor, frame, slot, at);
         }
     }

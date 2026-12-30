@@ -48,7 +48,6 @@ use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::area::{AreaDef, sixteenth};
 use ui::egui::{self, Ui};
-use ui::form;
 
 use crate::app::Editor;
 use crate::findings;
@@ -132,7 +131,8 @@ pub(crate) fn read_beside<Row: ContentFile>(
                 .inner_margin(crate::widgets::VIEW_PADDING)
                 .show(ui, |ui| {
                     if only_lacks(&errors) {
-                        form::hint(ui, "It shows here once it has what it needs.");
+                        let size = crate::stage::size(ui);
+                        not_shown(editor, ui, key, size);
                     } else {
                         crate::widgets::unreadable(editor, ui, key);
                     }
@@ -166,7 +166,7 @@ pub(crate) fn not_shown(editor: &mut Editor, ui: &mut Ui, key: &str, size: egui:
     } else {
         "It shows here once the game's problems are fixed.".to_owned()
     };
-    form::hint(ui, &why);
+    stage::impossible(ui, size, &why);
 }
 
 /// Stands in for the view of the thing at `key`, which doesn't read for `errors`.
@@ -197,6 +197,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     area::viewport::sync(editor, world);
     crate::thumbs::props::sync(editor, world);
     look::sync(editor, world);
+    crate::thumbs::actors::sync(editor, world);
     pace(editor, world);
 }
 

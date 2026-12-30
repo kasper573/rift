@@ -21,7 +21,9 @@ use ui::{field, theme};
 use super::area::camera;
 use super::stage::{self, StagePicture, StageStands};
 use crate::app::Editor;
+use crate::does::run;
 use crate::row_form;
+use crate::shell;
 use crate::thumbs::ProjectImages;
 use crate::views::not_shown;
 use crate::views::preview_face::PreviewFace;
@@ -60,33 +62,40 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             let mut page = editor.views.item.view_mut(key).page;
-            page.heading(ui);
+            // One with no look has no model to show.
+            if look_path(editor, &row).is_some() {
+                page.heading(ui);
+            } else {
+                shell::preview_heading(ui);
+                page = PreviewFace::Card;
+            }
             editor.views.item.view_mut(key).page = page;
             ui.add_space(4.0);
-            match page {
-                PreviewFace::Card => {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("item", key))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            shown(editor, ui, key);
-                            unfit(editor, ui, key);
-                        });
-                }
-                PreviewFace::Model => model(editor, ui, key, &row),
-            }
+            run::player_at_foot(editor, ui, ItemDef::TABLE, key);
+            let size = ui.available_size();
+            run::seen(
+                editor,
+                ui,
+                (ItemDef::TABLE, key),
+                size,
+                |editor, ui| match page {
+                    PreviewFace::Card => {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("item", key))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                shown(editor, ui, key);
+                                unfit(editor, ui, key);
+                            });
+                    }
+                    PreviewFace::Model => model(editor, ui, key, &row),
+                },
+            );
         });
 }
 
 /// The item on whoever holds or wears it, or as it lies on the ground where it is for neither.
 fn model(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
-    if look_path(editor, row).is_none() {
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(theme::strong("No look yet"));
-        });
-        return;
-    }
     let category = category_of(editor, row);
     let wear = (category.as_deref()).and_then(|category| row.wear_as(category));
     match wear {
@@ -208,15 +217,7 @@ fn drop_strip(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: 
         ui.ctx().request_repaint();
     }
     let camera = view.camera;
-    let shot = stage::StageShot {
-        camera,
-        picture,
-        cast: Vec::new(),
-        effect: None,
-        prop: None,
-        lit: stage::StageLight::default(),
-        live: None,
-    };
+    let shot = stage::StageShot::empty(camera, picture);
     stage::request(editor, ui, &view_key, rect, shot);
 }
 

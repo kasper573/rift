@@ -39,7 +39,7 @@ pub(crate) use panel::{
 };
 pub use panel::{is_shown, press_list};
 use source::{ListRows, Listing};
-pub(crate) use source::{group_name, group_titles, new_name};
+pub(crate) use source::{group_name, group_names, group_titles, new_name};
 
 #[derive(
     Clone,
@@ -471,6 +471,7 @@ pub fn show_list(editor: &mut Editor, list: &'static EditorList) {
         }
         return;
     }
+    editor.leave_whole_script();
     let before = open_list(editor);
     let panel = &mut editor.lists;
     panel.beside = BesidePage::List;

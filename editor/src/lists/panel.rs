@@ -51,7 +51,8 @@ pub(crate) fn narrow(ctx: &egui::Context) -> bool {
 
 /// Whether the panel shows, beside the page or over it.
 pub fn is_shown(editor: &Editor, ctx: &egui::Context) -> bool {
-    if matches!(editor.lists.beside, BesidePage::Nothing(_)) {
+    let has_room = editor.whole_script().is_none();
+    if matches!(editor.lists.beside, BesidePage::Nothing(_)) || !has_room {
         false
     } else if narrow(ctx) {
         editor.lists.over_page
@@ -303,11 +304,8 @@ fn rows_of(
     let filter = lists.filter.trim().to_owned();
     let (problems, unused) = (lists.only_with_problems, lists.only_unused);
     let folded = lists.state(list).folded.clone();
-    let mut rows = ListRows::new(project, lists, list).with_pictures(
-        ui.ctx(),
-        &mut form.thumbnails,
-        &mut form.renders,
-    );
+    let mut rows =
+        ListRows::new(project, lists, list).with_pictures(ui.ctx(), &mut form.thumbnails);
     if wide >= GRID_FROM && pictured(list) {
         rows.look = TreeLook::List {
             columns: Some((wide / CARD).floor().max(1.0) as usize),

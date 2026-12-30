@@ -1257,7 +1257,7 @@ pub(super) fn art_of(
         Armed::Ready(_) => None,
         Armed::AreaGroup { .. } | Armed::Copied => Some(GroupDef::TABLE),
     };
-    let renders = &mut editor.form.renders.props;
+    let renders = &mut editor.form.thumbnails.renders.props;
     let pictured = match (armed, table) {
         (Armed::File(path) | Armed::Harvest(path), Some(PropDef::TABLE)) => renders.thumbnail(path),
         (Armed::File(_) | Armed::AreaGroup { .. }, Some(GroupDef::TABLE | BuildingDef::TABLE)) => {
@@ -1275,7 +1275,7 @@ pub(super) fn art_of(
         painter.image(texture, art, crate::thumbs::FULL_UV, egui::Color32::WHITE);
         return;
     }
-    if editor.form.renders.props.at_work() {
+    if editor.form.thumbnails.renders.props.at_work() {
         ui.ctx().request_repaint();
     }
     painter.rect_filled(art, 3.0, theme::INPUT);

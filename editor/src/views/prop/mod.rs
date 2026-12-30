@@ -24,6 +24,7 @@ use ui::{chip, field, words};
 use super::area::camera::OrbitCamera;
 use super::stage::{self, StageState, StageToggle};
 use crate::app::Editor;
+use crate::does::run;
 use crate::import::model::{Face, Fit, Model};
 use crate::import::taking::{not_a_prop, taken_in};
 use crate::names::title_of_file;
@@ -87,9 +88,18 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 |_| {},
             );
             ui.add_space(4.0);
+            run::player_at_foot(editor, ui, PropDef::TABLE, key);
             let height = ui.available_height();
             let turntable = egui::Vec2::new(ui.available_width(), (height * 0.55).max(120.0));
-            turntable::show(editor, ui, key, &row, turntable);
+            run::seen(
+                editor,
+                ui,
+                (PropDef::TABLE, key),
+                turntable,
+                |editor, ui| {
+                    turntable::show(editor, ui, key, &row, turntable);
+                },
+            );
             ui.add_space(6.0);
             footprint::show(editor, ui, key, &row, ui.available_size());
         });

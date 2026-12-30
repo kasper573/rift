@@ -1,34 +1,39 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bevy::ecs::message::{MessageCursor, Messages};
 use bevy::prelude::{Entity, World};
 use bevy::time::TimeUpdateStrategy;
 use bevy_replication::ToClient;
-use engine::core::content::{Content, ContentScope, FolderReader, fields_file};
+use engine::core::content::{
+    Content, ContentFile, ContentScope, FolderReader, LeafKind, fields_file,
+};
+use engine::core::ground::HousedIn;
 use engine::core::math::Pos;
 use engine::core::script::compile::{Procedure, Step};
 use engine::core::script::{
     EventKind, FlowKey, FlowSteering, FlowTrace, Instances, Lowered, LoweredOwners, Node, Owner,
-    OwnerRow, Pause, Reach, RunnerKind, ScriptSite, Scripts, TraceStep, Value as ScriptValue,
+    OwnerRow, Pause, RoutineDef, RunnerKind, ScriptSite, Scripts, TraceStep, Value as ScriptValue,
     ValueType,
 };
 use engine::core::text::{self, StyledLine, TextLook, Typesetting, Typing};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
-use engine::core::units::{HourOfDay, Meters, Seconds};
+use engine::core::units::{HourOfDay, MeterPos, Meters, Seconds};
+use engine::systems::actor::{BodyId, mirror};
 use engine::systems::area::{
     self, AREA_RUNNER, AreaDef, AreaId, AreaObject, AreaReads, LaidModule, OBJECT_RUNNER, Place,
     Started, spawned,
 };
-use engine::systems::combat::Attitude;
+use engine::systems::combat::{self, Attitude, Blow};
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
 use engine::systems::input::map::{InputAction, InputMap};
 use engine::systems::interact::Interacted;
-use engine::systems::item::{Inventory, ItemDef};
+use engine::systems::item::{ITEM_RUNNER, Inventory, ItemDef};
 use engine::systems::launch::{ServerDay, ServerDaylight};
 use engine::systems::memory::{self, MemoryDef, Remembers};
+use engine::systems::movement::Position;
 use engine::systems::notification::NotificationSent;
-use engine::systems::npc::{self, NPC_RUNNER, Npc, NpcId};
+use engine::systems::npc::{self, Attacked, Defeated, NPC_RUNNER, Npc, NpcId};
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::player::{AreaDrawn, ClientId};
@@ -56,9 +61,10 @@ use crate::project::files::content_holding;
 use crate::reaches::{item_reach, quest_reach};
 use crate::scene_graph;
 use crate::shown::{ShownConversation, ShownPlayerButton};
-use crate::stage::live::{self, SkillUserLevel};
+use crate::stage::live::{self, Framed, LiveShown, SkillUserLevel, WorldMirror};
 use crate::thumbs::ProjectImages;
 use crate::views::character::QuestStanding;
+use crate::views::stage::StageState;
 
 const CLIENT: u32 = 1;
 const MAX_TICKS: usize = 2_000;
@@ -68,6 +74,8 @@ const NOON: UnixMillis = UnixMillis(12 * 3_600_000);
 const COUNT_WIDTH: f32 = 80.0;
 /// The most of the game's time a play is behind after a frame that took long.
 const MOST_OWED: f32 = 0.25;
+/// How near whoever plays the others there are shown.
+const SHOWN_ROUND: Meters = Meters(14.0);
 
 /// What a play starts from.
 #[derive(Clone)]
@@ -146,6 +154,14 @@ pub struct StepsRun {
     endless: bool,
     /// The game's time it has yet to play through, in seconds.
     owed: f32,
+    mirror: WorldMirror,
+    /// Where it plays, and at what hour.
+    pub(crate) area: AreaId,
+    pub(crate) hour: HourOfDay,
+    /// How it is looked at, once it was drawn.
+    pub(crate) stage: Option<StageState>,
+    /// Whether it is looked at with its picture still to come: what goes on would be missed.
+    pub(crate) unseen: bool,
 }
 
 /// How a flow came through the nodes of a file, each told by where it is written.
@@ -242,6 +258,9 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
     let procedures = procedures_of(editor, owner.row);
     let mut setup: RunSetup = editor.views.steps.setup_of(owner);
     let events = events_of(editor, owner, &procedures, shared);
+    if events.is_empty() {
+        return;
+    }
     if !events.iter().any(|event| event.name == setup.event) {
         setup.event = events
             .first()
@@ -259,33 +278,27 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
     }
     let choosing = run.is_some_and(StepsRun::choosing);
     let mut ask = None;
-    ui.add_enabled_ui(!events.is_empty(), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (mark, word) = if playing || starting {
-                (Mark::Stop, "Stop")
-            } else {
-                (Mark::Play, "Play")
-            };
-            let play = if events.is_empty() {
-                controls::marked(ui, mark, word)
-            } else {
-                controls::marked_keyed(ui, mark, word, &EditorKey::TryIt.cap())
-            };
-            if told(ui, word, play).clicked() {
-                ask = Some(PlayAsk::PlayOrStop);
-            }
-            let step = ui
-                .add_enabled_ui(!choosing, |ui| controls::marked(ui, Mark::Skip, "Step"))
-                .inner;
-            if told(ui, "Step", step).clicked() {
-                ask = Some(PlayAsk::Step);
-            }
-            let restart = controls::marked(ui, Mark::Reload, "Restart");
-            if told(ui, "Restart", restart).clicked() {
-                ask = Some(PlayAsk::Restart);
-            }
-        });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (mark, word) = if playing || starting {
+            (Mark::Stop, "Stop")
+        } else {
+            (Mark::Play, "Play")
+        };
+        let play = controls::marked_keyed(ui, mark, word, &EditorKey::TryIt.cap());
+        if told(ui, word, play).clicked() {
+            ask = Some(PlayAsk::PlayOrStop);
+        }
+        let step = ui
+            .add_enabled_ui(!choosing, |ui| controls::marked(ui, Mark::Skip, "Step"))
+            .inner;
+        if told(ui, "Step", step).clicked() {
+            ask = Some(PlayAsk::Step);
+        }
+        let restart = controls::marked(ui, Mark::Reload, "Restart");
+        if told(ui, "Restart", restart).clicked() {
+            ask = Some(PlayAsk::Restart);
+        }
     });
     ui.add_space(4.0);
     match ask {
@@ -306,14 +319,13 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
         None => {}
     }
     let said = match editor.views.steps.run_of_mut(owner) {
-        None if events.is_empty() => {
-            "Nothing here answers anything yet, so there is nothing to play.".to_owned()
-        }
         None if starting => "Starting".to_owned(),
         None => String::new(),
         Some(run) => {
-            if run.goes_on_alone() {
-                run.pass_time(ui.input(|input| input.stable_dt));
+            if run.goes_on_alone() || run.lingers() {
+                if !run.unseen {
+                    run.pass_time(ui.input(|input| input.stable_dt));
+                }
                 ui.ctx().request_repaint();
             }
             run.said()
@@ -579,6 +591,17 @@ fn events_of(
     events
 }
 
+/// The body of whoever a play that starts from `setup` is played as.
+pub(crate) fn body_of(content: &Content, setup: &RunSetup) -> BodyId {
+    let settings = content.built::<GameSettings>();
+    let character = setup.character.as_deref();
+    let look = match character.and_then(|key| content.by_path::<TestCharacterDef>(key)) {
+        Some(character) => character.get(content).look(content),
+        None => &settings.player.first_class().get(content).look,
+    };
+    look.resolve(content).body
+}
+
 /// What a play starts from, a row each: the trigger played where the thing has several, who
 /// plays, the hour, and where they stand with quests, memories and what they hold.
 fn starts_from(
@@ -592,6 +615,7 @@ fn starts_from(
         return;
     };
     let wide = |ui: &Ui| (ui.available_width() - 8.0).max(COUNT_WIDTH);
+    let named = NamedByPlay::of(editor, &content, owner);
     if events.len() > 1 {
         form::kv(ui, "Plays", |ui| {
             let title = events.iter().find(|event| event.name == setup.event);
@@ -607,11 +631,8 @@ fn starts_from(
         });
     }
     // A skill is used by someone the scene makes for it: one who knows it.
-    let is_skill = owner.row.kind == SKILL_RUNNER;
-    form::kv(ui, "As", |ui| {
-        if is_skill {
-            ui.disable();
-        }
+    let is_anybodys = owner.row.kind != SKILL_RUNNER;
+    let as_whom = |ui: &mut Ui| {
         let characters: Vec<(String, String)> = content
             .ids::<TestCharacterDef>()
             .map(|id| (id.path(&content).to_owned(), id.get(&content).name.clone()))
@@ -630,9 +651,12 @@ fn starts_from(
                     ui.selectable_value(&mut setup.character, Some(key.clone()), name);
                 }
             });
-    });
-    form::kv(ui, "Hour", |ui| {
-        let cycle = content.built::<GameSettings>().daylight.as_ref();
+    };
+    if is_anybodys {
+        form::kv(ui, "As", as_whom);
+    }
+    let cycle = content.built::<GameSettings>().daylight.as_ref();
+    let hour_of_day = |ui: &mut Ui| {
         let times = cycle.map_or(&[][..], |cycle| cycle.times.as_slice());
         let holds = cycle.and_then(|cycle| cycle.time_at(setup.game_hour));
         let o_clock = |hour: f32| format!("{hour} o'clock");
@@ -647,7 +671,7 @@ fn starts_from(
                 for time in times {
                     let on = holds.is_some_and(|holds| holds.name == time.name);
                     if ui.selectable_label(on, &time.name.0).clicked() {
-                        setup.game_hour = time.from;
+                        setup.game_hour = cycle.map_or(time.from, |cycle| cycle.middle_of(time));
                     }
                 }
                 // A game whose day has no times has its clock alone.
@@ -659,16 +683,17 @@ fn starts_from(
                     }
                 }
             });
-    });
-    let reaches: Vec<Reach> = content.built::<Scripts>().may_do(owner.row).reaches;
-    form::kv(ui, "Quests", |ui| {
+    };
+    if cycle.is_some() {
+        form::kv(ui, "Hour", hour_of_day);
+    }
+    let quests = |ui: &mut Ui| {
         let said = said_of(editor, &setup.quests, "none", |name, standing| {
             format!("{name} {}", play_word(*standing))
         });
         several(ui, ("play-quests", &owner.label), said, wide(ui), |ui| {
-            let near = reaches.iter().filter_map(quest_reach);
-            let near = near.map(|(_, quest)| quest.path(&content).to_owned());
-            for key in listed(near, &setup.quests, content.table::<QuestDef>().paths()) {
+            for key in &named.quests {
+                let key = key.clone();
                 ui.horizontal(|ui| {
                     let standing = setup.quests.get(&key).copied();
                     let standing = standing.unwrap_or(QuestStanding::NotTaken);
@@ -691,15 +716,14 @@ fn starts_from(
                 });
             }
         });
-    });
-    form::kv(ui, "Memories", |ui| {
+    };
+    if !named.quests.is_empty() {
+        form::kv(ui, "Quests", quests);
+    }
+    let memories = |ui: &mut Ui| {
         let said = said_of(editor, &setup.memories, "none", |name, _| name.to_owned());
         several(ui, ("play-memories", &owner.label), said, wide(ui), |ui| {
-            let near = reaches.iter().filter_map(Reach::downcast_ref::<Remembers>);
-            let near: Vec<&str> = near
-                .map(|Remembers(memory)| memory.path(&content))
-                .collect();
-            for list in lists_of_setup(editor, owner, &near) {
+            for list in &named.memories {
                 ui.label(TextRole::Band.widget_text(&list.name, ink::RUBRIC));
                 for memory in &list.memories {
                     let key = &memory.word;
@@ -719,15 +743,17 @@ fn starts_from(
                 }
             }
         });
-    });
-    form::kv(ui, "Bag", |ui| {
+    };
+    if !named.memories.is_empty() {
+        form::kv(ui, "Memories", memories);
+    }
+    let bag = |ui: &mut Ui| {
         let said = said_of(editor, &setup.bag, "empty", |name, count| {
             format!("{count} {name}")
         });
         several(ui, ("play-bag", &owner.label), said, wide(ui), |ui| {
-            let near = reaches.iter().filter_map(item_reach);
-            let near = near.map(|(_, item)| item.path(&content).to_owned());
-            for key in listed(near, &setup.bag, content.table::<ItemDef>().paths()) {
+            for key in &named.items {
+                let key = key.clone();
                 ui.horizontal(|ui| {
                     let mut count = setup.bag.get(&key).copied().unwrap_or(0);
                     let changed = NumberField::new(("play-bag", &key), &mut count)
@@ -747,7 +773,10 @@ fn starts_from(
                 });
             }
         });
-    });
+    };
+    if !named.items.is_empty() {
+        form::kv(ui, "Bag", bag);
+    }
     let randoms = procedures
         .iter()
         .flat_map(|procedure| procedure.names.iter().zip(&procedure.steps))
@@ -778,22 +807,69 @@ fn starts_from(
     }
 }
 
-/// The lists of the memories that can be set before `owner` plays: those its page uses first, then
-/// those of the memories it comes to elsewhere, as by a routine it shares, which are the `near`.
-fn lists_of_setup(editor: &Editor, owner: &RunOwner, near: &[&str]) -> Vec<MemoryList> {
-    let Some(project) = &editor.project else {
-        return Vec::new();
-    };
-    let page = content_holding(&owner.file).unwrap_or(&owner.file);
-    let used = UsedMemories::of(project, page);
-    let mut lists = used.lists_first(project);
-    lists.retain(|list| !list.memories.is_empty());
-    let comes_to = |list: &MemoryList| {
-        let mut words = list.memories.iter().map(|memory| memory.word.as_str());
-        used.uses(list) || words.any(|word| near.contains(&word))
-    };
-    lists.sort_by_key(|list| !comes_to(list));
-    lists
+/// What of the game a play comes to, by the files that say what it does: only how whoever plays
+/// stands with these can make a difference to it.
+struct NamedByPlay {
+    quests: BTreeSet<String>,
+    items: BTreeSet<String>,
+    /// The lists of the memories, each with those it comes to.
+    memories: Vec<MemoryList>,
+}
+
+impl NamedByPlay {
+    fn of(editor: &Editor, content: &Content, owner: &RunOwner) -> NamedByPlay {
+        let mut named = NamedByPlay {
+            quests: BTreeSet::new(),
+            items: BTreeSet::new(),
+            memories: Vec::new(),
+        };
+        let Some(project) = &editor.project else {
+            return named;
+        };
+        let mut remembered: BTreeSet<String> = BTreeSet::new();
+        let page = content_holding(&owner.file)
+            .unwrap_or(&owner.file)
+            .to_owned();
+        let mut pages = vec![page];
+        let mut next = 0;
+        while let Some(page) = pages.get(next).cloned() {
+            next += 1;
+            for file in project.files.files_of(&page) {
+                for (_, reference) in project.usages.of_file(&file) {
+                    let value = &reference.value;
+                    let names = match reference.kind {
+                        LeafKind::Row(QuestDef::TABLE) => &mut named.quests,
+                        LeafKind::Row(ItemDef::TABLE) => &mut named.items,
+                        LeafKind::Row(MemoryDef::TABLE) => &mut remembered,
+                        LeafKind::Row(RoutineDef::TABLE) if !pages.contains(value) => {
+                            pages.push(value.clone());
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    names.insert(value.clone());
+                }
+            }
+        }
+        for reach in &content.built::<Scripts>().may_do(owner.row).reaches {
+            if let Some((_, quest)) = quest_reach(reach) {
+                named.quests.insert(quest.path(content).to_owned());
+            }
+            if let Some((_, item)) = item_reach(reach) {
+                named.items.insert(item.path(content).to_owned());
+            }
+            if let Some(Remembers(memory)) = reach.downcast_ref() {
+                remembered.insert(memory.path(content).to_owned());
+            }
+        }
+        named.memories = UsedMemories::of(project, &pages[0]).lists_first(project);
+        for list in &mut named.memories {
+            list.memories
+                .retain(|memory| remembered.contains(memory.word.as_str()));
+        }
+        named.memories.retain(|list| !list.memories.is_empty());
+        named
+    }
 }
 
 /// A box that says `said` and opens a list in which several things can be set.
@@ -826,22 +902,6 @@ fn said_of<V>(
         (Some((key, value)), 1) => one(&editor.name_of(key), value),
         (Some(_), count) => format!("{count} set"),
     }
-}
-
-/// The files a list of the setup shows: those the thing reaches and those set first, then every
-/// other of `all`.
-fn listed<V>(
-    near: impl Iterator<Item = String>,
-    set: &BTreeMap<String, V>,
-    all: &[String],
-) -> Vec<String> {
-    let mut listed: Vec<String> = Vec::new();
-    for key in near.chain(set.keys().cloned()).chain(all.iter().cloned()) {
-        if !listed.contains(&key) {
-            listed.push(key);
-        }
-    }
-    listed
 }
 
 /// The box a memory of `kind` is set in before a play, and what it was set to just now.
@@ -1030,8 +1090,15 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         )?;
         (scene.user, Some(scene.aim))
     } else {
-        let snapshot = snapshot_for(&content, setup.character.as_deref(), &project.reader())?;
-        let joined = live::join(&mut world, snapshot, place, ClientId(CLIENT))?;
+        let mut snapshot = snapshot_for(&content, setup.character.as_deref(), &project.reader())?;
+        if owner.row.kind == ITEM_RUNNER {
+            live::carry(&mut snapshot, &content, owner.row.id());
+        }
+        let stands = match owner.row.kind {
+            NPC_RUNNER => Place::ground(area_id, beside(&on, at)),
+            _ => place,
+        };
+        let joined = live::join(&mut world, snapshot, stands, ClientId(CLIENT))?;
         (joined, None)
     };
     let inputs = InputMap::new(&content);
@@ -1041,6 +1108,7 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     systems::from_client(&mut world, conn, AreaDrawn);
     live::tick(&mut world);
     let world_owner = locate_owner(&mut world, owner, area_id, at)?;
+    mirror::overhear(&mut world, conn);
     let talk = EventKind::of::<Interacted>().name();
     let talked_to = world_owner.entity().filter(|_| setup.event == talk);
     if talked_to.is_some() {
@@ -1072,6 +1140,11 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         stepped: false,
         endless: false,
         owed: 0.0,
+        mirror: WorldMirror::round(at, SHOWN_ROUND),
+        area: area_id,
+        hour: setup.game_hour,
+        stage: None,
+        unseen: false,
     };
     run.read();
     run.traced = run.world().resource::<FlowTrace>().steps.len();
@@ -1096,8 +1169,18 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     }
     let event =
         EventKind::named(&setup.event).ok_or_else(|| format!("unknown event {}", setup.event))?;
-    let subject = (event != EventKind::of::<Started>()).then_some(run.subject);
     let raised_on = run.owner;
+    let (attacked, defeated) = (EventKind::of::<Attacked>(), EventKind::of::<Defeated>());
+    if let Some(foe) = raised_on.entity()
+        && [attacked, defeated].contains(&event)
+    {
+        // It is told of a blow as the game tells it: by one that lands.
+        let blow = if event == attacked { 1.0 } else { f32::MAX };
+        let by = run.subject;
+        combat::strike(run.world_mut(), Blow::plain(foe, Some(by), blow));
+        return Ok(run);
+    }
+    let subject = (event != EventKind::of::<Started>()).then_some(run.subject);
     run.world_mut().resource_mut::<Instances>().raise(
         raised_on,
         event,
@@ -1106,6 +1189,12 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         |_| true,
     );
     Ok(run)
+}
+
+/// The nearest one can stand to where a creature stands at `at` as someone who has to do with it.
+fn beside(on: &AreaReads, at: Pos<Meters>) -> Pos<Meters> {
+    let aside = Pos::new(at.x + live::TARGET_REACH, at.y);
+    on.walk().nearest(aside).unwrap_or(at)
 }
 
 /// Has whoever plays stand with quests, memories and their bag as `setup` says.
@@ -1181,9 +1270,12 @@ fn locate_owner(
         NPC_RUNNER => {
             let def: NpcId = owner.row.id();
             let found = world
-                .query::<(Entity, &Npc)>()
+                .query::<(Entity, &Npc, &Position)>()
                 .iter(world)
-                .find(|(_, npc)| npc.def == def)
+                .filter(|(_, npc, _)| npc.def == def)
+                .map(|(entity, _, stands)| (entity, stands.pos.distance(at)))
+                .filter(|(_, away)| *away < SHOWN_ROUND)
+                .min_by(|(_, one), (_, other)| one.0.total_cmp(&other.0))
                 .map(|(entity, _)| entity);
             let entity = match found {
                 Some(entity) => entity,
@@ -1296,6 +1388,32 @@ impl StepsRun {
         !self.stepped && (waits || (self.endless && self.state == StepsRunState::Running))
     }
 
+    /// Whether the world it played in goes on after its end, for what it led to to be seen.
+    fn lingers(&self) -> bool {
+        !self.stepped && self.state == StepsRunState::Ended
+    }
+
+    /// What its world shows now, as whoever plays would see it.
+    pub(crate) fn shown(&mut self) -> LiveShown {
+        let about = self.owner.entity().unwrap_or(self.subject);
+        self.mirror.shown(&mut self.world, (self.subject, about))
+    }
+
+    /// How a picture shows whoever plays and whom they play with.
+    pub(crate) fn framed(&self) -> Option<Framed> {
+        let who = [Some(self.subject), self.owner.entity()];
+        let who: Vec<Entity> = who.into_iter().flatten().collect();
+        Framed::of(&self.world, &who, &[])
+    }
+
+    /// The part of a building it goes on inside of.
+    pub(crate) fn inside(&self) -> Option<HousedIn> {
+        let at = self.world.get::<Position>(self.subject)?;
+        let area = area::load(self.world.resource::<Content>(), self.area);
+        let on = AreaReads::in_world(&self.world, area);
+        on.housing_at(at.pos, Meters(0.0))
+    }
+
     /// What it says of where it stands, in a line.
     fn said(&self) -> String {
         match &self.state {
@@ -1314,14 +1432,18 @@ impl StepsRun {
     fn pass_time(&mut self, seconds: f32) {
         let tick = TICK_HZ.period().as_secs_f32();
         self.owed = (self.owed + seconds).min(MOST_OWED);
-        while self.owed >= tick && self.goes_on_alone() {
+        while self.owed >= tick && (self.goes_on_alone() || self.lingers()) {
             self.owed -= tick;
             self.tick();
+            if self.lingers() {
+                continue;
+            }
             self.read();
             if self.state == StepsRunState::Running && !self.endless {
                 self.go();
             }
         }
+        self.mirror.into = (self.owed / tick).clamp(0.0, 1.0);
     }
 
     /// Goes one step on: to the next line of a conversation, past a wait, or to the next node.
@@ -1451,6 +1573,7 @@ impl StepsRun {
         let tick = Seconds(TICK_HZ.period().as_secs_f32());
         self.clock.now = self.clock.now.after(tick);
         self.world.insert_resource(self.clock);
+        self.mirror.ticks(&mut self.world);
         live::tick(&mut self.world);
     }
 

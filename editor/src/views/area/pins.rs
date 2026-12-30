@@ -19,7 +19,7 @@ use ui::egui::{Color32, Pos2, Stroke as EStroke, Vec2};
 use ui::glyph::{Icon, phosphor};
 use ui::theme;
 
-use super::{AreaFrame, AreaSnapshot, area_select, nodes, warps};
+use super::{AreaDrag, AreaFrame, AreaSnapshot, area_select, carried, nodes, view_key, warps};
 use crate::app::{Editor, PlacePick};
 use crate::doc::{HeldValue, Unplaced};
 use crate::forms::metres;
@@ -91,6 +91,19 @@ pub type ArrivalsIn<'a> = (&'a ProjectFiles, &'a ContentUsages, &'a FolderReader
 /// Every arrival into `area_key`: each place in the files that leads there.
 pub fn arrivals(files: ArrivalsIn, area_key: &str) -> Vec<ArrivalPin> {
     arrivals_where(files, area_key, |_| true)
+}
+
+/// Where the pin being dragged on the stage of `frame` would be left.
+pub(super) fn dragged_to(editor: &Editor, frame: &AreaFrame) -> Option<(PinHit, Pos<Meters>)> {
+    let views = &editor.views.area.views;
+    let hit = match views.get(&view_key(&frame.bundle))?.drag.as_ref()? {
+        AreaDrag::Pin(place) => PinHit::Place(place.clone()),
+        AreaDrag::InitialSpawn => PinHit::InitialSpawn,
+        AreaDrag::Slot(slot) => PinHit::Slot(*slot),
+        _ => return None,
+    };
+    let at = crate::views::snap(frame.drag_ground()?, carried::is_fine(frame));
+    Some((hit, at))
 }
 
 /// The arrivals into `area_key` whose files are at hand, so a frame drawing them parses nothing:
@@ -242,9 +255,11 @@ pub(crate) fn draw_pins(
     let Some(project) = editor.project.as_ref() else {
         return;
     };
+    let dragged = dragged_to(editor, frame);
     for arrival in arrivals_at_hand(editor, &frame.bundle) {
-        let at = canvas.to_screen(arrival.at);
         let hit = PinHit::of(project, &arrival);
+        let to = dragged.as_ref().filter(|(pin, _)| *pin == hit);
+        let at = canvas.to_screen(to.map_or(arrival.at, |(_, to)| *to));
         let lit = picked.as_ref() == Some(&hit);
         if arrival.initial_spawn {
             flag(painter, at, START_INK);
@@ -256,7 +271,12 @@ pub(crate) fn draw_pins(
             (frame.labels).chip(at + Vec2::new(8.0, -10.0), name, Color32::WHITE);
         }
     }
-    let slots = slots(frame);
+    let mut slots = slots(frame).to_vec();
+    if let Some((PinHit::Slot(slot), to)) = dragged
+        && let Some(place) = slots.get_mut(slot)
+    {
+        place.at = to;
+    }
     let over = area_select::waiting_height(editor, frame);
     let chips = slot_rects(frame, &slots, over);
     for ((slot, place), chip) in slots.iter().enumerate().zip(chips) {

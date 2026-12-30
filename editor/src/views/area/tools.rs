@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use engine::core::ground::LaysGroundwork;
-use engine::core::math::{Offset, Pos, Rect, Size};
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
 use engine::systems::area::{AreaModule, AreaModuleKind, FogBank, LaidModule};
 use engine::systems::liquid::LiquidId;
@@ -20,10 +20,10 @@ use super::liquid::Flood;
 use super::menu::{context_menu_at, show_menu};
 use super::select::{
     copy_selection, delete_selection, duplicate_selection, move_selection, select_input,
-    selected_nodes, snapped_delta,
+    selected_nodes,
 };
 use super::viewport::Ghost;
-use super::{AreaDrag, AreaFrame, AreaSnapshot, GoingStep, lay, nodes, pins, shapes};
+use super::{AreaDrag, AreaFrame, AreaSnapshot, GoingStep, carried, lay, nodes, pins, shapes};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
 use crate::keymap::EditorKey;
@@ -384,16 +384,24 @@ fn has_no_room(editor: &mut Editor, frame: &AreaSnapshot) {
 /// Goes on laying what was begun in the views this frame didn't draw. The button that painted there
 /// is no longer theirs, so what it painted is whole, and what it only held is let go of.
 pub(super) fn lay_out_of_sight(editor: &mut Editor) {
-    let mut begun = Vec::new();
+    let (mut begun, mut left) = (Vec::new(), Vec::new());
     for view in editor.views.area.views.values_mut() {
         if !view.asked {
             view.end_stroke();
             view.drag = None;
             view.drawing.drop_gesture();
+            left.extend(
+                view.carried
+                    .is_some()
+                    .then(|| super::view_key(&view.bundle)),
+            );
         }
         if view.paints() || view.laying() {
             begun.push((view.bundle.clone(), view.asked));
         }
+    }
+    for view_key in left {
+        carried::settle(editor, &view_key);
     }
     for (bundle, is_in_sight) in begun {
         let view_key = super::view_key(&bundle);
@@ -544,31 +552,13 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
     let canvas = &frame.canvas;
     let view = editor.views.area.view(view_key);
     let accent = Color32::from_rgb(255, 230, 120);
-    match view.drag.as_ref() {
-        Some(AreaDrag::Box { from }) => {
-            if let Some(ground) = frame.drag_ground() {
-                painter.add(egui::Shape::closed_line(
-                    canvas.outline(Rect::from_points([*from, ground])),
-                    EStroke::new(1.0, accent),
-                ));
-            }
-        }
-        Some(AreaDrag::Move { from, moved: true }) => {
-            if let Some(ground) = frame.drag_ground() {
-                let alt = painter.ctx().input(|i| EditorKey::Unsnapped.held(i));
-                let (dx, dy) = snapped_delta(*from, ground, alt);
-                for node in &*selected_nodes(editor, frame) {
-                    if let Some(bounds) = frame.module_bounds(node) {
-                        let moved = bounds.translate(Offset::new(dx, dy));
-                        painter.add(egui::Shape::closed_line(
-                            canvas.outline(moved),
-                            EStroke::new(1.5, accent),
-                        ));
-                    }
-                }
-            }
-        }
-        _ => {}
+    if let Some(AreaDrag::Box { from }) = &view.drag
+        && let Some(ground) = frame.drag_ground()
+    {
+        painter.add(egui::Shape::closed_line(
+            canvas.outline(Rect::from_points([*from, ground])),
+            EStroke::new(1.0, accent),
+        ));
     }
     if !view.draws() {
         super::handles::overlay(editor, painter, view_key, frame);

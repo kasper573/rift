@@ -441,7 +441,8 @@ pub fn whole_column(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 const BESIDE_WHOLE: f32 = 350.0;
 const PAGE_SHARE: f32 = 0.62;
 const LEAST_PAGE: f32 = 420.0;
-const LEAST_BESIDE: f32 = 280.0;
+// A card shows whole beside a page, whatever the window: its margins and a scrollbar stand round it.
+const LEAST_BESIDE: f32 = crate::card::WIDTH + 40.0;
 
 /// What is told of the thing a view shows, along the foot of it: a resizable band whose `body`
 /// works on `state`.

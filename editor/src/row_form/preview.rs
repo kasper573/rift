@@ -1,5 +1,7 @@
 use engine::core::content::{Content, ContentFile};
-use engine::core::units::Seconds;
+use engine::core::geometry::Capsule;
+use engine::core::math::Offset;
+use engine::core::units::{Meters, Seconds};
 use engine::systems::GameSettings;
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::{Pictured, TerrainDef, WeatherDef};
@@ -37,12 +39,14 @@ use super::grounds::{self, GroundPreview, PreviewLight};
 use super::reads;
 use super::styles;
 use crate::app::Editor;
+use crate::does::run;
 use crate::forms::FormState;
 use crate::play;
 use crate::shell;
+use crate::stage::live::TARGET_REACH;
 use crate::stage::{self, Scenario, Scene};
 use crate::thumbs::ProjectImages;
-use crate::views::area::viewport::StageClip;
+use crate::views::area::viewport::{StageClip, StandingActor};
 use crate::views::character;
 use crate::views::not_shown;
 use crate::views::preview_face::PreviewFace;
@@ -125,6 +129,13 @@ pub(super) fn heading(editor: &mut Editor, ui: &mut Ui, table: &str) {
 /// The row as the game shows it, beside its form: the actor, item or quest card it stands for, a
 /// status effect on an actor, a skill used over and over.
 pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    let size = actor_stage_size(ui);
+    run::seen(editor, ui, (table, key), size, |editor, ui| {
+        at_rest(editor, ui, table, key);
+    });
+}
+
+fn at_rest(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     match table {
         StatusEffectDef::TABLE => return show_status(editor, ui, key),
         SkillDef::TABLE => return show_skill(editor, ui, key),
@@ -214,7 +225,8 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ui.label(theme::warn("Pick a body to show the status on"));
         return;
     };
-    let scene = Scene::Live(Scenario::Status { body, effect });
+    let hour = run::setup_of(editor, ui, StatusEffectDef::TABLE, key).map(|setup| setup.game_hour);
+    let scene = Scene::Live(Scenario::Status { body, effect }, hour);
     stage::show(editor, ui, &format!("status_effect/{key}"), scene);
     reads::status(ui, &content, effect);
 }
@@ -244,7 +256,9 @@ fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
             });
         }
         PreviewFace::Model => {
-            let scene = Scene::Live(Scenario::Skill { skill });
+            let setup = run::setup_of(editor, ui, SkillDef::TABLE, key);
+            let hour = setup.map(|setup| setup.game_hour);
+            let scene = Scene::Live(Scenario::Skill { skill }, hour);
             stage::show(editor, ui, &format!("skill/{key}"), scene);
         }
     }
@@ -265,8 +279,9 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
         });
         return;
     }
+    let setup = run::setup_of(editor, ui, table, key);
     let show_equipment = editor.views.preview.show_equipment;
-    let Some(dressed) = dressed(&content, table, key, show_equipment) else {
+    let Some(dressed) = dressed_as(&content, table, key, show_equipment) else {
         let size = actor_stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
@@ -282,14 +297,28 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
         model.standing_clip(stance, &Motion::Action(pose.action), BodyPose::Idle),
     ));
     let props = view_stage::props(&content, model, model.hands(), &dressed.hands);
-    let view_key = format!("preview:{table}/{key}");
+    let picked = setup.as_ref().and_then(|setup| setup.character.as_deref());
+    let beside = picked.and_then(|key| dressed_as(&content, TestCharacterDef::TABLE, key, true));
+    let view_key = match beside {
+        Some(_) => format!("preview:{table}/{key} with someone"),
+        None => format!("preview:{table}/{key}"),
+    };
     let mut state = editor
         .views
         .preview
         .stages
         .remove(&view_key)
         .unwrap_or_else(|| {
-            StageState::framing_body(dressed.appearance.hitbox(&content).0, model.hovers())
+            let of_it = dressed.appearance.hitbox(&content).0;
+            let Some(beside) = &beside else {
+                return StageState::framing_body(of_it, model.hovers());
+            };
+            let of_them = beside.appearance.hitbox(&content).0;
+            let both = Capsule {
+                radius: Meters(TARGET_REACH / 2.0 + of_it.radius.0.max(of_them.radius.0)),
+                height: Meters(of_it.height.0.max(of_them.height.0)),
+            };
+            StageState::framing_body(both, model.hovers())
         });
     let size = actor_stage_size(ui);
     let turntable = view_stage::turntable(editor, ui, &view_key, size, &mut state, Pictured::Stage);
@@ -306,13 +335,19 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
     }
     let held = (!pose.playing).then_some(Seconds(0.0));
     let look = (&dressed.appearance, &dressed.worn);
-    let standing = view_stage::standing(&content, look, clip, held, Vec::new(), props);
-    turntable.stand(
-        editor,
-        ui,
-        vec![standing],
-        view_stage::StageLight::default(),
-    );
+    let mut standing = view_stage::standing(&content, look, clip, held, Vec::new(), props);
+    let mut cast = Vec::new();
+    if let Some(mut other) = beside.and_then(|beside| beside.idling(&content)) {
+        standing.place.at += Offset::new(-TARGET_REACH / 2.0, 0.0);
+        other.place.at += Offset::new(TARGET_REACH / 2.0, 0.0);
+        cast.push(other);
+    }
+    cast.push(standing);
+    let lit = view_stage::StageLight {
+        hour: setup.map(|setup| setup.game_hour),
+        ..view_stage::StageLight::default()
+    };
+    turntable.stand(editor, ui, cast, lit);
 }
 
 /// How large the stage of an actor is in `ui`.
@@ -351,6 +386,26 @@ struct Dressed {
     plate: Option<PlateLabel>,
 }
 
+impl Dressed {
+    /// It standing idle in the middle of a stage, holding what it holds.
+    fn idling(&self, content: &Content) -> Option<StandingActor> {
+        let model = ActorModel::loaded(content, self.appearance.body)?;
+        let stance = stance::of_hands(content, &self.hands);
+        let idle = model.standing_clip(stance, &Motion::Action(Action::Idle), BodyPose::Idle);
+        let clip = Some(StageClip::played(model.rig(), idle));
+        let props = view_stage::props(content, model, model.hands(), &self.hands);
+        let look = (&self.appearance, &self.worn);
+        Some(view_stage::standing(
+            content,
+            look,
+            clip,
+            None,
+            Vec::new(),
+            props,
+        ))
+    }
+}
+
 /// A new character of `class` as it starts: in the class's look, its starting items on.
 fn starting(content: &Content, class: ClassId) -> Option<Dressed> {
     let appearance = class.get(content).look.resolve(content);
@@ -368,7 +423,7 @@ fn starting(content: &Content, class: ClassId) -> Option<Dressed> {
     })
 }
 
-fn dressed(content: &Content, table: &str, key: &str, show_equipment: bool) -> Option<Dressed> {
+fn dressed_as(content: &Content, table: &str, key: &str, show_equipment: bool) -> Option<Dressed> {
     let bare = |body| Dressed {
         appearance: Appearance::of(body),
         worn: BTreeMap::new(),

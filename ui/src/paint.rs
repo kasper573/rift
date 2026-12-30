@@ -398,72 +398,51 @@ fn clipped(from: Pos2, to: Pos2, rect: Rect) -> Option<(Pos2, Pos2)> {
 }
 
 /// `color` washed over `rect` everywhere but inside the convex hull round `hole`: what lies
-/// round a thing dimmed so the thing stands out. The whole of `rect` when the hull is no shape
-/// or its middle lies off `rect`.
+/// round a thing dimmed so the thing stands out. The whole of `rect` when the hull is no shape.
 pub fn wash_outside(rect: Rect, hole: &[Pos2], color: Color32) -> Shape {
     let hull = convex_hull(hole);
-    let Some(middle) = (hull.len() >= 3)
-        .then(|| hull.iter().fold(Vec2::ZERO, |sum, at| sum + at.to_vec2()) / hull.len() as f32)
-    else {
-        return Shape::rect_filled(rect, 0.0, color);
-    };
-    let middle = middle.to_pos2();
-    if !rect.contains(middle) {
+    if hull.len() < 3 {
         return Shape::rect_filled(rect, 0.0, color);
     }
-    let angle = |at: Pos2| (at.y - middle.y).atan2(at.x - middle.x);
-    let mut ring: Vec<Pos2> = hull;
-    ring.sort_by(|a, b| angle(*a).total_cmp(&angle(*b)));
-    let corners = [
+    let mut mesh = Mesh::default();
+    let mut left = vec![
         rect.left_top(),
         rect.right_top(),
         rect.right_bottom(),
         rect.left_bottom(),
     ];
-    let to_edge = |through: Pos2| {
-        let along = through - middle;
-        let reach = |from: f32, to_low: f32, to_high: f32, by: f32| {
-            if by > 0.0 {
-                (to_high - from) / by
-            } else if by < 0.0 {
-                (to_low - from) / by
-            } else {
-                f32::INFINITY
-            }
-        };
-        let far = reach(middle.x, rect.left(), rect.right(), along.x).min(reach(
-            middle.y,
-            rect.top(),
-            rect.bottom(),
-            along.y,
-        ));
-        middle + along * far
-    };
-    let mut mesh = Mesh::default();
-    for at in 0..ring.len() {
-        let (a, b) = (ring[at], ring[(at + 1) % ring.len()]);
-        let (from, to) = (angle(a), angle(b));
-        let turned = |theta: f32| (theta - from).rem_euclid(std::f32::consts::TAU);
-        let span = turned(to);
-        let mut between: Vec<Pos2> = corners
-            .into_iter()
-            .filter(|corner| turned(angle(*corner)) < span)
-            .collect();
-        between.sort_by(|x, y| turned(angle(*x)).total_cmp(&turned(angle(*y))));
-        let polygon: Vec<Pos2> = std::iter::once(a)
-            .chain(std::iter::once(to_edge(a)))
-            .chain(between)
-            .chain([to_edge(b), b])
-            .collect();
+    for (nth, &from) in hull.iter().enumerate() {
+        let inward = (hull[(nth + 1) % hull.len()] - from).rot90() * -1.0;
+        let edge = from.to_vec2().dot(inward);
         let first = mesh.vertices.len() as u32;
-        for corner in &polygon {
-            mesh.colored_vertex(*corner, color);
+        let outside = beyond(&left, -inward, -edge);
+        for &corner in &outside {
+            mesh.colored_vertex(corner, color);
         }
-        for next in 1..polygon.len() as u32 - 1 {
-            mesh.add_triangle(first, first + next, first + next + 1);
+        for next in 2..outside.len() as u32 {
+            mesh.add_triangle(first, first + next - 1, first + next);
         }
+        left = beyond(&left, inward, edge);
     }
     Shape::mesh(mesh)
+}
+
+/// The part of the outline through `points` lying at least `edge` along `way`: where the outline
+/// bends inward the cut may run along an edge both ways, which adds no area.
+pub(crate) fn beyond(points: &[Pos2], way: Vec2, edge: f32) -> Vec<Pos2> {
+    let past = |at: Pos2| at.to_vec2().dot(way) - edge;
+    let mut kept = Vec::with_capacity(points.len() + 1);
+    for (nth, &at) in points.iter().enumerate() {
+        let next = points[(nth + 1) % points.len()];
+        let (here, there) = (past(at), past(next));
+        if here >= 0.0 {
+            kept.push(at);
+        }
+        if (here >= 0.0) != (there >= 0.0) {
+            kept.push(at + (next - at) * (here / (here - there)));
+        }
+    }
+    kept
 }
 
 /// The convex hull round `points`, its corners in turn.

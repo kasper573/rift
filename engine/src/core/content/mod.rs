@@ -53,8 +53,8 @@ pub use files::{
 };
 pub use held::HeldRows;
 pub use id::{
-    ContentId, ContentScope, EnteredContent, enter_content, nearest, rescoped, with_content,
-    written_id,
+    ContentId, ContentScope, EnteredContent, LeafKind, enter_content, nearest, rescoped,
+    with_content, written_id,
 };
 pub use identity::{BASED_ON, FileNames, Filed, Header, RowPlace, identified};
 pub use load::{

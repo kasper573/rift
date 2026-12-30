@@ -197,15 +197,7 @@ fn ask_for_stage(
     camera: OrbitCamera,
     picture: Arc<Picture>,
 ) {
-    let shot = stage::StageShot {
-        camera,
-        picture,
-        cast: Vec::new(),
-        effect: None,
-        prop: None,
-        lit: stage::StageLight::default(),
-        live: None,
-    };
+    let shot = stage::StageShot::empty(camera, picture);
     stage::request(editor, ui, view_key, rect, shot);
 }
 

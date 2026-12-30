@@ -748,12 +748,15 @@ struct Closes {
 struct AtTheEntrance {
     #[schemars(title = "Nothing put in", transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Refers.with(true))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     empty: String,
     #[schemars(title = "Not the price", transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Refers.with(true))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     wrong: String,
     #[schemars(title = "The price is in", transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Refers.with(true))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     right: String,
 }
 

@@ -52,9 +52,10 @@ use crate::core::content::{Content, ContentRegistry, LoadStep};
 use crate::core::geometry::Capsule;
 use crate::core::math::Pos;
 use crate::core::render::{
-    Pointed, RenderOrigin, capsule_hit, ground_height, shows_on, stood_height,
+    GroundHeights, Pointed, RenderOrigin, capsule_hit, ground_height, shows_on,
 };
 use crate::core::units::{MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Storey};
+use crate::core::vfx::render::DrawnOver;
 use crate::systems::area::AreaObject;
 use crate::systems::dialogue;
 use crate::systems::messages::messages;
@@ -205,9 +206,18 @@ pub struct Aloft(pub Meters);
 /// on there, unless something carries it over that.
 pub fn foot_height(world: &World, actor: Entity, at: Pos<Meters>) -> Meters {
     world.get::<Aloft>(actor).map_or_else(
-        || stood_height(world, at, storey_shown(world, actor)),
+        || {
+            let storey = storey_shown(world, actor);
+            ground_under(world, actor).map_or(Meters(0.0), |ground| ground.height_on(at, storey))
+        },
         |aloft| aloft.0,
     )
+}
+
+/// The ground `actor` is drawn over: its view's own, or else the world's.
+fn ground_under(world: &World, actor: Entity) -> Option<&GroundHeights> {
+    let of_its_view = world.get::<DrawnOver>(actor).map(|over| over.0.as_ref());
+    of_its_view.or_else(|| world.get_resource::<GroundHeights>())
 }
 
 /// The storey `actor` is drawn on.

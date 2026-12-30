@@ -5,6 +5,8 @@ use egui::{Area, Context, Id, InnerResponse, LayerId, Order, Pos2, Rect, Respons
 
 use geo::ConvexHull;
 
+use crate::paint;
+
 /// A widget's tooltip opens once the pointer has been on it a moment, however the pointer moves or
 /// clicks there, and at once while another has only just closed. egui's own waits for the pointer to
 /// rest, and after a click to move again, so it never opened on a widget that is clicked.
@@ -333,8 +335,7 @@ impl Ring {
     }
 }
 
-/// The part of the outline through `points` within `rect`, cut by each of its sides in turn:
-/// where the outline bends inward the cut may run along an edge both ways, which adds no area.
+/// The part of the outline through `points` within `rect`, cut by each of its sides in turn.
 fn clipped(points: &[Pos2], rect: Rect) -> Vec<Pos2> {
     let sides = [
         (Vec2::X, rect.min.x),
@@ -345,19 +346,7 @@ fn clipped(points: &[Pos2], rect: Rect) -> Vec<Pos2> {
     sides
         .into_iter()
         .fold(points.to_vec(), |kept, (inward, edge)| {
-            let inside = |at: Pos2| at.to_vec2().dot(inward) - edge;
-            let mut cut = Vec::with_capacity(kept.len() + 1);
-            for (i, &at) in kept.iter().enumerate() {
-                let next = kept[(i + 1) % kept.len()];
-                let (here, there) = (inside(at), inside(next));
-                if here >= 0.0 {
-                    cut.push(at);
-                }
-                if (here >= 0.0) != (there >= 0.0) {
-                    cut.push(at + (next - at) * (here / (here - there)));
-                }
-            }
-            cut
+            paint::beyond(&kept, inward, edge)
         })
 }
 

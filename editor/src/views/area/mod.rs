@@ -9,6 +9,7 @@ pub mod automatic;
 pub mod brush;
 mod building_ground;
 pub mod camera;
+pub mod carried;
 mod cast;
 pub mod catalogue;
 pub mod contours;
@@ -248,6 +249,8 @@ pub struct AreaViewState {
     pub looked_from: Option<(Radians, Radians)>,
     under_pointer: Option<TakesKeys>,
     pub drag: Option<AreaDrag>,
+    /// What the drag carries along, once it moved.
+    carried: Option<carried::Carried>,
     /// What the last press on the stage found under the pointer, for the drag it may start.
     pub(crate) press: Option<StagePress>,
     pub brush: Brush,
@@ -865,7 +868,14 @@ fn show_inside(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
     let on_screen = |corner: &engine::systems::build::Lattice| {
         frame.canvas.to_screen(building.place(corner.meters()))
     };
-    let footprint: Vec<egui::Pos2> = building.rooms(0).iter().flatten().map(on_screen).collect();
+    let footprint: Vec<_> = (building.rooms(0).iter())
+        .flat_map(|room| {
+            let corners: Vec<_> = (room.iter())
+                .map(|corner| building.place(corner.meters()))
+                .collect();
+            frame.canvas.cut_to_screen(&corners)
+        })
+        .collect();
     painter.add(ui::paint::wash_outside(
         painter.clip_rect(),
         &footprint,
@@ -1141,7 +1151,12 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         });
         cast = cast.iter().cloned().chain(ghosts).collect();
     }
-    let waiting = area_select::stand_in_slots(editor, &frame.bundle, &frame.content, frame.area());
+    let dragged = pins::dragged_to(editor, frame).and_then(|(pin, to)| match pin {
+        pins::PinHit::Slot(slot) => Some((slot, to)),
+        _ => None,
+    });
+    let (content, area) = (&frame.content, frame.area());
+    let waiting = area_select::stand_in_slots(editor, &frame.bundle, content, area, dragged);
     if !waiting.is_empty() {
         cast = cast.iter().cloned().chain(waiting).collect();
     }

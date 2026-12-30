@@ -170,6 +170,19 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
         refuses(case, game, &path("skill", "thing"), rule);
     }
 
+    let strike = path("skill", "strike");
+    let with_a_bow = |game: Game| {
+        let bow = path("categories", "bow");
+        let game = game.equipment_category("bow");
+        game.edit("skill", "strike", |strike| {
+            strike["wielding"] = json!([bow])
+        })
+    };
+    assert!(
+        with_a_bow(armed()).flaws().contains(&"nothing to wield"),
+        "nobody can use it"
+    );
+
     let unstated = || {
         armed().edit("skill", "strike", |strike| {
             strike.as_object_mut().expect("fields").remove("power");
@@ -183,7 +196,6 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
             );
         })
     };
-    let strike = path("skill", "strike");
     refuses("a power its steps read", unstated(), &strike, "needed");
     let game = unstated();
     let made = load_making(
