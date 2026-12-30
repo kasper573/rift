@@ -360,10 +360,9 @@ fn the_cards_at_hand_go_with_the_files_they_are_of() {
     editor.open_path(&area());
     let barrel = Armed::File(path("prop", "barrel"));
     editor.views.area.ensure_view(&area());
-    catalogue::used(&mut editor, barrel.clone());
+    let slot = 0;
+    catalogue::assign(&mut editor, slot, Some(barrel.clone()));
     catalogue::arm(&mut editor, &view_key(&area()), barrel.clone());
-    let slot = catalogue::hotbar(&editor).slot_of(&barrel).expect("a slot");
-    catalogue::keep(&mut editor, slot);
     let view = editor.views.area.ensure_view(&area());
     view.catalogue.opened = Some((Armed::File(path("group", "pew")), "pew".to_owned()));
     view.drawing.set.warp.marked_by = Some(path("prop", "arch"));

@@ -204,10 +204,18 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .map(|path| (path.clone(), editor.name_of(path)))
         .collect();
     let played = play::played_body(editor, &content);
-    let state = &mut editor.views.preview;
-    let mut chosen = state.status_body.clone().unwrap_or(played);
+    let picked = editor.views.preview.status_body.clone();
+    let mut chosen = picked.unwrap_or(played);
     let called = bodies.iter().find(|(path, _)| *path == chosen);
     let called = called.map_or("", |(_, name)| name.as_str()).to_owned();
+    if let Some(body) = content.by_path::<BodyDef>(&chosen) {
+        let setup = run::setup_of(editor, ui, StatusEffectDef::TABLE, key);
+        let hour = setup.map(|setup| setup.game_hour);
+        let scene = Scene::Live(Scenario::Status { body, effect }, hour);
+        stage::show(editor, ui, &format!("status_effect/{key}"), scene);
+    } else {
+        ui.label(theme::warn("Pick a body to show the status on"));
+    }
     ui.horizontal_wrapped(|ui| {
         controls::combo("preview-status-body")
             .selected_text(called)
@@ -216,18 +224,11 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 for (path, name) in &bodies {
                     let picked = ui.selectable_value(&mut chosen, path.clone(), name);
                     if picked.clicked() {
-                        state.status_body = Some(path.clone());
+                        editor.views.preview.status_body = Some(path.clone());
                     }
                 }
             });
     });
-    let Some(body) = content.by_path::<BodyDef>(&chosen) else {
-        ui.label(theme::warn("Pick a body to show the status on"));
-        return;
-    };
-    let hour = run::setup_of(editor, ui, StatusEffectDef::TABLE, key).map(|setup| setup.game_hour);
-    let scene = Scene::Live(Scenario::Status { body, effect }, hour);
-    stage::show(editor, ui, &format!("status_effect/{key}"), scene);
     reads::status(ui, &content, effect);
 }
 

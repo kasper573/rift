@@ -94,9 +94,9 @@ impl Armed {
         }
     }
 
-    /// Whether the hotbar keeps it: every card but what was copied, which is gone with the next
+    /// Whether it can be had again: every card but what was copied, which is gone with the next
     /// copy.
-    pub fn kept(&self) -> bool {
+    pub fn lasts(&self) -> bool {
         !matches!(self, Armed::Copied)
     }
 

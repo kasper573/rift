@@ -561,12 +561,7 @@ impl<'a> Laying<'a> {
                     _ => &Value::Null,
                 };
                 for (place, one) in each.iter().enumerate() {
-                    if place > 0 {
-                        into.push(Piece::Words {
-                            text: ", ".to_owned(),
-                            strong: false,
-                        });
-                    }
+                    apart(place, into);
                     self.lay(reads, item, one, &format!("{at}/{place}"), into);
                 }
                 return;
@@ -577,13 +572,26 @@ impl<'a> Laying<'a> {
             }
             _ => {}
         }
-        if let Value::Object(held) = value
-            && let Some((key, inner)) = held.iter().next()
-            && held.len() == 1
-            && let Some(reads) = part_reads(&self.says, key)
+        if self.lay_kind(held_shape, value, &at, into) {
+            return;
+        }
+        if let Value::Array(each) = value
+            && let SchemaKind::Array(item) = schema::kind(root, held_shape)
+            && each.iter().any(|one| self.reads_as_kind(one).is_some())
         {
-            let inner_shape = part_of(root, held_shape, key);
-            self.lay(reads, inner_shape, inner, &format!("{at}/{key}"), into);
+            for (place, one) in each.iter().enumerate() {
+                apart(place, into);
+                let at = format!("{at}/{place}");
+                if !self.lay_kind(item, one, &at, into) {
+                    let (said, look) = self.said(field, schema::non_null(root, item), one);
+                    into.push(Piece::Value {
+                        at,
+                        said,
+                        look,
+                        strong,
+                    });
+                }
+            }
             return;
         }
         let counted = match unit {
@@ -613,6 +621,20 @@ impl<'a> Laying<'a> {
                 strong: false,
             });
         }
+    }
+
+    fn reads_as_kind<'v>(&self, value: &'v Value) -> Option<(&'static str, &'v str, &'v Value)> {
+        let (key, inner) = only_entry(value)?;
+        Some((part_reads(&self.says, key)?, key, inner))
+    }
+
+    fn lay_kind(&self, shape: &Value, value: &Value, at: &str, into: &mut Vec<Piece>) -> bool {
+        let Some((reads, key, inner)) = self.reads_as_kind(value) else {
+            return false;
+        };
+        let inner_shape = part_of(self.root, shape, key);
+        self.lay(reads, inner_shape, inner, &format!("{at}/{key}"), into);
+        true
     }
 
     /// The word `held` of `field`, as a row says it.
@@ -690,6 +712,20 @@ impl<'a> Laying<'a> {
             (_, value) => (forms::said_in(project, root, shape, value), Look::Plain),
         }
     }
+}
+
+fn apart(place: usize, into: &mut Vec<Piece>) {
+    if place > 0 {
+        into.push(Piece::Words {
+            text: ", ".to_owned(),
+            strong: false,
+        });
+    }
+}
+
+fn only_entry(value: &Value) -> Option<(&str, &Value)> {
+    let held = value.as_object().filter(|held| held.len() == 1)?;
+    held.iter().next().map(|(key, inner)| (key.as_str(), inner))
 }
 
 /// The shape of the field `name` of what `shape` describes: one of its own, or of the alternative

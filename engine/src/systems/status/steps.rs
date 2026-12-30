@@ -19,7 +19,7 @@ use super::{
     STATUS_EFFECT_RUNNER, StatusCategory, StatusEffectDef, StatusEffectId, StatusFilter,
     StatusTypeId,
 };
-use crate::core::content::{SchemaMark, serial};
+use crate::core::content::{SchemaMark, a_word_is, serial};
 use crate::core::script::formula::{asking_words, owner_words};
 use crate::core::script::steps::{failing_steps, plain_steps, triggers};
 use crate::core::script::{
@@ -648,6 +648,7 @@ impl RowDef for WardRow {
 /// What a bearer may not do.
 #[derive(JsonSchema, PartialEq, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "snake_case")]
+#[schemars(transform = a_word_is("Action"))]
 pub enum Act {
     Move,
     Items,

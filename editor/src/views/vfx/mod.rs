@@ -105,8 +105,6 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
     panel::scrolled(ui, |ui| {
         crate::shell::preview_heading(ui);
         show_shader_played(editor, ui, key);
-        ui.add_space(6.0);
-        crate::row_form::usages::places(editor, ui, key);
     });
 }
 
@@ -236,8 +234,6 @@ fn code_pane(
     ui.add_space(HEADING_HEIGHT);
     let height = ui.available_height();
     let id = egui::Id::new(("shader-code", key));
-    let unfolds = id.with("comment");
-    let unfolded = ui.data(|data| data.get_temp(unfolds)).unwrap_or(false);
     let unfinished = &mut editor.views.vfx.unfinished;
     if unfinished
         .get(file)
@@ -247,27 +243,14 @@ fn code_pane(
     }
     let draft = unfinished.get(file).map(|draft| draft.text.clone());
     let typed = draft.as_deref().unwrap_or(current);
-    let (above, code) = match typed.len() - code_under(typed).len() {
-        apart if !unfolded => typed.split_at(apart),
-        _ => ("", typed),
-    };
+    let (above, code) = typed.split_at(typed.len() - code_under(typed).len());
     let mut code = code.to_owned();
     let mut put = None;
     let (response, verdict) = ui
         .horizontal_top(|ui| {
             ui.allocate_ui(EVec2::new(READS, height), |ui| {
                 ui.set_width(READS);
-                ui.vertical(|ui| {
-                    let turns = if unfolded {
-                        "Fold what it says of itself"
-                    } else {
-                        "Show what it says of itself"
-                    };
-                    if controls::faded(ui, turns).clicked() {
-                        ui.data_mut(|data| data.insert_temp(unfolds, !unfolded));
-                    }
-                    put = reads(ui, def);
-                });
+                ui.vertical(|ui| put = reads(ui, def));
             });
             shader_code::show(ui, id, (above, &mut code), def, height)
         })

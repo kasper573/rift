@@ -12,7 +12,7 @@ use engine::systems::build::{self, BuildingDef, BuildingPart, FloorDef, Roof, Ro
 use engine::systems::way::WayDef;
 use ui::egui::Ui;
 use ui::field::{self, Choice};
-use ui::{form, sheet, theme};
+use ui::{form, theme};
 
 use super::grounds::{lights, looking_down_on, stage_size, stand, turntable};
 use crate::app::Editor;
@@ -31,20 +31,43 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         not_shown(editor, ui, key, size);
         return;
     };
-    let shown = match table {
-        MaterialDef::TABLE => made_of(editor, ui, key),
-        _ => Some(key.to_owned()),
-    };
-    let Some(shown) = shown else {
+    if table != MaterialDef::TABLE {
+        standing(editor, ui, &content, (table, key), key);
+        lights(editor, ui);
+        return;
+    }
+    let things = made_of(editor, key);
+    let picked = (editor.views.preview.made_of.as_ref())
+        .and_then(|picked| things.iter().position(|thing| thing == picked))
+        .unwrap_or_default();
+    let Some(shown) = things.get(picked) else {
         ui.label(theme::muted("Nothing is made of it yet"));
         return;
     };
-    let Some(pictured) = pictured(&content, &shown) else {
+    standing(editor, ui, &content, (table, key), shown);
+    let titles: Vec<String> = things.iter().map(|thing| title_of_file(thing)).collect();
+    let choices: Vec<Choice> = titles
+        .iter()
+        .map(|title| Choice { title, about: None })
+        .collect();
+    if let (_, Some(at)) = field::kinds(ui, "Made of it", &choices, Some(picked)) {
+        editor.views.preview.made_of = Some(things[at].clone());
+    }
+    lights(editor, ui);
+}
+
+fn standing(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    content: &Content,
+    (table, key): (&str, &str),
+    shown: &str,
+) {
+    let Some(pictured) = pictured(content, shown) else {
         let size = stage_size(ui);
-        not_shown(editor, ui, &shown, size);
+        not_shown(editor, ui, shown, size);
         return;
     };
-    lights(editor, ui);
     let middle = Pos::new(
         f64::from(BUILT_STAGE.width) / 2.0,
         f64::from(BUILT_STAGE.height) / 2.0,
@@ -52,7 +75,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let camera = match pictured {
         Pictured::Prop(_) => looking_down_on(stage::center(), 5.0),
         Pictured::Built(BuiltKind::Building(_)) => facing(middle),
-        Pictured::Built(BuiltKind::Way(way)) if way.get(&content).is_steps() => OrbitCamera {
+        Pictured::Built(BuiltKind::Way(way)) if way.get(content).is_steps() => OrbitCamera {
             pitch: STEPS_PITCH.radians(),
             lift: Meters(SAMPLE_FACE.0 / 2.0),
             ..looking_down_on(middle, STEPS_SEEN)
@@ -74,7 +97,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             .then(|| turntable.response.interact_pointer_pos());
         press.flatten().and_then(|at| {
             let ray = turntable.canvas.origin().ray(turntable.canvas.ray(at));
-            build::part_pointed_at(&content, &turntable.picture, ray)
+            build::part_pointed_at(content, &turntable.picture, ray)
         })
     } else {
         None
@@ -155,40 +178,25 @@ fn pictured(content: &Content, path: &str) -> Option<Pictured> {
     Some(Pictured::Built(built))
 }
 
-/// The things made of the material at `key` to pick one by: the one picked, the first
-/// until then.
-fn made_of(editor: &mut Editor, ui: &mut Ui, key: &str) -> Option<String> {
-    let project = editor.project.as_ref()?;
+/// The things made of the material at `key` that can be shown.
+fn made_of(editor: &Editor, key: &str) -> Vec<String> {
+    let Some(project) = editor.project.as_ref() else {
+        return Vec::new();
+    };
+    let shows = [
+        PropDef::TABLE,
+        WallDef::TABLE,
+        FloorDef::TABLE,
+        WayDef::TABLE,
+        BuildingDef::TABLE,
+    ];
     let mut things: Vec<String> = Vec::new();
     for file in project.usages.of_content(key).files() {
-        let thing = content_holding(file).filter(|thing| {
-            let shows = [
-                PropDef::TABLE,
-                WallDef::TABLE,
-                FloorDef::TABLE,
-                WayDef::TABLE,
-                BuildingDef::TABLE,
-            ];
-            table_of(thing).is_some_and(|table| shows.contains(&table))
-        });
+        let thing = content_holding(file)
+            .filter(|thing| table_of(thing).is_some_and(|table| shows.contains(&table)));
         if let Some(thing) = thing.filter(|thing| things.iter().all(|known| known != thing)) {
             things.push(thing.to_owned());
         }
     }
-    let state = &mut editor.views.preview.made_of;
-    let stands =
-        (state.as_ref()).and_then(|picked| things.iter().position(|thing| thing == picked));
-    sheet::section(ui, "made of it");
-    let titles: Vec<String> = things.iter().map(|thing| title_of_file(thing)).collect();
-    let choices: Vec<Choice> = titles
-        .iter()
-        .map(|title| Choice { title, about: None })
-        .collect();
-    let picked = stands.or((!things.is_empty()).then_some(0));
-    if let (_, Some(at)) = field::kinds(ui, "Made of it", &choices, picked) {
-        *state = Some(things[at].clone());
-    }
-    (state.clone())
-        .filter(|picked| things.contains(picked))
-        .or_else(|| things.first().cloned())
+    things
 }

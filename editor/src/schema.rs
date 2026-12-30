@@ -520,7 +520,10 @@ pub(crate) fn summary_of(root: &Value, shape: &Value, value: &Value) -> String {
             }
             Value::Array(_) if cells(root, non_null(root, of)).is_some() => parts.push(called_so()),
             Value::Array(items) => parts.push(format!("{} {}", items.len(), called_so())),
-            _ => {}
+            Value::Bool(true) => parts.push(called_so()),
+            Value::Object(held) if !held.is_empty() => parts.push(called_so()),
+            Value::Bool(false) => parts.push(format!("no {}", called_so())),
+            Value::Object(_) | Value::Null => {}
         }
         if parts.len() >= 3 {
             break;

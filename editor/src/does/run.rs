@@ -146,6 +146,10 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
         return;
     };
     let shared = &played.shared;
+    if place == PlayerPlace::EndOfPage {
+        let wide = ui.available_width().min(WIDEST);
+        stage::show_play(editor, ui, owner, Vec2::new(wide, wide * 0.6));
+    }
     if shared.is_some() {
         form::kv(ui, "On", |ui| {
             controls::combo(("played on", key))
@@ -158,10 +162,6 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
                     }
                 });
         });
-    }
-    if place == PlayerPlace::EndOfPage {
-        let wide = ui.available_width().min(WIDEST);
-        stage::show_play(editor, ui, owner, Vec2::new(wide, wide * 0.6));
     }
     if ui.input_mut(|input| EditorKey::TryIt.consume(input)) {
         let pass = ui.ctx().cumulative_pass_nr();

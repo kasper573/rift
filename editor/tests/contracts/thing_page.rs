@@ -13,6 +13,7 @@ use editor::schema::{self, SchemaKind, SchemaShapes};
 use editor::tabs::EditorPage;
 use editor::views::area::scene_tree;
 use engine::core::content::{ContentFile, SchemaMark, fields_file};
+use engine::core::time::UnixMillis;
 use engine::core::vfx::Stage;
 use engine::systems::area::prop::PropLight;
 use engine::systems::area::{AreaDef, AreaModuleKind};
@@ -343,8 +344,12 @@ fn the_triangle_beside_an_effect_plays_it_until_a_press_elsewhere() {
         .expect("a triangle")
         .1
         .center();
-    let plays = |drawn: &support::Drawn| drawn.any(|text| text == "looping");
-    assert!(!plays(&drawn));
+    let named = |drawn: &support::Drawn| {
+        let names = drawn.0.iter().filter(|(text, _)| text == "Spark");
+        names.count()
+    };
+    let at_rest = named(&drawn);
+    let plays = |drawn: &support::Drawn| named(drawn) > at_rest;
 
     let mut press = |at: egui::Pos2| {
         let mut drawn = support::Drawn::default();
@@ -2034,4 +2039,70 @@ fn a_new_items_page_stands_with_what_lasts_while_it_is_borne_which_writes_nothin
         !standing(&mut window, &mut editor),
         "left empty, it is gone once the page is opened again"
     );
+}
+
+#[test]
+fn a_creature_is_given_one_more_routine_of_those_a_creature_can_share() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let waits = |when: &str| {
+        let waits = json!([{ "wait": { "seconds": 1 } }]);
+        json!({ "script": chain(json!({ when: {} }), waits) })
+    };
+    let game = support::game()
+        .routine("roams", waits("when_started"))
+        .routine("sulks", waits("when_attacked"))
+        .routine("crumbles", waits("when_harvested"))
+        .npc("wolf", 10.0, json!({}));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "wolf");
+    assert!(!page.drawn.any(|text| text == "Routines"), "none is shared");
+    let shares = |routine: &str| json!({ "routine": path("routine", routine) });
+    let mut held = Vec::new();
+    for routine in ["Roams", "Sulks"] {
+        page.add(&mut editor, "Routine");
+        let offered = |name: &str| page.drawn.any(|text| text == name);
+        assert!(offered(routine), "{:?}", page.drawn);
+        assert!(!offered("Crumbles"), "a creature holds nothing to harvest");
+        page.pick(&mut editor, routine);
+        held.push(shares(&routine.to_lowercase()));
+        assert_eq!(page.file(&mut editor)["routines"], json!(held));
+        assert!(page.drawn.any(|text| text == "Routines"));
+    }
+}
+
+#[test]
+fn a_row_is_told_by_all_it_holds() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let but_reflexes = json!({ "skills": { "but": [path("skill_types", "reflex")] } });
+    let bans = json!([{ "ban": { "acts": ["move", but_reflexes, "items"] } }]);
+    let game = statuses(json!({ "while_active": bans })).row(
+        "skill_types",
+        "reflex",
+        json!({ "name": "Reflex" }),
+    );
+    let mut editor = support::open(game, &scratch);
+    let page = Page::of(&mut editor, "status_effect", BASED);
+    let mut rows = page.thing.lists.iter().flat_map(|list| &list.rows);
+    let ban = rows.find(|row| row.pointer == "/while_active/0");
+    assert_eq!(
+        ban.expect("the ban").said,
+        "ban move, skills but Reflex, items"
+    );
+}
+
+#[test]
+fn the_sound_of_one_preview_is_that_of_every_other() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = statuses(json!({})).npc("wolf", 10.0, json!({}));
+    let mut editor = support::open(game, &scratch);
+    let mut window = Window::new(1600.0);
+    editor.views.now = Some(UnixMillis(1_000_000));
+    editor.open_path(&path("status_effect", BASE));
+    let silent = window.frame(&mut editor, Vec::new());
+    let muted = silent.rect(phosphor::SPEAKER_X);
+    let muted = muted.unwrap_or_else(|| panic!("silent at first: {silent:?}"));
+    window.click_at(&mut editor, muted.center(), egui::PointerButton::Primary);
+    editor.open_path(&path("npc", "wolf"));
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.rect(phosphor::SPEAKER_HIGH).is_some(), "{drawn:?}");
 }

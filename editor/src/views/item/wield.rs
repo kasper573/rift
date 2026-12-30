@@ -8,7 +8,7 @@ use engine::systems::actor::stance::{StanceId, StanceRow};
 use engine::systems::actor::{ActorModel, Appearance, BodyDef, held};
 use engine::systems::area::Pictured;
 use engine::systems::item::{Grip, ItemDef, Wear};
-use ui::egui::{Ui, Vec2};
+use ui::egui::{self, Ui, Vec2};
 use ui::{controls, face, form, link};
 
 use super::{grip, propose};
@@ -126,45 +126,53 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
                 }
             });
     };
-    if is_picked {
-        form::kv(ui, "On", on_whom);
-    }
-    form::kv(ui, "Stance", |ui| {
-        let held = stance.as_deref();
-        controls::combo(("wield-stage-stance", key))
-            .selected_text(held.map_or_else(|| "none".to_owned(), stance_named))
-            .width(ASKED)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut stance, None, "none");
-                for (id, def) in stances.iter() {
-                    let path = id.path(&content).to_owned();
-                    ui.selectable_value(&mut stance, Some(path), def.shown_name());
-                }
-            });
-    });
-    form::kv(ui, "Motion", |ui| {
-        controls::combo(("wield-shown", key))
-            .selected_text(shown.label())
-            .width(ASKED)
-            .show_ui(ui, |ui| {
-                for choice in &choices {
-                    ui.selectable_value(&mut shown, choice.clone(), choice.label());
-                }
-            });
-    });
-    let stance_id = stance
-        .as_deref()
-        .and_then(|path| content.by_path::<StanceRow>(path));
-    let made = stance_id.map_or_else(Vec::new, |id| made_of(&content, id));
-    if let Some(row) = stance.as_deref().filter(|_| !made.is_empty()) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(face::small_faint(made.join(" · ")));
-            let link = controls::link(ui, "Change it in the rules");
-            if let Some(press) = link::pressed(&link) {
-                editor.follow(press, |editor| editor.open_row(StanceRow::TABLE, row));
+    let stance_of = |path: Option<&str>| content.by_path::<StanceRow>(path?);
+    let mut taken = None;
+    egui::Panel::bottom("wield options")
+        .show_separator_line(false)
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
+        .show(ui, |ui| {
+            form::hint(ui, cues::KEYS);
+            if is_picked {
+                form::kv(ui, "On", on_whom);
             }
+            form::kv(ui, "Stance", |ui| {
+                let held = stance.as_deref();
+                controls::combo(("wield-stage-stance", key))
+                    .selected_text(held.map_or_else(|| "none".to_owned(), stance_named))
+                    .width(ASKED)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut stance, None, "none");
+                        for (id, def) in stances.iter() {
+                            let path = id.path(&content).to_owned();
+                            ui.selectable_value(&mut stance, Some(path), def.shown_name());
+                        }
+                    });
+            });
+            form::kv(ui, "Motion", |ui| {
+                controls::combo(("wield-shown", key))
+                    .selected_text(shown.label())
+                    .width(ASKED)
+                    .show_ui(ui, |ui| {
+                        for choice in &choices {
+                            ui.selectable_value(&mut shown, choice.clone(), choice.label());
+                        }
+                    });
+            });
+            let made =
+                stance_of(stance.as_deref()).map_or_else(Vec::new, |id| made_of(&content, id));
+            if let Some(row) = stance.as_deref().filter(|_| !made.is_empty()) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(face::small_faint(made.join(" · ")));
+                    let link = controls::link(ui, "Change it in the rules");
+                    if let Some(press) = link::pressed(&link) {
+                        editor.follow(press, |editor| editor.open_row(StanceRow::TABLE, row));
+                    }
+                });
+            }
+            taken = proposed(ui, &content, key, &grip);
         });
-    }
+    let stance_id = stance_of(stance.as_deref());
     let view = &mut editor.views.item.view_mut(key).wield;
     if shown != view.shown {
         view.shown = shown.clone();
@@ -200,8 +208,7 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
                 .collect()
         })
         .unwrap_or_default();
-    let taken = proposed(ui, &content, key, &grip);
-    let size = Vec2::new(ui.available_width(), ui.available_height() - 24.0);
+    let size = Vec2::new(ui.available_width(), ui.available_height());
     let view_key = format!("wield:{key}");
     let kept = editor.views.item.view_mut(key).wield.stage.take();
     let mut state =
@@ -247,7 +254,6 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         standing.layers = holds.then(|| stage::holding(model.id(), stance_id));
         turntable.stand(editor, ui, vec![standing], stage::StageLight::default());
     }
-    form::hint(ui, cues::KEYS);
     if let Some(gripped) = gripped.or(taken) {
         let label = format!("Grip {}", editor.name_of(key));
         editor.change(

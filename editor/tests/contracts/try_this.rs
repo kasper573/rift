@@ -16,7 +16,7 @@ use engine::systems::player::test_character::{OnBar, TestCharacterDef};
 use engine::systems::skill::{Rank, SkillDef};
 use engine::systems::status::StatusEffectDef;
 use serde_json::{Value, json};
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, chain, path};
 use ui::egui::{self, Key, Modifiers};
 
 use crate::page::TallPage;
@@ -68,7 +68,18 @@ fn game() -> Game {
             8.0,
             json!({ "away": away(&["Dawn", "Day", "Night"]) }),
         )
+        .npc(
+            "brute",
+            8.0,
+            json!({ "script": chain(
+                json!({ "when_started": {} }),
+                json!([{ "set_attitude": { "attitude": "hostile" } }]),
+            ) }),
+        )
         .edit_scene(support::AREA, |scene| {
+            let brute = json!({
+                "type": "life", "who": [{ "what": path("npc", "brute") }], "at": { "x": 2.0, "y": 6.0 },
+            });
             let ghost = json!({
                 "type": "life", "who": [{ "what": path("npc", "ghost") }], "at": { "x": 7.0, "y": 1.0 },
             });
@@ -81,7 +92,7 @@ fn game() -> Game {
                 "per_square_km": 9000.0,
             });
             let scene = scene.as_array_mut().expect("a scene");
-            scene.extend([ghost, toads]);
+            scene.extend([brute, ghost, toads]);
         })
         .npc("bat", 8.0, json!({}))
         .terrains()
@@ -170,6 +181,8 @@ fn whoever_tries_a_thing_is_made_ready_for_it() {
         Some(item("pelt")),
         "in the bag"
     );
+    let from_the_bag = try_it(content, "item", "pelt").start;
+    assert_eq!(from_the_bag, None, "it asks for nobody to fight");
 
     let taught = try_it(content, "skill", "brace");
     assert_eq!(learned(&taught, "brace"), Some(Rank::first()));
@@ -215,17 +228,22 @@ fn whoever_tries_a_thing_is_made_ready_for_it() {
     };
     let home = ground(support::AREA);
     let day = Some(HourOfDay(7.5));
-    for (table, name, x, hour) in [
-        ("npc", "wolf", 5.0, None),
-        ("npc", "smith", 3.0, day),
-        ("quest", "hunt", 3.0, day),
-        ("shop", "furs", 3.0, day),
-        ("recipe_book", "furs", 3.0, day),
+    let brute = (2.0, 6.0);
+    for (table, name, (x, y), hour) in [
+        ("npc", "wolf", (5.0, 3.0), None),
+        ("npc", "smith", (3.0, 3.0), day),
+        ("quest", "hunt", (3.0, 3.0), day),
+        ("shop", "furs", (3.0, 3.0), day),
+        ("recipe_book", "furs", (3.0, 3.0), day),
+        ("skill", "brace", brute, None),
+        ("status_effect", "burning", brute, None),
+        ("item", "blade", brute, None),
+        ("item", "scroll", brute, None),
     ] {
         let trying = try_it(content, table, name);
         assert_eq!(trying.hour, hour, "while who has {name} is there");
         let start = trying.start.expect("a place to stand");
-        let away = start.at.distance_to(Pos::new(x, 3.0));
+        let away = start.at.distance_to(Pos::new(x, y));
         assert_eq!(start.area, home, "{name}");
         assert!(away > 0.5 && away < 4.0, "{away} m from who has {name}");
     }

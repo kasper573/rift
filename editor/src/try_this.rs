@@ -4,7 +4,7 @@
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentFile, table_of};
 use engine::core::math::Pos;
-use engine::core::script::OwnerRow;
+use engine::core::script::{OwnerRow, Scripts};
 use engine::core::units::{HourOfDay, Meters, StoreyPos};
 use engine::core::work::{OffFrame, WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::GameSettings;
@@ -17,7 +17,7 @@ use engine::systems::class::{ClassDef, ClassId};
 use engine::systems::crafting::{Crafts, RecipeBookDef};
 use engine::systems::equipment;
 use engine::systems::item::{ITEM_RUNNER, ItemDef, ItemId, ItemStack};
-use engine::systems::npc::{NPC_RUNNER, NpcDef, NpcId};
+use engine::systems::npc::{self, NPC_RUNNER, NpcDef, NpcId};
 use engine::systems::player::test_character::{OnBar, StartsUnder, TestCharacterDef};
 use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::quest::{Accepts, Offers, QuestDef};
@@ -259,15 +259,21 @@ pub fn tried(
     let trying = match table {
         ItemDef::TABLE => {
             let item = content.by_path::<ItemDef>(path).ok_or(GONE)?;
-            standing(with_item(content, off, character, item)?)
+            let ready = with_item(content, off, character, item)?;
+            let of_combat = item.get(content);
+            if of_combat.wear(content).is_some() || of_combat.uses_skill.is_some() {
+                by_monsters(content, off, ready)
+            } else {
+                standing(ready)
+            }
         }
         SkillDef::TABLE => {
             let skill = content.by_path::<SkillDef>(path).ok_or(GONE)?;
-            standing(with_skill(content, off, character, skill)?)
+            by_monsters(content, off, with_skill(content, off, character, skill)?)
         }
         StatusEffectDef::TABLE => {
             let status = content.by_path::<StatusEffectDef>(path).ok_or(GONE)?;
-            standing(under(character, status))
+            by_monsters(content, off, under(character, status))
         }
         ClassDef::TABLE => {
             let class = content.by_path::<ClassDef>(path).ok_or(GONE)?;
@@ -566,6 +572,33 @@ fn offered(
     })
 }
 
+fn by_monsters(content: &Content, off: &OffFrame, character: TestCharacterDef) -> Trying {
+    let scripts = content
+        .has_built::<Scripts>()
+        .then(|| content.built::<Scripts>());
+    let is_monster =
+        move |npc: NpcId| scripts.is_some_and(|scripts| npc::can_be_fought(scripts, npc));
+    let start = content.built::<GameSettings>().start.area;
+    let monsters: Vec<(AreaId, &LaidModule, NpcId)> = lived_in(content, start)
+        .flat_map(|(area, module)| {
+            let lives = living_in(module).filter(move |npc| is_monster(*npc));
+            lives.map(move |npc| (area, module, npc))
+        })
+        .collect();
+    let beside = |when| {
+        let out = monsters.iter();
+        let out = out.filter(|(_, module, npc)| is_out(content, *npc, module, when));
+        let homes: Vec<_> = out.map(|(area, module, _)| (*area, *module)).collect();
+        stand_beside(content, off, nearest_home(content, off, &homes)?)
+    };
+    let (start, hour) = met(content, beside).unzip();
+    Trying {
+        character,
+        start,
+        hour: hour.flatten(),
+    }
+}
+
 /// Whether players enter `area` as it stands, rather than as a copy of their own or not at all.
 fn shared(content: &Content, area: AreaId) -> bool {
     area.get(content).private.is_none() && !character_select::is_select(content, area)
@@ -607,13 +640,21 @@ fn met<T>(content: &Content, at: impl Fn(When) -> Option<T>) -> Option<(T, Optio
 /// Where the `npc` that lives nearest the game's start of those out at `when` lives: one with a home
 /// of its own before one that roams an area.
 fn home_of(content: &Content, off: &OffFrame, npc: NpcId, when: When) -> Option<Place> {
+    let mut lives = lives_of(content, npc);
+    lives.retain(|(_, module)| is_out(content, npc, module, when));
+    nearest_home(content, off, &lives)
+}
+
+fn nearest_home(
+    content: &Content,
+    off: &OffFrame,
+    lives: &[(AreaId, &LaidModule)],
+) -> Option<Place> {
     let start = content.built::<GameSettings>().start;
     let away = |place: &Place| {
         let here = (place.area == start.area).then(|| place.at.distance_to(start.at));
         here.unwrap_or(f64::INFINITY)
     };
-    let mut lives = lives_of(content, npc);
-    lives.retain(|(_, module)| is_out(content, npc, module, when));
     let homes = lives.iter().filter_map(|(area, module)| match module {
         LaidModule::Resident(resident) => Some(Place::on(*area, resident.stands())),
         module => Some(Place::ground(*area, module.anchor()?)),
@@ -631,44 +672,61 @@ fn home_of(content: &Content, off: &OffFrame, npc: NpcId, when: When) -> Option<
 /// Everywhere the `npc` lives where players come, in the area the game starts in first.
 fn lives_of(content: &Content, npc: NpcId) -> Vec<(AreaId, &LaidModule)> {
     let start = content.built::<GameSettings>().start.area;
-    let areas = std::iter::once(start)
-        .chain(content.ids::<AreaDef>().filter(|area| *area != start))
-        .filter(|area| shared(content, *area));
-    areas
-        .flat_map(|area| {
-            let placed = area::laid(content, area).iter();
-            placed.map(move |placed| (area, &placed.module))
-        })
-        .filter(|(_, module)| match module {
-            LaidModule::Resident(resident) => resident.npc == npc,
-            module => shares_of(module, npc).next().is_some(),
-        })
+    lived_in(content, start)
+        .filter(|(_, module)| living_in(module).any(|lives| lives == npc))
         .collect()
+}
+
+fn lived_in(content: &Content, start: AreaId) -> impl Iterator<Item = (AreaId, &LaidModule)> {
+    let areas = std::iter::once(start)
+        .chain(content.ids::<AreaDef>().filter(move |area| *area != start))
+        .filter(|area| shared(content, *area));
+    areas.flat_map(|area| {
+        let placed = area::laid(content, area).iter();
+        placed.map(move |placed| (area, &placed.module))
+    })
+}
+
+fn living_in(module: &LaidModule) -> impl Iterator<Item = NpcId> {
+    let resident = match module {
+        LaidModule::Resident(resident) => Some(resident.npc),
+        _ => None,
+    };
+    let kept = shares_in(module).filter_map(|share| match share.what {
+        Spawns::Npc { npc } => Some(npc),
+        _ => None,
+    });
+    resident.into_iter().chain(kept)
 }
 
 /// The shares the `npc` has of what `module` keeps on its ground.
 fn shares_of(module: &LaidModule, npc: NpcId) -> impl Iterator<Item = &SpawnShare> {
+    shares_in(module)
+        .filter(move |share| matches!(share.what, Spawns::Npc { npc: lives } if lives == npc))
+}
+
+fn shares_in(module: &LaidModule) -> impl Iterator<Item = &SpawnShare> {
     let shares: Vec<&SpawnShare> = match module {
         LaidModule::Spawner(spawner) => spawner.shares().collect(),
         LaidModule::Population(lives) => lives.population.spawns.iter().collect(),
         _ => Vec::new(),
     };
-    shares
-        .into_iter()
-        .filter(move |share| matches!(share.what, Spawns::Npc { npc: lives } if lives == npc))
+    shares.into_iter()
 }
 
 /// Whether the `npc` that lives in `module` is there at `when`, under a calm sky.
 fn is_out(content: &Content, npc: NpcId, module: &LaidModule, when: When) -> bool {
+    !is_away(content, npc, when)
+        && (matches!(module, LaidModule::Resident(_))
+            || shares_of(module, npc).any(|share| holds(content, share, when)))
+}
+
+fn is_away(content: &Content, npc: NpcId, when: When) -> bool {
     let daylight = content.built::<GameSettings>().daylight.as_ref();
     let time = daylight
         .zip(when.hour)
         .and_then(|(day, hour)| day.time_at(hour));
-    if time.is_some_and(|time| npc.get(content).away_during(&time.name).is_some()) {
-        return false;
-    }
-    matches!(module, LaidModule::Resident(_))
-        || shares_of(module, npc).any(|share| holds(content, share, when))
+    time.is_some_and(|time| npc.get(content).away_during(&time.name).is_some())
 }
 
 /// Whether the sky has `share` out at `when`, while it is calm.

@@ -67,7 +67,24 @@ pub struct Behaving<'a> {
     pub facts: Facts,
 }
 
-impl Behaving<'_> {
+impl<'a> Behaving<'a> {
+    fn nowhere(content: &'a Content, kind: RunnerKind) -> Behaving<'a> {
+        Behaving {
+            content,
+            row: OwnerRow {
+                kind,
+                table: "",
+                row: 0,
+                object: None,
+            },
+            site: ScriptSite::of_file(""),
+            label: String::new(),
+            identity: String::new(),
+            inputs: BTreeMap::new(),
+            facts: Facts::default(),
+        }
+    }
+
     fn as_owner(&self) -> ScriptOwner<'_> {
         ScriptOwner {
             content: self.content,
@@ -178,6 +195,25 @@ pub fn lower_behaviour<'a>(
     cx.finish(roots)
 }
 
+pub fn can_share(content: &Content, kind: RunnerKind, facts: Facts, routine: RoutineId) -> bool {
+    static NOTHING_DONE: Behaviour = Behaviour::NOTHING;
+    let behaving = Behaving {
+        facts,
+        ..Behaving::nowhere(content, kind)
+    };
+    let spec = Vocabulary::get().spec(kind);
+    let mut cx = Lowering::new(&behaving, spec.stands, spec.camera);
+    let own = cx.own_scope(&NOTHING_DONE);
+    cx.here = Here::of(own, String::new());
+    let def = routine.get(content);
+    let scope = cx.routine_scope(routine, def, &BTreeMap::new(), Filling::Untold);
+    let roots = scope.map(|scope| cx.lower_part(scope, &def.while_active));
+    match cx.finish(roots.unwrap_or_default()) {
+        Ok(_) => true,
+        Err(faults) => faults.iter().all(|fault| fault.lacking),
+    }
+}
+
 /// Lowers a formula that stands by itself in the file of `behaving`, at `pointer`: one judged
 /// apart from any script, where the owner stands as `stands`, and what it is judged on tells
 /// `told`.
@@ -188,12 +224,7 @@ pub fn lower_formula<'a>(
     stands: Stands,
     told: Vec<HandedOn>,
 ) -> Result<Expr, Vec<StepFault>> {
-    static NOTHING_DONE: Behaviour = Behaviour {
-        while_active: Vec::new(),
-        script: None,
-        routines: Vec::new(),
-        heard_as: None,
-    };
+    static NOTHING_DONE: Behaviour = Behaviour::NOTHING;
     let mut cx = Lowering::new(behaving, stands, DialogueCamera::default());
     let scope = cx.own_scope(&NOTHING_DONE);
     cx.begin(scope, None);
@@ -209,20 +240,7 @@ pub fn lower_formula<'a>(
 /// Lowers a formula a file states where no thing does anything: a condition of a game of `content`
 /// that is asked of whoever it is about, and knows nobody else.
 pub fn lower_condition(content: &Content, formula: &Formula) -> Result<Expr, Vec<StepFault>> {
-    let asked = Behaving {
-        content,
-        row: OwnerRow {
-            kind: RunnerKind::ANY,
-            table: "",
-            row: 0,
-            object: None,
-        },
-        site: ScriptSite::of_file(""),
-        label: String::new(),
-        identity: String::new(),
-        inputs: BTreeMap::new(),
-        facts: Facts::default(),
-    };
+    let asked = Behaving::nowhere(content, RunnerKind::ANY);
     lower_formula(&asked, "", formula, Stands::AsSubject, Vec::new())
 }
 
@@ -270,6 +288,7 @@ enum Given {
 enum Filling {
     Attached,
     Run,
+    Untold,
 }
 
 /// Where the lowering stands.
@@ -1041,6 +1060,14 @@ impl<'a> Lowering<'a> {
         let mut inputs = BTreeMap::new();
         for (name, ask) in &def.asks {
             let Some(handed) = with.get(name).or(ask.default.as_ref()) else {
+                if filling == Filling::Untold {
+                    let given = Given::Value {
+                        variable: ask.takes.variable(),
+                        value: None,
+                    };
+                    inputs.insert(name.clone(), given);
+                    continue;
+                }
                 self.within(
                     |here| here.pointer.push_str(&format!("/with/{}", escape(name))),
                     |cx| cx.lacks(format!("{name}, which its routine asks for")),
@@ -1146,7 +1173,7 @@ impl<'a> Lowering<'a> {
             ty => ty.value_type(),
         };
         match filling {
-            Filling::Attached => Given::Formula(formula.clone()),
+            Filling::Attached | Filling::Untold => Given::Formula(formula.clone()),
             Filling::Run => Given::Handed(handed),
         }
     }

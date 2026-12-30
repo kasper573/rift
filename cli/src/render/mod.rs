@@ -980,6 +980,7 @@ fn shine(world: &mut World, stood: &Stood, flashing: bool) {
             subject: world.resource::<RenderOrigin>().ground_pos(subject),
             shown: Some(stood.id),
             left_by: None,
+            silent: true,
         },
         rain::FallShells {
             rain: stood.scenery.rain,

@@ -16,7 +16,7 @@ use strum::VariantArray;
 use ui::egui::{self, Pos2, Stroke, Ui};
 use ui::field::{self, Choice};
 use ui::input::NumberField;
-use ui::{controls, face, sheet, theme};
+use ui::{controls, face, theme};
 
 use super::page::EffectView;
 use super::params::{ParamSpec, param_control};
@@ -238,7 +238,6 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         inside,
         specs,
     } = shown;
-    let models: Vec<String> = content.table::<BodyDef>().paths().to_vec();
     let views = &mut editor.views.vfx;
     let fits = PlayedOnKind::fitting(&def);
     let Some(on) = fits
@@ -250,53 +249,9 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         field::refusal(ui, "No one thing takes all of its layers");
         return;
     };
-    ui.horizontal(|ui| {
-        ui.label(face::small("Played on"));
-        let choices: Vec<Choice> = fits
-            .iter()
-            .map(|kind| Choice {
-                title: kind.title(),
-                about: None,
-            })
-            .collect();
-        let picked = fits.iter().position(|kind| *kind == on);
-        let shown = egui::RichText::new(on.title());
-        let (_, pressed) = field::dropdown(ui, "played on", shown, ON, &choices, picked);
-        if let Some(pressed) = pressed {
-            views.on = fits[pressed];
-        }
-    });
     if views.model.is_empty() {
         views.model = starting_body(&content);
     }
-    ui.horizontal_wrapped(|ui| match on {
-        PlayedOnKind::Person | PlayedOnKind::Path => {
-            controls::combo("preview-model")
-                .width(160.0)
-                .truncate()
-                .selected_text(title_of_file(&views.model))
-                .show_ui(ui, |ui| {
-                    for candidate in &models {
-                        let title = title_of_file(candidate);
-                        ui.selectable_value(&mut views.model, candidate.clone(), title);
-                    }
-                });
-        }
-        PlayedOnKind::Thing => {}
-        PlayedOnKind::Ground => {
-            shape_fields(ui, &mut views.shape);
-            facing_field(ui, &mut views.facing);
-            ui.label(face::small("People on it"));
-            let mut crowd = views.crowd as f32;
-            if NumberField::new("crowd", &mut crowd)
-                .range(0.0..=MOST_ACTORS as f32)
-                .width(FIELD_WIDTH)
-                .show(ui)
-            {
-                views.crowd = crowd.round() as u32;
-            }
-        }
-    });
     let view = views.pages.entry(key.to_owned()).or_default();
     if ui.input_mut(|input| EditorKey::PlayPreview.consume(input)) {
         view.turn();
@@ -349,11 +304,6 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         if controls::keyed(ui, word, Some(&EditorKey::PlayPreview.cap()), true).clicked() {
             view.turn();
         }
-        ui.label(face::small_faint(if view.held {
-            "held"
-        } else {
-            "looping"
-        }));
         let mut moment = (view.playhead.0 * 100.0).round() / 100.0;
         let field = NumberField::new("playhead", &mut moment)
             .range(0.0..=lasts.0)
@@ -362,10 +312,10 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
             view.seek(Seconds(moment));
         }
     });
+    played_on(ui, views, &content, &fits, on);
     let tried = views.tried.entry(key.to_owned()).or_default();
     if !specs.is_empty() {
         ui.add_space(6.0);
-        sheet::section(ui, "Tried here with");
         ui.spacing_mut().slider_width = (ui.available_width() - SLIDER_SURROUND).max(60.0);
         for spec in specs {
             let held = tried.get(&spec.name).copied();
@@ -403,6 +353,59 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
             );
         }
     }
+}
+
+fn played_on(
+    ui: &mut Ui,
+    views: &mut VfxViews,
+    content: &Content,
+    fits: &[PlayedOnKind],
+    on: PlayedOnKind,
+) {
+    ui.horizontal(|ui| {
+        ui.label(face::small("Played on"));
+        let choices: Vec<Choice> = fits
+            .iter()
+            .map(|kind| Choice {
+                title: kind.title(),
+                about: None,
+            })
+            .collect();
+        let picked = fits.iter().position(|kind| *kind == on);
+        let shown = egui::RichText::new(on.title());
+        let (_, pressed) = field::dropdown(ui, "played on", shown, ON, &choices, picked);
+        if let Some(pressed) = pressed {
+            views.on = fits[pressed];
+        }
+    });
+    ui.horizontal_wrapped(|ui| match on {
+        PlayedOnKind::Person | PlayedOnKind::Path => {
+            controls::combo("preview-model")
+                .width(160.0)
+                .truncate()
+                .selected_text(title_of_file(&views.model))
+                .show_ui(ui, |ui| {
+                    for candidate in content.table::<BodyDef>().paths() {
+                        let title = title_of_file(candidate);
+                        ui.selectable_value(&mut views.model, candidate.clone(), title);
+                    }
+                });
+        }
+        PlayedOnKind::Thing => {}
+        PlayedOnKind::Ground => {
+            shape_fields(ui, &mut views.shape);
+            facing_field(ui, &mut views.facing);
+            ui.label(face::small("People on it"));
+            let mut crowd = views.crowd as f32;
+            if NumberField::new("crowd", &mut crowd)
+                .range(0.0..=MOST_ACTORS as f32)
+                .width(FIELD_WIDTH)
+                .show(ui)
+            {
+                views.crowd = crowd.round() as u32;
+            }
+        }
+    });
 }
 
 fn facing_field(ui: &mut Ui, facing: &mut Degrees) {

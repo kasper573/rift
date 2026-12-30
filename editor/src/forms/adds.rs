@@ -227,6 +227,7 @@ pub(crate) struct AbsentPart {
     pub(super) path: String,
     /// What its first entry is asked for before the part lands, where it is a list that asks.
     pub(super) asks: Option<AskedFirst>,
+    pub(super) lands: Option<usize>,
     /// The box of its first entry that waits for the thing the entry is of, where one does.
     pub(super) waits: Option<String>,
 }
@@ -244,7 +245,22 @@ impl AbsentPart {
             with: Vec::new(),
             path,
             asks: None,
+            lands: None,
             waits: None,
+        }
+    }
+
+    pub(crate) fn one_more(
+        title: &str,
+        (path, count): (String, usize),
+        (field, table): (&str, &str),
+    ) -> AbsentPart {
+        AbsentPart {
+            fresh: Value::Array(vec![Value::Object(Map::new())]),
+            begins_empty: false,
+            asks: Some(AskedFirst::naming(field, table)),
+            lands: Some(count),
+            ..AbsentPart::brought(title, path)
         }
     }
 
@@ -333,6 +349,7 @@ pub(super) fn absent_part(
         with: Vec::new(),
         path,
         asks,
+        lands: None,
         waits,
     }
 }
@@ -340,7 +357,7 @@ pub(super) fn absent_part(
 impl AbsentPart {
     /// Where the first entry of the part lands, when it is a list.
     fn first_entry(&self) -> String {
-        format!("{}/0", self.path)
+        format!("{}/{}", self.path, self.lands.unwrap_or_default())
     }
 }
 
@@ -390,7 +407,9 @@ fn add_part(
             continue;
         };
         let first = part.first_entry();
-        let answer = asks.ask(ui, cx, opener, &first, picked);
+        let named = part.lands.and_then(|_| asks.own_field());
+        let named = named.map_or(first.clone(), |field| format!("{first}/{field}"));
+        let answer = asks.ask(ui, cx, opener, &named, picked);
         if let Some((answer, entries)) = answer.zip(part.fresh.as_array()) {
             let entries = entries.iter().cloned();
             let whole = entries.map(|entry| asks.answered(entry, &answer));
@@ -459,7 +478,8 @@ fn put_part(
     let is_empty = |value: &Value| value.as_array().is_some_and(Vec::is_empty);
     let held = fields.get(&absent.name);
     let begins = held.is_some_and(is_empty) && !is_empty(&absent.fresh);
-    let lies_under = held.is_some() && !begins && absent.with.is_empty();
+    let joins = absent.lands.is_some_and(|lands| lands > 0);
+    let lies_under = held.is_some() && !begins && !joins && absent.with.is_empty();
     if lies_under || absent.begins_empty {
         cx.state.brought.insert(folds);
         cx.come_to(&absent.path);
@@ -471,7 +491,12 @@ fn put_part(
     }
     // A list is added for the entry it begins with.
     let begun = fresh.as_array().is_some_and(|entries| !entries.is_empty());
-    fields.insert(absent.name.clone(), fresh);
+    match (fields.get_mut(&absent.name), fresh) {
+        (Some(Value::Array(held)), Value::Array(more)) if joins => held.extend(more),
+        (_, fresh) => {
+            fields.insert(absent.name.clone(), fresh);
+        }
+    }
     for (name, value) in &absent.with {
         fields.insert((*name).to_owned(), value.clone());
     }

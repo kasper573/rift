@@ -332,7 +332,7 @@ fn fall_zone(
 /// Lets the rain and the snow fall over the shown `area` under `weather`, the weather where the
 /// view looks, as `round` says: the field of rain and snow and the shelter round there laid for
 /// the shaders, the rain's shells and the snow's, `shells`, shown while each falls near,
-/// lightning struck and its thunder played, and the fall the listener hears told. Returns how
+/// lightning struck and its thunder played unless `round` is silent, and the fall the listener hears told. Returns how
 /// brightly lightning lights the world this moment, 0 none to 1 a strike close by, and lights
 /// `camera`'s ambient light with it.
 pub fn fall(
@@ -370,7 +370,12 @@ pub fn fall(
                     });
                 }
             }
-            falling.strike(world, area, weather, subject, now)
+            let mut sounds = Vec::new();
+            let flash = falling.strike(world, area, weather, (subject, now), &mut sounds);
+            for sound in sounds.into_iter().filter(|_| !round.silent) {
+                playback::play(world, sound);
+            }
+            flash
         }
         None => {
             world
@@ -419,6 +424,7 @@ pub struct RainedRound {
     /// view shows a ground it holds still. None where the ground soaks and dries with what falls
     /// on it.
     pub left_by: Option<f32>,
+    pub silent: bool,
 }
 
 /// The shells the rain is drawn falling on round the eye, and the shells the snow is, each none
@@ -897,15 +903,16 @@ impl FallingRain {
     }
 
     /// Strikes lightning as often as `weather` says, out of the wettest cloud of a few drawn over
-    /// the field, a few strokes at a time, its thunder rolling after; plays the thunder now due;
+    /// the field, a few strokes at a time, its thunder rolling after; lays the thunder now due in
+    /// `sounds`;
     /// and returns how brightly the strokes still flashing light the world.
     fn strike(
         &mut self,
         world: &mut World,
         area: &Area,
         weather: &Weather,
-        subject: Pos<Meters>,
-        now: f32,
+        (subject, now): (Pos<Meters>, f32),
+        sounds: &mut Vec<PlaySfx>,
     ) -> f32 {
         let Some(lightning) = area.weather.lightning else {
             return 0.0;
@@ -952,22 +959,17 @@ impl FallingRain {
             .partition(|thunder| thunder.due <= now);
         self.thunder = waiting;
         for rolling in due {
-            let sounds = [
+            let thunder = [
                 (lightning.clap, rolling.heard.clap),
                 (lightning.roll, rolling.heard.roll),
             ];
-            for (id, loudness) in sounds {
-                playback::play(
-                    world,
-                    PlaySfx {
-                        id,
-                        place: SfxPlace::Afar {
-                            toward: rolling.toward,
-                            loudness,
-                        },
-                    },
-                );
-            }
+            sounds.extend(thunder.map(|(id, loudness)| PlaySfx {
+                id,
+                place: SfxPlace::Afar {
+                    toward: rolling.toward,
+                    loudness,
+                },
+            }));
         }
         self.strokes
             .retain(|stroke| now - stroke.at < STROKE_FADE * 12.0);

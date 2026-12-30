@@ -15,7 +15,7 @@ use ui::words;
 use super::brush::{Asked, HeldStroke, PlayedOn, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
 use super::draw::{self, CardInHand, Gesture, Refused};
-use super::kinds::{Armed, Kind, Shelf};
+use super::kinds::{Armed, Kind};
 use super::liquid::Flood;
 use super::menu::{context_menu_at, show_menu};
 use super::select::{
@@ -28,7 +28,6 @@ use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
 use crate::keymap::EditorKey;
 use crate::names::owner_called;
-use crate::picker::Dragged;
 use crate::project::history::StepVersion;
 
 /// Metres a second the arrow keys pan at, scaled by how far the camera stands back.
@@ -59,6 +58,7 @@ fn act(
 ) {
     let response = frame.response;
     let modifiers = ui.input(|i| i.modifiers);
+    turn_scrolled(editor, ui, view_key, frame);
     if navigate(editor, ui, view_key, frame) {
         return;
     }
@@ -82,21 +82,11 @@ fn act(
         );
         return;
     }
-    if let Some(ground) = frame.pointer_ground {
-        let card = response
-            .dnd_release_payload::<Armed>()
-            .map(|card| (*card).clone());
-        let file = || match response
-            .dnd_release_payload::<Dragged>()
-            .map(|dragged| (*dragged).clone())
-        {
-            Some(Dragged::Row { table, key }) if Shelf::holds(&table) => Some(Armed::File(key)),
-            _ => None,
-        };
-        if let Some(card) = card.or_else(file) {
-            drop_card(editor, view_key, frame, card, ground);
-            return;
-        }
+    if let Some(ground) = frame.pointer_ground
+        && let Some(card) = super::catalogue::dropped_on(response)
+    {
+        drop_card(editor, view_key, frame, card, ground);
+        return;
     }
     if response.secondary_clicked() && !editor.views.area.view(view_key).paints() {
         context_menu_at(editor, view_key, frame);
@@ -139,7 +129,7 @@ fn drop_card(
     let storey = editor.views.area.view(view_key).storey();
     let mut gesture = Gesture::click(kind.click(), crate::views::snap(ground, false)).on(storey);
     gesture.across = frame.canvas.across();
-    draw::lay(editor, view_key, frame, &card, &kind, &gesture);
+    draw::lay(editor, view_key, frame, &kind, &gesture);
     let view = editor.views.area.view_mut(view_key);
     match held {
         Some(held) => view.drawing.arm(held),
@@ -162,6 +152,40 @@ pub(crate) fn navigate(
         frame.canvas.screen.height(),
         farthest,
     )
+}
+
+#[derive(Default)]
+pub struct WheelTurn {
+    scrolled: f32,
+    steps: i32,
+}
+
+/// What egui still smooths of a notch once the key is let go turns it too, rather than moving the
+/// camera.
+fn turn_scrolled(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) {
+    let notch = ui.options(|options| options.input_options.line_scroll_speed);
+    let (scroll, held) = ui.input(|input| {
+        let held = EditorKey::TurnScrolled.held(input);
+        (input.smooth_scroll_delta.y, held)
+    });
+    let view = editor.views.area.view_mut(view_key);
+    if scroll == 0.0 || !view.draws() || !frame.response.hovered() {
+        view.wheel_turn = None;
+        return;
+    }
+    if held {
+        view.wheel_turn.get_or_insert_default();
+    }
+    let Some(turn_of) = &mut view.wheel_turn else {
+        return;
+    };
+    ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
+    turn_of.scrolled += scroll;
+    let due = (turn_of.scrolled / notch).round() as i32 - turn_of.steps;
+    turn_of.steps += due;
+    for _ in 0..due.abs() {
+        turn(editor, view_key, frame, due < 0);
+    }
 }
 
 /// The shore the liquid in hand would reach from under the pointer, spread a little farther every
@@ -302,9 +326,6 @@ pub(super) fn brush_input(
             held.end();
         }
         view.held_strokes.push_back(held);
-        if let Some(armed) = view.drawing.armed().cloned() {
-            super::catalogue::used(editor, armed);
-        }
     }
 }
 
@@ -734,7 +755,7 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     if super::area_size::cut_keys(editor, &input, view_key) {
         return;
     }
-    super::catalogue::keys(editor, &input, view_key);
+    super::catalogue::keys(editor, &input, view_key, frame);
     let more = pressed(EditorKey::More);
     if more || pressed(EditorKey::Less) {
         amount(editor, view_key, frame, more);

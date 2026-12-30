@@ -56,7 +56,7 @@ pub(crate) use self::strength::StatusGivers;
 pub(crate) use self::told::{node_said, rows_told};
 use crate::day;
 use crate::expression::{self, Itself, ThingKeys, ValueHere};
-use crate::forms::{FormChange, FormCx, plain_pointer};
+use crate::forms::{AbsentPart, FormChange, FormCx, plain_pointer};
 use crate::project::Project;
 use crate::schema;
 
@@ -159,6 +159,22 @@ pub(crate) fn can_last(cx: &FormCx, path: &str, word: &str) -> bool {
     let owners = Vocabulary::get().row_owners(word);
     let kind = lasts_with(cx, path);
     owners.is_empty() || kind.is_none_or(|kind| owners.contains(&kind))
+}
+
+pub(crate) fn can_share(cx: &FormCx, path: &str, routine: &str) -> bool {
+    let Some((thing, _)) = path.split_once(field!(Behaviour, routines)) else {
+        return true;
+    };
+    let Some((content, kind)) = cx.content.as_ref().zip(runs_as(cx, thing)) else {
+        return true;
+    };
+    let table = cx.row_table.as_deref().unwrap_or_default();
+    let facts = cx.holds(thing, |held| script::facts_of(table, held));
+    content
+        .by_path::<RoutineDef>(routine)
+        .is_none_or(|routine| {
+            engine::core::script::can_share(content, kind, facts.unwrap_or_default(), routine)
+        })
 }
 
 /// What a new row begins as in the list at `path` of `rows`, where those last.
@@ -608,6 +624,20 @@ pub(crate) fn has_nodes(value: &Value) -> bool {
 /// The script of the thing `value`, as its file writes it.
 fn script_in(value: &Value) -> Option<&Value> {
     value.pointer(field!(Behaviour, script))
+}
+
+pub(crate) fn one_more_routine(
+    cx: &FormCx,
+    shape: &Value,
+    value: &Value,
+    path: &str,
+) -> Option<AbsentPart> {
+    let list = schema::property(
+        schema::non_null(cx.root, shape),
+        field_name!(Behaviour, routines),
+    );
+    (!list.is_null() && cx.nearby().holds_content(RoutineDef::TABLE))
+        .then(|| routines::one_more(value, path))
 }
 
 /// Where the thing at `path` of a page, `value`, would have its script, where it has none and its

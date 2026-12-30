@@ -172,12 +172,13 @@ impl StandingScene {
 
     /// Lets the rain and the snow of what stands fall round `subject`, where the view looks, under
     /// `weather`, as the game lets its own fall every frame, over ground that lies as a rain
-    /// `left_by` hard left it: how brightly lightning lights the world this moment.
+    /// `left_by` hard left it, its thunder heard unless it is `silent`: how brightly lightning
+    /// lights the world this moment.
     pub fn rain(
         &self,
         world: &mut World,
         weather: &Weather,
-        left_by: f32,
+        (left_by, silent): (f32, bool),
         subject: Pos<Meters>,
         camera: Entity,
     ) -> f32 {
@@ -188,6 +189,7 @@ impl StandingScene {
             subject,
             shown: None,
             left_by: Some(left_by),
+            silent,
         };
         let shells = FallShells {
             rain: stood.scenery.rain,

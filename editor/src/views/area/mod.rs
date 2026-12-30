@@ -230,6 +230,7 @@ pub struct AreaViewState {
     pub camera: OrbitCamera,
     /// The card held and the gesture in hand: the stage selects while none is.
     pub drawing: draw::Drawing,
+    wheel_turn: Option<tools::WheelTurn>,
     /// The gestures to lay once the ground they read is at hand, in order.
     laying: VecDeque<draw::Laying>,
     /// The building the stage is inside of, on one storey of it.
@@ -1245,6 +1246,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         ghost,
         in_hand,
         cast,
+        silent: false,
         effect: None,
         stood,
         lifted: lifted.map(|(housed, _)| housed),

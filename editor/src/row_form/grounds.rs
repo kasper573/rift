@@ -238,14 +238,7 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
     };
     let clarity = liquid.get(&content).clarity;
     let beds = area::pictured_beds(&content, liquid);
-    let ground = &mut editor.views.preview.ground;
-    let title = |sky: LiquidSky| sky.as_ref().to_owned();
-    let (picks, _) = field::kind_of(ui, "Its sky", LiquidSky::VARIANTS, title, &mut ground.sky);
-    let way = ShownWay {
-        name: title(ground.sky),
-        rect: picks.rect,
-    };
-    let sky = ground.sky;
+    let sky = editor.views.preview.ground.sky;
     let view_key = format!("preview:{}/{key}", LiquidDef::TABLE);
     let across = PICTURED_SHORE.0 + PICTURED_REACH.0;
     let down = (beds.len() as f64 * PICTURED_BED.0).max(f64::from(engine::core::ground::MIN_SIDE));
@@ -328,6 +321,13 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
         let walks = walk(editor, ui, &content, turntable, &view_key, stops, lit);
         stood = Some((rect, walks));
     }
+    let picked = &mut editor.views.preview.ground.sky;
+    let title = |sky: LiquidSky| sky.as_ref().to_owned();
+    let (picks, _) = field::kind_of(ui, "Its sky", LiquidSky::VARIANTS, title, picked);
+    let way = ShownWay {
+        name: title(*picked),
+        rect: picks.rect,
+    };
     plays(editor, ui, stood, ("Wade", sky.as_ref(), way), |_, _| {});
 }
 

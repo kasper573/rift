@@ -15,7 +15,7 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::{BlendState, TextureFormat, TextureUsages};
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
-use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
+use engine::core::audio::playback::{self, PlaySfx, SfxId, SfxPlace};
 use engine::core::content::Content;
 use engine::core::geometry::PlacedShape;
 use engine::core::ground::HousedIn;
@@ -125,6 +125,7 @@ pub struct Request {
     /// What the card in hand would build.
     pub in_hand: AskedInHand,
     pub cast: Arc<[StandingActor]>,
+    pub silent: bool,
     /// The effect played on the cast or the ground, of a view that shows one.
     pub effect: Option<PlayedEffect>,
     /// What a live world shows there.
@@ -598,7 +599,10 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         .set_if_neq(Clearing(lifting));
     hang_props(world);
     run_layers(world);
-    mirror::draw(world);
+    let sounds = mirror::draw(world);
+    if !editor.views.toggles.muted {
+        play(world, sounds.into_iter().map(|sound| sound.id));
+    }
     for viewport in editor.views.area.viewports.shown.values_mut() {
         viewport.holding = viewport.holds_through(world);
         viewport.look_over(world);
@@ -808,7 +812,13 @@ impl RenderedView {
         }
         if weathered {
             let at = request.camera.target;
-            let flash = (self.scene).rain(world, &request.weather, request.rained, at, self.camera);
+            let flash = (self.scene).rain(
+                world,
+                &request.weather,
+                (request.rained, request.silent),
+                at,
+                self.camera,
+            );
             world.insert_resource(scenery::shown_weather(
                 &area.weather,
                 &request.weather,
@@ -879,7 +889,9 @@ impl RenderedView {
         self.haunt(world, request.ghost);
         self.in_hand.stand(world, &request.in_hand, self.root);
         self.stand(world, request.stood);
-        sound(world, &area, &request.cast);
+        if !request.silent {
+            sound(world, &area, &request.cast);
+        }
         self.people(world, request.cast);
         self.rest_unseen(
             world,
@@ -890,6 +902,9 @@ impl RenderedView {
         match request.live {
             Some(live) => {
                 self.mirror(world, &area, &live);
+                if !request.silent {
+                    play(world, live.sounds.iter().copied());
+                }
                 self.pop(world, &live, request.pixels_per_point);
             }
             None => self.live.clear(world),
@@ -1546,15 +1561,14 @@ fn sound(world: &mut World, area: &Area, cast: &[StandingActor]) {
         let at = standing.place.at;
         let at = StoreyPos::ground(at);
         let (sounds, _) = render::cue_sounds(&crossed, None, Some(area), at);
-        for sound in sounds {
-            playback::play(
-                world,
-                PlaySfx {
-                    place: SfxPlace::Interface,
-                    ..sound
-                },
-            );
-        }
+        play(world, sounds.into_iter().map(|sound| sound.id));
+    }
+}
+
+fn play(world: &mut World, sounds: impl Iterator<Item = SfxId>) {
+    let place = SfxPlace::Interface;
+    for id in sounds {
+        playback::play(world, PlaySfx { id, place });
     }
 }
 

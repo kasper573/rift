@@ -277,6 +277,20 @@ pub fn settle<T>(editor: &mut Editor, mut draw: impl FnMut(&mut Editor) -> T) ->
     }
 }
 
+pub fn settle_files(editor: &mut Editor, mut draw: impl FnMut(&mut Editor)) {
+    let stands = |editor: &Editor| {
+        let project = editor.project.as_ref();
+        let game = project.map(|project| (project.content_generation, project.files.revision()));
+        (editor.work.at_rest(), game)
+    };
+    settle(editor, &mut draw);
+    let drawn = stands(editor);
+    files(editor);
+    if drawn.0.is_none() || stands(editor) != drawn {
+        settle(editor, draw);
+    }
+}
+
 /// Where `work` stands once all of it that is under way has ended.
 pub fn rested(work: &Work) -> WorkAtRest {
     loop {
@@ -423,24 +437,23 @@ pub fn lay_held(editor: &mut Editor, bundle: &str, gesture: &Gesture) -> bool {
     let card = view.drawing.armed().cloned().expect("a card in hand");
     let snapshot = shown(editor, bundle);
     let kind = Kind::of(&card, &snapshot.reader).expect("a card the game holds");
-    let laid = lay_on(editor, &snapshot, &card, &kind, gesture);
+    let laid = lay_on(editor, &snapshot, &kind, gesture);
     files(editor);
     laid
 }
 
-/// Lays `gesture` of `card`, of `kind`, on the stage as `snapshot` shows it, once the ground it
+/// Lays `gesture` of a card of `kind` on the stage as `snapshot` shows it, once the ground it
 /// reads is at hand: whether it laid or took anything.
 pub fn lay_on(
     editor: &mut Editor,
     snapshot: &AreaSnapshot,
-    card: &Armed,
     kind: &Kind,
     gesture: &Gesture,
 ) -> bool {
     let step = |editor: &Editor| editor.project.as_ref().map(|project| project.files.step());
     let before = step(editor);
     let view = view_key(&snapshot.bundle);
-    draw::lay(editor, &view, snapshot, card, kind, gesture);
+    draw::lay(editor, &view, snapshot, kind, gesture);
     come(&editor.work.clone(), "the gesture laid", || {
         let mut laid = draw::lay_waiting(editor, &view, snapshot);
         while snapshot.area().missed_any() {

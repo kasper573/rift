@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bevy::prelude::*;
+use engine::core::audio::playback::SfxId;
 use engine::core::content::{Content, GameText, NameForms};
 use engine::core::math::{Offset, Pos};
 use engine::core::script::Expr;
@@ -86,6 +87,7 @@ pub struct LiveShown {
     pub into: f32,
     pub effects: Vec<(Entity, VfxInstance)>,
     pub pops: Vec<LivePop>,
+    pub sounds: Vec<SfxId>,
     /// The statuses held by the one the scene is about.
     pub statuses: Vec<StatusEffectId>,
 }
@@ -155,12 +157,14 @@ impl WorldMirror {
                 told,
             })
             .collect();
+        let sounds = mirror::overheard_sounds(world);
         let statuses = world.get::<Statuses>(about);
         LiveShown {
             actors,
             into: self.into,
             effects,
             pops,
+            sounds,
             statuses: statuses.map_or_else(Vec::new, |held| {
                 held.0.iter().map(|status| status.effect).collect()
             }),

@@ -30,6 +30,7 @@ use crate::import::taking::{not_a_prop, taken_in};
 use crate::names::title_of_file;
 use crate::project::{ContentEdit, FileStamp, files};
 use crate::row_form;
+use crate::shell;
 use crate::views::ViewMap;
 
 #[derive(Default)]
@@ -81,13 +82,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .inner_margin(crate::widgets::VIEW_PADDING)
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            stage::bar(
-                ui,
-                &mut editor.views.toggles,
-                &[StageToggle::Turning, StageToggle::Person],
-                |_| {},
-            );
-            ui.add_space(4.0);
+            shell::preview_heading(ui);
             run::player_at_foot(editor, ui, PropDef::TABLE, key);
             let height = ui.available_height();
             let turntable = egui::Vec2::new(ui.available_width(), (height * 0.55).max(120.0));
@@ -99,6 +94,12 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 |editor, ui| {
                     turntable::show(editor, ui, key, &row, turntable);
                 },
+            );
+            stage::bar(
+                ui,
+                &mut editor.views.toggles,
+                &[StageToggle::Turning, StageToggle::Person],
+                |_| {},
             );
             ui.add_space(6.0);
             footprint::show(editor, ui, key, &row, ui.available_size());

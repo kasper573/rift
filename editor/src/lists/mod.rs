@@ -174,7 +174,7 @@ pub const LISTS: &[EditorList] = {
         list(World, "Materials", "material", Kind("material")),
         list(World, "Saved groups", "saved group", Kind("group")),
 
-        list(Characters, "Beings", "creature", Kind("npc")),
+        list(Characters, "Creatures", "creature", Kind("npc")),
         list(Characters, "Bodies", "body", Kind("body")),
         list(Characters, "Classes", "class", Kind("class")),
         list(Characters, "Skills", "skill", Kind("skill")),

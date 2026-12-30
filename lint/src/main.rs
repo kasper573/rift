@@ -10,6 +10,7 @@ use walkdir::{DirEntry, WalkDir};
 mod builds;
 mod folders;
 mod parts;
+mod unnamed;
 
 fn main() {
     let metadata = MetadataCommand::new()
@@ -55,11 +56,12 @@ fn main() {
     builds::check(root, &mut violations);
     let crates = metadata.packages.iter();
     let crates = crates.filter_map(|package| package.manifest_path.as_std_path().parent());
+    unnamed::check(root, &metadata.packages, &mut violations);
     folders::check(root, &crates.collect::<Vec<_>>(), &mut violations);
 
     if violations.is_empty() {
         println!(
-            "lint: layering, standalone crates, content keys, JSON keys, mapped messages, frames that wait for nothing, parts, folders and build profiles OK"
+            "lint: layering, standalone crates, content keys, JSON keys, mapped messages, frames that wait for nothing, parts, files no `mod` names, folders and build profiles OK"
         );
         return;
     }

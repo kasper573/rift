@@ -59,8 +59,7 @@ const TALLEST: f32 = 420.0;
 const ROW: f32 = 26.0;
 
 /// Every place that uses the thing or the file at `path`, those a thing names it at in one field
-/// together: what *Used by* opens, and what a page that shows it standing draws. Whether one was
-/// pressed, which opens what uses it.
+/// together. Whether one was pressed, which opens what uses it.
 pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
     let Some(project) = &editor.project else {
         return false;

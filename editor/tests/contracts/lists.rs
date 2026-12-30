@@ -697,7 +697,7 @@ fn in_a_narrow_window_the_list_stands_over_the_page_until_a_thing_is_picked() {
     let filters = |drawn: &support::Drawn| drawn.any(|text| text == "Filter…");
     assert!(!filters(&window.frame(&mut editor, Vec::new())));
 
-    assert!(filters(&window.click(&mut editor, "Beings")));
+    assert!(filters(&window.click(&mut editor, "Creatures")));
     let orc = everything(&mut editor)[0].1.name.clone();
     let drawn = window.click(&mut editor, &orc);
 

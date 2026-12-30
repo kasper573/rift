@@ -1,5 +1,5 @@
-//! The catalogue: the page's own region at a side of the stage. The hotbar of the cards used last,
-//! the five shelves with the list that narrows the one picked, the search across all of them, and
+//! The catalogue: the page's own region at a side of the stage. The hotbar a designer fills, the
+//! five shelves with the list that narrows the one picked, the search across all of them, and
 //! their cards. A click on a card picks it up; a drag from one lays it where it is dropped.
 
 use std::collections::HashMap;
@@ -27,7 +27,8 @@ use ui::panel::{Edge, dock_buttons};
 use ui::theme;
 
 use super::kinds::{Armed, Narrowing, ReadyCard, Shelf};
-use super::{AreaSnapshot, nodes, view_key};
+use super::select::selected_nodes;
+use super::{AreaFrame, AreaSnapshot, nodes, view_key};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
 use crate::kept_answer::{Answered, KeptAnswer};
@@ -35,6 +36,7 @@ use crate::keymap::EditorKey;
 use crate::lists::group_titles;
 use crate::names::title_of_file;
 use crate::naming;
+use crate::picker::Dragged;
 use crate::pools::PooledWork;
 use crate::rows;
 use crate::shown::{self, ShownCard, ShownSlot};
@@ -117,53 +119,16 @@ const HEADING: f32 = 18.0;
 /// How many cards the hotbar holds.
 pub const SLOTS: usize = 9;
 
-/// The cards a designer keeps at hand in a game: each slot's card, and whether it is kept at its
-/// number. The slots not kept hold the cards used last, most recent first.
+/// The cards a designer has put at hand in a game, each at the number it was put at.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hotbar {
     slots: [Option<Armed>; SLOTS],
-    #[serde(alias = "pinned")]
-    kept: [bool; SLOTS],
 }
 
 impl Hotbar {
     pub fn slot(&self, slot: usize) -> Option<&Armed> {
         self.slots.get(slot)?.as_ref()
-    }
-
-    /// Whether the card of `slot` is kept at its number.
-    pub fn kept(&self, slot: usize) -> bool {
-        self.kept.get(slot).copied().unwrap_or(false)
-    }
-
-    /// The slot that holds `card`.
-    pub fn slot_of(&self, card: &Armed) -> Option<usize> {
-        (self.slots.iter()).position(|held| held.as_ref() == Some(card))
-    }
-
-    /// Takes `card` as the one used last: it goes first among the slots not kept, unless a slot
-    /// holds it already.
-    pub fn used(&mut self, card: Armed) {
-        if !card.kept() || self.slot_of(&card).is_some() {
-            return;
-        }
-        let free: Vec<usize> = (0..SLOTS).filter(|slot| !self.kept[*slot]).collect();
-        let mut held: Vec<Armed> = free
-            .iter()
-            .filter_map(|slot| self.slots[*slot].take())
-            .collect();
-        held.insert(0, card);
-        for (slot, card) in free.into_iter().zip(held) {
-            self.slots[slot] = Some(card);
-        }
-    }
-
-    /// Keeps the card of `slot` at its number, or lets it go where it was kept.
-    pub fn keep(&mut self, slot: usize) {
-        if self.slot(slot).is_some() {
-            self.kept[slot] = !self.kept[slot];
-        }
     }
 
     /// Keeps the cards whose files moved, where `moved` tells they went.
@@ -293,16 +258,28 @@ pub fn hotbar(editor: &Editor) -> Hotbar {
         .unwrap_or_default()
 }
 
-/// Keeps `card` on the hotbar as the one used last.
-pub fn used(editor: &mut Editor, card: Armed) {
-    if card.kept() {
-        editor.remember(|game| game.hotbar.used(card));
+/// Puts `card` in `slot` of the hotbar in place of what it held, or empties it.
+pub fn assign(editor: &mut Editor, slot: usize, card: Option<Armed>) {
+    if card.as_ref().is_some_and(|card| !card.lasts()) {
+        editor.warn("What was copied is gone with the next copy: save it as a group first");
+        return;
     }
+    editor.remember(|game| {
+        if let Some(held) = game.hotbar.slots.get_mut(slot) {
+            *held = card;
+        }
+    });
 }
 
-/// Keeps the card of `slot` of the hotbar at its number, or lets it go.
-pub fn keep(editor: &mut Editor, slot: usize) {
-    editor.remember(|game| game.hotbar.keep(slot));
+/// The card a drag from the catalogue or a list lets go of over `response`.
+pub(super) fn dropped_on(response: &egui::Response) -> Option<Armed> {
+    if let Some(card) = response.dnd_release_payload::<Armed>() {
+        return Some((*card).clone());
+    }
+    match &*response.dnd_release_payload::<Dragged>()? {
+        Dragged::Row { table, key } if Shelf::holds(table) => Some(Armed::File(key.clone())),
+        _ => None,
+    }
 }
 
 /// Picks `card` up in the view at `view_key`: the gesture in hand is let go of, the drawer of
@@ -351,7 +328,7 @@ enum Picked {
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
     let armed = editor.views.area.view(view_key).drawing.armed().cloned();
     let over = ui.scope(|ui| {
-        let picked = first_row(editor, ui, view_key, snapshot, armed.as_ref());
+        let picked = first_row(editor, ui, snapshot, armed.as_ref());
         (picked, bar(editor, ui, view_key, snapshot))
     });
     let (picked, confirmed) = over.inner;
@@ -620,10 +597,12 @@ fn searched_in(catalogue: &Catalogue) -> String {
     catalogue.search.trim().to_lowercase()
 }
 
-/// The shelves, the search across all of them and the button that opens every card: whether the search was just confirmed.
+/// The shelves, the search across all of them with what narrows the one picked, and the button that
+/// opens every card: whether the search was just confirmed.
 fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) -> bool {
     let armed = editor.views.area.view(view_key).drawing.armed();
     let armed_shelf = armed.map(|armed| shelf_of(snapshot, armed));
+    let work = editor.work.clone();
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
     let mut confirmed = false;
     ui.horizontal_wrapped(|ui| {
@@ -667,6 +646,7 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
             shown::catalogue(ui.ctx(), |shown| {
                 shown.browse_all = Some((catalogue.browse_all, browse.rect));
             });
+            narrowing(ui, catalogue, &work, (view_key, snapshot));
             ui.scope(|ui| {
                 ui.set_width(ui.available_width());
                 let key = EditorKey::SearchCatalogue.cap();
@@ -695,14 +675,17 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
 }
 
 /// The list that narrows the shelf picked, where it can be.
-fn narrowing(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
-    let work = editor.work.clone();
-    let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
+fn narrowing(
+    ui: &mut Ui,
+    catalogue: &mut Catalogue,
+    work: &Work,
+    (view_key, snapshot): (&str, &AreaSnapshot),
+) {
     let shelf = catalogue.shelf;
     let asked = (snapshot.made, shelf);
     let listed = catalogue.folders.keep_up(asked, |_, _| {
         let snapshot = snapshot.clone();
-        LISTING.work_out(&work, move |off| ShelfFolders::of(&snapshot, shelf, off))
+        LISTING.work_out(work, move |off| ShelfFolders::of(&snapshot, shelf, off))
     });
     let of_shelf = listed
         .as_deref()
@@ -719,7 +702,7 @@ fn narrowing(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSn
     let list = ui::controls::combo((view_key, "catalogue narrowing"))
         .selected_text(said.clone())
         .named("Narrow the shelf")
-        .width(ui.available_width().min(150.0))
+        .width((ui.available_width() * 0.45).min(150.0))
         .truncate()
         .show_ui(ui, |ui| {
             for choice in &choices {
@@ -1303,18 +1286,17 @@ fn make(editor: &mut Editor, view_key: &str, table: &str) {
     }
 }
 
-/// The hotbar, and at the right what narrows the shelf, what keeps the card in hand and where the
-/// catalogue docks: over the hotbar where both don't fit beside each other.
+/// The hotbar, and at the right where the catalogue docks: over the hotbar where both don't fit
+/// beside each other.
 fn first_row(
     editor: &mut Editor,
     ui: &mut Ui,
-    view_key: &str,
     snapshot: &AreaSnapshot,
     armed: Option<&Armed>,
 ) -> Option<Armed> {
     let room = ui.available_width();
     if room - TOOLS < LEAST_HOTBAR {
-        tools(editor, ui, view_key, snapshot, armed);
+        docks(editor, ui);
         return show_hotbar(editor, ui, snapshot, armed, room);
     }
     ui.horizontal_top(|ui| {
@@ -1324,14 +1306,14 @@ fn first_row(
                 show_hotbar(editor, ui, snapshot, armed, room - TOOLS)
             })
             .inner;
-        tools(editor, ui, view_key, snapshot, armed);
+        docks(editor, ui);
         picked
     })
     .inner
 }
 
 /// The room of what stands right of the hotbar, and the least the hotbar stands beside it in.
-const TOOLS: f32 = 370.0;
+const TOOLS: f32 = 4.0 * ROW + 2.0 * GAP;
 const LEAST_HOTBAR: f32 = SLOTS as f32 * (NARROWEST_SLOT + GAP);
 
 /// How wide a slot of the hotbar is in the narrowest row of all of them, and at the most.
@@ -1352,28 +1334,17 @@ fn slot_width(room: f32, gap: f32) -> f32 {
     each.min(WIDEST_SLOT)
 }
 
-fn tools(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    view_key: &str,
-    snapshot: &AreaSnapshot,
-    armed: Option<&Armed>,
-) {
-    let hotbar = hotbar(editor);
-    let lit_slot = armed.and_then(|armed| hotbar.slot_of(armed));
-    let (mut kept, was) = (None, side(editor));
+fn docks(editor: &mut Editor, ui: &mut Ui) {
+    let was = side(editor);
     let mut at = Edge::from(was);
     ui.horizontal(|ui| {
         ui.set_height(ROW);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let size = Vec2::new(4.0 * ROW, ROW);
+            let row = egui::Layout::left_to_right(egui::Align::Center);
             let docks = ui
-                .scope(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let size = Vec2::new(4.0 * ROW, ROW);
-                    let row = egui::Layout::left_to_right(egui::Align::Center);
-                    ui.allocate_ui_with_layout(size, row, |ui| dock_buttons(ui, &mut at))
-                        .inner
-                })
+                .allocate_ui_with_layout(size, row, |ui| dock_buttons(ui, &mut at))
                 .inner;
             shown::catalogue(ui.ctx(), |shown| {
                 let sides = docks.map(|(edge, rect)| (CatalogueSide::from(edge), rect));
@@ -1381,30 +1352,15 @@ fn tools(
                     .map(|(side, rect)| (side.into(), side == was, rect))
                     .to_vec();
             });
-            let on = lit_slot.is_some_and(|slot| hotbar.kept(slot));
-            let keep = ui
-                .add_enabled_ui(lit_slot.is_some(), |ui| {
-                    ui::chip::mode_marked(ui, Mark::Lock.icon(), "Keep", on)
-                })
-                .inner
-                .on_disabled_hover_text("Pick a card up to keep it at its number");
-            shown::catalogue(ui.ctx(), |shown| shown.keep = Some(keep.rect));
-            if keep.clicked() {
-                kept = lit_slot;
-            }
-            narrowing(editor, ui, view_key, snapshot);
         });
     });
     if at != was.into() {
         editor.remember(|game| game.catalogue_side = at.into());
     }
-    if let Some(slot) = kept {
-        keep(editor, slot);
-    }
 }
 
-/// The hotbar: nine slots, each picked up by its digit, and *Keep*, which holds the lit slot's
-/// card at its number. Gives the card of a slot clicked.
+/// The hotbar: nine slots, each picked up by its digit. A card dropped on a slot is put in it, and
+/// its menu empties it. Gives the card of a slot clicked.
 fn show_hotbar(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -1413,24 +1369,28 @@ fn show_hotbar(
     room: f32,
 ) -> Option<Armed> {
     let hotbar = hotbar(editor);
-    let lit_slot = armed.and_then(|armed| hotbar.slot_of(armed));
     let mut picked = None;
+    let mut assigned = None;
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(room);
         let width = slot_width(room, ui.spacing().item_spacing.x);
         for slot in 0..SLOTS {
             let held = hotbar.slot(slot);
-            let lit = held.is_some() && Some(slot) == lit_slot;
+            let lit = held.is_some() && held == armed;
             let (rect, response) =
                 ui.allocate_exact_size(Vec2::new(width, ROW - 2.0), egui::Sense::click());
+            let takes = response.dnd_hover_payload::<Armed>().is_some()
+                || (response.dnd_hover_payload::<Dragged>()).is_some_and(
+                    |dragged| matches!(&*dragged, Dragged::Row { table, .. } if Shelf::holds(table)),
+                );
             let painter = ui.painter_at(rect);
-            let fill = if lit {
+            let fill = if lit || takes {
                 theme::ACCENT_SOFT
             } else {
                 theme::RAISED
             };
             painter.rect_filled(rect, 3.0, fill);
-            if lit {
+            if lit || takes {
                 painter.rect_stroke(
                     rect,
                     3.0,
@@ -1445,6 +1405,17 @@ fn show_hotbar(
                 egui::FontId::proportional(10.5),
                 theme::MUTED,
             );
+            if let Some(card) = dropped_on(&response) {
+                assigned = Some((slot, Some(card)));
+            }
+            shown::catalogue(ui.ctx(), |shown| {
+                shown.hotbar.push(ShownSlot {
+                    digit: slot as u8 + 1,
+                    kind: held.map(Armed::key),
+                    armed: lit,
+                    rect,
+                });
+            });
             let Some(card) = held else {
                 continue;
             };
@@ -1456,43 +1427,37 @@ fn show_hotbar(
                 &name,
                 egui::FontId::proportional(11.5),
                 theme::TEXT,
-                width - 20.0 - if hotbar.kept(slot) { 12.0 } else { 0.0 },
+                width - 20.0,
             );
-            if hotbar.kept(slot) {
-                let pin = ERect::from_center_size(
-                    rect.right_center() - Vec2::new(9.0, 0.0),
-                    Vec2::splat(10.0),
-                );
-                Mark::Pin.paint(&painter, pin, theme::MUTED);
-            }
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::Button, true, lit, &name)
             });
-            shown::catalogue(ui.ctx(), |shown| {
-                shown.hotbar.push(ShownSlot {
-                    digit: slot as u8 + 1,
-                    kind: card.key(),
-                    kept: hotbar.kept(slot),
-                    armed: lit,
-                    rect,
-                });
+            response.context_menu(|ui| {
+                if ui::menu::entry(ui, "Clear").clicked() {
+                    assigned = Some((slot, None));
+                    ui.close();
+                }
             });
-            let said = if hotbar.kept(slot) {
-                format!("{name} · kept at {}", slot + 1)
-            } else {
-                name
-            };
-            if response.on_hover_text(said).clicked() {
+            if response.on_hover_text(name).clicked() {
                 picked = Some(card.clone());
             }
         }
     });
+    if let Some((slot, card)) = assigned {
+        assign(editor, slot, card);
+    }
     picked
 }
 
-/// The keys of the catalogue while the stage has them: a digit picks up a hotbar slot's card,
-/// and the search key puts the caret in the search.
-pub fn keys(editor: &mut Editor, input: &egui::InputState, view_key: &str) {
+/// The keys of the catalogue while the stage has them: a digit picks up a hotbar slot's card, with
+/// Ctrl it puts the card in hand there, or that of the thing selected, and the search key puts the
+/// caret in the search.
+pub(super) fn keys(
+    editor: &mut Editor,
+    input: &egui::InputState,
+    view_key: &str,
+    frame: &AreaFrame,
+) {
     if EditorKey::SearchCatalogue.pressed(input) {
         editor.views.area.view_mut(view_key).catalogue.focus_search = true;
     }
@@ -1500,5 +1465,22 @@ pub fn keys(editor: &mut Editor, input: &egui::InputState, view_key: &str) {
         && let Some(card) = hotbar(editor).slot(slot).cloned()
     {
         arm(editor, view_key, card);
+    }
+    if let Some(slot) = EditorKey::PutInSlot.digit(input) {
+        match card_at_hand(editor, view_key, frame) {
+            Some(card) => assign(editor, slot, Some(card)),
+            None => editor.warn("Pick up a card, or select one thing, to put it in a slot"),
+        }
+    }
+}
+
+fn card_at_hand(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Armed> {
+    let view = editor.views.area.view(view_key);
+    if let Some(armed) = view.drawing.armed() {
+        return Some(armed.clone());
+    }
+    match &*selected_nodes(editor, frame) {
+        [node] => Armed::of_module(frame.module(node)?, &frame.reader),
+        _ => None,
     }
 }

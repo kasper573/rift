@@ -1238,15 +1238,11 @@ pub struct EditorCatalogue {
     pub search: Rect<WindowPx>,
     /// The cards in sight, in reading order: those scrolled out of sight are not told.
     pub cards: Vec<EditorCard>,
-    /// The hotbar's slots that hold a kind.
     pub hotbar: Vec<EditorHotbarSlot>,
     /// What the shelf's list narrows its cards to, where the shelf has one.
     pub narrowing: Option<EditorNarrowing>,
     /// The button that browses every card over the stage, and whether it does.
     pub browse_all: Option<EditorStripControl>,
-    /// Where the button stands that keeps the card in hand in its slot.
-    #[schemars(with = "Option<RectSchema>")]
-    pub keep: Option<Rect<WindowPx>>,
     /// The buttons that dock the catalogue at a side of the stage, by the side, and at which it
     /// stands.
     pub docks: Vec<EditorStripControl>,
@@ -1281,13 +1277,12 @@ pub struct EditorCard {
     pub refused: Option<String>,
 }
 
-/// A slot of the hotbar: the digit that arms it, and the kind it holds, as a card names it.
+/// A slot of the hotbar: the digit that arms it, and the kind it holds, as a card names it, none
+/// where it is empty.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorHotbarSlot {
     pub digit: u8,
-    pub kind: String,
-    /// Whether the slot keeps its card, whatever is picked up after it.
-    pub kept: bool,
+    pub kind: Option<String>,
     pub armed: bool,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,

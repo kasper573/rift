@@ -1026,7 +1026,6 @@ fn editor_catalogue(ctx: &egui::Context, catalogue: shown::ShownCatalogue) -> Ed
             .map(|slot| EditorHotbarSlot {
                 digit: slot.digit,
                 kind: slot.kind,
-                kept: slot.kept,
                 armed: slot.armed,
                 rect: gui::zoomed_window_rect(ctx, slot.rect),
             })
@@ -1040,7 +1039,6 @@ fn editor_catalogue(ctx: &egui::Context, catalogue: shown::ShownCatalogue) -> Ed
             on,
             rect: gui::zoomed_window_rect(ctx, rect),
         }),
-        keep: (catalogue.keep).map(|rect| gui::zoomed_window_rect(ctx, rect)),
         docks: (catalogue.docks.into_iter())
             .map(|(side, on, rect)| EditorStripControl {
                 name: side.to_owned(),

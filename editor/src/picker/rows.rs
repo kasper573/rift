@@ -1,6 +1,6 @@
 use engine::core::content::locate::unescape;
 use engine::core::content::{ContentFile, parent_of};
-use engine::core::script::Scripts;
+use engine::core::script::{RoutineDef, Scripts};
 use engine::field;
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::PropDef;
@@ -396,6 +396,7 @@ fn fits(cx: &FormCx, table: &str, path: &str, key: &str) -> bool {
             let prop = cx.project.read::<PropDef>(key);
             prop.map_or(true, |prop| prop.goes_into_a_wall())
         }
+        RoutineDef::TABLE => does::can_share(cx, path, key),
         GroupDef::TABLE => {
             let bundle = cx.row_key.as_deref();
             !bundle.is_some_and(|bundle| placement::holds_itself(cx.project, bundle, key))

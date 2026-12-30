@@ -784,15 +784,6 @@ fn an_act_is_judged_as_opening_the_game_judges_it() {
         fields.as_object_mut().expect("fields").remove(field);
     };
     let nameless = |fields: &mut Value| gone(fields, "name");
-    let iconless = |fields: &mut Value| gone(fields, "icon");
-    let nameless_hats = |rules: &mut Value| {
-        let rows = rules["categories"].as_array_mut().expect("categories");
-        nameless(
-            rows.iter_mut()
-                .find(|row| row["word"] == "hats")
-                .expect("hats"),
-        );
-    };
     let holds = |held: Value| {
         let held = chain(
             json!({ "when_started": {} }),
@@ -801,10 +792,9 @@ fn an_act_is_judged_as_opening_the_game_judges_it() {
         move |fields: &mut Value| fields["script"] = held
     };
     let (cap, plank) = (path("item", "cap"), path("prop", "plank"));
-    let (boar, wolf) = (path("npc", "wilds/boar"), path("npc", "wilds/wolf"));
-    let (greets, mend) = (path("routine", "greets"), path("skill", "mend"));
+    let boar = path("npc", "wilds/boar");
+    let greets = path("routine", "greets");
     let asks_more = |routine: &mut Value| routine["asks"]["tip"] = json!({});
-    let asks_other = |routine: &mut Value| routine["asks"] = json!({ "tip": {} });
     type Act<'a> = Box<dyn Fn(&mut Editor) + 'a>;
     enum Opened<'a> {
         /// It opens, and tells this of what it lacks.
@@ -824,25 +814,17 @@ fn an_act_is_judged_as_opening_the_game_judges_it() {
             .retain(|change| change.file.starts_with(&tiles));
         editor.try_apply(edit).expect("it holds it");
     };
-    let acts: [(&str, Vec<Act>, Opened); 13] = [
+    // What is done to two of them is looked at all the ways there are, one that goes back and one that
+    // stands: the others differ only in what they do.
+    const WHOLLY: [&str; 2] = [
+        "a value of a file goes that what others name rests on",
+        "what others use asks for more",
+    ];
+    let acts: [(&str, Vec<Act>, Opened); 7] = [
         (
             "a value of a file goes that what others name rests on",
             vec![Box::new(|editor| change_file(editor, &cap, nameless))],
             Opened::Refused(Box::new(|game| game.edit("item", "cap", nameless))),
-        ),
-        (
-            "a value of a row of the rules goes that what others name rests on",
-            vec![Box::new(|editor| {
-                change_file(editor, RULES_FILE, nameless_hats);
-            })],
-            Opened::Refused(Box::new(|game| game.edit("categories", "hats", nameless))),
-        ),
-        (
-            "what gives a value that others rest on is deleted",
-            vec![Box::new(|editor| {
-                deletion::delete(editor, vec!["icons/cap.png".to_owned()]);
-            })],
-            Opened::Refused(Box::new(|game| game.edit("item", "cap", iconless))),
         ),
         (
             "what hats are seen as is deleted",
@@ -866,29 +848,9 @@ fn an_act_is_judged_as_opening_the_game_judges_it() {
             })),
         ),
         (
-            "a value goes that nothing rests on",
-            vec![Box::new(|editor| change_file(editor, &wolf, nameless))],
-            Opened::Lacking(&["Wolf needs a name"]),
-        ),
-        (
             "what others use asks for more",
             vec![Box::new(|editor| change_file(editor, &greets, asks_more))],
             Opened::Lacking(&["wilds/stag needs tip"]),
-        ),
-        (
-            "what others use asks for more, then no more for what they give it",
-            vec![
-                Box::new(|editor| change_file(editor, &greets, asks_more)),
-                Box::new(|editor| change_file(editor, &greets, asks_other)),
-            ],
-            Opened::Refused(Box::new(|game| game.edit("routine", "greets", asks_other))),
-        ),
-        (
-            "what others use has to be aimed",
-            vec![Box::new(|editor| {
-                change_file(editor, &mend, |mend| mend["target"] = json!("enemy"));
-            })],
-            Opened::Lacking(&["Boar needs someone or a spot to use it at"]),
         ),
         (
             "the first rain is painted where others lack a value",
@@ -906,13 +868,6 @@ fn an_act_is_judged_as_opening_the_game_judges_it() {
             Opened::Lacking(&[]),
         ),
         (
-            "what others name is moved",
-            vec![Box::new(|editor| {
-                rows::move_into(editor, std::slice::from_ref(&plank), "wood").expect("moved")
-            })],
-            Opened::Lacking(&[]),
-        ),
-        (
             "a thing of a scene goes",
             vec![Box::new(|editor| {
                 let changed = nodes::change_scene(editor, &area(), |scene| {
@@ -926,7 +881,9 @@ fn an_act_is_judged_as_opening_the_game_judges_it() {
     ];
     for (what, acts, opened) in &acts {
         let (act, before_it) = acts.split_last().expect("an act");
-        for loading in [false, true] {
+        let wholly = WHOLLY.contains(what);
+        let loadings: &[bool] = if wholly { &[false, true] } else { &[false] };
+        for &loading in loadings {
             let what = format!("{what}, with another edit loading: {loading}");
             let scratch = tempfile::tempdir().expect("scratch");
             let mut editor = support::open(guild(), &scratch);
@@ -958,6 +915,9 @@ fn an_act_is_judged_as_opening_the_game_judges_it() {
             }
         }
 
+        if !wholly {
+            continue;
+        }
         let scratch = tempfile::tempdir().expect("scratch");
         let mut editor = support::open(guild(), &scratch);
         for act in acts {

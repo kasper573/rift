@@ -1339,7 +1339,7 @@ fn lay(editor: &mut Editor, card: &Armed, next: Option<AreaModule>, gesture: &Ge
     }
     let snapshot = support::shown(editor, &area());
     let kind = Kind::of(card, &snapshot.reader).expect("a card the game holds");
-    let laid = support::lay_on(editor, &snapshot, card, &kind, gesture);
+    let laid = support::lay_on(editor, &snapshot, &kind, gesture);
     assert!(laid, "{}", support::told(editor));
 }
 

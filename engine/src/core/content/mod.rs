@@ -64,7 +64,7 @@ pub use load::{
     entries_in, load, load_again, pointer_of, write, write_into, write_laid,
 };
 pub use making::{MadeBefore, SpareDefault, load_around, load_making};
-pub use mark::{SchemaMark, called, each_in, keyed_by};
+pub use mark::{SchemaMark, a_word_is, called, each_in, keyed_by};
 pub use named::RowNames;
 pub use needed::NEEDED;
 pub use ordered::InOrder;

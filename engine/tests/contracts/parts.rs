@@ -456,7 +456,7 @@ fn done(stands: &PartSet<Garden>) -> Vec<(&'static str, KindWork)> {
 /// anew, made again for no more than the same acts take where nothing stands beside it.
 #[test]
 fn parts_follow_every_edit_at_the_cost_of_the_edit() {
-    let mut rng = Rng::from_entropy();
+    let mut rng = Rng::new(testkit::drawn_seed());
     for _ in 0..6 {
         let mut reaches = [0; 3].map(|_| f64::from(rng.rand_range(0..20))).to_vec();
         let few: Hung = (0..12)
@@ -813,7 +813,7 @@ fn a_part_follows_those_that_go_by_the_name_it_asked_for() {
 /// However many edits lie between two standings, what is told of the change is what differs.
 #[test]
 fn a_change_tells_what_went_and_what_came_since_any_standing() {
-    let mut rng = Rng::from_entropy();
+    let mut rng = Rng::new(testkit::drawn_seed());
     let hung = (0..40).map(|key| {
         (
             key,
@@ -857,7 +857,7 @@ fn a_change_tells_what_went_and_what_came_since_any_standing() {
 /// However much is looked at since, what someone holds is at hand, and what nobody holds makes room.
 #[test]
 fn a_part_of_a_place_stays_at_hand_for_as_long_as_someone_holds_it() {
-    let mut rng = Rng::from_entropy();
+    let mut rng = Rng::new(testkit::drawn_seed());
     let hung = (0..12).map(|key| {
         (
             key,

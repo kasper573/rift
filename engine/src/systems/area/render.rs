@@ -396,6 +396,7 @@ fn light_area(
         subject,
         shown: Some(area_id),
         left_by: None,
+        silent: false,
     };
     let shells = super::rain::FallShells {
         rain: stood.rain,

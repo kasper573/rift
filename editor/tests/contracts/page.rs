@@ -128,9 +128,7 @@ impl Page {
 
     pub fn settle(&mut self, editor: &mut Editor) {
         editor.finish_busy();
-        support::settle(editor, |editor| self.run(editor, Vec::new()));
-        support::files(editor);
-        support::settle(editor, |editor| self.run(editor, Vec::new()));
+        support::settle_files(editor, |editor| self.run(editor, Vec::new()));
     }
 
     pub fn click(&mut self, editor: &mut Editor, at: egui::Pos2) {
@@ -340,9 +338,7 @@ impl Sheet {
     }
 
     pub fn settle(&mut self, editor: &mut Editor) {
-        support::settle(editor, |editor| self.run(editor, Vec::new()));
-        support::files(editor);
-        support::settle(editor, |editor| self.run(editor, Vec::new()));
+        support::settle_files(editor, |editor| self.run(editor, Vec::new()));
     }
 
     /// What the cell of the row at `row` in the column headed `column` says, and where it is.
@@ -466,9 +462,7 @@ impl TallPage {
     }
 
     pub fn settle(&mut self, editor: &mut Editor) {
-        support::settle(editor, |editor| self.run(editor, Vec::new()));
-        support::files(editor);
-        support::settle(editor, |editor| self.run(editor, Vec::new()));
+        support::settle_files(editor, |editor| self.run(editor, Vec::new()));
     }
 
     pub fn click(&mut self, editor: &mut Editor, at: egui::Pos2) {

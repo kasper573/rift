@@ -11,15 +11,15 @@ use std::sync::Arc;
 
 use engine::core::content::ContentFile;
 use engine::systems::area::Pictured;
+use engine::systems::area::prop::PropDef;
 use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::card::CardLook;
 use engine::systems::item::{self, CARD_SIZE, ICON_SIZE, ItemDef, Wear, widget};
 use engine::systems::messages;
-use ui::egui::{self, Sense, Ui, Vec2};
-use ui::{field, theme};
+use ui::egui::{self, Ui, Vec2};
+use ui::field;
 
-use super::area::camera;
-use super::stage::{self, StagePicture, StageStands};
+use super::stage::{self, StageState};
 use crate::app::Editor;
 use crate::does::run;
 use crate::row_form;
@@ -30,8 +30,7 @@ use crate::views::preview_face::PreviewFace;
 
 pub struct ItemView {
     pub page: PreviewFace,
-    pub camera: camera::OrbitCamera,
-    picture: StagePicture,
+    dropped: StageState,
     pub wield: wield::WieldView,
     pub worn: worn::WornView,
 }
@@ -182,43 +181,22 @@ const SLOT_ROOM: f32 = 64.0;
 
 /// The item's look on the stage, as it lies when dropped.
 fn drop_strip(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: Vec2) {
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, theme::CANVAS);
-    let Some(stands) = picture(editor, key, row) else {
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "pick a prop for the look to see it dropped",
-            egui::FontId::proportional(13.0),
-            theme::MUTED,
-        );
+    let look = editor.loaded().and_then(|content| {
+        let look = look_path(editor, row)?;
+        content.by_path::<PropDef>(&look)
+    });
+    let Some(look) = look else {
+        not_shown(editor, ui, key, size);
         return;
     };
-    let Some(picture) = stage::shown_or_told(editor, ui, &painter, rect, stands) else {
-        return;
-    };
+    let mut state = std::mem::take(&mut editor.views.item.view_mut(key).dropped);
     let view_key = format!("item:{key}");
-    stage::show_picture(editor, ui, &painter, rect, &view_key);
-    let dt = ui.input(|i| i.stable_dt).min(0.1);
-    let view = editor.views.item.view_mut(key);
-    let busy = camera::navigate(
-        ui,
-        &response,
-        &mut view.camera,
-        rect.height(),
-        camera::STAGE_FARTHEST,
-    );
-    if busy && response.dragged_by(egui::PointerButton::Secondary) {
-        editor.views.toggles.turning = false;
+    let on = Pictured::Prop(look);
+    let turntable = stage::turntable(editor, ui, &view_key, size, &mut state, on);
+    editor.views.item.view_mut(key).dropped = state;
+    if let Some(turntable) = turntable {
+        turntable.stand(editor, ui, Vec::new(), stage::StageLight::default());
     }
-    if editor.views.toggles.turning {
-        stage::spin(&mut view.camera, dt);
-        ui.ctx().request_repaint();
-    }
-    let camera = view.camera;
-    let shot = stage::StageShot::empty(camera, picture);
-    stage::request(editor, ui, &view_key, rect, shot);
 }
 
 /// The item's icon and card against the sizes the game draws them at.
@@ -258,7 +236,7 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
         .and_then(|look| {
             let project = editor.project.as_ref()?;
             let content = project.content.as_ref()?;
-            let prop = content.by_path::<engine::systems::area::prop::PropDef>(&look)?;
+            let prop = content.by_path::<PropDef>(&look)?;
             let info = prop.get(content).info(content)?;
             Some((info.bounds.max - info.bounds.min).length() / 2.0)
         })
@@ -267,8 +245,7 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
         key,
         ItemView {
             page: PreviewFace::Card,
-            camera: stage::framing(f64::from(radius.max(0.4))),
-            picture: StagePicture::default(),
+            dropped: StageState::framing(f64::from(radius.max(0.4))),
             wield: wield::WieldView::default(),
             worn: worn::WornView::default(),
         },
@@ -285,16 +262,4 @@ fn look_path(editor: &Editor, row: &ItemDef) -> Option<String> {
 /// The category the item is of, as the files stand now.
 fn category_of(editor: &Editor, row: &ItemDef) -> Option<Arc<EquipmentCategoryDef>> {
     editor.project.as_ref()?.read_id(row.category.equipment()?)
-}
-
-fn picture(editor: &mut Editor, key: &str, row: &ItemDef) -> Option<StageStands> {
-    let content = editor.loaded()?;
-    let look = look_path(editor, row)?;
-    let prop = content.by_path::<engine::systems::area::prop::PropDef>(&look)?;
-    ensure_view(editor, key);
-    let view = editor.views.item.view_mut(key);
-    Some(
-        view.picture
-            .of(editor.project.as_ref()?, Pictured::Prop(prop)),
-    )
 }

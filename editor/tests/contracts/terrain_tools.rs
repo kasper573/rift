@@ -961,11 +961,6 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
         None,
         "the ground beyond the rim stays dry"
     );
-    assert_eq!(
-        catalogue::hotbar(&editor).slot(0),
-        Some(&armed),
-        "the kind laid is kept on the hotbar"
-    );
     lay(&mut editor, click(middle).taking_away(), -3);
     assert_eq!(
         lying(&mut editor, middle),
@@ -1451,14 +1446,7 @@ fn an_armed_prop_is_put_and_aimed_by_one_gesture_and_taken_away_with_ctrl() {
     let lay = |editor: &mut Editor, gesture: Gesture| {
         let snapshot = support::shown(editor, &area());
         let kind = Kind::of(&armed, &snapshot.reader).expect("the stone is a kind");
-        draw::lay(
-            editor,
-            &view_key(&area()),
-            &snapshot,
-            &armed,
-            &kind,
-            &gesture,
-        );
+        draw::lay(editor, &view_key(&area()), &snapshot, &kind, &gesture);
         support::settled(editor);
     };
     let stones = |editor: &Editor| -> Vec<(Pos<Meters>, Degrees)> {
@@ -1545,7 +1533,7 @@ fn pour(editor: &mut Editor, armed: &Armed, gesture: &Gesture, notches: i32) {
     let kind = Kind::of(armed, &snapshot.reader).expect("the liquid is a kind");
     let view = editor.views.area.views.view_or_default(&key);
     view.drawing.set.notches = notches;
-    support::lay_on(editor, &snapshot, armed, &kind, gesture);
+    support::lay_on(editor, &snapshot, &kind, gesture);
     let held = std::mem::take(&mut editor.views.area.view_mut(&key).held_strokes);
     // An open view reads its area beside its frames, which nothing draws here.
     editor.views.area.close();

@@ -16,6 +16,7 @@ use engine::systems::area::practice::PRACTICE_SIZE;
 use engine::systems::area::{self, Kept, Picture, Pictured, Weather};
 use ui::egui::{self, Color32, Pos2, Rect, Stroke, Ui, UiBuilder};
 use ui::face::TextRole;
+use ui::glyph::{self, Mark};
 use ui::{chip, ends, ink, theme};
 
 use std::collections::BTreeMap;
@@ -127,6 +128,7 @@ pub struct StageToggles {
     pub grips: bool,
     /// Whether the game's player stands beside a prop, for its size.
     pub person: bool,
+    pub muted: bool,
 }
 
 impl Default for StageToggles {
@@ -136,6 +138,7 @@ impl Default for StageToggles {
             hitbox: true,
             grips: true,
             person: true,
+            muted: true,
         }
     }
 }
@@ -156,7 +159,7 @@ pub enum StageToggle {
     Person,
 }
 
-/// The bar over a stage view: at its far end what `beside` adds and returns, with the `shown` stage
+/// The bar under a stage view: at its far end what `beside` adds and returns, with the `shown` stage
 /// toggles after it.
 pub fn bar<T>(
     ui: &mut Ui,
@@ -192,8 +195,8 @@ pub fn bar<T>(
 #[derive(Default)]
 pub struct StageState {
     pub camera: OrbitCamera,
-    /// What the camera looks at until it is moved, and again once asked to.
-    home: Pos<Meters>,
+    /// How the camera stands until it is moved.
+    home: OrbitCamera,
     pub following: Offset<Meters>,
     /// How far off a live world it frames fits the view, from which the designer goes nearer or
     /// farther.
@@ -205,12 +208,19 @@ impl StageState {
     /// A stage seen through `camera`.
     pub fn looking(camera: OrbitCamera) -> StageState {
         StageState {
-            home: camera.target,
+            home: camera,
             fits: camera.distance,
             camera,
             following: Offset::zero(),
             picture: StagePicture::default(),
         }
+    }
+
+    pub(crate) fn seen_from(&mut self, home: OrbitCamera) {
+        if self.camera == self.home {
+            self.camera = home;
+        }
+        self.home = home;
     }
 
     /// A stage framing a thing `radius` metres big.
@@ -227,7 +237,7 @@ impl StageState {
     /// eased over the `dt` seconds since the frame before, for the world moves a tick at a time.
     pub(crate) fn follow(&mut self, framed: Framed, dt: f32) {
         let nearer = f64::from(1.0 - (-dt / FOLLOWS_IN).exp());
-        self.following += (framed.middle - self.home - self.following) * nearer;
+        self.following += (framed.middle - self.home.target - self.following) * nearer;
         let wanted = framing_live(framed).distance;
         let fits = self.fits + Meters((wanted - self.fits).0 * nearer);
         let farther = fits.0 / self.fits.0;
@@ -291,12 +301,13 @@ pub fn turntable(
         toggles.turning = false;
     }
     if response.double_clicked() {
-        state.camera.target = state.home;
+        state.camera.target = state.home.target;
     }
     if toggles.turning {
         spin(&mut state.camera, dt);
         ui.ctx().request_repaint();
     }
+    mute_button(ui, rect, toggles);
     let mut camera = state.camera;
     camera.target += state.following;
     let canvas = AreaCanvas::new(rect, camera, picture.area.clone());
@@ -327,8 +338,14 @@ impl Turntable {
         let shot = StageShot {
             cast,
             lit,
-            ..StageShot::empty(self.canvas.camera, self.picture)
+            ..StageShot::empty(self.canvas.camera, self.picture.clone())
         };
+        self.show(editor, ui, shot);
+    }
+
+    pub(crate) fn show(self, editor: &mut Editor, ui: &Ui, shot: StageShot) {
+        let camera = self.canvas.camera;
+        let shot = StageShot { camera, ..shot };
         request(editor, ui, &self.view_key, self.rect, shot);
     }
 
@@ -345,11 +362,32 @@ impl Turntable {
             live: Some(live),
             lit,
             inside,
-            ..StageShot::empty(self.canvas.camera, self.picture)
+            ..StageShot::empty(self.canvas.camera, self.picture.clone())
         };
-        request(editor, ui, &self.view_key, self.rect, shot);
+        self.show(editor, ui, shot);
     }
 }
+
+fn mute_button(ui: &mut Ui, rect: Rect, toggles: &mut StageToggles) {
+    let at = Rect::from_min_size(
+        rect.max - Vec2::splat(MUTE_BUTTON + MUTE_INSET),
+        Vec2::splat(MUTE_BUTTON),
+    );
+    ui.painter()
+        .rect_filled(at, MUTE_BUTTON / 4.0, Color32::from_black_alpha(120));
+    let (mark, said) = if toggles.muted {
+        (Mark::Mute, "Unmute the previews")
+    } else {
+        (Mark::Speaker, "Mute the previews")
+    };
+    let mut corner = ui.new_child(UiBuilder::new().max_rect(at));
+    if glyph::button(&mut corner, mark, MUTE_BUTTON, Color32::WHITE, said).clicked() {
+        toggles.muted = !toggles.muted;
+    }
+}
+
+const MUTE_BUTTON: f32 = 26.0;
+const MUTE_INSET: f32 = 8.0;
 
 /// What a stage is asked to draw: `picture` with `cast` standing on it, from `camera`, lit as
 /// `lit` says.
@@ -631,6 +669,7 @@ pub(crate) fn ask(
         in_hand: Default::default(),
         stood: Arc::new([]),
         cast: cast.into(),
+        silent: editor.views.toggles.muted,
         effect,
         outlines: Default::default(),
         shapes: Default::default(),

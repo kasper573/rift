@@ -42,6 +42,7 @@ const REACH: Meters = Meters(6.0);
 pub struct Stages {
     live: HashMap<String, LiveWorld>,
     shown: HashSet<String>,
+    seen: HashMap<String, StageState>,
     picture: StagePicture,
 }
 
@@ -120,7 +121,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option
     }
 }
 
-/// Draws the stage for `key` with `posed` on it, seen from where `camera` stands.
+/// Draws the stage for `key` with `posed` on it, seen from where `camera` stands until it is moved.
 pub(crate) fn show_seen_from(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -269,31 +270,28 @@ pub(crate) fn size(ui: &Ui) -> EVec2 {
     EVec2::new(width, width * SIZE[1] / SIZE[0])
 }
 
-/// Draws the stage for `key` from `camera`, and asks for what `stand` puts on it.
+/// Draws the stage for `key` from `home` until its camera is moved, and asks for what `stand` puts
+/// on it.
 fn draw(
     editor: &mut Editor,
     ui: &mut Ui,
     key: &str,
-    camera: OrbitCamera,
+    home: OrbitCamera,
     stand: impl FnOnce(&mut Ui, &AreaCanvas, Arc<Picture>) -> StageShot,
 ) -> Option<DrawnStage> {
-    let stands = editor.views.stage.picture(editor.project.as_ref()?);
-    let (rect, painter) = room(ui);
-    let picture = view_stage::shown_or_told(editor, ui, &painter, rect, stands)?;
+    let kept = editor.views.stage.seen.remove(key);
+    let mut state = kept.unwrap_or_else(|| StageState::looking(home));
+    state.seen_from(home);
     let view_key = format!("stage/{key}");
-    let canvas = AreaCanvas::new(rect, camera, picture.area.clone());
-    let whole = view_stage::show_picture(editor, ui, &painter, rect, &view_key);
-    let shot = ui
-        .scope(|ui| {
-            if !whole {
-                ui.set_invisible();
-            }
-            stand(ui, &canvas, picture)
-        })
-        .inner;
+    let size = size(ui);
+    let on = Pictured::Stage;
+    let turntable = view_stage::turntable(editor, ui, &view_key, size, &mut state, on);
+    editor.views.stage.seen.insert(key.to_owned(), state);
+    let turntable = turntable?;
+    let canvas = turntable.canvas.clone();
+    let shot = stand(&mut turntable.over(ui), &canvas, turntable.picture.clone());
+    turntable.show(editor, ui, shot);
     ui.ctx().request_repaint();
-    let shot = StageShot { camera, ..shot };
-    view_stage::request(editor, ui, &view_key, rect, shot);
     Some(DrawnStage { canvas })
 }
 

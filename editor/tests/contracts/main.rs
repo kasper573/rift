@@ -2,6 +2,7 @@ mod acts;
 mod area_actions;
 mod area_panel;
 mod area_words;
+mod body_pieces;
 mod body_view;
 mod brought_in;
 mod built_kinds;

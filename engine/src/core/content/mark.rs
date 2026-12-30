@@ -274,6 +274,16 @@ pub fn called(words: &'static [(&'static str, &'static str)]) -> impl FnMut(&mut
     SchemaMark::Called.with(called.collect::<Value>())
 }
 
+pub fn a_word_is(called: &'static str) -> impl FnMut(&mut Schema) {
+    move |schema: &mut Schema| {
+        let kinds = schema.get_mut("oneOf").and_then(Value::as_array_mut);
+        let words = kinds.into_iter().flatten().filter_map(Value::as_object_mut);
+        for words in words.filter(|kind| kind.contains_key("enum")) {
+            words.insert("title".to_owned(), called.into());
+        }
+    }
+}
+
 /// Marks a type whose values are two numbers, each with its unit, as a derive's `transform`.
 pub fn each_in(first: &'static str, second: &'static str) -> impl FnMut(&mut Schema) {
     move |schema: &mut Schema| {

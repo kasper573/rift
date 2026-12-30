@@ -205,7 +205,7 @@ fn goes_on<T: GroundValue>(
     sized: impl Fn(&GroundGrid<T>, GroundSize) -> GroundGrid<T>,
     lay: impl Fn(&GroundGrid<T>) -> GroundGrid<T>,
 ) {
-    let mut rng = Rng::from_entropy();
+    let mut rng = Rng::new(testkit::drawn_seed());
     let mut edits: Vec<(u8, (u32, u32), u32, i32)> = Vec::new();
     let put = |ground: &mut GroundGrid<T>, (level, first, side, by): (u8, (u32, u32), u32, i32)| {
         let whole = side >= PATCH;

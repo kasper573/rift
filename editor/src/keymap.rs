@@ -31,6 +31,7 @@ pub enum EditorKey {
     Cancel,
     Move,
     Pick,
+    PutInSlot,
     Copy,
     Paste,
     SelectAll,
@@ -42,6 +43,7 @@ pub enum EditorKey {
     Unsnapped,
     Pan,
     Zoom,
+    TurnScrolled,
     ContextMenu,
     ArmUnderPointer,
     SearchCatalogue,
@@ -106,7 +108,7 @@ impl EditorKey {
             Binding::Press(chords) => chords.iter().any(|chord| claims(chord, input)),
             Binding::Arrows(modifiers) => arrow(input, modifiers, &ARROWS).is_some(),
             Binding::Rows(modifiers) => arrow(input, modifiers, &ROW_ARROWS).is_some(),
-            Binding::Digits => digit(input).is_some(),
+            Binding::Digits(modifiers) => digit(input, modifiers).is_some(),
             Binding::Hold(_) | Binding::HoldKey(_) => false,
         }
     }
@@ -166,7 +168,7 @@ impl EditorKey {
     /// Which numbered entry, counted from 0, a digit key pressed this frame picks.
     pub fn digit(self, input: &InputState) -> Option<usize> {
         match self.binding() {
-            Binding::Digits => digit(input),
+            Binding::Digits(modifiers) => digit(input, modifiers),
             _ => None,
         }
     }
@@ -177,7 +179,7 @@ impl EditorKey {
             Binding::Press(chords) => chords,
             Binding::Arrows(modifiers) => chords_of(modifiers, &ARROWS),
             Binding::Rows(modifiers) => chords_of(modifiers, &ROW_ARROWS),
-            Binding::Digits | Binding::Hold(_) | Binding::HoldKey(_) => Vec::new(),
+            Binding::Digits(_) | Binding::Hold(_) | Binding::HoldKey(_) => Vec::new(),
         }
     }
 
@@ -207,7 +209,10 @@ impl EditorKey {
             }),
             Binding::Arrows(modifiers) => chord(modifiers, "Arrows"),
             Binding::Rows(modifiers) => chord(modifiers, "↑ ↓"),
-            Binding::Digits => format!("{} – {}", key_name(DIGITS[0]), key_name(DIGITS[8])),
+            Binding::Digits(modifiers) => {
+                let digits = format!("{} – {}", key_name(DIGITS[0]), key_name(DIGITS[8]));
+                chord(modifiers, &digits)
+            }
             Binding::Hold(modifiers) => held(modifiers),
             Binding::HoldKey(key) => key_name(key).to_owned(),
         }
@@ -223,9 +228,8 @@ impl EditorKey {
             | MoveUnmarked | MarkOne | FineStep | Unsnapped | PlayPreview | Pan | Zoom
             | ContextMenu => KeyScope::Everywhere,
             ArmUnderPointer | SearchCatalogue | StoreyUp | StoreyDown | TurnClockwise
-            | TurnCounter | Less | More | NextHandle | FrameSelection | Group | PlayDay => {
-                KeyScope::Area
-            }
+            | TurnCounter | TurnScrolled | PutInSlot | Less | More | NextHandle
+            | FrameSelection | Group | PlayDay => KeyScope::Area,
             StepBack | StepOn | GripMove | GripTurn | AxisX | AxisY | AxisZ => KeyScope::Body,
             NextCell => KeyScope::Spreadsheet,
             AddAnswer | AnswerFields => KeyScope::Talk,
@@ -259,6 +263,7 @@ impl EditorKey {
             Cancel => "close a picker, a menu or a dialog",
             Move => "move, or nudge the selection",
             Pick => "pick a numbered entry",
+            PutInSlot => "put the card in hand, or what is selected, in a slot of the hotbar",
             Copy => "copy",
             Paste => "paste, or pick up what was copied as a card",
             SelectAll => "select everything",
@@ -270,6 +275,7 @@ impl EditorKey {
             Unsnapped => "held: a finer snap, or any point",
             Pan => "held while dragging: pan",
             Zoom => "held while scrolling: zoom",
+            TurnScrolled => "held while scrolling: turn the ghost",
             ContextMenu => "the menu at the cursor",
             ArmUnderPointer => "pick up what is under the pointer, with its turn and size",
             SearchCatalogue => "search the cards",
@@ -335,13 +341,14 @@ impl EditorKey {
             Move => Binding::Arrows(plain),
             MoveUnmarked => Binding::Arrows(command),
             MarkOne => press(command, Key::Space),
-            Pick => Binding::Digits,
+            Pick => Binding::Digits(plain),
+            PutInSlot => Binding::Digits(command),
             Copy => press(command, Key::C),
             Paste => press(command, Key::V),
             SelectAll => press(command, Key::A),
             ToggleSelection | Zoom => Binding::Hold(command),
             ExtendSelection | FineStep => Binding::Hold(Modifiers::SHIFT),
-            Unsnapped => Binding::Hold(Modifiers::ALT),
+            Unsnapped | TurnScrolled => Binding::Hold(Modifiers::ALT),
             Pan => Binding::HoldKey(Key::Space),
             ContextMenu => press(Modifiers::SHIFT, Key::F10),
             ArmUnderPointer => press(plain, Key::Q),
@@ -380,7 +387,7 @@ enum Binding {
     Arrows(Modifiers),
     /// The arrows that go up and down alone.
     Rows(Modifiers),
-    Digits,
+    Digits(Modifiers),
     Hold(Modifiers),
     HoldKey(Key),
 }
@@ -447,10 +454,10 @@ fn arrow(input: &InputState, modifiers: Modifiers, arrows: &[Arrow]) -> Option<[
     })
 }
 
-fn digit(input: &InputState) -> Option<usize> {
+fn digit(input: &InputState, modifiers: Modifiers) -> Option<usize> {
     DIGITS
         .iter()
-        .position(|key| claims(&KeyboardShortcut::new(Modifiers::NONE, *key), input))
+        .position(|key| claims(&KeyboardShortcut::new(modifiers, *key), input))
 }
 
 fn key_name(key: Key) -> &'static str {

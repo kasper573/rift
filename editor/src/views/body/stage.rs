@@ -346,17 +346,9 @@ pub fn set_handle(editor: &mut Editor, key: &str, handle: Handle) -> bool {
     )
 }
 
-/// What stands over the picture: what is tried on the body with a way to try another, and the
-/// numbers of what is picked.
+/// What stands over the picture: the numbers of what is picked.
 fn over(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef, rect: Rect) {
     let inner = rect.shrink(8.0);
-    let mut top = ui.new_child(
-        UiBuilder::new()
-            .id_salt(("body tried", key))
-            .max_rect(inner)
-            .layout(egui::Layout::right_to_left(egui::Align::Min)),
-    );
-    trying(editor, &mut top, key, row);
     let foot = Rect::from_min_max(egui::pos2(inner.min.x, inner.max.y - NOTE_LINE), inner.max);
     let mut foot = ui.new_child(
         UiBuilder::new()
@@ -388,39 +380,37 @@ fn over(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef, rect: Rect) 
     }
 }
 
-fn trying(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) {
+pub(super) fn trying(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) {
     let Some(content) = editor.loaded() else {
         return;
     };
     let mut tried = editor.views.body.views.view(key).tried.clone();
-    sheet::note(ui, NOTE, |ui| {
-        ui.horizontal(|ui| {
-            menu::button(ui, "Try an item or a rider", |ui| {
-                menu::list(320.0).show(ui, |ui| {
-                    if row.ridden.is_some() && menu::entry(ui, "A rider").clicked() {
-                        tried = Some(Tried::Rider);
+    ui.horizontal(|ui| {
+        menu::button(ui, "Try an item or a rider", |ui| {
+            menu::list(320.0).show(ui, |ui| {
+                if row.ridden.is_some() && menu::entry(ui, "A rider").clicked() {
+                    tried = Some(Tried::Rider);
+                    ui.close();
+                }
+                for (id, item) in content.table::<ItemDef>().iter() {
+                    let worn = item.wear(&content).is_some();
+                    if worn && menu::entry(ui, item.name.as_str()).clicked() {
+                        tried = Some(Tried::Item(id.path(&content).to_owned()));
                         ui.close();
                     }
-                    for (id, item) in content.table::<ItemDef>().iter() {
-                        let worn = item.wear(&content).is_some();
-                        if worn && menu::entry(ui, item.name.as_str()).clicked() {
-                            tried = Some(Tried::Item(id.path(&content).to_owned()));
-                            ui.close();
-                        }
-                    }
-                });
+                }
             });
-            let named = match &tried {
-                Some(Tried::Item(path)) => Some(editor.name_of(path)),
-                Some(Tried::Rider) => Some("A rider".to_owned()),
-                None => None,
-            };
-            if let Some(named) = named
-                && chip::closable(ui, &named).1
-            {
-                tried = None;
-            }
         });
+        let named = match &tried {
+            Some(Tried::Item(path)) => Some(editor.name_of(path)),
+            Some(Tried::Rider) => Some("A rider".to_owned()),
+            None => None,
+        };
+        if let Some(named) = named
+            && chip::closable(ui, &named).1
+        {
+            tried = None;
+        }
     });
     editor.views.body.views.view_mut(key).tried = tried;
 }

@@ -949,7 +949,7 @@ fn a_new_thing_shows_while_the_game_is_read_and_one_that_lacks_something_says_wh
         let thing = rows::new_file(&mut editor, table, "Trial").expect("made");
         let drawn = beside(&mut editor, table, &thing);
         assert!(
-            drawn.0.iter().all(|(text, _)| text.ends_with('…')),
+            drawn.any(|text| text.ends_with('…')) && !stands(&drawn),
             "{table}: dark, naming what is waited on, until the game holds it: {drawn:?}"
         );
         support::followed(&mut editor);

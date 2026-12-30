@@ -1139,7 +1139,8 @@ pub(crate) fn sentence_in(
             }
             words::clip(&parts.join(" · "), SENTENCE)
         }
-        _ => String::new(),
+        Value::Null => String::new(),
+        _ => worded_in(project, root, schema, value).unwrap_or_default(),
     }
 }
 
@@ -1228,6 +1229,14 @@ struct AskedWords {
 }
 
 impl AskedFirst {
+    pub fn naming(field: &str, table: &str) -> AskedFirst {
+        AskedFirst {
+            within: vec![field.to_owned()],
+            of: AskedOf::Things(vec![table.to_owned()]),
+            or: None,
+        }
+    }
+
     /// Asks at `opener` which it is, for the entry being added at `path`, once `wanted`.
     pub fn ask(
         &self,
@@ -1253,7 +1262,7 @@ impl AskedFirst {
     }
 
     /// The entry's own field that names it, where that names one kind of thing and so can wait for it.
-    fn own_field(&self) -> Option<&str> {
+    pub fn own_field(&self) -> Option<&str> {
         let one_kind = match &self.of {
             AskedOf::Things(tables) => tables.len() == 1,
             AskedOf::Media(_) => true,

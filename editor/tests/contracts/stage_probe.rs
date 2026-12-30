@@ -516,6 +516,103 @@ fn a_shelf_shows_the_cards_in_sight_and_keeps_them_until_others_are_listed() {
     assert_eq!(armed(&editor), Some(found));
 }
 
+#[test]
+fn a_slot_of_the_hotbar_holds_what_is_put_there_until_it_is_cleared() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(field(), &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    editor.views.area.ensure_view(&area()).catalogue.shelf = Shelf::Things;
+    support::shown(&mut editor, &area());
+    let shown = support::settle(&mut editor, |editor| {
+        catalogue(&mut frames, editor, Vec::new())
+    });
+    let held = |shown: &ShownCatalogue| -> Vec<(u8, String)> {
+        let slots = shown.hotbar.iter();
+        slots
+            .filter_map(|slot| Some((slot.digit, slot.kind.clone()?)))
+            .collect()
+    };
+    let slot = |digit: usize| shown.hotbar[digit - 1].rect.center();
+    let [card, other] = [&shown.cards[0], &shown.cards[1]];
+    let mut works = |editor: &mut Editor, events: &[Vec<egui::Event>]| {
+        let mut told = catalogue(&mut frames, editor, Vec::new());
+        for events in events {
+            told = catalogue(&mut frames, editor, events.clone());
+        }
+        catalogue(&mut frames, editor, Vec::new());
+        support::settled(editor);
+        told
+    };
+
+    works(&mut editor, &support::click(other.rect.center()));
+    let stage = works(&mut editor, &[]);
+    assert_eq!(held(&stage), [], "what is picked up goes nowhere by itself");
+    let dragged = support::drag(card.rect.center(), slot(2));
+    works(&mut editor, &dragged);
+    let over_the_stage = egui::Event::PointerMoved(egui::pos2(700.0, 300.0));
+    let ctrl_4 = support::key(egui::Key::Num4, egui::Modifiers::COMMAND);
+    works(&mut editor, &[vec![over_the_stage], ctrl_4]);
+    let let_go = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
+    let put = works(&mut editor, &[vec![let_go]]);
+    let both = [(2, card.kind.clone()), (4, other.kind.clone())];
+    assert_eq!(held(&put), both);
+
+    let press = |pressed| egui::Event::PointerButton {
+        pos: slot(2),
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let over = egui::Event::PointerMoved(slot(2));
+    works(
+        &mut editor,
+        &[vec![over], vec![press(true)], vec![press(false)]],
+    );
+    let menu = frames.run(Vec::new(), |ui| {
+        editor::views::area::show(&mut editor, ui, &area());
+    });
+    for events in support::click(menu.at("Clear")) {
+        catalogue(&mut frames, &mut editor, events);
+    }
+    let cleared = catalogue(&mut frames, &mut editor, Vec::new());
+    assert_eq!(held(&cleared), both[1..]);
+}
+
+#[test]
+fn the_wheel_turns_what_is_being_placed_while_alt_is_held() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(field(), &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let stage = probed(&mut frames, &mut editor, Vec::new()).rect;
+    let key = view_key(&area());
+    let barrel = Armed::File(path("prop", "barrel"));
+    editor::views::area::catalogue::arm(&mut editor, &key, barrel);
+    let mut scrolls = |editor: &mut Editor, held: egui::Modifiers, by: f32| {
+        let notch = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, by),
+            modifiers: held,
+            phase: egui::TouchPhase::Move,
+        };
+        let over = egui::Event::PointerMoved(stage.center());
+        let holds = egui::Event::ModifiersChanged(held);
+        support::area_frames(&mut frames, editor, &area(), vec![over, holds]);
+        support::area_frames(&mut frames, editor, &area(), vec![notch]);
+        for _ in 0..20 {
+            support::area_frames(&mut frames, editor, &area(), Vec::new());
+        }
+        let view = editor.views.area.view(&key);
+        (view.drawing.set.turn, view.camera.distance)
+    };
+    let (straight, seen_from) = scrolls(&mut editor, egui::Modifiers::NONE, 1.0);
+    assert_eq!(straight, Degrees(0.0));
+    let turned = scrolls(&mut editor, egui::Modifiers::ALT, -1.0);
+    assert_eq!(turned, (Degrees(15.0), seen_from), "and the camera stays");
+    let (still, closer) = scrolls(&mut editor, egui::Modifiers::NONE, 1.0);
+    assert_eq!(still, Degrees(15.0));
+    assert_ne!(closer, seen_from);
+}
+
 /// The list that narrows a shelf says a folder as the lists say a group: by its name in words.
 #[test]
 fn a_shelf_narrows_by_the_names_of_groups() {
@@ -983,7 +1080,7 @@ fn a_picked_row_of_the_ground_is_framed_from_the_list_and_from_the_stage() {
     let name = editor.name_of(&path("liquid", POND));
     let row = support::come(&editor.work.clone(), "the ground measured", || {
         let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-        // The card kept on the hotbar goes by the same name, right of the list.
+        // Its card goes by the same name, right of the list.
         let shares = (drawn.0.iter()).filter(|(text, _)| text.ends_with(" %"));
         (shares.count() > 1).then(|| drawn.leftmost(&name))
     });

@@ -502,7 +502,7 @@ pub(super) fn paste_here(editor: &mut Editor, view_key: &str, frame: &AreaFrame,
     let kind = super::kinds::Kind::Group(super::kinds::GroupCard::Copied);
     let mut gesture = draw::Gesture::click(kind.click(), at);
     gesture.across = frame.canvas.across();
-    draw::lay(editor, view_key, frame, &Armed::Copied, &kind, &gesture);
+    draw::lay(editor, view_key, frame, &kind, &gesture);
     let view = editor.views.area.view_mut(view_key);
     match held {
         Some(held) => view.drawing.arm(held),

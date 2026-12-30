@@ -8,16 +8,18 @@ use bevy_replication::ToClient;
 use super::held::{HandsAtWork, Held, ScriptedStance, Wielded};
 use super::render::{self, RenderActor};
 use super::{Actor, Appearance, Hitbox, Hurt, Playing};
+use crate::core::audio::playback::{PlaySfx, SfxId};
 use crate::core::content::Content;
 use crate::core::interpolate::Interpolate;
 use crate::core::render::Animator;
 use crate::core::render::world::BodiesOnJoints;
+use crate::core::time::WallClock;
 use crate::systems::area::AreaTag;
 use crate::systems::equipment::Equipment;
 use crate::systems::mount::{self, Riding};
 use crate::systems::movement::displace::{self, Displacement};
 use crate::systems::movement::{Position, RenderPosition};
-use crate::systems::notification::NotificationSent;
+use crate::systems::notification::{NotificationSent, SoundPlayed};
 
 /// What a world needs to pose the actors laid in it, which [`draw`] does.
 pub struct MirrorPlugin;
@@ -116,16 +118,18 @@ fn set<C: Component>(entity: &mut EntityWorldMut, component: Option<C>) {
     };
 }
 
-/// Stands and poses the bodies of every actor laid in `world`, as the client does each frame.
-pub fn draw(world: &mut World) {
+/// Stands and poses the bodies of every actor laid in `world`, as the client does each frame, and
+/// gives what they sound doing so.
+pub fn draw(world: &mut World) -> Vec<PlaySfx> {
     displace::draw(world);
     mount::render::carry(world);
     mount::render::ride(world);
     mount::render::stand_beside_riders(world);
     render::hover(world);
     render::dress(world);
-    render::pose(world);
+    let sounds = render::posed(world);
     render::hang(world);
+    sounds
 }
 
 /// What the server tells one of its clients, kept from the tick that sent it until it is taken.
@@ -133,6 +137,7 @@ pub fn draw(world: &mut World) {
 struct Overheard {
     client: Entity,
     told: Vec<NotificationSent>,
+    sounds: Vec<SoundPlayed>,
 }
 
 /// Has the server's world `world` keep what it tells the client `client` for [`overheard`].
@@ -140,6 +145,7 @@ pub fn overhear(world: &mut World, client: Entity) {
     world.insert_resource(Overheard {
         client,
         told: Vec::new(),
+        sounds: Vec::new(),
     });
     // What a tick sends is taken off its messages as the tick ends.
     world
@@ -147,10 +153,16 @@ pub fn overhear(world: &mut World, client: Entity) {
         .add_systems(SpawnScene, hear);
 }
 
-fn hear(mut overheard: ResMut<Overheard>, mut sent: MessageReader<ToClient<NotificationSent>>) {
+fn hear(
+    mut overheard: ResMut<Overheard>,
+    mut sent: MessageReader<ToClient<NotificationSent>>,
+    mut played: MessageReader<ToClient<SoundPlayed>>,
+) {
     let client = overheard.client;
     let told = sent.read().filter(|sent| sent.client == client);
     overheard.told.extend(told.map(|sent| sent.message.clone()));
+    let sounds = played.read().filter(|sent| sent.client == client);
+    overheard.sounds.extend(sounds.map(|sent| sent.message));
 }
 
 /// What was told since this was last asked.
@@ -159,4 +171,13 @@ pub fn overheard(world: &mut World) -> Vec<NotificationSent> {
         .get_resource_mut::<Overheard>()
         .map(|mut overheard| std::mem::take(&mut overheard.told))
         .unwrap_or_default()
+}
+
+pub fn overheard_sounds(world: &mut World) -> Vec<SfxId> {
+    let now = world.resource::<WallClock>().now;
+    let Some(mut overheard) = world.get_resource_mut::<Overheard>() else {
+        return Vec::new();
+    };
+    let due = overheard.sounds.extract_if(.., |sound| sound.sounds <= now);
+    due.map(|sound| sound.sfx).collect()
 }

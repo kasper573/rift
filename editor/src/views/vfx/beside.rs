@@ -7,7 +7,7 @@ use engine::core::vfx::{VfxDef, VfxId, VfxParams};
 use engine::systems::actor::BodyDef;
 use ui::egui::{Context, Id, LayerId, Popup, PopupCloseBehavior, Rect, Ui};
 use ui::glyph::{self, Mark};
-use ui::{face, field, theme};
+use ui::{field, theme};
 
 use super::preview::PlayedOnKind;
 use crate::app::Editor;
@@ -77,10 +77,7 @@ impl PlayedBeside {
 
 fn play(editor: &mut Editor, ui: &mut Ui, playing: &Playing) {
     ui.set_width(WIDTH);
-    ui.horizontal(|ui| {
-        ui.label(theme::strong(editor.name_of(&playing.effect)));
-        ui.label(face::small_faint("looping"));
-    });
+    ui.label(theme::strong(editor.name_of(&playing.effect)));
     let found = editor.loaded().and_then(|content| {
         let effect: VfxId = content.by_path::<VfxDef>(&playing.effect)?;
         Some((content, effect))
@@ -106,5 +103,6 @@ fn play(editor: &mut Editor, ui: &mut Ui, playing: &Playing) {
         params: VfxParams::default(),
         at: Seconds((now - playing.since) as f32),
     });
-    stage::show_seen_from(editor, ui, "played beside", posed, on.camera());
+    let stage = format!("played beside/{}", playing.effect);
+    stage::show_seen_from(editor, ui, &stage, posed, on.camera());
 }

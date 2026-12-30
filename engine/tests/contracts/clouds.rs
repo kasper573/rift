@@ -177,18 +177,22 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
         (0.0..=1.0).contains(&shade),
         "with the sun on the horizon the shade told of a spot is still a share of the light: {shade}"
     );
-    let told = drifting.drift();
+}
+
+#[test]
+fn a_client_joining_finds_the_clouds_where_the_server_has_them_and_carries_them_on_alike() {
+    let look = testkit::look().clouds;
+    let mut server = CloudDrift::default();
+    server.blown(WIND, 0.0, &look);
+    server.blown(WIND, 33.0, &look);
+    let told = server.drift();
     let mut joining = CloudDrift::told(told);
-    assert_eq!(
-        joining.blown(WIND, 500.0, sheet.look()),
-        told,
-        "a client joining finds the clouds where its server tells it they have drifted to"
-    );
-    let since = joining.blown(WIND, 501.0, sheet.look()) - told;
-    let meanwhile = drifting.blown(WIND, 34.0, sheet.look()) - told;
+    assert_eq!(joining.blown(WIND, 500.0, &look), told);
+    let since = joining.blown(WIND, 501.0, &look) - told;
+    let meanwhile = server.blown(WIND, 34.0, &look) - told;
     assert!(
         since.distance(meanwhile) < 1.0e-3,
-        "and carries them on from there as the server does: {since} against {meanwhile}"
+        "{since} against {meanwhile}"
     );
 }
 

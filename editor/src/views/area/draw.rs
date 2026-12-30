@@ -646,7 +646,7 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
         return;
     };
     let gesture = made_on(editor, view_key, frame, &kind, gesture, (down, held));
-    lay(editor, view_key, frame, &armed, &kind, &gesture);
+    lay(editor, view_key, frame, &kind, &gesture);
     ui.ctx().request_repaint();
 }
 
@@ -717,7 +717,6 @@ pub(super) fn is_steps(frame: &AreaSnapshot, kind: &Kind) -> bool {
 /// A gesture of a card to lay, the card as it was held when it was made.
 pub struct Laying {
     pub(super) asked: Asked,
-    armed: Armed,
     kind: Kind,
     gesture: Gesture,
     card: CardSet,
@@ -733,21 +732,19 @@ impl Laying {
     }
 }
 
-/// Lays what `gesture` of the card `armed`, of `kind`, makes, as the view holds the card: once the
+/// Lays what `gesture` of the card in hand, of `kind`, makes, as the view holds the card: once the
 /// ground that reads is at hand, after the gestures that wait for theirs, so what is laid is never
 /// worked out from less than the ground there.
 pub fn lay(
     editor: &mut Editor,
     view_key: &str,
     frame: &AreaSnapshot,
-    armed: &Armed,
     kind: &Kind,
     gesture: &Gesture,
 ) {
     let view = editor.views.area.view_mut(view_key);
     view.laying.push_back(Laying {
         asked: Asked::now(),
-        armed: armed.clone(),
         kind: kind.clone(),
         gesture: gesture.clone(),
         card: view.drawing.set.clone(),
@@ -847,7 +844,6 @@ fn lay_now(
                 if let Some(view) = editor.views.area.views.get_mut(view_key) {
                     view.pick_inside(None);
                 }
-                super::catalogue::used(editor, laying.armed);
             }
         }
         Err(Refused(why)) => editor.warn(why),

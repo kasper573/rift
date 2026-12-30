@@ -8,7 +8,7 @@ use ui::egui::{self, Ui};
 use ui::list_row::RowMarks;
 use ui::{controls, face};
 
-use crate::forms::{self, FormChange, FormCx};
+use crate::forms::{self, AbsentPart, FieldOf, FormChange, FormCx};
 use crate::names::in_words;
 use crate::picker;
 use crate::schema::{self, SchemaKind};
@@ -164,9 +164,9 @@ pub(super) fn sharing(path: &str) -> Value {
     Value::Object(Map::from_iter([(NAMES.to_owned(), path.into())]))
 }
 
-/// The routines the thing `value` at `path` of the page shares, each one row: which, with what
-/// this thing fills its inputs with, the way to its page and how many use it. The row `apart`
-/// stands elsewhere on the page.
+/// The routines the thing `value` at `path` of the page shares, under a title of their own while
+/// it shares any: each one row, which it is with what this thing fills its inputs with. The row
+/// `apart` stands elsewhere on the page.
 pub(super) fn routines(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -175,11 +175,35 @@ pub(super) fn routines(
     path: &str,
     apart: Option<usize>,
 ) -> FormChange {
+    let listed = shared(value).len() - usize::from(apart.is_some());
+    let Some(fields) = value.as_object_mut().filter(|_| listed > 0) else {
+        return FormChange::default();
+    };
     let filled = filled_of(cx.root, shape);
     let list_at = format!("{path}{}", field!(Behaviour, routines));
+    let field = FieldOf {
+        name: ROUTINES,
+        schema: shape,
+        required: false,
+    };
+    forms::own_card(ui, cx, (field, true), fields, &list_at, |ui, cx, held| {
+        let mut rows = held.as_array().cloned().unwrap_or_default();
+        let changed = shared_rows(ui, cx, (&mut rows, apart), filled, &list_at);
+        if changed.is_some() {
+            *held = Some(rows).filter(|rows| !rows.is_empty()).into();
+        }
+        changed
+    })
+}
+
+fn shared_rows(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (rows, apart): (&mut Vec<Value>, Option<usize>),
+    filled: &Value,
+    list_at: &str,
+) -> FormChange {
     let mut changed = FormChange::default();
-    let mut rows = shared(value);
-    let count = rows.len();
     let mut told = Vec::new();
     let mut gone = None;
     for (index, used) in rows.iter_mut().enumerate() {
@@ -189,7 +213,6 @@ pub(super) fn routines(
         let at = format!("{list_at}/{index}");
         let named = used.get(NAMES).and_then(Value::as_str);
         let mut routine = named.unwrap_or_default().to_owned();
-        let users = cx.usages.of_content(&routine).len();
         let mut marks = RowMarks::default();
         let drawn = ui.horizontal_wrapped(|ui| {
             let names_at = format!("{at}/{NAMES}");
@@ -204,7 +227,6 @@ pub(super) fn routines(
                 changed |= FormChange::at(&names_at);
             }
             changed |= asked(ui, cx, (&mut *used, &at), &routine, filled);
-            ui.label(face::small_faint(format!("Used by {users}")));
             let remove = controls::remove(ui, "Take the routine off");
             marks.remove = Some(remove.rect);
             if remove.clicked() {
@@ -221,41 +243,29 @@ pub(super) fn routines(
             marks,
         });
     }
-    let mut added = String::new();
-    let add_at = format!("{list_at}/{count}/{NAMES}");
-    ui.horizontal_wrapped(|ui| {
-        ui.label(face::secondary(SHARES));
-        let naming = ui.scope(|ui| {
-            ui.set_max_width(ROUTINE_WIDTH.min(ui.available_width()));
-            picker::row(ui, cx, RoutineDef::TABLE, &mut added, &add_at)
-        });
-        if shown::probed(ui.ctx()) {
-            shown::list(
-                ui.ctx(),
-                ShownList {
-                    pointer: list_at.clone(),
-                    heading: SHARES.to_owned(),
-                    rows: std::mem::take(&mut told),
-                    add: Some(naming.response.rect.intersect(ui.clip_rect())),
-                },
-            );
-        }
-        if naming.inner && !added.is_empty() {
-            rows.push(sharing(&added));
-            changed |= FormChange::at(&format!("{list_at}/{count}"));
-        }
-    });
+    if shown::probed(ui.ctx()) {
+        shown::list(
+            ui.ctx(),
+            ShownList {
+                pointer: list_at.to_owned(),
+                heading: schema::title(ROUTINES),
+                rows: told,
+                add: None,
+            },
+        );
+    }
     if let Some(gone) = gone {
         rows.remove(gone);
-        changed |= FormChange::at(&list_at);
-    }
-    if changed.is_some() {
-        share(value, rows);
+        changed |= FormChange::at(list_at);
     }
     changed
 }
 
-const SHARES: &str = "Shares a routine";
+pub(super) fn one_more(value: &Value, path: &str) -> AbsentPart {
+    let list = format!("{path}{}", field!(Behaviour, routines));
+    let count = shared(value).len();
+    AbsentPart::one_more("Routine", (list, count), (NAMES, RoutineDef::TABLE))
+}
 
 /// The rows of the routines the thing `value` shares.
 pub(super) fn shared(value: &Value) -> Vec<Value> {

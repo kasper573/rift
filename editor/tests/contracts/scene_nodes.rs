@@ -1556,7 +1556,7 @@ fn a_group_just_saved_is_laid_and_picked_before_the_game_has_loaded_with_it() {
         .drawing
         .arm(card.clone());
     assert!(
-        support::lay_on(&mut editor, &snapshot, &card, &kind, &click),
+        support::lay_on(&mut editor, &snapshot, &kind, &click),
         "{}",
         support::told(&editor)
     );

@@ -724,6 +724,12 @@ type ShownActor = (
 /// Places every rig where its actor shows, turned the way it faces, playing the clip its stance
 /// resolves for what it does, and sounds the cues its clip crosses.
 pub fn pose(world: &mut World) {
+    for sound in posed(world) {
+        world.write_message(sound);
+    }
+}
+
+pub(super) fn posed(world: &mut World) -> Vec<PlaySfx> {
     let origin = *world.resource::<RenderOrigin>();
     let content = world.resource::<Content>().clone();
     let now = time::uptime(world);
@@ -1099,9 +1105,7 @@ pub fn pose(world: &mut World) {
             && resolved.cues.is_empty();
         world.entity_mut(entity).insert(Posed { inputs, still });
     }
-    for sound in sounds {
-        world.write_message(sound);
-    }
+    sounds
 }
 
 /// What each body says: whether a line it says still types, and the newest line it said with a

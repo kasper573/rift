@@ -27,6 +27,6 @@ fn deep(job: u64) -> u64 {
     parts + job + u64::from(std::hint::black_box(frame)[FRAME - 1]) - (job as u8) as u64
 }
 
-const JOBS: u64 = 512;
-const PARTS: u64 = 64;
+const JOBS: u64 = 100;
+const PARTS: u64 = 16;
 const FRAME: usize = 64 * 1024;

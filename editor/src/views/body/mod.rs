@@ -25,7 +25,6 @@ use engine::systems::actor::body::{BodyDef, BodyHitbox};
 use engine::systems::actor::rigging;
 use engine::systems::actor::skeleton::{ClipName, PieceGroupKey, PieceKey, TintName};
 use engine::systems::actor::{ActorModel, BodyId};
-use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Ui};
 
 use self::motion::PlayedMotion;
@@ -162,13 +161,15 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .inner_margin(crate::widgets::VIEW_PADDING)
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            shell::region(ui, EditorRegion::Preview, ui.max_rect());
+            shell::preview_heading(ui);
             if built(editor, key).is_none() {
                 let size = ui.available_size();
                 not_shown(editor, ui, key, size);
                 return;
             }
             let playing = stage::show(editor, ui, key, &row);
+            ui.add_space(4.0);
+            stage::trying(editor, ui, key, &row);
             ui.add_space(8.0);
             strip::show(editor, ui, key, &row, playing.as_ref());
         });

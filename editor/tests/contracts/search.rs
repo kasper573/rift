@@ -186,7 +186,7 @@ fn a_setting_and_a_field_of_a_kind_open_at_that_field_marked() {
         ),
         (
             "leash",
-            "Characters › Beings",
+            "Characters › Creatures",
             EditorPage::for_row("npc", &default_file("npc")),
             default_file("npc"),
             "/leash",

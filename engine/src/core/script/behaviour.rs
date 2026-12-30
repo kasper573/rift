@@ -37,6 +37,13 @@ pub struct Behaviour {
 }
 
 impl Behaviour {
+    pub(super) const NOTHING: Behaviour = Behaviour {
+        while_active: Vec::new(),
+        script: None,
+        routines: Vec::new(),
+        heard_as: None,
+    };
+
     pub fn is_empty(&self) -> bool {
         self.while_active.is_empty()
             && self.routines.is_empty()

@@ -597,7 +597,6 @@ pub struct ShownCatalogue {
     /// Whether every card is browsed over the stage, and where the button that says so stands.
     pub browse_all: Option<(bool, Rect)>,
     /// Where *Keep* stands.
-    pub keep: Option<Rect>,
     /// What docks the catalogue at each side of the stage, by the side: whether it stands there,
     /// and where the button is.
     pub docks: Vec<(&'static str, bool, Rect)>,
@@ -615,8 +614,7 @@ pub struct ShownCard {
 #[derive(Clone)]
 pub struct ShownSlot {
     pub digit: u8,
-    pub kind: String,
-    pub kept: bool,
+    pub kind: Option<String>,
     pub armed: bool,
     pub rect: Rect,
 }
@@ -1089,7 +1087,6 @@ pub fn catalogue(ctx: &Context, change: impl FnOnce(&mut ShownCatalogue)) {
                 narrowing: None,
                 browse_all: None,
                 docks: Vec::new(),
-                keep: None,
             }));
         });
     }

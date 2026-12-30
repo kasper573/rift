@@ -57,8 +57,8 @@ pub use formula::{Formula, Mixed, Named, UnableReason, WordDef, read_mixed};
 pub use handed::{HandedKind, HandedOn, Hands, SHARER};
 pub use kinds::Opened;
 pub use lower::{
-    Behaving, Entry, Facts, Lowered, Lowering, Stands, StepFault, lower_behaviour, lower_condition,
-    lower_formula,
+    Behaving, Entry, Facts, Lowered, Lowering, Stands, StepFault, can_share, lower_behaviour,
+    lower_condition, lower_formula,
 };
 pub use may_do::MayDo;
 pub use node::{Assignment, Exit, Node, RunPart, Target};

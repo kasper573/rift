@@ -435,7 +435,7 @@ fn randomizing_changes_no_locked_option_and_makes_a_look_a_player_may_hold() {
     let content = looks().load();
     let look = dressed_in(&content, "man", &["short_hair"], &[("skin", DARK)]);
     let locked = [LookOptionKey::new("hair"), LookOptionKey::new("skin")];
-    let mut rng = Rng::from_entropy();
+    let mut rng = Rng::new(testkit::drawn_seed());
     for _ in 0..32 {
         let drawn = look::randomized(&content, &look, &locked, &mut rng);
         assert_eq!(look::check(&content, &drawn), Ok(()), "{drawn:?}");

@@ -1647,6 +1647,10 @@ pub(crate) fn fields(
             script.category = last.map(|last| last.title);
             absent.push(script);
         }
+        if let Some(mut routine) = crate::does::one_more_routine(cx, schema, value, path) {
+            routine.category = last.map(|last| last.title);
+            absent.push(routine);
+        }
     }
     let place = |part: &AbsentPart| {
         let categories = cx.terms.categories.iter();
