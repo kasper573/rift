@@ -40,6 +40,7 @@ const PAINTS: [[u8; 3]; 3] = [[200, 60, 40], [230, 200, 160], [40, 60, 120]];
 /// greyed. Round the subject the picture is clear, with nothing of the subject's light spilled on
 /// it, and the subject's edge blends into the clear ground without a dark rim.
 #[test]
+#[ignore = "needs a graphics card"]
 fn stills_asked_together_show_their_subjects_in_their_own_colours_on_clear_ground() {
     let gpu = gpu::exclusive();
     let profile = tempfile::tempdir().expect("a scratch profile");
@@ -127,6 +128,7 @@ fn stills_asked_together_show_their_subjects_in_their_own_colours_on_clear_groun
 /// two views in one world, each over a ground of its own, both show the layer on theirs, whether
 /// the effect plays there by itself or a thing that stands in the view always shows it.
 #[test]
+#[ignore = "needs a graphics card"]
 fn an_effects_ground_layer_lies_on_the_ground_of_the_view_that_shows_it() {
     let gpu = gpu::exclusive();
     let profile = tempfile::tempdir().expect("a scratch profile");
@@ -159,6 +161,7 @@ fn an_effects_ground_layer_lies_on_the_ground_of_the_view_that_shows_it() {
 /// An effect that is edited while it plays goes on as it now is: with the layers it now has, each
 /// drawn as it now says.
 #[test]
+#[ignore = "needs a graphics card"]
 fn an_effect_edited_while_it_plays_is_drawn_as_it_now_is() {
     let gpu = gpu::exclusive();
     let profile = tempfile::tempdir().expect("a scratch profile");

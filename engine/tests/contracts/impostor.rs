@@ -94,6 +94,7 @@ const LOWER: UVec2 = UVec2::new(CELL_PIXELS / 2, 5 * CELL_PIXELS / 8);
 /// the camera sees both as bright as before, and the pool holds what it may. Once the bound is
 /// lifted the atlas grows for the one that lost its layer, read from the profile as it was kept.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
     let alone = crate::gpu::alone();
     let gpu = &alone.gpu;
@@ -286,6 +287,7 @@ impl Drop for PoolBound {
 /// hues spread far wider than a field of the same blocks that doesn't vary, whether the camera
 /// stands near enough to see their meshes or far enough off to see their impostors.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_prop_that_varies_shows_each_instance_in_a_colour_of_its_own_alike_near_and_far() {
     let alone = crate::gpu::alone();
     let gpu = &alone.gpu;

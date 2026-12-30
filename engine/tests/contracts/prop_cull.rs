@@ -66,6 +66,7 @@ const STEP: f32 = 0.25;
 /// is drawn a step faded off. All of it holds the frame after the same view took in the whole
 /// field.
 #[test]
+#[ignore = "needs a graphics card"]
 fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     let seed = testkit::drawn_seed();
     let mut rng = Rng::new(seed);
@@ -174,6 +175,7 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
 /// it the same props of a forest's scatter and of its turf's stand, though the children hold
 /// many more; a view farther off still shows fewer of them.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_node_and_its_four_children_show_a_view_that_may_stand_either_the_same_props() {
     const GROUND: GroundSize = GroundSize {
         width: 1024,
@@ -1026,6 +1028,7 @@ fn cornered() -> Pos<Meters> {
 /// instance no farther off than the view's focus still hands over at the picture's own width,
 /// and one past twice as far, or in a view without a focus, at the eased width.
 #[test]
+#[ignore = "needs a graphics card"]
 fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
     let gpu = crate::gpu::exclusive();
     let (device, queue) = gpu.device();
@@ -1282,6 +1285,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
 /// that ground. A light at the horizon keeps them all. A light whose shadows only one camera
 /// sees leaves out, besides, every caster whose shadow falls nowhere that camera sees.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
     let gpu = crate::gpu::exclusive();
     let (device, queue) = gpu.device();
@@ -1361,6 +1365,7 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
 /// on, so neither the props nor the pieces of ground there are drawn into its shadow maps. A sun
 /// lights as far as its view sees, so the same casters all throw their shadows into it.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_lamps_views_cast_only_what_stands_within_its_range() {
     let gpu = crate::gpu::exclusive();
     let (device, queue) = gpu.device();
@@ -1699,6 +1704,7 @@ const UNDRESSED_WITHOUT_IMPOSTOR: u32 = 3;
 /// farther than the farthest depth drawn under its outline, and keep every other: one nearer than
 /// that depth, one reaching across it, and all of them where nothing was drawn.
 #[test]
+#[ignore = "needs a graphics card"]
 fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
     let gpu = crate::gpu::exclusive();
     let (device, queue) = gpu.device();

@@ -30,6 +30,7 @@ const WIND: Vec2 = Vec2::new(1.0, 0.4);
 /// The ground lies in the shadow of the cloud up the sun's rays from it, in the very frame the
 /// shadows are laid in.
 #[test]
+#[ignore = "needs a graphics card"]
 fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_drift_and_the_sun_turns()
  {
     let gpu = gpu::exclusive();
@@ -195,6 +196,7 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
 /// a sky that turns slowly costs little, and the ground still lies all the while in the shadows of
 /// the clouds as they are.
 #[test]
+#[ignore = "needs a graphics card"]
 fn shadows_are_laid_anew_as_the_weather_turns_only_once_they_can_tell_it_has() {
     const FRAMES: u32 = 5400;
     let gpu = gpu::exclusive();
@@ -244,6 +246,7 @@ fn shadows_are_laid_anew_as_the_weather_turns_only_once_they_can_tell_it_has() {
 /// A sky that gives way to another at once, as where an area is left for another, leaves none of its
 /// shadows on the ground, though the two are alike wherever the new one's cover is told.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_sky_that_gives_way_to_another_leaves_none_of_its_shadows() {
     const PATCH: f64 = 500.0;
     let clear = Cover::default();

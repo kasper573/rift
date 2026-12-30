@@ -831,3 +831,6 @@ test declares the small game it needs in code, with [`testkit`](testkit)'s `Game
 reads, loaded through the engine's own loader), and plays it out in `testkit`'s `Sim`: a bare world
 holding that game, stepped tick by tick through only the engine systems the test adds, in the
 server's order. The sign-in is tested against a fake OpenID Connect provider run in the test itself.
+
+The tests that draw need a graphics card, so `just test` and CI leave them out: `just test-gpu` runs
+them on a machine that has one.

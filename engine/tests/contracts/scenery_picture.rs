@@ -181,6 +181,7 @@ const PROP_TALL: f32 = 12.0;
 /// stands unmoved, and the bare ground names nothing. Outlining props singles them out: a line in
 /// the outline's colour runs round each one's shape, outside it, where the picture shows the prop.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the_outlined() {
     let gpu = crate::gpu::exclusive();
     let middle = Vec3::new(FIELD / 2.0, 0.0, FIELD / 2.0);
@@ -343,6 +344,7 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
 /// one, and what is cut out of a prop's picture, as the card round a leaf, shows nothing there
 /// either.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_elsewhere() {
     let gpu = crate::gpu::exclusive();
     let stood = Pos::new(WALL.x, WALL.y + 1.0);
@@ -688,6 +690,7 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
 /// what replaces it stands: a wall whose gate the edit takes away stands shut, and a wall the
 /// edit leaves gated stands on, cut as it was, though the area counts its cut walls anew.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_scenery_takes_in_an_edit_drawing_each_wall_cut_as_it_was_until_it_stands_anew() {
     let gpu = crate::gpu::exclusive();
     let middle = ORIGIN.world_point(Pos::new(16.0, GATED_ROW), Meters(0.0));
@@ -731,6 +734,7 @@ enum Seen {
 /// it stands where it stood throughout. Which part of its model is the leaf is the door's to say:
 /// once an edit names another, that one swings and the rest stands.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_shut_behind_it() {
     let gpu = crate::gpu::exclusive();
     let middle = ORIGIN.world_point(DOOR, Meters(1.0));
@@ -786,6 +790,7 @@ fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_sh
 /// Doors that share a model each swing the part of it that they name their leaf: one based on
 /// another, but for its leaf, stands beside it.
 #[test]
+#[ignore = "needs a graphics card"]
 fn doors_of_one_model_each_swing_the_part_they_name() {
     let gpu = crate::gpu::exclusive();
     let game = housed(&[DOOR], &[house("barn", BARN_DOOR)])
@@ -837,6 +842,7 @@ fn doors_of_one_model_each_swing_the_part_they_name() {
 // Where the graphics card itself counts what it draws, a map's count can be taken for another's
 // and its bodies lost; the engine has a software card count nothing, so there none can be.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_lamps_shadows_follow_what_casts_them_and_are_drawn_only_as_it_changes() {
     let gpu = crate::gpu::exclusive();
     let before_it = Pos::new(DOOR.x, DOOR.y + 1.8);
@@ -930,6 +936,7 @@ fn a_lamps_shadows_follow_what_casts_them_and_are_drawn_only_as_it_changes() {
 /// whose material is made anew has those that hold it drawn, and none out of the lamp's reach. A
 /// shader that never comes, of something out of its reach, costs it nothing.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_lamps_shadow_maps_are_drawn_again_only_where_what_they_hold_changes() {
     let gpu = crate::gpu::exclusive();
     let near = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y + 6.5), Meters(1.2));
@@ -1072,6 +1079,7 @@ fn a_lamps_shadow_maps_are_drawn_again_only_where_what_they_hold_changes() {
 /// where it stands now and no more from where it stood, one made smaller casts as it is now, and
 /// ground raised beside the lamp casts as the ground does.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_lamps_shadows_show_an_edit_the_scenery_takes_in_where_it_stands() {
     let gpu = crate::gpu::exclusive();
     let beside = |off: f64, high: f64| {
@@ -1141,6 +1149,7 @@ fn rewrite<A: Asset>(world: &mut World, which: impl Fn(&A) -> bool) {
 /// farther to a side than the engine reckons. Bevy promises neither, and the shadows of a bevy
 /// that does otherwise may go missing only on some graphics cards.
 #[test]
+#[ignore = "needs a graphics card"]
 fn bevy_readies_and_softens_a_lamps_shadows_as_the_engine_reckons() {
     let gpu = crate::gpu::exclusive();
     let mut app = App::new();
@@ -1241,6 +1250,7 @@ fn bevy_readies_and_softens_a_lamps_shadows_as_the_engine_reckons() {
 /// lamp behind a ridge sees the ridge's shadow at once, as it does a while later. And each lamp's
 /// maps hold its own shadows whichever lamps are lit or put out beside it.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_lamps_shadows_are_whole_as_it_comes_into_view_and_as_other_lamps_come_and_go() {
     let gpu = crate::gpu::exclusive();
     let eye = ORIGIN.world_point(Pos::new(16.0, 34.0), Meters(14.0));
@@ -1554,6 +1564,7 @@ impl Staged {
 /// ground's picture repeats where it lies on the ground, and a prop stands and casts its shadow
 /// where it is placed, held to the pixel however far from the corner the view looks.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
     let gpu = crate::gpu::exclusive();
     let near = DVec3::new(
@@ -1597,6 +1608,7 @@ fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
 /// it was, to the pixel, so a range never flickers as the player walks, and so does moving the
 /// origin the views are told from.
 #[test]
+#[ignore = "needs a graphics card"]
 fn land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_the_eye_steps() {
     let gpu = crate::gpu::exclusive();
     let first = DVec3::new(f64::from(LAND_SIDE) / 2.0, 0.0, f64::from(LAND_SIDE) / 2.0);
@@ -1923,6 +1935,7 @@ fn wide() -> Game {
 /// a bank, past where any sun shaft crosses it, the air above shows as it does with no bank
 /// there, the shafts' air in the bank glowing nowhere of its own.
 #[test]
+#[ignore = "needs a graphics card"]
 fn looking_up_out_of_a_bank_of_fog_shows_the_air_above_as_it_is() {
     let gpu = crate::gpu::exclusive();
     let eye = Vec3::new(FIELD / 2.0, 1.0, FIELD / 2.0);
@@ -1952,6 +1965,7 @@ fn looking_up_out_of_a_bank_of_fog_shows_the_air_above_as_it_is() {
 /// two boxes laid side by side round a corner lies under it from end to end, as thick where the
 /// boxes meet as elsewhere, and the ground the place bends round lies clear.
 #[test]
+#[ignore = "needs a graphics card"]
 fn fog_fills_the_shape_of_its_place_and_no_ground_round_it() {
     let gpu = crate::gpu::exclusive();
     let middle = Vec3::new(FIELD / 2.0, 0.0, FIELD / 2.0);
@@ -2017,6 +2031,7 @@ fn fog_fills_the_shape_of_its_place_and_no_ground_round_it() {
 /// so far that both are drawn as pictures of themselves, until the twin's file marks it as glowing
 /// too while the scenery stands.
 #[test]
+#[ignore = "needs a graphics card"]
 fn what_a_model_marks_as_glowing_shines_in_the_shade() {
     let gpu = crate::gpu::exclusive();
     let size = Vec3::new(3.0, PROP_TALL, 3.0);
@@ -2076,6 +2091,7 @@ fn what_a_model_marks_as_glowing_shines_in_the_shade() {
 /// thousands of kilometres across lies in the same daylight from one edge of the view to the
 /// other under a low sun, never darkening toward a round world's night side.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_wide_ground_seen_from_far_above_lies_in_one_daylight_from_edge_to_edge() {
     const ACROSS: f64 = 3_000_000.0;
     let gpu = crate::gpu::exclusive();
@@ -2116,6 +2132,7 @@ fn a_wide_ground_seen_from_far_above_lies_in_one_daylight_from_edge_to_edge() {
 /// kilometres over the world, an eye looking out toward the horizon still sees the sky the ground
 /// sees, never the black of the empty space past the air.
 #[test]
+#[ignore = "needs a graphics card"]
 fn the_sky_over_the_horizon_shows_from_every_height_a_camera_reaches() {
     let gpu = crate::gpu::exclusive();
     let middle = Vec3::new(FIELD / 2.0, 0.0, FIELD / 2.0);

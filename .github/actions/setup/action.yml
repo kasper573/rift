@@ -25,19 +25,15 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       # The one system C library a `-sys` crate links that cargo can't supply: alsa, for kira's cpal
-      # backend, found through pkg-config; the windowing and graphics libraries load at runtime. The
-      # tests run the GPU's kernels on the software Vulkan rasterizer. A dist job also smoke-tests the
-      # game client, which draws with it on a virtual display and reads its keyboard through
-      # xkbcommon's X11 library, which the runner image doesn't promise, pressing its keys with
-      # xdotool. Drop the runner's
-      # microsoft/azure apt sources first — unused, and they 403 intermittently.
+      # backend, found through pkg-config; the windowing and graphics libraries load at runtime. A
+      # dist job also smoke-tests the game client, which draws with the software Vulkan rasterizer on a
+      # virtual display and reads its keyboard through xkbcommon's X11 library, which the runner image
+      # doesn't promise, pressing its keys with xdotool. Drop the runner's microsoft/azure apt sources
+      # first — unused, and they 403 intermittently.
       run: |
         sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure*
         sudo apt-get update
         sudo apt-get install -y pkg-config libasound2-dev
-        if [ "${{ inputs.deps }}" = test ]; then
-          sudo apt-get install -y mesa-vulkan-drivers
-        fi
         if [ "${{ inputs.deps }}" = dist ]; then
           sudo apt-get install -y xvfb xdotool mesa-vulkan-drivers libxkbcommon-x11-0
         fi

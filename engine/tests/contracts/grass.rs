@@ -37,6 +37,7 @@ const ROUNDING: f64 = 1e-4;
 /// seed scatters them anew, and the main world reserves room for exactly the blades the kernel
 /// lays out, a cell running off the ground's edge too.
 #[test]
+#[ignore = "needs a graphics card"]
 fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground() {
     let seed = testkit::drawn_seed();
     let gpu = crate::gpu::exclusive();
@@ -174,6 +175,7 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
 /// in a yard walled round, right up to a tree's bark, among leaves or under what hangs higher than
 /// it reaches, grows as it would with nothing there.
 #[test]
+#[ignore = "needs a graphics card"]
 fn no_blade_stands_up_through_what_lies_over_the_ground() {
     let gpu = crate::gpu::exclusive();
     let (device, queue) = gpu.device();

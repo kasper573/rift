@@ -25,6 +25,10 @@ test:
     cargo build {{shared}} --quiet --bin suite
     {{out_dir}}/suite {{shared}} --test '*'
 
+[doc("The tests that draw, which `test` leaves out: for a machine with a graphics card.")]
+test-gpu:
+    cargo test {{shared}} --test contracts -- --ignored
+
 [doc("Builds the editor and the two game binaries it plays with, then opens it, on FOLDER if given.")]
 editor *folder:
     cargo build {{shared}} --bin editor --bin game-server --bin game-client
