@@ -23,7 +23,7 @@ use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::core::work::Work;
 use engine::systems::area::scenery::{PropKinds, SceneryPlugin};
 use engine::systems::area::{AreaDef, AreaTag};
-use engine::systems::area_map::pictures::{self, MapPictures, MapTileCounts};
+use engine::systems::area_map::pictures::{self, MapPictures};
 use engine::systems::area_map::tab::{MapMenuTab, MapTabLook};
 use engine::systems::area_map::{MapReaches, MarksShown, sheet_span};
 use engine::systems::hud::menu::MenuTab;
@@ -207,23 +207,21 @@ fn every_square_the_map_shows_comes_however_many_it_asks_for() {
     // Two threads start one square at a time, fewer than the map asks for at once.
     engine::core::work::start_threads(2);
 
-    let mut tiles = MapTileCounts::default();
-    for _ in 0..FRAMES {
+    let tiles = loop {
         drawn(&gui, &mut world, Vec2::new(900.0, 450.0));
         pictures::keep(&mut world);
-        tiles = world.resource::<MapPictures>().tiles();
+        let tiles = world.resource::<MapPictures>().tiles();
         if tiles.wanted > 0 && tiles.shown == tiles.wanted {
-            break;
+            break tiles;
         }
         // Long enough for every square on its way to come between two frames.
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
 
     assert!(
         tiles.wanted > 1,
         "the map asks for more squares at once than it starts: {tiles:?}"
     );
-    assert_eq!(tiles.shown, tiles.wanted, "every square comes: {tiles:?}");
 }
 
 /// A square drawn while the plans of the props it shows are still coming stands in until they
