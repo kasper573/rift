@@ -70,8 +70,8 @@ pub struct MemoryDef {
     /// What the memory is called.
     pub name: GameText,
     /// What kind of value is remembered.
-    #[schemars(extend("default" = Remembered::YesNo))]
-    #[serde(default, skip_serializing_if = "Remembered::is_yes_no")]
+    #[schemars(extend("default" = Remembered::Boolean))]
+    #[serde(default, skip_serializing_if = "Remembered::is_boolean")]
     pub holds: Remembered,
     /// When the memory is forgotten.
     #[schemars(extend("default" = Forgets::Never))]
@@ -97,16 +97,13 @@ pub struct MemoryDef {
     IntoStaticStr,
     VariantArray,
 )]
-#[schemars(transform = called(&[("yes/no", "yes or no"), ("integer", "a whole number"), ("number", "a number"), ("text", "a text")]))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Remembered {
     #[default]
-    #[serde(rename = "yes/no")]
-    #[strum(serialize = "yes/no")]
-    YesNo,
+    Boolean,
     Integer,
-    Number,
+    Float,
     Text,
 }
 
@@ -115,20 +112,20 @@ impl Remembered {
     pub const TYPES: &'static [ValueType] = &[
         ValueType::Boolean,
         ValueType::Integer,
-        ValueType::Number,
+        ValueType::Float,
         ValueType::Text,
     ];
 
-    fn is_yes_no(&self) -> bool {
-        *self == Remembered::YesNo
+    fn is_boolean(&self) -> bool {
+        *self == Remembered::Boolean
     }
 
     /// The type of value it is in a script.
     pub fn value_type(self) -> ValueType {
         match self {
-            Remembered::YesNo => ValueType::Boolean,
+            Remembered::Boolean => ValueType::Boolean,
             Remembered::Integer => ValueType::Integer,
-            Remembered::Number => ValueType::Number,
+            Remembered::Float => ValueType::Float,
             Remembered::Text => ValueType::Text,
         }
     }

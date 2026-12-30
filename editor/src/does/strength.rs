@@ -24,7 +24,7 @@ use engine::systems::status::{self, Applied, StatusEffectDef, StatusEffectId};
 use ui::egui::Ui;
 use ui::field::{self, Beside, Choice};
 use ui::glyph::{self, Mark};
-use ui::{controls, face, ink, sheet};
+use ui::{controls, face, ink};
 
 use super::ranks::{STANDING, SkillUser, by_rank, scene};
 use crate::expression::result_typed;
@@ -107,8 +107,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx) {
         .collect();
     let mut picked = None;
     let top = ui.cursor().min;
-    sheet::section(ui, TITLE);
-    cx.heading(TITLE, top);
+    forms::headed(ui, cx, TITLE);
     ui.horizontal_wrapped(|ui| {
         ui.set_min_height(controls::CONTROL_HEIGHT);
         if names.len() > 1 {
@@ -348,7 +347,7 @@ fn sort_of(content: &Content, blow: &DamageStep) -> String {
 
 fn worked_out(world: &World, of: &Behaving, whom: Entity, formula: &Formula) -> Option<f64> {
     let asked = lower_formula(of, "", formula, Stands::AsSubject, Vec::new()).ok()?;
-    Some(condition::eval_of(world, of.row, whom, &asked, ValueType::Number)?.as_num())
+    Some(condition::eval_of(world, of.row, whom, &asked, ValueType::Float)?.as_num())
 }
 
 /// `given`, one a rank, as the page says it.

@@ -92,13 +92,13 @@ fn the_page_of_a_list_alone_shows_its_memories_and_changes_them() {
     assert!(user.drawn.rect("Bribed the miller").is_none());
     let mut page = Page::of(&mut editor, "memory_list", "miller");
     let used = |page: &Page, name: &str| row(&page.drawn, name).join(" · ");
-    assert_eq!(used(&page, "Bribed the miller"), "Yes or no · Never · 1");
-    assert_eq!(used(&page, "Holds a grudge"), "Yes or no · Every day · 1");
-    assert_eq!(used(&page, "Caught at it"), "Yes or no · Never · 1");
+    assert_eq!(used(&page, "Bribed the miller"), "Boolean · Never · 1");
+    assert_eq!(used(&page, "Holds a grudge"), "Boolean · Every day · 1");
+    assert_eq!(used(&page, "Caught at it"), "Boolean · Never · 1");
 
-    let holds = page.drawn.following("Bribed the miller", "Yes or no");
+    let holds = page.drawn.following("Bribed the miller", "Boolean");
     page.click(&mut editor, holds);
-    page.click(&mut editor, page.drawn.choice("A whole number"));
+    page.click(&mut editor, page.drawn.choice("Integer"));
     assert_eq!(
         file_of(&mut editor, &list("miller"))["memories"][1],
         json!({ "word": "bribed", "name": "Bribed the miller", "holds": "integer" })

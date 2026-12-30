@@ -26,11 +26,12 @@ use ui::field::{FieldRoom, FieldState};
 use ui::fold::FoldCard;
 use ui::theme;
 
+use super::area_fields::PanelPart;
 use super::nodes::SceneBundle;
 use super::{area_fields, area_places, area_select, area_told};
 use crate::app::Editor;
 use crate::doc::SceneChanges;
-use crate::forms::{self, FormChange};
+use crate::forms::{self, FormChange, FormCx};
 use crate::project::ContentEdit;
 
 /// A part of an area besides what every area states.
@@ -259,13 +260,57 @@ pub(super) fn light(editor: &mut Editor, ui: &mut Ui, view_key: &str, bundle: &s
     }
 }
 
-/// The cards of the parts the area has, and under Add those it has not.
-pub(super) fn extras(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+impl Part {
+    /// What it stands under in the panel.
+    fn sorted_under(self) -> PanelPart {
+        match self {
+            Part::Private | Part::Mounts | Part::LiesIn | Part::SteepestWalk => PanelPart::Place,
+            Part::Sky | Part::Haze | Part::ColderWithHeight | Part::Sound => PanelPart::SkyAndAir,
+            Part::FinerGround => PanelPart::Ground,
+            Part::SharperMap | Part::CharacterSelect => PanelPart::MapAndView,
+        }
+    }
+}
+
+/// Whether the area has any of the parts that stand under `under`.
+pub(super) fn has_any(editor: &mut Editor, bundle: &str, under: PanelPart) -> bool {
     let had = parts(editor, bundle);
-    let Some(area) = area_fields::read(editor, bundle) else {
-        return;
-    };
-    let view_key = super::view_key(bundle);
+    had.iter().any(|part| part.sorted_under() == under)
+}
+
+/// The parts the area has of those that stand under `under`; those it hasn't are kept for the
+/// panel's `adder`.
+pub(super) fn extras(editor: &mut Editor, ui: &mut Ui, bundle: &str, under: PanelPart) {
+    // The two that have cards of their own stay off the form once the area has them. Character
+    // select is offered only where the game shows it: elsewhere the game doesn't load with it.
+    let had = parts(editor, bundle);
+    let hidden: Vec<String> = Part::ALL
+        .into_iter()
+        .filter(|&part| {
+            part.sorted_under() != under
+                || part == Part::Sound && had.contains(&part)
+                || part == Part::CharacterSelect
+                    && (had.contains(&part) || !area_select::is_named(editor, bundle))
+        })
+        .map(|part| format!("/{}", part.name()))
+        .collect();
+    if under == Part::Private.sorted_under() {
+        private_needs(editor, ui, bundle);
+    }
+    with_extras(editor, ui, bundle, |ui, cx, extras| {
+        let hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
+        let (changed, mut lacks) =
+            cx.lacking(|cx| forms::of_type_without(ui, cx, extras, "", &hidden));
+        for part in &mut lacks {
+            part.category = Some(under.title());
+        }
+        cx.state.page_adds.extend(lacks);
+        changed
+    });
+}
+
+/// Says what the private copy can't be without that it lacks.
+fn private_needs(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let told = area_told::told(editor, bundle);
     let private = told.as_ref().and_then(|told| told.private.as_ref());
     let lacks = private.map_or_default(RulesSoFar::lacks);
@@ -276,27 +321,45 @@ pub(super) fn extras(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
             format!("The private copy still needs {needs}."),
         );
     }
+}
+
+/// Keeps what the area lacks of what stands under `under` for the panel's `adder`, where it has
+/// none of that to show.
+pub(super) fn unseen(editor: &mut Editor, ui: &mut Ui, bundle: &str, under: PanelPart) {
+    let nowhere = egui::UiBuilder::new().sizing_pass().invisible();
+    let mut unseen = ui.new_child(nowhere);
+    extras(editor, &mut unseen, bundle, under);
+}
+
+/// The button at `corner` that adds what the area lacks.
+pub(super) fn adder(editor: &mut Editor, ui: &mut Ui, bundle: &str, corner: egui::Pos2) {
+    let lacks = std::mem::take(&mut editor.form.page_adds);
+    with_extras(editor, ui, bundle, |ui, cx, extras| {
+        forms::corner_adder(ui, cx, extras, ("", corner), &lacks)
+    });
+}
+
+/// Works on the parts of the area with `edit`, and does to the area what that changes.
+fn with_extras(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    bundle: &str,
+    edit: impl FnOnce(&mut Ui, &mut FormCx, &mut Extras) -> FormChange,
+) {
+    let had = parts(editor, bundle);
+    let Some(area) = area_fields::read(editor, bundle) else {
+        return;
+    };
+    let view_key = super::view_key(bundle);
+    let told = area_told::told(editor, bundle);
+    let private = told.as_ref().and_then(|told| told.private.as_ref());
     let mut extras = Extras::of(
         &area,
         private,
         &had,
         &editor.views.area.view(&view_key).panel.waiting,
     );
-    // The two that have cards of their own stay off the form once the area has them, and are
-    // offered under Add by it until then. Character select is offered only where the game shows
-    // it: elsewhere the game doesn't load with it.
-    let hidden: Vec<String> = [Part::CharacterSelect, Part::Sound]
-        .into_iter()
-        .filter(|&part| {
-            had.contains(&part)
-                || part == Part::CharacterSelect && !area_select::is_named(editor, bundle)
-        })
-        .map(|part| format!("/{}", part.name()))
-        .collect();
-    let hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
-    let changed = area_fields::area_form(editor, bundle, |cx| {
-        forms::of_type_without(ui, cx, &mut extras, "", &hidden)
-    });
+    let changed = area_fields::area_form(editor, bundle, |cx| edit(ui, cx, &mut extras));
     let Some(path) = changed.as_ref().and_then(|changed| changed.0.as_deref()) else {
         return;
     };

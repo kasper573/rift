@@ -1120,7 +1120,7 @@ fn others(was: &Value, folder: &MemoryFolder) -> Vec<Value> {
     match was {
         Value::Bool(was) => vec![json!(!was)],
         Value::Number(was) if was.is_i64() || was.is_u64() => {
-            let was = was.as_i64().expect("a whole number");
+            let was = was.as_i64().expect("an integer");
             vec![json!(was + 1), json!(was - 1)]
         }
         Value::Number(was) => {

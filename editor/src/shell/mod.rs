@@ -1,4 +1,4 @@
-//! The editor's window: a top bar, the line under it, the rail of sections, the list panel, and
+//! The editor's window: a top bar, the line under it, the main menu, the list panel, and
 //! the page in front under its tabs.
 
 pub mod dialogs;
@@ -19,7 +19,7 @@ use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Context, Id, LayerId, Rect};
 use ui::link::{self, LinkPress};
 use ui::message_line::{self, LineAnswer, LineButton, MessageLine};
-use ui::{controls, face, panel, rail, sheet, tab_strip, theme};
+use ui::{controls, face, main_menu, panel, sheet, tab_strip, theme};
 
 use crate::app::{CLOSING, Editor};
 use crate::icons::{self, IconTone};
@@ -442,14 +442,14 @@ fn places_left(
 
 fn workspace(editor: &mut Editor, root: &mut egui::Ui) {
     let ctx = root.ctx().clone();
-    let bar = egui::Panel::left("rail")
-        .exact_size(rail::WIDTH)
+    let bar = egui::Panel::left("main menu")
+        .exact_size(main_menu::WIDTH)
         .resizable(false)
         .show_separator_line(false)
         .frame(egui::Frame::NONE)
         .show(root, |ui| {
-            region(ui, EditorRegion::Rail, ui.max_rect());
-            lists::rail(editor, ui)
+            region(ui, EditorRegion::Menu, ui.max_rect());
+            lists::main_menu(editor, ui)
         });
     shown::sections(&ctx, bar.inner);
     panel::divide(root, bar.response.rect, panel::Edge::Right);

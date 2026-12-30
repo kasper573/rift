@@ -58,8 +58,8 @@ fn remembered(cx: &FormCx, word: &str, held: &Value) -> Option<MemoryAsked> {
     let memory = named.and_then(Value::as_str);
     let memory = memory.and_then(|word| cx.project.read::<MemoryDef>(word).ok());
     Some(match memory.map(|memory| memory.holds) {
-        Some(Remembered::Integer | Remembered::Number) => MemoryAsked::Number,
-        Some(Remembered::YesNo) => MemoryAsked::YesNo,
+        Some(Remembered::Integer | Remembered::Float) => MemoryAsked::Number,
+        Some(Remembered::Boolean) => MemoryAsked::YesNo,
         Some(Remembered::Text) | None => MemoryAsked::Unsaid,
     })
 }

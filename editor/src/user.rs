@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::Editor;
 use crate::doc::NodeTold;
 use crate::views::area::camera::OrbitCamera;
-use crate::views::area::catalogue::Hotbar;
+use crate::views::area::catalogue::{CatalogueSide, Hotbar};
 
 // Per-user state stays outside content folders, so it never ships with a game.
 #[derive(Clone, Debug)]
@@ -190,6 +190,9 @@ pub struct RememberedGame {
     /// The kinds the area page's hotbar holds.
     #[serde(default)]
     pub hotbar: Hotbar,
+    /// Which side of the stage the area page's catalogue stands at.
+    #[serde(default)]
+    pub catalogue_side: CatalogueSide,
     /// How the scene graph of each area and saved group is shown.
     #[serde(default)]
     pub scene_trees: BTreeMap<String, TreeView>,
@@ -217,6 +220,7 @@ impl RememberedGame {
             cameras: BTreeMap::new(),
             tables: BTreeMap::new(),
             hotbar: Hotbar::default(),
+            catalogue_side: CatalogueSide::default(),
             scene_trees: BTreeMap::new(),
             scene_rows: BTreeMap::new(),
             scene_nodes: BTreeMap::new(),

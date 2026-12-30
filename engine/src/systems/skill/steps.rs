@@ -251,14 +251,14 @@ pub enum OwnNumber {
 /// What the number `own` gives on an owner of the kind `owner`, where it has it.
 fn own_gives(own: &str, owner: RunnerKind) -> Option<ValueType> {
     match OwnNumber::from_str(own).ok()? {
-        OwnNumber::Power => Some(ValueType::Number),
+        OwnNumber::Power => Some(ValueType::Float),
         _ if owner != SKILL_RUNNER => None,
         OwnNumber::Rank => Some(ValueType::Integer),
         OwnNumber::Range
         | OwnNumber::Radius
         | OwnNumber::Duration
         | OwnNumber::Cooldown
-        | OwnNumber::Mana => Some(ValueType::Number),
+        | OwnNumber::Mana => Some(ValueType::Float),
     }
 }
 

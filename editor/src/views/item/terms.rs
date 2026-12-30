@@ -10,26 +10,11 @@ use serde_json::Value;
 use crate::forms::{LentValue, PageTerms};
 use crate::project::Project;
 
-const CATEGORY: &str = field_name!(ItemDef, category);
 /// What lasts for as long as the item is borne.
 const LASTING: &str = field_name!(ItemDef, while_active);
-/// The fields the page starts with.
-const FIRST: &[&str] = &[
-    field_name!(ItemDef, name),
-    field_name!(ItemDef, icon),
-    field_name!(ItemDef, art),
-    CATEGORY,
-    field_name!(ItemDef, rarity),
-    ItemDef::LOOK,
-    ItemDef::SOUNDS,
-    field_name!(ItemDef, flavour),
-];
 
 pub(crate) fn terms_of(project: &Project, item: &Value) -> PageTerms {
-    let mut terms = PageTerms {
-        first: FIRST,
-        ..PageTerms::default()
-    };
+    let mut terms = PageTerms::default();
     let money = item.pointer(field!(ItemDef, money)) == Some(&Value::Bool(true));
     if money {
         terms.hidden.insert(ItemDef::STACK);

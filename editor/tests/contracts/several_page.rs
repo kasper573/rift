@@ -131,7 +131,7 @@ fn the_page_of_several_says_only_what_their_kind_has_and_leaves_a_choice_held_ap
     let sounds = Page::at(&mut editor, "sound", sounds);
     assert!(sounds.field("/volume").stands.mixed().is_none());
     assert!(
-        !sounds.drawn.any(|text| text == "What it does"),
+        !sounds.drawn.any(|text| text == "Behaviour"),
         "nothing of what it does for a kind that does nothing"
     );
 

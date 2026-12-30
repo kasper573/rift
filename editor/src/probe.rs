@@ -21,14 +21,14 @@ use engine::systems::probe::{
     EditorFilterForm, EditorFormulaLine, EditorFrameQuestion, EditorGhostWater, EditorHandle,
     EditorHotbarSlot, EditorImportSheet, EditorKeyboard, EditorLegendEntry, EditorLine,
     EditorLineButton, EditorLinePlace, EditorLookPaste, EditorMarkedPlace, EditorMenu,
-    EditorMenuRow, EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelFile,
-    EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing,
-    EditorPasteAnswer, EditorPastedName, EditorPicker, EditorPickerRow, EditorPlace,
-    EditorPlayerButton, EditorPreview, EditorPreviewRun, EditorPreviewWay, EditorProblem,
-    EditorRegionShown, EditorScenery, EditorScript, EditorScriptDot, EditorScriptNode,
-    EditorScriptValue, EditorScriptWire, EditorSearch, EditorSearchAnswer, EditorSearchBox,
-    EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorSheetLine, EditorShelf,
-    EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
+    EditorMenuEntry, EditorMenuRow, EditorMenuSection, EditorModelCard, EditorModelChange,
+    EditorModelChoice, EditorModelFile, EditorModelFiles, EditorModelSaid, EditorMoment,
+    EditorNaming, EditorNarrowing, EditorPasteAnswer, EditorPastedName, EditorPicker,
+    EditorPickerRow, EditorPlace, EditorPlayerButton, EditorPreview, EditorPreviewRun,
+    EditorPreviewWay, EditorProblem, EditorRegionShown, EditorScenery, EditorScript,
+    EditorScriptDot, EditorScriptNode, EditorScriptValue, EditorScriptWire, EditorSearch,
+    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSeveral, EditorSheetLine,
+    EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
     EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
     EditorStagePin, EditorStrip, EditorStripControl, EditorStripMark, EditorTab, EditorTable,
     EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow, EditorTalkLine,
@@ -310,13 +310,19 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                 rect: at(tab.rect),
             })
             .collect(),
-        sections: shown
+        main_menu: shown
             .sections
             .iter()
-            .map(|section| EditorSectionShown {
+            .map(|section| EditorMenuSection {
                 title: section.title.to_owned(),
-                lit: section.lit,
-                rect: at(section.rect),
+                entries: (section.entries.iter())
+                    .map(|entry| EditorMenuEntry {
+                        title: entry.title.to_owned(),
+                        count: entry.count.map(|count| count as u32),
+                        lit: entry.lit,
+                        rect: at(entry.rect),
+                    })
+                    .collect(),
             })
             .collect(),
         list,
@@ -1035,6 +1041,13 @@ fn editor_catalogue(ctx: &egui::Context, catalogue: shown::ShownCatalogue) -> Ed
             rect: gui::zoomed_window_rect(ctx, rect),
         }),
         keep: (catalogue.keep).map(|rect| gui::zoomed_window_rect(ctx, rect)),
+        docks: (catalogue.docks.into_iter())
+            .map(|(side, on, rect)| EditorStripControl {
+                name: side.to_owned(),
+                on,
+                rect: gui::zoomed_window_rect(ctx, rect),
+            })
+            .collect(),
     }
 }
 

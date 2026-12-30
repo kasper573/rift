@@ -11,6 +11,7 @@ use ui::field::{self, Choice, FieldAct, FieldRow, FieldState};
 use ui::fold::FoldCard;
 use ui::input::InputField;
 use ui::list_row::{self, ListRow, RowAct, RowMarks, RowShown, RowTable, TablePart};
+use ui::menu::SteadyPopup;
 use ui::{chip, controls, face, glyph, panel, theme, words};
 
 use super::cells::{self, Cell, CellRoom};
@@ -238,6 +239,8 @@ pub(super) fn items_as(
                 ordered: ordered && count > 1,
             };
             cx.named = Some((entry_path.clone(), place.name.clone()));
+            // What an entry lacks is offered at the entry.
+            let around = cx.adds.take();
             let EntryShown {
                 rect,
                 edit: did,
@@ -297,6 +300,7 @@ pub(super) fn items_as(
                 }
                 _ => entry_row(ui, cx, item, entry, &entry_path, &place, &mut changed),
             };
+            cx.adds = around;
             cx.drawn(ui, &entry_path, rect);
             drawn.push((index, rect));
             if probed {
@@ -385,7 +389,7 @@ pub(super) fn items_as(
             },
         );
     }
-    super::add_refused(ui, cx, &adder, path);
+    super::adds::add_refused(ui, cx, &adder, path);
     // Where the one asked for lands, while it is asked for.
     let landing = id.with("lands");
     let asks = asked_first(cx, item_of, path).is_some() || kinds_once(cx.root, item_of).is_some();
@@ -844,6 +848,7 @@ fn entry_card(
     let mut edit = None;
     let mut asked = None;
     let mut stand = RowMarks::default();
+    let mut adder = super::adds::EntryAdder::new(place.id.with(place.index));
     let card = |ui: &mut Ui| {
         let variants = schema::tagged_variants(cx.root, item);
         let kind = schema::variant_of(&variants, entry);
@@ -857,8 +862,12 @@ fn entry_card(
         let title = lasts.map(|said| words::clip(&said, SENTENCE));
         let title = title.unwrap_or_else(|| match kind {
             Some(variant) => schema::title(&variant.tag),
-            None => schema::title(&place.name),
+            None => of_thing(cx, item, entry).unwrap_or_else(|| schema::title(&place.name)),
         });
+        let sentence = match sentence.strip_prefix(&title) {
+            Some(rest) => rest.trim_start_matches(" · ").to_owned(),
+            None => sentence,
+        };
         let note = npc::note_of(cx, path);
         FoldCard {
             id: place.id.with(place.index),
@@ -870,23 +879,31 @@ fn entry_card(
             marked: cx.is_page && list_row::is_held(ui, place.id, place.index),
             room: cx.room,
         }
-        .show(
+        .show_with(
             ui,
-            |ui| {
+            &mut adder,
+            |adder, ui| {
                 if let Some(note) = note {
                     ui.label(face::small_faint(note));
                 }
                 edit = marks(ui, place, &mut stand);
+                if open {
+                    adder.keep(ui);
+                }
             },
-            |ui| {
+            |adder, ui| {
                 error_line(ui, cx, path);
-                *changed |= match own {
+                cx.within += 1;
+                let (edited, lacks) = cx.lacking(|cx| match own {
                     Some(draws) => {
                         let part = EntryPart::Whole;
                         draws(ui, cx, entry, EntryAt { path, part })
                     }
                     None => entry_fields(ui, cx, item, entry, path),
-                };
+                });
+                cx.within -= 1;
+                *changed |= edited;
+                *changed |= adder.show(ui, cx, &lacks, (entry, path));
                 asked = npc::picks_basic_attack(ui, cx, path);
             },
         )
@@ -926,6 +943,14 @@ fn entry_card(
         open: Some(open),
         marks: stand,
     }
+}
+
+/// What the thing is called that `entry` is of, where the first of its fields names one.
+fn of_thing(cx: &FormCx, item: &Value, entry: &Value) -> Option<String> {
+    let shape = schema::settle(cx.root, item, entry);
+    let (name, field) = schema::properties(shape).into_iter().next()?;
+    schema::table_of(schema::non_null(cx.root, field))?;
+    Some(name_of_thing(cx.project, entry.get(name)?.as_str()?))
 }
 
 /// The fields of an entry of a list of larger things: which of several it is first, where it is one.
@@ -1560,7 +1585,7 @@ pub(super) fn entries(
             let room = (ui.available_width() - 26.0).max(60.0);
             ui.vertical(|ui| {
                 ui.set_width(room);
-                changed |= value(ui, cx, values, entry, &at);
+                changed |= cx.at_entry(|cx| value(ui, cx, values, entry, &at));
                 error_line(ui, cx, &at);
                 error_line(ui, cx, &name_error(&at));
             });
@@ -1634,13 +1659,13 @@ fn by_thing(
             let room = (ui.available_width() - 26.0).max(60.0);
             let width = values::width_of(cx.root, values).map_or(room, |width| width.min(room));
             ui.vertical(|ui| {
-                changed |= match own {
+                changed |= cx.at_entry(|cx| match own {
                     Some(own) => (own.draws)(ui, cx, key, entry, &at),
                     None => {
                         ui.set_width(width);
                         value(ui, cx, values, entry, &at)
                     }
-                };
+                });
                 error_line(ui, cx, &at);
             });
             let cross =
@@ -1718,7 +1743,7 @@ const NAMES: f32 = 112.0;
 
 /// Where the form keeps what is wrong with the name of the entry at `at`, apart from what is wrong
 /// with its value.
-fn name_error(at: &str) -> String {
+pub(super) fn name_error(at: &str) -> String {
     format!("{at}#name")
 }
 
@@ -1737,7 +1762,7 @@ fn unlisted_name(
         .on_disabled_hover_text("Every one there is is listed");
     egui::Popup::menu(&button)
         .id(ui.id().with(path).with("new-name"))
-        .show(|ui| {
+        .show_steady(|ui| {
             ui::menu::list(320.0).show(ui, |ui| {
                 for name in left {
                     let entry = ui::menu::entry(ui, &name.name).on_hover_text(&name.note);

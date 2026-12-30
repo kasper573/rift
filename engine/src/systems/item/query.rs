@@ -117,7 +117,7 @@ impl QueryDef for GroundItems {
         Ok({
             let item = *item;
             let at = cx.opt_expr(at.as_deref(), ValueType::Actor)?;
-            let within = cx.expr(within, ValueType::Number)?;
+            let within = cx.expr(within, ValueType::Float)?;
             Box::new(move |world, cx| {
                 let within = Meters(within(world, cx).as_num());
                 let center = match &at {

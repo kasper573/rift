@@ -3,11 +3,11 @@
 use ui::egui::text::LayoutJob;
 use ui::egui::{self, Align2, Id, Rect, Sense, Ui, Vec2};
 use ui::face::{self, Face, TextRole};
+use ui::find::Sought;
 use ui::{glyph, ink, menu, theme, words};
 
 use super::answers::{AnswerSort, SearchAnswer, SearchGroup, SearchLead, called};
 use super::asking::{PressedKeys, StandingAnswers};
-use super::matching::{folded, marks};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
@@ -106,8 +106,7 @@ fn rows(
         answer: groups,
     } = answers;
     let typed = question.text.trim();
-    let nothing = groups.iter().all(|group| group.sort == AnswerSort::Nearest);
-    if nothing && question.read {
+    if groups.is_empty() && question.read {
         ui.add_space(4.0);
         ui.label(face::body(format!("Nothing holds '{typed}'.")));
         ui.add_space(4.0);
@@ -132,10 +131,7 @@ fn rows(
         editor.search.lit = lit;
     }
     let confirmed = keys.and_then(|keys| keys.confirmed);
-    let marked: Vec<String> = folded(typed)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
+    let marked = Sought::of(typed);
     let mut chosen = None;
     let mut at = 0;
     for group in groups {
@@ -191,12 +187,10 @@ fn rows(
 fn heading(ui: &mut Ui, group: &SearchGroup) {
     let title = group.sort.title();
     let shown = group.answers.len();
-    let counted = match group.sort {
-        AnswerSort::Nearest => title.to_owned(),
-        _ if shown < group.count => {
-            format!("{title} · {shown} of {}", words::thousands(group.count))
-        }
-        _ => format!("{title} · {}", words::thousands(shown)),
+    let counted = if shown < group.count {
+        format!("{title} · {shown} of {}", words::thousands(group.count))
+    } else {
+        format!("{title} · {}", words::thousands(shown))
     };
     ui.add_space(8.0);
     ui.label(TextRole::Section.job(&counted, ink::RUBRIC));
@@ -225,7 +219,7 @@ fn answer_row(
     editor: &mut Editor,
     ui: &mut Ui,
     answer: &SearchAnswer,
-    marked: &[String],
+    marked: &Sought,
     is_lit: bool,
 ) -> egui::Response {
     let height = if answer.said.is_some() {
@@ -300,9 +294,9 @@ fn line(ui: &Ui, mut job: LayoutJob, at: egui::Pos2, wide: f32) {
 const BEFORE_MARK: usize = 48;
 
 /// `said` on one line, the typed words in it set in bold.
-fn said_job(said: &str, marked: &[String]) -> LayoutJob {
+fn said_job(said: &str, marked: &Sought) -> LayoutJob {
     let said = said.split_whitespace().collect::<Vec<&str>>().join(" ");
-    let marks = marks(&said, marked);
+    let marks = marked.marks(&said);
     let first = marks.first().map_or(0, |mark| mark.start);
     let from = said[..first]
         .char_indices()

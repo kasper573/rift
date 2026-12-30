@@ -301,7 +301,7 @@ pub(super) fn label(ui: &mut Ui, cx: &FormCx, (name, field): NamedField) {
 }
 
 /// The control of the field `name` of the row `held`, which has one line for it.
-fn one(
+pub(super) fn one(
     ui: &mut Ui,
     cx: &mut FormCx,
     (name, field): NamedField,

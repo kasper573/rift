@@ -127,6 +127,13 @@ pub struct ShownTimelineRow {
 #[derive(Clone)]
 pub struct ShownSection {
     pub title: &'static str,
+    pub entries: Vec<ShownMenuEntry>,
+}
+
+#[derive(Clone)]
+pub struct ShownMenuEntry {
+    pub title: &'static str,
+    pub count: Option<usize>,
     pub lit: bool,
     pub rect: Rect,
 }
@@ -399,10 +406,9 @@ pub struct ShownPickerRow {
     pub rect: Rect,
 }
 
-/// The head of the open list: its title, its filter and its buttons, each where it stands.
+/// The head of the open list: its filter and its buttons, each where it stands.
 #[derive(Clone)]
 pub struct ShownListHead {
-    pub title: Rect,
     pub filter: Rect,
     pub table: Option<Rect>,
     pub new: Option<Rect>,
@@ -592,6 +598,9 @@ pub struct ShownCatalogue {
     pub browse_all: Option<(bool, Rect)>,
     /// Where *Keep* stands.
     pub keep: Option<Rect>,
+    /// What docks the catalogue at each side of the stage, by the side: whether it stands there,
+    /// and where the button is.
+    pub docks: Vec<(&'static str, bool, Rect)>,
 }
 
 #[derive(Clone)]
@@ -800,7 +809,6 @@ pub fn picker(ctx: &Context, picker: ShownPicker) {
 pub fn list_head(ctx: &Context, change: impl FnOnce(&mut ShownListHead)) {
     with_pass(ctx, |pass| {
         change(pass.list_head.get_or_insert(ShownListHead {
-            title: Rect::NOTHING,
             filter: Rect::NOTHING,
             table: None,
             new: None,
@@ -1080,6 +1088,7 @@ pub fn catalogue(ctx: &Context, change: impl FnOnce(&mut ShownCatalogue)) {
                 hotbar: Vec::new(),
                 narrowing: None,
                 browse_all: None,
+                docks: Vec::new(),
                 keep: None,
             }));
         });

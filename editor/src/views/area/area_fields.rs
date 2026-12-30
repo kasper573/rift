@@ -21,7 +21,7 @@ use super::{
     area_parts, area_places, area_select, area_size, area_told, height_import, inspect, nodes,
 };
 use crate::app::Editor;
-use crate::forms::{self, FormAction, FormChange, FormCx};
+use crate::forms::{self, FormAction, FormChange, FormCx, FormState};
 use crate::landing::PagePlace;
 use crate::tabs::EditorPage;
 use crate::thing_menu::{self, MenuOn, ThingMenu};
@@ -71,21 +71,75 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         ui.label(theme::muted("This area doesn't load; Problems says why.").size(12.5));
         return;
     };
-    shown_as(editor, ui, &bundle);
-    name(editor, ui, &bundle, &area);
-    size(editor, ui, &bundle, &area);
-    weather(editor, ui, &bundle, &area);
-    place_and_light(editor, ui, view_key, &bundle);
-    if area_told::told(editor, &bundle).is_some_and(|told| told.untouched) {
-        start_as(editor, ui, &bundle);
+    let corner = egui::pos2(ui.max_rect().right(), ui.cursor().top());
+    editor.form.begin_pass();
+    for part in PanelPart::ALL {
+        if part == PanelPart::MapAndView && !area_parts::has_any(editor, &bundle, part) {
+            area_parts::unseen(editor, ui, &bundle, part);
+            continue;
+        }
+        FormState::in_category(editor, ui, part.title(), |editor, ui| match part {
+            PanelPart::Place => {
+                shown_as(editor, ui, &bundle);
+                name(editor, ui, &bundle, &area);
+                size(editor, ui, &bundle, &area);
+                area_parts::extras(editor, ui, &bundle, part);
+            }
+            PanelPart::SkyAndAir => {
+                weather(editor, ui, &bundle, &area);
+                area_parts::light(editor, ui, view_key, &bundle);
+                area_places::sound_card(editor, ui, &bundle);
+                area_parts::extras(editor, ui, &bundle, part);
+            }
+            PanelPart::Ground => {
+                ground_under(editor, ui, &bundle);
+                if area_told::told(editor, &bundle).is_some_and(|told| told.untouched) {
+                    start_as(editor, ui, &bundle);
+                }
+                area_parts::extras(editor, ui, &bundle, part);
+            }
+            PanelPart::MapAndView => {
+                area_select::card(editor, ui, &bundle);
+                area_parts::extras(editor, ui, &bundle, part);
+            }
+            PanelPart::Behaviour => {
+                area_places::whens(editor, ui, &bundle);
+                area_places::warps(editor, ui, &bundle);
+            }
+        });
     }
-    ui.add_space(8.0);
-    area_select::card(editor, ui, &bundle);
-    area_places::sound_card(editor, ui, &bundle);
-    area_parts::extras(editor, ui, &bundle);
-    area_places::whens(editor, ui, &bundle);
-    ui.add_space(8.0);
-    area_places::warps(editor, ui, &bundle);
+    area_parts::adder(editor, ui, &bundle, corner);
+    editor.form.begin_pass();
+}
+
+/// What the fields of an area are sorted under in its panel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PanelPart {
+    Place,
+    SkyAndAir,
+    Ground,
+    MapAndView,
+    Behaviour,
+}
+
+impl PanelPart {
+    const ALL: [PanelPart; 5] = [
+        PanelPart::Place,
+        PanelPart::SkyAndAir,
+        PanelPart::Ground,
+        PanelPart::MapAndView,
+        PanelPart::Behaviour,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            PanelPart::Place => "Place",
+            PanelPart::SkyAndAir => "Sky and air",
+            PanelPart::Ground => "Ground",
+            PanelPart::MapAndView => "Map and view",
+            PanelPart::Behaviour => "Behaviour",
+        }
+    }
 }
 
 /// The area at `bundle` as its files read now.
@@ -265,9 +319,8 @@ fn row(
     }
 }
 
-/// The light, and the ground that lies where nothing is painted.
-fn place_and_light(editor: &mut Editor, ui: &mut Ui, view_key: &str, bundle: &str) {
-    area_parts::light(editor, ui, view_key, bundle);
+/// The ground that lies where nothing is painted.
+fn ground_under(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let Some(area) = read(editor, bundle) else {
         return;
     };
@@ -292,6 +345,8 @@ fn place_and_light(editor: &mut Editor, ui: &mut Ui, view_key: &str, bundle: &st
 /// How wide the sign between the two sides of a size stands, and each side at its widest.
 const TIMES: f32 = 12.0;
 const WIDEST_SIDE: f32 = 96.0;
+/// The room of the unit both sides are in, which the last tells.
+const UNIT: f32 = 22.0;
 const KILOMETRE: u32 = 1000;
 const LONG_SIDE: u32 = 100_000;
 
@@ -322,7 +377,8 @@ fn size(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &AreaDef) {
     ui.add_enabled_ui(!composed, |ui| {
         form::kv(ui, "Size", |ui| {
             let gap = ui.spacing().item_spacing.x;
-            let side_width = ((ui.available_width() - TIMES - 2.0 * gap) / 2.0).min(WIDEST_SIDE);
+            let sides = ui.available_width() - TIMES - UNIT - 2.0 * gap;
+            let side_width = (sides / 2.0).min(WIDEST_SIDE);
             for (nth, side) in [&mut width, &mut height].into_iter().enumerate() {
                 if nth > 0 {
                     ui.add_sized(
@@ -330,12 +386,14 @@ fn size(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &AreaDef) {
                         egui::Label::new("×"),
                     );
                 }
-                changed |= NumberField::new(("side", nth), side)
+                let field = NumberField::new(("side", nth), side)
                     .range(ground::MIN_SIDE.div_ceil(each)..=ground::MAX_SIDE / each)
-                    .unit(unit)
-                    .grouped()
-                    .width(side_width)
-                    .show(ui);
+                    .grouped();
+                changed |= if nth > 0 {
+                    field.unit(unit).width(side_width + UNIT).show(ui)
+                } else {
+                    field.width(side_width).show(ui)
+                };
             }
         })
     });

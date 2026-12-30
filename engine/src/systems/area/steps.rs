@@ -513,7 +513,7 @@ asking_words! {
         PlaceOrArea::Area(area) => Expr::query(InArea { of, area: *area }),
     };
     KnowsAreaWord { area: AreaId } gives Boolean => |word, _cx, of| Expr::query(KnowsArea { of, area: word.area });
-    RainWord {} gives Number shared true => |_word, _cx, of| Expr::query(Rain { of });
+    RainWord {} gives Float shared true => |_word, _cx, of| Expr::query(Rain { of });
 }
 
 owner_words! {
@@ -522,10 +522,10 @@ owner_words! {
 
 plain_words! {
     DuringWord { time: TimeOfDayName } gives Boolean shared true => |word, _cx| Expr::query(During { time: word.time.clone() });
-    TimeShareWord { time: TimeOfDayName } gives Number shared true => |word, _cx| Expr::query(TimeShare {
+    TimeShareWord { time: TimeOfDayName } gives Float shared true => |word, _cx| Expr::query(TimeShare {
         time: word.time.clone(),
     });
-    HourWord {} gives Number shared true => |_word, _cx| Expr::query(Hour {});
-    WindWord {} gives Number shared true => |_word, _cx| Expr::query(Wind {});
-    CloudsWord {} gives Number shared true => |_word, _cx| Expr::query(Clouds {});
+    HourWord {} gives Float shared true => |_word, _cx| Expr::query(Hour {});
+    WindWord {} gives Float shared true => |_word, _cx| Expr::query(Wind {});
+    CloudsWord {} gives Float shared true => |_word, _cx| Expr::query(Clouds {});
 }

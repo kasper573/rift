@@ -457,7 +457,7 @@ fn gives(word: &Value, kind: &str, ty: ValueType) -> bool {
     };
     match Vocabulary::get().gives(name) {
         Gives::Always(always) => always == ty,
-        Gives::Worked => ValueType::Number.accepts(ty),
+        Gives::Worked => ValueType::Float.accepts(ty),
         Gives::Asked => gives(&word["value"], kind, ty),
         Gives::Held(types) => types.contains(&ty),
         Gives::ByWord(of) => {
@@ -572,14 +572,14 @@ fn the_vocabulary_tells_which_words_ask_of_someone() {
 #[test]
 fn an_input_takes_what_its_word_says_and_a_number_where_it_says_none() {
     let takes = [
-        "number",
-        "whole_number",
-        "yes_no",
+        "float",
+        "integer",
+        "boolean",
         "text",
         "word",
         "place",
-        "player",
-        "player_here",
+        "player_in_server",
+        "player_in_area",
         "item",
         "npc",
         "status_effect",
@@ -592,14 +592,13 @@ fn an_input_takes_what_its_word_says_and_a_number_where_it_says_none() {
         "body",
         "effect",
         "area",
-        "condition",
         "sound",
     ];
     for word in takes {
         let ask = json!({ "takes": word });
         let read: Ask = parse_in(content(), ask.clone());
         let written = serde_json::to_value(&read).expect("an input is written");
-        let expected = if word == "number" { json!({}) } else { ask };
+        let expected = if word == "float" { json!({}) } else { ask };
         assert_eq!(written, expected);
     }
     let unknown = serde_json::from_value::<Ask>(json!({ "takes": "itm" }));

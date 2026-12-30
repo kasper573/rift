@@ -320,7 +320,7 @@ fn a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled() {
     };
     assert!(
         rail(&mut editor, &mut window),
-        "the rail waits for the import"
+        "the menu waits for the import"
     );
     let shows_walk = |editor: &Editor| {
         let view = editor.views.area.view(&view_key(&area()));

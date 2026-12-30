@@ -301,8 +301,8 @@ impl ParamKind {
     /// The kind as a designer reads it.
     pub fn said(self) -> &'static str {
         match self {
-            ParamKind::Bool => "yes or no",
-            ParamKind::Number => "number",
+            ParamKind::Bool => "boolean",
+            ParamKind::Number => "float",
             ParamKind::Color => "colour",
         }
     }

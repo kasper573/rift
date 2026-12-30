@@ -86,6 +86,7 @@ pub struct BodyDef {
     pub model: BodyModel,
     /// The words replaced in the names of the clips and the pieces this body takes from the one it
     /// is based on, such as one name for hers.
+    #[schemars(title = "Names swapped")]
     #[schemars(transform = SchemaMark::OfBase.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("the same names"))]
     #[schemars(transform = laid_as_value)]

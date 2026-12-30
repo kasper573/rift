@@ -10,7 +10,7 @@ use ui::egui::{self, Color32, Sense, Ui, Vec2};
 use ui::list_row::{self, ListRow, RowAct};
 use ui::{controls, face};
 
-use super::page::{heading, standing, told, with_page};
+use super::page::{standing, told, with_page};
 use super::pieces::{edited, named};
 use crate::app::Editor;
 use crate::forms::lists::{ListEdit, row_keys};
@@ -22,7 +22,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
     if body.paints.is_empty() {
         return;
     }
-    heading(editor, ui, "Paints");
+    ui::sheet::part(ui, "Paints");
     let open = editor.views.body.views.view(key).paint.clone();
     let list = ui.id().with(("paints of", key));
     let mut rows = Vec::new();

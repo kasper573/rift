@@ -148,7 +148,7 @@ fn a_default_takes_a_row_of_things_once_asked_which_one_and_what_states_none_fol
         listed.iter().map(|row| row["skill"].clone()).collect()
     };
 
-    page.click_on(&mut editor, "Add");
+    page.click_on(&mut editor, "+ Add");
     answer(&mut page, &mut editor, "skills");
     assert_eq!(page.file(&mut editor), before, "no row lands unasked");
     assert!(page.picker.is_some(), "it asks which skill");
@@ -184,7 +184,7 @@ fn a_default_takes_a_row_of_things_once_asked_which_one_and_what_states_none_fol
     let deer = deer.expect("a project").expect("the deer");
     assert_eq!(deer.skills.len(), 2, "what states no skills takes these");
 
-    page.click_on(&mut editor, "Add");
+    page.click_on(&mut editor, "+ Add");
     answer(&mut page, &mut editor, "in its hands");
     assert!(
         page.picker.is_some(),

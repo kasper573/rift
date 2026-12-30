@@ -451,14 +451,17 @@ impl Reading<'_> {
             SchemaKind::Text => plain
                 .map(|plain| Value::String(plain.to_owned()))
                 .ok_or_else(|| wrong(&typed.at, "A name stands here")),
-            SchemaKind::Number | SchemaKind::Integer => match self.value(typed, None)? {
+            kind @ (SchemaKind::Number | SchemaKind::Integer) => match self.value(typed, None)? {
                 number @ Value::Number(_) => Ok(number),
-                _ => Err(wrong(&typed.at, "A number stands here")),
+                _ if matches!(kind, SchemaKind::Integer) => {
+                    Err(wrong(&typed.at, "An integer stands here"))
+                }
+                _ => Err(wrong(&typed.at, "A float stands here")),
             },
             SchemaKind::Boolean => match plain {
                 Some(YES) => Ok(Value::Bool(true)),
                 Some(NO) => Ok(Value::Bool(false)),
-                _ => Err(wrong(&typed.at, "yes or no")),
+                _ => Err(wrong(&typed.at, "A boolean stands here: yes or no")),
             },
             SchemaKind::Array(items) => Ok(Value::Array(vec![self.held(items, typed)?])),
             SchemaKind::Choice(among) => {

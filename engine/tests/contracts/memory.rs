@@ -89,11 +89,11 @@ fn memories() -> Game {
             json!({ "name": key, "holds": holds, "forgets": forgets }),
         )
     };
-    let game = memory(Game::new(), "bribed", "yes/no", "never");
-    let game = memory(game, "grudge", "yes/no", "never");
+    let game = memory(Game::new(), "bribed", "boolean", "never");
+    let game = memory(game, "grudge", "boolean", "never");
     let game = memory(game, "visits", "integer", "never");
-    let game = memory(game, "looted", "yes/no", "daily");
-    memory(game, "fighting", "yes/no", "leaving_area")
+    let game = memory(game, "looted", "boolean", "daily");
+    memory(game, "fighting", "boolean", "leaving_area")
 }
 
 fn id(content: &Content, key: &str) -> MemoryId {

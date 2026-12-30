@@ -1,4 +1,5 @@
 use egui::{Context, Event, Popup, Pos2, RawInput, Rect, Shape, Vec2};
+use ui::menu::SteadyPopup;
 use ui::{controls, menu};
 
 const SCREEN: Vec2 = Vec2::new(500.0, 600.0);
@@ -42,7 +43,7 @@ fn searched(ctx: &Context, opener: Pos2, rows: usize) -> Searched {
         let drawn = Popup::from_response(&opener)
             .open(true)
             .width(240.0)
-            .show(|ui| {
+            .show_steady(|ui| {
                 menu::search_box(ui, &mut String::new(), "Find one");
                 let list = menu::list(200.0).show(ui, |ui| {
                     for row in 0..rows {
@@ -65,7 +66,7 @@ fn searched(ctx: &Context, opener: Pos2, rows: usize) -> Searched {
 }
 
 #[test]
-fn a_menu_keeps_its_place_its_size_and_one_scroll_bar_as_its_list_is_searched() {
+fn a_menu_fits_what_it_lists_and_stays_at_its_opener_with_one_scroll_bar_as_it_is_searched() {
     let screens = [1.0, 1.1, 1.25, 1.5, 1.75].map(|scale| (scale, Pos2::new(200.0, 40.0)));
     let over = [1.0, 1.25].map(|scale| (scale, Pos2::new(200.0, 540.0)));
     // Held in at the window's edge, a menu's place moves with its width.
@@ -90,9 +91,22 @@ fn a_menu_keeps_its_place_its_size_and_one_scroll_bar_as_its_list_is_searched() 
                 opened.list
             );
         }
-        for rows in [40, 40, 40, 40, 5, 5, 1, 1, 0, 0, 40, 40] {
+        let is_over = opened.menu.center().y < opener.y;
+        let kept = |menu: Rect| if is_over { menu.bottom() } else { menu.top() };
+        for rows in [40, 5, 1, 0, 40] {
+            searched(&ctx, opener, rows);
             let now = searched(&ctx, opener, rows);
-            assert_eq!(now.menu, opened.menu, "with {rows} rows found, {at}");
+            let within = format!("with {rows} rows found, {at}");
+            let a_pixel = 1.0 / scale;
+            for (now, opened) in [
+                (now.menu.left(), opened.menu.left()),
+                (now.menu.right(), opened.menu.right()),
+                (kept(now.menu), kept(opened.menu)),
+            ] {
+                assert!((now - opened).abs() < a_pixel, "{within}: {now}, {opened}");
+            }
+            let is_shorter = now.menu.height() < opened.menu.height();
+            assert_eq!(is_shorter, rows < 40, "{within}: {:?}", now.menu);
         }
     }
 }

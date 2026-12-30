@@ -282,17 +282,17 @@ impl RememberedFirst {
         let memory = self.memory.get(content);
         let name = memory.shown_name();
         match memory.holds {
-            Remembered::YesNo => {
+            Remembered::Boolean => {
                 if self.number.is_some() || !self.is.is_at_least() {
                     check.error(
                         at("number"),
                         "nothing to compare",
                         name,
-                        "no number: the memory is a yes or no",
+                        "no number: the memory is a boolean",
                     );
                 }
             }
-            Remembered::Integer | Remembered::Number => {
+            Remembered::Integer | Remembered::Float => {
                 if self.number.is_none() {
                     check.gap(at("number"), "no number", "a number to compare it with");
                 }
@@ -301,7 +301,7 @@ impl RememberedFirst {
                 at("memory"),
                 "wrong type",
                 name,
-                "a memory that is a yes or no, or a number",
+                "a memory that is a boolean, an integer or a float",
             ),
         }
     }

@@ -13,5 +13,5 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 asking_words! {
-    StatWord { stat: StatKind } gives Number => |word, _cx, of| Expr::query(Stat { of, stat: word.stat });
+    StatWord { stat: StatKind } gives Float => |word, _cx, of| Expr::query(Stat { of, stat: word.stat });
 }

@@ -4,6 +4,7 @@
 use engine::systems::probe::{EditorPlay, EditorRegion, EditorSaved, EditorTopBar};
 use ui::egui::{self, Align, Layout, Rect, Ui};
 use ui::glyph::Mark;
+use ui::menu::SteadyPopup;
 use ui::{controls, ends, face, ink, link, menu, panel, theme, words};
 
 use super::{history, region, request_close, start};
@@ -81,7 +82,7 @@ fn going(editor: &mut Editor, ui: &mut Ui) {
     egui::Popup::menu(&steps)
         .width(history::WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| history::show(editor, ui));
+        .show_steady(|ui| history::show(editor, ui));
 }
 
 /// What the game open is called.

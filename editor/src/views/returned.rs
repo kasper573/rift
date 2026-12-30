@@ -9,6 +9,7 @@ use engine::systems::actor::body::{BodyDef, ClipMarks};
 use engine::systems::actor::skeleton::ClipName;
 use ui::egui::{self, Rect, Response, Ui};
 use ui::glyph::{self, Mark};
+use ui::menu::SteadyPopup;
 use ui::{controls, face, field, menu, panel, theme};
 
 use crate::app::Editor;
@@ -53,15 +54,13 @@ pub(crate) fn edit_button(editor: &mut Editor, ui: &mut Ui, models: &[ThingModel
     }
     let mut rows = Vec::new();
     if let Some(arrow) = &arrow {
-        egui::Popup::menu(arrow).show(|ui| {
+        egui::Popup::menu(arrow).show_steady(|ui| {
             let search = menu::search(ui, arrow.id, models.len());
             menu::list(LISTED).show(ui, |ui| {
                 let mut takes_first = search.entered;
-                for model in models {
+                for model in search.found(models.iter().map(file_words)) {
+                    let model = &models[model];
                     let words = file_words(model);
-                    if !search.finds(&words) {
-                        continue;
-                    }
                     let entry = menu::entry(ui, words);
                     if ui.is_rect_visible(entry.rect) {
                         rows.push((model.path.clone(), entry.rect));

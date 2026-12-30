@@ -333,8 +333,8 @@ impl EffectDef for ApplyStatus {
     crate::outputs!(NEXT => next, WARDED => warded);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_all_anywhere(cx, &self.who)?;
-        let power = cx.opt_expr(self.power.as_ref(), ValueType::Number)?;
-        let seconds = cx.opt_expr(self.seconds.as_ref(), ValueType::Number)?;
+        let power = cx.opt_expr(self.power.as_ref(), ValueType::Float)?;
+        let seconds = cx.opt_expr(self.seconds.as_ref(), ValueType::Float)?;
         let effect = cx.row(&self.effect)?;
         let held = held_status(cx);
         Ok(Box::new(move |world, flow, cx| {

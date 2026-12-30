@@ -15,7 +15,7 @@ use ui::egui::{self, Rect, Sense, Stroke, Ui, Vec2};
 use ui::input::InputField;
 use ui::{controls, drag, face, form, input, list_row, menu, theme, words};
 
-use super::page::{heading, standing, told, with_page};
+use super::page::{standing, told, with_page};
 use crate::app::Editor;
 use crate::forms;
 use crate::keymap::EditorKey;
@@ -31,7 +31,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
     if body.wardrobe.is_empty() {
         return;
     }
-    heading(editor, ui, "Pieces");
+    ui::sheet::part(ui, "Pieces");
     let view = editor.views.body.views.view(key);
     let group = view
         .group

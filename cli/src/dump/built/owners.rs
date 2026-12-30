@@ -561,7 +561,7 @@ fn filled(
         {
             values.insert(name.clone(), json_of(default)?);
         }
-        if variable.ty == VariableType::Number
+        if variable.ty == VariableType::Float
             && let Some(value) = values.get_mut(name)
             && let Some(number) = value.as_f64()
         {

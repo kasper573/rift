@@ -11,6 +11,7 @@ use egui::{
 };
 
 use crate::draft::{clear_draft, draft_of, set_draft};
+use crate::find::Sought;
 use crate::glyph::Mark;
 use crate::{controls, face, ink, input, keys, theme};
 
@@ -171,8 +172,7 @@ pub fn list(most: f32) -> MenuList {
     }
 }
 
-/// A list that keeps the room it once took for as long as it stays open: a menu whose list is
-/// narrowed as its user types stays as large as it was, and so where it was.
+/// A list as tall as what it holds, up to the most it may be.
 pub struct MenuList {
     id_salt: Id,
     area: ScrollArea,
@@ -210,10 +210,6 @@ impl MenuList {
         ui: &mut Ui,
         draw: impl FnOnce(&mut Ui, ScrollArea) -> ScrollAreaOutput<R>,
     ) -> ScrollAreaOutput<R> {
-        let id = ui.id().with(self.id_salt).with("height");
-        if opened_afresh(ui, id) {
-            ui.data_mut(|data| data.remove_temp::<f32>(id));
-        }
         let room = ui.available_rect_before_wrap();
         let mut within = ui.new_child(UiBuilder::new().id_salt(self.id_salt).max_rect(room));
         let shown = draw(&mut within, self.area);
@@ -224,12 +220,6 @@ impl MenuList {
         let pixel = 1.0 / ui.pixels_per_point();
         if taken.width() <= room.width() + pixel {
             taken.set_width(taken.width().min(room.width()));
-        }
-        // The pass that measures a menu as it opens lays it out as it won't be shown.
-        if !ui.is_sizing_pass() {
-            let held = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(0.0);
-            taken.set_height(taken.height().max(held));
-            ui.data_mut(|data| data.insert_temp(id, taken.height()));
         }
         ui.advance_cursor_after_rect(taken);
         shown
@@ -246,10 +236,93 @@ pub fn typed_in<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// The box that what an open menu lists is searched by.
+/// The box that what an open menu lists is searched by: at the side of the menu that stays put as
+/// the list grows shorter.
 pub fn search_box(ui: &mut Ui, typed: &mut String, hint: &str) -> Response {
-    typed_in(ui, |ui| input::search(ui, typed, hint, None))
+    let slot = ui.layer_id().id.with(KEPT_SIDE);
+    let kept = ui.data(|data| data.get_temp::<KeptSide>(slot));
+    let Some((mut kept, foot)) = kept.and_then(|kept| Some((kept, kept.foot?))) else {
+        return typed_in(ui, |ui| input::search(ui, typed, hint, None));
+    };
+    let room = ui.available_rect_before_wrap();
+    let room = Rect::from_x_y_ranges(room.x_range(), foot - controls::CONTROL_HEIGHT..=foot);
+    let there = UiBuilder::new()
+        .id_salt("search box")
+        .max_rect(room)
+        .layout(Layout::bottom_up(Align::Min));
+    let mut there = ui.new_child(there);
+    let response = typed_in(&mut there, |ui| input::search(ui, typed, hint, None));
+    kept.at_foot = there.min_rect().height() + ui.spacing().item_spacing.y;
+    ui.data_mut(|data| data.insert_temp(slot, kept));
+    response
 }
+
+/// A popup that stays at the side of its opener it opened at, however short what it holds grows as
+/// its user types: only its far edge moves.
+pub trait SteadyPopup {
+    fn show_steady<R>(self, add: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>>;
+}
+
+impl SteadyPopup for egui::Popup<'_> {
+    fn show_steady<R>(self, add: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
+        let (gui, id) = (self.ctx().clone(), self.get_id());
+        let slot = id.with(KEPT_SIDE);
+        let opens = gui.read_response(id).is_none();
+        if opens {
+            gui.data_mut(|data| data.remove::<KeptSide>(slot));
+            return self.show(add);
+        }
+        // Nothing is typed yet as it opens, so it is as tall then as it gets.
+        let kept = gui.data(|data| data.get_temp::<KeptSide>(slot));
+        let mut kept = kept.unwrap_or_else(|| KeptSide {
+            align: self.get_best_align(),
+            foot: None,
+            at_foot: 0.0,
+            height: 0.0,
+            width: 0.0,
+        });
+        let over = kept.align.child.y() == Align::Max;
+        let popup = self.align(kept.align).align_alternatives(&[]);
+        let place = popup.get_popup_rect();
+        popup.show(|ui| {
+            // The margin under what it holds is the one over it.
+            let foot = place.map(|place| place.bottom() - (ui.min_rect().top() - place.top()));
+            kept.foot = foot.filter(|_| over);
+            ui.data_mut(|data| data.insert_temp(slot, kept));
+            ui.set_min_width(kept.width);
+            let made = add(ui);
+            let drawn = ui.data(|data| data.get_temp::<KeptSide>(slot));
+            let mut drawn = drawn.unwrap_or(kept);
+            if over {
+                ui.add_space(drawn.at_foot);
+            }
+            let height = ui.min_rect().height();
+            if over && (height - drawn.height).abs() > 0.5 {
+                ui.ctx()
+                    .request_discard("a popup over its opener is as tall as it holds");
+            }
+            drawn.height = height;
+            drawn.width = ui.min_rect().width();
+            ui.data_mut(|data| data.insert_temp(slot, drawn));
+            made
+        })
+    }
+}
+
+/// Which side of its opener a popup is at for as long as it is open.
+#[derive(Clone, Copy)]
+struct KeptSide {
+    align: egui::RectAlign,
+    /// Where what stands at its foot ends, for one over its opener.
+    foot: Option<f32>,
+    /// How tall what stands there is.
+    at_foot: f32,
+    height: f32,
+    /// How wide it is, which it keeps however narrow what it holds grows.
+    width: f32,
+}
+
+const KEPT_SIDE: &str = "the side it is kept at";
 
 /// An entry of an open menu, which picking closes.
 pub fn entry(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
@@ -266,6 +339,16 @@ pub fn refused(response: Response, reason: Option<&str>) -> Response {
         .ctx
         .accesskit_node_builder(response.id, |node| node.set_description(reason));
     response.on_disabled_hover_text(reason)
+}
+
+/// A line of a list that says at its right end what it goes into.
+pub fn line_into(ui: &mut Ui, title: &str, into: &str, lit: bool) -> Response {
+    let line = controls::lit_line(lit, face::body(title))
+        .right_text(face::small_faint(into))
+        .min_size(Vec2::new(ui.available_width(), 0.0));
+    let response = ui.add(line);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title));
+    response
 }
 
 /// An entry of an open menu with what it is `about` in small under its `title`.
@@ -372,7 +455,7 @@ impl Card<'_> {
                 .style(menu_style)
                 .gap(0.0);
         }
-        let shown = popup.show(|ui| typed_in(ui, add))?;
+        let shown = popup.show_steady(add)?;
         let escape = gui.input(|input| input.key_pressed(Key::Escape));
         let outside = was_open && !listed && shown.response.clicked_elsewhere();
         let asked = !escape && shown.response.should_close();
@@ -444,8 +527,9 @@ pub struct MenuSearch {
 }
 
 impl MenuSearch {
-    pub fn finds(&self, entry: &str) -> bool {
-        entry.to_lowercase().contains(&self.typed)
+    /// The places of the `entries` found, the nearest first: all while nothing is typed.
+    pub fn found<N: AsRef<str>>(&self, entries: impl IntoIterator<Item = N>) -> Vec<usize> {
+        Sought::of(&self.typed).best_first(entries)
     }
 }
 
@@ -466,9 +550,8 @@ pub fn search(ui: &mut Ui, id: Id, count: usize) -> MenuSearch {
     }
     let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
     input::default_focus(ui, &field);
-    let typed = typed.trim().to_lowercase();
     MenuSearch {
-        entered: entered && !typed.is_empty(),
+        entered: entered && !typed.trim().is_empty(),
         typed,
     }
 }

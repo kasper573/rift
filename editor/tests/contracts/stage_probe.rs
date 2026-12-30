@@ -489,6 +489,7 @@ fn a_shelf_shows_the_cards_in_sight_and_keeps_them_until_others_are_listed() {
     );
 
     let stage = probed(&mut frames, &mut editor, Vec::new()).rect;
+    catalogue(&mut frames, &mut editor, Vec::new());
     let hold = editor.work.hold(|kind| kind.step == WorkStep::Preparing);
     let pressed = |key| support::key(key, egui::Modifiers::NONE);
     for events in [

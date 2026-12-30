@@ -366,7 +366,7 @@ fn a_class_is_refused_where_its_levels_or_its_tree_lead_nowhere() {
             "out of range",
         ),
         (
-            "a yes or no compared with a number",
+            "a boolean compared with a number",
             requires(json!([{ "memory": { "memory": "met", "number": 3 } }])),
             "nothing to compare",
         ),
@@ -580,12 +580,12 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
     for (place, at) in of_one.into_iter().chain(of_two) {
         assert_eq!(refused(place, &seasoned), [], "{place}, asked of one");
         for (no_condition, is) in [
-            (json!({ "type": "level" }), "a whole number"),
-            (json!(5), "a whole number"),
-            (json!(0.5), "a number"),
+            (json!({ "type": "level" }), "an integer"),
+            (json!(5), "an integer"),
+            (json!(0.5), "a float"),
             (json!("night"), "a text"),
         ] {
-            let expected = format!("a yes or no, not {is}");
+            let expected = format!("a boolean, not {is}");
             let found = refused(place, &no_condition);
             if found != [("wrong type", at.to_owned(), expected)] {
                 told.push(format!("{place}, {no_condition}: {found:?}"));

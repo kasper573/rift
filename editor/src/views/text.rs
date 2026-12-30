@@ -11,6 +11,7 @@ use engine::systems::messages::{DeclaredMessage, Drawn, Messages, Phrase};
 use serde_json::Value;
 use ui::egui::{self, Rect, Sense, Ui, Vec2};
 use ui::field::{Beside, FieldShown};
+use ui::find::Sought;
 use ui::glyph::{self, Mark};
 use ui::ink::Ground;
 use ui::{controls, face, field, input, sheet, theme, words};
@@ -261,6 +262,7 @@ impl TextView {
         {
             return listed.clone();
         }
+        let sought = Sought::of(&wanted.search);
         let mut listed: Vec<ListedMessage> = known(cx.shapes)
             .iter()
             .enumerate()
@@ -284,7 +286,7 @@ impl TextView {
                 };
                 let found = [read.as_str(), source, known.declared.name]
                     .iter()
-                    .any(|words| words.to_lowercase().contains(&wanted.search));
+                    .any(|words| sought.near_in_text(words).is_some());
                 found.then_some(ListedMessage {
                     index,
                     read,

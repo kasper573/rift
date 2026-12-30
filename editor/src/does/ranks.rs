@@ -177,7 +177,7 @@ impl SkillUser {
         let mut results = Vec::new();
         for rank in self.ranks(content) {
             self.learn(rank);
-            let (row, number) = (self.skill.row, ValueType::Number);
+            let (row, number) = (self.skill.row, ValueType::Float);
             let result = condition::eval_of(&self.world, row, self.actor, &asked, number)?;
             results.push(result.as_num());
         }

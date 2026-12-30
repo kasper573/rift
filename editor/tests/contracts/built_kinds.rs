@@ -442,7 +442,7 @@ fn whatever_is_added_to_a_placed_thing_is_taken_by_the_game() {
             .map(|held| held.to_vec())
     };
     let before = scene(&mut editor);
-    let find = "Find what to add";
+    let find = "Filter";
     let mut given = BTreeSet::new();
     for (node, nth) in (0..nodes).flat_map(|node| (0..2).map(move |nth| (format!("/{node}"), nth)))
     {
@@ -450,7 +450,10 @@ fn whatever_is_added_to_a_placed_thing_is_taken_by_the_game() {
             window.press(editor, Key::Escape, Modifiers::NONE);
             editor.select_nodes(&area(), vec![node.clone()]);
             let shut = window.frame(editor, Vec::new());
-            let adds = shut.0.iter().filter(|(text, _)| text == "Add");
+            let adds = shut
+                .0
+                .iter()
+                .filter(|(text, _)| ["+ Add", "Add"].contains(&text.as_str()));
             let add = adds.map(|(_, at)| at.center()).nth(nth)?;
             let open = window.click_at(editor, add, PointerButton::Primary);
             open.any(|text| text == find).then_some((shut, open))
@@ -458,7 +461,13 @@ fn whatever_is_added_to_a_placed_thing_is_taken_by_the_game() {
         let Some((shut, open)) = opened(&mut editor, &mut window) else {
             continue;
         };
-        let offered = open.0.iter().map(|(text, _)| text);
+        let is_new = |text: &str| text != find && !shut.any(|before| before == text);
+        let opened_at = open.0.iter().filter(|(text, _)| is_new(text));
+        let left = opened_at
+            .map(|(_, at)| at.left())
+            .fold(f32::INFINITY, f32::min);
+        let titles = open.0.iter().filter(|(_, at)| at.left() < left + 2.0);
+        let offered = titles.map(|(text, _)| text);
         for part in offered.filter(|text| *text != find && !shut.any(|before| before == **text)) {
             let part = part.lines().next().unwrap_or_default();
             opened(&mut editor, &mut window);
@@ -837,7 +846,7 @@ fn a_floor_and_a_roof_are_offered_only_what_they_can_have() {
         .row("building", "shed", flat);
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "floor", "quay");
-    page.click_on(&mut editor, "Add");
+    page.click_on(&mut editor, "+ Add");
     for part in ["Ground under it", "Posts"] {
         let offered = page.drawn.any(|text| text.starts_with(part));
         assert!(!offered, "{part}: {:?}", page.drawn);
@@ -849,9 +858,8 @@ fn a_floor_and_a_roof_are_offered_only_what_they_can_have() {
 
     let needs_a_ridge = "Only a gable roof has a ridge to span under";
     let mut page = Page::of(&mut editor, "building", "house");
-    let add = page.drawn.following("Shape", "Add");
-    page.click(&mut editor, add);
-    let offered = page.drawn.any(|text| text.starts_with("Span"));
+    page.click_on(&mut editor, "+ Add");
+    let offered = page.drawn.any(|text| text.ends_with("Span"));
     assert!(!offered, "never stated: {:?}", page.drawn);
     let page = Page::of(&mut editor, "building", "shed");
     let barred = page.drawn.any(|text| text == needs_a_ridge);

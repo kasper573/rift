@@ -300,7 +300,7 @@ fn kinds_of<'a>(
         let takes = schema::comes_to(root, shape);
         let said = match AmountUnit::of_share(shape) {
             Some(AmountUnit::Percent) => "Percentage",
-            _ if takes_a(takes.as_ref(), ValueType::Number) => "Amount",
+            _ if takes_a(takes.as_ref(), ValueType::Float) => "Amount",
             _ => "Expression",
         };
         kinds.push((said.to_owned(), MixedKind::Formula(shape)));

@@ -512,7 +512,7 @@ fn yard() -> Sim {
             json!({
                 "inputs": [
                     { "name": "npc", "takes": "npc" },
-                    { "name": "count", "takes": "whole_number", "optional": true, "default": 1 },
+                    { "name": "count", "takes": "integer", "optional": true, "default": 1 },
                     { "name": "at", "takes": "place" },
                     { "name": "status", "takes": "status_effect", "optional": true },
                 ],
@@ -541,7 +541,7 @@ fn yard() -> Sim {
             "command",
             "muster",
             json!({
-                "inputs": [{ "name": "pairs", "takes": "whole_number" }],
+                "inputs": [{ "name": "pairs", "takes": "integer" }],
                 "script": chain(json!({ "when_sent": {} }), json!([
                     { "spawn": {
                         "npc": path("npc", "hunter"),

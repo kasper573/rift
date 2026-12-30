@@ -5,6 +5,7 @@ use ui::controls;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Rect, Ui, Vec2};
 use ui::face;
+use ui::find::Sought;
 use ui::input;
 use ui::menu;
 
@@ -76,9 +77,10 @@ pub(super) fn choose(
     let mut lines: Vec<HomeLine> = match (naming, offers.iter().find(called)) {
         (true, Some(there)) => vec![HomeLine::Offer(there.clone())],
         (true, None) => Vec::new(),
-        (false, _) => (offers.iter())
-            .filter(|offer| offer.title.to_lowercase().contains(&needle))
-            .map(|offer| HomeLine::Offer(offer.clone()))
+        (false, _) => Sought::of(typed)
+            .best_first(offers.iter().map(|offer| offer.title.as_str()))
+            .into_iter()
+            .map(|place| HomeLine::Offer(offers[place].clone()))
             .collect(),
     };
     if lines.is_empty() && !typed.is_empty() {

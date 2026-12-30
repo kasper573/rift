@@ -63,7 +63,7 @@ pub struct CommandInput<'c> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputKind {
     Integer,
-    Number,
+    Float,
     Boolean,
     /// One word, up to the next separator.
     Word,
@@ -85,7 +85,7 @@ impl InputKind {
     pub fn of(takes: Takes) -> Option<InputKind> {
         Some(match takes.ty() {
             VariableType::Integer => InputKind::Integer,
-            VariableType::Number => InputKind::Number,
+            VariableType::Float => InputKind::Float,
             VariableType::Boolean => InputKind::Boolean,
             VariableType::Text => InputKind::Text,
             VariableType::Name => InputKind::Word,
@@ -93,7 +93,7 @@ impl InputKind {
             VariableType::Place => InputKind::Place,
             VariableType::LocalPlayer => InputKind::LocalPlayer,
             VariableType::GlobalPlayer => InputKind::GlobalPlayer,
-            VariableType::Audio | VariableType::Condition => return None,
+            VariableType::Audio => return None,
         })
     }
 
@@ -235,7 +235,7 @@ pub fn bind(
         };
         let value = match input.kind {
             InputKind::Integer => VarValue::Integer(whole.parse().map_err(|_| refuses(whole))?),
-            InputKind::Number => VarValue::Number(whole.parse().map_err(|_| refuses(whole))?),
+            InputKind::Float => VarValue::Float(whole.parse().map_err(|_| refuses(whole))?),
             InputKind::Boolean => VarValue::Boolean(match whole.to_lowercase().as_str() {
                 YES => true,
                 NO => false,
@@ -304,7 +304,7 @@ pub fn stand_ins(
         .map(|input| {
             let value = match input.kind {
                 InputKind::Integer => VarValue::Integer(0),
-                InputKind::Number => VarValue::Number(0.0),
+                InputKind::Float => VarValue::Float(0.0),
                 InputKind::Boolean => VarValue::Boolean(false),
                 InputKind::Word
                 | InputKind::Text

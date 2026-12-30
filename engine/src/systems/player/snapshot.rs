@@ -1057,8 +1057,8 @@ impl MemoryValue {
         matches!(
             (self, ty),
             (MemoryValue::Bool(_), ValueType::Boolean)
-                | (MemoryValue::Int(_), ValueType::Integer | ValueType::Number)
-                | (MemoryValue::Num(_), ValueType::Number)
+                | (MemoryValue::Int(_), ValueType::Integer | ValueType::Float)
+                | (MemoryValue::Num(_), ValueType::Float)
                 | (MemoryValue::Text(_), ValueType::Text)
         )
     }

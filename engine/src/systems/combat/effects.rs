@@ -184,8 +184,8 @@ impl EffectDef for Damage {
                 "a share of none or more: a blow lands on shields at least as hard as on health",
             ));
         }
-        let penetration = cx.opt_expr(self.penetration.as_ref(), ValueType::Number)?;
-        let to_shields = cx.opt_expr(self.to_shields.as_ref(), ValueType::Number)?;
+        let penetration = cx.opt_expr(self.penetration.as_ref(), ValueType::Float)?;
+        let to_shields = cx.opt_expr(self.to_shields.as_ref(), ValueType::Float)?;
         let (takes, of) = (self.takes, self.of);
         let held = status::effects::held_status(cx);
         let from = match cx.owner_row() {

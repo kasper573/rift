@@ -13,7 +13,7 @@ use engine::core::vfx::{
     ParamKind, ParamValue, ParticleLayer, ParticleLook, PlayedSites, ShaderLayer, ShaderShape,
     SiteKind, SurfaceLayer, VfxDef, VfxLayer,
 };
-use engine::field;
+use engine::{field, field_name};
 use serde_json::{Map, Value};
 use strum::VariantArray;
 use ui::draft::{clear_draft, draft_of, drafted, set_draft};
@@ -27,11 +27,12 @@ use ui::{chip, controls, face, list_row, menu, sheet, theme};
 use super::colour::{self, FieldOffers, LET_CHOOSE, named_colours};
 use super::keys::{self, CurveField, CurveHolds};
 use super::params::{ParamSpec, fresh_value, kind_name, param_control};
-use crate::forms::{self, AbsentPart, FieldOf, FormAction, FormChange, FormCx};
+use crate::forms::{self, AbsentPart, EntryAdder, FieldOf, FormAction, FormChange, FormCx};
 use crate::keymap::EditorKey;
 use crate::landing;
 use crate::names::in_words;
 use crate::project::ProjectFiles;
+use crate::row_form::categories;
 use crate::rows::{free_name, name_from};
 use crate::schema::{self, Nearby, SchemaKind, SchemaVariant};
 use crate::shown;
@@ -104,10 +105,26 @@ pub(crate) fn effect_fields(
     if ui.input(|input| input.pointer.primary_pressed()) && on_page(ui) {
         view.chosen = None;
     }
-    let mut changed = length(ui, cx, value);
-    changed |= colours(ui, cx, &def, value);
-    changed |= layers(ui, cx, &def, value, view);
-    changed |= settable(ui, cx, &def, value, view);
+    let mut changed = FormChange::default();
+    let categories = categories::of(VfxDef::TABLE);
+    for category in categories {
+        cx.in_category(ui, Some(*category), false, |ui, cx| {
+            for field in category.fields {
+                changed |= match *field {
+                    field if field == field_name!(VfxDef, lasts) => length(ui, cx, value),
+                    field if field == field_name!(VfxDef, params) => {
+                        settable(ui, cx, &def, value, view)
+                    }
+                    field if field == field_name!(VfxDef, layers) => {
+                        let mut drawn = colours(ui, cx, &def, value);
+                        drawn |= layers(ui, cx, &def, value, view);
+                        drawn
+                    }
+                    _ => FormChange::default(),
+                };
+            }
+        });
+    }
     let renames = view.chosen.is_some()
         && !ui.ctx().text_edit_focused()
         && ui.input_mut(|input| EditorKey::Rename.consume(input));
@@ -222,9 +239,7 @@ fn colours(ui: &mut Ui, cx: &mut FormCx, def: &VfxDef, value: &mut Value) -> For
     }
     let mut painted = None;
     let mut choose = None;
-    let top = ui.cursor().min;
-    sheet::section(ui, "Colours");
-    cx.heading("Colours", top);
+    forms::headed(ui, cx, "Colours");
     ui.horizontal_wrapped(|ui| {
         for (index, (rgb, layers)) in found.iter().enumerate() {
             if ui.available_size_before_wrap().x < SWATCH {
@@ -413,9 +428,6 @@ fn layers(
     view: &mut EffectView,
 ) -> FormChange {
     let path = field!(VfxDef, layers);
-    let top = ui.cursor().min;
-    sheet::section(ui, "Layers");
-    cx.heading("Layers", top);
     let mut changed = FormChange::default();
     if let Some(landed) = cx.landed_under(path)
         && let Some(index) = landed
@@ -608,8 +620,17 @@ fn layer_card(
         .inner_margin(12)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            changed |= head(ui, (layer, name), &mut held, &path, view, &mut act);
-            changed |= layer_fields(ui, cx, (def, open), within, &mut held, &path, view);
+            let mut adder = EntryAdder::new(ui.id().with(&path));
+            changed |= head(
+                ui,
+                (layer, name, &mut adder),
+                &mut held,
+                &path,
+                view,
+                &mut act,
+            );
+            let of = (def, open, &adder);
+            changed |= layer_fields(ui, cx, of, within, &mut held, &path, view);
         });
     cx.drawn(ui, &path, card.response.rect);
     if pressed_within(ui, card.response.rect) {
@@ -661,7 +682,7 @@ enum LayerAct {
 
 fn head(
     ui: &mut Ui,
-    (layer, name): (&VfxLayer, &str),
+    (layer, name, adder): (&VfxLayer, &str, &mut EntryAdder),
     held: &mut Value,
     path: &str,
     view: &mut EffectView,
@@ -702,6 +723,7 @@ fn head(
             }
         }
         ui.label(face::small_faint(kind_said(layer)));
+        adder.keep(ui);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if controls::remove(ui, "Remove the layer").clicked() {
                 *act = Some(LayerAct::Remove);
@@ -719,7 +741,7 @@ const NAME: f32 = 170.0;
 fn layer_fields(
     ui: &mut Ui,
     cx: &mut FormCx,
-    (def, open): (&VfxDef, usize),
+    (def, open, adder): (&VfxDef, usize, &EntryAdder),
     within: &Value,
     held: &mut Value,
     path: &str,
@@ -816,7 +838,7 @@ fn layer_fields(
         let at = format!("{path}/{place}");
         let schema = schema::non_null(cx.root, schema::property(within, place));
         with_part(held, place, |object| {
-            sheet::section(ui, "Place");
+            sheet::part(ui, "Place");
             let roll = field!(LayerPlace, roll).trim_start_matches('/');
             let by = field!(LayerPlace, roll_by).trim_start_matches('/');
             let there = layer
@@ -843,7 +865,7 @@ fn layer_fields(
         let at = format!("{path}/{motion}");
         let schema = schema::non_null(cx.root, schema::property(within, motion));
         with_part(held, motion, |object| {
-            sheet::section(ui, "Motion");
+            sheet::part(ui, "Motion");
             let curves = [
                 (field!(LayerMotion, size), "Size", CurveHolds::Scale),
                 (field!(LayerMotion, drift), "Drift", CurveHolds::Numbers),
@@ -876,23 +898,23 @@ fn layer_fields(
             }
         });
     }
-    let offered = absent
+    let offered: Vec<AbsentPart> = absent
         .into_iter()
         .filter_map(|(within, part)| fitted(cx, (def, open), held, within, part))
         .collect();
-    changed |= add_part(ui, cx, offered, held, path);
+    changed |= adder.show(ui, cx, &offered, (held, path));
     changed
 }
 
 /// `part` of the layer at `open` with the first of what it may begin as that the layer and all that
 /// plays the effect take: none where none is taken.
-fn fitted<'a>(
+fn fitted(
     cx: &FormCx,
     (def, open): (&VfxDef, usize),
     held: &Value,
-    within: Option<&'a str>,
+    within: Option<&str>,
     mut part: AbsentPart,
-) -> Option<(Option<&'a str>, AbsentPart)> {
+) -> Option<AbsentPart> {
     let played = cx.row_key.as_deref().and_then(|key| {
         let effect = cx.content.as_ref()?.by_path::<VfxDef>(key)?;
         Some(PlayedSites::of(cx.content.as_ref()?, effect))
@@ -918,7 +940,7 @@ fn fitted<'a>(
         let wrong = tried.wrong_with(open);
         if wrong.iter().all(|wrong| known.contains(wrong)) && plays_on(&tried, &played) {
             part.begin_as(start);
-            return Some((within, part));
+            return Some(part);
         }
     }
     None
@@ -949,47 +971,6 @@ fn with_part(held: &mut Value, name: &str, edit: impl FnOnce(&mut Value)) {
     if !empty || object.contains_key(name) {
         object.insert(name.to_owned(), part);
     }
-}
-
-/// The adder of the layer at `path`, for the parts it lacks: `absent`, each with the part of the
-/// layer it goes into, where that isn't the layer itself.
-fn add_part(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    absent: Vec<(Option<&str>, AbsentPart)>,
-    held: &mut Value,
-    path: &str,
-) -> FormChange {
-    let mut changed = FormChange::default();
-    if absent.is_empty() {
-        return changed;
-    }
-    ui.add_space(4.0);
-    let button = controls::marked(ui, Mark::Plus, "Add");
-    let (within, offered): (Vec<Option<&str>>, Vec<AbsentPart>) = absent.into_iter().unzip();
-    let around: BTreeSet<String> = within
-        .iter()
-        .map(|part| part.map_or_else(|| path.to_owned(), |part| format!("{path}/{part}")))
-        .collect();
-    for around in &around {
-        forms::add_refused(ui, cx, &button, around);
-    }
-    let mut picked = None;
-    egui::Popup::from_toggle_button_response(&button)
-        .id(ui.id().with("add to the layer"))
-        .width(forms::ADDS_WIDTH)
-        .show(|ui| picked = forms::adds(ui, &offered));
-    for (index, (within, part)) in within.iter().zip(&offered).enumerate() {
-        let picked = (picked == Some(index)).then_some(0);
-        let part = std::slice::from_ref(part);
-        match within {
-            None => changed |= forms::add_part(ui, cx, &button, part, picked, held),
-            Some(name) => with_part(held, name, |object| {
-                changed |= forms::add_part(ui, cx, &button, part, picked, object);
-            }),
-        }
-    }
-    changed
 }
 
 type LayerCurve = (&'static str, bool, &'static str, CurveHolds, bool);
@@ -1198,10 +1179,6 @@ fn settable(
     view: &mut EffectView,
 ) -> FormChange {
     let path = field!(VfxDef, params);
-    let top = ui.cursor().min;
-    ui.add_space(6.0);
-    sheet::section(ui, "Set by whoever plays it");
-    cx.heading("Set by whoever plays it", top);
     let mut changed = FormChange::default();
     let mut edited = def.clone();
     let taken: HashSet<String> = def.params.names().map(str::to_owned).collect();

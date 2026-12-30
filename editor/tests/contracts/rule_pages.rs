@@ -318,7 +318,7 @@ fn what_a_skill_requires_is_a_list_of_kinds_each_with_its_own_fields() {
     let memory =
         |word: &str, name: &str, holds: &str| json!({ "word": word, "name": name, "holds": holds });
     let elder = json!([
-        memory("met", "Met", "yes/no"),
+        memory("met", "Met", "boolean"),
         memory("title", "Title", "text")
     ]);
     let inn = json!([memory("favour", "Favour", "integer")]);
@@ -475,7 +475,7 @@ fn a_creature_has_one_basic_attack_picked_among_the_skills_that_can_be_it() {
         let mut lists = page.thing.lists.iter();
         let list = lists.find(|list| list.pointer == "/skills");
         let row = list.expect("its skills").rows[index].rect;
-        page.click(editor, row.left_top() + egui::vec2(60.0, 13.0));
+        page.click(editor, row.left_top() + egui::vec2(25.0, 13.0));
     };
     let is_it = |page: &Page| {
         let mut said = page

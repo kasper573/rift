@@ -75,6 +75,7 @@ formatjs_icu_messageformat_parser = "2"
 icu_collator = "2"
 icu_locale_core = "2"
 nucleo-matcher = "0.3"
+frizbee = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["normalize-path"] }

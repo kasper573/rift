@@ -407,7 +407,7 @@ impl EffectDef for SpawnGroundItems {
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let at = spot(cx, self.at.as_ref())?;
-        let seconds = cx.opt_expr(self.seconds.as_ref(), ValueType::Number)?;
+        let seconds = cx.opt_expr(self.seconds.as_ref(), ValueType::Float)?;
         let seen_by = cx.opt_expr(self.seen_by.as_ref(), ValueType::Actor)?;
         let items = self.items.clone();
         Ok(Box::new(move |world, _, cx| {

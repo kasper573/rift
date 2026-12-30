@@ -1,25 +1,14 @@
 //! A status's page: what its kinds say of it that it doesn't say itself.
 
+use engine::field;
 use engine::systems::status::{StatusEffectDef, StatusTypeDef};
-use engine::{field, field_names};
 use serde_json::Value;
 
 use crate::forms::PageTerms;
 use crate::project::Project;
 
 pub(crate) fn terms_of(project: &Project, status: &Value) -> PageTerms {
-    let mut terms = PageTerms {
-        first: field_names!(
-            StatusEffectDef,
-            name,
-            icon,
-            kind,
-            description,
-            effect,
-            pop_colour
-        ),
-        ..PageTerms::default()
-    };
+    let mut terms = PageTerms::default();
     let words = match status.pointer(field!(StatusEffectDef, kind)) {
         Some(Value::String(one)) => vec![one.as_str()],
         Some(Value::Array(several)) => several.iter().filter_map(Value::as_str).collect(),

@@ -22,6 +22,7 @@ pub enum EditorKey {
     TryIt,
     Rename,
     New,
+    AddPart,
     Duplicate,
     Delete,
     Confirm,
@@ -216,12 +217,11 @@ impl EditorKey {
         use EditorKey::*;
         match self {
             Search | Undo | Redo | CloseTab | NextTab | KeySheet | WalkRegions | Larger
-            | Smaller | PlayFromStart | PlayHere | StopPlay | TryIt | Rename | New | Duplicate
-            | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick | Copy | Cut
-            | Paste | SelectAll | ToggleSelection | ExtendSelection | Reorder | MoveUnmarked
-            | MarkOne | FineStep | Unsnapped | PlayPreview | Pan | Zoom | ContextMenu => {
-                KeyScope::Everywhere
-            }
+            | Smaller | PlayFromStart | PlayHere | StopPlay | TryIt | Rename | New | AddPart
+            | Duplicate | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick
+            | Copy | Cut | Paste | SelectAll | ToggleSelection | ExtendSelection | Reorder
+            | MoveUnmarked | MarkOne | FineStep | Unsnapped | PlayPreview | Pan | Zoom
+            | ContextMenu => KeyScope::Everywhere,
             ArmUnderPointer | SearchCatalogue | StoreyUp | StoreyDown | TurnClockwise
             | TurnCounter | Less | More | NextHandle | FrameSelection | Group | PlayDay => {
                 KeyScope::Area
@@ -250,6 +250,7 @@ impl EditorKey {
             TryIt => "play what the thing on the page does",
             Rename => "rename what is marked",
             New => "make a new one, of the list that is open",
+            AddPart => "add something to what the page is of",
             Duplicate => "duplicate what is marked",
             Delete => "delete what is marked",
             Confirm => "open, edit or place the selection",
@@ -324,6 +325,7 @@ impl EditorKey {
             TryIt => press(plain, Key::F8),
             Rename => press(plain, Key::F2),
             New => press(command, Key::N),
+            AddPart => press(command, Key::I),
             Duplicate => Binding::Press(vec![ui::keys::DUPLICATE]),
             Delete => Binding::Press(ui::keys::DELETE.to_vec()),
             Confirm => Binding::Press(vec![ui::keys::CONFIRM]),

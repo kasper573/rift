@@ -1,19 +1,20 @@
 //! What answers a search, in groups, the best of each first.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use engine::core::content::{ContentFile, SETTINGS_FILE, parent_of};
 use engine::core::work::OffFrame;
 use engine::systems::messages::Messages;
+use ui::find::{Nearness, Sought, SoughtWord, folded};
 use ui::glyph::phosphor;
 
 use super::commands::SearchCommand;
 use super::entries::{FileEntries, Held, HeldRow};
 use super::fields::{SearchedField, every_field};
 use super::index::{GameIndex, ShownName, ThingKind};
-use super::matching::{Found, Typed, find, folded, narrows};
 use crate::app::Editor;
 use crate::icons::{self, KindIcon};
 use crate::landing::PagePlace;
@@ -33,8 +34,6 @@ pub enum AnswerSort {
     Words,
     Rows,
     Commands,
-    /// The names nearest what was typed, where nothing answers it.
-    Nearest,
 }
 
 impl AnswerSort {
@@ -45,7 +44,6 @@ impl AnswerSort {
             AnswerSort::Words => "Words",
             AnswerSort::Rows => "Rows and steps",
             AnswerSort::Commands => "Commands",
-            AnswerSort::Nearest => "Nearest names",
         }
     }
 }
@@ -83,7 +81,26 @@ pub enum SearchLead {
 }
 
 /// How well something answers: the less, the better.
-type Rank<'r> = (u8, Cow<'r, str>);
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Rank<'r> {
+    /// Which of the answers of its sort it is among, whatever it is called.
+    among: u8,
+    near: Reverse<Nearness>,
+    /// The shorter of two names as near is the more of what was typed.
+    length: usize,
+    name: Cow<'r, str>,
+}
+
+impl<'r> Rank<'r> {
+    fn of(among: u8, near: Nearness, name: Cow<'r, str>) -> Rank<'r> {
+        Rank {
+            among,
+            near: Reverse(near),
+            length: name.chars().count(),
+            name,
+        }
+    }
+}
 
 /// The answers of a sort as they are ranked, each made only once it is asked for.
 struct Ranked<'r, T> {
@@ -109,6 +126,9 @@ impl<'r, T> Ranked<'r, T> {
         most: usize,
         answer: impl Fn(T) -> Option<SearchAnswer>,
     ) -> Option<SearchGroup> {
+        let best = self.found.iter().map(|(rank, ..)| rank.near.0).max()?;
+        self.found
+            .retain(|(rank, ..)| rank.near.0.compares_to(best));
         let count = self.found.len();
         let best_first = |(a, a_at, _): &(Rank, usize, T), (b, b_at, _): &(Rank, usize, T)| {
             (a, a_at).cmp(&(b, b_at))
@@ -161,9 +181,10 @@ impl SearchedGame {
         most: impl Fn(AnswerSort) -> usize,
         _: &OffFrame,
     ) -> Vec<SearchGroup> {
-        let Some(typed) = Typed::of(text) else {
+        let typed = Sought::of(text);
+        if typed.is_nothing() {
             return Vec::new();
-        };
+        }
         let folder = self.files.index();
         let index = self.index.as_deref();
         let names = index.map_or(Names::Loaded(self.loaded), Names::Read);
@@ -182,9 +203,6 @@ impl SearchedGame {
             groups.extend(asked.rows(index, most(AnswerSort::Rows)));
         }
         groups.extend(answering(self.commands, &typed, most(AnswerSort::Commands)));
-        if groups.is_empty() {
-            groups.extend(asked.nearest());
-        }
         groups
     }
 }
@@ -196,16 +214,13 @@ pub(super) fn called(answer: &SearchAnswer, text: &str) -> bool {
 
 fn answering(
     commands: Vec<(String, SearchCommand)>,
-    typed: &Typed,
+    typed: &Sought,
     most: usize,
 ) -> Option<SearchGroup> {
     let mut ranked = Ranked::new(AnswerSort::Commands);
     for (name, command) in commands {
-        let plain = folded(&name);
-        let starts = |word: &String| find(&plain, word) == Some(Found::Start);
-        if typed.words.iter().all(starts) {
-            let tier = u8::from(!plain.starts_with(&typed.whole)) + u8::from(plain != typed.whole);
-            ranked.push((tier, Cow::default()), (name, command));
+        if let Some(near) = typed.near(&name) {
+            ranked.push(Rank::of(0, near, Cow::default()), (name, command));
         }
     }
     ranked.group(most, |(name, command)| {
@@ -267,7 +282,7 @@ struct Asked<'a> {
     files: &'a ProjectFiles,
     folder: &'a FolderIndex,
     names: &'a Names<'a>,
-    typed: &'a Typed,
+    typed: &'a Sought,
     /// The things that may go by another name than the one they were read by.
     outrun: HashSet<&'a str>,
 }
@@ -301,36 +316,31 @@ impl Asked<'_> {
             let Some(named) = named.filter(|_| !self.outrun.contains(path)) else {
                 continue;
             };
-            if let Some(tier) = self.thing_tier(&named) {
-                let after = if media && tier > 0 { FILES_AFTER } else { 0 };
-                ranked.push((tier + after, order_of(&named)), path);
+            if let Some((of_kind, near)) = self.near(&named) {
+                let among = u8::from(of_kind) + 2 * u8::from(media);
+                ranked.push(Rank::of(among, near, order_of(&named)), path);
             }
         }
         ranked.group(most, |path| self.thing(path))
     }
 
-    /// How well the thing `named` tells of answers: by its name, or by its kind.
-    fn thing_tier(&self, named: &ShownName) -> Option<u8> {
-        let Typed { words, whole } = self.typed;
-        let name = &named.folded;
+    /// How near the thing `named` tells of is to what was typed, by its name and its kind, and
+    /// whether it is by its kind alone.
+    fn near(&self, named: &ShownName) -> Option<(bool, Nearness)> {
         let kind = named.kind.as_ref().map_or("", |kind| &kind.words);
-        let mut worst = 0;
-        for word in words {
-            let tier = match find(name, word) {
-                Some(Found::Start) => 0,
-                Some(Found::Inside) => 1,
-                None if narrows(kind, word) => continue,
+        let mut called = false;
+        let mut near = Vec::new();
+        for word in &self.typed.words {
+            match named.near(word) {
+                Some(by_name) => {
+                    called = true;
+                    near.push(by_name);
+                }
+                None if narrows(kind, word) => near.push(Nearness::WHOLE),
                 None => return None,
-            };
-            worst = worst.max(tier);
+            }
         }
-        let called = words.iter().any(|word| named.holds(word).is_some());
-        Some(match worst {
-            _ if name == whole => 1,
-            _ if name.starts_with(whole.as_str()) => 2,
-            _ if !called => 6,
-            tier => 3 + tier,
-        })
+        Some((!called, Nearness::all_of(&near)))
     }
 
     fn thing(&self, path: &str) -> Option<SearchAnswer> {
@@ -364,21 +374,19 @@ impl Asked<'_> {
     fn fields(&self, shapes: &'static SchemaShapes, most: usize) -> Option<SearchGroup> {
         let mut ranked = Ranked::new(AnswerSort::Fields);
         for (at, entry) in every_field(shapes).iter().enumerate() {
-            let mut own = None;
-            let answered = self.typed.words.iter().all(|word| {
-                let found = find(&entry.folded, word);
-                own = own.max(found);
-                found.is_some() || narrows(&entry.within_folded, word)
-            });
-            let Some(own) = own.filter(|_| answered) else {
+            let mut own = false;
+            let near: Option<Vec<Nearness>> = (self.typed.words.iter())
+                .map(|word| {
+                    let found = word.near(&entry.folded);
+                    own |= found.is_some();
+                    found.or(narrows(&entry.within_folded, word).then_some(Nearness::WHOLE))
+                })
+                .collect();
+            let Some(near) = near.filter(|_| own) else {
                 continue;
             };
-            let tier = if entry.folded == self.typed.whole {
-                0
-            } else {
-                1 + own as u8
-            };
-            ranked.push((tier, Cow::Owned(format!("{at:06}"))), entry);
+            let place = Cow::Owned(format!("{at:06}"));
+            ranked.push(Rank::of(0, Nearness::all_of(&near), place), entry);
         }
         ranked.group(most, |entry| {
             let table = entry.field.table;
@@ -411,21 +419,18 @@ impl Asked<'_> {
         for (file, entries) in self.standing(index) {
             let mut named = None;
             for text in &entries.texts {
-                let own: Vec<Option<Found>> = self
-                    .typed
-                    .words
-                    .iter()
-                    .map(|word| find(&text.folded, word))
-                    .collect();
+                let words = self.typed.words.iter();
+                let own: Vec<Option<Nearness>> =
+                    words.map(|word| word.near_in_text(&text.folded)).collect();
                 if own.iter().all(Option::is_none) {
                     continue;
                 }
                 let named = named.get_or_insert_with(|| self.named(index, entries));
                 let labels = [Some(&text.field), text.under.as_ref()];
-                let Some(worst) = self.worst(&own, named, &labels) else {
+                let Some(near) = self.near_with(&own, named, &labels) else {
                     continue;
                 };
-                let rank = (worst, order_of(named));
+                let rank = Rank::of(0, near, order_of(named));
                 ranked.push(rank, (file, entries, text));
             }
         }
@@ -442,14 +447,14 @@ impl Asked<'_> {
     }
 
     fn rows(&self, index: &GameIndex, most: usize) -> Option<SearchGroup> {
-        let called: Vec<HashMap<&str, (Found, bool)>> = self
+        let called: Vec<HashMap<&str, (Nearness, bool)>> = self
             .typed
             .words
             .iter()
             .map(|word| self.called(index, word))
             .collect();
         let mut ranked = Ranked::new(AnswerSort::Rows);
-        let mut own: Vec<Option<Found>> = Vec::new();
+        let mut own: Vec<Option<Nearness>> = Vec::new();
         for (file, entries) in self.standing(index) {
             let mut named = None;
             for row in entries.rows.iter().filter(|row| self.stands_by_name(row)) {
@@ -461,7 +466,7 @@ impl Asked<'_> {
                 }
                 let named = named.get_or_insert_with(|| self.named(index, entries));
                 let labels = [Some(&row.verb), row.under.as_ref()];
-                let Some(worst) = self.worst(&own, named, &labels) else {
+                let Some(near) = self.near_with(&own, named, &labels) else {
                     continue;
                 };
                 let exact = row.holds.iter().any(|held| match held {
@@ -470,15 +475,14 @@ impl Asked<'_> {
                     Held::Media(_) | Held::Number(_) => false,
                 });
                 let picture = |held: &Held| matches!(held, Held::Media(_) | Held::Number(_));
-                let tier = if exact { 0 } else { 1 + worst };
-                let tier = if row.holds.iter().all(picture) {
-                    tier + 8
+                let among = if row.holds.iter().all(picture) {
+                    4
                 } else if entries.scene {
-                    tier + 4
+                    2
                 } else {
-                    tier
+                    0
                 };
-                let rank = (tier, order_of(named));
+                let rank = Rank::of(among + u8::from(!exact), near, order_of(named));
                 ranked.push(rank, (file, entries, row));
             }
         }
@@ -514,48 +518,43 @@ impl Asked<'_> {
     }
 
     /// The things called by `word`, each with how, and whether it is called just what was typed.
-    fn called<'i>(&self, index: &'i GameIndex, word: &str) -> HashMap<&'i str, (Found, bool)> {
+    fn called<'i>(
+        &self,
+        index: &'i GameIndex,
+        word: &SoughtWord,
+    ) -> HashMap<&'i str, (Nearness, bool)> {
         index
             .names()
             .iter()
             .filter_map(|(path, named)| {
-                let found = named.holds(word)?;
+                let found = named.near(word)?;
                 Some((path.as_str(), (found, named.folded == self.typed.whole)))
             })
             .collect()
     }
 
-    /// How the worst found of the typed words stands, each in what answers or, where it isn't
-    /// `own`ed there, in what tells where it stands: none where a word is found in neither.
-    fn worst(
+    /// How near the typed words are, each in what answers or, where it isn't `own`ed there, in what
+    /// tells where it stands: none where a word is found in neither.
+    fn near_with(
         &self,
-        own: &[Option<Found>],
+        own: &[Option<Nearness>],
         named: &ShownName,
         labels: &[Option<&String>],
-    ) -> Option<u8> {
-        let mut worst = 0;
-        for (word, own) in self.typed.words.iter().zip(own) {
-            let tier = match own {
-                Some(Found::Start) => 0,
-                Some(Found::Inside) => 1,
-                None => {
-                    let labelled = labels
-                        .iter()
-                        .flatten()
-                        .any(|label| narrows(&folded(label), word));
-                    let of_kind = named.kind.as_ref();
-                    let stands = labelled
-                        || of_kind.is_some_and(|kind| narrows(&kind.words, word))
-                        || find(&named.folded, word).is_some();
-                    if !stands {
-                        return None;
-                    }
-                    2
-                }
-            };
-            worst = worst.max(tier);
-        }
-        Some(worst)
+    ) -> Option<Nearness> {
+        let words = self.typed.words.iter().zip(own);
+        let near: Option<Vec<Nearness>> = words
+            .map(|(word, own)| {
+                let of_kind = named.kind.as_ref().map(|kind| kind.words.as_str());
+                let labels = labels.iter().flatten().map(|label| folded(label));
+                let labelled = || {
+                    of_kind.is_some_and(|kind| narrows(kind, word))
+                        || labels.into_iter().any(|label| narrows(&label, word))
+                };
+                own.or_else(|| labelled().then_some(Nearness::WHOLE))
+                    .or_else(|| named.near(word))
+            })
+            .collect();
+        near.map(|near| Nearness::all_of(&near))
     }
 
     fn stands(
@@ -585,48 +584,31 @@ impl Asked<'_> {
             leads: SearchLead::At(place),
         }
     }
-
-    /// The things whose names are nearest what was typed, where a slip of the hand may have made
-    /// the difference.
-    fn nearest(&self) -> Option<SearchGroup> {
-        let typed = &self.typed.whole;
-        let slips = (typed.chars().count() / 3).clamp(1, 3);
-        let mut ranked = Ranked::new(AnswerSort::Nearest);
-        let mut names = HashSet::new();
-        let mut near: BTreeMap<(usize, String), &str> = BTreeMap::new();
-        let content = self.folder.content.values().flatten().map(String::as_str);
-        for path in content.chain(self.names.listed()) {
-            let name = folded(&self.names.of(path));
-            let far = std::iter::once(name.as_str())
-                .chain(name.split_whitespace())
-                .map(|part| strsim::osa_distance(part, typed))
-                .min();
-            if let Some(far) = far.filter(|far| *far <= slips) {
-                near.entry((far, name)).or_insert(path);
-            }
-        }
-        for ((far, name), path) in near {
-            if names.insert(name.clone()) && names.len() <= NEAREST {
-                ranked.push((far as u8, Cow::Owned(name)), path);
-            }
-        }
-        ranked.group(NEAREST, |path| self.thing(path))
-    }
 }
 
-/// How far the files things are made of stand after the things themselves.
-const FILES_AFTER: u8 = 10;
+/// The least that is typed of a word that narrows by what a thing is, such as its kind: less
+/// would be found in most of what there is.
+const NARROWS: usize = 3;
 
-/// How many of the names nearest what was typed are offered.
-const NEAREST: usize = 3;
+/// Whether `word` begins one of the words of `label`, which tells what a thing is rather than what
+/// it is called.
+fn narrows(label: &str, word: &SoughtWord) -> bool {
+    let word = word.word.as_str();
+    let mut words = label.split(|letter: char| !letter.is_alphanumeric());
+    word.chars().count() >= NARROWS && words.any(|one| one.starts_with(word))
+}
 
-fn best_of(row: &HeldRow, word: &str, called: &HashMap<&str, (Found, bool)>) -> Option<Found> {
+fn best_of(
+    row: &HeldRow,
+    word: &SoughtWord,
+    called: &HashMap<&str, (Nearness, bool)>,
+) -> Option<Nearness> {
     let found = row.holds.iter().filter_map(|held| match held {
         Held::Thing(path) | Held::Media(path) => called.get(path.as_str()).map(|(found, _)| *found),
-        Held::Named { folded, .. } => find(folded, word),
+        Held::Named { folded, .. } => word.near(folded),
         Held::Number(_) => None,
     });
-    found.min()
+    found.max()
 }
 
 /// What `row` does, in words: what it is, then what it names, its numbers last.

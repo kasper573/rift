@@ -510,7 +510,7 @@ fn whatever_writes_a_file_it_holds_what_it_states_as_the_game_writes_it() {
         stats.keys().cloned().collect::<Vec<_>>()
     };
     let before = turns(&page, &mut editor);
-    page.click_on(&mut editor, "Add");
+    page.click_on(&mut editor, "+ Add");
     page.type_text(&mut editor, "voice");
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
     assert!(page.file(&mut editor)["voice"].is_object());

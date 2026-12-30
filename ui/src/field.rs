@@ -95,12 +95,20 @@ pub const ADD_TO_ALL: &str = "Add to all";
 pub const TAKE_OFFERED: &str = "Take the starter's value";
 
 impl FieldRow<'_> {
-    pub fn show(self, ui: &mut Ui, control: impl FnOnce(&mut Ui)) -> FieldShown {
-        let (labels, aside) = match self.room {
-            FieldRoom::Page => (PAGE_LABELS, PAGE_ASIDE),
-            FieldRoom::Spread => (PAGE_LABELS, NARROW_ASIDE),
-            FieldRoom::Narrow | FieldRoom::Named => (NARROW_LABELS, NARROW_ASIDE),
-            FieldRoom::Node => (NODE_LABELS, NARROW_ASIDE),
+    pub fn show(mut self, ui: &mut Ui, control: impl FnOnce(&mut Ui)) -> FieldShown {
+        let labels = labels(ui, self.room);
+        let aside = match self.room {
+            FieldRoom::Page => {
+                let boxed = self.width.unwrap_or(LEAST_NAME).min(MOST_KEPT);
+                let left = ui.available_width() - labels - 2.0 * GAP - boxed;
+                if left < LEAST_ASIDE {
+                    self.room = FieldRoom::Spread;
+                    NARROW_ASIDE
+                } else {
+                    left.min(PAGE_ASIDE)
+                }
+            }
+            _ => NARROW_ASIDE,
         };
         let beside_label = ui.available_width() - labels - aside - 2.0 * GAP;
         let above = self.room == FieldRoom::Named && beside_label < LEAST_NAME;
@@ -226,13 +234,34 @@ impl FieldRow<'_> {
     }
 }
 
-/// What `add` draws under the box of the field just shown, in line with it.
-pub fn under_box<R>(ui: &mut Ui, room: FieldRoom, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let labels = match room {
+/// Has the boxes of the fields `add` draws begin on one line, however deep the parts they are in
+/// are set in.
+pub fn aligned<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let info = egui::UiStackInfo::default().with_tag(ALIGNED);
+    ui.scope_builder(UiBuilder::new().ui_stack_info(info), add)
+}
+
+const ALIGNED: &str = "the boxes of fields begin on one line";
+
+/// How wide the labels of fields stand here.
+pub fn labels(ui: &Ui, room: FieldRoom) -> f32 {
+    let whole = match room {
         FieldRoom::Page | FieldRoom::Spread => PAGE_LABELS,
         FieldRoom::Narrow | FieldRoom::Named => NARROW_LABELS,
-        FieldRoom::Node => NODE_LABELS,
+        FieldRoom::Node => return NODE_LABELS,
     };
+    let mut around = ui.stack().iter();
+    let around = around.find(|around| around.info.tags.contains(ALIGNED));
+    let set_in = around.map_or(0.0, |around| ui.max_rect().left() - around.max_rect.left());
+    (whole - set_in.max(0.0)).max(LEAST_LABELS)
+}
+
+/// The least a label has where its part is set in far.
+const LEAST_LABELS: f32 = 64.0;
+
+/// What `add` draws under the box of the field just shown, in line with it.
+pub fn under_box<R>(ui: &mut Ui, room: FieldRoom, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let labels = labels(ui, room);
     ui.horizontal_top(|ui| {
         ui.add_space(labels + GAP);
         ui.vertical(add).inner
@@ -622,9 +651,13 @@ fn back_to(ui: &mut Ui, words: &str, said: &str) -> Response {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-const PAGE_LABELS: f32 = 136.0;
+const PAGE_LABELS: f32 = 150.0;
 const PAGE_ASIDE: f32 = 176.0;
-const NARROW_LABELS: f32 = 104.0;
+/// The least words beside a box can be read in: with less, the box takes the room.
+const LEAST_ASIDE: f32 = 90.0;
+/// How much of its width a box keeps before words beside it do.
+const MOST_KEPT: f32 = 260.0;
+const NARROW_LABELS: f32 = 112.0;
 const NODE_LABELS: f32 = 72.0;
 const NARROW_ASIDE: f32 = 18.0;
 const LEAST_BOX: f32 = 80.0;

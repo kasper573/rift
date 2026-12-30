@@ -2,7 +2,7 @@
 //! order their fields stand in, a creature's numbers and what it leaves, how it fights, picked
 //! among the routines that fight, and how a command is typed.
 
-use engine::core::content::{ContentFile, FolderReader, locate, name_of};
+use engine::core::content::{ContentFile, FolderReader, name_of};
 use engine::core::script::{Ask, ChoiceReveal, RoutineDef, Takes, WrittenNode, written_nodes};
 use engine::core::work::OffFrame;
 use engine::systems::GameSettings;
@@ -16,7 +16,6 @@ use engine::systems::item::steps::Goods;
 use engine::systems::npc::absence::AbsenceSpan;
 use engine::systems::npc::{NPC_RUNNER, NpcDef};
 use engine::systems::quest::QuestDef;
-use engine::systems::stat::StatKind;
 use engine::{field, field_name, field_names};
 use serde_json::{Map, Value};
 use strum::VariantArray;
@@ -28,9 +27,7 @@ use ui::{controls, face, ink, list_row, words};
 use super::wiring::{self, Wiring};
 use super::{routines, row, shape_of};
 use crate::app::Editor;
-use crate::forms::{
-    self, FormAction, FormChange, FormCx, LaidFields, LentValue, OfferedField, PageTerms, Standing,
-};
+use crate::forms::{self, FormAction, FormChange, FormCx, LentValue, PageTerms, Standing};
 use crate::overview::GameState;
 use crate::project::{ContentEdit, Project};
 use crate::views::look;
@@ -38,20 +35,11 @@ use crate::{rows, schema};
 
 /// What the page of the thing `value` of the kind `table` knows of its fields besides what their
 /// types say: the order they stand in, and what stands among what can be added.
-pub(crate) fn terms_of(
-    project: &Project,
-    (table, key): (&str, &str),
-    value: &Value,
-    laid: Option<&LaidFields>,
-) -> PageTerms {
+pub(crate) fn terms_of(project: &Project, (table, key): (&str, &str)) -> PageTerms {
     match table {
-        NpcDef::TABLE => creature_terms(project, key, value, laid),
+        NpcDef::TABLE => creature_terms(project, key),
         QuestDef::TABLE => quest_terms(),
         FloorDef::TABLE => floor_terms(project, key),
-        TerminalCommandDef::TABLE => PageTerms {
-            first: field_names!(TerminalCommandDef, roles, inputs, requires, cooldown),
-            ..PageTerms::default()
-        },
         _ => PageTerms::default(),
     }
 }
@@ -514,7 +502,7 @@ pub(crate) fn taken_at(cx: &FormCx, path: &str) -> Option<Takes> {
     let reader = cx.project.reader();
     let stated = |takes: &Value| reader.from_json(takes).ok();
     let takes = cx.holds(&format!("{input}{takes}"), stated);
-    takes.unwrap_or(Some(Takes::NUMBER))
+    takes.unwrap_or(Some(Takes::FLOAT))
 }
 
 /// Whether `word` can stand at `path`: an input of a command takes only what a command line can
@@ -555,22 +543,13 @@ pub(crate) fn fits_now(cx: &FormCx, path: &str, word: &str) -> bool {
     cx.holds(&gesture, Value::is_null).unwrap_or(true)
 }
 
-/// A quest's fields in the order its page shows them, the words it hands in with tucked away
-/// while only the default says them. Players on it keep their counts by a goal's place.
+/// The words a quest is handed in with are tucked away while only the default says them. Players on
+/// it keep their counts by a goal's place.
 fn quest_terms() -> PageTerms {
     let mut terms = PageTerms {
-        first: field_names!(
-            QuestDef, art, blurb, goals, reward, category, gives, also_takes, pick_one, hand_over,
-            time_limit, reveal, when, requires, daily, drops, finish
-        ),
-        adds: field_names!(
-            QuestDef, gives, also_takes, hand_over, pick_one, when, requires, daily, time_limit,
-            drops, reveal, finish
-        ),
         tucked: field_names!(QuestDef, hand_over),
         ..PageTerms::default()
     };
-    terms.hidden.insert(field_name!(QuestDef, name));
     let by_place = "players on this quest keep their counts by place";
     terms
         .reordered
@@ -578,58 +557,15 @@ fn quest_terms() -> PageTerms {
     terms
 }
 
-/// A creature's fields in the order its page shows them. Its size is its look's until it states
-/// one; of its numbers the most health it has stands alone, the others under *Strength* once it
-/// states one or they are asked for; its experience stands with what it leaves; and what only
-/// the default says of it is tucked away.
-fn creature_terms(
-    project: &Project,
-    key: &str,
-    creature: &Value,
-    laid: Option<&LaidFields>,
-) -> PageTerms {
-    let (stats, drops) = (field_name!(NpcDef, stats), field_name!(NpcDef, drops));
+/// A creature's size is its look's until it states one, and what only the default says of it is
+/// tucked away.
+fn creature_terms(project: &Project, key: &str) -> PageTerms {
     let mut terms = PageTerms {
-        first: field_names!(
-            NpcDef,
-            look,
-            size,
-            stats,
-            skills,
-            while_active,
-            held,
-            drops,
-            voice,
-            away,
-            leash,
-            nameplate,
-            climbs
-        ),
-        drawn: vec![(stats, strength)],
-        heads: vec![(drops, experience)],
         tucked: field_names!(NpcDef, voice, leash, nameplate),
         ..PageTerms::default()
     };
-    terms
-        .hidden
-        .extend(field_names!(NpcDef, name, xp).iter().copied());
     if let Some(lent) = size_of_look(project, key) {
         terms.lent.insert(field_name!(NpcDef, size), lent);
-    }
-    let nothing_yet = Value::Array(Vec::new());
-    terms
-        .begins
-        .insert(field!(NpcDef, drops).to_owned(), nothing_yet);
-    let gives = creature.pointer(field!(NpcDef, xp)).and_then(Value::as_u64);
-    if gives.is_some_and(|experience| experience > 0) {
-        terms.stand.push(drops);
-    }
-    if !states_strength(laid, creature.get(stats)) {
-        terms.offered.push(OfferedField {
-            name: stats,
-            fresh: Value::Null,
-            with: Vec::new(),
-        });
     }
     terms
 }
@@ -647,73 +583,4 @@ fn size_of_look(project: &Project, key: &str) -> Option<LentValue> {
     let (size, from) = own.or_else(of_shared).unwrap_or(of_body);
     let value = project.reader().to_json(&size).ok()?;
     Some(LentValue { value, from })
-}
-
-/// Whether the creature whose numbers are `stats`, or what it is based on, states one of them
-/// besides the most health it has.
-fn states_strength(laid: Option<&LaidFields>, stats: Option<&Value>) -> bool {
-    let stated = stats.and_then(Value::as_object).into_iter().flatten();
-    let mut others = stated.filter(|(stat, _)| *stat != StatKind::MaxHealth.key());
-    others.any(|(stat, _)| {
-        let at = format!("{}/{}", field!(NpcDef, stats), locate::escape(stat));
-        laid.is_some_and(|laid| laid.is_own(&at) || laid.is_of_base(&at))
-    })
-}
-
-/// A creature's numbers: *Health*, the most it has, and under *Strength* the others and what it
-/// starts with, where they stand.
-fn strength(ui: &mut Ui, cx: &mut FormCx, creature: &mut Map<String, Value>) -> FormChange {
-    let (name, at) = (field_name!(NpcDef, stats), field!(NpcDef, stats));
-    let field = schema::property(cx.root, name);
-    let shape = schema::non_null(cx.root, field);
-    let most = StatKind::MaxHealth.key();
-    let starts_with = [StatKind::Health.key(), StatKind::Mana.key()];
-    let stats = schema::properties(shape).into_iter();
-    let stats: Vec<&str> = stats.map(|(stat, _)| stat.as_str()).collect();
-    let all_but = |shown: &[&str]| -> Vec<&str> {
-        let others = stats.iter().copied();
-        others.filter(|stat| !shown.contains(stat)).collect()
-    };
-    let mut alone = shape.clone();
-    let titled = alone.pointer_mut(&format!("/properties/{most}"));
-    if let Some(titled) = titled.and_then(Value::as_object_mut) {
-        titled.insert("title".to_owned(), "Health".into());
-    }
-    let mut held = creature.get(name).cloned().unwrap_or(Value::Null);
-    let stands = cx.is_brought(at) || states_strength(cx.laid.as_deref(), Some(&held));
-    let mut changed = forms::object_without(ui, cx, &alone, &mut held, at, &all_but(&[most]));
-    if stands {
-        forms::headed(ui, cx, &schema::label(name, field));
-        if let Some(about) = forms::explanation(cx.root, field) {
-            ui.label(face::small_faint(about));
-        }
-        let apart = [most, starts_with[0], starts_with[1]];
-        changed |= forms::object_without(ui, cx, shape, &mut held, at, &apart);
-        ui.label(face::secondary("Starts with"));
-        changed |= forms::object_without(ui, cx, shape, &mut held, at, &all_but(&starts_with));
-    }
-    if changed.is_some() {
-        creature.insert(name.to_owned(), held);
-    }
-    changed
-}
-
-/// The experience a creature gives, at the head of what it leaves.
-fn experience(ui: &mut Ui, cx: &mut FormCx, creature: &mut Map<String, Value>) -> FormChange {
-    let (name, at) = (field_name!(NpcDef, xp), field!(NpcDef, xp));
-    let shape = schema::property(cx.root, name);
-    let title = schema::label(name, shape);
-    let stands = forms::stands_at(cx, shape, creature.get(name), at);
-    let usual = || schema::usual(shape).cloned().unwrap_or(Value::Null);
-    let mut held = creature.get(name).cloned().unwrap_or_else(usual);
-    let said = held.as_f64().map(words::figure);
-    let shown = ui.horizontal(|ui| {
-        forms::label_column(ui, cx.room).label(face::secondary(title.as_str()));
-        forms::number_box(ui, cx, shape, &mut held, at)
-    });
-    forms::tell_shown(ui, cx, (&title, &stands, at), said, shown.response.rect);
-    if shown.inner.is_some() {
-        creature.insert(name.to_owned(), held);
-    }
-    shown.inner
 }

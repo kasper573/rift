@@ -670,7 +670,7 @@ impl EffectDef for Wander {
     crate::outputs!(Outcome::Next.name() => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let priority = Priority::checked(self.priority)?;
-        let leash = cx.opt_expr(self.leash.as_ref(), ValueType::Number)?;
+        let leash = cx.opt_expr(self.leash.as_ref(), ValueType::Float)?;
         Ok(Box::new(move |world, _, cx| {
             let leash = leash
                 .as_ref()
@@ -683,7 +683,7 @@ impl EffectDef for Wander {
     }
     fn look<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Option<EffectLook>, ScriptFault> {
         let priority = Priority::checked(self.priority)?;
-        let leash = cx.opt_expr(self.leash.as_ref(), ValueType::Number)?;
+        let leash = cx.opt_expr(self.leash.as_ref(), ValueType::Float)?;
         Ok(Some(Box::new(move |world, _, cx| {
             let leash = leash
                 .as_ref()
@@ -710,7 +710,7 @@ impl EffectDef for WalkTo {
     }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let priority = Priority::checked(self.priority)?;
-        let within = cx.expr(&self.within, ValueType::Number)?;
+        let within = cx.expr(&self.within, ValueType::Float)?;
         let to: Aimed<Destination> = match &self.to {
             WalkTarget::Place(place) => {
                 let at = place.stands();
@@ -764,7 +764,7 @@ impl EffectDef for Attack {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let priority = Priority::checked(self.priority)?;
         let target = cx.expr(&self.target, ValueType::Actor)?;
-        let within = cx.expr(&self.within, ValueType::Number)?;
+        let within = cx.expr(&self.within, ValueType::Float)?;
         Ok(Box::new(move |world, flow, cx| {
             let Some(npc) = cx.owner else {
                 return EffectStep::Output(Outcome::Lost.name());

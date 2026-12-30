@@ -8,6 +8,7 @@ use ui::egui::{Align, Layout, Ui};
 use ui::face;
 use ui::form;
 use ui::link;
+use ui::menu::SteadyPopup;
 use ui::theme;
 
 use crate::app::Editor;
@@ -47,7 +48,7 @@ pub(crate) fn used_by(editor: &mut Editor, opener: &egui::Response, path: &str) 
     egui::Popup::from_toggle_button_response(opener)
         .width(WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
+        .show_steady(|ui| {
             ui.set_width(WIDTH);
             places(editor, ui, path);
         });

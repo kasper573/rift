@@ -290,6 +290,7 @@ fn what_is_read_from_a_node_stays_while_that_is_unfinished() {
     assert_eq!(page.brought("heal"), from_near);
 
     let mut page = Page::of(&mut editor, "npc", "bram");
+    page.click_on(&mut editor, "Fit");
     page.pick_node(&mut editor, "heal");
     page.press(&mut editor, Key::Escape, Modifiers::NONE);
     page.press(&mut editor, Key::Slash, Modifiers::COMMAND);
@@ -311,7 +312,7 @@ fn a_page_comes_to_the_script_begun_on_it() {
         page.run(&mut editor, support::wheel_down(egui::pos2(700.0, 500.0)));
     }
     page.settle(&mut editor);
-    page.click_on(&mut editor, "Add");
+    page.click_on(&mut editor, "+ Add");
     page.type_text(&mut editor, "Script");
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
     let window = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1500.0, 700.0));
@@ -342,7 +343,7 @@ fn a_way_a_node_goes_on_by_is_wired_by_its_dot() {
     page.undo_to(&mut editor, &before);
 
     let unable = page.dot("take", "if_unable");
-    let nothing = page.thing.scripts[0].rect.right_bottom() - egui::vec2(40.0, 40.0);
+    let nothing = page.thing.scripts[0].rect.left_bottom() + egui::vec2(60.0, -60.0);
     page.drag(&mut editor, unable, nothing, Modifiers::NONE);
     page.pick(&mut editor, "Call out");
     assert_eq!(
@@ -375,7 +376,7 @@ fn what_a_step_was_unable_for_is_asked_by_a_condition_on_its_reason() {
     let reason = page.value_dot("take", "reason");
     assert!(reason.y > page.dot("take", "if_unable").y);
     let unable = page.dot("take", "if_unable");
-    let nothing = page.thing.scripts[0].rect.right_bottom() - egui::vec2(40.0, 40.0);
+    let nothing = page.thing.scripts[0].rect.left_bottom() + egui::vec2(60.0, -60.0);
     page.drag(&mut editor, unable, nothing, Modifiers::NONE);
     page.pick(&mut editor, "If");
     let holds = "/script/nodes/if/if/holds";
@@ -487,7 +488,7 @@ fn a_node_goes_between_two_and_its_neighbours_join_when_it_is_removed() {
     page.click(&mut editor, wire);
     page.press(&mut editor, Key::Delete, Modifiers::NONE);
     assert_eq!(page.leads(&mut editor, "take"), Value::Null);
-    let nothing = page.thing.scripts[0].rect.right_bottom() - egui::vec2(40.0, 40.0);
+    let nothing = page.thing.scripts[0].rect.left_bottom() + egui::vec2(60.0, -60.0);
     page.click(&mut editor, nothing);
     page.click_on(&mut editor, "Fit");
     let grip = node(&page.thing, "wait").grip.center();
@@ -662,7 +663,7 @@ fn an_input_called_something_else_is_read_and_filled_in_by_its_new_name() {
     part["nodes"]["heal"]["reads"] =
         json!({ "size": { "when_run": "size" }, "whom": { "when_run": "whom" } });
     let mends = json!({
-        "asks": { "size": {}, "whom": { "takes": "player_here" } },
+        "asks": { "size": {}, "whom": { "takes": "player_in_area" } },
         "script": part,
     });
     let runs = json!([{ "run": {
@@ -674,7 +675,7 @@ fn an_input_called_something_else_is_read_and_filled_in_by_its_new_name() {
         "sent": { "when_sent": {}, "to": { "next": "wait" } },
         "wait": { "wait": { "seconds": told("pause") }, "reads": { "pause": { "sent": "secs" } } },
     }));
-    let secs = json!({ "name": "secs", "takes": "number" });
+    let secs = json!({ "name": "secs", "takes": "float" });
     let game = support::game()
         .routine("mends", mends)
         .npc(
@@ -690,7 +691,6 @@ fn an_input_called_something_else_is_read_and_filled_in_by_its_new_name() {
     let mut editor = support::open(game, &scratch);
 
     let mut page = Page::of(&mut editor, "command", "rest");
-    page.click_on(&mut editor, "Input 1");
     page.type_in(&mut editor, "/inputs/0/name", "time");
     assert_eq!(support::refused(&mut editor), None);
     let command = page.file(&mut editor);
@@ -974,7 +974,7 @@ fn a_script_goes_with_its_cross_and_has_the_window_while_asked() {
     page.click_on(&mut editor, "Whole window");
     let whole = &page.thing.scripts[0];
     assert!(
-        whole.whole && whole.rect.width() > 1000.0,
+        whole.whole && whole.rect.width() > 800.0,
         "{:?}",
         whole.rect
     );
@@ -1209,7 +1209,7 @@ fn a_field_of_a_node_says_what_it_comes_to_left_out_and_lists_what_can_be_typed_
     page.run(&mut editor, vec![egui::Event::Text("rand".to_owned())]);
     page.run(&mut editor, Vec::new());
     let field = page.formula(amount).expect("how much it takes");
-    let offer = page.drawn.at("random(a: int, b: int): int");
+    let offer = page.drawn.at("random(a: integer, b: integer): integer");
     let under = offer - field.left_bottom();
     assert!(
         (0.0..200.0).contains(&under.x) && (0.0..40.0).contains(&under.y),

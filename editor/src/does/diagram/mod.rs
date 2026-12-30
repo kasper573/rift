@@ -92,11 +92,9 @@ pub(super) fn show(
         cx.state.scripts.remove(&folds);
         return FormChange::default();
     }
-    let top = ui.cursor().min;
-    let removed = sheet::section_with(ui, "Script", |ui| {
+    let removed = sheet::part_with(ui, "Script", |ui| {
         controls::remove(ui, "Remove the script").clicked()
     });
-    cx.heading("Script", top);
     if removed {
         cx.state.scripts.remove(&folds);
         cx.take_off_page(&at);
@@ -125,7 +123,7 @@ pub(super) fn show_whole(
     path: &str,
 ) -> FormChange {
     let folds = cx.folds_at(&format!("{path}{SCRIPT}"));
-    sheet::section(ui, "Script");
+    sheet::part(ui, "Script");
     let mut view = cx.state.scripts.remove(&folds).unwrap_or_default();
     let of = (shape, value, path);
     let foot = controls::HINT_LINE_HEIGHT + ui.spacing().item_spacing.y;

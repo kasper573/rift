@@ -3,6 +3,7 @@
 
 mod bars;
 pub(crate) mod built;
+pub mod categories;
 mod grounds;
 pub(crate) mod head;
 pub mod preview;
@@ -14,6 +15,7 @@ mod styles;
 pub mod tune;
 pub mod usages;
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use engine::core::audio::playback::SfxDef;
@@ -48,7 +50,9 @@ use crate::app::{Editor, PlacePick};
 use crate::does::follow_input;
 use crate::does::run::PlayerPlace;
 use crate::findings;
-use crate::forms::{self, FormAction, FormChange, FormCx, LaidFields, MadeLast, PageTerms};
+use crate::forms::{
+    self, AbsentPart, FormAction, FormChange, FormCx, FormState, LaidFields, MadeLast, PageTerms,
+};
 use crate::play;
 use crate::project::{ContentEdit, Project};
 use crate::rows::new_thing_into;
@@ -102,7 +106,7 @@ pub(crate) fn page_after(
 ) {
     if editor.whole_script().is_some() {
         panel::whole_column(ui, |ui| {
-            padded(ui, |ui| row_form(editor, ui, table, key));
+            padded(ui, |ui| row_form(editor, ui, (table, key), 0..usize::MAX));
         });
         return;
     }
@@ -137,7 +141,7 @@ fn show_row_after(
         return;
     }
     if editor.whole_script().is_some() {
-        row_form(editor, ui, table, key);
+        row_form(editor, ui, (table, key), 0..usize::MAX);
         return;
     }
     head::show(editor, ui, table, key);
@@ -186,22 +190,66 @@ fn show_fields_after(
     if table == BodyDef::TABLE {
         import_sheet::show(editor, ui, key);
     }
-    with_legend(editor, ui, (key, &name), |editor, ui| {
-        first(editor, ui);
-        match table {
-            BodyDef::TABLE => page::show(editor, ui, key),
-            NpcDef::TABLE if registry().default_of(key).is_none() => {
-                if let Some(look) = look::on_page::<NpcDef>(editor, ui, key) {
-                    write_look(editor, key, &look);
-                }
+    with_legend(
+        editor,
+        ui,
+        (key, &name),
+        |editor, ui| {
+            first(editor, ui);
+            let mut from = 0;
+            for (place, category, draws) in drawn_by_views(editor, table, key) {
+                row_form(editor, ui, (table, key), from..place);
+                FormState::in_category(editor, ui, category, |editor, ui| draws(editor, ui, key));
+                from = place + 1;
             }
-            _ => {}
-        }
-        row_form(editor, ui, table, key);
-        if table == QuestDef::TABLE {
-            quest_line::show(editor, ui, key);
-        }
-    });
+            row_form(editor, ui, (table, key), from..usize::MAX);
+            if table == QuestDef::TABLE {
+                quest_line::show(editor, ui, key);
+            }
+        },
+        |editor, ui, button, lacks| {
+            edit_row(editor, ui, (table, key, usize::MAX), |ui, cx, value, _| {
+                forms::adder(ui, cx, button, &lacks, (value, ""))
+            });
+        },
+    );
+}
+
+/// Draws a part of the page of the thing at a path.
+pub(crate) type DrawsPart = fn(&mut Editor, &mut Ui, &str);
+
+/// The fields of the thing at `key` a view draws within its page, each by its place among them all
+/// and the category it stands in, in the order of the page.
+fn drawn_by_views(
+    editor: &mut Editor,
+    table: &str,
+    key: &str,
+) -> Vec<(usize, &'static str, DrawsPart)> {
+    if registry().default_of(key).is_some() {
+        return Vec::new();
+    }
+    let parts: Vec<(&str, DrawsPart)> = match table {
+        BodyDef::TABLE => page::parts(editor, key),
+        NpcDef::TABLE => vec![(field_name!(NpcDef, look), |editor, ui, key| {
+            if let Some(look) = look::on_page::<NpcDef>(editor, ui, key) {
+                write_look(editor, key, &look);
+            }
+        })],
+        _ => Vec::new(),
+    };
+    let terms = PageTerms {
+        categories: categories::of(table),
+        ..PageTerms::default()
+    };
+    let mut parts: Vec<_> = parts
+        .into_iter()
+        .filter_map(|(field, draws)| {
+            let (category, place) = terms.category(field)?;
+            Some((place, category.title, draws))
+        })
+        .collect();
+    parts.sort_by_key(|(place, ..)| *place);
+    parts
 }
 
 /// The fields a thing that isn't made yet will have at `key`, `laid` as `value`: none can be
@@ -242,12 +290,14 @@ pub(crate) fn show_unmade(
 /// The fields of the page of the thing at `key`, which scroll across the whole view, with the legend
 /// of them floating at its top right wherever the view is wide enough for both, those above the
 /// first heading under its `name`. The legend never stands on a field: it gives way to fields that
-/// take its room.
+/// take its room. What the page can be given more stands beside the legend, or in its place, and
+/// `adds` what is picked of that.
 fn with_legend(
     editor: &mut Editor,
     ui: &mut Ui,
     (key, name): (&str, &str),
     fields: impl FnOnce(&mut Editor, &mut Ui),
+    adds: impl FnOnce(&mut Editor, &mut Ui, &egui::Response, Vec<AbsentPart>),
 ) {
     let id = ui.id().with(("page", key));
     let room = ui.available_rect_before_wrap();
@@ -273,7 +323,6 @@ fn with_legend(
     if let Some(goal) = goal {
         area = area.vertical_scroll_offset(goal);
     }
-    editor.form.headings.clear();
     editor.form.begin_pass();
     let mut page = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(view));
     let scrolled = area.show(&mut page, |ui| {
@@ -307,8 +356,15 @@ fn with_legend(
         headings,
     };
     ui.data_mut(|data| data.insert_temp(id, length));
-    if beside {
-        legend_of(&mut page, id, clear);
+    let legend = beside && legend_of(&mut page, id, clear);
+    let lacks = std::mem::take(&mut editor.form.page_adds);
+    let right = if legend { aside } else { clear.width() };
+    let corner = egui::pos2(clear.left() + right, clear.top());
+    if let Some((mut there, button)) = forms::corner_button(&mut page, corner, &lacks, "") {
+        adds(editor, &mut there, &button, lacks);
+    }
+    if let Some(refused) = editor.form.refused_undrawn() {
+        editor.warn(refused);
     }
 }
 
@@ -398,12 +454,13 @@ fn flash_heading(ui: &Ui, id: egui::Id, top: f32, headings: &[(String, f32)]) {
     ui.ctx().request_repaint();
 }
 
-fn legend_of(ui: &mut Ui, id: egui::Id, view: Rect) {
+/// Draws the legend of the page `id`, where it has more than its window shows: whether it did.
+fn legend_of(ui: &mut Ui, id: egui::Id, view: Rect) -> bool {
     let Some(known) = ui.data(|data| data.get_temp::<PageLength>(id)) else {
-        return;
+        return false;
     };
     if known.headings.is_empty() || !known.scrolls() {
-        return;
+        return false;
     }
     let headings = known.headings.iter().enumerate();
     let entries: Vec<LegendEntry> = headings
@@ -435,21 +492,70 @@ fn legend_of(ui: &mut Ui, id: egui::Id, view: Rect) {
         ui.data_mut(|data| data.insert_temp(id.with("goal"), goal));
         ui.ctx().request_repaint();
     }
+    true
 }
 
-fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+/// Draws the fields of the thing at `key` whose places among them all are `stretch`, or its script
+/// alone where that has all the room there is.
+fn row_form(editor: &mut Editor, ui: &mut Ui, (table, key): (&str, &str), stretch: Range<usize>) {
+    let whole = editor.whole_script();
+    let mut typed: Option<TypedWrite> = None;
+    let ends = stretch.end == usize::MAX;
+    let part = stretch.start;
+    edit_row(editor, ui, (table, key, part), |ui, cx, value, views| {
+        if let Some(thing) = &whole {
+            return crate::does::show_whole(ui, cx, cx.root, value, thing);
+        }
+        if stretch.start == 0 {
+            forms::error_line(ui, cx, "");
+            crate::does::under_name(ui, cx);
+        }
+        let hidden = drawn_apart(cx.project, table, key);
+        cx.stretch = Some(stretch);
+        let (changed, lacks) = cx.lacking(|cx| {
+            let mut changed = forms::object_without(ui, cx, cx.root, value, "", &hidden);
+            if ends {
+                changed |= apart(ui, cx, (table, key), views, value, &mut typed);
+            }
+            changed
+        });
+        cx.state.page_adds.extend(lacks);
+        let categories = categories::of(table);
+        cx.state.page_adds.sort_by_key(|part| {
+            categories
+                .iter()
+                .position(|one| Some(one.title) == part.category)
+        });
+        changed
+    });
+    if let Some(write) = typed {
+        write(editor);
+    }
+    if whole.is_none() && ends {
+        if table == MemoryListDef::TABLE {
+            memories::of_list(editor, ui, key);
+        }
+        crate::does::run::player(editor, ui, table, key, PlayerPlace::EndOfPage);
+    }
+}
+
+/// Works on the thing at `key` with `edit` in the form of its page, or the `part` of it that begins
+/// at that field, writes what that changes and does what it asks for.
+fn edit_row(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    (table, key, part): (&str, &str, usize),
+    edit: impl FnOnce(&mut Ui, &mut FormCx, &mut Value, &mut EditorViews) -> FormChange,
+) {
     let Some(mut value) = editor.fields_json(key) else {
         return;
     };
-    let whole = editor.whole_script();
     let shapes = editor.shapes;
     let root = shapes.shape_of(table);
     let mut actions = Vec::new();
-    let mut changed = FormChange::default();
-    let mut typed: Option<TypedWrite> = None;
     let played_as = play::current_character(editor);
     let settles;
-    {
+    let changed = {
         let Editor {
             project,
             form,
@@ -467,66 +573,25 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             terms_of(project, (table, key), &value, laid.as_deref())
         });
         settles = cx.terms.settles;
-        ui.push_id(("row", table, key), |ui| {
-            if let Some(thing) = &whole {
-                changed |= crate::does::show_whole(ui, &mut cx, root, &mut value, thing);
-                return;
-            }
-            forms::error_line(ui, &mut cx, "");
-            crate::does::under_name(ui, &cx);
-            let hidden = drawn_apart(project, table, key);
-            let absent = forms::fields(ui, &mut cx, root, &mut value, "", &hidden, &mut changed);
-            changed |= apart(ui, &mut cx, (table, key), views, &mut value, &mut typed);
-            if absent.is_empty() {
-                return;
-            }
-            ui.add_space(6.0);
-            let button = controls::marked(ui, Mark::Plus, "Add");
-            shown::thing(ui.ctx(), |thing| {
-                thing.add = Some(button.rect).filter(|rect| ui.clip_rect().intersects(*rect));
-            });
-            forms::add_refused(ui, &mut cx, &button, "");
-            let mut picked = None;
-            egui::Popup::from_toggle_button_response(&button)
-                .id(ui.id().with("add"))
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .width(forms::ADDS_WIDTH)
-                .show(|ui| picked = forms::adds(ui, &absent));
-            changed |= forms::add_part(ui, &mut cx, &button, &absent, picked, &mut value);
-        });
-    }
+        ui.push_id(("row", table, key, part), |ui| {
+            edit(ui, &mut cx, &mut value, views)
+        })
+        .inner
+    };
     for said in std::mem::take(&mut editor.form.status) {
         let name = editor.name_of(key);
         editor.warn(format!("{name} › {said}"));
     }
-    if let Some(refused) = editor.form.refused_undrawn() {
-        editor.warn(refused);
-    }
-    if changed.is_some()
-        && let (Some(settles), Some(project)) = (settles, &editor.project)
-    {
-        settles(project, &mut value);
-    }
-    if let Some(write) = typed {
-        write(editor);
-    } else if changed.is_some() {
+    if changed.is_some() {
+        if let (Some(settles), Some(project)) = (settles, &editor.project) {
+            settles(project, &mut value);
+        }
         let label = changed.label(&editor.name_of(key)).unwrap_or_default();
-        write_changed(
-            editor,
-            (table, key),
-            ContentEdit::new(label),
-            &changed,
-            value,
-        );
+        let edit = ContentEdit::new(label);
+        write_changed(editor, (table, key), edit, &changed, value);
     }
     for action in actions {
         act(editor, action, table, key);
-    }
-    if whole.is_none() {
-        if table == MemoryListDef::TABLE {
-            memories::of_list(editor, ui, key);
-        }
-        crate::does::run::player(editor, ui, table, key, PlayerPlace::EndOfPage);
     }
 }
 
@@ -552,6 +617,18 @@ fn terms_of(
     value: &Value,
     laid: Option<&LaidFields>,
 ) -> PageTerms {
+    PageTerms {
+        categories: categories::of(table),
+        ..known_of(project, (table, key), value, laid)
+    }
+}
+
+fn known_of(
+    project: &Project,
+    (table, key): (&str, &str),
+    value: &Value,
+    laid: Option<&LaidFields>,
+) -> PageTerms {
     match table {
         // What every thing of a kind starts from is no thing of it: nothing is ruled out there.
         _ if registry().default_of(key).is_some() => PageTerms::default(),
@@ -567,7 +644,7 @@ fn terms_of(
         }
         BuildingDef::TABLE => built::terms_of(project, key),
         _ => world::terms_of(project, table, value, laid)
-            .unwrap_or_else(|| crate::does::terms_of(project, (table, key), value, laid)),
+            .unwrap_or_else(|| crate::does::terms_of(project, (table, key))),
     }
 }
 
@@ -725,7 +802,16 @@ fn apart(
     }
     match table {
         SfxDef::TABLE => {
-            let (changed, asked) = sound::fields(ui, cx, key, &mut views.sound, value);
+            let mut drawn = (FormChange::default(), None);
+            cx.in_category(
+                ui,
+                categories::of(table).last().copied(),
+                false,
+                |ui, cx| {
+                    drawn = sound::fields(ui, cx, key, &mut views.sound, value);
+                },
+            );
+            let (changed, asked) = drawn;
             let name = forms::name_of_thing(cx.project, key);
             let key = key.to_owned();
             if let Some(asked) = asked {
@@ -743,7 +829,18 @@ fn apart(
             let view = views.vfx.pages.entry(key.to_owned()).or_default();
             vfx::page::effect_fields(ui, cx, value, view)
         }
-        VfxShaderDef::TABLE => vfx::shader_params(ui, cx, value),
+        VfxShaderDef::TABLE => {
+            let mut changed = FormChange::default();
+            cx.in_category(
+                ui,
+                categories::of(table).last().copied(),
+                false,
+                |ui, cx| {
+                    changed = vfx::shader_params(ui, cx, value);
+                },
+            );
+            changed
+        }
         _ => FormChange::default(),
     }
 }

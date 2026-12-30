@@ -245,13 +245,12 @@ pub(super) fn sound_card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
 /// one.
 pub(super) fn whens(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let held = area_told::told(editor, bundle).and_then(|told| told.whole.clone());
-    if let Some((node, place)) = held {
+    if let Some((node, mut place)) = held {
         let path = file_pointer(bundle, &node);
-        let mut module = AreaModule::Place(place);
         let changed = module_form(editor, bundle, &node, |cx| {
-            inspect::what_it_does(ui, cx, &mut module, &path)
+            inspect::what_it_does(ui, cx, &mut place, &path)
         });
-        if let (Some(true), AreaModule::Place(place)) = (changed, module) {
+        if changed == Some(true) {
             write_place(editor, bundle, &node, place, "Edit what happens in");
         }
         return;

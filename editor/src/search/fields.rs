@@ -9,8 +9,8 @@ use engine::core::content::{
 };
 use engine::systems::messages::Messages;
 use serde_json::Value;
+use ui::find::folded;
 
-use super::matching::folded;
 use crate::app::Editor;
 use crate::does;
 use crate::landing::PagePlace;
@@ -51,7 +51,7 @@ pub(super) fn every_field(shapes: &'static SchemaShapes) -> &'static [FieldEntry
             root: &shapes.settings,
             table: None,
             within: vec![
-                EditorSection::Game.title().to_owned(),
+                EditorSection::System.title().to_owned(),
                 "Settings".to_owned(),
             ],
         };

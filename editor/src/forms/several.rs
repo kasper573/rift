@@ -15,7 +15,7 @@ use ui::{controls, list_row, menu, words};
 
 use super::lists::{fresh_once_asked, noun_at, sentence};
 use super::standing::{FieldOf, LaidFields, Standing, beneath_of, stands, worded};
-use super::{FormChange, FormCx, Holding, heading, report};
+use super::{FormChange, FormCx, Holding, report};
 use crate::does::AmountUnit;
 use crate::project::Project;
 use crate::relative::number_typed;
@@ -633,7 +633,7 @@ impl FormCx<'_> {
                 without_number += 1;
                 continue;
             };
-            let wanted = if whole { "a whole number" } else { "a number" };
+            let wanted = if whole { "an integer" } else { "a float" };
             let number = number_typed(typed, Some(before), whole)
                 .ok_or_else(|| format!("must be {wanted}"))?;
             if let Some(reason) = bounds.refuse(number) {
@@ -756,9 +756,7 @@ pub(super) fn shared_rows(
             ui,
             |_| {},
             |ui| {
-                cx.within += 1;
-                changed |= body(ui, cx, row, &at);
-                cx.within -= 1;
+                cx.in_part(&title, |cx| changed |= body(ui, cx, row, &at));
             },
         );
         ui.add_space(4.0);
@@ -909,7 +907,6 @@ pub(super) fn differing(
                 }
             });
     });
-    heading(cx, &title, shown.rect);
     report(ui, cx, (&title, stands, path), Some(said), &shown);
     match (replaced, shown.beside.act) {
         (Some(list), _) => {

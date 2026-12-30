@@ -1,12 +1,14 @@
 //! The forms every value of the game is edited in, drawn from the schema of its type: each field on
 //! a row of its own with where its value comes from, and each part and list on a card.
 
+mod adds;
 mod cells;
 mod choices;
 mod counted;
 mod followed;
 pub(crate) mod lists;
 mod numbered;
+mod parameters;
 mod several;
 mod stacks;
 mod standing;
@@ -17,12 +19,11 @@ mod values;
 
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
-use std::ops::BitOrAssign;
+use std::ops::{BitOrAssign, Range};
 use std::sync::Arc;
 
 use engine::core::content::{
-    AssetKind, Content, ContentFile, LoadReport, SchemaMark, default_file, fields_file, locate,
-    table_of,
+    AssetKind, Content, ContentFile, LoadReport, SchemaMark, fields_file, locate,
 };
 use engine::core::math::Pos;
 use engine::core::script::ComesTo;
@@ -38,10 +39,12 @@ use ui::egui::{self, Id, LayerId, Ui};
 use ui::field::{self, Beside, FieldAct, FieldRoom, FieldRow, FieldShown};
 use ui::fold::FoldCard;
 use ui::link::{self, LinkPress};
-use ui::{controls, face, form, input, menu, panel, sheet, theme};
+use ui::{controls, face, form, sheet};
 
+pub(crate) use self::adds::{
+    AbsentPart, EntryAdder, PageAdds, add_refused, adder, corner_button, offer,
+};
 use self::followed::FollowedRows;
-use self::lists::AskedFirst;
 pub(crate) use self::lists::{
     EntryAt, EntryPart, IN_LINE_GAP, OwnEntries, OwnLook, REMOVES, entry_of, sentence_in,
 };
@@ -54,7 +57,9 @@ pub(crate) use self::standing::{
     thing_called, worded, worded_in,
 };
 pub(crate) use self::starts::StartsFrom;
-pub(crate) use self::terms::{EntryTerms, Floated, LentValue, OfferedField, PageTerms};
+pub(crate) use self::terms::{
+    EntryTerms, Floated, LentValue, OfferedField, PageCategory, PageTerms,
+};
 pub use self::values::metres;
 pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
@@ -64,7 +69,7 @@ use crate::doc::{path_of, pointer_of};
 use crate::does::field::ValueInHand;
 use crate::does::{BoostAmount, PageScript, ScriptView};
 use crate::landing::{self, ComesInSight, PageLanding, PagePlace};
-use crate::picker::{self, LastUsed};
+use crate::picker::LastUsed;
 use crate::pools::MadeBeside;
 use crate::project::{FileBytes, NodesSince, Project, ProjectFiles, file_pointer};
 use crate::rules::ListHome;
@@ -106,8 +111,19 @@ pub struct FormCx<'a> {
     pub(crate) in_a_cell: bool,
     /// How many parts and lists the field being drawn stands within.
     within: usize,
-    /// Whether what is drawn stands on a card.
-    on_card: bool,
+    /// What the fields drawn lack, for whoever draws them to offer: none where each part offers
+    /// what it lacks itself.
+    pub(crate) adds: Option<PageAdds>,
+    /// The category of the page being drawn.
+    category: Option<&'static str>,
+    /// Whether the part drawn next is what its category is of, whose heading is its title.
+    heads: bool,
+    /// Which fields of the page are drawn, by their places, where a view draws others itself.
+    pub(crate) stretch: Option<Range<usize>>,
+    /// Where what the form's terms are of stands.
+    pub(crate) sorts_at: String,
+    /// The top right of what the form is drawn on, for the button that adds to it.
+    pub(crate) corner: Option<egui::Pos2>,
     /// Whether the fields being drawn are those of a node of a script.
     pub(crate) in_node: bool,
     /// Whether what is drawn is a condition of the sky.
@@ -307,9 +323,38 @@ impl<'a> FormCx<'a> {
         made
     }
 
-    /// Tells the page's legend of a heading a view draws itself, at `top` of the page.
-    pub(crate) fn heading(&mut self, title: &str, top: egui::Pos2) {
-        heading(self, title, egui::Rect::from_min_size(top, HEADING));
+    /// Where what the form's terms are of stands.
+    fn sorts_at(&self) -> &str {
+        &self.sorts_at
+    }
+
+    /// Draws with `add` what stands in `category`, under its heading where none of it was drawn
+    /// before: the part drawn draws that itself where it `heads` the category.
+    pub(crate) fn in_category(
+        &mut self,
+        ui: &mut Ui,
+        category: Option<PageCategory>,
+        heads: bool,
+        add: impl FnOnce(&mut Ui, &mut FormCx),
+    ) {
+        let Some(category) = category else {
+            add(ui, self);
+            return;
+        };
+        self.heads = heads;
+        self.enters(ui, category.title, heads);
+        field::aligned(ui, |ui| set_in(ui, |ui| add(ui, self)));
+        self.heads = false;
+    }
+
+    /// Begins the category called `title`, unless it was begun already.
+    fn enters(&mut self, ui: &mut Ui, title: &'static str, heads: bool) {
+        let around = self.category.replace(title);
+        if self.is_page && self.within == 0 {
+            self.state.enters(ui, title, heads);
+        } else if around != Some(title) {
+            begins(ui, title, heads);
+        }
     }
 
     /// The place within what the row's file holds at `path` that the page was opened at.
@@ -378,7 +423,12 @@ impl<'a> FormCx<'a> {
             terms: Arc::default(),
             in_a_cell: false,
             within: 0,
-            on_card: false,
+            adds: None,
+            category: None,
+            heads: false,
+            stretch: None,
+            sorts_at: String::new(),
+            corner: None,
             in_node: false,
             in_hand: None,
             of_the_sky: false,
@@ -624,8 +674,12 @@ pub struct FormState {
     pub renders: thumbs::Renders,
     /// The effect played beside the box that picks it.
     pub(crate) played: PlayedBeside,
-    /// The headings and cards of the page drawn last, in their order.
+    /// The headings of the page drawn last, in their order.
     pub headings: Vec<PageHeading>,
+    /// The category of the page drawn last, so far.
+    category: Option<&'static str>,
+    /// What the fields of the page drawn so far lack.
+    pub(crate) page_adds: Vec<AbsentPart>,
     /// The place the page in front was opened at, which its forms bring in sight and mark.
     pub landing: PageLanding,
     /// The ground last looked for, until the form that asked takes it.
@@ -783,6 +837,8 @@ struct AddRefused {
     /// The pointer of the object or the list it was to be added to.
     adder: String,
     reason: String,
+    /// Whether it was refused before the page was last drawn, whose adder then told it.
+    stood: bool,
     sight: ComesInSight,
 }
 
@@ -822,9 +878,36 @@ impl FormState {
         self.adding = Some((changed.to_owned(), adder.to_owned()));
     }
 
+    /// Begins the category of the page called `title`, unless it was begun already.
+    fn enters(&mut self, ui: &mut Ui, title: &'static str, heads: bool) {
+        if self.category.replace(title) == Some(title) {
+            return;
+        }
+        let rect = begins(ui, title, heads);
+        let title = title.to_owned();
+        self.headings.push(PageHeading { title, rect });
+    }
+
+    /// Draws with `add` what a view has of the category of the page called `title`.
+    pub(crate) fn in_category(
+        editor: &mut Editor,
+        ui: &mut Ui,
+        title: &'static str,
+        add: impl FnOnce(&mut Editor, &mut Ui),
+    ) {
+        editor.form.enters(ui, title, false);
+        field::aligned(ui, |ui| set_in(ui, |ui| add(editor, ui)));
+    }
+
     /// Forgets what a box was left with in the pass before: it was of the change made then.
     pub(crate) fn begin_pass(&mut self) {
         self.committed = None;
+        self.headings.clear();
+        self.category = None;
+        self.page_adds.clear();
+        if let Some(refused) = &mut self.add_refused {
+            refused.stood = true;
+        }
     }
 
     /// What was typed for the change at `changed`, where it was typed in a box; no change is in
@@ -849,6 +932,7 @@ impl FormState {
             label,
             adder: pointer.to_owned(),
             reason,
+            stood: false,
             sight: ComesInSight::default(),
         });
     }
@@ -856,7 +940,7 @@ impl FormState {
     /// What the line is to say of an add that was refused while the page draws no adder to say it
     /// beside, once the page is drawn.
     pub(crate) fn refused_undrawn(&mut self) -> Option<String> {
-        let undrawn = |refused: &mut AddRefused| !refused.sight.was_drawn();
+        let undrawn = |refused: &mut AddRefused| refused.stood && !refused.sight.was_drawn();
         let refused = self.add_refused.take_if(undrawn)?;
         Some(format!("{}: refused · {}", refused.label, refused.reason))
     }
@@ -1274,33 +1358,20 @@ pub(crate) fn object_without(
     path: &str,
     hidden: &[&str],
 ) -> FormChange {
+    if path == cx.sorts_at()
+        && let Some(corner) = cx.corner.take()
+    {
+        let (mut changed, lacks) =
+            cx.lacking(|cx| object_without(ui, cx, schema, value, path, hidden));
+        if let Some((mut there, button)) = corner_button(ui, corner, &lacks, path) {
+            changed |= adder(&mut there, cx, &button, &lacks, (value, path));
+        }
+        return changed;
+    }
     let mut changed = FormChange::default();
     let absent = fields(ui, cx, schema, value, path, hidden, &mut changed);
-    changed |= offer_parts(ui, cx, &absent, value, path);
+    changed |= offer(ui, cx, absent, value, path);
     changed
-}
-
-/// What adds one of the parts `absent` to `value`, which stands at `path`, by its name: nothing
-/// where it lacks none.
-pub(crate) fn offer_parts(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    absent: &[AbsentPart],
-    value: &mut Value,
-    path: &str,
-) -> FormChange {
-    if absent.is_empty() {
-        return FormChange::default();
-    }
-    let mut picked = None;
-    let button = ui::list_row::adder(ui, true, "Add");
-    add_refused(ui, cx, &button, path);
-    egui::Popup::from_toggle_button_response(&button)
-        .id(ui.id().with(path).with("add"))
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .width(ADDS_WIDTH)
-        .show(|ui| picked = adds(ui, absent));
-    add_part(ui, cx, &button, absent, picked, value)
 }
 
 /// The fields of `value`, what a node of a script says, as `object_without` draws them.
@@ -1349,72 +1420,35 @@ pub(crate) fn said_in(project: &Project, root: &Value, schema: &Value, value: &V
         .unwrap_or_else(|| lists::sentence_in(project, root, schema, value))
 }
 
-/// A part a thing hasn't, which it could have.
-pub(crate) struct AbsentPart {
-    name: String,
-    /// What the part is called.
-    pub title: String,
-    fresh: Value,
-    /// Every word it may be, where it is one of a few.
-    others: Vec<Value>,
-    /// Whether it is there and empty until it is given its first entry.
-    begins_empty: bool,
-    /// What else the thing is given with it.
-    with: Vec<(&'static str, Value)>,
-    path: String,
-    /// What its first entry is asked for before the part lands, where it is a list that asks.
-    asks: Option<AskedFirst>,
-    /// The box of its first entry that waits for the thing the entry is of, where one does.
-    waits: Option<String>,
+/// A field as it is drawn: how, where, and how its value stands.
+struct FieldDrawn<'a> {
+    field: FieldOf<'a>,
+    holding: Holding,
+    at: String,
+    stands: Standing,
+    /// What it counts as with the count beside it, in a node of a script.
+    count: Option<FieldOf<'a>>,
+    category: Option<PageCategory>,
 }
 
-impl AbsentPart {
-    /// The part called `title` at `path`, which the page shows empty until it is given something.
-    fn brought(title: &str, path: String) -> AbsentPart {
-        AbsentPart {
-            name: path.rsplit('/').next().unwrap_or_default().to_owned(),
-            title: title.to_owned(),
-            fresh: Value::Null,
-            others: Vec::new(),
-            begins_empty: true,
-            with: Vec::new(),
-            path,
-            asks: None,
-            waits: None,
-        }
-    }
-
-    pub(crate) fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// What it may begin as, the likeliest first.
-    pub(crate) fn starts(&self) -> Vec<Value> {
-        let others = self.others.iter().filter(|other| **other != self.fresh);
-        std::iter::once(&self.fresh)
-            .chain(others)
-            .cloned()
-            .collect()
-    }
-
-    pub(crate) fn begin_as(&mut self, start: Value) {
-        self.fresh = start;
-    }
+/// The fields of an object, sorted into those that stand and what it could have besides.
+struct SortedFields<'a> {
+    drawn: Vec<FieldDrawn<'a>>,
+    absent: Vec<AbsentPart>,
+    /// Those that tell what it does, which are drawn together.
+    does: Vec<&'static str>,
 }
 
-/// The rows and cards of `value` as `object_without` draws them: what it could have besides.
-pub(crate) fn fields(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    schema: &Value,
-    value: &mut Value,
+/// The fields of the object `value`, which `schema` describes, without those `hidden`, each as it
+/// stands.
+fn sorted<'a>(
+    cx: &FormCx,
+    root: &'a Value,
+    schema: &'a Value,
+    value: &Value,
     path: &str,
     hidden: &[&str],
-    changed: &mut FormChange,
-) -> Vec<AbsentPart> {
-    if !value.is_object() {
-        *value = Value::Object(Map::new());
-    }
+) -> SortedFields<'a> {
     let required = schema::required(schema);
     let tag = schema::tag_of(schema).map(|(tag, _)| tag);
     let does = if cx.in_node {
@@ -1422,12 +1456,18 @@ pub(crate) fn fields(
     } else {
         crate::does::fields_shown(cx, schema, value, path)
     };
+    let terms = if path == cx.sorts_at() {
+        cx.terms.clone()
+    } else {
+        Arc::default()
+    };
     let mut listed: Vec<(FieldOf, Holding)> = schema::properties(schema)
         .into_iter()
         .filter(|(name, field)| {
             tag.as_ref() != Some(*name)
                 && !hidden.contains(&name.as_str())
                 && !does.contains(&name.as_str())
+                && !terms.hidden.contains(name.as_str())
                 && !SchemaMark::Identity.is_on(field)
                 && !SchemaMark::Wire.is_on(field)
                 && !cx.terms.apart.contains(&format!("{path}/{name}"))
@@ -1442,11 +1482,11 @@ pub(crate) fn fields(
                 schema,
                 required: required.contains(&name.as_str()),
             };
-            let counts = cx.in_node && schema::all_counted_of(cx.root, schema).is_some();
+            let counts = cx.in_node && schema::all_counted_of(root, schema).is_some();
             let holding = if counts {
                 Holding::Row
             } else {
-                Holding::of(cx.root, schema)
+                Holding::of(root, schema)
             };
             (field, holding)
         })
@@ -1455,131 +1495,238 @@ pub(crate) fn fields(
     if cx.in_node {
         let named: Vec<FieldOf> = listed.iter().map(|(field, _)| *field).collect();
         for pair in named.windows(2) {
-            if schema::counts(cx.root, pair[1].schema, pair[0].schema) {
+            if schema::counts(root, pair[1].schema, pair[0].schema) {
                 counts.insert(pair[0].name, pair[1]);
             }
         }
         listed.retain(|(field, _)| !counts.values().any(|count| count.name == field.name));
     }
-    let terms = if path.is_empty() {
-        cx.terms.clone()
+    if terms.categories.is_empty() {
+        listed.sort_by_key(|(_, holding)| !matches!(holding, Holding::Row | Holding::Choice));
     } else {
-        Arc::default()
-    };
-    if path.is_empty() {
-        cx.begin_page();
-        listed.retain(|(field, _)| !terms.hidden.contains(field.name));
-        listed.sort_by_key(|(field, _)| (terms.place(field.name), !field.essential(cx.root)));
+        listed.sort_by_key(|(field, _)| terms.category(field.name).map(|(_, place)| place));
     }
-    let is_row = |field: &FieldOf, holding: &Holding| {
-        terms.first.contains(&field.name) || matches!(holding, Holding::Row | Holding::Choice)
+    let mut sorted = SortedFields {
+        drawn: Vec::new(),
+        absent: Vec::new(),
+        does,
     };
-    let whole = cx.terms.whole;
-    let mut absent = Vec::new();
-    for rows in [true, false] {
-        for (field, holding) in &listed {
-            if is_row(field, holding) != rows {
-                continue;
+    for (field, holding) in listed {
+        let at = format!("{path}/{}", locate::escape(field.name));
+        let category = terms.category(field.name).map(|(category, _)| category);
+        let held = value.get(field.name);
+        let stands = terms.standing(cx, field, standing(cx, field, held, &at));
+        let stands = match (stands, cx.terms.barred_within.get(&at)) {
+            (Standing::TakenOff { .. }, Some(why)) => Standing::Barred { why: why.clone() },
+            (stands, _) => stands,
+        };
+        let brought = cx.state.brought.contains(&cx.folds_at(&at));
+        let tucked = terms.tucked.contains(&field.name)
+            && matches!(stands, Standing::Inherited { .. })
+            && !cx.laid.as_ref().is_some_and(|laid| laid.is_of_base(&at))
+            && !brought;
+        let waited_for = cx.in_node
+            && field.required
+            && holding == Holding::List
+            && SchemaMark::Lacked.is_on(field.schema);
+        let stands_empty = waited_for || brought || terms.stand.contains(&field.name);
+        let into = category.map(|category| category.title);
+        if tucked || !cx.terms.whole && !stands_empty && holding.waits(root, field, held, &stands) {
+            let barred =
+                terms.barred.contains(field.name) || cx.terms.barred_within.contains_key(&at);
+            if !barred {
+                let mut part = adds::absent_part(cx, field, holding, at, &terms);
+                part.category = into;
+                sorted.absent.push(part);
             }
-            let at = format!("{path}/{}", locate::escape(field.name));
-            let held = value.get(field.name);
-            let stands = terms.standing(cx, *field, standing(cx, *field, held, &at));
-            let stands = match (stands, cx.terms.barred_within.get(&at)) {
-                (Standing::TakenOff { .. }, Some(why)) => Standing::Barred { why: why.clone() },
-                (stands, _) => stands,
-            };
-            let tucked = terms.tucked.contains(&field.name)
-                && matches!(stands, Standing::Inherited { .. })
-                && !cx.laid.as_ref().is_some_and(|laid| laid.is_of_base(&at))
-                && !cx.state.brought.contains(&cx.folds_at(&at));
-            let waited_for = cx.in_node
-                && field.required
-                && *holding == Holding::List
-                && SchemaMark::Lacked.is_on(field.schema);
-            let stands_empty = waited_for
-                || cx.state.brought.contains(&cx.folds_at(&at))
-                || terms.stand.contains(&field.name);
-            if tucked || !whole && !stands_empty && holding.waits(cx.root, *field, held, &stands) {
-                let barred =
-                    terms.barred.contains(field.name) || cx.terms.barred_within.contains_key(&at);
-                if !barred {
-                    absent.push(absent_part(cx, *field, *holding, at, &terms));
-                }
-                continue;
-            }
-            let object = value.as_object_mut().expect("made an object above");
-            if let Some(draws) = terms.draws(field.name) {
-                let top = ui.cursor().min;
-                *changed |= draws(ui, cx, object);
-                let rect = egui::Rect::from_min_size(top, HEADING);
-                cx.drawn(ui, &at, landing::around(rect));
-                continue;
-            }
-            if let Some(count) = counts.get(field.name) {
-                *changed |= counted::row(ui, cx, (*field, *count), object, path);
-                continue;
-            }
-            *changed |= match holding {
-                Holding::Part | Holding::List | Holding::Map
-                    if whole && schema::is_optional(field.schema) =>
-                {
-                    switched(ui, cx, (*field, *holding), &stands, object, &at)
-                }
-                Holding::List | Holding::Map | Holding::Given if stands.mixed().is_some() => {
-                    several::differing(ui, cx, *field, &stands, &at)
-                }
-                _ if matches!(
-                    stands,
-                    Standing::EachItsOwn { .. } | Standing::Lacking { .. }
-                ) && *holding != Holding::Row =>
-                {
-                    gone(ui, cx, *field, &stands, object, &at)
-                }
-                Holding::Row
-                    if stands.mixed().is_some()
-                        && schema::names_several(cx.root, field.schema).is_some() =>
-                {
-                    several::differing(ui, cx, *field, &stands, &at)
-                }
-                Holding::Row => row(ui, cx, *field, &stands, object, &at),
-                Holding::Choice => choice(ui, cx, *field, &stands, object, &at),
-                _ if matches!(stands, Standing::TakenOff { .. } | Standing::Barred { .. }) => {
-                    gone(ui, cx, *field, &stands, object, &at)
-                }
-                Holding::Part if !field.may_go(cx.root) => group(ui, cx, *field, object, &at),
-                _ => card(ui, cx, schema, (*field, *holding), &stands, object, &at),
-            };
-            *changed |= crate::does::under_field(ui, cx, value, &at);
+            continue;
         }
+        let always = holding == Holding::Part && !field.may_go(root);
+        if always && !cx.in_node && terms.draws(field.name).is_none() {
+            let within = schema::non_null(root, field.schema);
+            let held = held.unwrap_or(&Value::Null);
+            let inner = self::sorted(cx, root, within, held, &at, &[]);
+            let others = !inner.drawn.is_empty()
+                || !inner.does.is_empty()
+                || !schema::flattened_variants(root, within).is_empty();
+            if !others && !inner.absent.is_empty() {
+                let title = called(&terms, field);
+                sorted
+                    .absent
+                    .extend(inner.absent.into_iter().map(|mut part| {
+                        part.title = format!("{title} › {}", part.title);
+                        part.category = into;
+                        part
+                    }));
+                continue;
+            }
+        }
+        let count = counts.get(field.name).copied();
+        sorted.drawn.push(FieldDrawn {
+            field,
+            holding,
+            at,
+            stands,
+            count,
+            category,
+        });
     }
     for offered in &terms.offered {
-        let at = format!("/{}", offered.name);
+        let at = format!("{path}/{}", offered.name);
         if cx.state.brought.contains(&cx.folds_at(&at)) {
             continue;
         }
         let schema = schema::property(schema, offered.name);
-        absent.push(AbsentPart {
-            name: offered.name.to_owned(),
-            title: schema::label(offered.name, schema),
-            fresh: offered.fresh.clone(),
-            others: Vec::new(),
-            begins_empty: false,
-            with: offered.with.clone(),
-            asks: None,
-            waits: None,
-            path: at,
-        });
+        let mut part = AbsentPart::brought(&schema::label(offered.name, schema), at);
+        part.fresh = offered.fresh.clone();
+        part.with = offered.with.clone();
+        part.begins_empty = false;
+        part.category = terms
+            .category(offered.name)
+            .map(|(category, _)| category.title);
+        sorted.absent.push(part);
     }
-    absent.sort_by_key(|part| terms.offered_at(&part.name));
+    sorted
+}
+
+/// Draws the rows and parts of `value` as `object_without` does: what it could have besides.
+pub(crate) fn fields(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+    hidden: &[&str],
+    changed: &mut FormChange,
+) -> Vec<AbsentPart> {
+    if !value.is_object() {
+        *value = Value::Object(Map::new());
+    }
+    let of_page = path == cx.sorts_at();
+    if of_page && cx.is_page {
+        cx.begin_page();
+    }
+    let root = cx.root;
+    let SortedFields {
+        drawn,
+        mut absent,
+        does,
+    } = sorted(cx, root, schema, value, path, hidden);
+    let parts = cx.stretch.take().filter(|_| of_page);
+    let within = |place: usize| parts.as_ref().is_none_or(|parts| parts.contains(&place));
+    for drawn in &drawn {
+        let place = cx.terms.category(drawn.field.name).map(|(_, place)| place);
+        if place.is_some_and(|place| !within(place)) {
+            continue;
+        }
+        let object = value.as_object_mut().expect("made an object above");
+        let mut edited = FormChange::default();
+        cx.in_category(ui, drawn.category, drawn.titles(cx), |ui, cx| {
+            edited |= one_field(ui, cx, schema, drawn, object, path);
+        });
+        *changed |= edited;
+        if crate::does::has_under(cx, &drawn.at) {
+            cx.in_category(ui, drawn.category, false, |ui, cx| {
+                *changed |= crate::does::under_field(ui, cx, value, &drawn.at);
+            });
+        }
+    }
+    if parts.is_some_and(|parts| parts.end != usize::MAX) {
+        return Vec::new();
+    }
     *changed |= choices::flattened(ui, cx, schema, value, path);
     let elsewhere = does.iter().any(|name| hidden.contains(name));
     if !does.is_empty() && !elsewhere && cx.several.is_none() {
-        *changed |= crate::does::show(ui, cx, schema, value, path);
+        let last = cx.terms.categories.last().copied().filter(|_| of_page);
+        if !crate::does::is_silent(cx, value, path) {
+            cx.in_category(ui, last, false, |ui, cx| {
+                *changed |= crate::does::show(ui, cx, schema, value, path);
+            });
+        }
         if let Some(at) = crate::does::lacks_script(cx, value, path) {
-            absent.push(AbsentPart::brought("Script", at));
+            let mut script = AbsentPart::brought("Script", at);
+            script.category = last.map(|last| last.title);
+            absent.push(script);
         }
     }
+    let place = |part: &AbsentPart| {
+        let categories = cx.terms.categories.iter();
+        categories
+            .clone()
+            .position(|one| Some(one.title) == part.category)
+    };
+    absent.sort_by_key(place);
     absent
+}
+
+/// Draws the one field `drawn` of `object`, which `around` describes and which stands at `path`.
+fn one_field(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    around: &Value,
+    drawn: &FieldDrawn,
+    object: &mut Map<String, Value>,
+    path: &str,
+) -> FormChange {
+    let FieldDrawn {
+        field,
+        holding,
+        at,
+        stands,
+        count,
+        ..
+    } = drawn;
+    let whole = cx.terms.whole;
+    let draws = cx.terms.draws(field.name).filter(|_| path == cx.sorts_at());
+    if let Some(draws) = draws {
+        let top = ui.cursor().min;
+        let changed = draws(ui, cx, object);
+        let rect = egui::Rect::from_min_size(top, HEADING);
+        cx.drawn(ui, at, landing::around(rect));
+        return changed;
+    }
+    if let Some(count) = count {
+        return counted::row(ui, cx, (*field, *count), object, path);
+    }
+    match holding {
+        Holding::Part | Holding::List | Holding::Map
+            if whole && schema::is_optional(field.schema) =>
+        {
+            switched(ui, cx, (*field, *holding), stands, object, at)
+        }
+        Holding::List | Holding::Map | Holding::Given if stands.mixed().is_some() => {
+            several::differing(ui, cx, *field, stands, at)
+        }
+        _ if matches!(
+            stands,
+            Standing::EachItsOwn { .. } | Standing::Lacking { .. }
+        ) && *holding != Holding::Row =>
+        {
+            gone(ui, cx, *field, stands, object, at)
+        }
+        Holding::Row
+            if stands.mixed().is_some()
+                && schema::names_several(cx.root, field.schema).is_some() =>
+        {
+            several::differing(ui, cx, *field, stands, at)
+        }
+        Holding::Row => row(ui, cx, *field, stands, object, at),
+        Holding::Choice => choice(ui, cx, *field, stands, object, at),
+        _ if matches!(stands, Standing::TakenOff { .. } | Standing::Barred { .. }) => {
+            gone(ui, cx, *field, stands, object, at)
+        }
+        _ => card(ui, cx, around, (*field, *holding), stands, object, at),
+    }
+}
+
+impl FieldDrawn<'_> {
+    /// Whether the field is what its category is of, so that one title does for both.
+    fn titles(&self, cx: &FormCx) -> bool {
+        let part = !matches!(self.holding, Holding::Row | Holding::Choice);
+        part && self.category.is_some_and(|category| {
+            cx.category != Some(category.title) && called(&cx.terms, self.field) == category.title
+        })
+    }
 }
 
 /// The most names or words a list shows before it is unfolded.
@@ -1666,266 +1813,6 @@ fn called(terms: &PageTerms, field: FieldOf) -> String {
     called.map_or_else(|| field.label(), |called| (*called).to_owned())
 }
 
-/// `fresh`, what a thing begins with at `path`, with each value its kind's default file has there.
-fn over_default(cx: &FormCx, mut fresh: Value, path: &str) -> Value {
-    let Some(fields) = fresh.as_object_mut().filter(|fields| !fields.is_empty()) else {
-        return fresh;
-    };
-    let table = cx.row_table.as_deref();
-    let default = table.and_then(|table| cx.project.files.json(&default_file(table)));
-    let given = default.as_ref().and_then(|default| default.pointer(path));
-    for (name, value) in given.and_then(Value::as_object).into_iter().flatten() {
-        fields.insert(name.clone(), value.clone());
-    }
-    fresh
-}
-
-fn absent_part(
-    cx: &FormCx,
-    field: FieldOf,
-    holding: Holding,
-    path: String,
-    terms: &PageTerms,
-) -> AbsentPart {
-    let held = schema::non_null(cx.root, field.schema);
-    let start = SchemaMark::Start.on(field.schema);
-    let mut asks = None;
-    let mut waits = None;
-    let fresh = match schema::kind(cx.root, held) {
-        _ if let Some(begins) = cx.terms.begins.get(&path) => begins.clone(),
-        _ if let Some(start) = start => start.clone(),
-        SchemaKind::Array(items) if holding == Holding::List => {
-            asks = lists::asked_first(cx, items, &path);
-            let first = lists::fresh_item(cx, items, &[], &path);
-            // One asked which it is of has nothing left to wait for.
-            if asks.is_none() {
-                waits = lists::waiting_box(cx.root, items, &first, &format!("{path}/0"));
-            }
-            Value::Array(vec![first])
-        }
-        SchemaKind::Map(_) => Value::Object(Map::new()),
-        _ => {
-            let template = schema::template(cx.root, held, cx.nearby());
-            let least = SchemaMark::Least.on(field.schema);
-            let below = |least: &&Value| template.as_f64() < least.as_f64();
-            least
-                .filter(|_| template.is_number())
-                .filter(below)
-                .cloned()
-                .unwrap_or(template)
-        }
-    };
-    let fresh = over_default(cx, fresh, &path);
-    let begins_empty = holding == Holding::Map
-        || terms.begin_empty.contains(&field.name)
-        || values::waits_to_be_typed(cx.root, field.schema)
-        || fresh.as_array().is_some_and(Vec::is_empty);
-    AbsentPart {
-        name: field.name.to_owned(),
-        title: called(terms, field),
-        fresh,
-        others: schema::words_of(cx.root, held)
-            .into_iter()
-            .map(Value::String)
-            .collect(),
-        begins_empty,
-        with: Vec::new(),
-        path,
-        asks,
-        waits,
-    }
-}
-
-impl AbsentPart {
-    /// Where the first entry of the part lands, when it is a list.
-    fn first_entry(&self) -> String {
-        format!("{}/0", self.path)
-    }
-}
-
-/// Gives `value` the one of `parts` that was `picked` in the list `opener` opens, with only what
-/// the part can't be without: at once, or, where its first entry is asked which thing it is of,
-/// once one is picked in the list that opens there for it.
-pub(crate) fn add_part(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    opener: &egui::Response,
-    parts: &[AbsentPart],
-    picked: Option<usize>,
-    value: &mut Value,
-) -> FormChange {
-    let mut changed = FormChange::default();
-    for (index, part) in parts.iter().enumerate() {
-        let picked = picked == Some(index);
-        let Some(asks) = &part.asks else {
-            if picked {
-                let fresh = fitting(cx, part.fresh.clone(), &part.path);
-                changed |= put_part(cx, part, fresh, value);
-            }
-            continue;
-        };
-        let first = part.first_entry();
-        let answer = asks.ask(ui, cx, opener, &first, picked);
-        if let Some((answer, entries)) = answer.zip(part.fresh.as_array()) {
-            let entries = entries.iter().cloned();
-            let whole = entries.map(|entry| asks.answered(entry, &answer));
-            changed |= put_part(cx, part, Value::Array(whole.collect()), value);
-        }
-    }
-    changed
-}
-
-/// `fresh`, what a part begins with at `path`, naming the nearest thing that suits its place
-/// wherever the one it names doesn't.
-fn fitting(cx: &FormCx, mut fresh: Value, path: &str) -> Value {
-    let fit = |named: &mut Value, at: &str| {
-        let Some(key) = named.as_str() else {
-            return;
-        };
-        let Some(table) = table_of(key) else {
-            return;
-        };
-        let suits = |key: &str| picker::suits(cx, table, at, key);
-        if suits(key) {
-            return;
-        }
-        if let Some(other) = cx.nearby().content_that(table, suits) {
-            *named = other.into();
-        }
-    };
-    match &mut fresh {
-        Value::Object(fields) => {
-            for (name, named) in fields {
-                fit(named, &format!("{path}/{}", locate::escape(name)));
-            }
-        }
-        one => fit(one, path),
-    }
-    fresh
-}
-
-/// Says beside `adder`, the adder of the object or the list at `path`, why what it was last asked
-/// for couldn't be added: until something else is done there, or the adder is pressed again.
-pub(crate) fn add_refused(ui: &mut Ui, cx: &mut FormCx, adder: &egui::Response, path: &str) {
-    if adder.clicked() {
-        cx.state.add_refused = None;
-    }
-    if let Some(refused) = &mut cx.state.add_refused
-        && refused.adder == path
-    {
-        let said = ui.colored_label(theme::DANGER, &refused.reason);
-        refused.sight.drawn(ui, said.rect.union(adder.rect));
-    }
-}
-
-fn put_part(cx: &mut FormCx, absent: &AbsentPart, fresh: Value, value: &mut Value) -> FormChange {
-    let Some(fields) = value.as_object_mut() else {
-        return FormChange::default();
-    };
-    let around = absent
-        .path
-        .rsplit_once('/')
-        .map_or("", |(around, _)| around);
-    cx.state.adding_at(&absent.path, around);
-    let folds = cx.folds_at(&absent.path);
-    let is_empty = |value: &Value| value.as_array().is_some_and(Vec::is_empty);
-    let held = fields.get(&absent.name);
-    let begins = held.is_some_and(is_empty) && !is_empty(&absent.fresh);
-    let lies_under = held.is_some() && !begins && absent.with.is_empty();
-    if lies_under || absent.begins_empty {
-        cx.state.brought.insert(folds);
-        cx.come_to(&absent.path);
-        return FormChange::default();
-    }
-    cx.state.folded.remove(&folds);
-    if fresh.as_object().is_some_and(Map::is_empty) {
-        cx.state.unfolded.insert(folds);
-    }
-    // A list is added for the entry it begins with.
-    let begun = fresh.as_array().is_some_and(|entries| !entries.is_empty());
-    fields.insert(absent.name.clone(), fresh);
-    for (name, value) in &absent.with {
-        fields.insert((*name).to_owned(), value.clone());
-    }
-    if let Some(waits) = &absent.waits {
-        cx.open_waiting(&absent.first_entry(), waits.clone());
-    }
-    if begun {
-        let first = absent.first_entry();
-        let folds = cx.folds_at(&first);
-        cx.state.unfolded.insert(folds);
-        cx.come_to(&first);
-    } else {
-        cx.come_to(&absent.path);
-    }
-    FormChange::at(&absent.path)
-}
-
-pub(crate) const ADDS_WIDTH: f32 = 320.0;
-
-/// Which of `parts`, what the thing hasn't, is picked to be added, found by typing: what is nearest
-/// to what is typed stands first.
-pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart]) -> Option<usize> {
-    use crate::keymap::EditorKey;
-    use ui::draft::{clear_draft, draft_of, set_draft};
-
-    let id = ui.id().with("adds");
-    if menu::opened_afresh(ui, id) {
-        clear_draft(ui, id);
-    }
-    let mut typed = draft_of(ui, id).unwrap_or_default();
-    let search = menu::search_box(ui, &mut typed, "Find what to add");
-    if search.changed() {
-        set_draft(ui, id, &typed);
-    }
-    input::default_focus(ui, &search);
-    let typed = typed.trim().to_lowercase();
-    let confirmed = ui.input(|i| EditorKey::Confirm.pressed(i));
-    let mut picked = None;
-    let mut lines: Vec<(usize, &str, usize)> = (parts.iter().enumerate())
-        .filter_map(|(index, part)| {
-            Some((index, part.title.as_str(), nearness(&part.title, &typed)?))
-        })
-        .collect();
-    if !typed.is_empty() {
-        lines.sort_by_key(|(.., nearness)| *nearness);
-    }
-    let first = lines.first().map(|(index, ..)| *index);
-    menu::list(ADDS_HEIGHT).show(ui, |ui| {
-        for (index, title, _) in &lines {
-            let lit = first == Some(*index) && !typed.is_empty();
-            if menu::line(ui, title, "", lit).clicked() {
-                picked = Some(*index);
-            }
-        }
-        if lines.is_empty() {
-            form::hint(ui, "Nothing of that name can be added");
-        }
-    });
-    if picked.is_none() && confirmed {
-        picked = first;
-    }
-    if picked.is_some() {
-        clear_draft(ui, id);
-        ui.close();
-    }
-    picked
-}
-
-/// How near `title` is to `typed`, the nearest least: nothing where it isn't found.
-fn nearness(title: &str, typed: &str) -> Option<usize> {
-    let title = title.to_lowercase();
-    if title == typed {
-        Some(0)
-    } else if title.starts_with(typed) {
-        Some(1)
-    } else {
-        title.contains(typed).then_some(2)
-    }
-}
-
-const ADDS_HEIGHT: f32 = 380.0;
-
 /// How wide the box of a number is on a page of several things, which says between what they lie.
 const MIXED_NUMBERS: f32 = 190.0;
 
@@ -1946,6 +1833,9 @@ fn row(
         held = lent.clone().unwrap_or(held);
     }
     let label = field.label();
+    // A row of names goes with the last of them, and so needs nothing beside it to take it off.
+    let goes_empty = matches!(stands, Standing::Set { off: true })
+        && schema::names_several(cx.root, field.schema).is_some();
     cx.named = Some((path.to_owned(), label.to_lowercase()));
     cx.empty = Some(empty_words(cx, field, stands));
     let mut changed = FormChange::default();
@@ -1956,6 +1846,7 @@ fn row(
         about: said.as_deref(),
         state: match stands {
             Standing::Mixed { said } if answers => field::FieldState::Mixed { said: Some(said) },
+            _ if goes_empty => field::FieldState::Set { off: false },
             _ => stands.state(),
         },
         refused: refused_at(cx, stands, path).as_deref(),
@@ -1974,7 +1865,8 @@ fn row(
     });
     cx.empty = None;
     if changed.is_some() {
-        put(object, field.name, held);
+        let gone = goes_empty && held.as_array().is_some_and(Vec::is_empty);
+        put(object, field.name, if gone { Value::Null } else { held });
         settled_whole(cx, stands, path);
     }
     let counted = crate::does::unit_at(cx, field.schema, path);
@@ -2118,35 +2010,6 @@ pub(crate) fn shown_value(
     }
 }
 
-/// A part that is always there, under its heading.
-fn group(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    field: FieldOf,
-    object: &mut Map<String, Value>,
-    path: &str,
-) -> FormChange {
-    let title = field.label();
-    let top = ui.cursor().min;
-    sheet::section(ui, &title);
-    let at = egui::Rect::from_min_size(top, HEADING);
-    heading(cx, &title, at);
-    let across = egui::pos2(ui.max_rect().right(), ui.cursor().top());
-    cx.drawn(ui, path, egui::Rect::from_min_max(top, across));
-    error_line(ui, cx, path);
-    let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
-    let schema = schema::non_null(cx.root, field.schema);
-    cx.within += 1;
-    let changed = beside_floated(ui, cx, path, |ui, cx| {
-        object_without(ui, cx, schema, &mut held, path, &[])
-    });
-    cx.within -= 1;
-    if changed.is_some() {
-        put(object, field.name, held);
-    }
-    changed
-}
-
 /// Draws the fields of the part at `path` with `add`, clear of what floats at their right where
 /// the page has such a thing for them.
 fn beside_floated<R>(
@@ -2198,14 +2061,14 @@ fn switched(
     let mut changed = FormChange::default();
     if was_on {
         let schema = schema::non_null(cx.root, field.schema);
-        cx.within += 1;
-        ui.indent(ui.id().with(path).with("body"), |ui| {
-            changed = beside_floated(ui, cx, path, |ui, cx| match holding {
-                Holding::Part => object_without(ui, cx, schema, &mut held, path, &[]),
-                _ => value(ui, cx, field.schema, &mut held, path),
-            });
+        changed = cx.in_part(&title, |cx| {
+            ui::fold::within(ui, |ui| {
+                beside_floated(ui, cx, path, |ui, cx| match holding {
+                    Holding::Part => object_without(ui, cx, schema, &mut held, path, &[]),
+                    _ => value(ui, cx, field.schema, &mut held, path),
+                })
+            })
         });
-        cx.within -= 1;
         if changed.is_some() {
             put(object, field.name, held);
         }
@@ -2227,26 +2090,6 @@ fn switched(
         object.insert(field.name.to_owned(), begins);
     }
     FormChange::at(path)
-}
-
-/// A part of a page: what `add` draws, on a card called `title`.
-pub(crate) fn page_part(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    title: &str,
-    add: impl FnOnce(&mut Ui, &mut FormCx),
-) {
-    let shown = panel::tile_across(ui, false, |ui| {
-        ui.label(theme::strong(title));
-        ui.add_space(4.0);
-        let on_card = std::mem::replace(&mut cx.on_card, true);
-        cx.within += 1;
-        add(ui, cx);
-        cx.within -= 1;
-        cx.on_card = on_card;
-    });
-    heading(cx, title, shown.response.rect);
-    ui.add_space(8.0);
 }
 
 /// What stands where a part was taken off that something under has.
@@ -2385,7 +2228,8 @@ fn card_with(
     };
     let mut tools = at_head(&terms.tools);
     let mut head = at_head(&terms.heads);
-    let on_card = cx.on_card;
+    let heads = std::mem::take(&mut cx.heads);
+    let within = cx.within;
     let card = FoldCard {
         id: Id::new(("card", &folds)),
         title: &title,
@@ -2412,24 +2256,27 @@ fn card_with(
         if inherited.is_some() {
             ui.multiply_opacity(field::INHERITED);
         }
-        cx.within += 1;
-        cx.on_card = true;
-        changed = cx.following(inherited, |cx| {
-            beside_floated(ui, cx, path, |ui, cx| body(ui, cx, object, &mut held))
-        });
-        cx.on_card = on_card;
-        cx.within -= 1;
+        let drawn = |cx: &mut FormCx| {
+            cx.following(inherited, |cx| {
+                beside_floated(ui, cx, path, |ui, cx| body(ui, cx, object, &mut held))
+            })
+        };
+        changed = if heads {
+            drawn(cx)
+        } else {
+            cx.in_part(&title, drawn)
+        };
     };
-    let shown = if on_card {
-        card.show_as_section(ui, cx, show_tools, show_body)
+    let shown = if heads {
+        card.show_headed(ui, cx, show_tools, show_body)
+    } else if within > 0 {
+        card.show_open(ui, cx, show_tools, show_body)
     } else {
         card.show_with(ui, cx, show_tools, show_body)
     };
-    ui.add_space(4.0);
     if shown.turned {
         cx.state.turn(&folds, open);
     }
-    heading(cx, &title, shown.rect);
     if changed.is_some() {
         // A list no file may take away says nothing once it is empty, where the thing may have none.
         let says_nothing = SchemaMark::Kept.is_on(field.schema)
@@ -2451,7 +2298,7 @@ fn card_with(
     }
     let shown = FieldShown {
         rect: shown.rect,
-        boxed: if on_card { shown.head } else { shown.rect },
+        boxed: shown.head,
         beside: shown.beside,
     };
     report(ui, cx, (&title, stands, path), Some(sentence), &shown);
@@ -2513,16 +2360,6 @@ pub(crate) fn settled(
             object.remove(name);
             FormChange::at(path)
         }
-    }
-}
-
-/// Tells the page's legend of a heading or a card that stands on the page itself.
-pub(crate) fn heading(cx: &mut FormCx, title: &str, rect: egui::Rect) {
-    if cx.is_page && cx.within == 0 {
-        cx.state.headings.push(PageHeading {
-            title: title.to_owned(),
-            rect,
-        });
     }
 }
 
@@ -2596,12 +2433,32 @@ pub(crate) fn report(
     }
 }
 
-/// A heading of the page, over a part of it a kind draws itself.
+/// The title of a part a kind draws itself, where its category doesn't say it already.
 pub(crate) fn headed(ui: &mut Ui, cx: &mut FormCx, title: &str) {
-    let top = ui.cursor().min;
-    sheet::section(ui, title);
-    heading(cx, title, egui::Rect::from_min_size(top, HEADING));
+    if cx.category != Some(title) {
+        sheet::part(ui, title);
+    }
 }
+
+/// Draws the heading of a category, but where what is drawn next `heads` it: where it stands.
+fn begins(ui: &mut Ui, title: &str, heads: bool) -> egui::Rect {
+    ui.add_space(BEFORE_CATEGORY);
+    let top = ui.cursor().min;
+    if !heads {
+        sheet::section(ui, title);
+    }
+    egui::Rect::from_min_size(top, HEADING)
+}
+
+/// How far what stands in a category is set in from its heading.
+fn set_in<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let room = ui.available_rect_before_wrap();
+    let inside = room.with_min_x(room.left() + ui::fold::SET_IN);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inside), add)
+        .inner
+}
+
+const BEFORE_CATEGORY: f32 = 10.0;
 
 /// How what the thing holds at `path`, which `schema` describes, stands.
 pub(crate) fn stands_at(cx: &FormCx, schema: &Value, held: Option<&Value>, path: &str) -> Standing {
@@ -2723,6 +2580,23 @@ pub(crate) fn of_type_without<T: JsonSchema + Serialize + DeserializeOwned + 'st
         } else {
             object_without(ui, cx, shape, json, path, &hidden)
         }
+    })
+}
+
+/// The button at the top right `corner` of what is drawn of `typed`, which adds one of `absent` to
+/// it.
+pub(crate) fn corner_adder<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    typed: &mut T,
+    (path, corner): (&str, egui::Pos2),
+    absent: &[AbsentPart],
+) -> FormChange {
+    let Some((mut there, button)) = corner_button(ui, corner, absent, path) else {
+        return FormChange::default();
+    };
+    as_shaped(&mut there, cx, typed, path, |ui, cx, _, json| {
+        adder(ui, cx, &button, absent, (json, path))
     })
 }
 

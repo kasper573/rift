@@ -15,15 +15,17 @@ use engine::systems::player::test_character::{QuestMoment, TestCharacterDef};
 use engine::systems::quest::{self, Objective, Parties, QuestDef, QuestId, QuestParty};
 use engine::systems::skill::SkillDef;
 use engine::systems::stat::StatKind;
-use engine::{field, field_name, field_names};
+use engine::{field, field_name};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use strum::VariantArray;
 use ui::draft;
 use ui::egui::{self, Ui};
 use ui::field::{self as control, FieldRow};
+use ui::find::Sought;
 use ui::glyph::Mark;
 use ui::input::{self, InputField, NumberField};
+use ui::menu::SteadyPopup;
 use ui::{controls, face, form, menu, panel, sheet};
 
 use crate::app::Editor;
@@ -110,7 +112,6 @@ fn own_look(
 
 pub(crate) fn terms_of(project: &Project, character: &Value) -> PageTerms {
     let mut terms = PageTerms {
-        first: field_names!(TestCharacterDef, name, class, xp, wears, bag, quests),
         drawn: vec![(field_name!(TestCharacterDef, xp), level)],
         tools: vec![(field_name!(TestCharacterDef, quests), set_up_for)],
         entries: vec![
@@ -362,7 +363,7 @@ fn set_up_for(ui: &mut Ui, cx: &mut FormCx, character: &mut Map<String, Value>) 
     egui::Popup::from_toggle_button_response(&button)
         .width(SETUPS.x)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| picked = moments(ui, cx, character));
+        .show_steady(|ui| picked = moments(ui, cx, character));
     let at = field!(TestCharacterDef, quests);
     let found = cx.ground_found(at);
     if picked.is_none() && found.is_none() {
@@ -457,14 +458,17 @@ fn moments(ui: &mut Ui, cx: &FormCx, character: &Map<String, Value>) -> Option<(
         draft::set_draft(ui, id, &typed);
     }
     input::default_focus(ui, &search);
-    let typed = typed.trim().to_lowercase();
     let sheet = Sheet::of(cx);
     let own = character
         .get(&field!(TestCharacterDef, quests)[1..])
         .and_then(Value::as_object);
-    let mut quests: Vec<(String, String)> = (sheet.reader.paths_of::<QuestDef>().iter())
+    let named: Vec<(String, String)> = (sheet.reader.paths_of::<QuestDef>().iter())
         .map(|path| (path.clone(), name_in(cx.project, QuestDef::TABLE, path)))
-        .filter(|(_, name)| name.to_lowercase().contains(&typed))
+        .collect();
+    let found = Sought::of(&typed).best_first(named.iter().map(|(_, name)| name.as_str()));
+    let mut quests: Vec<(String, String)> = found
+        .into_iter()
+        .map(|place| named[place].clone())
         .collect();
     quests.sort_by_key(|(path, _)| !own.is_some_and(|own| own.contains_key(path)));
     if quests.is_empty() {

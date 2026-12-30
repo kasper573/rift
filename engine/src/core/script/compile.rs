@@ -463,7 +463,6 @@ pub enum Bound<'c> {
     Place(PlaceValue),
     Row(RowValue),
     Audio(SfxId),
-    Condition(&'c Expr),
     LocalPlayer(&'c str),
     Actor(&'c Expr),
     GlobalPlayer(&'c str),
@@ -491,8 +490,8 @@ fn resolve_value<'c>(
     };
     Ok(match (declared.ty, value) {
         (VariableType::Integer, VarValue::Integer(value)) => Bound::Integer(*value),
-        (VariableType::Number, VarValue::Integer(value)) => Bound::Number(*value as f64),
-        (VariableType::Number, VarValue::Number(value)) => Bound::Number(*value),
+        (VariableType::Float, VarValue::Integer(value)) => Bound::Number(*value as f64),
+        (VariableType::Float, VarValue::Float(value)) => Bound::Number(*value),
         (VariableType::Boolean, VarValue::Boolean(value)) => Bound::Boolean(*value),
         (VariableType::Text, VarValue::Str(value)) => Bound::Text(value),
         (VariableType::Name, VarValue::Str(value)) => Bound::Name(value),
@@ -516,12 +515,10 @@ fn resolve_value<'c>(
                 ScriptFault::new("unknown row", format!("{key:?} is not the key of a sound"))
             })?)
         }
-        (VariableType::Condition, VarValue::Condition(expr)) => Bound::Condition(expr),
         (VariableType::LocalPlayer, VarValue::Str(name)) => Bound::LocalPlayer(name),
-        (VariableType::LocalPlayer, VarValue::Condition(expr)) => Bound::Actor(expr),
+        (VariableType::LocalPlayer, VarValue::Player(expr)) => Bound::Actor(expr),
         (VariableType::GlobalPlayer, VarValue::Str(name)) => Bound::GlobalPlayer(name),
-        (VariableType::GlobalPlayer, VarValue::Condition(expr)) => Bound::GlobalActor(expr),
-        (VariableType::Condition, VarValue::Boolean(value)) => Bound::Boolean(*value),
+        (VariableType::GlobalPlayer, VarValue::Player(expr)) => Bound::GlobalActor(expr),
         _ => return Err(mismatch()),
     })
 }
@@ -867,7 +864,7 @@ fn compile_written<'c>(
                     ));
                 }
                 let (seconds, uses) = cx
-                    .expr_tracking(seconds, ValueType::Number)
+                    .expr_tracking(seconds, ValueType::Float)
                     .map_err(|fault| node_fail(fault.rule, fault.expected))?;
                 needs_subject[index] |= uses;
                 may_do.waits = true;
@@ -1764,7 +1761,7 @@ impl<'c> Compiler<'c> {
         Ok(match expr {
             Expr::Bool(value) => (constant(Value::Bool(*value)), ValueType::Boolean),
             Expr::Int(value) => (constant(Value::Int(*value)), ValueType::Integer),
-            Expr::Num(value) => (constant(Value::Num(*value)), ValueType::Number),
+            Expr::Num(value) => (constant(Value::Num(*value)), ValueType::Float),
             Expr::Text(value) => (constant(Value::Text(value.clone())), ValueType::Text),
             Expr::Given { var: name } => {
                 let Some((name, (_, value))) = self.variables.get_key_value(name.as_str()) else {
@@ -1782,13 +1779,9 @@ impl<'c> Compiler<'c> {
             }
             Expr::Var { var: name } => match *self.var(name)? {
                 Bound::Integer(value) => (constant(Value::Int(value)), ValueType::Integer),
-                Bound::Number(value) => (constant(Value::Num(value)), ValueType::Number),
+                Bound::Number(value) => (constant(Value::Num(value)), ValueType::Float),
                 Bound::Boolean(value) => (constant(Value::Bool(value)), ValueType::Boolean),
                 Bound::Text(value) => (constant(Value::Text(value.to_owned())), ValueType::Text),
-                Bound::Condition(condition) => (
-                    self.expr(condition, ValueType::Boolean)?,
-                    ValueType::Boolean,
-                ),
                 Bound::LocalPlayer(named) => {
                     let named = named.to_owned();
                     (
@@ -1962,7 +1955,7 @@ impl<'c> Compiler<'c> {
                         Box::new(move |world, cx| {
                             Value::Num(on_nums(a(world, cx).as_num(), b(world, cx).as_num()))
                         }),
-                        ValueType::Number,
+                        ValueType::Float,
                     )
                 }
             }
@@ -1977,7 +1970,7 @@ impl<'c> Compiler<'c> {
                             a(world, cx).as_num() / divisor
                         })
                     }),
-                    ValueType::Number,
+                    ValueType::Float,
                 )
             }
             Expr::Random { a, b } => {
@@ -1993,7 +1986,7 @@ impl<'c> Compiler<'c> {
                 )
             }
             Expr::Round { of } => {
-                let of = self.expr(of, ValueType::Number)?;
+                let of = self.expr(of, ValueType::Float)?;
                 (
                     Box::new(move |world, cx| Value::Int(of(world, cx).as_num().round() as i64)),
                     ValueType::Integer,
@@ -2034,7 +2027,7 @@ impl<'c> Compiler<'c> {
         let (a, ta) = self.typed_inner(a)?;
         let (b, tb) = self.typed_inner(b)?;
         for ty in [ta, tb] {
-            if !ValueType::Number.accepts(ty) {
+            if !ValueType::Float.accepts(ty) {
                 return Err(ScriptFault::new(
                     "wrong type",
                     format!("a number, not {}", ty.said()),

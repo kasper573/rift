@@ -20,7 +20,7 @@ pub struct Stat {
 
 impl QueryDef for Stat {
     fn static_type(&self) -> Option<ValueType> {
-        Some(ValueType::Number)
+        Some(ValueType::Float)
     }
 
     fn reads_subject(&self) -> bool {
@@ -54,7 +54,7 @@ pub struct Health {
 
 impl QueryDef for Health {
     fn static_type(&self) -> Option<ValueType> {
-        Some(ValueType::Number)
+        Some(ValueType::Float)
     }
 
     fn reads_subject(&self) -> bool {

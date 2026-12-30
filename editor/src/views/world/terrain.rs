@@ -16,14 +16,13 @@ use ui::{controls, face, theme, words};
 
 use super::field_of;
 use super::words::{BLADE, name_of};
-use crate::forms::{self, FormChange, FormCx, PageTerms};
+use crate::forms::{self, EntryAdder, FormChange, FormCx, PageTerms};
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownList, ShownListRow};
 use crate::views::own_row::OwnRow;
 
 pub(super) fn terms() -> PageTerms {
     PageTerms {
-        first: field_names!(TerrainDef, color, footstep, blocks),
         tucked: field_names!(
             TerrainDef, picture, mottle, silt, sounds, clumps, stands, litter
         ),
@@ -445,8 +444,9 @@ impl LayerList<'_> {
         let mut marks = ui::list_row::RowMarks::default();
         let noun = self.kind.noun();
         let (mut marked, mut asked) = (None, None);
+        let id = Id::new(("layer", cx.row_key.as_deref(), &path));
         let shown = FoldCard {
-            id: Id::new(("layer", cx.row_key.as_deref(), &path)),
+            id,
             title: &title,
             sentence: &sentence,
             state: FieldState::Set { off: false },
@@ -455,9 +455,10 @@ impl LayerList<'_> {
             marked: false,
             room: cx.room,
         }
-        .show(
+        .show_with(
             ui,
-            |ui| {
+            &mut EntryAdder::new(id),
+            |adder, ui| {
                 if let Some(to) = controls::reorder(ui, index, count) {
                     marked = Some(LayerAct::Move(index, to));
                 }
@@ -472,10 +473,16 @@ impl LayerList<'_> {
                 if remove.clicked() {
                     marked = Some(LayerAct::Remove(index));
                 }
+                if open {
+                    adder.keep(ui);
+                }
             },
-            |ui| {
+            |adder, ui| {
                 forms::error_line(ui, cx, &path);
-                changed = self.body(ui, cx, layer, typed.as_ref(), &path);
+                let (edited, lacks) =
+                    cx.lacking(|cx| self.body(ui, cx, layer, typed.as_ref(), &path));
+                changed = edited;
+                changed |= adder.show(ui, cx, &lacks, (layer, &path));
                 if self.kind == LayerKind::Litter {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
@@ -556,7 +563,7 @@ impl LayerList<'_> {
         if lies {
             changed |= self.clumps(ui, cx, layer, path);
         }
-        changed |= forms::offer_parts(ui, cx, &absent, layer, path);
+        changed |= forms::offer(ui, cx, absent, layer, path);
         if self.kind == LayerKind::Stand {
             changed |= another_way(ui, cx, layer, path, |stand: &mut GrowthLayer, seed| {
                 stand.seed = seed;

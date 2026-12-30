@@ -18,7 +18,6 @@ use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, AsId, Ui};
 use ui::face;
 use ui::field::FieldRoom;
-use ui::form;
 use ui::glyph::{self, Mark};
 use ui::input::{self, InputField, NumberField, SliderField};
 use ui::list_row::{self, ListRow, RowAct};
@@ -555,7 +554,6 @@ fn params(
     path: &str,
 ) -> FormChange {
     let mut changed = FormChange::default();
-    form::section_count(ui, "Params", params.len());
     let taken: Vec<String> = params.names().map(str::to_owned).collect();
     let mut remove = None;
     for (index, (name, param)) in params.0.iter_mut().enumerate() {
@@ -672,8 +670,8 @@ pub(super) fn fresh_value(kind: ParamKind) -> ParamValue {
 
 pub(super) fn kind_name(kind: ParamKind) -> &'static str {
     match kind {
-        ParamKind::Number => "a number",
-        ParamKind::Bool => "a yes or no",
+        ParamKind::Number => "a float",
+        ParamKind::Bool => "a boolean",
         ParamKind::Color => "a colour",
     }
 }

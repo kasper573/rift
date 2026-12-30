@@ -31,13 +31,26 @@ pub(crate) struct Floated {
     pub draw: Box<DrawsFloated>,
 }
 
+/// Fields of a kind that belong together by what they mean, under a heading of the page.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageCategory {
+    pub title: &'static str,
+    /// The fields in it, in their order.
+    pub fields: &'static [&'static str],
+}
+
+impl PageCategory {
+    /// One whose parts are drawn by whoever begins it.
+    pub const fn titled(title: &'static str) -> PageCategory {
+        PageCategory { title, fields: &[] }
+    }
+}
+
 /// How the page of a kind shows the fields of a thing as it stands.
 #[derive(Default)]
 pub(crate) struct PageTerms {
-    /// The fields the page starts with, in their order. The others follow as their type has them.
-    pub first: &'static [&'static str],
-    /// The order what can be added is offered in, where it is another than the page's.
-    pub adds: &'static [&'static str],
+    /// What the fields are sorted under, in the order of the page. One in none stands in the last.
+    pub categories: &'static [PageCategory],
     pub hidden: HashSet<&'static str>,
     /// The fields drawn by a part of the kind's own, which may show others of those hidden.
     pub drawn: Vec<(&'static str, DrawsField)>,
@@ -113,22 +126,16 @@ impl PageTerms {
         found.map(|(_, terms)| *terms)
     }
 
-    /// Where a field stands among those of the page.
-    pub(super) fn place(&self, field: &str) -> usize {
-        let place = self.first.iter().position(|name| *name == field);
-        place.unwrap_or(self.first.len())
-    }
-
-    /// Where what stands in the field `name` is offered among what can be added: last, in the
-    /// order the type has, where the page gives it no place.
-    pub fn offered_at(&self, name: &str) -> usize {
-        let order = if self.adds.is_empty() {
-            self.first
-        } else {
-            self.adds
-        };
-        let place = order.iter().position(|placed| *placed == name);
-        place.unwrap_or(usize::MAX)
+    /// The category the field stands in, and its place among all fields of the page.
+    pub(crate) fn category(&self, field: &str) -> Option<(PageCategory, usize)> {
+        let mut before = 0;
+        for category in self.categories {
+            if let Some(place) = category.fields.iter().position(|name| *name == field) {
+                return Some((*category, before + place));
+            }
+            before += category.fields.len();
+        }
+        self.categories.last().map(|last| (*last, before))
     }
 
     /// How the field stands where another thing lends it a value.

@@ -1094,7 +1094,7 @@ impl<'a> Lowering<'a> {
         };
         let value = match formula {
             Formula::Whole(number) => VarValue::Integer(*number),
-            Formula::Number(number) => VarValue::Number(*number),
+            Formula::Number(number) => VarValue::Float(*number),
             Formula::YesNo(yes) => VarValue::Boolean(*yes),
             Formula::Text(text) => VarValue::Str(text.clone()),
             Formula::Word(_) => return self.worked_out(name, variable, formula, filling),
@@ -1130,7 +1130,7 @@ impl<'a> Lowering<'a> {
                 if !reads_kept(&lowered) {
                     return Given::Value {
                         variable,
-                        value: Some(VarValue::Condition(lowered)),
+                        value: Some(VarValue::Player(lowered)),
                     };
                 }
                 self.fault("wrong type", format!("{name} can't be someone a step kept"));
@@ -2206,7 +2206,7 @@ impl Lowering<'_> {
                 (Some(ValueType::Integer) | None, Some(ValueType::Integer))
                 | (Some(ValueType::Integer), None) => Some(ValueType::Integer),
                 (None, None) => None,
-                _ => Some(ValueType::Number),
+                _ => Some(ValueType::Float),
             }
         };
         match expr {
@@ -2222,7 +2222,7 @@ impl Lowering<'_> {
             | Expr::More { .. }
             | Expr::AtLeast { .. } => Some(ValueType::Boolean),
             Expr::Int(_) | Expr::Round { .. } | Expr::Random { .. } => Some(ValueType::Integer),
-            Expr::Num(_) | Expr::Divide { .. } => Some(ValueType::Number),
+            Expr::Num(_) | Expr::Divide { .. } => Some(ValueType::Float),
             Expr::Text(_) | Expr::Join { .. } => Some(ValueType::Text),
             Expr::Local { local } => {
                 (types.local(index, local)).or_else(|| draft.holds.get(local).copied())

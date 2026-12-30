@@ -100,7 +100,7 @@ fn a_whole_number_field_refuses_what_its_type_cannot_hold() {
         .expect("the test character reads");
     assert_eq!(held.xp, 100, "a whole number field never rounds a fraction");
     assert!(
-        drawn.any(|text| text.contains("a whole number")),
+        drawn.any(|text| text.contains("an integer")),
         "it refuses it: {drawn:?}"
     );
 }
@@ -437,7 +437,7 @@ struct RowFrames {
 impl RowFrames {
     fn new(table: &str, key: &str) -> RowFrames {
         RowFrames {
-            frames: Frames::new(egui::vec2(900.0, 2000.0)),
+            frames: Frames::new(egui::vec2(900.0, 3000.0)),
             table: table.to_owned(),
             key: key.to_owned(),
         }

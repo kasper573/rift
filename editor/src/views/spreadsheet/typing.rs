@@ -74,7 +74,7 @@ pub(super) fn read_cell(
         CellHolds::YesOrNo => match text.to_lowercase().as_str() {
             "yes" | "y" | "true" => Ok(Some(Value::Bool(true))),
             "no" | "n" | "false" => Ok(Some(Value::Bool(false))),
-            _ => Err(format!("“{text}” is neither yes nor no")),
+            _ => Err(format!("“{text}” is no boolean: yes or no")),
         },
         CellHolds::Named => named(project, root, column, text)
             .map(Some)
@@ -97,7 +97,7 @@ fn number_value(
     bounds: Bounds,
     text: &str,
 ) -> Result<Value, String> {
-    let wanted = if whole { "a whole number" } else { "a number" };
+    let wanted = if whole { "an integer" } else { "a float" };
     let number = number.ok_or_else(|| format!("“{text}” is not {wanted}"))?;
     match bounds.refuse(number) {
         Some(reason) => Err(reason),

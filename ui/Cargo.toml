@@ -16,11 +16,13 @@ ab_glyph = "0.2"
 egui.workspace = true
 egui_code_editor = "0.4.2"
 egui-phosphor = { version = "0.14", default-features = false, features = ["regular", "fill"] }
+frizbee.workspace = true
 geo = { version = "0.33", default-features = false }
 image.workspace = true
 jiff = "0.2"
 petgraph = { version = "0.8.3", default-features = false, features = ["std"] }
 strum = { workspace = true, features = ["derive"] }
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 serde.workspace = true

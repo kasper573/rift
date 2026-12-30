@@ -662,9 +662,10 @@ pub fn told_as(schema: &Value) -> String {
     let types = type_names(schema);
     let named = types.iter().find(|name| **name != "null");
     match named.copied() {
-        Some("integer") => "Whole number".to_owned(),
+        Some("integer") => "Integer".to_owned(),
         Some("string") => "Text".to_owned(),
-        Some("boolean") => "Yes or no".to_owned(),
+        Some("number") => "Float".to_owned(),
+        Some("boolean") => "Boolean".to_owned(),
         Some("array") => "List".to_owned(),
         Some(name) => title(name),
         None => "Nothing".to_owned(),

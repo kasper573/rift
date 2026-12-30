@@ -194,7 +194,7 @@ impl Page {
 
     /// Adds to the thing what is called `name` among what it can be given.
     pub fn add(&mut self, editor: &mut Editor, name: &str) {
-        self.click_on(editor, "Add");
+        self.click_on(editor, "+ Add");
         self.type_text(editor, name);
         self.press(editor, Key::Enter, Modifiers::NONE);
     }

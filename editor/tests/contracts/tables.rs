@@ -801,7 +801,7 @@ fn a_column_is_worked_out_by_an_expression_that_lists_the_other_columns() {
     begin(&mut sheet, &mut editor);
     sheet.type_text(&mut editor, "boost ar");
     let offered = &sheet.formulas[0].offers;
-    assert_eq!(offered.first(), Some(&format!("{ARMOR}: number")));
+    assert_eq!(offered.first(), Some(&format!("{ARMOR}: float")));
     sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
     sheet.type_text(&mut editor, " / 2");
     sheet.press(&mut editor, Key::Enter, Modifiers::NONE);

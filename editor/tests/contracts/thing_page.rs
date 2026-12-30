@@ -1,19 +1,21 @@
 //! The page a thing is edited on: what each of its fields says of itself, and what each thing done
 //! on it leaves in the thing's file.
 
+use std::str::FromStr;
+
 use editor::app::Editor;
 use editor::forms;
 use editor::lists;
 use editor::project::ContentEdit;
-use editor::row_form;
+use editor::row_form::{self, categories};
 use editor::rows;
 use editor::schema::{self, SchemaKind, SchemaShapes};
 use editor::tabs::EditorPage;
 use editor::views::area::scene_tree;
 use engine::core::content::{ContentFile, SchemaMark, fields_file};
 use engine::core::vfx::Stage;
-use engine::systems::area::AreaDef;
 use engine::systems::area::prop::PropLight;
+use engine::systems::area::{AreaDef, AreaModuleKind};
 use serde_json::{Map, Value, json};
 use testkit::{Game, chain, path, script, told};
 use ui::egui::{self, Key, Modifiers};
@@ -188,7 +190,7 @@ fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_of
     let bare = page.file(&mut editor);
     assert!(page.drawn.rect("Light").is_none(), "{:?}", page.drawn);
 
-    page.click_on(&mut editor, "Add");
+    page.click_on(&mut editor, "+ Add");
     page.run(&mut editor, vec![egui::Event::Text("light".to_owned())]);
     page.settle(&mut editor);
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
@@ -212,7 +214,7 @@ fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_of
     assert_eq!(page.file(&mut editor), bare);
 
     let mut page = Page::of(&mut editor, "npc", "wolf");
-    page.click_on(&mut editor, "Add");
+    page.click_on(&mut editor, "+ Add");
     page.type_text(&mut editor, "voice");
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
     assert_eq!(
@@ -224,7 +226,7 @@ fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_of
     assert_eq!(page.file(&mut editor)["voice"], json!({ "pitch": 1.5 }));
 
     let mut page = Page::of(&mut editor, "status_effect", BASE);
-    page.click_on(&mut editor, "Add");
+    page.click_on(&mut editor, "+ Add");
     page.type_text(&mut editor, "harmful");
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
     assert_eq!(
@@ -265,12 +267,12 @@ fn every_look_of_a_card_starts_as_one_the_game_takes() {
         let stands = |page: &Page| page.thing.fields.iter().any(|field| field.pointer == at);
         let offered = !stands(&page);
         if offered {
-            let card = page.field("/finish").rect;
-            let mut adds = page.drawn.0.iter();
-            let add = adds.find(|(text, rect)| text == "Add" && card.contains(rect.center()));
-            let add = add.expect("the card's own adder").1.center();
-            page.click(&mut editor, add);
-            page.type_text(&mut editor, &schema::label(name, field));
+            let within = page.field("/finish").label.clone();
+            page.click_on(&mut editor, "+ Add");
+            page.type_text(
+                &mut editor,
+                &format!("{within} › {}", schema::label(name, field)),
+            );
             page.press(&mut editor, Key::Enter, Modifiers::NONE);
             assert!(
                 !page.file(&mut editor)["finish"][name].is_null(),
@@ -369,10 +371,10 @@ fn a_value_that_cannot_be_stays_in_its_box_and_never_reaches_the_file() {
             .npc("wolf", 10.0, json!({}))
     };
     for (table, name, held, typed, why) in [
-        ("shop", "stall", "100", "5.5", "a whole number"),
-        ("shop", "stall", "100", "many", "a whole number"),
+        ("shop", "stall", "100", "5.5", "an integer"),
+        ("shop", "stall", "100", "many", "an integer"),
         ("shop", "stall", "100", "=-3", "0"),
-        ("npc", "wolf", "8", "far", "a number"),
+        ("npc", "wolf", "8", "far", "a float"),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
         let mut editor = support::open(game(), &scratch);
@@ -620,7 +622,7 @@ fn a_number_typed_as_a_change_of_what_stood_there_is_worked_out() {
     }
 }
 
-/// *On this page* names each part by what adds it, not by what lies within, wherever the page is
+/// *On this page* names each heading of the page, not what lies within, wherever the page is
 /// scrolled to.
 #[test]
 fn a_long_page_leads_to_each_of_its_parts() {
@@ -635,7 +637,7 @@ fn a_long_page_leads_to_each_of_its_parts() {
     };
     let all = parts(&page);
     let named = |title: &str| all.iter().any(|part| part == title);
-    assert!(named("What it does") && named("Loot"), "{all:?}");
+    assert!(named("Behaviour") && named("Loot"), "{all:?}");
     assert!(!named("Items"), "{all:?}");
     for title in ["Loot", "Skills"] {
         let mut legend = page.thing.legend.iter();
@@ -970,7 +972,7 @@ fn a_page_stays_where_it_was_scrolled_to_as_the_check_says_what_its_thing_needs(
     let mut window = Window::new(1600.0);
     let wolf = path("npc", "wolf");
     editor.open_path(&wolf);
-    let page = window.frame(&mut editor, Vec::new()).leftmost("Strength");
+    let page = window.frame(&mut editor, Vec::new()).leftmost("Stats");
     for _ in 0..20 {
         window.frame(&mut editor, support::wheel_down(page));
     }
@@ -1188,6 +1190,35 @@ fn every_value_of_every_kind_has_a_control_and_says_what_empty_means() {
         found.len(),
         found.join("\n")
     );
+}
+
+/// A field nobody sorted would stand under whatever heading happens to be the page's last.
+#[test]
+fn every_field_of_every_kind_stands_under_a_heading_of_its_page() {
+    let shapes = SchemaShapes::load();
+    let names = |root: &Value, shape: &Value| -> Vec<String> {
+        let fields = schema::properties(schema::non_null(root, shape));
+        fields.into_iter().map(|(name, _)| name.clone()).collect()
+    };
+    let mut unsorted = Vec::new();
+    for (table, shape) in &shapes.tables {
+        let fields = names(&shape.shape, &shape.shape);
+        let has_heading = |field: &String| categories::heading_of(table, field).is_some();
+        // A kind of few values, or one with a page of its own making, has no headings at all.
+        if !fields.iter().any(has_heading) {
+            continue;
+        }
+        let left = fields.into_iter().filter(|field| !has_heading(field));
+        unsorted.extend(left.map(|field| format!("{table}/{field}")));
+    }
+    for module in shapes.scene_variants() {
+        let kind = AreaModuleKind::from_str(&module.tag).expect("a kind of module");
+        let fields = names(&shapes.scene_module, module.schema).into_iter();
+        let own = fields.filter(|field| field != "type");
+        let left = own.filter(|field| categories::placed_heading_of(kind, field).is_none());
+        unsorted.extend(left.map(|field| format!("{}/{field}", module.tag)));
+    }
+    assert!(unsorted.is_empty(), "{}", unsorted.join("\n"));
 }
 
 /// Whether what stands at `at` is of a kind whose explanations are held to a designer's words.
@@ -1458,7 +1489,7 @@ fn a_number_is_said_as_its_file_writes_it_on_a_page_in_the_table_and_among_sever
 
     let sheet = Sheet::of(&mut editor, "npc");
     let (wolf, _) = sheet.named("wolf");
-    let cell = sheet.cell(&wolf, "Strength · Attack speed").0;
+    let cell = sheet.cell(&wolf, "Stats · Attack speed").0;
     assert_eq!(cell, "1.9000001", "in the table");
 
     let both = vec![path("npc", "wolf"), path("npc", "boar")];
@@ -1511,7 +1542,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     let stands = |page: &Page, at: &str| page.thing.fields.iter().any(|field| field.pointer == at);
     let offered = |page: &mut Page, editor: &mut Editor, typed: &str| {
         let stood = page.drawn.0.clone();
-        page.click_on(editor, "Add");
+        page.click_on(editor, "+ Add");
         page.type_text(editor, typed);
         let opened = page.drawn.0.iter().filter(|text| !stood.contains(text));
         let names: Vec<&str> = opened.map(|(text, _)| text.as_str()).collect();
@@ -1526,33 +1557,33 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     };
 
     let mut page = Page::of(&mut editor, "npc", "pup");
-    assert!(!stands(&page, "/name"), "its name stands in its head");
-    assert_eq!(labelled(&page, "/stats/max_health"), "Health");
-    let rows = ["/look", "/size", "/stats/max_health"];
+    assert_eq!(labelled(&page, "/stats/max_health"), "Max health");
+    let rows = [
+        "/name",
+        "/look",
+        "/size",
+        "/stats/max_health",
+        "/stats/damage",
+        "/xp",
+    ];
     let tops = rows.map(|at| page.field(at).rect.top());
     assert!(tops.is_sorted(), "{rows:?} in this order: {tops:?}");
-    for tucked in ["/stats/damage", "/xp", "/leash"] {
-        assert!(!stands(&page, tucked), "{tucked} waits to be added");
-    }
+    assert!(!stands(&page, "/leash"), "it waits to be added");
     in_order(
         &offered(&mut page, &mut editor, ""),
         &[
-            "Strength",
-            "Skills",
-            "While alive",
-            "In its hands",
-            "Loot",
-            "Voice",
-            "Away at times",
-            "Leash",
             "Nameplate",
+            "In its hands",
+            "Voice",
+            "Skills",
+            "Drops",
             "Climbs",
+            "Leash",
+            "Away at times",
+            "While alive",
         ],
     );
-    page.add(&mut editor, "Strength");
-    assert!(stands(&page, "/stats/damage"), "its other numbers");
-    page.add(&mut editor, "Loot");
-    assert_eq!(labelled(&page, "/xp"), "Experience", "with what it leaves");
+    assert_eq!(labelled(&page, "/xp"), "Experience");
     page.type_in(&mut editor, "/xp", "8");
     let written = page.file(&mut editor);
     assert_eq!(written["xp"], json!(8));
@@ -1564,13 +1595,12 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     );
 
     let mut page = Page::of(&mut editor, "quest", "hunt");
-    assert!(!stands(&page, "/name"), "its name stands in its head");
     let titles = [
+        ("/category", "Category"),
         ("/art", "Picture"),
         ("/blurb", "Text"),
-        ("/reward/xp", "Experience"),
-        ("/category", "Category"),
         ("/hand_over", "Words when handing in"),
+        ("/reward/xp", "Experience"),
     ];
     for (at, title) in titles {
         assert_eq!(labelled(&page, at), title);
@@ -1581,16 +1611,16 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     in_order(
         &rest,
         &[
-            "Given at the start",
-            "Also takes",
-            "Pick one",
-            "Hidden until",
-            "Refused unless",
-            "Every day",
-            "Time limit",
-            "Drops while on it",
             "Shown on the card",
             "Card",
+            "Hidden until",
+            "Refused unless",
+            "Given at the start",
+            "Time limit",
+            "Every day",
+            "Drops while on it",
+            "Also takes",
+            "Pick one",
         ],
     );
     let lasts = offered(&mut page, &mut editor, "while it");
@@ -1598,7 +1628,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
         !lasts.contains("While it lasts"),
         "nothing of it lasts: {lasts}"
     );
-    let does = page.drawn.rect("What it does");
+    let does = page.drawn.rect("Behaviour");
     assert!(does.is_none(), "silent until it does: {:?}", page.drawn);
 
     let mut page = Page::of(&mut editor, "command", "hello");
@@ -1612,24 +1642,39 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     );
 
     page.add_to(&mut editor, "/inputs");
-    let input = (page.thing.lists.iter())
-        .find(|list| list.pointer == "/inputs")
-        .and_then(|list| list.rows.last())
-        .expect("the new input");
-    let input = input.rect.left_center() + egui::vec2(40.0, 0.0);
-    page.click(&mut editor, input);
     page.click(&mut editor, page.field("/inputs/0/takes").rect.center());
     for (takes, can) in [
-        ("Whole number", true),
+        ("Integer", true),
+        ("Player (in area)", true),
         ("Sound", false),
-        ("Condition", false),
     ] {
         let offered = page.drawn.rect(takes).is_some();
         assert_eq!(offered, can, "a player types {takes}: {:?}", page.drawn);
     }
 
+    page.click(
+        &mut editor,
+        page.drawn.rect("Integer").expect("integer").center(),
+    );
+    let left_out = |page: &Page| {
+        page.thing
+            .fields
+            .iter()
+            .any(|at| at.pointer == "/inputs/0/default")
+    };
+    assert!(!left_out(&page), "what has to be typed has no default");
+    page.click_on(&mut editor, "Yes");
+    assert!(left_out(&page));
+    page.type_in(&mut editor, "/inputs/0/default", "3");
+    let input = &page.file(&mut editor)["inputs"][0];
+    assert_eq!(input["takes"], "integer");
+    assert_eq!(
+        (&input["optional"], &input["default"]),
+        (&json!(true), &json!(3))
+    );
+
     let mut page = Page::of(&mut editor, "routine", "hunts");
-    for stands in ["Asks for", "Input", "Script"] {
+    for stands in ["Parameters", "+ Add", "Script"] {
         assert!(
             page.drawn.rect(stands).is_some(),
             "{stands}: {:?}",
@@ -1649,8 +1694,8 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
             &["/art", "/blurb", "/goals", "/reward", "/category"],
             &["Goal", "Item"],
         ),
-        ("command", &["/roles", "/inputs"], &["Input"]),
-        ("routine", &[], &["Asks for", "Input"]),
+        ("command", &["/roles", "/inputs"], &["Parameters"]),
+        ("routine", &[], &["Parameters"]),
     ];
     for (kind, fields, words) in from_the_start {
         let made = rows::new_file(&mut editor, kind, "Fresh").expect("made");
@@ -1769,7 +1814,7 @@ fn a_condition_added_holds_until_its_maker_says_otherwise_and_comes_in_sight() {
     let mut editor = support::open(skills(json!({})), &scratch);
     let mut page = Page::of(&mut editor, "skill", BASED);
 
-    page.click_on(&mut editor, "Add");
+    page.click_on(&mut editor, "+ Add");
     page.type_text(&mut editor, "available to");
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
 
@@ -1795,7 +1840,7 @@ fn a_part_added_to_a_row_comes_in_sight_with_its_fields() {
         .vfx("spark")
         .prop_of("brazier", testkit::glb(&[]), burns);
     let mut editor = support::open(game, &scratch);
-    let its_adder = |page: &Page| page.drawn.nth("Add", 1);
+    let its_adder = |page: &Page| page.drawn.nth("Add", 0);
     let open = |editor: &mut Editor, tall: f32| {
         let size = egui::vec2(1000.0, tall);
         Page::in_window(editor, "prop", vec![path("prop", "brazier")], size)
@@ -1854,9 +1899,9 @@ fn a_menu_narrowed_by_what_is_typed_grows_back_with_its_rows() {
     let game = support::game().npc("wolf", 10.0, json!({}));
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "npc", "wolf");
-    page.click_on(&mut editor, "Add");
+    page.click_on(&mut editor, "+ Add");
     let in_view = |page: &Page| {
-        let offered = ["Skills", "Loot", "Voice"].into_iter();
+        let offered = ["Skills", "Drops", "Voice"].into_iter();
         offered
             .filter(|part| page.drawn.seen(part).is_some())
             .count()
@@ -1925,11 +1970,6 @@ fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
         .routine("hunts", hunts);
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "routine", "hunts");
-    for card in ["prey", "fee"] {
-        if page.drawn.rect("When left out").is_none() || card == "fee" {
-            page.click_on(&mut editor, card);
-        }
-    }
     let fee = |page: &Page| {
         let mut lines = page.formulas.iter();
         let shown = lines.find(|line| line.pointer == "/asks/fee/default");
@@ -1944,8 +1984,7 @@ fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
     };
     assert!(!prey(&page), "a creature is picked, not typed");
     page.type_at(&mut editor, fee(&page).rect.center(), "4");
-    let named = page.drawn.following("When left out", "wolf");
-    page.click(&mut editor, named);
+    page.click_on(&mut editor, "wolf");
     page.pick(&mut editor, "boar");
 
     let file = page.file(&mut editor);
@@ -1956,7 +1995,7 @@ fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
         "{file}"
     );
 
-    page.type_over(&mut editor, "new input", "leash");
+    page.type_over(&mut editor, "New parameter", "leash");
     let file = page.file(&mut editor);
     assert!(file["asks"].get("leash").is_some(), "{file}");
     let sharer = editor::findings::of_thing(&mut editor, &path("npc", "boar"));

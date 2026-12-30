@@ -1,6 +1,6 @@
-//! How the page of an area or a saved group is laid out. Nothing docks or moves: the strip over
-//! the stage, the readout and the catalogue under it, and the panel on the right, which can be
-//! pulled wider. The scene list is the shell's list panel.
+//! How the page of an area or a saved group is laid out: the strip over the stage, the readout
+//! under it, the catalogue at the side of them it is docked at, and the panel on the right, which
+//! can be pulled wider. The scene list is the shell's list panel.
 
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Rect as ERect, Ui};
@@ -19,7 +19,7 @@ const PANEL: std::ops::RangeInclusive<f32> = 320.0..=560.0;
 /// The room the stage keeps beside a script that has that of the page.
 const LEAST_STAGE: f32 = 350.0;
 
-/// How much of the stage, from its foot, the drawer of every card stands over.
+/// How much of the stage, from the catalogue's side, the drawer of every card stands over.
 const DRAWER_SHARE: f32 = 0.6;
 
 /// The page of an area or a saved group: the panel, the strip, the stage, the readout and the
@@ -66,15 +66,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
             .frame(egui::Frame::NONE)
     };
     if !importing {
-        let under = bare("area catalogue", catalogue::height(ui), true).show(ui, |ui| {
-            ui::panel::rest(ui, |ui| {
-                shell::region(ui, EditorRegion::Catalogue, ui.max_rect());
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(8, catalogue::MARGIN as i8))
-                    .show(ui, |ui| shelves(editor, ui, &view_key));
-            });
-        });
-        ui::panel::divide(ui, under.response.rect, Edge::Top);
+        dock(editor, ui, &view_key);
     }
     let readout = bare("area readout", status::HEIGHT, true)
         .show(ui, |ui| ui.max_rect())
@@ -96,6 +88,32 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         status::show(editor, &mut line, &view_key, &snapshot);
     }
 }
+
+/// The catalogue at its side of the stage, as deep as it was pulled there.
+fn dock(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
+    let side = catalogue::side(editor);
+    let edge = Edge::from(side);
+    let room = ui.available_size();
+    let across = matches!(edge, Edge::Top | Edge::Bottom);
+    let room = if across { room.y } else { room.x };
+    let least = catalogue::least(ui, side);
+    let sizes = least..=(room - LEAST_BESIDE_CATALOGUE).max(least);
+    let id = egui::Id::new(("area catalogue", side));
+    let docked = ui::panel::resizable(ui, id, edge, least, sizes, |ui| {
+        ui::panel::rest(ui, |ui| {
+            shell::region(ui, EditorRegion::Catalogue, ui.max_rect());
+            let margin = egui::vec2(catalogue::SIDE_MARGIN, catalogue::MARGIN);
+            egui::Frame::new()
+                .inner_margin(margin)
+                .show(ui, |ui| shelves(editor, ui, view_key));
+        });
+    });
+    ui::panel::divide(ui, docked.response.rect, edge.inner());
+    ui.shrink_clip_rect(ui.available_rect_before_wrap());
+}
+
+/// The room the stage keeps beside the catalogue, however deep that is pulled.
+const LEAST_BESIDE_CATALOGUE: f32 = 240.0;
 
 /// The scene list of an area or a saved group, in the shell's list panel.
 pub fn left(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
@@ -129,7 +147,7 @@ fn shelves(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     catalogue::show(editor, ui, view_key, &snapshot);
 }
 
-/// Every card by name, over the lower part of the stage, while *Browse all* is open.
+/// Every card by name, over the part of the stage beside the catalogue, while *Browse all* is open.
 fn drawer(editor: &mut Editor, ui: &mut Ui, view_key: &str, stage: ERect) {
     if !editor.views.area.view(view_key).catalogue.browse_all {
         return;
@@ -137,10 +155,13 @@ fn drawer(editor: &mut Editor, ui: &mut Ui, view_key: &str, stage: ERect) {
     let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
         return;
     };
-    let over = ERect::from_min_max(
-        egui::pos2(stage.left(), stage.bottom() - stage.height() * DRAWER_SHARE),
-        stage.max,
-    );
+    let deep = stage.size() * DRAWER_SHARE;
+    let over = match Edge::from(catalogue::side(editor)) {
+        Edge::Bottom => stage.with_min_y(stage.bottom() - deep.y),
+        Edge::Top => stage.with_max_y(stage.top() + deep.y),
+        Edge::Left => stage.with_max_x(stage.left() + deep.x),
+        Edge::Right => stage.with_min_x(stage.right() - deep.x),
+    };
     crate::shown::cover(ui.ctx(), over);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(over));
     catalogue::browse_all(editor, &mut child, view_key, &snapshot);

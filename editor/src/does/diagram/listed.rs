@@ -9,6 +9,7 @@ use strum::VariantArray;
 use ui::diagram::DiagramPicked;
 use ui::egui::{Id, Rect, Ui};
 use ui::face::TextRole;
+use ui::find::Sought;
 use ui::{draft, form, ink, input, menu};
 
 use super::super::following::ScriptOf;
@@ -21,6 +22,7 @@ use crate::keymap::EditorKey;
 use crate::shown::{self, ShownPicker, ShownPickerRow};
 
 /// What was picked in the list.
+#[derive(Clone)]
 pub(super) enum NodePicked {
     /// A node of the kind written with the word.
     New(&'static str),
@@ -156,19 +158,18 @@ fn list(ui: &mut Ui, id: Id, entries: Vec<Entry>) -> Option<NodePicked> {
         draft::set_draft(ui, search_id, &typed);
         ui.data_mut(|data| data.remove_temp::<usize>(lit_id));
     }
-    let needle = typed.trim().to_lowercase();
-    // What does as is typed is found too, by those of whose names none has that in it.
-    let mut found: Vec<Entry> = Vec::new();
-    let named = |entry: &Entry| entry.name.to_lowercase().contains(&needle);
-    let by_name = entries.iter().any(named);
-    for entry in entries {
-        let fits = named(&entry) || !by_name && entry.means.to_lowercase().contains(&needle);
-        if fits {
-            found.push(entry);
-        }
+    let sought = Sought::of(&typed);
+    let mut by = sought.best_first(entries.iter().map(|entry| entry.name.as_str()));
+    // What does as is typed is found too, where no name is.
+    if by.is_empty() {
+        by = sought.best_first(entries.iter().map(|entry| entry.means));
     }
+    let nearest = by.first().copied();
+    by.sort_unstable();
+    let first = by.iter().position(|place| Some(*place) == nearest);
+    let found: Vec<&Entry> = by.into_iter().map(|place| &entries[place]).collect();
     let was = ui.data(|data| data.get_temp::<usize>(lit_id));
-    let was = was.unwrap_or_else(|| nearest(&found, &needle));
+    let was = was.or(first).unwrap_or_default();
     let mut lit = was.min(found.len().saturating_sub(1));
     let (up, down) = ui.input(|input| {
         let way = EditorKey::Move.arrow(input);
@@ -215,22 +216,12 @@ fn list(ui: &mut Ui, id: Id, entries: Vec<Entry>) -> Option<NodePicked> {
         }
     });
     tell(ui, (&typed, search.rect), &found, &rows, lit);
-    let picked = picked.filter(|picked| *picked < found.len())?;
+    let gives = found.get(picked?)?.gives.clone();
     ui.close();
-    Some(found.swap_remove(picked).gives)
+    Some(gives)
 }
 
-/// Which of `found` is called the most as `typed`: so, else beginning so, else the first.
-fn nearest(found: &[Entry], typed: &str) -> usize {
-    let far = |entry: &Entry| {
-        let name = entry.name.to_lowercase();
-        (name != typed, !name.starts_with(typed))
-    };
-    let nearest = found.iter().enumerate().min_by_key(|(_, entry)| far(entry));
-    nearest.map_or(0, |(index, _)| index)
-}
-
-fn tell(ui: &Ui, (typed, search): (&str, Rect), found: &[Entry], rows: &[Rect], lit: usize) {
+fn tell(ui: &Ui, (typed, search): (&str, Rect), found: &[&Entry], rows: &[Rect], lit: usize) {
     if !shown::probed(ui.ctx()) {
         return;
     }

@@ -100,6 +100,7 @@ pub struct TerminalCommandDef {
     #[serde(default, skip_serializing_if = "Seconds::is_zero")]
     pub cooldown: Seconds,
     /// What is typed after its name, in order, parted by commas.
+    #[schemars(title = "Parameters")]
     #[schemars(transform = SchemaMark::Ready.with(true))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<CommandInputDef>,
@@ -116,19 +117,24 @@ pub struct CommandInputDef {
     /// What players read the word they type here as, and the name its script is told it by.
     pub name: String,
     /// What is typed for it.
-    #[schemars(title = "What it takes")]
+    #[schemars(title = "Type")]
     pub takes: Takes,
     /// Whether it may be left out.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
     /// What it is when it is left out.
-    #[schemars(title = "When left out")]
-    #[schemars(transform = SchemaMark::Blank.with("no value"))]
+    #[schemars(title = "Default")]
+    #[schemars(transform = SchemaMark::Blank.with("No default"))]
     pub default: Option<Handed>,
 }
 
 impl CommandInputDef {
+    /// The default of an input that is whoever sends the command where it is left out.
+    pub fn sender() -> Handed {
+        Handed::Formula(Formula::word(steps::SenderWord {}))
+    }
+
     /// The variable its script reads it as: what it takes, and what it is when left untyped. Tells
     /// what its default should have been where that can't be what it takes.
     pub fn variable(&self) -> Result<Variable, &'static str> {
@@ -483,13 +489,13 @@ fn typed_default(default: &Handed) -> Result<VarValue, &'static str> {
     match default {
         Handed::Place(place) => Ok(VarValue::Place(place.clone())),
         Handed::Formula(Formula::Whole(number)) => Ok(VarValue::Integer(*number)),
-        Handed::Formula(Formula::Number(number)) => Ok(VarValue::Number(*number)),
+        Handed::Formula(Formula::Number(number)) => Ok(VarValue::Float(*number)),
         Handed::Formula(Formula::YesNo(yes)) => Ok(VarValue::Boolean(*yes)),
         Handed::Formula(Formula::Text(text)) => Ok(VarValue::Str(text.clone())),
         Handed::Formula(Formula::Word(word))
             if word.downcast_ref::<steps::SenderWord>().is_some() =>
         {
-            Ok(VarValue::Condition(Expr::query(query::Subject {})))
+            Ok(VarValue::Player(Expr::query(query::Subject {})))
         }
         Handed::Formula(Formula::Word(_)) => {
             Err("a value that stands there, a place, or `sender` for whoever sends it")

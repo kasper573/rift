@@ -68,8 +68,8 @@ pub struct EditorSnapshot {
     pub text_size: f32,
     /// The tabs of the open pages, in their order.
     pub tabs: Vec<EditorTab>,
-    /// The sections of the rail, in their order.
-    pub sections: Vec<EditorSectionShown>,
+    /// The sections of the main menu, in their order.
+    pub main_menu: Vec<EditorMenuSection>,
     /// The list the list panel shows, when it shows one rather than an area's scene.
     pub list: Option<EditorListShown>,
     /// What the top bar says of the game open.
@@ -173,8 +173,8 @@ pub enum EditorRegion {
     TopBar,
     /// The message under the top bar.
     Line,
-    /// The sections.
-    Rail,
+    /// The main menu.
+    Menu,
     List,
     Page,
     /// What stands beside a page and shows the thing it is about.
@@ -206,8 +206,17 @@ pub struct EditorTab {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorSectionShown {
+pub struct EditorMenuSection {
     pub title: String,
+    pub entries: Vec<EditorMenuEntry>,
+}
+
+/// A list or a page the main menu leads to, `lit` while it is the one open.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorMenuEntry {
+    pub title: String,
+    /// How many things its list holds, where it says so.
+    pub count: Option<u32>,
     pub lit: bool,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
@@ -788,8 +797,6 @@ pub struct EditorListShown {
     pub only_with_problems: bool,
     /// The folders its rows stand in groups by.
     pub groups: Vec<String>,
-    #[schemars(with = "RectSchema")]
-    pub title_rect: Rect<WindowPx>,
     /// Where what narrows it is typed.
     #[schemars(with = "RectSchema")]
     pub filter_rect: Rect<WindowPx>,
@@ -1240,6 +1247,9 @@ pub struct EditorCatalogue {
     /// Where the button stands that keeps the card in hand in its slot.
     #[schemars(with = "Option<RectSchema>")]
     pub keep: Option<Rect<WindowPx>>,
+    /// The buttons that dock the catalogue at a side of the stage, by the side, and at which it
+    /// stands.
+    pub docks: Vec<EditorStripControl>,
 }
 
 /// The list at the end of a shelf's tabs: what it is set to, and where it is pressed.

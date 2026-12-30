@@ -75,9 +75,9 @@ pub(super) fn takes_said(wanted: &ComesTo) -> String {
     let mut said: Vec<String> = wanted.types.iter().map(|ty| ty.said().to_owned()).collect();
     match wanted.inputs {
         InputsTaken::NoMore => {}
-        InputsTaken::Places => said.push("an input filled with a place".to_owned()),
-        InputsTaken::Things => said.push("an input filled with a thing".to_owned()),
-        InputsTaken::Any => said.push("an input".to_owned()),
+        InputsTaken::Places => said.push("a parameter filled with a place".to_owned()),
+        InputsTaken::Things => said.push("a parameter filled with a thing".to_owned()),
+        InputsTaken::Any => said.push("a parameter".to_owned()),
     }
     join_or(&said)
 }
@@ -87,7 +87,7 @@ impl Names<'_> {
     pub fn comes(&self, tree: &Value) -> Comes {
         match tree {
             Value::Bool(_) => Comes::to(ValueType::Boolean),
-            Value::Number(number) if number.is_f64() => Comes::to(ValueType::Number),
+            Value::Number(number) if number.is_f64() => Comes::to(ValueType::Float),
             Value::Number(_) => Comes::to(ValueType::Integer),
             Value::String(_) => Comes::to(ValueType::Text),
             Value::Object(held) => self.word_comes(held).unwrap_or(Comes::Anything),
@@ -139,9 +139,9 @@ impl Names<'_> {
                 match (self.comes(held.get(a)?), self.comes(held.get(b)?)) {
                     (a, b) if a == whole && b == whole => whole,
                     (Comes::Anything, _) | (_, Comes::Anything) => {
-                        Comes::To(vec![ValueType::Integer, ValueType::Number])
+                        Comes::To(vec![ValueType::Integer, ValueType::Float])
                     }
-                    _ => Comes::to(ValueType::Number),
+                    _ => Comes::to(ValueType::Float),
                 }
             }
         })

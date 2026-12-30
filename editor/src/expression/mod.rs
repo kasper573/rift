@@ -178,7 +178,7 @@ pub fn read(line: &str, names: &Names) -> Result<Value, Wrong> {
 pub(crate) fn kind_of_value(value: &Value) -> Option<ValueType> {
     match value {
         Value::Bool(_) => Some(ValueType::Boolean),
-        Value::Number(_) => Some(ValueType::Number),
+        Value::Number(_) => Some(ValueType::Float),
         _ => None,
     }
 }

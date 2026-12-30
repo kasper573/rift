@@ -1,6 +1,7 @@
-//! The lists of what a game is made of: seven sections, each with its lists, every kind of thing
-//! a game holds in exactly one of them. The list panel shows one, or the things in the area whose
-//! page is in front.
+//! What a game is made of, as the main menu has it: a few sections, each with its lists, every kind
+//! of thing a game holds in exactly one of them, and the pages about the game as a whole. The list
+//! panel beside the menu shows one list, or the things in the area whose page is in front, and
+//! gives its room to a page about the game.
 
 mod panel;
 mod source;
@@ -34,9 +35,9 @@ use crate::tabs::{EditorPage, page_in_front};
 use crate::tree::{TreeRow, TreeSource, TreeState};
 
 pub(crate) use panel::{
-    close_over_page, narrow, new_by_key, new_in_open_list, rail, show, told, tree_id,
+    close_over_page, main_menu, narrow, new_by_key, new_in_open_list, show, told, tree_id,
 };
-pub use panel::{is_shown, press_section};
+pub use panel::{is_shown, press_list};
 use source::{ListRows, Listing};
 pub(crate) use source::{group_name, group_titles, new_name};
 
@@ -58,36 +59,33 @@ pub(crate) use source::{group_name, group_titles, new_name};
 pub enum EditorSection {
     #[default]
     World,
-    Creatures,
-    Items,
-    Abilities,
-    Story,
+    Characters,
+    Goods,
+    QuestsAndScripts,
     LookAndSound,
-    Game,
+    System,
 }
 
 impl EditorSection {
     pub fn title(self) -> &'static str {
         match self {
             EditorSection::World => "World",
-            EditorSection::Creatures => "Creatures",
-            EditorSection::Items => "Items",
-            EditorSection::Abilities => "Abilities",
-            EditorSection::Story => "Story",
+            EditorSection::Characters => "Characters",
+            EditorSection::Goods => "Goods",
+            EditorSection::QuestsAndScripts => "Quests & scripts",
             EditorSection::LookAndSound => "Look & sound",
-            EditorSection::Game => "Game",
+            EditorSection::System => "System",
         }
     }
 
     pub(crate) fn icon(self) -> KindIcon {
         KindIcon::plain(match self {
             EditorSection::World => phosphor::MAP_TRIFOLD,
-            EditorSection::Creatures => phosphor::PAW_PRINT,
-            EditorSection::Items => phosphor::SWORD,
-            EditorSection::Abilities => phosphor::LIGHTNING,
-            EditorSection::Story => phosphor::SCROLL,
+            EditorSection::Characters => phosphor::PAW_PRINT,
+            EditorSection::Goods => phosphor::SWORD,
+            EditorSection::QuestsAndScripts => phosphor::SCROLL,
             EditorSection::LookAndSound => phosphor::PALETTE,
-            EditorSection::Game => phosphor::GEAR_SIX,
+            EditorSection::System => phosphor::GEAR_SIX,
         })
     }
 
@@ -112,12 +110,36 @@ pub enum ListedThings {
     Media(AssetKind),
     /// Notes, and the files the game never reads.
     Notes,
-    /// The pages about the game as a whole.
-    Pages,
+    /// A page about the game as a whole, which opens at once, with no list beside it.
+    Page(GamePage),
     /// The tables of the game's rules.
     Rules,
     /// What every thing of a kind starts from, a file for each kind that has one.
     Defaults,
+}
+
+/// A page about the game as a whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GamePage {
+    Settings,
+    Interface,
+    Controls,
+    Text,
+}
+
+impl GamePage {
+    /// The page itself: none for the text of a game that has no messages.
+    fn page(self, project: &Project) -> Option<EditorPage> {
+        Some(match self {
+            GamePage::Settings => EditorPage::Game,
+            GamePage::Interface => EditorPage::Interface,
+            GamePage::Controls => EditorPage::Controls,
+            GamePage::Text => {
+                let messages = project.files.paths_of(Messages::TABLE);
+                return EditorPage::of_file(&project.files, messages.first()?);
+            }
+        })
+    }
 }
 
 const fn list(
@@ -134,7 +156,7 @@ const fn list(
     }
 }
 
-/// Every list of the editor, each section's in the order its dropdown offers them.
+/// Everything the main menu leads to, each section's in the order it shows them.
 #[rustfmt::skip]
 pub const LISTS: &[EditorList] = {
     use EditorSection::*;
@@ -152,21 +174,20 @@ pub const LISTS: &[EditorList] = {
         list(World, "Materials", "material", Kind("material")),
         list(World, "Saved groups", "saved group", Kind("group")),
 
-        list(Creatures, "Creatures and people", "creature", Kind("npc")),
-        list(Creatures, "Bodies", "body", Kind("body")),
+        list(Characters, "Beings", "creature", Kind("npc")),
+        list(Characters, "Bodies", "body", Kind("body")),
+        list(Characters, "Classes", "class", Kind("class")),
+        list(Characters, "Skills", "skill", Kind("skill")),
+        list(Characters, "Statuses", "status", Kind("status_effect")),
 
-        list(Items, "Items", "item", Kind("item")),
+        list(Goods, "Items", "item", Kind("item")),
+        list(Goods, "Shops", "shop", Kind("shop")),
+        list(Goods, "Recipe books", "recipe book", Kind("recipe_book")),
 
-        list(Abilities, "Skills", "skill", Kind("skill")),
-        list(Abilities, "Statuses", "status", Kind("status_effect")),
-        list(Abilities, "Classes", "class", Kind("class")),
-
-        list(Story, "Quests", "quest", Kind("quest")),
-        list(Story, "Memories", "memory list", Kind("memory_list")),
-        list(Story, "Shops", "shop", Kind("shop")),
-        list(Story, "Recipe books", "recipe book", Kind("recipe_book")),
-        list(Story, "Routines", "routine", Kind("routine")),
-        list(Story, "Commands", "command", Kind("command")),
+        list(QuestsAndScripts, "Quests", "quest", Kind("quest")),
+        list(QuestsAndScripts, "Memories", "memory list", Kind("memory_list")),
+        list(QuestsAndScripts, "Routines", "routine", Kind("routine")),
+        list(QuestsAndScripts, "Commands", "command", Kind("command")),
 
         list(LookAndSound, "Effects", "effect", Kind("effect")),
         list(LookAndSound, "Shaders", "shader", Kind("shader")),
@@ -175,31 +196,29 @@ pub const LISTS: &[EditorList] = {
         list(LookAndSound, "Model files", "model file", Media(AssetKind::Model)),
         list(LookAndSound, "Sound files", "sound file", Media(AssetKind::Audio)),
 
-        list(Game, "Pages", "page", Pages),
-        list(Game, "Rules", "table", Rules),
-        list(Game, "Defaults", "default", Defaults),
-        list(Game, "Test characters", "test character", Kind("test_character")),
-        list(Game, "Notes and other files", "note", Notes),
+        list(System, "Settings", "page", Page(GamePage::Settings)),
+        list(System, "Interface", "page", Page(GamePage::Interface)),
+        list(System, "Controls", "page", Page(GamePage::Controls)),
+        list(System, "Text", "page", Page(GamePage::Text)),
+        list(System, "Rules", "table", Rules),
+        list(System, "Defaults", "default", Defaults),
+        list(System, "Test characters", "test character", Kind("test_character")),
+        list(System, "Notes and other files", "note", Notes),
     ]
 };
 
-/// The pages about the game as a whole, each by its row in their list.
-const PAGES: [(&str, &str); 4] = [
-    ("settings", "Settings"),
-    ("interface", "Interface"),
-    ("controls", "Controls"),
-    ("text", "Text"),
-];
-
-const PAGE_KINDS: &[&str] = &[Messages::TABLE];
+const TEXT_KINDS: &[&str] = &[Messages::TABLE];
 
 impl EditorList {
     pub fn kinds(&self) -> &[&'static str] {
         match &self.holds {
             ListedThings::Kind(table) => std::slice::from_ref(table),
-            ListedThings::Pages => PAGE_KINDS,
+            ListedThings::Page(GamePage::Text) => TEXT_KINDS,
             ListedThings::Rules => &rules::TABLES,
-            ListedThings::Media(_) | ListedThings::Notes | ListedThings::Defaults => &[],
+            ListedThings::Media(_)
+            | ListedThings::Notes
+            | ListedThings::Page(_)
+            | ListedThings::Defaults => &[],
         }
     }
 
@@ -211,7 +230,7 @@ impl EditorList {
             ListedThings::Media(AssetKind::Audio) => "sound_file",
             ListedThings::Media(AssetKind::Model) => "model_file",
             ListedThings::Notes => "note",
-            ListedThings::Pages => "page",
+            ListedThings::Page(_) => "page",
             ListedThings::Rules => "rule",
             ListedThings::Defaults => "default",
         }
@@ -222,7 +241,7 @@ impl EditorList {
             ListedThings::Kind(table) => icons::of_table(table),
             ListedThings::Media(kind) => icons::of_media_kind(kind),
             ListedThings::Notes => icons::NOTE,
-            ListedThings::Pages => Mark::Settings.into(),
+            ListedThings::Page(_) => Mark::Settings.into(),
             ListedThings::Rules => icons::TABLE,
             ListedThings::Defaults => Mark::File.into(),
         }
@@ -232,8 +251,16 @@ impl EditorList {
     pub(crate) fn is_fixed(&self) -> bool {
         matches!(
             self.holds,
-            ListedThings::Pages | ListedThings::Rules | ListedThings::Defaults
+            ListedThings::Page(_) | ListedThings::Rules | ListedThings::Defaults
         )
+    }
+
+    /// The page it is, where it is one rather than a list of things.
+    pub(crate) fn page(&self) -> Option<GamePage> {
+        match self.holds {
+            ListedThings::Page(page) => Some(page),
+            _ => None,
+        }
     }
 
     /// Whether *New* makes one.
@@ -255,7 +282,7 @@ impl EditorList {
                     || index.other.contains(path)
                     || index.unknown.contains(path)
             }
-            ListedThings::Pages | ListedThings::Rules => false,
+            ListedThings::Page(_) | ListedThings::Rules => false,
             ListedThings::Defaults => defaults(index).any(|default| default == path),
         }
     }
@@ -285,7 +312,7 @@ impl EditorList {
                     .chain(held(&index.unknown)),
             ),
             ListedThings::Rules => Box::new(rules::TABLES.into_iter().map(Cow::from)),
-            ListedThings::Pages => Box::new(PAGES.iter().map(|(id, _)| Cow::from(*id))),
+            ListedThings::Page(_) => Box::new(std::iter::empty()),
             ListedThings::Defaults => Box::new(defaults(index).map(Cow::from)),
         }
     }
@@ -301,7 +328,7 @@ impl EditorList {
             }
             ListedThings::Media(kind) => index.media_count(kind),
             ListedThings::Notes => index.notes.len() + index.other.len() + index.unknown.len(),
-            ListedThings::Pages => PAGES.len(),
+            ListedThings::Page(_) => 0,
             ListedThings::Rules => rules::TABLES.len(),
             ListedThings::Defaults => defaults(index).count(),
         }
@@ -344,23 +371,34 @@ pub(crate) fn one_of_kind(table: &str) -> String {
 /// What the list panel shows and how each list was left.
 #[derive(Default)]
 pub struct ListPanel {
-    section: EditorSection,
+    /// The list last picked, by its title.
+    open: Option<&'static str>,
     /// Whether the panel is folded away beside the page.
     folded: bool,
     /// Whether the panel stands open over the page, in a window too narrow for both.
     over_page: bool,
-    /// Whether the things in the area in front stand where the list does.
-    scene: bool,
+    /// What the page in front has stand where the list does.
+    beside: BesidePage,
     pub filter: String,
     pub only_unused: bool,
     pub only_with_problems: bool,
-    /// The list last open in each section, by its title.
-    last_open: HashMap<EditorSection, &'static str>,
     lists: HashMap<&'static str, ListState>,
     /// What was copied, which pasting copies into a group.
     copied: Vec<String>,
     /// Why the name typed last over a row's can't be, as the line says it while the row is renamed.
     refused: Option<String>,
+}
+
+/// What stands in the list panel for the page in front.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum BesidePage {
+    /// The open list.
+    #[default]
+    List,
+    /// The things in the area or the saved group in front.
+    Scene,
+    /// Nothing: the page has the room to itself.
+    Nothing(&'static EditorList),
 }
 
 struct ListState {
@@ -386,16 +424,7 @@ impl Default for ListState {
 impl ListPanel {
     /// Whether the panel shows the things in the area in front.
     pub fn shows_scene(&self) -> bool {
-        self.scene
-    }
-
-    /// The section lit on the rail: an area's things are the world's.
-    pub fn section(&self) -> EditorSection {
-        if self.scene {
-            EditorSection::World
-        } else {
-            self.section
-        }
+        self.beside == BesidePage::Scene
     }
 
     pub fn marked(&self, list: &EditorList) -> &[String] {
@@ -411,33 +440,48 @@ impl ListPanel {
 
 /// The list the panel shows, or would once it shows a list again.
 pub fn open_list(editor: &Editor) -> &'static EditorList {
-    list_open_in(editor, editor.lists.section)
-}
-
-/// The list of `section` last open, its first until one was.
-fn list_open_in(editor: &Editor, section: EditorSection) -> &'static EditorList {
-    let last = editor.lists.last_open.get(&section);
-    section
-        .lists()
-        .find(|list| Some(&list.title) == last)
-        .or_else(|| section.lists().next())
+    let open = editor.lists.open;
+    (LISTS.iter())
+        .find(|list| Some(list.title) == open)
         .unwrap_or(&LISTS[0])
 }
 
-/// Shows `list` in the panel, which opens for it.
+/// What of the main menu is open: the page about the game in front, else the list the panel shows,
+/// or the one the area or the saved group in front stands in.
+pub fn open_entry(editor: &Editor) -> &'static EditorList {
+    match editor.lists.beside {
+        BesidePage::List => open_list(editor),
+        BesidePage::Nothing(page) => page,
+        BesidePage::Scene => scene_list(editor).unwrap_or_else(|| open_list(editor)),
+    }
+}
+
+/// The list the area or the saved group in front stands in.
+fn scene_list(editor: &Editor) -> Option<&'static EditorList> {
+    let page = page_in_front(editor)?;
+    table_of(page.scene()?).and_then(list_of_kind)
+}
+
+/// Shows `list` in the panel, which opens for it, or the page it is.
 pub fn show_list(editor: &mut Editor, list: &'static EditorList) {
+    if let Some(page) = list.page() {
+        let page = (editor.project.as_ref()).and_then(|project| page.page(project));
+        if let Some(page) = page {
+            editor.open_page(page);
+        }
+        return;
+    }
     let before = open_list(editor);
     let panel = &mut editor.lists;
-    panel.scene = false;
+    panel.beside = BesidePage::List;
     panel.folded = false;
     panel.over_page = true;
-    panel.section = list.section;
     if before != list {
         panel.filter.clear();
         panel.only_unused = false;
         panel.only_with_problems = false;
     }
-    panel.last_open.insert(list.section, list.title);
+    panel.open = Some(list.title);
 }
 
 /// Makes one more thing of `list`, which the panel shows, as its *New* does.
@@ -446,18 +490,25 @@ pub(crate) fn make_new(editor: &mut Editor, list: &'static EditorList) {
     new_in_open_list(editor);
 }
 
-pub fn show_section(editor: &mut Editor, section: EditorSection) {
-    show_list(editor, list_open_in(editor, section));
-}
-
 /// Has the panel follow the page that came to the front: an area's things stand where the list
-/// does, and what the page is about is marked in its list.
+/// does, a page about the game has the room to itself, and what any other is about is marked in its
+/// list.
 pub(crate) fn follow_page(editor: &mut Editor) {
     let page = page_in_front(editor);
-    editor.lists.scene = page.as_ref().is_some_and(|page| page.scene().is_some());
+    editor.lists.beside = BesidePage::List;
     let (Some(page), Some(project)) = (page, &editor.project) else {
         return;
     };
+    let itself = (LISTS.iter())
+        .find(|list| (list.page()).is_some_and(|own| own.page(project).as_ref() == Some(&page)));
+    if let Some(itself) = itself {
+        editor.lists.beside = BesidePage::Nothing(itself);
+        editor.lists.over_page = false;
+        return;
+    }
+    if page.scene().is_some() {
+        editor.lists.beside = BesidePage::Scene;
+    }
     let files = page.files();
     let list = files
         .first()
@@ -478,8 +529,7 @@ pub(crate) fn open_at_page(editor: &mut Editor) {
         return;
     };
     if let Some(list) = list_of(&project.files.index(), &path) {
-        editor.lists.section = list.section;
-        editor.lists.last_open.insert(list.section, list.title);
+        editor.lists.open = Some(list.title);
     }
 }
 
@@ -677,19 +727,7 @@ fn page_of(project: &Project, list: &EditorList, id: &str) -> Option<EditorPage>
             table: id.to_owned(),
         });
     }
-    if list.holds != ListedThings::Pages {
-        return EditorPage::of_file(&project.files, id);
-    }
-    match id {
-        "settings" => Some(EditorPage::Game),
-        "interface" => Some(EditorPage::Interface),
-        "controls" => Some(EditorPage::Controls),
-        "text" => {
-            let messages = project.files.paths_of(Messages::TABLE);
-            EditorPage::of_file(&project.files, messages.first()?)
-        }
-        _ => None,
-    }
+    EditorPage::of_file(&project.files, id)
 }
 
 /// The rows the open list shows inside `group`, "" for its groups and what stands in none, with

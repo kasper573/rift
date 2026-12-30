@@ -375,7 +375,7 @@ impl EffectDef for PlayVfx {
         for (name, arg) in &self.params {
             let filler = match (def.declares(name), arg) {
                 (Some(ParamKind::Number), VfxArg::Expr(expr)) => {
-                    ParamFiller::Number(cx.expr(expr, ValueType::Number)?)
+                    ParamFiller::Number(cx.expr(expr, ValueType::Float)?)
                 }
                 (Some(ParamKind::Bool), VfxArg::Expr(expr)) => {
                     ParamFiller::Flag(cx.expr(expr, ValueType::Boolean)?)

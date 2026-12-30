@@ -2,12 +2,11 @@
 
 use engine::core::content::ContentFile;
 use engine::systems::messages::Messages;
-use strum::VariantArray;
 use ui::glyph::Mark;
 
 use crate::app::Editor;
 use crate::icons::KindIcon;
-use crate::lists::{self, EditorList, EditorSection, LISTS};
+use crate::lists::{self, EditorList, LISTS};
 use crate::play;
 use crate::shell;
 use crate::tabs::EditorPage;
@@ -20,7 +19,6 @@ pub enum SearchCommand {
     Play,
     Stop,
     Page(EditorPage),
-    Section(EditorSection),
     List(&'static EditorList),
 }
 
@@ -54,18 +52,14 @@ impl SearchCommand {
             .into_iter()
             .chain(messages.map(|file| EditorPage::for_row(Messages::TABLE, &file)))
             .map(|page| (page.title(), SearchCommand::Page(page)));
-        let sections = EditorSection::VARIANTS
-            .iter()
-            .filter(|section| LISTS.iter().all(|list| list.title != section.title()))
-            .map(|&section| (section.title().to_owned(), SearchCommand::Section(section)));
         let lists = LISTS
             .iter()
+            .filter(|list| list.page().is_none())
             .map(|list| (list.title.to_owned(), SearchCommand::List(list)));
         window
             .into_iter()
             .chain(pages)
             .chain(news)
-            .chain(sections)
             .chain(lists)
             .collect()
     }
@@ -85,7 +79,6 @@ impl SearchCommand {
             SearchCommand::Play => Mark::Play.into(),
             SearchCommand::Stop => Mark::Stop.into(),
             SearchCommand::Page(page) => page.icon(),
-            SearchCommand::Section(section) => section.icon(),
             SearchCommand::List(list) => list.icon(),
         }
     }
@@ -96,7 +89,6 @@ impl SearchCommand {
             SearchCommand::New(list) => list.section.title(),
             SearchCommand::OpenGame | SearchCommand::Play | SearchCommand::Stop => "The window",
             SearchCommand::Page(_) => "Page",
-            SearchCommand::Section(_) => "Section",
             SearchCommand::List(list) => list.section.title(),
         }
     }
@@ -109,7 +101,6 @@ impl SearchCommand {
             SearchCommand::Stop => play::stop(editor),
             SearchCommand::Page(page) if apart => editor.open_page_apart(page),
             SearchCommand::Page(page) => editor.open_page(page),
-            SearchCommand::Section(section) => lists::show_section(editor, section),
             SearchCommand::List(list) => lists::show_list(editor, list),
         }
     }

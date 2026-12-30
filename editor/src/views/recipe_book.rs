@@ -10,7 +10,6 @@ use crate::project::Project;
 
 pub(crate) fn terms_of() -> PageTerms {
     PageTerms {
-        first: field_names!(RecipeBookDef, recipes),
         tucked: field_names!(RecipeBookDef, work, mark),
         settles: Some(tell_apart),
         ..PageTerms::default()

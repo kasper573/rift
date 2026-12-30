@@ -9,6 +9,7 @@ use engine::core::content::{ErrorPlace, SETTINGS_FILE, SchemaMark};
 use engine::systems::messages::MESSAGES_FILE;
 use serde_json::{Map, Value};
 use ui::field::FieldState;
+use ui::find::Sought;
 use ui::words;
 
 use super::FormCx;
@@ -544,21 +545,20 @@ pub(crate) fn thing_called(project: &Project, table: &str, text: &str) -> Option
     keys.iter().find(same).cloned()
 }
 
-/// The things of `table` whose names hold `text`, each by what names it and what it is called: those
-/// that begin with it first.
+/// The things of `table` that `text` finds by their names, the nearest first, each by what names it
+/// and what it is called.
 pub(crate) fn names_like(project: &Project, table: &str, text: &str) -> Vec<(String, String)> {
-    let sought = text.trim().to_lowercase();
     let reader = project.reader();
     let keys = reader.scope().paths_named(table).iter();
-    let mut like: Vec<(String, String)> = keys
+    let mut named: Vec<(String, String)> = keys
         .map(|key| (key.clone(), name_in(project, table, key)))
-        .filter(|(_, name)| name.to_lowercase().contains(&sought))
         .collect();
-    like.sort_by_cached_key(|(_, name)| {
-        let name = name.to_lowercase();
-        (!name.starts_with(&sought), name)
-    });
-    like
+    named.sort_by_cached_key(|(_, name)| name.to_lowercase());
+    let found = Sought::of(text).best_first(named.iter().map(|(_, name)| name.as_str()));
+    found
+        .into_iter()
+        .map(|place| named[place].clone())
+        .collect()
 }
 
 /// What the thing at `path` is called: the name players read, or its file's.

@@ -20,7 +20,7 @@ use crate::deletion;
 use crate::doc::HeldPlace;
 use crate::import::sheet::SheetPlace;
 use crate::landing::PagePlace;
-use crate::lists::{self, EditorSection, LISTS};
+use crate::lists::{self, LISTS};
 use crate::messages::MessageAction;
 use crate::modal::{ModalDialog, NewGameDialog};
 use crate::naming;
@@ -133,8 +133,6 @@ pub enum SceneStep {
     Page(EditorPage),
     /// Opens this page in a tab of its own.
     Tab(EditorPage),
-    /// Shows the list last open in this section.
-    Section(EditorSection),
     /// Shows the list of this title.
     List(String),
     /// Types this into the filter of the open list.
@@ -181,8 +179,6 @@ pub enum WindowMenu {
     Game,
     /// The steps undo and redo go through.
     Steps,
-    /// The other lists of the section.
-    Lists,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -433,7 +429,6 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         }
         SceneStep::Page(page) => editor.open_page(page.clone()),
         SceneStep::Tab(page) => editor.open_page_apart(page.clone()),
-        SceneStep::Section(section) => lists::show_section(editor, *section),
         SceneStep::List(title) => match LISTS.iter().find(|list| list.title == title) {
             Some(list) => lists::show_list(editor, list),
             None => editor.warn(format!("No list is called {title}")),

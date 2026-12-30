@@ -299,7 +299,7 @@ fn others_than(
             vec![json!(was * 0.5 + 0.125), json!(was + 1.0)]
         }
         Value::Number(was) => {
-            let was = was.as_i64().expect("a whole number");
+            let was = was.as_i64().expect("an integer");
             vec![json!(was + 1), json!(was - 1)]
         }
         Value::String(was) if at.ends_with("/name") => vec![json!(format!("{was} so"))],

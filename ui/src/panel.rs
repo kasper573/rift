@@ -257,6 +257,68 @@ pub enum Edge {
     Right,
 }
 
+impl Edge {
+    pub const ALL: [Edge; 4] = [Edge::Left, Edge::Bottom, Edge::Right, Edge::Top];
+
+    /// The edge a panel along this one shares with the rest of the room.
+    pub fn inner(self) -> Edge {
+        match self {
+            Edge::Top => Edge::Bottom,
+            Edge::Bottom => Edge::Top,
+            Edge::Left => Edge::Right,
+            Edge::Right => Edge::Left,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Edge::Top => "Dock at the top",
+            Edge::Bottom => "Dock at the bottom",
+            Edge::Left => "Dock at the left",
+            Edge::Right => "Dock at the right",
+        }
+    }
+}
+
+/// A button for each edge of the room a panel can stand along, that it is `at` lit: where each
+/// stands.
+pub fn dock_buttons(ui: &mut Ui, at: &mut Edge) -> [(Edge, Rect); 4] {
+    Edge::ALL.map(|edge| {
+        let size = egui::Vec2::splat(controls::CONTROL_HEIGHT);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let lit = *at == edge;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), lit, edge.name())
+        });
+        let color = if lit { ink::RUBRIC } else { ink::INK2 };
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, controls::RADIUS, ink::ink_wash(0.08));
+        }
+        let room = Rect::from_center_size(rect.center(), egui::vec2(16.0, 13.0));
+        painter.rect_stroke(room, 2.0, Stroke::new(1.2, color), egui::StrokeKind::Inside);
+        let (across, down) = (room.width() * DOCKED_SHARE, room.height() * DOCKED_SHARE);
+        let docked = match edge {
+            Edge::Top => room.with_max_y(room.top() + down),
+            Edge::Bottom => room.with_min_y(room.bottom() - down),
+            Edge::Left => room.with_max_x(room.left() + across),
+            Edge::Right => room.with_min_x(room.right() - across),
+        };
+        painter.rect_filled(docked, 2.0, color);
+        if response.has_focus() {
+            controls::focus_ring(painter, rect, controls::RADIUS);
+        }
+        let response = response.on_hover_text(edge.name());
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            *at = edge;
+        }
+        (edge, rect)
+    })
+}
+
+/// How much of the room the picture of a docked panel takes.
+const DOCKED_SHARE: f32 = 0.4;
+
 /// The hairline at a panel's `edge`, parting it from the one beside it.
 pub fn divide(ui: &Ui, panel: Rect, edge: Edge) {
     let stroke = Stroke::new(1.0, ink::ink_wash(0.35));

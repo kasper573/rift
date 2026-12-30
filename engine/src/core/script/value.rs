@@ -43,7 +43,7 @@ pub struct PutForward {
 pub enum ValueType {
     Boolean,
     Integer,
-    Number,
+    Float,
     Text,
     Actor,
     Actors,
@@ -57,7 +57,7 @@ pub enum ValueType {
 impl ValueType {
     pub fn accepts(self, given: ValueType) -> bool {
         match (self, given) {
-            (ValueType::Number, ValueType::Integer) | (ValueType::Actors, ValueType::Actor) => true,
+            (ValueType::Float, ValueType::Integer) | (ValueType::Actors, ValueType::Actor) => true,
             _ => self == given,
         }
     }
@@ -66,7 +66,7 @@ impl ValueType {
         match self {
             ValueType::Boolean => Value::Bool(false),
             ValueType::Integer => Value::Int(0),
-            ValueType::Number => Value::Num(0.0),
+            ValueType::Float => Value::Num(0.0),
             ValueType::Text => Value::Text(String::new()),
             ValueType::Actor => Value::Actor(None),
             ValueType::Actors => Value::Actors(Vec::new()),
@@ -84,9 +84,9 @@ impl ValueType {
     /// The type as the signature of what gives or takes such a value names it.
     pub fn word(self) -> &'static str {
         match self {
-            ValueType::Boolean => "bool",
-            ValueType::Integer => "int",
-            ValueType::Number => "number",
+            ValueType::Boolean => "boolean",
+            ValueType::Integer => "integer",
+            ValueType::Float => "float",
             ValueType::Text => "text",
             ValueType::Actor => "actor",
             ValueType::Actors => "actors",
@@ -100,9 +100,9 @@ impl ValueType {
     /// What a designer is told such a value is.
     pub fn said(self) -> &'static str {
         match self {
-            ValueType::Boolean => "a yes or no",
-            ValueType::Integer => "a whole number",
-            ValueType::Number => "a number",
+            ValueType::Boolean => "a boolean",
+            ValueType::Integer => "an integer",
+            ValueType::Float => "a float",
             ValueType::Text => "a text",
             ValueType::Actor => "an actor",
             ValueType::Actors => "actors",
@@ -119,7 +119,7 @@ impl Value {
         match self {
             Value::Bool(_) => ValueType::Boolean,
             Value::Int(_) => ValueType::Integer,
-            Value::Num(_) => ValueType::Number,
+            Value::Num(_) => ValueType::Float,
             Value::Text(_) => ValueType::Text,
             Value::Actor(_) => ValueType::Actor,
             Value::Actors(_) => ValueType::Actors,
@@ -237,7 +237,7 @@ impl Value {
 
     pub fn widened(self, to: ValueType) -> Value {
         match (to, self) {
-            (ValueType::Number, Value::Int(i)) => Value::Num(i as f64),
+            (ValueType::Float, Value::Int(i)) => Value::Num(i as f64),
             (ValueType::Actors, Value::Actor(a)) => Value::Actors(a.into_iter().collect()),
             (_, value) => value,
         }

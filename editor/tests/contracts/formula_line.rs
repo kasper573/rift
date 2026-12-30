@@ -51,7 +51,7 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
     };
 
     type_over(&mut page, &mut editor, "2 < lev");
-    assert_eq!(line(&page).offers, ["level(who: actor): int"]);
+    assert_eq!(line(&page).offers, ["level(who: actor): integer"]);
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
     assert_eq!(line(&page).text, "2 < level(");
     assert_eq!(
@@ -95,7 +95,7 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
     assert_eq!(shown.text, "attacker", "what the field can't take stays");
     let kept = holds(&page, &mut editor);
     assert!(alike(&kept, &of_guard), "the file: {kept}");
-    let why = "A yes or no goes here, not an actor";
+    let why = "A boolean goes here, not an actor";
     assert!(page.drawn.rect(why).is_some(), "with why: {:?}", page.drawn);
     if !shown.typing {
         page.click(&mut editor, shown.rect.center());
@@ -154,10 +154,10 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
     page.press(&mut editor, Key::ArrowDown, Modifiers::NONE);
     let every = line(&page).offers;
     for (signature, fits) in [
-        ("level(who: actor): int", true),
-        ("hour: number", true),
+        ("level(who: actor): integer", true),
+        ("hour: float", true),
         ("creature: actor", false),
-        ("in_combat(who: actor): bool", false),
+        ("in_combat(who: actor): boolean", false),
     ] {
         let listed = every.iter().any(|offer| offer == signature);
         assert_eq!(listed, fits, "{signature} where a number goes: {every:?}");
@@ -228,7 +228,7 @@ fn sample(root: &Value, variant: &schema::SchemaVariant, nearby: Nearby) -> Valu
         if let Some(takes) = ComesTo::on(field).filter(|_| tree.get(name.as_str()).is_some()) {
             tree[name.as_str()] = match takes.types.first() {
                 Some(ValueType::Boolean) => json!(true),
-                Some(ValueType::Integer | ValueType::Number) => json!(1),
+                Some(ValueType::Integer | ValueType::Float) => json!(1),
                 _ => told("target"),
             };
             continue;
@@ -292,7 +292,7 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
             value("target", ValueIs::Of(Comes::to(ValueType::Actor))),
             value("spot", ValueIs::Of(Comes::Anything)),
             value("reason", ValueIs::Said(vec!["missing_items".to_owned()])),
-            input("a_player", "player_here"),
+            input("a_player", "player_in_area"),
             input("a_prop", "prop"),
         ]),
         times: vec!["Night".to_owned()],

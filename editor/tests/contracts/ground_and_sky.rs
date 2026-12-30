@@ -72,7 +72,7 @@ fn turning() -> Game {
 
 /// Adds the part called `part` to the thing of `page`, by name.
 fn add_part(page: &mut Page, editor: &mut Editor, part: &str) {
-    page.click_on(editor, "Add");
+    page.click_on(editor, "+ Add");
     page.type_text(editor, part);
     page.press(editor, Key::Enter, Modifiers::NONE);
 }

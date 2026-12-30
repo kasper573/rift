@@ -163,13 +163,13 @@ pub struct VfxPlay {
 #[serde(untagged)]
 #[schemars(transform = SchemaMark::ParamFill.with(true))]
 pub enum ParamFill {
-    #[schemars(title = "A yes or no")]
+    #[schemars(title = "Boolean")]
     Flag(bool),
-    #[schemars(title = "A number")]
+    #[schemars(title = "Float")]
     Number(f32),
     #[schemars(title = "Set by whoever plays it")]
     Param(String),
-    #[schemars(title = "A colour")]
+    #[schemars(title = "Colour")]
     Color(VfxColor),
 }
 
@@ -189,11 +189,11 @@ impl ParamFill {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ParamValue {
-    #[schemars(title = "A yes or no")]
+    #[schemars(title = "Boolean")]
     Bool(bool),
-    #[schemars(title = "A number")]
+    #[schemars(title = "Float")]
     Number(f32),
-    #[schemars(title = "A colour")]
+    #[schemars(title = "Colour")]
     Color(
         #[serde(with = "serial::color")]
         #[schemars(schema_with = "serial::color::schema")]

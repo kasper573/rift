@@ -116,7 +116,7 @@ pub struct StatusPower {}
 
 impl QueryDef for StatusPower {
     fn static_type(&self) -> Option<ValueType> {
-        Some(ValueType::Number)
+        Some(ValueType::Float)
     }
 
     fn reads_subject(&self) -> bool {

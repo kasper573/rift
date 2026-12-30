@@ -1,6 +1,6 @@
-//! The catalogue: the page's own region under the stage. The hotbar of the cards used last, the
-//! five shelves with the list that narrows the one picked, the search across all of them, and one
-//! row of cards. A click on a card picks it up; a drag from one lays it where it is dropped.
+//! The catalogue: the page's own region at a side of the stage. The hotbar of the cards used last,
+//! the five shelves with the list that narrows the one picked, the search across all of them, and
+//! their cards. A click on a card picks it up; a drag from one lays it where it is dropped.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -17,11 +17,13 @@ use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::way::WayDef;
 use serde::{Deserialize, Serialize};
-use strum::VariantArray;
+use strum::{IntoStaticStr, VariantArray};
 use ui::egui;
 use ui::egui::{Rangef, Rect as ERect, Stroke as EStroke, Ui, Vec2};
+use ui::find::Sought;
 use ui::glyph::Mark;
 use ui::input;
+use ui::panel::{Edge, dock_buttons};
 use ui::theme;
 
 use super::kinds::{Armed, Narrowing, ReadyCard, Shelf};
@@ -37,19 +39,72 @@ use crate::pools::PooledWork;
 use crate::rows;
 use crate::shown::{self, ShownCard, ShownSlot};
 
-/// How high the catalogue stands under the stage: its three rows and a card, the gaps between
-/// them, and room for the bar that scrolls a shelf of many.
-pub fn height(ui: &Ui) -> f32 {
-    let spacing = ui.spacing();
-    2.0 * MARGIN
-        + 3.0 * (ROW + spacing.item_spacing.y)
-        + OVER_CARDS
-        + CARD.y
-        + spacing.scroll.allocated_width()
+/// Which side of the stage the catalogue stands at.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum CatalogueSide {
+    #[default]
+    Bottom,
+    Right,
+    Left,
+    Top,
 }
+
+impl From<CatalogueSide> for Edge {
+    fn from(side: CatalogueSide) -> Edge {
+        match side {
+            CatalogueSide::Bottom => Edge::Bottom,
+            CatalogueSide::Right => Edge::Right,
+            CatalogueSide::Left => Edge::Left,
+            CatalogueSide::Top => Edge::Top,
+        }
+    }
+}
+
+impl From<Edge> for CatalogueSide {
+    fn from(edge: Edge) -> CatalogueSide {
+        match edge {
+            Edge::Bottom => CatalogueSide::Bottom,
+            Edge::Right => CatalogueSide::Right,
+            Edge::Left => CatalogueSide::Left,
+            Edge::Top => CatalogueSide::Top,
+        }
+    }
+}
+
+/// Which side of the stage the catalogue stands at in the open game.
+pub fn side(editor: &Editor) -> CatalogueSide {
+    editor
+        .remembered()
+        .map(|game| game.catalogue_side)
+        .unwrap_or_default()
+}
+
+/// How deep the catalogue stands at `side` at the least: a row of cards under all that is over them,
+/// or three cards beside each other.
+pub fn least(ui: &Ui, side: CatalogueSide) -> f32 {
+    match side {
+        CatalogueSide::Bottom | CatalogueSide::Top => {
+            let over = ui.data(|data| data.get_temp::<f32>(egui::Id::new(OVER)));
+            let over = over.unwrap_or(3.0 * (ROW + ui.spacing().item_spacing.y));
+            2.0 * MARGIN + over + OVER_CARDS + CARD.y
+        }
+        CatalogueSide::Left | CatalogueSide::Right => {
+            2.0 * SIDE_MARGIN + 3.0 * CARD.x + 2.0 * GAP + ui.spacing().scroll.allocated_width()
+        }
+    }
+}
+
+/// How high all that stands over the cards was drawn last.
+const OVER: &str = "over the cards of the catalogue";
 
 /// The room the catalogue keeps over its first row and under its cards.
 pub const MARGIN: f32 = 4.0;
+/// The room it keeps beside them.
+pub const SIDE_MARGIN: f32 = 8.0;
 
 const CARD: Vec2 = Vec2::new(88.0, 76.0);
 const GAP: f32 = 6.0;
@@ -292,11 +347,21 @@ enum Picked {
     ImportModel,
 }
 
-/// The catalogue under the stage: the hotbar, the shelves, the search, and one row of cards.
+/// The catalogue: the hotbar, the shelves, the search, and the cards.
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
     let armed = editor.views.area.view(view_key).drawing.armed().cloned();
-    let mut picked = show_hotbar(editor, ui, snapshot, armed.as_ref()).map(Picked::Card);
-    let confirmed = bar(editor, ui, view_key, snapshot);
+    let over = ui.scope(|ui| {
+        let picked = first_row(editor, ui, view_key, snapshot, armed.as_ref());
+        (picked, bar(editor, ui, view_key, snapshot))
+    });
+    let (picked, confirmed) = over.inner;
+    let mut picked = picked.map(Picked::Card);
+    let tall = over.response.rect.height() + ui.spacing().item_spacing.y;
+    if ui.data(|data| data.get_temp(egui::Id::new(OVER))) != Some(tall) {
+        ui.data_mut(|data| data.insert_temp(egui::Id::new(OVER), tall));
+        ui.ctx()
+            .request_discard("the catalogue is as deep as what stands over its cards");
+    }
     let work = editor.work.clone();
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
     let (asked, searched) = (asked_of(catalogue), searched_in(catalogue));
@@ -312,46 +377,69 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
     let confirmed = is_listed && catalogue.confirmed.take().is_some();
     let cards = listed.map_or_default(|listed| listed.answer.found.clone());
     let mut decodes = PICTURES_DECODED_PER_FRAME;
-    let opened = editor.views.area.view(view_key).catalogue.opened.clone();
     ui.add_space(OVER_CARDS);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-        ui.style_mut().always_scroll_the_only_direction = true;
-        if let Some((_, name)) = &opened {
-            let back = ui::controls::marked(ui, Mark::Back, format!("In {name}"));
-            if back.on_hover_text("Back to the shelf").clicked() {
-                editor.views.area.view_mut(view_key).catalogue.opened = None;
-            }
-        }
-        egui::ScrollArea::horizontal()
-            .id_salt((view_key, "catalogue"))
-            .show_viewport(ui, |ui, view| {
-                if cards.is_empty() {
-                    if is_listed {
-                        picked = empty_shelf(ui, shelf, &searched).or(picked.take());
-                    }
-                    return;
+    egui::ScrollArea::vertical()
+        .id_salt((view_key, "catalogue"))
+        .auto_shrink(false)
+        .show_viewport(ui, |ui, view| {
+            if cards.is_empty() {
+                if is_listed {
+                    picked = empty_shelf(ui, shelf, &searched).or(picked.take());
                 }
-                let origin = ui.max_rect().min;
-                let step = CARD.x + GAP;
-                ui.set_width(cards.len() as f32 * step - GAP);
-                ui.set_height(CARD.y);
-                let placed = near(view.x_range(), step, cards.len()).map(|index| {
-                    let at = origin + Vec2::new(index as f32 * step, 0.0);
-                    (index, ERect::from_min_size(at, CARD))
-                });
-                let armed = armed.as_ref();
-                let clicked = show_cards(editor, ui, snapshot, &cards, placed, armed, &mut decodes);
-                picked = clicked.or(picked.take());
-            });
-    });
+                return;
+            }
+            let grid = CardGrid::across(ui.available_width());
+            let origin = ui.max_rect().min;
+            let placed = grid.in_view(origin, view.y_range(), 0..cards.len());
+            let armed = armed.as_ref();
+            let clicked = show_cards(editor, ui, snapshot, &cards, placed, armed, &mut decodes);
+            picked = clicked.or(picked.take());
+            ui.set_height(grid.height(cards.len()) - GAP);
+        });
     if confirmed && let Some(first) = cards.iter().find(|card| card.refused.is_none()) {
         picked = Some(Picked::Card(first.armed.clone()));
     }
     take(editor, view_key, picked);
 }
 
-/// Every card by name over the lower part of the stage, with a heading for each first word.
+/// Cards beside and under each other, as many in a row as there is room for.
+#[derive(Clone, Copy)]
+struct CardGrid {
+    columns: usize,
+}
+
+const STEP: Vec2 = Vec2::new(CARD.x + GAP, CARD.y + GAP);
+
+impl CardGrid {
+    fn across(width: f32) -> CardGrid {
+        CardGrid {
+            columns: (((width + GAP) / STEP.x) as usize).max(1),
+        }
+    }
+
+    fn height(self, count: usize) -> f32 {
+        count.div_ceil(self.columns) as f32 * STEP.y
+    }
+
+    /// Those of `cards` in `view`, which is told from `origin`, where the first stands, each with
+    /// where it stands.
+    fn in_view(
+        self,
+        origin: egui::Pos2,
+        view: Rangef,
+        cards: Range<usize>,
+    ) -> impl Iterator<Item = (usize, ERect)> {
+        let rows = near(view, STEP.y, cards.len().div_ceil(self.columns));
+        let cells = rows.start * self.columns..(rows.end * self.columns).min(cards.len());
+        cells.map(move |cell| {
+            let (row, column) = (cell / self.columns, cell % self.columns);
+            let at = origin + Vec2::new(column as f32, row as f32) * STEP;
+            (cards.start + cell, ERect::from_min_size(at, CARD))
+        })
+    }
+}
+
+/// Every card by name over the stage from the catalogue's side, with a heading for each first word.
 /// Picking a card up closes it.
 pub fn browse_all(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
     if !editor.views.area.view(view_key).catalogue.browse_all {
@@ -382,14 +470,12 @@ pub fn browse_all(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &A
                     };
                     let origin = ui.max_rect().min;
                     let width = ui.available_width();
-                    let step = CARD + Vec2::splat(GAP);
-                    let columns = (((width + GAP) / step.x) as usize).max(1);
-                    let in_view = view.y_range().expand(step.y);
+                    let grid = CardGrid::across(width);
+                    let in_view = view.y_range().expand(STEP.y);
                     let mut top = 0.0;
                     for group in by_word {
-                        let rows = group.len().div_ceil(columns);
                         let under = top + HEADING;
-                        let bottom = under + rows as f32 * step.y;
+                        let bottom = under + grid.height(group.len());
                         if in_view.intersects(Rangef::new(top, bottom)) {
                             let heading = ERect::from_min_size(
                                 origin + Vec2::new(0.0, top),
@@ -400,14 +486,8 @@ pub fn browse_all(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &A
                                     theme::muted(first_word(&found[group.start].name)).size(11.5),
                                 );
                             let seen = Rangef::new(view.min.y - under, view.max.y - under);
-                            let rows = near(seen, step.y, rows);
-                            let cells = rows.start * columns..(rows.end * columns).min(group.len());
-                            let placed = cells.map(|cell| {
-                                let (row, column) = (cell / columns, cell % columns);
-                                let at = Vec2::new(column as f32, row as f32) * step;
-                                let at = origin + Vec2::new(0.0, under) + at;
-                                (group.start + cell, ERect::from_min_size(at, CARD))
-                            });
+                            let under = origin + Vec2::new(0.0, under);
+                            let placed = grid.in_view(under, seen, group.clone());
                             let armed = armed.as_ref();
                             let clicked = show_cards(
                                 editor,
@@ -540,16 +620,13 @@ fn searched_in(catalogue: &Catalogue) -> String {
     catalogue.search.trim().to_lowercase()
 }
 
-/// The shelves, the list that narrows the one picked, the search across all of them and the
-/// button that opens every card: whether the search was just confirmed.
+/// The shelves, the search across all of them and the button that opens every card: whether the search was just confirmed.
 fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) -> bool {
     let armed = editor.views.area.view(view_key).drawing.armed();
     let armed_shelf = armed.map(|armed| shelf_of(snapshot, armed));
-    let work = editor.work.clone();
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
     let mut confirmed = false;
-    ui.horizontal(|ui| {
-        ui.set_height(ROW);
+    ui.horizontal_wrapped(|ui| {
         for &shelf in Shelf::VARIANTS {
             let lit = catalogue.shelf == shelf && catalogue.search.is_empty();
             let response = ui::chip::mode_marked(ui, shelf.icon(), shelf.as_ref(), lit);
@@ -572,50 +649,15 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
                 catalogue.opened = None;
             }
         }
-        let shelf = catalogue.shelf;
-        let asked = (snapshot.made, shelf);
-        let listed = catalogue.folders.keep_up(asked, |_, _| {
-            let snapshot = snapshot.clone();
-            LISTING.work_out(&work, move |off| ShelfFolders::of(&snapshot, shelf, off))
-        });
-        let of_shelf = listed
-            .as_deref()
-            .filter(|listed| listed.question.1 == shelf);
-        let none = ShelfFolders::default();
-        let ShelfFolders { folders, titles } = of_shelf.map_or(&none, |listed| &listed.answer);
-        let choices: Vec<Narrowing> = (shelf.narrowings().iter().cloned())
-            .chain(folders.iter().cloned().map(Narrowing::Folder))
-            .collect();
-        if choices.is_empty() {
-            return;
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let said = catalogue.narrowing.said(shelf, titles);
-            let list = ui::controls::combo((view_key, "catalogue narrowing"))
-                .selected_text(said.clone())
-                .named("Narrow the shelf")
-                .width(150.0)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    for choice in &choices {
-                        let lit = *choice == catalogue.narrowing;
-                        if ui
-                            .selectable_label(lit, choice.said(shelf, titles))
-                            .clicked()
-                        {
-                            catalogue.narrowing = choice.clone();
-                            catalogue.search.clear();
-                            catalogue.opened = None;
-                        }
-                    }
-                });
-            shown::catalogue(ui.ctx(), |shown| {
-                shown.narrowing = Some((said, list.response.rect));
-            });
-        });
     });
     ui.horizontal(|ui| {
         ui.set_height(ROW);
+        if let Some((_, name)) = &catalogue.opened {
+            let back = ui::controls::marked(ui, Mark::Back, format!("In {name}"));
+            if back.on_hover_text("Back to the shelf").clicked() {
+                catalogue.opened = None;
+            }
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let browse = ui::chip::mode(ui, "Browse all", catalogue.browse_all)
                 .on_hover_text("Every card by name, over the stage");
@@ -650,6 +692,51 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
     let shelf = catalogue.shelf;
     shown::catalogue(ui.ctx(), |shown| shown.shelf = shelf.into());
     confirmed
+}
+
+/// The list that narrows the shelf picked, where it can be.
+fn narrowing(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
+    let work = editor.work.clone();
+    let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
+    let shelf = catalogue.shelf;
+    let asked = (snapshot.made, shelf);
+    let listed = catalogue.folders.keep_up(asked, |_, _| {
+        let snapshot = snapshot.clone();
+        LISTING.work_out(&work, move |off| ShelfFolders::of(&snapshot, shelf, off))
+    });
+    let of_shelf = listed
+        .as_deref()
+        .filter(|listed| listed.question.1 == shelf);
+    let none = ShelfFolders::default();
+    let ShelfFolders { folders, titles } = of_shelf.map_or(&none, |listed| &listed.answer);
+    let choices: Vec<Narrowing> = (shelf.narrowings().iter().cloned())
+        .chain(folders.iter().cloned().map(Narrowing::Folder))
+        .collect();
+    if choices.is_empty() {
+        return;
+    }
+    let said = catalogue.narrowing.said(shelf, titles);
+    let list = ui::controls::combo((view_key, "catalogue narrowing"))
+        .selected_text(said.clone())
+        .named("Narrow the shelf")
+        .width(ui.available_width().min(150.0))
+        .truncate()
+        .show_ui(ui, |ui| {
+            for choice in &choices {
+                let lit = *choice == catalogue.narrowing;
+                if ui
+                    .selectable_label(lit, choice.said(shelf, titles))
+                    .clicked()
+                {
+                    catalogue.narrowing = choice.clone();
+                    catalogue.search.clear();
+                    catalogue.opened = None;
+                }
+            }
+        });
+    shown::catalogue(ui.ctx(), |shown| {
+        shown.narrowing = Some((said, list.response.rect));
+    });
 }
 
 impl ShelfFolders {
@@ -697,7 +784,7 @@ fn list(
         let (snapshot, question) = (snapshot.clone(), question.clone());
         LISTING.work_out(work, move |off| {
             let every = every.unwrap_or_else(|| listed(&snapshot, &question.asked, off));
-            ListedCards::among(every, &question.searched)
+            ListedCards::among(every, &question)
         })
     })
 }
@@ -709,11 +796,11 @@ impl CardQuestion {
 }
 
 impl ListedCards {
-    fn among(every: Arc<[Card]>, searched: &str) -> ListedCards {
-        let found = if searched.is_empty() {
+    fn among(every: Arc<[Card]>, question: &CardQuestion) -> ListedCards {
+        let found = if question.searched.is_empty() {
             every.clone()
         } else {
-            found_among(&every, searched)
+            found_among(&every, question)
         };
         let mut by_word: Vec<Range<usize>> = Vec::new();
         for group in found.chunk_by(|a, b| first_word(&a.name) == first_word(&b.name)) {
@@ -728,16 +815,22 @@ impl ListedCards {
     }
 }
 
-/// The cards of `among` whose name or folder holds `searched`.
-fn found_among(among: &[Card], searched: &str) -> Arc<[Card]> {
-    (among.iter())
-        .filter(|card| {
-            card.name.to_lowercase().contains(searched)
-                || title_of_file(&card.folder)
-                    .to_lowercase()
-                    .contains(searched)
-        })
-        .cloned()
+/// The cards of `among` that are found by their names and folders, the nearest first unless they are
+/// asked for by name.
+fn found_among(among: &[Card], question: &CardQuestion) -> Arc<[Card]> {
+    let called: Vec<String> = among
+        .iter()
+        .map(|card| format!("{} {}", card.name, title_of_file(&card.folder)))
+        .collect();
+    let sought = Sought::of(&question.searched);
+    let called = called.iter().map(String::as_str);
+    let found = match question.asked {
+        Asked::ByName => sought.in_order(called),
+        _ => sought.best_first(called),
+    };
+    found
+        .into_iter()
+        .map(|place| among[place].clone())
         .collect()
 }
 
@@ -1210,6 +1303,106 @@ fn make(editor: &mut Editor, view_key: &str, table: &str) {
     }
 }
 
+/// The hotbar, and at the right what narrows the shelf, what keeps the card in hand and where the
+/// catalogue docks: over the hotbar where both don't fit beside each other.
+fn first_row(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    view_key: &str,
+    snapshot: &AreaSnapshot,
+    armed: Option<&Armed>,
+) -> Option<Armed> {
+    let room = ui.available_width();
+    if room - TOOLS < LEAST_HOTBAR {
+        tools(editor, ui, view_key, snapshot, armed);
+        return show_hotbar(editor, ui, snapshot, armed, room);
+    }
+    ui.horizontal_top(|ui| {
+        let picked = ui
+            .vertical(|ui| {
+                ui.set_width(room - TOOLS);
+                show_hotbar(editor, ui, snapshot, armed, room - TOOLS)
+            })
+            .inner;
+        tools(editor, ui, view_key, snapshot, armed);
+        picked
+    })
+    .inner
+}
+
+/// The room of what stands right of the hotbar, and the least the hotbar stands beside it in.
+const TOOLS: f32 = 370.0;
+const LEAST_HOTBAR: f32 = SLOTS as f32 * (NARROWEST_SLOT + GAP);
+
+/// How wide a slot of the hotbar is in the narrowest row of all of them, and at the most.
+const NARROWEST_SLOT: f32 = 40.0;
+const WIDEST_SLOT: f32 = 132.0;
+/// How many slots stand beside each other where not all of them do.
+const SLOTS_A_ROW: usize = 3;
+
+/// How wide each slot is of a hotbar that has `room`, with `gap` between them.
+fn slot_width(room: f32, gap: f32) -> f32 {
+    let width = |slots: usize| ((room + gap) / slots as f32 - gap).floor();
+    let all = width(SLOTS);
+    let each = if all < NARROWEST_SLOT {
+        width(SLOTS_A_ROW)
+    } else {
+        all
+    };
+    each.min(WIDEST_SLOT)
+}
+
+fn tools(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    view_key: &str,
+    snapshot: &AreaSnapshot,
+    armed: Option<&Armed>,
+) {
+    let hotbar = hotbar(editor);
+    let lit_slot = armed.and_then(|armed| hotbar.slot_of(armed));
+    let (mut kept, was) = (None, side(editor));
+    let mut at = Edge::from(was);
+    ui.horizontal(|ui| {
+        ui.set_height(ROW);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let docks = ui
+                .scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let size = Vec2::new(4.0 * ROW, ROW);
+                    let row = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(size, row, |ui| dock_buttons(ui, &mut at))
+                        .inner
+                })
+                .inner;
+            shown::catalogue(ui.ctx(), |shown| {
+                let sides = docks.map(|(edge, rect)| (CatalogueSide::from(edge), rect));
+                shown.docks = sides
+                    .map(|(side, rect)| (side.into(), side == was, rect))
+                    .to_vec();
+            });
+            let on = lit_slot.is_some_and(|slot| hotbar.kept(slot));
+            let keep = ui
+                .add_enabled_ui(lit_slot.is_some(), |ui| {
+                    ui::chip::mode_marked(ui, Mark::Lock.icon(), "Keep", on)
+                })
+                .inner
+                .on_disabled_hover_text("Pick a card up to keep it at its number");
+            shown::catalogue(ui.ctx(), |shown| shown.keep = Some(keep.rect));
+            if keep.clicked() {
+                kept = lit_slot;
+            }
+            narrowing(editor, ui, view_key, snapshot);
+        });
+    });
+    if at != was.into() {
+        editor.remember(|game| game.catalogue_side = at.into());
+    }
+    if let Some(slot) = kept {
+        keep(editor, slot);
+    }
+}
+
 /// The hotbar: nine slots, each picked up by its digit, and *Keep*, which holds the lit slot's
 /// card at its number. Gives the card of a slot clicked.
 fn show_hotbar(
@@ -1217,15 +1410,14 @@ fn show_hotbar(
     ui: &mut Ui,
     snapshot: &AreaSnapshot,
     armed: Option<&Armed>,
+    room: f32,
 ) -> Option<Armed> {
     let hotbar = hotbar(editor);
     let lit_slot = armed.and_then(|armed| hotbar.slot_of(armed));
     let mut picked = None;
-    let mut kept = None;
-    ui.horizontal(|ui| {
-        ui.set_height(ROW);
-        let room = ui.available_width() - 64.0;
-        let width = ((room - GAP * SLOTS as f32) / SLOTS as f32).clamp(40.0, 132.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.set_max_width(room);
+        let width = slot_width(room, ui.spacing().item_spacing.x);
         for slot in 0..SLOTS {
             let held = hotbar.slot(slot);
             let lit = held.is_some() && Some(slot) == lit_slot;
@@ -1294,23 +1486,7 @@ fn show_hotbar(
                 picked = Some(card.clone());
             }
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let on = lit_slot.is_some_and(|slot| hotbar.kept(slot));
-            let keep = ui
-                .add_enabled_ui(lit_slot.is_some(), |ui| {
-                    ui::chip::mode_marked(ui, Mark::Lock.icon(), "Keep", on)
-                })
-                .inner
-                .on_disabled_hover_text("Pick a card up to keep it at its number");
-            shown::catalogue(ui.ctx(), |shown| shown.keep = Some(keep.rect));
-            if keep.clicked() {
-                kept = lit_slot;
-            }
-        });
     });
-    if let Some(slot) = kept {
-        keep(editor, slot);
-    }
     picked
 }
 

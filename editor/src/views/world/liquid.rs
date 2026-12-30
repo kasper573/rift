@@ -23,7 +23,6 @@ pub(super) fn terms(project: &Project, liquid: &Value, laid: Option<&LaidFields>
     let underfoot = field!(LiquidDef, underfoot);
     let walked_on = laid.is_some_and(|laid| laid.is_own(underfoot) || laid.is_of_base(underfoot));
     PageTerms {
-        first: field_names!(LiquidDef, color, clarity, murk, drawn_by),
         tucked: if walked_on { ADDED } else { ADDED_OR_WADED },
         begin_empty: field_names!(LiquidDef, viscosity, rain, snow, floats),
         hidden: HashSet::from([field_name!(LiquidDef, underfoot)]),

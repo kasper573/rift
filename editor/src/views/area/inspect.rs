@@ -29,10 +29,12 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use strum::VariantArray;
 use ui::egui::{self, Ui};
+use ui::find::Sought;
 use ui::glyph::Mark;
 use ui::input::{InputField, NumberField, OptionalNumberField};
 use ui::link::{self, LinkPress};
-use ui::{chip, controls, field, form, list_row, menu, panel, sheet, theme};
+use ui::menu::SteadyPopup;
+use ui::{chip, controls, field, form, list_row, menu, sheet, theme};
 
 use super::brush::{LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
 use super::draw::{CardInHand, GoesInto, LaysWithin};
@@ -46,12 +48,12 @@ use super::warps::LeadsTo;
 use super::{AreaViewState, PickedInside, copy_card, nodes, placement, scene_tree};
 use crate::app::Editor;
 use crate::doc::HeldNode;
-use crate::forms::{self, Beneath, FormAction, FormCx, PageTerms};
+use crate::forms::{self, Beneath, FormAction, FormChange, FormCx, PageCategory, PageTerms};
 use crate::keymap::EditorKey;
 use crate::names::{Naming, owner_called, title_of_file};
 use crate::picker;
 use crate::project::{ContentEdit, IdPaths, Project, RowSelection, file_pointer, scene_file};
-use crate::row_form;
+use crate::row_form::{self, categories};
 use crate::rules::ListHome;
 use crate::widgets::{self, Badge};
 use crate::{naming, rows, schema};
@@ -509,17 +511,17 @@ fn warp_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
             ui::draft::set_draft(ui, id, &typed);
             warp.leads_to = None;
         }
-        let needle = typed.trim().to_lowercase();
         let popup = egui::Popup::from_response(&field)
             .id(id.with("choices"))
             .open(field.has_focus() && warp.leads_to.is_none())
             .close_behavior(egui::PopupCloseBehavior::IgnoreClicks);
-        popup.show(|ui| {
+        popup.show_steady(|ui| {
             ui.set_min_width(220.0);
-            let found: Vec<&(String, String)> = areas
-                .iter()
-                .filter(|(_, name)| name.to_lowercase().contains(&needle))
+            let found = Sought::of(&typed).best_first(areas.iter().map(|(_, name)| name.as_str()));
+            let found: Vec<&(String, String)> = found
+                .into_iter()
                 .take(12)
+                .map(|place| &areas[place])
                 .collect();
             for (path, name) in &found {
                 if menu::entry(ui, name).clicked() {
@@ -645,8 +647,7 @@ fn next_fields(
     let shapes = editor.shapes;
     let mut actions = Vec::new();
     let mut changed = false;
-    ui.add_space(6.0);
-    sheet::section(ui, "Properties");
+    let corner = corner_of(ui);
     {
         let Editor {
             project,
@@ -674,11 +675,17 @@ fn next_fields(
             && place.sounds.is_empty()
         {
             let sounds = format!("{path}{}", field!(AreaPlace, sounds));
-            changed |= forms::of_type(ui, &mut cx, &mut place.sounds, &sounds).is_some();
+            cx.in_category(
+                ui,
+                Some(PageCategory::titled("Air and sound")),
+                false,
+                |ui, cx| {
+                    changed |= forms::of_type(ui, cx, &mut place.sounds, &sounds).is_some();
+                },
+            );
         }
         cx.places(&next, &path);
-        changed |= module_fields(ui, &mut cx, &mut next, &path, drawn);
-        changed |= what_it_does(ui, &mut cx, &mut next, &path);
+        changed |= module_fields(ui, &mut cx, &mut next, (&path, corner), drawn);
     }
     if changed {
         editor.views.area.view_mut(view_key).drawing.set.next = Some(next);
@@ -1144,24 +1151,14 @@ fn module_inspector(
             ui.label(theme::muted(said).size(12.5));
         }
     }
-    let kind_changed = match &mut *module {
-        AreaModule::Thing(thing) => {
-            forms::of_type_only(ui, cx, thing, &path, &[field!(Thing, prop)]).is_some()
-        }
-        AreaModule::Building(building) => {
-            forms::of_type_only(ui, cx, building, &path, &[field!(Building, building)]).is_some()
-        }
-        AreaModule::Floor(floor) => {
-            forms::of_type_only(ui, cx, floor, &path, &[field!(Floor, floor)]).is_some()
-        }
-        AreaModule::Wall(run) => {
-            forms::of_type_only(ui, cx, run, &path, &[field!(WallRun, wall)]).is_some()
-        }
-        AreaModule::Way(way) => {
-            forms::of_type_only(ui, cx, way, &path, &[field!(Way, way)]).is_some()
-        }
-        _ => false,
-    };
+    let corner = corner_of(ui);
+    let first = categories::of_placed(kind).first().copied();
+    let mut kind_changed = FormChange::default();
+    if let Some(kind) = kind_of(module) {
+        cx.in_category(ui, first, false, |ui, cx| {
+            kind_changed = kind(ui, cx, module, &path);
+        });
+    }
     if let AreaModule::Building(building) = &mut *module {
         if let Some((storey, fitting)) = fitting {
             changed |= fitting_fields(ui, cx, building, storey, fitting, &path);
@@ -1169,26 +1166,28 @@ fn module_inspector(
             changed |= room_fields(ui, cx, &reader, building, (storey, room), out);
         }
     }
-    ui.add_space(4.0);
-    let framed = !matches!(module, AreaModule::Life(_) | AreaModule::Group(_));
-    if framed {
-        sheet::section(ui, "Properties");
-    }
-    let mut fields = |ui: &mut Ui| {
-        ui.add_space(4.0);
+    {
         let area = cx.project.read_so_far::<AreaDef>(bundle);
         let ground = area.as_ref().map(|area| area.size.bounds());
         let before = module.clone();
-        if let AreaModule::Building(building) = &mut *module {
-            let actions = &mut out.actions;
-            changed |= storeys_row(ui, cx, building, (node, path.as_str()), actions);
-        }
         if let AreaModule::Way(way) = &mut *module
             && is_steps(cx, way)
         {
-            changed |= climbs_row(ui, way);
+            cx.in_category(ui, first, false, |ui, _| changed |= climbs_row(ui, way));
         }
-        changed |= module_fields(ui, cx, module, &path, Drawn::Standing { ground });
+        let drawn = Drawn::Standing { ground };
+        changed |= module_fields(ui, cx, module, (&path, corner), drawn);
+        if let AreaModule::Building(building) = &mut *module {
+            let actions = &mut out.actions;
+            cx.in_category(
+                ui,
+                Some(PageCategory::titled("Storeys")),
+                false,
+                |ui, cx| {
+                    changed |= storeys_row(ui, cx, building, (node, path.as_str()), actions);
+                },
+            );
+        }
         if changed {
             settle(cx, module, &before, bundle);
         }
@@ -1206,17 +1205,8 @@ fn module_inspector(
             let built = built.map(|(placed, built)| (placed, &**built));
             fog_extras(ui, built, there.as_deref());
         }
-    };
-    if framed {
-        panel::tile_across(ui, false, fields);
-    } else {
-        fields(ui);
     }
-    changed |= kind_changed;
-    if module.behaviour().is_some() {
-        ui.add_space(4.0);
-        changed |= what_it_does(ui, cx, module, &path);
-    }
+    changed |= kind_changed.is_some();
     if let Some(does) = module.behaviour() {
         warp_extras(ui, cx.project, bundle, &does, out, node);
     }
@@ -1604,7 +1594,7 @@ fn module_fields(
     ui: &mut Ui,
     cx: &mut FormCx,
     module: &mut AreaModule,
-    path: &str,
+    (path, corner): (&str, egui::Pos2),
     drawn: Drawn,
 ) -> bool {
     let beneath = beneath(cx, module);
@@ -1616,6 +1606,10 @@ fn module_fields(
     let hidden = hidden.as_slice();
     let offered = Arc::new(offers(cx, module, path));
     let around = std::mem::replace(&mut cx.terms, offered);
+    let stood = std::mem::replace(&mut cx.sorts_at, path.to_owned());
+    if !matches!(module, AreaModule::Life(_)) {
+        cx.corner = Some(corner);
+    }
     let changed = match module {
         AreaModule::Thing(thing) => typed_over(ui, cx, thing, under, path, hidden),
         // Its turn stands among what is done with a copy whole.
@@ -1625,20 +1619,68 @@ fn module_fields(
         AreaModule::Floor(floor) => typed_over(ui, cx, floor, under, path, hidden),
         AreaModule::Wall(run) => typed_over(ui, cx, run, under, path, hidden),
         AreaModule::Way(way) => typed_over(ui, cx, way, under, path, hidden),
-        AreaModule::Life(life) => match drawn {
-            Drawn::Standing { ground } => super::life::fields(ui, cx, life, path, ground, false),
-            Drawn::Next { .. } => super::life::fields(ui, cx, life, path, None, true),
-        },
+        AreaModule::Life(life) => {
+            let (ground, next) = match drawn {
+                Drawn::Standing { ground } => (ground, false),
+                Drawn::Next { .. } => (None, true),
+            };
+            let (changed, lacks) =
+                cx.lacking(|cx| super::life::fields(ui, cx, life, path, ground, next));
+            let before = life.clone();
+            let added = forms::corner_adder(ui, cx, life, (path, corner), &lacks).is_some();
+            if added {
+                super::life::keep_rounds(life, &before, ground);
+            }
+            changed | added
+        }
         AreaModule::Place(place) => typed_over(ui, cx, place, under, path, hidden),
     };
     cx.terms = around;
+    cx.sorts_at = stood;
+    cx.corner = None;
     changed
+}
+
+/// Where what adds to the thing whose fields `ui` draws next stands.
+fn corner_of(ui: &Ui) -> egui::Pos2 {
+    egui::pos2(ui.max_rect().right(), ui.cursor().top())
+}
+
+/// Draws the field that names the kind of a module of a scene, where it has one.
+type DrawsKind = fn(&mut Ui, &mut FormCx, &mut AreaModule, &str) -> FormChange;
+
+fn kind_of(module: &AreaModule) -> Option<DrawsKind> {
+    let named = matches!(
+        module,
+        AreaModule::Thing(_)
+            | AreaModule::Building(_)
+            | AreaModule::Floor(_)
+            | AreaModule::Wall(_)
+            | AreaModule::Way(_)
+    );
+    named.then_some(|ui, cx, module, path| match module {
+        AreaModule::Thing(thing) => {
+            forms::of_type_only(ui, cx, thing, path, &[field!(Thing, prop)])
+        }
+        AreaModule::Building(building) => {
+            forms::of_type_only(ui, cx, building, path, &[field!(Building, building)])
+        }
+        AreaModule::Floor(floor) => {
+            forms::of_type_only(ui, cx, floor, path, &[field!(Floor, floor)])
+        }
+        AreaModule::Wall(run) => forms::of_type_only(ui, cx, run, path, &[field!(WallRun, wall)]),
+        AreaModule::Way(way) => forms::of_type_only(ui, cx, way, path, &[field!(Way, way)]),
+        _ => FormChange::default(),
+    })
 }
 
 /// What can be added to `module` as it stands: what a part begins as where the thing itself tells,
 /// and why one can't be added now.
 fn offers(cx: &FormCx, module: &AreaModule, path: &str) -> PageTerms {
-    let mut terms = PageTerms::default();
+    let mut terms = PageTerms {
+        categories: categories::of_placed(module.kind()),
+        ..PageTerms::default()
+    };
     let at = |field: &str| format!("{path}{field}");
     let reader = cx.project.reader();
     match module {
@@ -1709,8 +1751,6 @@ fn panel_hidden(module: &AreaModule, drawn: Drawn) -> Vec<&'static str> {
     };
     let turns = next.is_some_and(|(turns, _)| turns);
     let mut hidden = stage_fields(module).to_vec();
-    let does = BEHAVIOUR.iter().map(|field| field.trim_start_matches('/'));
-    hidden.extend(does.filter(|_| module.behaviour().is_some()));
     match module {
         AreaModule::Thing(_) => {
             hidden.push(field_name!(Thing, prop));
@@ -1914,19 +1954,14 @@ pub(super) fn without_kinds(
 pub(super) fn what_it_does(
     ui: &mut Ui,
     cx: &mut FormCx,
-    module: &mut AreaModule,
+    place: &mut AreaPlace,
     path: &str,
 ) -> bool {
-    cx.places(module, path);
-    let changed = match module {
-        AreaModule::Thing(thing) => forms::of_type_only(ui, cx, thing, path, BEHAVIOUR),
-        AreaModule::Place(place) => forms::of_type_only(ui, cx, place, path, BEHAVIOUR),
-        _ => return false,
-    };
-    changed.is_some()
+    cx.places(&AreaModule::Place(place.clone()), path);
+    forms::of_type_only(ui, cx, place, path, BEHAVIOUR).is_some()
 }
 
-/// The fields of a thing or a place that say what it does.
+/// The fields of a place that say what it does.
 const BEHAVIOUR: &[&str] = &[
     field!(Behaviour, while_active),
     field!(Behaviour, script),
@@ -1963,6 +1998,13 @@ fn shared_fields(ui: &mut Ui, cx: &mut FormCx, inspected: &mut Inspected, path: 
         .collect();
     let hidden = [hidden, unshared(cx, &kinds)].concat();
     let asked = (path, hidden.as_slice());
+    if let [kind] = kinds.iter().copied().collect::<Vec<_>>().as_slice() {
+        cx.terms = Arc::new(PageTerms {
+            categories: categories::of_placed(*kind),
+            ..PageTerms::default()
+        });
+        cx.sorts_at = path.to_owned();
+    }
     let modules = inspected.modules.iter_mut().map(|(_, module)| module);
     let several: Vec<&mut AreaModule> = modules.collect();
     match kinds.first() {

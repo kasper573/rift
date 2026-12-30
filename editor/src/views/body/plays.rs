@@ -14,12 +14,14 @@ use engine::systems::actor::stance::{StanceId, StanceRow};
 use serde_json::Value;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, EventFilter, Rect, Sense, Stroke, Ui, Vec2};
+use ui::find::Sought;
 use ui::input::{self, InputField};
 use ui::list_row::{self, ListRow, RowAct};
+use ui::menu::SteadyPopup;
 use ui::{controls, face, form, menu, theme, words};
 
 use super::motion::PlayedMotion;
-use super::page::{back_to_inherited, heading, standing, told, with_page};
+use super::page::{back_to_inherited, standing, told, with_page};
 use super::{BodyClip, clips_of};
 use crate::app::Editor;
 use crate::forms;
@@ -131,7 +133,7 @@ pub fn add_stance(editor: &mut Editor, key: &str, word: &str) -> bool {
 }
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) {
-    heading(editor, ui, "What it plays");
+    ui::sheet::part(ui, "What it plays");
     let columns = columns_of(editor, body);
     let mut acts = Vec::new();
     top_line(editor, ui, body, &mut acts);
@@ -627,7 +629,7 @@ fn open_cell(
             .open(picking)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(PICKER)
-            .show(|ui| clip_picker(ui, table.body, clips, (&held, &cell.pointer())));
+            .show_steady(|ui| clip_picker(ui, table.body, clips, (&held, &cell.pointer())));
         if let Some(popup) = picked {
             if let Some(clip) = popup.inner {
                 left.push(clip.clone());
@@ -757,18 +759,19 @@ fn clip_picker(
         groups: Vec::new(),
         rows: Vec::new(),
     };
-    let typed = typed.trim().to_lowercase();
+    let typed = typed.trim();
+    let sought = Sought::of(typed).in_order(clips.iter().map(|clip| clip.name.as_str()));
+    let sought: Vec<&BodyClip> = sought.into_iter().map(|place| &clips[place]).collect();
     let confirmed = ui.input(|input| EditorKey::Confirm.pressed(input));
     let played: BTreeSet<&ClipName> = body.clips().into_iter().map(|(_, clip)| clip).collect();
     let mut picked = None;
     let mut first = None;
     menu::list(340.0).show(ui, |ui| {
         for (used, heading) in [(false, "Nothing plays these"), (true, "Played already")] {
-            let found = clips.iter().filter(|clip| {
-                played.contains(&clip.name) == used
-                    && !held.contains(&clip.name)
-                    && (typed.is_empty() || clip.name.as_str().to_lowercase().contains(&typed))
-            });
+            let found = sought
+                .iter()
+                .copied()
+                .filter(|clip| played.contains(&clip.name) == used && !held.contains(&clip.name));
             let found: Vec<&BodyClip> = found.collect();
             if found.is_empty() {
                 continue;

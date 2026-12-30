@@ -21,25 +21,33 @@ use ui::egui::Ui;
 
 use crate::app::Editor;
 use crate::day;
-use crate::forms::{self, FormChange, FormCx, PageTerms, name_in};
+use crate::forms::{self, FormChange, FormCx, PageCategory, PageTerms, name_in};
 use crate::project::{ContentEdit, Project};
 use crate::schema;
 
-/// A part of the page: what it is called, the settings that stand in it, and those of its settings
-/// whose own fields stand in it with no heading between.
+/// A category of the page, and those of its settings whose own fields stand in it with no title of
+/// theirs.
 struct SettingsPart {
-    title: &'static str,
-    holds: &'static [&'static str],
+    category: PageCategory,
     opened: &'static [&'static str],
 }
 
-const fn part(title: &'static str, holds: &'static [&'static str]) -> SettingsPart {
+const fn part(title: &'static str, fields: &'static [&'static str]) -> SettingsPart {
     SettingsPart {
-        title,
-        holds,
+        category: PageCategory { title, fields },
         opened: &[],
     }
 }
+
+const CATEGORIES: [PageCategory; PARTS.len()] = {
+    let mut categories = [PARTS[0].category; PARTS.len()];
+    let mut at = 0;
+    while at < PARTS.len() {
+        categories[at] = PARTS[at].category;
+        at += 1;
+    }
+    categories
+};
 
 const PARTS: [SettingsPart; 11] = [
     part(
@@ -153,9 +161,7 @@ pub fn show_game(editor: &mut Editor, ui: &mut Ui) {
         cx.terms = terms;
         let mut changed = FormChange::default();
         for part in &PARTS {
-            forms::page_part(ui, cx, part.title, |ui, cx| {
-                changed |= part_of(ui, cx, part, value);
-            });
+            changed |= part_of(ui, cx, part, value);
         }
         changed
     });
@@ -169,12 +175,27 @@ pub(crate) fn page(
     called: &str,
     draw: impl FnOnce(&mut Ui, &mut FormCx, &mut Value) -> FormChange,
 ) {
-    super::with_legend(editor, ui, (SETTINGS_FILE, called), |editor, ui| {
-        fields(editor, ui, called, draw);
-    });
+    super::with_legend(
+        editor,
+        ui,
+        (SETTINGS_FILE, called),
+        |editor, ui| {
+            edit(editor, ui, called, |ui, cx, value| {
+                let (changed, lacks) = cx.lacking(|cx| draw(ui, cx, value));
+                cx.state.page_adds.extend(lacks);
+                changed
+            });
+        },
+        |editor, ui, button, lacks| {
+            edit(editor, ui, called, |ui, cx, value| {
+                forms::adder(ui, cx, button, &lacks, (value, ""))
+            });
+        },
+    );
 }
 
-fn fields(
+/// Works on the game's settings with `draw`, and writes what that changes.
+fn edit(
     editor: &mut Editor,
     ui: &mut Ui,
     called: &str,
@@ -222,7 +243,7 @@ fn part_of(ui: &mut Ui, cx: &mut FormCx, part: &SettingsPart, value: &mut Value)
     let hidden: Vec<&str> = known
         .iter()
         .copied()
-        .filter(|name| !part.holds.contains(name) || part.opened.contains(name))
+        .filter(|name| !part.category.fields.contains(name) || part.opened.contains(name))
         .collect();
     let mut changed = forms::object_without(ui, cx, root, value, "", &hidden);
     let mut within = |ui: &mut Ui, cx: &mut FormCx, group: &str, shown: &dyn Fn(&str) -> bool| {
@@ -237,16 +258,18 @@ fn part_of(ui: &mut Ui, cx: &mut FormCx, part: &SettingsPart, value: &mut Value)
             .collect();
         changed |= forms::object_without(ui, cx, schema, held, &format!("/{group}"), &hidden);
     };
-    for group in part.opened {
-        within(ui, cx, group, &|_| true);
-    }
-    if part.title == LIMITS {
-        let around = std::mem::replace(&mut cx.terms, Arc::new(limits_terms()));
-        for (group, limits) in LIMITS_WITHIN {
-            within(ui, cx, group, &|name| limits.contains(&name));
+    cx.in_category(ui, Some(part.category), false, |ui, cx| {
+        for group in part.opened {
+            within(ui, cx, group, &|_| true);
         }
-        cx.terms = around;
-    }
+        if part.category.title == LIMITS {
+            let around = std::mem::replace(&mut cx.terms, Arc::new(limits_terms()));
+            for (group, limits) in LIMITS_WITHIN {
+                within(ui, cx, group, &|name| limits.contains(&name));
+            }
+            cx.terms = around;
+        }
+    });
     changed
 }
 
@@ -273,19 +296,7 @@ fn terms_of(settings: &Value) -> PageTerms {
         kept_on.insert(field!(GameSettings, mail), said);
     }
     PageTerms {
-        first: field_names!(
-            GameSettings,
-            name,
-            claims_last,
-            daylight,
-            friends,
-            mail,
-            party,
-            trade,
-            market,
-            reading,
-            notices
-        ),
+        categories: &CATEGORIES,
         whole: true,
         apart: LIMITS_WITHIN
             .iter()

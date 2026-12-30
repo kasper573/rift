@@ -1388,7 +1388,7 @@ fn a_whole_game_has_its_settings_and_something_in_every_slot_that_can_do_the_slo
         ),
         (
             |settings| settings["interface"]["effects"]["skill_area"] = json!("plain.effect.json"),
-            "needs a yes or no named hostile",
+            "needs a boolean named hostile",
         ),
         (
             |settings| settings["interface"]["pops"]["damage_pop"] = json!("pop.shader"),

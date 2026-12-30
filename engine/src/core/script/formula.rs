@@ -405,11 +405,11 @@ pub(super) fn words(vocabulary: &mut Vocabulary) {
         )
         .word::<RandomWord>(
             "random",
-            of_two("A whole number from one to the other, by chance"),
+            of_two("An integer from one to the other, by chance"),
         )
         .word::<Round>(
             "round",
-            WordSays::new(WordForm::call(&[OF]), "The nearest whole number"),
+            WordSays::new(WordForm::call(&[OF]), "The nearest integer"),
         )
         .word::<Not>(
             "not",
@@ -656,7 +656,7 @@ pair_words! {
     Add of NumberFormula, as Add, gives Gives::Worked;
     Subtract of NumberFormula, as Subtract, gives Gives::Worked;
     Multiply of NumberFormula, as Multiply, gives Gives::Worked;
-    Divide of NumberFormula, as Divide, gives Gives::Always(ValueType::Number);
+    Divide of NumberFormula, as Divide, gives Gives::Always(ValueType::Float);
 }
 
 /// What a word declared by [`asking_words`] or [`plain_words`] gives: always a value of one type, or

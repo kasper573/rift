@@ -166,7 +166,9 @@ impl ListRow<'_> {
         marks * MARK + 6.0
     }
 
-    fn takes_keys(&self, ui: &Ui, itself: &Response, rect: Rect) -> bool {
+    /// Whether the keys are about the row, `itself` being what is pressed of it beside what it holds
+    /// in `rect`.
+    pub fn takes_keys(&self, ui: &Ui, itself: &Response, rect: Rect) -> bool {
         itself.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), self.name)
         });

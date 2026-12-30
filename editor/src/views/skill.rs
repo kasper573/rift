@@ -31,7 +31,6 @@ pub(crate) fn terms_of(
     let of_area = [field!(SkillDef, area_from), field!(SkillDef, max_targets)];
     let from_base = laid.is_some_and(|laid| of_area.iter().any(|field| laid.is_of_base(field)));
     let mut terms = PageTerms {
-        first: field_names!(SkillDef, name, icon, target, range, points, types),
         drawn: vec![(field_name!(SkillDef, points), ranks)],
         settles: Some(if from_base { aimed } else { of_its_area }),
         ..PageTerms::default()

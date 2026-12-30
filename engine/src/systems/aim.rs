@@ -253,7 +253,7 @@ pub fn show_error(world: &mut World, cx: &FlowCx, reason: impl Into<LineText>) {
 }
 
 pub fn number<'c>(cx: &mut Compiler<'c>, expr: &'c Expr) -> Result<Eval, ScriptFault> {
-    cx.expr(expr, ValueType::Number)
+    cx.expr(expr, ValueType::Float)
 }
 
 fn tell_error(world: &mut World, subject: Option<Entity>, reason: impl Into<LineText>) {

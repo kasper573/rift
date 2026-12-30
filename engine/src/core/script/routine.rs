@@ -16,7 +16,7 @@ use super::kinds::Opened;
 use super::steps::WhileRow;
 use super::vocabulary::Vocabulary;
 use super::{PlaceValue, Variable, VariableType};
-use crate::core::content::{ContentFile, ContentId, SchemaMark};
+use crate::core::content::{ContentFile, ContentId, SchemaMark, called};
 
 /// Attached to a thing, a routine gives it its script and its rows; run by a step, one of its
 /// parts is done as part of another script.
@@ -24,7 +24,7 @@ use crate::core::content::{ContentFile, ContentId, SchemaMark};
 #[serde(deny_unknown_fields)]
 pub struct RoutineDef {
     /// What whoever uses it fills in, each under the name its triggers hand it on by.
-    #[schemars(title = "Asks for")]
+    #[schemars(title = "Parameters")]
     #[schemars(transform = SchemaMark::Ready.with(true))]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub asks: BTreeMap<String, Ask>,
@@ -48,16 +48,16 @@ pub type RoutineId = ContentId<RoutineDef>;
 #[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(title = "Input")]
+#[schemars(title = "Parameter")]
 pub struct Ask {
     /// What it is filled with.
-    #[schemars(title = "What it takes")]
-    #[schemars(extend("default" = Takes::NUMBER.word()))]
-    #[serde(default, skip_serializing_if = "Takes::is_number")]
+    #[schemars(title = "Type")]
+    #[schemars(extend("default" = Takes::FLOAT.word()))]
+    #[serde(default, skip_serializing_if = "Takes::is_float")]
     pub takes: Takes,
     /// What it is where whoever uses the routine says nothing.
-    #[schemars(title = "When left out")]
-    #[schemars(transform = SchemaMark::Blank.with("whoever uses the routine must say it"))]
+    #[schemars(title = "Default")]
+    #[schemars(transform = SchemaMark::Blank.with("No default"))]
     pub default: Option<Handed>,
 }
 
@@ -75,15 +75,14 @@ pub(super) struct Taken {
 
 /// The words for what no feature has to register.
 pub(super) const TAKEN_BY_ALL: &[Taken] = &[
-    taken(Takes::NUMBER.0, VariableType::Number),
-    taken("whole_number", VariableType::Integer),
-    taken("yes_no", VariableType::Boolean),
+    taken(Takes::FLOAT.0, VariableType::Float),
+    taken("integer", VariableType::Integer),
+    taken("boolean", VariableType::Boolean),
     taken("text", VariableType::Text),
     taken("word", VariableType::Name),
     taken("place", VariableType::Place),
-    taken("player", VariableType::GlobalPlayer),
-    taken("player_here", VariableType::LocalPlayer),
-    taken("condition", VariableType::Condition),
+    taken("player_in_server", VariableType::GlobalPlayer),
+    taken("player_in_area", VariableType::LocalPlayer),
     taken("sound", VariableType::Audio),
 ];
 
@@ -96,10 +95,10 @@ const fn taken(word: &'static str, ty: VariableType) -> Taken {
 }
 
 impl Takes {
-    pub const NUMBER: Takes = Takes("number");
+    pub const FLOAT: Takes = Takes("float");
 
-    fn is_number(&self) -> bool {
-        *self == Takes::NUMBER
+    fn is_float(&self) -> bool {
+        *self == Takes::FLOAT
     }
 
     pub fn named(word: &str) -> Option<Takes> {
@@ -143,7 +142,7 @@ impl Takes {
 
 impl Default for Takes {
     fn default() -> Takes {
-        Takes::NUMBER
+        Takes::FLOAT
     }
 }
 
@@ -176,7 +175,12 @@ impl JsonSchema for Takes {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         let words: Vec<&str> = Vocabulary::get().taken().map(|taken| taken.word).collect();
-        json_schema!({ "type": "string", "enum": words })
+        let mut schema = json_schema!({ "type": "string", "enum": words });
+        called(&[
+            ("player_in_server", "player (in server)"),
+            ("player_in_area", "player (in area)"),
+        ])(&mut schema);
+        schema
     }
 }
 

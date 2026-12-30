@@ -17,9 +17,9 @@ use engine::systems::area::scene::{SceneNode, read_nodes, walk};
 use engine::systems::dialogue::text::ScriptText;
 use engine::systems::registry;
 use serde_json::{Map, Value};
+use ui::find::folded;
 use ui::words;
 
-use super::matching::folded;
 use crate::does;
 use crate::project::files::FolderIndex;
 use crate::project::{FileStamp, ProjectFiles, scene_file};

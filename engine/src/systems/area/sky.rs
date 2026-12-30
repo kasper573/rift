@@ -36,7 +36,7 @@ use crate::systems::requirement::Describers;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(from = "Formula", into = "Formula")]
 #[schemars(transform = SchemaMark::SkyCondition.with(true))]
-#[schemars(transform = ComesTo::one_of([ValueType::Boolean, ValueType::Number]).mark())]
+#[schemars(transform = ComesTo::one_of([ValueType::Boolean, ValueType::Float]).mark())]
 pub struct SkyCondition {
     formula: Formula,
     /// The condition as it is written, which tells it from every other.
@@ -100,11 +100,11 @@ impl SkyCondition {
     pub fn answering(&self, content: &Content) -> Result<SkyAnswer, ScriptFault> {
         let tree = self.lowered(content)?;
         let (_, given) = Compiler::standalone(content).typed(&tree)?;
-        let want = [ValueType::Boolean, ValueType::Number]
+        let want = [ValueType::Boolean, ValueType::Float]
             .into_iter()
             .find(|want| want.accepts(given))
             .ok_or_else(|| {
-                let expected = format!("a yes or no, or a share from 0 to 1, not {}", given.said());
+                let expected = format!("a boolean, or a share from 0 to 1, not {}", given.said());
                 ScriptFault::new("wrong type", expected)
             })?;
         let eval = Compiler::standalone(content).expr(&tree, want)?;
@@ -497,7 +497,7 @@ pub struct Clouds {}
 
 impl QueryDef for Rain {
     fn static_type(&self) -> Option<ValueType> {
-        Some(ValueType::Number)
+        Some(ValueType::Float)
     }
 
     fn reads_subject(&self) -> bool {
@@ -526,7 +526,7 @@ impl QueryDef for Rain {
 
 impl QueryDef for Hour {
     fn static_type(&self) -> Option<ValueType> {
-        Some(ValueType::Number)
+        Some(ValueType::Float)
     }
 
     fn reads_subject(&self) -> bool {
@@ -563,7 +563,7 @@ impl QueryDef for During {
 
 impl QueryDef for TimeShare {
     fn static_type(&self) -> Option<ValueType> {
-        Some(ValueType::Number)
+        Some(ValueType::Float)
     }
 
     fn reads_subject(&self) -> bool {
@@ -584,7 +584,7 @@ impl QueryDef for TimeShare {
 
 impl QueryDef for Wind {
     fn static_type(&self) -> Option<ValueType> {
-        Some(ValueType::Number)
+        Some(ValueType::Float)
     }
 
     fn reads_subject(&self) -> bool {
@@ -604,7 +604,7 @@ impl QueryDef for Wind {
 
 impl QueryDef for Clouds {
     fn static_type(&self) -> Option<ValueType> {
-        Some(ValueType::Number)
+        Some(ValueType::Float)
     }
 
     fn reads_subject(&self) -> bool {

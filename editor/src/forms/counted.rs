@@ -217,7 +217,7 @@ pub(super) fn list(
         wrong(ui, cx, shape, Some(value), path);
     }
     tell(ui, cx, path, &names, &shown);
-    super::add_refused(ui, cx, &shown.adder, path);
+    super::adds::add_refused(ui, cx, &shown.adder, path);
     if let Some(index) = shown.removed {
         held.remove(index);
         cx.rows_changed();

@@ -10,8 +10,10 @@ use egui::{
 };
 
 use crate::face::{Face, TextRole};
+use crate::find::Sought;
 use crate::glyph::{self, Mark};
 use crate::keys::{CapFace, KeyCap};
+use crate::menu::SteadyPopup;
 use crate::{drag, ink, paint, sheet};
 
 /// Every control stands this tall, so an icon-only button lines up with the text buttons beside it.
@@ -515,7 +517,7 @@ impl Combo {
             .style(egui::style::StyleModifier::from(
                 crate::popup_style as fn(&mut egui::Style),
             ))
-            .show(|ui| {
+            .show_steady(|ui| {
                 ui.set_min_width(ui.available_width());
                 crate::menu::list(ui.spacing().combo_height)
                     .show(ui, |ui| {
@@ -1806,7 +1808,7 @@ fn shown_combo(
             .style(egui::style::StyleModifier::from(
                 crate::popup_style as fn(&mut egui::Style),
             ))
-            .show(|ui| {
+            .show_steady(|ui| {
                 ui.set_min_width(list_width);
                 crate::menu::list(ui.spacing().combo_height)
                     .show(ui, |ui| {
@@ -1846,13 +1848,15 @@ fn shown_combo(
     }
 }
 
-/// The places of the choices whose names hold what was typed, ignoring case: every one while
-/// nothing is typed.
+/// The places of the choices that what was typed finds: every one while nothing is typed.
 fn shown_places(choices: &dyn DrawnChoices, typed: &str) -> Vec<usize> {
-    let typed = typed.trim().to_lowercase();
-    (0..choices.count())
-        .filter(|&place| typed.is_empty() || choices.name(place).to_lowercase().contains(&typed))
-        .collect()
+    let names = (0..choices.count()).map(|place| choices.name(place));
+    let headed = (0..choices.count()).any(|place| choices.heading(place).is_some());
+    if headed {
+        Sought::of(typed).in_order(names)
+    } else {
+        Sought::of(typed).best_first(names)
+    }
 }
 
 /// The rows of a combo box's list: the choices `listed`, each run under its heading, the row lit

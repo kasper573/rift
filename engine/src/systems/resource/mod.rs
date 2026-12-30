@@ -750,7 +750,7 @@ impl QueryDef for Resources {
             .as_ref()
             .map(|resource| cx.row(resource))
             .transpose()?;
-        let within = cx.expr(&self.within, ValueType::Number)?;
+        let within = cx.expr(&self.within, ValueType::Float)?;
         let from = cx.opt_expr(self.from.as_deref(), ValueType::Point)?;
         Ok(Box::new(move |world, cx| {
             let within = Meters(within(world, cx).as_num());

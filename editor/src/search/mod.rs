@@ -7,7 +7,6 @@ mod commands;
 mod entries;
 mod fields;
 mod index;
-mod matching;
 mod popup;
 
 use engine::core::work::OffFrame;

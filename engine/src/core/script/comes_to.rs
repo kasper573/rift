@@ -142,7 +142,7 @@ macro_rules! formulas {
 
 formulas! {
     /// A formula that comes to a number.
-    NumberFormula: ComesTo::one_of([ValueType::Number]);
+    NumberFormula: ComesTo::one_of([ValueType::Float]);
     /// A formula that comes to a whole number.
     WholeFormula: ComesTo::one_of([ValueType::Integer]);
     /// A formula that comes to a yes or a no.

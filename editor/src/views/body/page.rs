@@ -3,13 +3,12 @@
 
 use engine::core::content::ContentFile;
 use engine::systems::actor::body::BodyDef;
-use ui::egui::{Rect, Ui, Vec2};
-use ui::sheet;
+use ui::egui::{Rect, Ui};
 
 use super::{files, paints, pieces, plays, swap};
 use crate::app::Editor;
-use crate::forms::{FormAction, FormCx, PageHeading, Standing, tell_shown};
-use crate::row_form;
+use crate::forms::{FormAction, FormCx, Standing, tell_shown};
+use crate::row_form::{self, DrawsPart};
 
 /// The fields of `body` the parts here draw, and the views beside the page. Pieces and paints are
 /// parts to add until it has some.
@@ -24,32 +23,52 @@ pub(crate) fn apart(body: &BodyDef) -> Vec<&'static str> {
     apart
 }
 
-/// Draws the parts of the page of the body at `key`, as far as it stands: nothing where nothing of
-/// it reads, so its form says what it lacks.
-pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    if engine::systems::registry().default_of(key).is_some() {
-        return;
-    }
+/// What the views here draw of the page of the body at `key`, each in the place of a field, as far
+/// as the body stands: nothing where nothing of it reads, so its form says what it lacks.
+pub(crate) fn parts(editor: &mut Editor, key: &str) -> Vec<(&'static str, DrawsPart)> {
     let Some(body) = editor.read_so_far::<BodyDef>(key) else {
-        return;
+        return Vec::new();
     };
     super::ensure_view(editor, key);
-    files::cards(editor, ui, &body);
-    swap::show(editor, ui, key, &body);
-    plays::show(editor, ui, key, &body);
-    ui.add_space(8.0);
-    pieces::show(editor, ui, key, &body);
-    paints::show(editor, ui, key, &body);
+    let mut parts: Vec<(&str, DrawsPart)> = vec![
+        ("swap", |editor, ui, key| {
+            with_body(editor, ui, key, |editor, ui, body| {
+                files::cards(editor, ui, body);
+                swap::show(editor, ui, key, body);
+            });
+        }),
+        ("plays", |editor, ui, key| {
+            with_body(editor, ui, key, |editor, ui, body| {
+                plays::show(editor, ui, key, body)
+            });
+        }),
+    ];
+    if !body.wardrobe.is_empty() {
+        parts.push(("wears", |editor, ui, key| {
+            with_body(editor, ui, key, |editor, ui, body| {
+                pieces::show(editor, ui, key, body)
+            });
+        }));
+    }
+    if !body.paints.is_empty() {
+        parts.push(("paints", |editor, ui, key| {
+            with_body(editor, ui, key, |editor, ui, body| {
+                paints::show(editor, ui, key, body)
+            });
+        }));
+    }
+    parts
 }
 
-/// The heading of a part of the page, which the page's legend leads to.
-pub(super) fn heading(editor: &mut Editor, ui: &mut Ui, title: &str) {
-    let top = ui.cursor().min;
-    sheet::section(ui, title);
-    editor.form.headings.push(PageHeading {
-        title: title.to_owned(),
-        rect: Rect::from_min_size(top, Vec2::new(1.0, 1.0)),
-    });
+fn with_body(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    key: &str,
+    draw: impl FnOnce(&mut Editor, &mut Ui, &BodyDef),
+) {
+    if let Some(body) = editor.read_so_far::<BodyDef>(key) {
+        draw(editor, ui, &body);
+    }
 }
 
 /// Draws with `add` in the form of the page of the body at `key`.

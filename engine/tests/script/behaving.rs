@@ -126,8 +126,8 @@ fn goods() -> Game {
             "bank",
             json!({
                 "asks": {
-                    "fee": { "takes": "whole_number" },
-                    "payer": { "takes": "player_here" },
+                    "fee": { "takes": "integer" },
+                    "payer": { "takes": "player_in_area" },
                 },
                 "script": chain(json!({ "when_run": {} }), json!([
                     { "take": {

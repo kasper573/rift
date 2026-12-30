@@ -318,8 +318,8 @@ const TARGET: &str = "target";
 fn of_blow(other: &'static str) -> Vec<HandedOn> {
     vec![
         HandedOn::told(other, other, ValueType::Actor),
-        HandedOn::told("harm", "amount", ValueType::Number),
-        HandedOn::told("absorbed", "absorbed", ValueType::Number),
+        HandedOn::told("harm", "amount", ValueType::Float),
+        HandedOn::told("absorbed", "absorbed", ValueType::Float),
         HandedOn::said(
             "blow",
             &[

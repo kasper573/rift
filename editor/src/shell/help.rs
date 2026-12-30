@@ -2,6 +2,7 @@
 
 use strum::VariantArray;
 use ui::egui::{self, Id, Ui};
+use ui::find::Sought;
 use ui::{controls, face, input, sheet, theme};
 
 use crate::keymap::{EditorKey, KeyScope};
@@ -19,13 +20,16 @@ pub(super) fn show(ui: &mut Ui) {
         input::clearable_search(ui, &mut filter, "Filter the keys", "Clear the filter");
     });
     ui.add_space(6.0);
-    let needle = filter.trim().to_lowercase();
+    let needle = filter.trim().to_owned();
     ui.data_mut(|data| data.insert_temp(id, filter));
-    let shown = |key: &EditorKey| {
-        needle.is_empty()
-            || key.about().contains(&needle)
-            || key.name().to_lowercase().contains(&needle)
-    };
+    let keys = EditorKey::VARIANTS;
+    let said: Vec<String> = keys
+        .iter()
+        .map(|key| format!("{} {}", key.about(), key.name()))
+        .collect();
+    let found = Sought::of(&needle).in_order(said.iter().map(String::as_str));
+    let found: Vec<EditorKey> = found.into_iter().map(|place| keys[place]).collect();
+    let shown = |key: &EditorKey| found.contains(key);
     let count = ((ui.available_width() / COLUMN) as usize).clamp(1, MOST_COLUMNS);
     let columns = columns(count, &shown);
     if columns.iter().all(Vec::is_empty) {

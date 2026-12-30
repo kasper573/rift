@@ -82,7 +82,7 @@ impl QueryDef for SetWithin {
         Ok({
             let memory = *memory;
             let of = cx.actor(of.as_deref())?;
-            let seconds = cx.expr(seconds, ValueType::Number)?;
+            let seconds = cx.expr(seconds, ValueType::Float)?;
             Box::new(move |world, cx| {
                 Value::Bool(character(world, cx, &of).is_some_and(|who| {
                     memory::set_within(

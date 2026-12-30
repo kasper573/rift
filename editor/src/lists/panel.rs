@@ -7,16 +7,16 @@ use engine::core::content::name_of;
 use engine::core::gui;
 use engine::systems::probe::{EditorListChip, EditorListShown, EditorRegion};
 use strum::VariantArray;
-use ui::egui::text::LayoutJob;
 use ui::egui::{self, Id, Ui};
 use ui::face::TextRole;
 use ui::glyph::Mark;
-use ui::{chip, controls, ends, ink, input, link, words};
+use ui::main_menu::{MenuEntry, MenuSection};
+use ui::{chip, controls, ends, ink, input, link};
 
 use super::source::{ListAction, ListRows, new_label, pictured, said_in_place};
 use super::{
-    EditorList, EditorSection, ListedThings, current_folder, list_of_kind, new_file, open_list,
-    page_of, show_list, show_section,
+    BesidePage, EditorList, EditorSection, ListedThings, current_folder, list_of_kind, new_file,
+    open_entry, open_list, page_of, show_list,
 };
 use crate::app::Editor;
 use crate::deletion;
@@ -29,9 +29,8 @@ use crate::picker::Dragged;
 use crate::row_form;
 use crate::rows;
 use crate::rules::{self, ListHome};
-use crate::scenes::WindowMenu;
 use crate::shell;
-use crate::shown::{self, ShownSection};
+use crate::shown::{self, ShownMenuEntry, ShownSection};
 use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, ThingAction};
 use crate::tree::{self, TreeLook};
@@ -52,23 +51,24 @@ pub(crate) fn narrow(ctx: &egui::Context) -> bool {
 
 /// Whether the panel shows, beside the page or over it.
 pub fn is_shown(editor: &Editor, ctx: &egui::Context) -> bool {
-    if narrow(ctx) {
+    if matches!(editor.lists.beside, BesidePage::Nothing(_)) {
+        false
+    } else if narrow(ctx) {
         editor.lists.over_page
     } else {
         !editor.lists.folded
     }
 }
 
-/// A press on `section` of the rail: opens the list last open in it, or folds the panel away when
-/// that is what shows.
-pub fn press_section(editor: &mut Editor, ctx: &egui::Context, section: EditorSection) {
-    let lit = is_shown(editor, ctx) && !editor.lists.scene && editor.lists.section == section;
+/// A press on `list` of the main menu: opens it, or folds the panel away when that is what shows.
+pub fn press_list(editor: &mut Editor, ctx: &egui::Context, list: &'static EditorList) {
+    let lit = is_shown(editor, ctx) && !editor.lists.shows_scene() && open_list(editor) == list;
     if lit && narrow(ctx) {
         editor.lists.over_page = false;
     } else if lit {
         editor.lists.folded = true;
     } else {
-        show_section(editor, section);
+        show_list(editor, list);
     }
 }
 
@@ -105,7 +105,8 @@ fn scene(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     ui.horizontal(|ui| {
         let back = controls::tool(ui, Mark::Back, "Back to the lists", true);
         if back.clicked() {
-            show_section(editor, EditorSection::World);
+            let list = open_entry(editor);
+            show_list(editor, list);
         }
         ui.add(egui::Label::new(TextRole::Section.job(&name, ink::RUBRIC)).truncate());
     });
@@ -115,64 +116,12 @@ fn scene(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
 
 fn list(editor: &mut Editor, ui: &mut Ui) {
     let list = open_list(editor);
-    title(editor, ui, list);
-    ui.add_space(2.0);
     let entered = filter_row(editor, ui, list);
     ui.add_space(2.0);
     buttons_row(editor, ui, list);
     ui.add_space(4.0);
     let shown = rows_of(editor, ui, list, entered);
     act_on(editor, ui, list, shown);
-}
-
-fn title(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
-    let Some(project) = &editor.project else {
-        return;
-    };
-    let index = project.files.index();
-    let count = words::thousands(list.count(&index));
-    let mut picked = None;
-    let others: Vec<&'static EditorList> = list.section.lists().collect();
-    ui.horizontal(|ui| {
-        if others.len() == 1 {
-            let title = ui.label(titled(list.title, &count));
-            shown::list_head(ui.ctx(), |head| head.title = title.rect);
-        } else {
-            let button = egui::Button::new(titled(list.title, &count))
-                .right_text(Mark::CaretDown.text(11.0).color(ink::INK2))
-                .frame_when_inactive(false)
-                .stroke(egui::Stroke::NONE);
-            let response = ui.add(button);
-            shown::list_head(ui.ctx(), |head| head.title = response.rect);
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::ComboBox,
-                    true,
-                    format!("{}, {count}: another list", list.title),
-                )
-            });
-            editor.open_asked(WindowMenu::Lists, &response);
-            egui::Popup::menu(&response).show(|ui| {
-                ui.set_min_width(230.0);
-                for other in &others {
-                    let row = controls::lit_line(*other == list, other.title)
-                        .right_text(words::thousands(other.count(&index)));
-                    if ui.add(row).clicked() {
-                        picked = Some(*other);
-                    }
-                }
-            });
-        }
-    });
-    if let Some(picked) = picked {
-        show_list(editor, picked);
-    }
-}
-
-fn titled(title: &str, count: &str) -> LayoutJob {
-    let mut job = TextRole::Section.job(title, ink::RUBRIC);
-    job.append(count, 8.0, TextRole::Small.format(ink::INK3));
-    job
 }
 
 fn filter_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) -> bool {
@@ -305,7 +254,7 @@ fn new_in(editor: &mut Editor, list: &'static EditorList, folder: &str) {
             }
             Err(error) => editor.warn(error),
         },
-        ListedThings::Pages | ListedThings::Rules | ListedThings::Defaults => {}
+        ListedThings::Page(_) | ListedThings::Rules | ListedThings::Defaults => {}
     }
 }
 
@@ -651,36 +600,61 @@ fn keys(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
     act(editor, list, action);
 }
 
-/// Draws the rail of the sections, a press on each opening its lists.
-pub(crate) fn rail(editor: &mut Editor, ui: &mut Ui) -> Vec<ShownSection> {
+/// Draws the main menu: every section with its lists and pages, a press on each opening it.
+pub(crate) fn main_menu(editor: &mut Editor, ui: &mut Ui) -> Vec<ShownSection> {
     if holds_still(editor) {
         ui.disable();
     }
-    let lit = is_shown(editor, ui.ctx()).then(|| editor.lists.section());
-    let entries: Vec<ui::rail::RailEntry> = EditorSection::VARIANTS
+    let open = open_entry(editor);
+    let index = editor.project.as_ref().map(|project| project.files.index());
+    let sections: Vec<(EditorSection, Vec<&'static EditorList>)> = EditorSection::VARIANTS
         .iter()
-        .map(|section| ui::rail::RailEntry {
+        .map(|section| (*section, section.lists().collect()))
+        .collect();
+    let drawn: Vec<MenuSection> = sections
+        .iter()
+        .map(|(section, lists)| MenuSection {
             icon: section.icon().icon,
-            label: section.title(),
+            title: section.title(),
+            entries: (lists.iter())
+                .map(|list| MenuEntry {
+                    title: list.title,
+                    count: (index.as_ref())
+                        .filter(|_| list.page().is_none())
+                        .map(|index| list.count(index)),
+                    open: *list == open,
+                })
+                .collect(),
         })
         .collect();
-    let at = lit.and_then(|lit| EditorSection::VARIANTS.iter().position(|one| *one == lit));
-    let ringed = shell::stopped_at(ui.ctx(), EditorRegion::Rail);
-    let drawn = ui::rail::show(ui, &entries, at, 1, ringed);
-    for (section, response) in EditorSection::VARIANTS.iter().zip(&drawn) {
-        if response.clicked() {
-            press_section(editor, ui.ctx(), *section);
-        }
-    }
-    EditorSection::VARIANTS
+    let ringed = shell::stopped_at(ui.ctx(), EditorRegion::Menu);
+    let responses = ui::main_menu::show(ui, &drawn, ringed);
+    drop(index);
+    let mut pressed = None;
+    let shown = sections
         .iter()
-        .zip(drawn)
-        .map(|(section, response)| ShownSection {
+        .zip(drawn.iter().zip(&responses))
+        .map(|((section, lists), (drawn, responses))| ShownSection {
             title: section.title(),
-            lit: lit == Some(*section),
-            rect: response.rect,
+            entries: (lists.iter().zip(drawn.entries.iter().zip(responses)))
+                .map(|(list, (entry, response))| {
+                    if response.clicked() {
+                        pressed = Some(*list);
+                    }
+                    ShownMenuEntry {
+                        title: entry.title,
+                        count: entry.count,
+                        lit: entry.open,
+                        rect: response.rect,
+                    }
+                })
+                .collect(),
         })
-        .collect()
+        .collect();
+    if let Some(list) = pressed {
+        press_list(editor, ui.ctx(), list);
+    }
+    shown
 }
 
 pub(crate) fn told(editor: &Editor, ctx: &egui::Context) -> Option<EditorListShown> {
@@ -700,7 +674,6 @@ pub(crate) fn told(editor: &Editor, ctx: &egui::Context) -> Option<EditorListSho
         only_unused: editor.lists.only_unused,
         only_with_problems: editor.lists.only_with_problems,
         groups: rows.groups().into_iter().collect(),
-        title_rect: at(head.title),
         filter_rect: at(head.filter),
         table: head.table.map(at),
         new: head.new.map(at),

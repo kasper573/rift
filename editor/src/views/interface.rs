@@ -20,7 +20,7 @@ use ui::{controls, face, panel, sheet, theme};
 use super::own_row::OwnRow;
 use super::vfx;
 use crate::app::Editor;
-use crate::forms::{self, FieldOf, FormChange, FormCx};
+use crate::forms::{self, FieldOf, FormChange, FormCx, PageCategory};
 use crate::mentions;
 use crate::names::title_of_file;
 use crate::picker;
@@ -148,36 +148,38 @@ fn headings(
     let mut apart: Vec<&str> = vec![&own_marks[1..]];
     for (title, table, fills) in tables {
         apart.push(&table[1..]);
-        let top = ui.cursor().min;
-        sheet::section(ui, title);
-        cx.heading(title, top);
-        let schema = schema::property(group, &table[1..]);
-        let slots = schema::properties(schema::non_null(cx.root, schema));
-        let object = table_in(&mut held, table);
-        for (slot, schema) in slots {
-            let at = format!("{path}{table}/{slot}");
-            let field = FieldOf {
-                name: slot,
-                schema,
-                required: true,
-            };
-            changed |= slot_row(ui, cx, view, (field, fills), &at, object);
-        }
-        if fills == Fills::Mark {
-            ui.add_space(4.0);
-            ui.label(face::small_faint("this game's own"));
-            let at = format!("{path}{own_marks}");
-            let schema = schema::property(group, &own_marks[1..]);
-            let first = object.values().find(|mark| mark.is_string()).cloned();
-            let object = table_in(&mut held, own_marks);
-            changed |= own(ui, cx, view, (schema, first), &at, object);
-        }
-        ui.add_space(8.0);
+        cx.in_category(ui, Some(PageCategory::titled(title)), false, |ui, cx| {
+            let schema = schema::property(group, &table[1..]);
+            let slots = schema::properties(schema::non_null(cx.root, schema));
+            let object = table_in(&mut held, table);
+            for (slot, schema) in slots {
+                let at = format!("{path}{table}/{slot}");
+                let field = FieldOf {
+                    name: slot,
+                    schema,
+                    required: true,
+                };
+                changed |= slot_row(ui, cx, view, (field, fills), &at, object);
+            }
+            if fills == Fills::Mark {
+                ui.add_space(4.0);
+                ui.label(face::small_faint("this game's own"));
+                let at = format!("{path}{own_marks}");
+                let schema = schema::property(group, &own_marks[1..]);
+                let first = object.values().find(|mark| mark.is_string()).cloned();
+                let object = table_in(&mut held, own_marks);
+                changed |= own(ui, cx, view, (schema, first), &at, object);
+            }
+        });
     }
-    let top = ui.cursor().min;
-    sheet::section(ui, "Character select");
-    cx.heading("Character select", top);
-    changed |= forms::object_without(ui, cx, group, &mut held, path, &apart);
+    cx.in_category(
+        ui,
+        Some(PageCategory::titled("Character select")),
+        false,
+        |ui, cx| {
+            changed |= forms::object_without(ui, cx, group, &mut held, path, &apart);
+        },
+    );
     if changed.is_some() {
         value[name] = held;
     }

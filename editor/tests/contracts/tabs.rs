@@ -317,11 +317,6 @@ fn a_page_never_says_again_what_its_tab_says() {
             .iter()
             .filter(|(_, rect)| within.contains_rect(*rect));
         let again = on_page.filter(|(said, _)| said.to_lowercase() == title);
-        let in_legend = matches!(page, EditorPage::Rows { .. });
-        assert_eq!(
-            again.count(),
-            usize::from(in_legend),
-            "{title}: only a legend says it, for the part above the first heading"
-        );
+        assert_eq!(again.count(), 0, "{title}");
     }
 }

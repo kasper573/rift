@@ -699,10 +699,10 @@ pub struct SkillUsed {
 pub const BLOW_FIELDS: &[(&str, ValueType)] = &[
     ("attacker", ValueType::Actor),
     ("target", ValueType::Actor),
-    ("amount", ValueType::Number),
+    ("amount", ValueType::Float),
     ("by_status", ValueType::Boolean),
     ("by_skill", ValueType::Boolean),
-    ("absorbed", ValueType::Number),
+    ("absorbed", ValueType::Float),
     ("broke_shield", ValueType::Boolean),
 ];
 

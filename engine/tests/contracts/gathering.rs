@@ -533,7 +533,7 @@ fn deposits() -> Sim {
             json!({
                 "inputs": [
                     { "name": "resource", "takes": "prop" },
-                    { "name": "left", "takes": "whole_number" },
+                    { "name": "left", "takes": "integer" },
                     { "name": "at", "takes": "place" },
                 ],
                 "script": chain(json!({ "when_sent": {} }), json!([

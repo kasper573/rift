@@ -100,7 +100,7 @@ fn every_kind_of_a_game_stands_in_exactly_one_list_and_every_section_has_lists()
     {
         let page = table_of(path)
             .and_then(lists::list_of_kind)
-            .is_some_and(|list| list.holds == ListedThings::Pages);
+            .is_some_and(|list| matches!(list.holds, ListedThings::Page(_)));
         let holding = LISTS.iter().filter(|list| list.holds(&index, path)).count();
         let settings = registry().default_of(path) == Some(SETTINGS);
         assert_eq!(holding, usize::from(!page && !settings), "{path}");
@@ -123,7 +123,7 @@ fn every_kind_of_a_game_stands_in_exactly_one_list_and_every_section_has_lists()
                 .count();
             let counted = !matches!(
                 list.holds,
-                ListedThings::Pages | ListedThings::Rules | ListedThings::Defaults
+                ListedThings::Page(_) | ListedThings::Rules | ListedThings::Defaults
             );
             if counted {
                 assert_eq!(list.count(&index), held, "{} with {made:?}", list.title);
@@ -146,7 +146,7 @@ fn every_kind_of_a_game_stands_in_exactly_one_list_and_every_section_has_lists()
         let index = support::files(editor).index();
         let of_things = index.defaults.iter().filter(|path| {
             let kind = registry().default_of(path).and_then(lists::list_of_kind);
-            kind.is_some_and(|list| list.holds != ListedThings::Pages)
+            kind.is_some_and(|list| !matches!(list.holds, ListedThings::Page(_)))
         });
         of_things.cloned().collect()
     };
@@ -155,7 +155,7 @@ fn every_kind_of_a_game_stands_in_exactly_one_list_and_every_section_has_lists()
     assert_eq!(listed, there);
     let mut window = Window::new(1600.0);
     window.frame(&mut editor, Vec::new());
-    for _ in ["the top bar", "the rail", "the list"] {
+    for _ in ["the top bar", "the menu", "the list"] {
         window.press(&mut editor, Key::F10, Modifiers::NONE);
     }
     window.press(&mut editor, Key::ArrowDown, Modifiers::NONE);
@@ -357,7 +357,7 @@ fn tab_reaches_every_control_of_the_list_and_goes_on_past_it() {
     let mut window = Window::new(1600.0);
     show_kind(&mut editor, "npc");
     let drawn = window.frame(&mut editor, Vec::new());
-    for _ in ["the top bar", "the rail", "the list"] {
+    for _ in ["the top bar", "the menu", "the list"] {
         window.press(&mut editor, Key::F10, Modifiers::NONE);
     }
     let mut reached: Vec<egui::Rect> = Vec::new();
@@ -634,7 +634,7 @@ fn the_keys_walk_the_window_to_the_list_and_open_a_thing_from_it() {
     show_kind(&mut editor, "npc");
     window.frame(&mut editor, Vec::new());
 
-    for _ in ["the top bar", "the rail", "the list"] {
+    for _ in ["the top bar", "the menu", "the list"] {
         window.press(&mut editor, Key::F10, Modifiers::NONE);
     }
     window.press(&mut editor, Key::ArrowDown, Modifiers::NONE);
@@ -647,7 +647,7 @@ fn the_keys_walk_the_window_to_the_list_and_open_a_thing_from_it() {
         "the page",
         "its preview",
         "the top bar",
-        "the rail",
+        "the menu",
         "the list",
     ] {
         window.press(&mut editor, Key::F10, Modifiers::NONE);
@@ -665,22 +665,28 @@ fn the_keys_walk_the_window_to_the_list_and_open_a_thing_from_it() {
 }
 
 #[test]
-fn a_section_opens_the_list_last_open_in_it_and_a_press_on_the_lit_one_folds_the_panel_away() {
+fn the_menu_opens_a_list_beside_the_page_and_a_page_about_the_game_alone() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
-    let mut window = Window::new(1600.0);
+    let mut window = Window::tall();
     let filters = |drawn: &support::Drawn| drawn.any(|text| text == "Filter…");
 
-    window.click(&mut editor, "Abilities");
-    show_kind(&mut editor, "class");
-    window.click(&mut editor, "Story");
-    assert_eq!(lists::open_list(&editor).title, "Quests");
-    let drawn = window.click(&mut editor, "Abilities");
-    assert_eq!(lists::open_list(&editor).title, "Classes");
-    assert!(filters(&drawn));
+    assert!(filters(&window.click(&mut editor, "Classes")));
+    assert_eq!(lists::open_entry(&editor).title, "Classes");
+    assert!(
+        !filters(&window.click(&mut editor, "Classes")),
+        "a press on the open one folds the panel away"
+    );
+    assert!(filters(&window.click(&mut editor, "Classes")));
 
-    assert!(!filters(&window.click(&mut editor, "Abilities")));
-    assert!(filters(&window.click(&mut editor, "Abilities")));
+    let drawn = window.click(&mut editor, "Controls");
+    assert!(!filters(&drawn), "a page about the game has no list");
+    assert_eq!(page_in_front(&editor), Some(EditorPage::Controls));
+    assert_eq!(lists::open_entry(&editor).title, "Controls");
+
+    editor.open_path(&path("npc", "orc"));
+    assert!(filters(&window.frame(&mut editor, Vec::new())));
+    assert_eq!(lists::open_entry(&editor).title, "Classes");
 }
 
 #[test]
@@ -691,7 +697,7 @@ fn in_a_narrow_window_the_list_stands_over_the_page_until_a_thing_is_picked() {
     let filters = |drawn: &support::Drawn| drawn.any(|text| text == "Filter…");
     assert!(!filters(&window.frame(&mut editor, Vec::new())));
 
-    assert!(filters(&window.click(&mut editor, "Creatures")));
+    assert!(filters(&window.click(&mut editor, "Beings")));
     let orc = everything(&mut editor)[0].1.name.clone();
     let drawn = window.click(&mut editor, &orc);
 
@@ -711,11 +717,11 @@ fn an_areas_things_stand_where_the_list_does_while_its_page_is_in_front() {
     editor.open_path(&area());
     window.frame(&mut editor, Vec::new());
     assert!(editor.lists.shows_scene());
-    assert_eq!(editor.lists.section(), EditorSection::World);
+    assert_eq!(lists::open_entry(&editor).title, "Areas");
     let name = editor.name_of(&area());
 
-    window.click(&mut editor, "World");
-    assert!(!editor.lists.shows_scene(), "World brings the lists back");
+    window.click(&mut editor, "Areas");
+    assert!(!editor.lists.shows_scene(), "its list is brought back");
     assert_eq!(lists::open_list(&editor).title, "Areas");
 
     window.click(&mut editor, &name);

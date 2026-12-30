@@ -2,6 +2,7 @@
 //! its head, and under it the fields of their kind, each edit reaching every one.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::Value;
 use ui::egui::{self, Rect, Ui, Vec2};
@@ -9,10 +10,10 @@ use ui::field::BACK_TO_INHERITED;
 use ui::glyph::Mark;
 use ui::{controls, ends, face, form, theme};
 
-use super::{act, in_a_box, take_file, with_legend};
+use super::{act, categories, in_a_box, take_file, with_legend};
 use crate::app::Editor;
 use crate::forms::{
-    self, AbsentPart, FormAction, FormChange, FormCx, SeveralEdits, SeveralThings, plain_pointer,
+    self, FormAction, FormChange, FormCx, PageTerms, SeveralEdits, SeveralThings, plain_pointer,
     put_at,
 };
 use crate::icons::{self, IconTone};
@@ -32,9 +33,25 @@ pub fn show_rows_tab(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[Stri
     }
     spreadsheet::ask_pasted(editor, ui, table);
     let title = EditorPage::title_of_several(table, keys.len());
-    with_legend(editor, ui, (&keys.join("\n"), &title), |editor, ui| {
-        fields(editor, ui, table, keys);
-    });
+    with_legend(
+        editor,
+        ui,
+        (&keys.join("\n"), &title),
+        |editor, ui| {
+            edit_all(editor, ui, (table, keys), |ui, cx, value| {
+                forms::error_line(ui, cx, "");
+                let (changed, lacks) =
+                    cx.lacking(|cx| forms::object_without(ui, cx, cx.root, value, "", &[]));
+                cx.state.page_adds.extend(lacks);
+                changed
+            });
+        },
+        |editor, ui, button, lacks| {
+            edit_all(editor, ui, (table, keys), |ui, cx, value| {
+                forms::adder(ui, cx, button, &lacks, (value, ""))
+            });
+        },
+    );
 }
 
 const PICTURE: f32 = 44.0;
@@ -136,7 +153,14 @@ struct Done {
     actions: Vec<FormAction>,
 }
 
-fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
+/// Works on what the things at `keys` hold together with `edit`, in the form of their page, and
+/// writes what that changes to each.
+fn edit_all(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    (table, keys): (&str, &[String]),
+    edit: impl FnOnce(&mut Ui, &mut FormCx, &mut Value) -> FormChange,
+) {
     let shapes = editor.shapes;
     let root = shapes.shape_of(table);
     let Editor { project, form, .. } = editor;
@@ -149,15 +173,15 @@ fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
     };
     let mut actions = Vec::new();
     let mut value = several.shown().clone();
-    let mut changed = FormChange::default();
     let mut cx = FormCx::new(project, root, shapes, form, &mut actions)
         .editing(table, None)
         .page_of_several(several.clone(), ui.available_width());
-    ui.push_id(("several", table), |ui| {
-        forms::error_line(ui, &mut cx, "");
-        let absent = forms::fields(ui, &mut cx, root, &mut value, "", &[], &mut changed);
-        changed |= adds(ui, &mut cx, &absent, &mut value);
+    cx.terms = Arc::new(PageTerms {
+        categories: categories::of(table),
+        ..PageTerms::default()
     });
+    let edited = ui.push_id(("several", table), |ui| edit(ui, &mut cx, &mut value));
+    let changed = edited.inner;
     if let Some(path) = &changed.0 {
         cx.reach_all(path, &value);
     }
@@ -171,30 +195,7 @@ fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
     for said in std::mem::take(&mut editor.form.status) {
         editor.warn(said);
     }
-    if let Some(refused) = editor.form.refused_undrawn() {
-        editor.warn(refused);
-    }
     settle(editor, table, &several, done);
-}
-
-/// The button that gives all of them one thing more.
-fn adds(ui: &mut Ui, cx: &mut FormCx, absent: &[AbsentPart], value: &mut Value) -> FormChange {
-    if absent.is_empty() {
-        return FormChange::default();
-    }
-    ui.add_space(6.0);
-    let button = controls::marked(ui, Mark::Plus, "Add");
-    shown::thing(ui.ctx(), |thing| {
-        thing.add = Some(button.rect).filter(|rect| ui.clip_rect().intersects(*rect));
-    });
-    forms::add_refused(ui, cx, &button, "");
-    let mut picked = None;
-    egui::Popup::from_toggle_button_response(&button)
-        .id(ui.id().with("add"))
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .width(forms::ADDS_WIDTH)
-        .show(|ui| picked = forms::adds(ui, absent));
-    forms::add_part(ui, cx, &button, absent, picked, value)
 }
 
 fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done) {

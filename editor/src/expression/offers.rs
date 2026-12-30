@@ -107,7 +107,7 @@ impl Place {
         match self {
             Place::Value(None) | Place::Named(_) | Place::Sign { .. } | Place::Free => false,
             Place::Value(Some(takes)) => {
-                let worked_out = [ValueType::Boolean, ValueType::Number, ValueType::Text];
+                let worked_out = [ValueType::Boolean, ValueType::Float, ValueType::Text];
                 let any = |ty: &ValueType| worked_out.iter().any(|one| one.accepts(*ty));
                 !takes.types.iter().any(any)
             }
@@ -453,12 +453,12 @@ impl Offering<'_> {
                 let subject = &value[begins..at.start];
                 self.said_of(subject).unwrap_or(Place::Free)
             }
-            Piece::Compares => Place::Value(Some(ComesTo::one_of([ValueType::Number]))),
+            Piece::Compares => Place::Value(Some(ComesTo::one_of([ValueType::Float]))),
             Piece::Equals => match self.comes(&value[begins..at.start]) {
                 Comes::Anything => Place::Value(None),
                 Comes::To(types) => {
                     let beside = |ty: ValueType| match ty {
-                        ValueType::Integer => ValueType::Number,
+                        ValueType::Integer => ValueType::Float,
                         ty => ty,
                     };
                     let types: Vec<ValueType> = types.into_iter().map(beside).collect();
@@ -472,7 +472,7 @@ impl Offering<'_> {
                 let whole = taken
                     .filter(|taken| taken.types == [ValueType::Integer])
                     .filter(|_| !pieces.iter().any(is_tested));
-                let number = || ComesTo::one_of([ValueType::Number]);
+                let number = || ComesTo::one_of([ValueType::Float]);
                 Place::Value(Some(whole.unwrap_or_else(number)))
             }
             Piece::Value => Place::Sign {
@@ -587,7 +587,7 @@ impl Offering<'_> {
             return every.into_iter().map(|value| value.offer).collect();
         };
         let tests = Comes::to(ValueType::Boolean).fits(&taken.types);
-        let compared = [ValueType::Number, ValueType::Text];
+        let compared = [ValueType::Float, ValueType::Text];
         let fits = |value: &Valued| {
             let taken_input = value
                 .named
@@ -647,7 +647,7 @@ impl Offering<'_> {
         let word = shape.word;
         let comes = match Vocabulary::get().gives(word) {
             Gives::Always(ty) => Comes::to(ty),
-            Gives::Worked => Comes::To(vec![ValueType::Integer, ValueType::Number]),
+            Gives::Worked => Comes::To(vec![ValueType::Integer, ValueType::Float]),
             Gives::Held(types) => Comes::To(types.to_vec()),
             Gives::ByWord(_) => {
                 let WordForm::OwnWordOfField { field } = shape.form else {
@@ -798,7 +798,7 @@ impl Offering<'_> {
             Place::YesOrNo => vec![kind_of(ValueType::Boolean)],
             Place::Named(_) | Place::Sign { .. } | Place::Free => {
                 vec![match schema::kind(root, shape) {
-                    SchemaKind::Number => kind_of(ValueType::Number),
+                    SchemaKind::Number => kind_of(ValueType::Float),
                     SchemaKind::Integer => kind_of(ValueType::Integer),
                     _ => kind_of(ValueType::Text),
                 }]
@@ -861,10 +861,10 @@ impl Valued<'_> {
 fn signs(left: &Comes, taken: Option<&ComesTo>) -> Vec<Offer> {
     let takes = |ty: ValueType| taken.is_none_or(|taken| Comes::to(ty).fits(&taken.types));
     let whole = taken.is_some_and(|taken| taken.types == [ValueType::Integer]);
-    let counts = left.fits(&[ValueType::Number]);
+    let counts = left.fits(&[ValueType::Float]);
     let is_test = left.fits(&[ValueType::Boolean]);
     let tests = takes(ValueType::Boolean);
-    let numbers = whole || takes(ValueType::Number);
+    let numbers = whole || takes(ValueType::Float);
     let fits = |sign: &str| match sign {
         "+" | "-" | "*" => counts && (numbers || tests),
         "/" => counts && !whole && (numbers || tests),
@@ -880,7 +880,7 @@ fn signs(left: &Comes, taken: Option<&ComesTo>) -> Vec<Offer> {
             let gives = match Vocabulary::get().gives(shape.word) {
                 Gives::Always(ty) => ty,
                 _ if whole => ValueType::Integer,
-                _ => ValueType::Number,
+                _ => ValueType::Float,
             };
             Offer {
                 types: format!("{} ", shape.word),
@@ -950,7 +950,7 @@ pub fn kind_of(ty: ValueType) -> ValueKind {
     let ink = match ty {
         ValueType::Boolean => Color32::from_rgb(0x8A, 0x3B, 0x5C),
         ValueType::Integer => Color32::from_rgb(0x1D, 0x67, 0x7E),
-        ValueType::Number => ink::AZURE,
+        ValueType::Float => ink::AZURE,
         ValueType::Text => ink::OCHRE,
         ValueType::Actor => ink::TYRIAN,
         ValueType::Actors => Color32::from_rgb(0x8C, 0x35, 0x93),

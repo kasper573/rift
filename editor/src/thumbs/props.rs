@@ -3,7 +3,8 @@
 //! camera, drawn once by the game's renderer, read back and kept as a texture until a model or how
 //! it stands changes. The editor's alone: the game never draws one.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::anti_alias::taa::TemporalAntiAliasing;
@@ -24,6 +25,7 @@ use engine::core::render::camera::{self as world_camera};
 use engine::core::render::world::sky::{self, Sky};
 use engine::core::render::world::{RenderProgress, lights};
 use engine::core::units::{Degrees, Meters};
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::group;
 use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scene::SceneNode;
@@ -33,13 +35,17 @@ use engine::systems::build::{BuildingDef, BuiltPiece, BuiltShape};
 use ui::egui;
 
 use crate::app::Editor;
-use crate::project::Project;
+use crate::pools::MadeBeside;
+use crate::project::{Project, ProjectFiles};
 use crate::views::area::camera::LENS;
 use crate::views::area::catalogue;
 use crate::views::area::kinds::Armed;
 use crate::views::area::lay;
 
 pub const SIZE: u32 = 128;
+/// The fewest pixels the largest thing of a picture spans: things strewn over a whole country are
+/// specks beside the ground between them, and a picture of them would show nothing.
+const LEAST_SEEN: f32 = 4.0;
 const LAYER: usize = 399;
 const YAW: Degrees = Degrees(30.0);
 const PITCH: Degrees = Degrees(35.0);
@@ -59,8 +65,88 @@ pub struct PropThumbnails {
     asked: Vec<Pictured>,
     drawing: Option<Drawing>,
     stage: Option<Stage>,
-    /// The stamp of each card, with the load of the game it was worked out from.
-    cards: HashMap<Pictured, (u64, String)>,
+    cards: StoodCards,
+}
+
+static STANDING: WorkKind = WorkKind::new("Standing what a card lays", WorkStep::Standing);
+
+/// How all that each card lays stands, worked out off the frame for every load of the game: until it
+/// is, what stood before.
+#[derive(Default)]
+struct StoodCards {
+    beside: MadeBeside<(u64, HashSet<Pictured>), StoodIn>,
+    stand: Arc<StoodIn>,
+}
+
+/// How cards stand in one load of the game.
+#[derive(Clone, Default)]
+struct StoodIn {
+    load: u64,
+    cards: HashMap<Pictured, Arc<StoodCard>>,
+}
+
+struct StoodCard {
+    /// The hashes of all it is made of, and how each stands.
+    stamp: String,
+    posed: Vec<Posed>,
+}
+
+impl StoodCards {
+    /// Follows `project` with how `cards` stand in the game it loaded last, `content`.
+    fn follow(
+        &mut self,
+        work: &Work,
+        (project, content): (&Project, &Content),
+        cards: HashSet<Pictured>,
+    ) {
+        let load = project.content_generation;
+        let asked = (load, cards.clone());
+        let (was, content) = (self.stand.clone(), content.clone());
+        let files = project.content_files().clone();
+        let made = self.beside.of((work, &STANDING), asked, move || {
+            let known = |card: &Pictured| was.cards.get(card).filter(|_| was.load == load);
+            let stands = cards.into_iter().map(|card| {
+                let known = known(&card).cloned();
+                let stood = known
+                    .unwrap_or_else(|| Arc::new(StoodCard::of(&files, posed(&content, &card))));
+                (card, stood)
+            });
+            Some(StoodIn {
+                load,
+                cards: stands.collect(),
+            })
+        });
+        if let Some(made) = made
+            && (made.load != self.stand.load
+                || made.cards.len() != self.stand.cards.len()
+                || made
+                    .cards
+                    .keys()
+                    .any(|card| !self.stand.cards.contains_key(card)))
+        {
+            self.stand = Arc::new(made.clone());
+        }
+    }
+
+    fn get(&self, card: &Pictured) -> Option<&Arc<StoodCard>> {
+        self.stand.cards.get(card)
+    }
+}
+
+impl StoodCard {
+    fn of(files: &ProjectFiles, posed: Vec<Posed>) -> StoodCard {
+        let stamps = posed.iter().map(|posed| {
+            let model = match &posed.model {
+                PosedModel::Prop { model, .. } => stamp_of_file(files, model).unwrap_or_default(),
+                PosedModel::Built(shape) => format!("{:?}", shape.key),
+            };
+            format!("{model} {:?}\n", posed.place)
+        });
+        StoodCard {
+            stamp: stamps.collect(),
+            posed,
+        }
+    }
 }
 
 /// What a thumbnail is of.
@@ -79,7 +165,7 @@ struct Posed {
 }
 
 enum PosedModel {
-    Prop(PropId),
+    Prop { prop: PropId, model: String },
     Built(Arc<BuiltShape>),
 }
 
@@ -144,6 +230,16 @@ impl PropThumbnails {
         None
     }
 
+    /// Every card that has a thumbnail or is to have one.
+    fn cards(&self) -> HashSet<Pictured> {
+        let kept = self.ready.keys().chain(self.failed.keys());
+        let drawing = self.drawing.iter().map(|drawing| &drawing.of);
+        let all = kept.chain(&self.asked).chain(drawing);
+        all.filter(|of| matches!(of, Pictured::Card(_)))
+            .cloned()
+            .collect()
+    }
+
     /// Forgets every thumbnail whose stamp changed, so it is drawn again when asked for.
     fn forget_stale(&mut self, project: &Project, content: &Content) -> Vec<Handle<Image>> {
         let Self {
@@ -152,8 +248,9 @@ impl PropThumbnails {
             cards,
             ..
         } = self;
-        let mut stands =
-            |of: &Pictured, stamp: &str| stamp_of(project, content, cards, of) == stamp;
+        let stands = |of: &Pictured, stamp: &str| {
+            stamp_of(project, content, cards, of).is_none_or(|now| now == stamp)
+        };
         failed.retain(|of, stamp| stands(of, stamp));
         ready
             .extract_if(|of, ready| !stands(of, &ready.stamp))
@@ -162,47 +259,27 @@ impl PropThumbnails {
     }
 }
 
-/// What the thumbnail of `of` is made from: the hash of a prop's model, or how all a card
-/// lays stands and the hashes of it, worked out again once the game is loaded anew.
-fn stamp_of(
+/// What the thumbnail of `of` is made from: the hash of a prop's model, or how all a card lays
+/// stands and the hashes of it, none until that is worked out.
+fn stamp_of<'c>(
     project: &Project,
     content: &Content,
-    cards: &mut HashMap<Pictured, (u64, String)>,
+    cards: &'c StoodCards,
     of: &Pictured,
-) -> String {
+) -> Option<Cow<'c, str>> {
     match of {
-        Pictured::Prop(path) => (content.by_path::<PropDef>(path))
-            .and_then(|prop| model_hash(project, content, prop))
-            .unwrap_or_default(),
-        Pictured::Card(card) => {
-            if let Some((at, stamp)) = cards.get(of)
-                && *at == project.content_generation
-            {
-                return stamp.clone();
-            }
-            let stamp: String = (stood(content, card).iter())
-                .map(|posed| {
-                    let model = match &posed.model {
-                        PosedModel::Prop(prop) => {
-                            model_hash(project, content, *prop).unwrap_or_default()
-                        }
-                        PosedModel::Built(shape) => format!("{:?}", shape.key),
-                    };
-                    format!("{model} {:?}\n", posed.place)
-                })
-                .collect();
-            cards.insert(of.clone(), (project.content_generation, stamp.clone()));
-            stamp
+        Pictured::Prop(path) => {
+            let model = (content.by_path::<PropDef>(path))
+                .and_then(|prop| Some(prop.get(content).model.as_ref()?.path()));
+            let stamp = model.and_then(|model| stamp_of_file(project.content_files(), &model));
+            Some(Cow::Owned(stamp.unwrap_or_default()))
         }
+        Pictured::Card(_) => Some(Cow::Borrowed(&cards.get(of)?.stamp)),
     }
 }
 
-fn model_hash(project: &Project, content: &Content, prop: PropId) -> Option<String> {
-    let model = prop.get(content).model.as_ref()?.path();
-    project
-        .content_files()
-        .stamp_of(&model)
-        .map(|stamp| stamp.to_string())
+fn stamp_of_file(files: &ProjectFiles, file: &str) -> Option<String> {
+    files.stamp_of(file).map(|stamp| stamp.to_string())
 }
 
 /// What stands in the thumbnail of `of`.
@@ -295,7 +372,7 @@ impl Posed {
         let model = content.model(&path);
         let bounds = model.map_or(UNKNOWN_BOUNDS, |info| (info.bounds.min, info.bounds.max));
         Some(Posed {
-            model: PosedModel::Prop(prop),
+            model: PosedModel::Prop { prop, model: path },
             place,
             bounds: boxed(bounds, place),
         })
@@ -327,6 +404,8 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         return;
     };
     let thumbnails = &mut editor.form.renders.props;
+    let cards = thumbnails.cards();
+    (thumbnails.cards).follow(&editor.work, (project, &content), cards);
     let asked = std::mem::take(&mut thumbnails.asked);
     for image in thumbnails.forget_stale(project, &content) {
         world
@@ -398,8 +477,22 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         return;
     }
     for of in asked {
-        let stamp = stamp_of(project, &content, &mut thumbnails.cards, &of);
-        let posed = posed(&content, &of);
+        let stood = match &of {
+            Pictured::Prop(_) => {
+                let posed = posed(&content, &of);
+                Some(Arc::new(StoodCard {
+                    stamp: stamp_of(project, &content, &thumbnails.cards, &of)
+                        .unwrap_or_default()
+                        .into_owned(),
+                    posed,
+                }))
+            }
+            Pictured::Card(_) => thumbnails.cards.get(&of).cloned(),
+        };
+        let Some(stood) = stood else {
+            continue;
+        };
+        let (stamp, posed) = (stood.stamp.clone(), &stood.posed);
         let Some((low, high)) =
             (posed.iter().map(|posed| posed.bounds)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
         else {
@@ -408,6 +501,13 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         };
         let center = (low + high) / 2.0;
         let radius = ((high - low).length() / 2.0).max(0.2);
+        let largest = (posed.iter())
+            .map(|posed| (posed.bounds.1 - posed.bounds.0).length() / 2.0)
+            .fold(0.0, f32::max);
+        if largest / radius * (SIZE as f32) < LEAST_SEEN {
+            thumbnails.failed.insert(of, stamp);
+            continue;
+        }
         let look = *world.resource::<Look>();
         if thumbnails
             .stage
@@ -429,10 +529,10 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             ))
             .id();
         let (mut props, mut models, mut built) = (Vec::new(), Vec::new(), Vec::new());
-        for posed in &posed {
+        for posed in posed {
             let mut stands = world.spawn((posed.place, ChildOf(shown)));
             match &posed.model {
-                PosedModel::Prop(prop) => {
+                PosedModel::Prop { prop, .. } => {
                     props.push(*prop);
                     models.push(stands.insert(ShowsProp(*prop)).id());
                 }
@@ -462,15 +562,10 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
 
 impl Drawing {
     /// Whether all it shows is still in the game, as it stood when the thumbnail was begun.
-    fn shows_what_stands(
-        &self,
-        project: &Project,
-        content: &Content,
-        cards: &mut HashMap<Pictured, (u64, String)>,
-    ) -> bool {
+    fn shows_what_stands(&self, project: &Project, content: &Content, cards: &StoodCards) -> bool {
         let props = content.table::<PropDef>();
         self.props.iter().all(|prop| props.get(*prop).is_some())
-            && stamp_of(project, content, cards, &self.of) == self.stamp
+            && stamp_of(project, content, cards, &self.of).is_none_or(|now| now == self.stamp)
     }
 
     fn put_away(self, world: &mut World, stage: &Stage) {

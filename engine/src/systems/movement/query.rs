@@ -146,7 +146,7 @@ impl QueryDef for OffsetPoint {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
         let from = place(cx, "from", &self.from)?;
         let toward = place(cx, "toward", &self.toward)?;
-        let by = cx.expr(&self.by, ValueType::Number)?;
+        let by = cx.expr(&self.by, ValueType::Float)?;
         Ok(Box::new(move |world, cx| {
             let ends = placed_on(world, &from(world, cx)).zip(placed(world, &toward(world, cx)));
             let by = Meters(by(world, cx).as_num());
@@ -176,7 +176,7 @@ impl QueryDef for PointAhead {
 
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
         let of = first(cx, "of", self.of.as_deref())?;
-        let by = cx.expr(&self.by, ValueType::Number)?;
+        let by = cx.expr(&self.by, ValueType::Float)?;
         let turned = self.turned.radians();
         Ok(Box::new(move |world, cx| {
             let by = by(world, cx).as_num();

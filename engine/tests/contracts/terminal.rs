@@ -162,7 +162,8 @@ fn a_command_runs_its_script_on_what_was_typed_and_says_why_it_cannot() {
 fn an_optional_input_without_a_default_is_read_only_where_its_script_asks_whether_it_is_given() {
     let refused = game()
         .edit("command", "join", |command| {
-            command["inputs"] = json!([{ "name": "player", "takes": "player", "optional": true }]);
+            command["inputs"] =
+                json!([{ "name": "player", "takes": "player_in_server", "optional": true }]);
         })
         .try_load()
         .err()
@@ -623,8 +624,8 @@ fn game() -> Game {
                 ])),
             }),
         )
-        .row("command", "join", warping_to("player"))
-        .row("command", "visit", warping_to("player_here"))
+        .row("command", "join", warping_to("player_in_server"))
+        .row("command", "visit", warping_to("player_in_area"))
         .row(
             "command",
             "commands",
@@ -646,8 +647,8 @@ fn handing(step: &str) -> Value {
     json!({
         "inputs": [
             { "name": "item", "takes": "item" },
-            { "name": "amount", "takes": "whole_number", "optional": true, "default": 1 },
-            { "name": "player", "takes": "player", "optional": true, "default": { "type": "sender" } },
+            { "name": "amount", "takes": "integer", "optional": true, "default": 1 },
+            { "name": "player", "takes": "player_in_server", "optional": true, "default": { "type": "sender" } },
         ],
         "script": chain(json!({ "when_sent": {} }), json!([handed])),
     })

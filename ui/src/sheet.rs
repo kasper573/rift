@@ -724,6 +724,25 @@ const TAB_ICON: f32 = 18.0;
 const TAB_GAP: f32 = 7.0;
 const BADGE_PADDING: f32 = 10.0;
 
+/// The title of a part of what stands under a heading.
+pub fn part(ui: &mut Ui, text: &str) {
+    part_with(ui, text, |_| ());
+}
+
+/// The title of a part with `actions` at the right end of its line.
+pub fn part_with<R>(ui: &mut Ui, text: &str, actions: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(4.0);
+    let title = egui::Label::new(crate::theme::strong(text)).selectable(false);
+    let size = Vec2::new(ui.available_width(), controls::CONTROL_HEIGHT);
+    let line = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, line, |ui| {
+        ui.add(title);
+        let from_right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.with_layout(from_right, actions).inner
+    })
+    .inner
+}
+
 pub fn section(ui: &mut Ui, text: &str) {
     section_with(ui, text, |_| ());
 }

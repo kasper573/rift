@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use engine::core::content::{FolderReader, table_of};
 use engine::core::work::WorkStep;
 use rayon::prelude::*;
+use ui::find::{Nearness, SoughtWord, folded};
 use ui::words;
 
 use super::entries::{FileEntries, searched_files};
-use super::matching::{Found, find, folded};
 use crate::app::Editor;
 use crate::landing::PagePlace;
 use crate::lists::{self, EditorList};
@@ -81,9 +81,9 @@ impl ShownName {
         }
     }
 
-    /// Where `word` stands in what the thing is called.
-    pub fn holds(&self, word: &str) -> Option<Found> {
-        find(&self.folded, word)
+    /// How near `word` is to what the thing is called.
+    pub fn near(&self, word: &SoughtWord) -> Option<Nearness> {
+        word.near(&self.folded)
     }
 }
 

@@ -29,15 +29,6 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
 
 pub(crate) fn terms_of(class: &Value, own_levels: bool) -> PageTerms {
     let mut terms = PageTerms {
-        first: field_names!(
-            ClassDef,
-            name,
-            icon,
-            flavour,
-            starting_items,
-            skill_points,
-            tree
-        ),
         drawn: vec![
             (field_name!(ClassDef, skill_points), levels::show),
             (field_name!(ClassDef, tree), taught),

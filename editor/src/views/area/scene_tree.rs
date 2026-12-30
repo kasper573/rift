@@ -18,6 +18,7 @@ use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::way::WayDef;
 use ui::egui::Ui;
+use ui::find::Sought;
 use ui::glyph::Mark;
 
 use super::flags::{Flag, SceneFlags};
@@ -423,14 +424,17 @@ impl<'a> SceneSource<'a> {
     fn narrow(&self, from: (u64, String)) -> Narrowed {
         let mut shown = HashSet::new();
         let mut hits = HashSet::new();
+        let mut named: Vec<(String, String)> = Vec::new();
         let mut stack = self.all_children("");
         while let Some(row) = stack.pop() {
             let id = row.name().into_owned();
             stack.extend(self.all_children(&id));
-            let named = !matches!(RowId::of(&id), RowId::Storey { .. } | RowId::Ground);
-            if !named || !self.name_of(&id).to_lowercase().contains(&self.needle) {
-                continue;
+            if !matches!(RowId::of(&id), RowId::Storey { .. } | RowId::Ground) {
+                named.push((self.name_of(&id), id));
             }
+        }
+        let found = Sought::of(&self.needle).in_order(named.iter().map(|(name, _)| name.as_str()));
+        for id in found.into_iter().map(|place| named[place].1.clone()) {
             hits.insert(id.clone());
             shown.insert(id.clone());
             let mut parent = self.parent(&id);

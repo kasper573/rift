@@ -39,8 +39,7 @@ use engine::systems::skill::steps::PreferredSkills;
 use engine::systems::status::StatusEffectDef;
 use engine::{field, field_name, field_names};
 use serde_json::{Map, Value};
-use ui::egui::{self, Ui};
-use ui::sheet;
+use ui::egui::Ui;
 
 pub(crate) use self::boost::{AmountUnit, BoostAmount, unit_at};
 pub(crate) use self::diagram::ScriptView;
@@ -57,7 +56,7 @@ pub(crate) use self::strength::StatusGivers;
 pub(crate) use self::told::{node_said, rows_told};
 use crate::day;
 use crate::expression::{self, Itself, ThingKeys, ValueHere};
-use crate::forms::{self, FormChange, FormCx, plain_pointer};
+use crate::forms::{FormChange, FormCx, plain_pointer};
 use crate::project::Project;
 use crate::schema;
 
@@ -241,6 +240,12 @@ pub(crate) fn under_name(ui: &mut Ui, cx: &FormCx) {
     if cx.row_table.as_deref() == Some(TerminalCommandDef::TABLE) {
         kinds::typed_as(ui, cx);
     }
+}
+
+/// Whether anything may stand under the field at `at` of the page.
+pub(crate) fn has_under(cx: &FormCx, at: &str) -> bool {
+    let of_creature = cx.row_table.as_deref() == Some(NpcDef::TABLE);
+    of_creature && [field!(NpcDef, skills), field!(NpcDef, away)].contains(&at)
 }
 
 /// What stands under the field at `at` of the thing `value` on its page:
@@ -537,9 +542,7 @@ pub(crate) fn show(
     }
     let shape = schema::non_null(cx.root, shape);
     let routines = schema::property(shape, field_name!(Behaviour, routines));
-    let is_silent = starts_silent(cx, path) && does_nothing(value);
-    if !routines.is_null() && !is_silent {
-        headed(ui, cx, "What it does");
+    if !routines.is_null() && !is_silent(cx, value, path) {
         let of_creature = path.is_empty() && cx.row_table.as_deref() == Some(NpcDef::TABLE);
         let mut apart = None;
         if of_creature {
@@ -554,13 +557,6 @@ pub(crate) fn show(
         strength::show(ui, cx);
     }
     changed
-}
-
-/// Draws the heading of a section of the page, which its legend tells of.
-fn headed(ui: &mut Ui, cx: &mut FormCx, title: &str) {
-    let top = ui.cursor().min;
-    sheet::section(ui, title);
-    forms::heading(cx, title, egui::Rect::from_min_size(top, forms::HEADING));
 }
 
 /// Draws the script of the part at `path` of the thing `value` in all the room there is.
@@ -588,6 +584,11 @@ pub(crate) fn thing_of_script(at: &str) -> Option<&str> {
 }
 
 /// Whether the page of a thing of the kind says nothing of what it does until it does something.
+/// Whether the thing at `path` shows nothing of what it does, doing nothing.
+pub(crate) fn is_silent(cx: &FormCx, value: &Value, path: &str) -> bool {
+    starts_silent(cx, path) && does_nothing(value)
+}
+
 fn starts_silent(cx: &FormCx, path: &str) -> bool {
     let table = cx.row_table.as_deref().unwrap_or_default();
     path.is_empty() && [QuestDef::TABLE, PropDef::TABLE].contains(&table)

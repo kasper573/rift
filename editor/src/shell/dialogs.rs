@@ -27,6 +27,7 @@ use crate::widgets;
 
 use crate::templates;
 use crate::views::area::reuse;
+use ui::find::Sought;
 use ui::input::InputField;
 
 pub fn show(editor: &mut Editor, ctx: &Context) {
@@ -162,8 +163,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                 candidates.sort();
                 let search = input::search(ui, &mut dialog.search, "search", None);
                 input::default_focus(ui, &search);
-                let needle = dialog.search.trim().to_lowercase();
-                let mut listed: Vec<(String, String)> = match &dialog.then {
+                let listed: Vec<(String, String)> = match &dialog.then {
                     PickRowThen::MoveNodes { .. } => candidates
                         .into_iter()
                         .map(|key| (key.clone(), key))
@@ -178,7 +178,12 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                     | PickRowThen::PointTo { .. }
                     | PickRowThen::MoveToList(_) => things_called(editor, candidates),
                 };
-                listed.retain(|(_, name)| name.to_lowercase().contains(&needle));
+                let found =
+                    Sought::of(&dialog.search).best_first(listed.iter().map(|(_, name)| name));
+                let mut listed: Vec<(String, String)> = found
+                    .into_iter()
+                    .map(|place| listed[place].clone())
+                    .collect();
                 if let PickRowThen::MoveInto { above, .. } = &dialog.then {
                     listed.extend(new_group(above, &dialog.search, &listed));
                 }

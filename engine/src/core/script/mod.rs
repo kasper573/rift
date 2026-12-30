@@ -134,14 +134,13 @@ pub fn valid_node_name(name: &str) -> bool {
 #[strum(serialize_all = "snake_case")]
 pub enum VariableType {
     Integer,
-    Number,
+    Float,
     Boolean,
     Text,
     Name,
     Place,
     Row,
     Audio,
-    Condition,
     /// A player in the script's own world: the one named, or the actor an expression finds.
     LocalPlayer,
     /// A player wherever on the server they play: the one named, or the one whose character an
@@ -158,8 +157,8 @@ impl VariableType {
     pub fn value_type(self) -> ValueType {
         match self {
             VariableType::Integer => ValueType::Integer,
-            VariableType::Number => ValueType::Number,
-            VariableType::Boolean | VariableType::Condition => ValueType::Boolean,
+            VariableType::Float => ValueType::Float,
+            VariableType::Boolean => ValueType::Boolean,
             VariableType::Place => ValueType::Point,
             VariableType::LocalPlayer => ValueType::Actor,
             VariableType::GlobalPlayer => ValueType::GlobalPlayer,
@@ -184,22 +183,22 @@ pub struct Variable {
 #[serde(untagged)]
 pub enum VarValue {
     Integer(i64),
-    Number(f64),
+    Float(f64),
     Boolean(bool),
     Str(String),
     Place(PlaceValue),
-    Condition(Expr),
+    Player(Expr),
 }
 
 impl VarValue {
     pub fn kind(&self) -> &'static str {
         match self {
             VarValue::Integer(_) => "an integer",
-            VarValue::Number(_) => "a number",
+            VarValue::Float(_) => "a float",
             VarValue::Boolean(_) => "a boolean",
             VarValue::Str(_) => "a string",
             VarValue::Place(_) => "a place",
-            VarValue::Condition(_) => "a condition",
+            VarValue::Player(_) => "a player",
         }
     }
 }

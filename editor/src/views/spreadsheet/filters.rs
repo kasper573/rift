@@ -1,6 +1,7 @@
 //! What narrows a table: a chip for each filter, changed where it stands.
 
 use ui::egui::{self, Rect, Ui};
+use ui::find::Sought;
 use ui::glyph::Mark;
 use ui::input::InputField;
 use ui::{controls, face, field, ink, menu, theme};
@@ -209,15 +210,10 @@ impl FilterForm<'_> {
         let Some(column) = column else {
             return false;
         };
-        let typed = value.trim().to_lowercase();
         let mut picked = false;
         let names = self.names(column, root);
-        let found: Vec<&String> = names
-            .iter()
-            .filter(|name| name.to_lowercase().contains(&typed))
-            .take(OFFERED)
-            .collect();
-        for name in found {
+        let found = Sought::of(value).best_first(names.iter().map(String::as_str));
+        for name in found.into_iter().take(OFFERED).map(|place| &names[place]) {
             if menu::entry(ui, name.as_str()).clicked() {
                 *value = name.clone();
                 picked = true;

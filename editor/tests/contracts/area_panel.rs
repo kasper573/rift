@@ -391,7 +391,7 @@ fn a_private_copy_is_written_as_it_is_added_and_names_what_it_lacks() {
     editor.views.area.ensure_view(&area());
     show(&mut editor, Vec::new());
     show(&mut editor, Vec::new());
-    let add = show(&mut editor, Vec::new()).at("Add");
+    let add = show(&mut editor, Vec::new()).at("+ Add");
     for events in support::click(add) {
         show(&mut editor, events);
     }
@@ -514,7 +514,7 @@ fn a_part_picked_under_add_stands_on_the_panel_until_its_cross_takes_it_away() {
         editor.views.area.ensure_view(&area());
         show(&mut editor, Vec::new());
         show(&mut editor, Vec::new());
-        let add = show(&mut editor, Vec::new()).at("Add");
+        let add = show(&mut editor, Vec::new()).at("+ Add");
         for events in support::click(add) {
             show(&mut editor, events);
         }

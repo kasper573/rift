@@ -11,7 +11,7 @@ use ui::field::{Choice, FieldRow, FieldState};
 use ui::glyph::Mark;
 use ui::input::{NumberField, SliderField};
 use ui::list_row::RowMarks;
-use ui::{controls, face, field as control, list_row, sheet, tab_stop, theme};
+use ui::{controls, face, field as control, list_row, tab_stop, theme};
 
 use super::spells::{self, LASTS, SpellsView};
 use crate::forms::{self, FormChange, FormCx, PageTerms, Standing};
@@ -20,7 +20,6 @@ use crate::shown::{self, ShownList, ShownListRow};
 
 pub(super) fn terms() -> PageTerms {
     PageTerms {
-        first: field_names!(WeatherDef, spells),
         tucked: field_names!(WeatherDef, rain, snow, lightning, turns, patches),
         begin_empty: field_names!(WeatherDef, patches),
         drawn: vec![(field_name!(WeatherDef, spells), all_spells)],
@@ -50,7 +49,7 @@ fn all_spells(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> 
 fn show(ui: &mut Ui, cx: &mut FormCx, spells: &mut Vec<Spell>, at: &str) -> FormChange {
     let key = cx.row_key.clone().unwrap_or_default();
     let mut view = SpellsView::of(ui.ctx(), &key);
-    heading(ui, cx, "Spells");
+    forms::headed(ui, cx, "Spells");
     forms::error_line(ui, cx, at);
     let mut changed = spells::row(ui, cx, spells, &mut view, at);
     let chosen = view.chosen.min(spells.len().saturating_sub(1));
@@ -59,20 +58,14 @@ fn show(ui: &mut Ui, cx: &mut FormCx, spells: &mut Vec<Spell>, at: &str) -> Form
         return changed;
     }
     let spell_at = format!("{at}/{chosen}");
-    heading(ui, cx, &spells[chosen].name.clone());
+    forms::headed(ui, cx, &spells[chosen].name.clone());
     changed |= tab_stop::group(ui, "the spell's values", |ui| {
         values(ui, cx, &mut spells[chosen], &spell_at)
     });
-    heading(ui, cx, "What follows");
+    forms::headed(ui, cx, "What follows");
     changed |= follows(ui, cx, spells, chosen, &spell_at);
     ui.add_space(6.0);
     changed
-}
-
-fn heading(ui: &mut Ui, cx: &mut FormCx, title: &str) {
-    let top = ui.cursor().min;
-    sheet::section(ui, title);
-    cx.heading(title, top);
 }
 
 /// A row of one of the chosen spell's values at `path`, `said` for a probe, with `control` beside

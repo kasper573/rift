@@ -29,7 +29,7 @@ use crate::does;
 use crate::does::wiring::{self, Wiring};
 use crate::forms::{
     self, EntryAt, EntryPart, FormAction, FormChange, FormCx, ListEdit, OwnEntries, OwnLook,
-    Standing,
+    PageCategory, Standing,
 };
 use crate::landing::PagePlace;
 use crate::picker;
@@ -51,18 +51,18 @@ pub(super) fn fields(
 ) -> bool {
     let before = life.clone();
     let mut rounds = None;
-    let mut changed = match &mut life.waves {
-        Some(waves) => {
-            let path = format!("{path}{}", field!(Life, waves));
-            in_rounds(ui, cx, waves, life.name.as_deref(), &path, &mut rounds)
-        }
-        None => who_lives(ui, cx, life, path).is_some(),
-    };
-    if !next {
-        changed |= where_they_live(ui, cx, life, path, ground);
-    }
-    changed |= comes_back(ui, cx, life, path);
-
+    let mut changed = false;
+    cx.in_category(
+        ui,
+        Some(PageCategory::titled("Creatures")),
+        false,
+        |ui, cx| {
+            if life.waves.is_none() {
+                changed |= who_lives(ui, cx, life, path).is_some();
+            }
+            changed |= comes_back(ui, cx, life, path);
+        },
+    );
     let harvested = life
         .shares()
         .any(|(_, share)| matches!(share.what, Some(LifeKind::Prop(_))));
@@ -74,6 +74,19 @@ pub(super) fn fields(
         }]
     );
     let stands = creature && (next || life.at.is_some());
+    if stands || life.when.is_some() {
+        changed |= forms::of_type_only(ui, cx, life, path, &[field!(Life, when)]).is_some();
+    }
+    if !next {
+        cx.in_category(
+            ui,
+            Some(PageCategory::titled("Position")),
+            false,
+            |ui, cx| {
+                changed |= where_they_live(ui, cx, life, path, ground);
+            },
+        );
+    }
     let mut rest = vec![field!(Life, lives_on)];
     // Its rounds are all that begin its script.
     if life.waves.is_some() || life.script.is_some() {
@@ -82,11 +95,14 @@ pub(super) fn fields(
     if harvested || life.on_water {
         rest.push(field!(Life, on_water));
     }
-    if stands || life.when.is_some() {
-        rest.push(field!(Life, when));
-    }
     if life.waves.is_none() {
         rest.push(field!(Life, waves));
+    }
+    if let Some(waves) = &mut life.waves {
+        cx.in_category(ui, Some(PageCategory::titled("Waves")), false, |ui, cx| {
+            let path = format!("{path}{}", field!(Life, waves));
+            changed |= in_rounds(ui, cx, waves, life.name.as_deref(), &path, &mut rounds);
+        });
     }
     changed |= forms::of_type_only(ui, cx, life, path, &rest).is_some();
     if let Some(edit) = rounds {
@@ -477,7 +493,7 @@ fn count_box(
             Ok(number) if number > 0 => Some(number),
             _ => {
                 cx.state
-                    .refuse(path, typed, "must be a whole number from 1 up".to_owned());
+                    .refuse(path, typed, "must be an integer from 1 up".to_owned());
                 return FormChange::default();
             }
         },
@@ -711,7 +727,7 @@ fn follow_rounds(project: &Project, life: &mut Life, edit: ListEdit) {
 
 /// Turns who lives into the first round when *Rounds* is added, and the last round back into who
 /// lives when the rounds are taken off.
-fn keep_rounds(life: &mut Life, before: &Life, ground: Option<Rect<Meters>>) {
+pub(super) fn keep_rounds(life: &mut Life, before: &Life, ground: Option<Rect<Meters>>) {
     let emptied = life
         .waves
         .as_ref()

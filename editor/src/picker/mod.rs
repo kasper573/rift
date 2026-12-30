@@ -42,7 +42,9 @@ use crate::rules::{self, ListHome};
 use crate::schema;
 use crate::shown::{self, ShownPicker, ShownPickerRow};
 use ui::draft::{clear_draft, draft_of, set_draft};
+use ui::find::Sought;
 use ui::input;
+use ui::menu::SteadyPopup;
 
 /// What a picker field holds: a key within a category (a row's key within its table, a file's
 /// path within its kind).
@@ -386,7 +388,7 @@ pub(crate) fn asked_of(
         .open_memory(None)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(WIDTH)
-        .show(|ui| choose(ui, cx, source, &held, path, id));
+        .show_steady(|ui| choose(ui, cx, source, &held, path, id));
     // Opened after it was drawn, the list first shows in the next frame: the press or the key
     // that asked is neither a press outside it nor its answer.
     if ask {
@@ -420,7 +422,7 @@ pub(crate) fn row_added_by_name(
         .id(id)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(WIDTH)
-        .show(|ui| choose(ui, cx, &source, &held, path, id));
+        .show_steady(|ui| choose(ui, cx, &source, &held, path, id));
     let picked = match shown.and_then(|shown| shown.inner) {
         Some(Chosen::Pick(picked)) => Some(picked.key),
         Some(Chosen::New(action)) => {
@@ -640,7 +642,7 @@ fn picked_in_chip(
             .id(id)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(WIDTH);
-        let shown = popup.show(|ui| choose(ui, cx, source, pick, path, id));
+        let shown = popup.show_steady(|ui| choose(ui, cx, source, pick, path, id));
         let Some(chosen) = shown.map(|shown| shown.inner) else {
             return changed;
         };
@@ -936,12 +938,11 @@ impl Listed {
         (typed, category): (&str, Option<&str>),
         makes_new: bool,
     ) -> Listed {
-        let needle = typed.to_lowercase();
-        let passes = |candidate: &&PickerCandidate| {
-            category.is_none_or(|category| candidate.pick.category == category)
-                && candidate.name.to_lowercase().contains(&needle)
-        };
-        let fits: Vec<_> = found.candidates.iter().filter(passes).collect();
+        let among: Vec<_> = (found.candidates.iter())
+            .filter(|candidate| category.is_none_or(|category| candidate.pick.category == category))
+            .collect();
+        let fits = Sought::of(typed).best_first(among.iter().map(|fit| fit.name.as_str()));
+        let fits: Vec<_> = fits.into_iter().map(|place| among[place]).collect();
         let mut listed = Listed { lines: Vec::new() };
         if makes_new {
             listed.lines.push(Line::New);
@@ -958,7 +959,14 @@ impl Listed {
             let used = used.filter_map(|key| fits.iter().find(|fit| fit.pick.key == *key));
             listed.group(RECENT, None, used.copied().collect());
         }
-        for (folder, title) in &*found.groups {
+        let mut groups: Vec<_> = found.groups.iter().collect();
+        if !typed.is_empty() {
+            groups.sort_by_key(|(folder, _)| {
+                let nearest = fits.iter().position(|fit| fit.folder == *folder);
+                nearest.unwrap_or(usize::MAX)
+            });
+        }
+        for (folder, title) in groups {
             let held: Vec<_> = fits
                 .iter()
                 .filter(|fit| fit.folder == *folder)

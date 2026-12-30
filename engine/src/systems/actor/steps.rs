@@ -336,7 +336,7 @@ plain_words! {
             None => Expr::query(Present { actor: Box::new(cx.formula(&word.value)) }),
         }
     };
-    DistanceWord { to: Box<Who> } gives Number => |word, cx| Expr::query(Distance {
+    DistanceWord { to: Box<Who> } gives Float => |word, cx| Expr::query(Distance {
         actor: Box::new(cx.formula(&word.to)),
         from: if cx.owner_has_body() { None } else { Some(Box::new(cx.itself())) },
     });

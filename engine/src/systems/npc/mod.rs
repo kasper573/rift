@@ -319,7 +319,7 @@ pub struct NpcDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<BodySize>,
     /// Its numbers. Health and mana are what it starts with, full when left out.
-    #[schemars(title = "Strength")]
+    #[schemars(title = "Stats")]
     pub stats: Stats,
     /// The basic attack is repeated. Of the others, it uses the first one it can.
     ///
@@ -352,7 +352,7 @@ pub struct NpcDef {
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub xp: u32,
     /// What it leaves when it falls.
-    #[schemars(title = "Loot")]
+    #[schemars(title = "Drops")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub drops: Vec<DropRow>,

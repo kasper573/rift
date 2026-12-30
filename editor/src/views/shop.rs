@@ -7,7 +7,6 @@ use crate::forms::PageTerms;
 
 pub(crate) fn terms_of() -> PageTerms {
     let mut terms = PageTerms {
-        first: field_names!(ShopDef, name, sells),
         tucked: field_names!(ShopDef, buys_back, mark),
         ..PageTerms::default()
     };

@@ -77,7 +77,7 @@ impl ExpressionLanguage for TableColumns<'_> {
         let begins = caret - begun.len();
         let is_whole = begun.is_empty() && before[..since].ends_with(')')
             || !begun.is_empty() && Formula::read(begun, self.0).is_ok();
-        let number = || kind_of(ValueType::Number);
+        let number = || kind_of(ValueType::Float);
         if is_whole {
             let signs = SIGNS_OFFERED
                 .iter()

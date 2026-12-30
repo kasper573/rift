@@ -31,7 +31,7 @@ fn village() -> Game {
             json!({
                 "name": "Embers",
                 "icon": "icons/oven.png",
-                "id": "kiln/embers.damage_type.json",
+                "id": "qwxv/embers.damage_type.json",
             }),
         )
         .asset("icons/oven.png", png(32, 32))
@@ -154,13 +154,13 @@ fn a_thing_is_found_by_its_name_and_its_kind_and_never_by_its_file_the_start_of_
         ("embers", vec!["Embers"]),
         ("damage type embers", vec!["Embers"]),
         (&path("item", "flask"), vec![]),
-        ("outcry", vec!["Outcry Far"]),
+        ("outcry", vec!["Outcry Far", "Out Cry"]),
     ] {
         let mut things = of_sort(&editor, AnswerSort::Things, typed);
         things.retain(|thing| thing.kind.as_deref() != Some("picture"));
         assert_eq!(names(&things), found, "{typed}");
     }
-    let by_identity = found(&editor, "kiln");
+    let by_identity = found(&editor, "qwxv");
     let found: Vec<&str> = by_identity
         .iter()
         .flat_map(|group| names(&group.answers))
@@ -179,28 +179,28 @@ fn a_setting_and_a_field_of_a_kind_open_at_that_field_marked() {
     let cases = [
         (
             "longest walk",
-            "Game › Settings",
+            "System › Settings",
             EditorPage::Game,
             SETTINGS_FILE.to_owned(),
             "/walk_distance_cap",
         ),
         (
             "leash",
-            "Creatures › Creatures and people",
+            "Characters › Beings",
             EditorPage::for_row("npc", &default_file("npc")),
             default_file("npc"),
             "/leash",
         ),
         (
             "lowered by armour",
-            "Game › Rules › Damage types",
+            "System › Rules › Damage types",
             of_table("damage_types"),
             RULES_FILE.to_owned(),
             "/damage_types/0/armor",
         ),
         (
             "cancel",
-            "Game › Text › Interface",
+            "System › Text › Interface",
             EditorPage::for_row("messages", MESSAGES),
             MESSAGES.to_owned(),
             "/interface/cancel",
@@ -277,7 +277,7 @@ fn every_text_is_found_by_a_word_in_it_and_after_an_edit_by_the_new_word_alone()
     assert!(names(&stale).is_empty(), "nothing goes by a name it lost");
     search::read_now(&mut editor);
     assert_eq!(
-        names(&of_sort(&editor, AnswerSort::Things, "ann")),
+        names(&of_sort(&editor, AnswerSort::Things, "young ann")),
         ["Young Ann"]
     );
     let spoken = of_sort(&editor, AnswerSort::Words, "scorched");
@@ -396,7 +396,7 @@ fn a_command_shows_only_when_it_matches_and_confirming_it_runs_it() {
     let mut editor = open(&scratch);
     for (typed, found) in [
         ("venom", None),
-        ("ew item", None),
+        ("ew item", Some("New item")),
         ("new item", Some("New item")),
         ("editor set", Some("Editor settings")),
         ("problems", Some("Problems")),
@@ -420,14 +420,14 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut game = village();
     for vat in 0..6 {
-        let row = json!({ "name": format!("Vat {vat}"), "icon": "icons/oven.png" });
+        let row = json!({ "name": format!("Cistern {vat}"), "icon": "icons/oven.png" });
         game = game.row("damage_types", &format!("vat_{vat}"), row);
     }
     let mut editor = support::open(game, &scratch);
     search::read_now(&mut editor);
     let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
     let mut pass = |editor: &mut Editor, events| answered(&mut frames, editor, events);
-    editor.search.open_for("vat");
+    editor.search.open_for("cistern");
     let shown = pass(&mut editor, Vec::new()).expect("answers");
     let things = &shown.groups[0];
     assert_eq!((things.title, things.count), ("Things", 6));
@@ -439,7 +439,7 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
             .count(),
         5
     );
-    assert_eq!(lit(&shown), Some("Vat 0"));
+    assert_eq!(lit(&shown), Some("Cistern 0"));
     for _ in 0..5 {
         pass(&mut editor, support::key(Key::ArrowDown, Modifiers::NONE));
     }
@@ -452,7 +452,11 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
             .count(),
         6
     );
-    assert_eq!(lit(&whole), Some("Vat 5"), "the first of the rest is lit");
+    assert_eq!(
+        lit(&whole),
+        Some("Cistern 5"),
+        "the first of the rest is lit"
+    );
     assert!(pass(&mut editor, support::key(Key::Enter, Modifiers::COMMAND)).is_none());
     assert_eq!(editor.tabs.len(), 1);
     assert_eq!(page_in_front(&editor), Some(of_table("damage_types")));
@@ -462,15 +466,17 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
     assert_eq!(Some(marked), row.and_then(|answer| answer.place.as_ref()));
     assert!(rect.is_some(), "its row among the rules is marked");
 
-    editor.search.open_for("vat");
+    editor.search.open_for("cistern");
     pass(&mut editor, Vec::new()).expect("answers");
     let left = pass(&mut editor, support::key(Key::Escape, Modifiers::NONE));
     assert!(left.is_none(), "Esc closes the answers");
 
-    editor.search.open_for("vennom");
-    let nearest = pass(&mut editor, Vec::new()).expect("answers");
-    assert_eq!(nearest.groups[0].title, "Nearest names");
-    assert_eq!(nearest.answers[0].name, "Venom Vial");
+    for mistyped in ["vennom", "venmo vi", "vebom vial"] {
+        editor.search.open_for(mistyped);
+        let found = pass(&mut editor, Vec::new()).expect("answers");
+        assert_eq!(found.groups[0].title, "Things");
+        assert_eq!(found.answers[0].name, "Venom Vial", "for {mistyped}");
+    }
 }
 
 #[test]

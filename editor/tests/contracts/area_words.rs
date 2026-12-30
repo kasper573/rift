@@ -279,7 +279,7 @@ fn a_place_of_any_shape_takes_fog() {
     let mut frame =
         |events: Vec<egui::Event>| support::area_frames(&mut frames, &mut editor, &area(), events);
     frame(Vec::new());
-    let opener = frame(Vec::new()).nth("Add", 0);
+    let opener = frame(Vec::new()).nth("+ Add", 0);
     for events in support::click(opener) {
         frame(events);
     }
@@ -317,7 +317,7 @@ fn what_a_kind_has_none_of_is_whole_when_added_and_a_condition_waits_until_it_is
                editor: &mut Editor,
                part: &str| {
         frame(editor, Vec::new());
-        let opener = frame(editor, Vec::new()).nth("Add", 0);
+        let opener = frame(editor, Vec::new()).nth("+ Add", 0);
         for events in support::click(opener) {
             frame(editor, events);
         }

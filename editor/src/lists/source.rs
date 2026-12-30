@@ -12,7 +12,7 @@ use ui::menu;
 use ui::theme;
 use ui::words;
 
-use super::{EditorList, ListPanel, ListedThings, PAGES, list_of_kind};
+use super::{EditorList, ListPanel, ListedThings, list_of_kind};
 use crate::findings::ListedProblems;
 use crate::icons::{self, PictureTexture};
 use crate::keymap::EditorKey;
@@ -355,7 +355,7 @@ impl<'a> ListRows<'a> {
     }
 
     fn is_called_by_path(&self, path: &str) -> bool {
-        matches!(self.list.holds, ListedThings::Pages | ListedThings::Rules)
+        self.list.holds == ListedThings::Rules
             || !self.names.contains_key(path) && !self.states_its_name(path)
     }
 
@@ -385,12 +385,6 @@ impl<'a> ListRows<'a> {
 
     /// What the row of `id` is called: the name players read, or its file's.
     fn name(&self, id: &str) -> String {
-        if let Some((_, title)) = PAGES
-            .iter()
-            .find(|(page, _)| *page == id && self.list.holds == ListedThings::Pages)
-        {
-            return (*title).to_owned();
-        }
         if self.list.holds == ListedThings::Rules {
             return rules::title(id);
         }

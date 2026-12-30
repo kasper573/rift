@@ -24,6 +24,7 @@ use engine::core::content::{AssetKind, ContentFile, fields_file, is_hidden, tabl
 use engine::systems::area::prop::PropDef;
 use engine::systems::registry;
 use ui::egui::{self, Context, Ui};
+use ui::find::Sought;
 use ui::input::InputField;
 use ui::{controls, dialog, form, theme, words};
 
@@ -483,6 +484,12 @@ fn as_sound(path: &str) -> Option<String> {
     })
 }
 
+/// The places of the files the dialog's search finds, in their order.
+fn found(dialog: &ImportDialog) -> Vec<usize> {
+    let names = dialog.files.iter().map(|file| title_of_file(&file.path));
+    Sought::of(&dialog.search).in_order(names)
+}
+
 fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
     let count =
         |test: &dyn Fn(&Incoming) -> bool| dialog.files.iter().filter(|file| test(file)).count();
@@ -507,23 +514,15 @@ fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
             .hint("filter")
             .width(220.0)
             .show(ui);
-        let search = dialog.search.to_lowercase();
-        let shown = |file: &Incoming| {
-            file.refused.is_none() && title_of_file(&file.path).to_lowercase().contains(&search)
-        };
-        if controls::button(ui, "Pick all").clicked() {
-            dialog
-                .files
-                .iter_mut()
-                .filter(|file| shown(file))
-                .for_each(|file| file.take = true);
-        }
-        if controls::button(ui, "Pick none").clicked() {
-            dialog
-                .files
-                .iter_mut()
-                .filter(|file| shown(file))
-                .for_each(|file| file.take = false);
+        let all = controls::button(ui, "Pick all").clicked();
+        let none = controls::button(ui, "Pick none").clicked();
+        if all || none {
+            for index in found(dialog) {
+                let file = &mut dialog.files[index];
+                if file.refused.is_none() {
+                    file.take = all;
+                }
+            }
         }
         if existing > 0 && controls::button(ui, "Skip those already in the game").clicked() {
             dialog
@@ -533,14 +532,7 @@ fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
                 .for_each(|file| file.take = false);
         }
     });
-    let search = dialog.search.to_lowercase();
-    let shown: Vec<usize> = (0..dialog.files.len())
-        .filter(|&index| {
-            title_of_file(&dialog.files[index].path)
-                .to_lowercase()
-                .contains(&search)
-        })
-        .collect();
+    let shown = found(dialog);
     let row_height = ui.spacing().interact_size.y;
     egui::ScrollArea::vertical()
         .id_salt("import-files")

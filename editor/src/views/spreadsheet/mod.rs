@@ -22,10 +22,12 @@ use serde_json::Value;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Rect, Ui, Vec2};
 use ui::expression::{ExpressionField, ExpressionHelp};
+use ui::find::Sought;
 use ui::going_on::Way;
 use ui::grid::{Grid, GridAct, GridCell, GridColumn, GridRange, GridRows, GridShown};
 use ui::input::{self, InputField};
 use ui::link::LinkPress;
+use ui::menu::SteadyPopup;
 use ui::{controls, ends, face, field, form, menu, words};
 
 use self::columns::{CellHolds, ColumnSource, SpreadsheetColumn, USED_BY, two_places};
@@ -210,7 +212,7 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown, view:
                 egui::Popup::menu(&columns)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .width(COLUMNS_WIDTH)
-                    .show(|ui| pick_columns(ui, sheet, view));
+                    .show_steady(|ui| pick_columns(ui, sheet, view));
                 let mut told = [Some(columns.rect), None, None];
                 if plain {
                     let work = controls::button(ui, "Expression column…");
@@ -260,14 +262,12 @@ fn pick_columns(ui: &mut Ui, sheet: &SheetShown, view: &mut TableView) {
     if search.changed() {
         set_draft(ui, id, &typed);
     }
-    let typed = typed.trim().to_lowercase();
-    let mut takes_first = entered && !typed.is_empty();
+    let sought = Sought::of(&typed);
+    let mut takes_first = entered && !sought.is_nothing();
+    let found = sought.best_first(sheet.columns.iter().map(|column| column.title.as_str()));
     menu::list(420.0).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        for column in sheet.columns.iter() {
-            if !column.title.to_lowercase().contains(&typed) {
-                continue;
-            }
+        for column in found.into_iter().map(|place| &sheet.columns[place]) {
             let mut on = view.columns.contains(&column.id);
             let ticked = controls::check(ui, &mut on, column.title.as_str());
             let entered = std::mem::take(&mut takes_first);
@@ -327,7 +327,7 @@ fn formula_box(
             hint: "Price / (Price + 50)",
             help: ExpressionHelp {
                 about: "",
-                takes: &[kind_of(ValueType::Number)],
+                takes: &[kind_of(ValueType::Float)],
             },
             refused: draft.refused.is_some(),
             focus: !std::mem::replace(&mut draft.reached, true),

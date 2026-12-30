@@ -85,6 +85,9 @@ fn of_shape(
         }
         return FormChange::default();
     }
+    if let Some(changed) = super::parameters::shown(ui, cx, schema, value, path) {
+        return changed;
+    }
     if let Some(takes) = crate::does::taken_at(cx, path) {
         return crate::does::handed(ui, cx, &takes, schema, value, path);
     }
@@ -390,12 +393,14 @@ pub(super) fn opens_a_list(root: &Value, field: &Value) -> bool {
     marked || schema::stack_of(root, schema).is_some() || picked && !one_control(schema)
 }
 
-/// The room beside a field: three numbers side by side and an expression take all of its row, and in
-/// a narrow column so does what is chosen by its name, one or several, and again an expression.
+/// The room beside a field: three numbers side by side, an expression and a text of several lines
+/// take all of its row, and in a narrow column so does what is chosen by its name, one or several,
+/// and again an expression.
 pub(super) fn room_of(cx: &FormCx, field: &Value) -> FieldRoom {
     let schema = schema::non_null(cx.root, field);
     let is_expression = crate::does::field::typed_here(cx.root, schema);
-    let spreads = schema::cells(cx.root, schema).is_some_and(|cells| cells.len() > 2);
+    let spreads = SchemaMark::Prose.is_on(field)
+        || schema::cells(cx.root, schema).is_some_and(|cells| cells.len() > 2);
     // What picks the kind of thing stands on the line of the thing.
     let picks_a_thing = matches!(schema::kind(cx.root, schema), SchemaKind::Choice(among)
         if among.iter().any(|kind| width_of(cx.root, kind) == Some(REFERENCE)));
@@ -659,7 +664,7 @@ pub(super) fn number(
             Some(reason) => cx.state.refuse(path, typed, reason),
         },
         None => {
-            let wanted = if whole { "a whole number" } else { "a number" };
+            let wanted = if whole { "an integer" } else { "a float" };
             cx.state.refuse(path, typed, format!("must be {wanted}"));
         }
     }
@@ -1081,7 +1086,8 @@ fn named(
         .show_ui(ui, |ui| {
             let search = menu::search(ui, ui.id(), choices.len());
             let mut takes_first = search.entered;
-            for choice in choices.iter().filter(|choice| search.finds(&choice.name)) {
+            let found = search.found(choices.iter().map(|choice| &choice.name));
+            for choice in found.into_iter().map(|place| &choices[place]) {
                 let entry = ui
                     .selectable_label(choice.name == current, &choice.name)
                     .on_hover_text(&choice.note);

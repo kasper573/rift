@@ -29,6 +29,7 @@ use tempfile::TempDir;
 use ui::controls::{self, Pill};
 use ui::egui::{self, Ui};
 use ui::glyph::Mark;
+use ui::menu::SteadyPopup;
 use ui::{face, menu, sheet, words};
 
 use crate::app::{Editor, content_version};
@@ -834,7 +835,7 @@ fn play_as_menu(editor: &mut Editor, opener: &egui::Response) {
     let shown = egui::Popup::menu(opener)
         .width(MENU)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
+        .show_steady(|ui| {
             let picked = who_to_play_as(editor, ui, all);
             if picked.is_some() {
                 ui.close();
