@@ -103,7 +103,14 @@ impl Default for Locale {
 /// the method its section declares for it.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct Phrase {
+pub struct Phrase(
+    // The catalog holds more than a thousand, and is read and handed on by value: wider, it takes
+    // most of the stack of the thread that reads it.
+    Arc<WrittenPhrase>,
+);
+
+#[derive(Clone)]
+struct WrittenPhrase {
     source: Arc<str>,
     format: Arc<IcuMessageFormat>,
     /// What the message says when it takes no argument.
@@ -124,18 +131,18 @@ impl Phrase {
             plain,
             named,
         } = parsed(&source)?;
-        Ok(Phrase {
+        Ok(Phrase(Arc::new(WrittenPhrase {
             source: source.into(),
             format,
             plain,
             named,
             locale: Locale::default(),
-        })
+        })))
     }
 
     /// What a message that takes no argument says.
     pub fn text(&self) -> &str {
-        self.plain.as_deref().unwrap_or(&self.source)
+        self.0.plain.as_deref().unwrap_or(&self.0.source)
     }
 
     /// What the message says with `arguments` filled in, as plain words.
@@ -144,8 +151,9 @@ impl Phrase {
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value.value()))
             .collect::<HashMap<_, Value<String>>>();
-        self.format
-            .format_to_string(&*self.locale.0, &values)
+        self.0
+            .format
+            .format_to_string(&*self.0.locale.0, &values)
             .unwrap_or_else(|error| self.unsaid(&error))
     }
 
@@ -155,10 +163,10 @@ impl Phrase {
             .into_iter()
             .map(|(name, value)| (name.into(), value.value()))
             .collect::<HashMap<_, Value<LineText>>>();
-        if tags::any(self.format.get_ast()) {
+        if tags::any(self.0.format.get_ast()) {
             tags::functions(&mut values);
         }
-        match self.format.format_to_parts(&*self.locale.0, &values) {
+        match self.0.format.format_to_parts(&*self.0.locale.0, &values) {
             Ok(parts) => tags::line(parts),
             Err(error) => LineText::plain(self.unsaid(&error)),
         }
@@ -171,7 +179,7 @@ impl Phrase {
             .into_iter()
             .map(|(name, value)| (name.to_owned(), Value::Object(value)))
             .collect::<HashMap<_, Value<T>>>();
-        match self.format.format_to_parts(&*self.locale.0, &values) {
+        match self.0.format.format_to_parts(&*self.0.locale.0, &values) {
             Ok(parts) => parts
                 .into_iter()
                 .map(|part| match part {
@@ -193,7 +201,7 @@ impl Phrase {
         cx: &mut RowCheck,
     ) {
         match drawn {
-            Drawn::Plain if tags::any(self.format.get_ast()) => cx.error(
+            Drawn::Plain if tags::any(self.0.format.get_ast()) => cx.error(
                 pointer,
                 "styles in plain text",
                 "a style",
@@ -227,7 +235,7 @@ impl Phrase {
                 );
             }
         }
-        for (name, format) in number_formats(self.format.get_ast()) {
+        for (name, format) in number_formats(self.0.format.get_ast()) {
             if !shown_whole(format) {
                 cx.error(
                     pointer,
@@ -241,7 +249,7 @@ impl Phrase {
 
     /// Refuses, at `pointer`, a pause in words that show whole rather than typed out.
     pub fn check_unspoken(&self, pointer: &str, cx: &mut RowCheck) {
-        if tags::pauses(self.format.get_ast()) {
+        if tags::pauses(self.0.format.get_ast()) {
             cx.error(
                 pointer,
                 "pause in words shown whole",
@@ -253,7 +261,7 @@ impl Phrase {
 
     /// Every argument the message uses, and how it uses each.
     pub fn arguments(&self) -> Vec<(String, Vec<ArgumentKind>)> {
-        message_arguments(self.format.get_ast())
+        message_arguments(self.0.format.get_ast())
             .into_iter()
             .map(|(name, uses)| (name, uses.into_iter().collect::<Vec<_>>()))
             .filter(|(_, uses)| *uses != [ArgumentKind::Tag])
@@ -262,7 +270,7 @@ impl Phrase {
 
     /// What players read where the message names `thing`.
     pub fn called(&self, thing: &ThingRef) -> Option<&str> {
-        let mut named = self.named.iter();
+        let mut named = self.0.named.iter();
         named
             .find(|(known, _)| known == thing)
             .map(|(_, read)| read.as_str())
@@ -270,18 +278,18 @@ impl Phrase {
 
     /// The message as it is written.
     pub fn source(&self) -> &str {
-        &self.source
+        &self.0.source
     }
 
     pub fn localize(&mut self, locale: &Locale) {
-        self.locale = locale.clone();
+        Arc::make_mut(&mut self.0).locale = locale.clone();
     }
 
     /// What is said where the message could not be formatted: its own source, so the failure is
     /// seen rather than silent.
     fn unsaid(&self, error: &formatjs_icu_messageformat::Error) -> String {
-        bevy::log::error!("message {:?} could not be said: {error}", self.source);
-        self.source.to_string()
+        bevy::log::error!("message {:?} could not be said: {error}", self.0.source);
+        self.0.source.to_string()
     }
 }
 
@@ -298,19 +306,21 @@ impl TryFrom<String> for Phrase {
 
 impl From<Phrase> for String {
     fn from(phrase: Phrase) -> String {
-        written_in_scope(&phrase.source)
+        written_in_scope(&phrase.0.source)
     }
 }
 
 impl PartialEq for Phrase {
     fn eq(&self, other: &Phrase) -> bool {
-        self.source == other.source && self.named == other.named && self.locale == other.locale
+        self.0.source == other.0.source
+            && self.0.named == other.0.named
+            && self.0.locale == other.0.locale
     }
 }
 
 impl fmt::Debug for Phrase {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?}", self.source)
+        write!(f, "{:?}", self.0.source)
     }
 }
 
