@@ -1090,13 +1090,9 @@ fn content_that_pays_out_items_needs_mail_for_what_a_bag_has_no_room_for() {
     );
 }
 
-#[test]
-fn a_game_of_only_what_the_engine_requires_loads_as_a_whole_one() {
-    let loaded = game().engine_rows().whole().try_load();
-
-    if let Err(report) = loaded {
-        panic!("{report}");
-    }
+fn kind_of(file: &str) -> String {
+    let (_, of_its_type) = file.split_once('.').unwrap_or(("", file));
+    of_its_type.replace(|letter: char| letter.is_ascii_digit(), "")
 }
 
 fn rules_in<'a>(report: &'a LoadReport, file: &str) -> Vec<(&'a str, &'a str)> {
@@ -1423,7 +1419,12 @@ fn a_whole_game_has_its_settings_and_something_in_every_slot_that_can_do_the_slo
 #[test]
 fn a_file_that_goes_while_the_game_loads_is_told_of() {
     let game = one_of_each().folder();
-    let files: Vec<&String> = game.files.keys().collect();
+    let of_a_kind: BTreeMap<String, &String> = game
+        .files
+        .keys()
+        .map(|file| (kind_of(file), file))
+        .collect();
+    let files: Vec<&String> = of_a_kind.into_values().collect();
     let wrong: Vec<String> = files
         .par_iter()
         .flat_map_iter(|file| (1..4).map(move |reads| (*file, reads)))

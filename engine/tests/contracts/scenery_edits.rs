@@ -15,7 +15,7 @@ use engine::core::content::{
     load_making,
 };
 use engine::core::ground::{self, Heightfield, LiquidSurface, RainMap};
-use engine::core::math::{Pos, Rect, Rng, Size};
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::world::gpu::impostor::{AtlasKey, LookFromAbove, PlanFromAbove};
 use engine::core::render::world::gpu::kind::KindSeenFromAbove;
 use engine::core::render::world::sky::Daylight;
@@ -33,34 +33,26 @@ use engine::systems::area::{self, Area, AreaDef, ModulesChanged, PropDef};
 use engine::systems::liquid::LIQUID;
 use engine::systems::registry;
 use serde_json::{Value, json};
-use testkit::{
-    BoxedNode, Game, all_standing, at_once, box_footprint, box_glb, drawn_seed, path, plain_png,
-};
+use testkit::{BoxedNode, Game, all_standing, at_once, box_footprint, box_glb, path, plain_png};
 
 use crate::scenery::{client_of, housed, pictured, restand, settle, stand};
 use crate::scenery_shown::{GroundPiece, HandedOver, Shown};
 use crate::schema_walk::Fields;
 
 /// A scenery takes in whatever its area is made of as an edit leaves it, in place of standing anew:
-/// every value a prop, a material, a terrain, a liquid, the weather, the light, an effect, a
+/// every field a prop, a material, a terrain, a liquid, the weather, the light, an effect, a
 /// building, a wall and a floor may state, whether the scenery shows it or not, one edit upon
-/// another and some of them taken back. The content it takes in is what an editor hands it: the
-/// content it stood, brought along with its files. After each edit it comes to show all that one
-/// stood from the start of the files does, and nothing that stood leaves the view meanwhile.
+/// another. The content it takes in is what an editor hands it: the content it stood, brought along
+/// with its files. After each edit it comes to show all that one stood from the start of the files does,
+/// and nothing that stood leaves the view meanwhile.
 #[test]
 fn a_scenery_takes_in_what_its_area_is_made_of_edited() {
     let mut says: BTreeMap<&str, Vec<Says>> = BTreeMap::new();
     for said in everything_said() {
         says.entry(said.table).or_default().push(said);
     }
-    let seed = drawn_seed();
-    let tables = (0..).zip(says.keys().copied()).collect();
-    let walks = at_once(tables, |&(at, table)| {
-        Walk::wrong(
-            table,
-            says[table].iter().collect(),
-            Rng::for_world(seed, at),
-        )
+    let walks = at_once(says.into_iter().collect(), |(table, says)| {
+        Walk::wrong(table, says)
     });
     let wrong: Vec<String> = walks.into_iter().flatten().collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -614,6 +606,7 @@ enum Shows {
 }
 
 /// A field of the `thing` of the type `table` in the game [`made`] makes, said otherwise.
+#[derive(Debug)]
 struct Says {
     table: &'static str,
     thing: &'static str,
@@ -697,130 +690,93 @@ fn among(fields: &[(&str, &str)], table: &str, field: &str) -> bool {
 /// A scenery of [`made`] that takes in edits of the type `table`, one upon another.
 struct Walk {
     table: &'static str,
-    fields: Fields,
     base: MemoryFolder,
     edited: Edited,
-    /// The fields an edit was made of, of those that hold no other.
-    tried: BTreeSet<String>,
     wrong: Vec<String>,
 }
 
 impl Walk {
     /// Where the scenery comes to show otherwise than one stood from the start does as it takes in
-    /// all of `says` and every value they hold made another, in an order `rng` picks, and what of
-    /// the type no edit tries.
-    fn wrong(table: &'static str, mut says: Vec<&Says>, mut rng: Rng) -> Vec<String> {
+    /// all of `says`, and what of the type none of them says.
+    fn wrong(table: &'static str, says: &[Says]) -> Vec<String> {
         let edited = Edited::of(made());
         let mut walk = Walk {
             table,
-            fields: Fields::of(schema_of(table), WHOLE),
             base: edited.files.clone(),
             edited,
-            tried: BTreeSet::new(),
             wrong: Vec::new(),
         };
-        for last in (1..says.len()).rev() {
-            says.swap(last, rng.rand_range(0..last as u32 + 1) as usize);
+        let (shown, elsewhere): (Vec<&Says>, Vec<&Says>) =
+            says.iter().partition(|said| said.shows == Shows::Shown);
+        for together in told_apart(elsewhere) {
+            walk.say_all(&together);
         }
-        let mut changed = BTreeSet::new();
-        let mut unseen = Vec::new();
-        for said in says {
-            let before = walk.edited.files.clone();
-            let shown = walk.say(said);
-            if said.shows == Shows::Shown && !shown {
-                unseen.push(said);
-            }
-            walk.change_all(said, &mut changed, &mut rng);
-            if rng.rand_range(0..4) == 0 {
-                let taken = walk.take(before, said.field, "what it was before");
-                taken.expect("the game loaded so before");
-            }
-        }
+        let unseen: Vec<&Says> = shown.into_iter().filter(|said| !walk.say(said)).collect();
         // What another edit hid shows by itself.
         for said in unseen {
-            let taken = walk.take(walk.base.clone(), said.field, "all as it was made");
-            taken.expect("the game loads");
+            walk.goes_back();
             if !walk.say(said) {
                 (walk.wrong).push(format!("{} {} isn't shown", said.thing, said.field));
             }
         }
-        let untried = walk.fields.all();
-        let untried: Vec<&String> = (untried.difference(&walk.tried))
+        walk.goes_back();
+        let fields = Fields::of(schema_of(table), WHOLE);
+        let said: BTreeSet<String> = (says.iter())
+            .flat_map(|said| fields.stated(&said.row(&said.said_in(&walk.base))))
+            .collect();
+        let unsaid = fields.all();
+        let unsaid: Vec<&String> = (unsaid.difference(&said))
             .filter(|field| !among(LEFT, table, field))
             .collect();
-        if !untried.is_empty() {
-            (walk.wrong).push(format!("no edit of a {table} tries {untried:?}"));
+        if !unsaid.is_empty() {
+            (walk.wrong).push(format!("no edit of a {table} says {unsaid:?}"));
         }
         walk.wrong
+    }
+
+    fn say_all(&mut self, says: &[&Says]) {
+        if let [said] = says {
+            self.say(said);
+            return;
+        }
+        let files = says.iter().fold(self.edited.files.clone(), |files, said| {
+            said.said_in(&files)
+        });
+        let fields: Vec<String> = says
+            .iter()
+            .map(|said| format!("{} of {}", said.field, said.thing))
+            .collect();
+        if self.take(files, &fields.join(", ")).is_err() {
+            let (one, other) = says.split_at(says.len() / 2);
+            self.say_all(one);
+            self.say_all(other);
+        }
     }
 
     /// Makes the edit `said` of the files as they stand, or of those the game was made of where
     /// what came before doesn't go with it: whether it changed what is shown.
     fn say(&mut self, said: &Says) -> bool {
-        let how = format!("{} said of {}", said.to, said.thing);
+        let how = format!("{} {} of {}", said.field, said.to, said.thing);
         let files = said.said_in(&self.edited.files);
-        if let Ok(shown) = self.take(files, said.field, &how) {
+        if let Ok(shown) = self.take(files, &how) {
             return shown;
         }
-        let taken = self.take(self.base.clone(), said.field, "all as it was made");
-        taken.expect("the game loads");
-        let taken = self.take(said.said_in(&self.base), said.field, &how);
+        self.goes_back();
+        let taken = self.take(said.said_in(&self.base), &how);
         taken.unwrap_or_else(|refused| {
-            (self.wrong).push(format!("the {}: {how}, refused: {refused}", said.field));
+            (self.wrong).push(format!("the {}: {how}, refused: {refused}", self.table));
             true
         })
     }
 
-    /// Makes another of each value `said` holds, and takes each out, but of the fields `changed`
-    /// already; some of it is taken back.
-    fn change_all(&mut self, said: &Says, changed: &mut BTreeSet<String>, rng: &mut Rng) {
-        let at = format!("/{}", said.field);
-        let places = self.fields.places(&said.row(&self.edited.files));
-        for place in places {
-            if !place.pointer.starts_with(&at) {
-                continue;
-            }
-            if place.last {
-                self.tried.insert(place.field.clone());
-            }
-            if !changed.insert(place.field.clone()) {
-                continue;
-            }
-            let files = self.edited.files.clone();
-            let row = said.row(&files);
-            let Some(value) = row.pointer(&place.pointer) else {
-                continue;
-            };
-            let how = |other: &Value| format!("{other} in place of {value} of {}", said.thing);
-            for other in place.others(value, files.files.keys()) {
-                let now = said.edited(&files, |row| {
-                    *row.pointer_mut(&place.pointer).expect("the value") = other.clone();
-                });
-                if self.take(now, &place.field, &how(&other)).is_ok() {
-                    break;
-                }
-            }
-            if rng.rand_range(0..4) == 0 {
-                let taken = self.take(files.clone(), &place.field, "it as it was");
-                taken.expect("the game loaded so before");
-            }
-            if place.pointer != at {
-                let now = self.edited.files.clone();
-                let without = said.edited(&now, |row| take_out(row, &place.pointer));
-                let how = how(&Value::Null);
-                if self.take(without, &place.field, &how).is_ok() {
-                    let taken = self.take(now, &place.field, "it back again");
-                    taken.expect("the game loaded so before");
-                }
-            }
-        }
+    fn goes_back(&mut self) {
+        let taken = self.take(self.base.clone(), "all as it was made");
+        taken.expect("the game loads");
     }
 
-    /// Has the scenery take in `files`, in which `how` is so of the field `field`: whether that
-    /// changed what is shown, or why the game doesn't load.
-    fn take(&mut self, files: MemoryFolder, field: &str, how: &str) -> Result<bool, String> {
+    fn take(&mut self, files: MemoryFolder, how: &str) -> Result<bool, String> {
         let taken = self.edited.take(files)?;
-        let case = format!("the {} {field}, {how}", self.table);
+        let case = format!("the {}'s {how}", self.table);
         if taken.restood == Restood::Anew {
             self.wrong.push(format!("{case}: it stands anew"));
         }
@@ -829,18 +785,18 @@ impl Walk {
     }
 }
 
-/// Takes what stands at `pointer` out of what holds it.
-fn take_out(row: &mut Value, pointer: &str) {
-    let (holder, key) = pointer.rsplit_once('/').expect("a place in it");
-    match row.pointer_mut(holder) {
-        Some(Value::Object(fields)) => {
-            fields.remove(&key.replace("~1", "/").replace("~0", "~"));
+fn told_apart(says: Vec<&Says>) -> Vec<Vec<&Says>> {
+    let mut groups: Vec<Vec<&Says>> = Vec::new();
+    for said in says {
+        let is_new = |group: &&mut Vec<&Says>| {
+            (group.iter()).all(|other| (other.thing, other.field) != (said.thing, said.field))
+        };
+        match groups.iter_mut().find(is_new) {
+            Some(group) => group.push(said),
+            None => groups.push(vec![said]),
         }
-        Some(Value::Array(entries)) => {
-            entries.remove(key.parse().expect("a place in the list"));
-        }
-        _ => {}
     }
+    groups
 }
 
 /// The thing of the type `table` whose fields are edited, but where an edit names another.

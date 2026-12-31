@@ -414,12 +414,7 @@ impl Host {
 
     fn inbox(&self, client: u32) -> InboxView {
         let character = self.character(client);
-        self.server
-            .village
-            .world
-            .get::<InboxView>(character)
-            .cloned()
-            .unwrap_or_default()
+        self.server.village.inbox(character)
     }
 }
 

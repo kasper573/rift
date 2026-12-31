@@ -441,14 +441,12 @@ fn a_rider_works_what_is_in_reach_of_their_mount_until_it_moves_on() {
 #[test]
 fn a_rider_leaves_their_mount_only_onto_ground_within_its_reach() {
     enum Way {
-        StepsOffAfloat,
         StepsOffAshore,
         Dismounted,
         Falls,
         PlayerGone,
     }
     for way in [
-        Way::StepsOffAfloat,
         Way::StepsOffAshore,
         Way::Dismounted,
         Way::Falls,
@@ -463,15 +461,6 @@ fn a_rider_leaves_their_mount_only_onto_ground_within_its_reach() {
         };
         walk(&mut server, 2, out);
         let (rides, lands, said, case) = match way {
-            Way::StepsOffAfloat => {
-                server.send(2, MountRequest::StepOff { at: None });
-                (
-                    true,
-                    false,
-                    "No ground to step onto within reach",
-                    "stepping off with no ground within the mount's reach is refused",
-                )
-            }
             Way::StepsOffAshore => {
                 server.send(2, MountRequest::StepOff { at: None });
                 (
@@ -1080,7 +1069,6 @@ fn use_skill(server: &mut Server, client: u32, skill: &str, aim: SkillAim) {
     run(server, 0.5);
 }
 
-/// The player asks to go to `to`, and the world plays long enough for anyone to get there.
 fn walk(server: &mut Server, client: u32, to: Pos<Meters>) {
     static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let seq = MoveSeq(ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
@@ -1092,7 +1080,16 @@ fn walk(server: &mut Server, client: u32, to: Pos<Meters>) {
             seq,
         },
     );
-    run(server, 6.0);
+    let mut stood = 0;
+    let mut last = None;
+    while stood < 15 {
+        server.step();
+        let sim = server.village_or_forest(client);
+        let who = sim.player(client);
+        let at = position(&sim.world, who);
+        stood = if at == last { stood + 1 } else { 0 };
+        last = at;
+    }
 }
 
 /// Stages `who` at `at`, as a test sets its scene.

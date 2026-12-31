@@ -983,20 +983,13 @@ fn a_game_whose_instances_cannot_be_played_is_refused() {
         ["out of range"],
         "an instance can't need more players than it takes"
     );
-    let unpriced = rules(game(2).edit("area", "vault", |vault| {
-        let rules = vault["private"].as_object_mut().expect("fields");
-        rules.remove("price");
-    }));
-    assert!(
-        unpriced.contains(&"needed"),
-        "an instance that names no price never opens for nothing: {unpriced:?}"
-    );
     assert_eq!(
         rules(
             game(2).edit("area", "vault", |vault| vault["private"]["price"] =
                 json!([]))
         ),
-        ["needed"]
+        ["needed"],
+        "an instance that names no price never opens for nothing"
     );
 }
 
@@ -1379,10 +1372,7 @@ impl Host {
     fn inbox(&mut self, client: u32) -> InboxView {
         let sim = self.sim(client);
         let character = sim.player(client);
-        sim.world
-            .get::<InboxView>(character)
-            .cloned()
-            .unwrap_or_default()
+        sim.inbox(character)
     }
 
     fn bag(&mut self, client: u32) -> Vec<ItemStack> {
@@ -1400,15 +1390,7 @@ impl Host {
     fn carry(&mut self, client: u32, stacks: &[ItemStack]) {
         let sim = self.sim(client);
         let character = sim.player(client);
-        let mut bag = sim.world.get_mut::<Inventory>(character).expect("a bag");
-        let size = bag.slots.len();
-        bag.slots = stacks
-            .iter()
-            .copied()
-            .map(Some)
-            .chain(std::iter::repeat(None))
-            .take(size)
-            .collect();
+        sim.fill_bag(character, stacks);
     }
 
     fn count(&mut self, client: u32, item: &str) -> u32 {

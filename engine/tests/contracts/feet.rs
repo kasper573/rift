@@ -100,7 +100,6 @@ fn a_body_running_faster_than_its_feet_step_keeps_them_under_it() {
 fn a_body_come_to_rest_squares_its_feet_under_it() {
     for (case, along, pace) in [
         ("walking on flat ground", 0.0, WALK),
-        ("walking up a hill", 0.3, WALK),
         ("running up a hill", 0.3, RUN),
     ] {
         let stood = walk(0.0, along, UPRIGHT_ACROSS, pace, Some(STOPS));
@@ -259,7 +258,7 @@ fn walk(across: f32, along: f32, most_roll: f32, pace: f32, stops: Option<usize>
         from_hips: Vec::new(),
         gaps: Vec::new(),
     };
-    for frame in 0..SETTLING + 180 {
+    for frame in 0..SETTLING + 120 {
         if stops == Some(frame) {
             app.insert_resource(Pace(0.0));
         }

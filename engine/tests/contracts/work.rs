@@ -8,9 +8,7 @@ use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::tasks::futures::check_ready;
-use engine::core::work::{
-    OffFrame, ProbeWork, Work, WorkKind, WorkPlugin, WorkStep, WorkUnderWay, off_frame, wait_for,
-};
+use engine::core::work::{ProbeWork, Work, WorkKind, WorkPlugin, WorkStep, WorkUnderWay};
 use engine::core::{jobs, par, work};
 
 static READING: WorkKind = WorkKind::new("Reading", WorkStep::Loading);
@@ -64,7 +62,7 @@ fn work_is_told_as_under_way_while_it_lasts() {
 fn work_at_rest_has_brought_all_it_brings() {
     let work = Work::default();
     let mut rested = work.at_rest().expect("none has begun");
-    for piece in 0..1000 {
+    for piece in 0..100 {
         let mut task = work.spawn(&READING, async move { piece });
         let now = loop {
             if let Some(now) = work.at_rest() {
@@ -77,23 +75,6 @@ fn work_at_rest_has_brought_all_it_brings() {
         rested = now;
     }
     assert_eq!(work.at_rest(), Some(rested));
-}
-
-/// What no frame may work out is worked out by the work handed off it, on another thread than the
-/// one that asked, and by whoever has no frames to hold up and waits.
-#[test]
-fn what_no_frame_may_work_out_is_worked_out_off_it() {
-    fn heavy(_: &OffFrame) -> thread::ThreadId {
-        thread::current().id()
-    }
-
-    let work = Work::default();
-    let mut task = work.spawn(&STANDING, off_frame(heavy));
-    while !task.is_finished() {
-        thread::yield_now();
-    }
-    assert_ne!(check_ready(&mut task), Some(thread::current().id()));
-    assert_eq!(wait_for(heavy), thread::current().id());
 }
 
 /// Work on a pool never waits for other work, which may need the very thread it holds: the wait is

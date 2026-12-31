@@ -3,8 +3,6 @@ use bevy_ecs::prelude::*;
 use bevy_replication::ToClient;
 use engine::core::content::{Content, ContentScope, ImageRef};
 use engine::core::store::{RecordRow, push};
-use engine::core::time::UnixMillis;
-use engine::systems::account::AccountId;
 use engine::systems::friend::{self, AskFriendship};
 use engine::systems::interface::InterfaceIcon;
 use engine::systems::item::deliver::{self, DeliveryReason};
@@ -347,17 +345,13 @@ fn what_a_bag_has_no_room_for_as_its_character_comes_back_is_sent_by_the_game() 
         item(&before, "plank"),
         item(&before, "rod"),
     );
-    let wren = SavedCharacter {
-        id: testkit::saved_as().id,
-        place: testkit::saved_as().place,
-        account: AccountId("Wren".to_owned()),
-        saved_at: UnixMillis(1_000_000_000),
-        character: CharacterSnapshot {
+    let wren = testkit::saved(
+        "Wren",
+        CharacterSnapshot {
             bag: testkit::saved_bag(&[lure(6), plank(50), rod(1)]),
             ..CharacterSnapshot::of_def(&before, "Wren", player::def(&before))
         },
-        told: Vec::new(),
-    };
+    );
     let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
     let smaller = || game().edit_settings(|settings| settings["slots"]["bag"] = json!(2));
     let content = smaller().load();
@@ -513,15 +507,7 @@ fn befriend(server: &mut Server, asker: u32, asked: u32, name: &str) {
 fn carry(server: &mut Server, client: u32, stacks: &[ItemStack]) {
     let sim = server.village_or_forest(client);
     let character = sim.player(client);
-    let mut bag = sim.world.get_mut::<Inventory>(character).expect("a bag");
-    let size = bag.slots.len();
-    bag.slots = stacks
-        .iter()
-        .copied()
-        .map(Some)
-        .chain(std::iter::repeat(None))
-        .take(size)
-        .collect();
+    sim.fill_bag(character, stacks);
 }
 
 fn bag(server: &Server, client: u32) -> Vec<ItemStack> {
@@ -573,10 +559,7 @@ fn mail_icon(content: &Content) -> ImageRef {
 fn inbox_of(server: &mut Server, client: u32) -> InboxView {
     let sim = server.village_or_forest(client);
     let character = sim.player(client);
-    sim.world
-        .get::<InboxView>(character)
-        .cloned()
-        .unwrap_or_default()
+    sim.inbox(character)
 }
 
 /// The inbox of the player of `client`, once the server has all of it in hand.

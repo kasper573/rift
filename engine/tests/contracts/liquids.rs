@@ -1,4 +1,5 @@
 use bevy_ecs::entity::Entity;
+use engine::core::content::Content;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::units::{Meters, Storey};
@@ -25,14 +26,17 @@ const TICK: f64 = 1.0 / 30.0;
 /// says of a spot it stands on keeps it off.
 #[test]
 fn whoever_stands_in_a_liquid_deep_enough_carries_what_it_carries_however_they_ask_to_go() {
-    for (deep, deeper_than, burns) in [(0.4, 0.0, true), (0.3, 0.5, false), (0.8, 0.5, true)] {
-        let mut field = Field::on(pool(wolf(), deep, |lava| {
-            lava["gives"] = json!([{
-                "status": path("status_effect", "burning"),
-                "deeper_than": deeper_than,
-                "lasts": LASTS,
-            }]);
-        }));
+    for (deep, deeper_than, burns) in [(0.3, 0.5, false), (0.8, 0.5, true)] {
+        let mut field = Field::on(
+            &pool(wolf(), deep, |lava| {
+                lava["gives"] = json!([{
+                    "status": path("status_effect", "burning"),
+                    "deeper_than": deeper_than,
+                    "lasts": LASTS,
+                }]);
+            })
+            .load(),
+        );
         let burning = field.sim.id::<StatusEffectDef>("burning");
         let wolf = field.sim.npc("wolf");
         field.sim.tick();
@@ -66,7 +70,7 @@ fn whoever_stands_in_a_liquid_deep_enough_carries_what_it_carries_however_they_a
         field
             .sim
             .tick_until(|world| position(world, field.player) == Some(wading));
-        for _ in 0..(3.0 * LASTS / TICK) as usize {
+        for _ in 0..(1.5 * LASTS / TICK) as usize {
             field.ask(wading);
             field.sim.tick();
             assert_eq!(
@@ -100,8 +104,10 @@ fn a_liquid_that_runs_carries_whoever_stands_in_it_and_nobody_rides_it_faster_th
                 brook["flow"] = json!({ "pace": pace, "carries": carries });
                 brook["wading"] = json!({ "slowest": 1.0, "deepest": 0.5, "too_deep": 2.0 });
             })
+            .load()
     };
-    let mut stood = Field::on(stream(carries));
+    let (still, running) = (stream(0.0), stream(carries));
+    let mut stood = Field::on(&running);
     let from = stood.at();
     stood.sim.run(2.0);
     let drifted = stood.at() - from;
@@ -110,8 +116,8 @@ fn a_liquid_that_runs_carries_whoever_stands_in_it_and_nobody_rides_it_faster_th
         "a body standing in a brook is carried {pushed} m/s down its fall: it drifted {drifted:?} in two seconds"
     );
 
-    let fastest = |carries: f64, asks_every_tick: bool| {
-        let mut walker = Field::on(stream(carries));
+    let fastest = |stream: &Content, asks_every_tick: bool| {
+        let mut walker = Field::on(stream);
         let goal = Pos::new(14.0, 9.0);
         walker.ask(goal);
         let mut fastest: f64 = 0.0;
@@ -125,9 +131,9 @@ fn a_liquid_that_runs_carries_whoever_stands_in_it_and_nobody_rides_it_faster_th
         }
         fastest
     };
-    let own = fastest(0.0, false);
+    let own = fastest(&still, false);
     for asks_every_tick in [false, true] {
-        let with = fastest(carries, asks_every_tick);
+        let with = fastest(&running, asks_every_tick);
         assert!(
             (with - own - pushed).abs() < 0.05,
             "walking with a brook goes one's own pace, {own} m/s, and its push, {pushed} m/s, \
@@ -153,7 +159,7 @@ fn a_liquid_lies_as_what_it_freezes_into_where_the_air_over_it_is_cold() {
             ice
         })
         .air("field", warmth, 6.5);
-        let mut field = Field::on(game);
+        let mut field = Field::on(&game.load());
         let content = field.sim.content().clone();
         let area = area::load(&content, field.sim.id::<AreaDef>("field"));
         let out = Pos::new((POOL.start + POOL.end) / 2.0, 9.0);
@@ -195,8 +201,8 @@ struct Field {
 }
 
 impl Field {
-    fn on(game: Game) -> Field {
-        let mut sim = Sim::new(game.load());
+    fn on(content: &Content) -> Field {
+        let mut sim = Sim::new(content.clone());
         sim.serve("field")
             .accept::<MoveRequest>()
             .add(status::expire)

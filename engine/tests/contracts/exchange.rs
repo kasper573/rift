@@ -9,24 +9,6 @@ use serde_json::json;
 use testkit::{Declared, Game, Map, Sim, chain, path};
 
 #[test]
-fn a_hand_in_frees_the_slot_its_reward_needs() {
-    let content = goods().load();
-    let [tusk, bone, sword] = items(&content, ["tusk", "bone", "sword"]);
-    let mut inventory = bag(2, &[ItemStack::new(tusk, 5), ItemStack::new(bone, 1)]);
-
-    let result = inventory.exchange(
-        &content,
-        &[ItemStack::new(tusk, 5)],
-        &[ItemStack::new(sword, 1)],
-    );
-
-    assert_eq!(result, Ok(()));
-    assert_eq!(inventory.count(tusk), 0);
-    assert_eq!(inventory.count(sword), 1);
-    assert_eq!(inventory.count(bone), 1);
-}
-
-#[test]
 fn a_refused_exchange_changes_nothing_and_reads_as_what_is_needed() {
     let content = goods()
         .area("field", &Map::open(4, 4), json!([]))

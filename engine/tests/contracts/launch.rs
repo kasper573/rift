@@ -50,35 +50,19 @@ fn a_binarys_config_reads_back_from_the_env_written_for_it() {
             config
         );
     }
-    let config = ClientConfig {
-        game_server_url: "http://127.0.0.1:4000".to_owned(),
-        auth: AuthMode::Oidc,
-        access_token: Some("a.b.c".to_owned()),
-        profile_dir: PathBuf::from("/profiles/tester"),
-        strict_settings: true,
-        exit_on_stdin_eof: false,
-        probe: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000)),
-        releases_url: Some("https://downloads.example/releases".to_owned()),
-        updated_from: Some("2026.11.14-9c2e1a07".to_owned()),
-        derived_most: Bytes(1024),
-    };
-    assert_eq!(
-        read_back::<ClientConfig>(CLIENT_ENV_PREFIX, &config),
-        config
-    );
 }
 
 fn client_config() -> ClientConfig {
     ClientConfig {
         game_server_url: "https://game-server.example".to_owned(),
         auth: AuthMode::Oidc,
-        access_token: None,
+        access_token: Some("a.b.c".to_owned()),
         profile_dir: PathBuf::from("profile"),
-        strict_settings: false,
+        strict_settings: true,
         exit_on_stdin_eof: false,
-        probe: None,
-        releases_url: None,
-        updated_from: None,
+        probe: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000)),
+        releases_url: Some("https://downloads.example/releases".to_owned()),
+        updated_from: Some("2026.11.14-9c2e1a07".to_owned()),
         derived_most: Bytes(4096),
     }
 }

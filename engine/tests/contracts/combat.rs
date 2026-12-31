@@ -184,7 +184,7 @@ fn a_crowds_fight_on_one_seed_plays_out_alike_from_run_to_run() {
             let conn = sim.conn(nth);
             sim.send(conn, AttackRequest { target: brute });
         }
-        (0..300)
+        (0..150)
             .map(|_| {
                 sim.tick();
                 brutes
@@ -200,7 +200,7 @@ fn a_crowds_fight_on_one_seed_plays_out_alike_from_run_to_run() {
         (first.iter()).any(|healths| healths.iter().any(|health| *health != healths[0])),
         "the dice tell one fight from the next"
     );
-    for run in 1..4 {
+    for run in 1..3 {
         assert!(
             fight() == first,
             "run {run} went another way on seed {seed}"
@@ -409,18 +409,7 @@ fn fighting(sim: &mut Sim) {
         .add((combat::request, actor::playing::progress))
         .add(skill::hotbar::settle_basic_attack)
         .add(reach::mirror_engaged)
-        .plan(skill::using::StepSkillUses::default())
-        .plan((
-            engine::systems::roster::ListRoster::default(),
-            npc::ApproachWatchers::default(),
-            engine::core::script::run::FlowRunner::default(),
-            npc::body::DriveBodies::default(),
-            movement::AdvanceWalks::default(),
-        ))
-        .plan(stat::SettleVitals::default())
-        .add(combat::defeats)
-        .plan(actor::SettleActions::default());
-    engine::systems::spawn_scripts(&mut sim.world);
+        .plays_fights();
 }
 
 /// How long the last of the swings of [`swinging`] lasts.

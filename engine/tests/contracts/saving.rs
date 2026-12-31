@@ -220,12 +220,9 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
     let stood = Place::ground(forest, Pos::new(6.0, 4.0));
     let token = ItemStack::new(id::<ItemDef>(&before, "token"), 3);
     let plank = |count| ItemStack::new(id::<ItemDef>(&before, "plank"), count);
-    let wren = SavedCharacter {
-        id: testkit::saved_as().id,
-        place: testkit::saved_as().place,
-        account: AccountId("wren".to_owned()),
-        saved_at: UnixMillis(1_000_000_000),
-        character: CharacterSnapshot {
+    let wren = testkit::saved(
+        "wren",
+        CharacterSnapshot {
             skills: vec![SnapshotSkill {
                 node: NodeKey("guard".to_owned()),
                 rank: Rank::FIRST,
@@ -239,8 +236,7 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
             start: CharacterStart::At(stood),
             ..CharacterSnapshot::of_def(&before, "Wren", player::def(&before))
         },
-        told: Vec::new(),
-    };
+    );
     let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
 
     let walled = Map::of(&[
@@ -396,17 +392,13 @@ fn ranks_are_handed_back_where_the_game_now_asks_more_for_what_they_stand_on() {
         node: NodeKey("guard".to_owned()),
         rank: Rank::FIRST,
     };
-    let wren = SavedCharacter {
-        id: testkit::saved_as().id,
-        place: testkit::saved_as().place,
-        account: AccountId("wren".to_owned()),
-        saved_at: UnixMillis(1_000_000_000),
-        character: CharacterSnapshot {
+    let wren = testkit::saved(
+        "wren",
+        CharacterSnapshot {
             skills: vec![learned.clone()],
             ..CharacterSnapshot::of_def(&before, "Wren", player::def(&before))
         },
-        told: Vec::new(),
-    };
+    );
     let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
     for (cost, kept) in [(2, true), (3, false)] {
         let after = game(None)
@@ -438,12 +430,9 @@ fn a_character_keeps_what_they_hold_of_renamed_files_and_nothing_made_where_thos
     let token = ItemStack::new(id::<ItemDef>(&before, "token"), 3);
     let guard = id::<SkillDef>(&before, "guard");
     let forest = id::<AreaDef>(&before, "forest");
-    let wren = SavedCharacter {
-        id: testkit::saved_as().id,
-        place: testkit::saved_as().place,
-        account: AccountId("wren".to_owned()),
-        saved_at: UnixMillis(1_000_000_000),
-        character: CharacterSnapshot {
+    let wren = testkit::saved(
+        "wren",
+        CharacterSnapshot {
             skills: vec![SnapshotSkill {
                 node: NodeKey("guard".to_owned()),
                 rank: Rank::FIRST,
@@ -467,8 +456,7 @@ fn a_character_keeps_what_they_hold_of_renamed_files_and_nothing_made_where_thos
             start: CharacterStart::At(Place::ground(forest, Pos::new(6.0, 4.0))),
             ..CharacterSnapshot::of_def(&before, "Wren", player::def(&before))
         },
-        told: Vec::new(),
-    };
+    );
     let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
 
     let after = open()
@@ -525,14 +513,10 @@ fn a_character_looks_as_they_did_once_their_body_and_what_they_wear_are_renamed(
             })
     };
     let before = open().load();
-    let wren = SavedCharacter {
-        id: testkit::saved_as().id,
-        place: testkit::saved_as().place,
-        account: AccountId("wren".to_owned()),
-        saved_at: UnixMillis(1_000_000_000),
-        character: CharacterSnapshot::of_def(&before, "Wren", player::def(&before)),
-        told: Vec::new(),
-    };
+    let wren = testkit::saved(
+        "wren",
+        CharacterSnapshot::of_def(&before, "Wren", player::def(&before)),
+    );
     let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
 
     let made_at = testkit::path("body", "hero");

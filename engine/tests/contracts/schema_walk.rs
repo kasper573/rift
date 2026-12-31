@@ -1,29 +1,15 @@
 //! The fields a file of content may state, down to every value of them that holds no other, as its
-//! type's schema tells them: which there are, which of them a file states, and what else each may
-//! be.
+//! type's schema tells them: which there are, and which of them a file states.
 
 use std::collections::BTreeSet;
 
-use engine::core::content::table_of;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 /// The fields of one type of file.
 pub struct Fields {
     schema: Value,
     /// What the schema calls what is not walked into: a field that holds one is a value by itself.
     whole: &'static [&'static str],
-}
-
-/// A value a file states, or what holds some.
-pub struct Place {
-    /// Where the file states it.
-    pub pointer: String,
-    /// Which of the type's fields it is: the same for each entry of a list.
-    pub field: String,
-    /// Whether it holds no other.
-    pub last: bool,
-    /// What else its schema has it be.
-    words: Vec<Value>,
 }
 
 impl Fields {
@@ -38,16 +24,10 @@ impl Fields {
         all
     }
 
-    /// Every place of `file` that is one of the fields, those holding others among them.
-    pub fn places(&self, file: &Value) -> Vec<Place> {
-        let mut places = Vec::new();
-        self.place(
-            &self.schema,
-            (String::new(), String::new()),
-            file,
-            &mut places,
-        );
-        places
+    pub fn stated(&self, file: &Value) -> BTreeSet<String> {
+        let mut stated = BTreeSet::new();
+        self.note(&self.schema, "", file, &mut stated);
+        stated
     }
 
     fn tell(&self, schema: &Value, field: &str, all: &mut BTreeSet<String>) {
@@ -69,55 +49,36 @@ impl Fields {
         }
     }
 
-    fn place(
-        &self,
-        schema: &Value,
-        (pointer, field): (String, String),
-        value: &Value,
-        places: &mut Vec<Place>,
-    ) {
-        let ways = self.ways(schema);
-        let words = (ways.iter())
-            .flat_map(|way| {
-                let listed = way.get("enum").and_then(Value::as_array);
-                (way.get("const").into_iter()).chain(listed.into_iter().flatten())
-            })
-            .filter(|word| *word != value)
-            .cloned()
-            .collect();
-        let mut last = true;
-        for way in ways.into_iter().filter(|way| self.fits(way, value)) {
+    fn note(&self, schema: &Value, field: &str, value: &Value, stated: &mut BTreeSet<String>) {
+        let mut holds = false;
+        let ways = self.ways(schema).into_iter();
+        for way in ways.filter(|way| self.fits(way, value)) {
             let properties = named(way, "properties");
             let more = way
                 .get("additionalProperties")
                 .filter(|more| more.is_object());
             for (key, value) in value.as_object().into_iter().flatten() {
-                let (schema, name) = match (properties.clone().find(|(name, _)| *name == key), more)
-                {
+                let own = properties.clone().find(|(name, _)| *name == key);
+                let (schema, name) = match (own, more) {
                     (Some((_, schema)), _) => (schema, &**key),
                     (None, Some(schema)) => (schema, "*"),
                     (None, None) => continue,
                 };
-                last = false;
-                let key = key.replace('~', "~0").replace('/', "~1");
-                let at = (format!("{pointer}/{key}"), format!("{field}/{name}"));
-                self.place(schema, at, value, places);
+                holds = true;
+                self.note(schema, &format!("{field}/{name}"), value, stated);
             }
-            let Some(items) = way.get("items") else {
-                continue;
-            };
-            for (index, value) in value.as_array().into_iter().flatten().enumerate() {
-                last = false;
-                let at = (format!("{pointer}/{index}"), format!("{field}/*"));
-                self.place(items, at, value, places);
+            let items = way.get("items");
+            for (items, value) in items.into_iter().flat_map(|items| {
+                let values = value.as_array().into_iter().flatten();
+                values.map(move |value| (items, value))
+            }) {
+                holds = true;
+                self.note(items, &format!("{field}/*"), value, stated);
             }
         }
-        places.push(Place {
-            pointer,
-            field,
-            last,
-            words,
-        });
+        if !holds {
+            stated.insert(field.to_owned());
+        }
     }
 
     /// Each way a value of `schema` may be: none for what is not walked into.
@@ -176,40 +137,6 @@ impl Fields {
             })
         });
         of_kind && is_it && told_apart
-    }
-}
-
-impl Place {
-    /// What else `value`, which stands here, may be, among the files at `paths`: whoever reads the
-    /// file tells which of them it takes.
-    pub fn others<'p>(&self, value: &Value, paths: impl Iterator<Item = &'p String>) -> Vec<Value> {
-        let mut others = self.words.clone();
-        match value {
-            Value::Bool(is) => others.push(json!(!is)),
-            Value::Number(number) => match number.as_i64() {
-                Some(whole) => others.extend([json!(whole + 1), json!(whole - 1)]),
-                None => {
-                    let number = number.as_f64().expect("a number");
-                    others.extend([json!(number * 0.5 + 0.125), json!(number + 1.0)]);
-                }
-            },
-            Value::String(named) => {
-                let kind = |path: &str| {
-                    let ends = path.rsplit_once('.').map(|(_, ends)| ends.to_owned());
-                    table_of(path).map(str::to_owned).or(ends)
-                };
-                let of_its_kind = |path: &&String| {
-                    named.contains('.') && kind(path) == kind(named) && *path != named
-                };
-                let things: BTreeSet<String> = paths
-                    .map(|path| path.strip_suffix(".json").unwrap_or(path).to_owned())
-                    .collect();
-                others.extend(things.iter().filter(of_its_kind).cloned().map(Value::from));
-                others.push(json!(format!("{named} so")));
-            }
-            Value::Null | Value::Array(_) | Value::Object(_) => {}
-        }
-        others
     }
 }
 

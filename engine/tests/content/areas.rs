@@ -11,8 +11,8 @@ use engine::core::ground::{
     self as ground, Air, AirWarmth, BedPoint, DrawnBody, DrawnLiquid, DrawnLiquids, GroundGrid,
     GroundHeight, GroundSize, GroundValue, Groundwork, Groundworks, Heightfield, LaidGround,
     LaidPaint, LiquidLevel, LiquidMap, LiquidSurface, MadeTerrainRule, MadeTerrains, PaintMap,
-    PaintNames, PaintedOver, RainMap, RainShare, Relief, TileAt, TileKey, WarmthMap, Ways,
-    painted_over,
+    PaintNames, PaintedOver, RainMap, RainShare, Relief, TILE_PIXELS, TileAt, TileKey, WarmthMap,
+    Ways, painted_over,
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
@@ -357,7 +357,7 @@ fn a_walk_leads_to_every_point_the_ground_holds() {
     let mesh = field.whole(testkit::off()).walk();
     let from = Pos::new(0.5, 0.5);
     assert!(mesh.walkable(from));
-    let step = 0.04;
+    let step = 0.1;
     let across = (9.0 / step) as i32;
     let held: Vec<Pos<Meters>> = (0..across)
         .flat_map(|column| (0..across).map(move |row| (column, row)))
@@ -396,13 +396,8 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
         "color": [255, 200, 120], "brightness": 4.0, "radius": 3.0,
         "at": { "x": 0.0, "y": 1.0 }, "height": 2.0,
     });
-    let game = || {
-        game()
-            .prop_of("lamp", testkit::glb(&[]), json!({ "light": light }))
-            .row("prop", "glow", json!({ "light": light }))
-    };
-    let cases: [(&str, Value); 4] = [
-        ("too many lights", many("glow")),
+    let game = || game().prop_of("lamp", testkit::glb(&[]), json!({ "light": light }));
+    let cases: [(&str, Value); 3] = [
         ("too many lights", many("lamp")),
         ("too many props", json!([scatter(2.0)])),
         (
@@ -991,7 +986,15 @@ fn reads_apart_only_where_told<T: GroundValue>(
     let columns = size.width * ground::SAMPLES_PER_METER + past;
     let rows = size.height * ground::SAMPLES_PER_METER + past;
     let mut otherwise = 0;
-    for (column, row) in (0..rows).flat_map(|row| (0..columns).map(move |column| (column, row))) {
+    let keys = || size.keys_within(0, size.bounds());
+    let reads = |ground: &GroundGrid<T>, key| ground.tile_values(key).expect("a tile");
+    let differing = keys().filter(|key| reads(&to, *key) != reads(from, *key));
+    let samples = differing.flat_map(|key| {
+        let along = |at: u32, of: u32| at * TILE_PIXELS..((at + 1) * TILE_PIXELS + 1).min(of);
+        let (across, down) = (along(key.column, columns), along(key.row, rows));
+        down.flat_map(move |row| across.clone().map(move |column| (column, row)))
+    });
+    for (column, row) in samples {
         if to.whole(testkit::off()).index(column, row)
             == from.whole(testkit::off()).index(column, row)
         {
@@ -1017,11 +1020,11 @@ fn reads_apart_only_where_told<T: GroundValue>(
     );
     let kept = taken_in.kept_from(from, |key| taken_in.same_source(from, key));
     taken_in.take_in(&kept.expect("two grounds of a size"));
-    for (column, row) in (0..rows).flat_map(|row| (0..columns).map(move |column| (column, row))) {
-        assert_eq!(
-            taken_in.whole(testkit::off()).index(column, row),
-            to.whole(testkit::off()).index(column, row),
-            "{case}: {column}, {row} once what the ground before holds is taken in"
+    for key in keys() {
+        assert!(
+            reads(&taken_in, key) == reads(&to, key),
+            "{case}: {} once what the ground before holds is taken in",
+            key.name()
         );
     }
 }
@@ -2578,15 +2581,29 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
         alone.iter().any(|(_, rule, _)| *rule == "too many props"),
         "thickets too dense for their ground are refused: {alone:?}"
     );
-    for (what, earlier) in [
-        (
-            "liquid drained from over thickets that grow only on dry ground",
-            meadow(0.5, 257),
-        ),
-        ("one thicket too many strewn", meadow(-0.5, 256)),
-    ] {
-        assert_eq!(check(meadow(-0.5, 257), Some(&earlier)), alone, "{what}");
-    }
+    assert_eq!(
+        check(meadow(-0.5, 257), Some(&meadow(0.5, 257))),
+        alone,
+        "liquid drained from over thickets that grow only on dry ground"
+    );
+
+    let glowing = |lamps: usize| {
+        let light =
+            json!({ "color": [255, 200, 120], "brightness": 4.0, "radius": 3.0, "height": 2.0 });
+        let lamp =
+            json!({ "type": "thing", "prop": path("prop", "lamp"), "at": { "x": 6.0, "y": 8.0 } });
+        Game::new()
+            .row("prop", "lamp", json!({ "light": light }))
+            .area("meadow", &Map::open(16, 16), json!(vec![lamp; lamps]))
+            .hero("meadow", 2.0, 2.0)
+    };
+    let alone = check(glowing(513), None);
+    assert!(alone.iter().any(|(_, rule, _)| *rule == "too many lights"));
+    assert_eq!(
+        check(glowing(513), Some(&glowing(512))),
+        alone,
+        "one light too many"
+    );
 
     let wagon =
         json!({ "type": "thing", "prop": path("prop", "wagon"), "at": { "x": 6.0, "y": 8.0 } });

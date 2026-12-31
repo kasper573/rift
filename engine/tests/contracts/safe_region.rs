@@ -6,7 +6,7 @@ use engine::systems::combat::{self, AttackRequest};
 use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
 use engine::systems::npc::{self, NpcDef};
-use engine::systems::{actor, reach, skill, stat};
+use engine::systems::{actor, reach, skill};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, hunting, path, script};
 
@@ -163,18 +163,8 @@ fn border(modules: Value) -> Sim {
             actor::playing::progress,
         ))
         .add(skill::hotbar::settle_basic_attack)
-        .plan(skill::using::StepSkillUses::default())
-        .plan((
-            engine::systems::roster::ListRoster::default(),
-            engine::core::script::run::FlowRunner::default(),
-            npc::body::DriveBodies::default(),
-            movement::AdvanceWalks::default(),
-        ))
-        .plan(stat::SettleVitals::default())
-        .add(combat::defeats)
-        .plan(actor::SettleActions::default());
+        .plays_fights();
     held_ground::hold_whole(&mut sim.world);
-    engine::systems::spawn_scripts(&mut sim.world);
     sim
 }
 

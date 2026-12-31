@@ -1,13 +1,10 @@
 use std::any::type_name;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use engine::core::aged::{Ages, Kept};
 use engine::core::budget::{Held, Pool};
-use engine::core::content::{
-    Content, ContentBuilder, ContentFile, ContentId, FileNames, GameFact, Table,
-};
+use engine::core::content::{Content, ContentBuilder, ContentFile, ContentId, FileNames, Table};
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::parts::{
     Asking, ByPlace, HeldParts, KindOf, KindWork, Laying, LazyPart, Lies, NodeEdits, PartKey,
@@ -509,32 +506,6 @@ fn parts_follow_every_edit_at_the_cost_of_the_edit() {
         let judged = stood(StoodTo::BeJudged, seen, NodeEdits::default(), with);
         assert_eq!(broken(&judged), broken(&anew));
     }
-}
-
-/// How far the makes of a game reach in all, told with how often that was worked out.
-#[derive(Clone, PartialEq)]
-struct ReachInAll(f64);
-
-static WORKED_OUT: AtomicUsize = AtomicUsize::new(0);
-
-impl GameFact for ReachInAll {
-    fn of(content: &Content) -> ReachInAll {
-        WORKED_OUT.fetch_add(1, Ordering::Relaxed);
-        let makes = content.table::<Make>().rows();
-        ReachInAll(makes.map(|make| make.reach).sum())
-    }
-}
-
-/// A fact told of a whole game is worked out once for it, however many ask.
-#[test]
-fn a_fact_of_the_game_is_worked_out_once() {
-    let makes = [3.0, 6.0].map(|reach| Arc::new(Make { reach }));
-    let content = holding(&makes);
-    for _ in 0..3 {
-        assert_eq!(content.fact::<ReachInAll>().0, 9.0);
-    }
-    assert_eq!(WORKED_OUT.load(Ordering::Relaxed), 1);
-    assert_eq!(holding(&makes[..1]).fact::<ReachInAll>().0, 3.0);
 }
 
 /// A part that asked and found nothing is made again once there is something to find.

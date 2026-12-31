@@ -6,21 +6,20 @@ use std::io;
 use std::sync::{Arc, LazyLock};
 
 use engine::core::content::bundle::{Bundle, PartSpec};
-use engine::core::content::files::{SETTINGS, table_of};
+use engine::core::content::files::table_of;
 use engine::core::content::{
     self, BundlePartLists, Content, ContentFile, ContentFolder, ContentRegistry, ContentScope,
     FileHash, FileHashes, FileShape, FileVersion, FolderEntry, FolderReader, Followed, LoadError,
-    LoadPurpose, LoadStep, LoadWarnings, Loading, MadeBefore, MemoryFolder, RULES_FILE, RowCheck,
-    SETTINGS_FILE, default_file, fields_file,
+    LoadPurpose, LoadReport, LoadStep, LoadWarnings, Loading, MadeBefore, MemoryFolder, RULES_FILE,
+    RowCheck, SETTINGS_FILE, default_file, fields_file,
 };
-use engine::core::math::Rng;
 use engine::core::script::Scripts;
 use engine::core::vfx::VfxShaderDef;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::model::ActorModel;
 use engine::systems::actor::pieces::Pieces;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{self, AreaDef, TerrainDef};
+use engine::systems::area::{self, AreaDef, AreaId, TerrainDef};
 use engine::systems::class::ClassDef;
 use engine::systems::emote::EmoteRow;
 use engine::systems::liquid::LiquidDef;
@@ -28,63 +27,93 @@ use engine::systems::memory::MemoryDef;
 use engine::systems::{load_making, registry, settled_tables};
 use serde_json::{Value, json};
 use testkit::{
-    YARD, all_standing, at_once, drawn_seed, during, held_otherwise, one_of_each, path, png,
+    Game, Map, YARD, all_standing, at_once, during, held_otherwise, one_of_each, path, png,
 };
 
-/// Edits of every type are made one upon another, among edits of any other: of the values, the lines
-/// and the places in a list its files hold, and of whole things, taken out, copied or called
-/// something else. An edit the load refuses isn't made, though the content follows it until then,
-/// and some are taken back. An edit is checked first and what that read is taken as it is, as an
-/// editor does; one taken back is read again. Whether a load takes an edit, all it tells of the game
-/// with it and all it reads of its files is what one that knows nothing of the game before comes to.
-/// The first edit of each type copies one of its things, since a load numbers those after it anew.
+/// Every thing of a game that has one of each type is edited by itself: each value it states made another
+/// at once, but those a load refuses; and one of each type called something else and copied, since a load
+/// numbers those after it anew. What a load that knows the game before makes of the edit, and what
+/// whoever follows the files holds with no load at all, is what one that knows nothing of it comes to;
+/// and with the edit taken back all is as it was.
 #[test]
 fn content_that_follows_its_files_holds_what_a_load_of_them_does() {
-    let files = one_of_each().folder();
+    let files = with_a_painted_meadow().folder();
     let opened = loaded(&files, None).expect("the game loads");
     let told = opened.told(registry()).into_iter();
     let empty = told.filter(|(_, told)| told.pieces.is_empty());
     let empty: Vec<&str> = empty.map(|(name, _)| name).collect();
     assert!(empty.is_empty(), "the game holds none of {empty:?}");
-    let edits = edits_of(&files);
-    let tables = registry().shapes().tables.iter();
-    let tables: Vec<&str> = tables
-        .map(|shape| &*shape.table)
-        .chain([SETTINGS])
+    let told = at_once(edits_of(&files), |edit| {
+        let told = during(edit, || follows_and_goes_back((&opened, &files), edit));
+        (edit.kind(), told)
+    });
+    let taken = |(kind, told): &(String, Option<_>)| told.is_some().then(|| kind.clone());
+    let taken: BTreeSet<String> = told.iter().filter_map(taken).collect();
+    let kinds: BTreeSet<String> = told.iter().map(|(kind, _)| kind.clone()).collect();
+    let never: Vec<&str> = kinds.difference(&taken).map(String::as_str).collect();
+    assert_eq!(never, NEVER_TAKEN);
+    let wrong: Vec<String> = told
+        .into_iter()
+        .filter_map(|(_, told)| told)
+        .flatten()
         .collect();
-    let seeds = [KNOWN_SEED, drawn_seed()].into_iter();
-    let walks = seeds.flat_map(|seed| {
-        (0..)
-            .zip(&tables)
-            .map(move |(at, table)| (seed, at, *table))
-    });
-    let walks = at_once(walks.collect(), |&(seed, at, table)| {
-        let rng = Rng::for_world(seed, at);
-        walk((&opened, files.clone()), (table, &edits), rng)
-    });
-    let wrong: Vec<String> = walks.into_iter().flatten().collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// What no load takes: a game has one catalog of messages, no word is in two lists of memories, and a
+/// voice's recordings go by its letters.
+const NEVER_TAKEN: [&str; 5] = [
+    "copy memory_list",
+    "copy messages",
+    "copy wav",
+    "rename messages",
+    "rename wav",
+];
+
 /// An edit works out again what rests on what it changed, and nothing else: the areas, the bodies and
-/// the scripts of a game stand on as they were when an emote is called something else.
+/// the scripts of a game stand on as they were when an emote is called something else, and an area does
+/// when the ground of another is painted.
 #[test]
 fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
-    let files = one_of_each().folder();
+    let files = with_a_painted_meadow().folder();
     let before = loaded(&files, None).expect("the game loads");
+    let stands = |after: &Content, area: AreaId| {
+        let [was, is] = [&before, after].map(|content| area::shared(content, area));
+        Arc::ptr_eq(was, is)
+    };
     let now = with_the_emote_renamed(&files);
     let after = followed(&before, (&files, &now), true).content;
 
     assert_ne!(emotes(&before), emotes(&after));
     for area in before.ids::<AreaDef>() {
-        let [was, is] = [&before, &after].map(|content| area::shared(content, area));
-        assert!(Arc::ptr_eq(was, is), "{}", area.path(&before));
+        assert!(stands(&after, area), "{}", area.path(&before));
     }
     for body in before.ids::<BodyDef>() {
         let [was, is] = [&before, &after].map(|content| ActorModel::get(content, body));
         assert!(std::ptr::eq(was, is), "{}", body.path(&before));
     }
     assert_eq!(bound_again(&before, &after), Vec::<String>::new());
+
+    let [yard, meadow] = [YARD, "meadow"].map(|area| {
+        let area = before.by_path::<AreaDef>(&path("area", area));
+        area.expect("the area")
+    });
+    let mut painted = files
+        .files
+        .keys()
+        .filter(|file| is_part(&area::PAINT, file) && file.starts_with(meadow.path(&before)));
+    let tile = painted.next().cloned().expect("its paint");
+    let stroke = Edit::ListAnother(tile);
+    let (now, _) = (stroke.taken(&files, |now| load(now, None))).expect("a load takes it");
+    let after = followed(&before, (&files, &now), true).content;
+    assert!(!stands(&after, meadow));
+    assert!(stands(&after, yard));
+}
+
+fn with_a_painted_meadow() -> Game {
+    let row = "#....".repeat(8);
+    let rocky = Map::of(&[row.as_str(); 40]);
+    one_of_each().area("meadow", &rocky, json!([]))
 }
 
 /// The load that judges an edit takes the scripts as an earlier one bound them, but for those that rest
@@ -393,10 +422,13 @@ fn what_stands_as_it_did_wears_what_it_did_whatever_others_gain() {
 fn a_deletion_taken_back_leaves_the_game_as_it_was() {
     let files = one_of_each().folder();
     let opened = loaded(&files, None).expect("the game loads");
-    let edits = edits_of(&files).into_iter();
-    let deletions = edits.filter(|edit| matches!(edit, Edit::Delete(_)));
-    let wrong = at_once(deletions.collect(), |edit| {
-        let gone = edit.ways(&files).swap_remove(0);
+    let things = files.files.keys().filter_map(|file| thing_of(file));
+    let of_a_thing = |file: &&String| thing_of(file).is_some_and(|of| fields_file(&of) == **file);
+    let others = files.files.keys().filter(|file| !of_a_thing(file)).cloned();
+    let deleted: BTreeSet<String> = things.chain(others).collect();
+    let wrong = at_once(deleted.into_iter().collect(), |deleted| {
+        let mut gone = files.clone();
+        gone.files.retain(|file, _| !is_of(deleted, file));
         let without = match loaded(&gone, Some(&InHand::opened(&opened))) {
             Ok(load) if load.stands_in() => load,
             _ => followed(&opened, (&files, &gone), false).content,
@@ -407,7 +439,7 @@ fn a_deletion_taken_back_leaves_the_game_as_it_was() {
         let told = held_otherwise(&opened, &back.content)
             .into_iter()
             .chain(left);
-        told.map(|what| format!("{edit:?}: {what}"))
+        told.map(|what| format!("{deleted}: {what}"))
             .collect::<Vec<_>>()
     });
     let wrong: Vec<String> = wrong.into_iter().flatten().collect();
@@ -469,99 +501,53 @@ fn what_the_files_say_of_a_thing_holds_whatever_the_game_was_before() {
     assert_eq!(said(&content), anew, "followed");
 }
 
-/// How many edits of each type a load takes.
-const EDITS: usize = 3;
-
-/// The seed of the walks every run goes, beside those no run went before.
-pub const KNOWN_SEED: u64 = 3_613_176_537_125_108_194;
-
-/// What `opened`, the game of `files`, holds otherwise than as loaded after edits of the type
-/// `table`, and of any, picked from `edits`.
-fn walk(
-    (opened, mut files): (&Content, MemoryFolder),
-    (table, edits): (&str, &[Edit]),
-    mut rng: Rng,
-) -> Vec<String> {
+/// What the game `opened`, of `files`, comes to hold otherwise than a load that knows nothing of it does,
+/// with `edit` made and taken back.
+fn follows_and_goes_back(
+    (opened, files): (&Content, &MemoryFolder),
+    edit: &Edit,
+) -> Option<Vec<String>> {
+    let in_hand = InHand::opened(opened);
+    let (now, judged) = edit.taken(files, |now| load(now, Some(&in_hand)))?;
+    let anew = loaded(&now, None);
     let mut wrong = Vec::new();
-    let mut in_hand = InHand::opened(opened);
-    let of_it = edits
-        .iter()
-        .filter(|edit| edit.table().as_deref() == Some(table));
-    let mut of_it: Vec<&Edit> = of_it.collect();
-    let first = of_it.iter().position(|edit| matches!(edit, Edit::Copy(_)));
-    let mut first = first.map(|copy| of_it.swap_remove(copy));
-    let mut taken = 0;
-    while taken < EDITS && (first.is_some() || !of_it.is_empty()) {
-        let (edit, any) = match first.take() {
-            Some(copy) => (copy, false),
-            None if rng.rand_range(0..2) == 0 => (rng.choose(edits).expect("edits"), true),
-            None => {
-                let at = rng.rand_range(0..of_it.len() as u32) as usize;
-                (of_it.swap_remove(at), false)
-            }
-        };
-        let ways = edit.ways(&files).into_iter();
-        let made = ways.map(|way| {
-            let load = during(edit, || judged(&way, &in_hand, edit, &mut wrong));
-            (load, way)
-        });
-        let mut made: Vec<_> = made.collect();
-        let Some(taken_at) = made.iter().position(|(load, _)| load.is_ok()) else {
-            if let Some((_, refused)) = made.last() {
-                during(edit, || {
-                    let followed = followed(&in_hand.held, (&files, refused), false);
-                    followed.content.told(registry());
-                });
-            }
-            continue;
-        };
-        let (Ok(load), now) = made.swap_remove(taken_at) else {
-            continue;
-        };
-        taken += usize::from(!any);
-        in_hand = follow((in_hand, &files), (load, &now), (edit, false), &mut wrong);
-        if rng.rand_range(0..4) == 0 {
-            let load = during(edit, || judged(&files, &in_hand, edit, &mut wrong));
-            let load = load.expect("it loaded before");
-            in_hand = follow((in_hand, &now), (load, &files), (edit, true), &mut wrong);
-        } else {
-            files = now;
-        }
+    let [told_here, told_anew] = [&Ok(judged.clone()), &anew].map(told);
+    if told_here != told_anew {
+        wrong.push(format!("{told_here:#?}, and opened anew {told_anew:#?}"));
     }
-    assert!(taken > 0, "a load takes no edit of the type {table}");
-    wrong
-}
-
-/// The game `in_hand`, made of the files `was`, brought to `files` as an editor does, `load` being what
-/// a load makes of those: notes in `wrong` what it holds otherwise, and goes on from the load then.
-fn follow(
-    (in_hand, was): (InHand, &MemoryFolder),
-    (load, files): (Content, &MemoryFolder),
-    (edit, taken_back): (&Edit, bool),
-    wrong: &mut Vec<String>,
-) -> InHand {
-    let edit = format!("{edit:?}{}", if taken_back { " taken back" } else { "" });
-    let followed = during(&edit, || followed(&in_hand.held, (was, files), taken_back));
+    let Ok(anew) = anew else {
+        return Some(wrong);
+    };
+    let differs = held_otherwise(&anew, judged.as_files_hold()).into_iter();
+    let differs = differs.chain(stale(&judged));
+    wrong.extend(differs.map(|what| format!("judged: {what}")));
+    let following = followed(opened, (files, &now), false);
     // What stands in for a thing that lacks a value, and whether it still lacks it, can rest on what a
     // load alone holds the game to: whoever follows the files takes it from the load.
-    if load.stands_in() || followed.content.stands_in() {
-        return in_hand.with(&load, &load);
-    }
-    let left = followed
-        .left
-        .iter()
-        .map(|thing| format!("{edit}: {thing} stands as it did"));
-    let differs = during(&edit, || held_otherwise(&load, &followed.content));
-    let differs: Vec<String> = left
-        .chain(differs.iter().map(|what| format!("{edit}: {what}")))
-        .collect();
-    let held = if differs.is_empty() {
-        &followed.content
+    let holds = if judged.stands_in() || following.content.stands_in() {
+        judged
     } else {
-        &load
+        let left = following.left.iter();
+        wrong.extend(left.map(|thing| format!("{thing} stands as it did")));
+        wrong.extend(held_otherwise(&anew, &following.content));
+        wrong.extend(stale(&following.content));
+        following.content
     };
-    wrong.extend(differs);
-    in_hand.with(&load, held)
+    let back = followed(&holds, (&now, files), true);
+    let left = (back.left.iter()).map(|thing| format!("{thing} stands as it did"));
+    let differs = left.chain(held_otherwise(opened, &back.content));
+    wrong.extend(differs.map(|what| format!("taken back: {what}")));
+    let wrong = wrong.iter().map(|what| format!("{edit:?}: {what}"));
+    Some(wrong.collect())
+}
+
+/// What of the areas of `content` would stand otherwise had all of them been made just now.
+fn stale(content: &Content) -> Vec<String> {
+    let areas = content.ids::<AreaDef>();
+    let stale = areas.flat_map(|area| area::stale(content, area, testkit::off()));
+    stale
+        .map(|kind| format!("{kind} stands as it did"))
+        .collect()
 }
 
 /// `content`, made of the files `was`, brought to `files` with what checking those that differ read
@@ -622,20 +608,6 @@ impl InHand {
             ids: Some(ContentScope::of(held).paths_only()),
         }
     }
-
-    fn with(self, loaded: &Content, held: &Content) -> InHand {
-        let lacks_nothing = loaded.gaps().is_empty() && loaded.flaws().is_empty();
-        InHand {
-            whole: if lacks_nothing {
-                loaded.clone()
-            } else {
-                self.whole
-            },
-            loaded: loaded.clone(),
-            held: held.clone(),
-            ids: self.ids,
-        }
-    }
 }
 
 /// The files of a game, those vouched for that are as they were when it was last whole.
@@ -672,33 +644,6 @@ impl ContentFolder for VouchedFolder {
     }
 }
 
-/// The game `files` hold as a load has it for whoever has it `in_hand` as it was before `edit`: notes in
-/// `wrong` what one that knows nothing of it answers, tells or reads otherwise.
-fn judged(
-    files: &MemoryFolder,
-    in_hand: &InHand,
-    edit: &Edit,
-    wrong: &mut Vec<String>,
-) -> Result<Content, String> {
-    let load = loaded(files, Some(in_hand));
-    let anew = loaded(files, None);
-    let [told_here, told_anew] = [&load, &anew].map(told);
-    if told_here != told_anew {
-        wrong.push(format!(
-            "{edit:?}: {told_here:#?}, and opened anew {told_anew:#?}"
-        ));
-    }
-    if let (Ok(load), Ok(anew)) = (&load, &anew) {
-        let differs = held_otherwise(anew, load.as_files_hold());
-        wrong.extend(
-            differs
-                .iter()
-                .map(|what| format!("{edit:?} judged: {what}")),
-        );
-    }
-    load
-}
-
 /// All that `load` tells of a game: why it refuses it, or what the game lacks, has wrong and is
 /// warned of.
 fn told(load: &Result<Content, String>) -> Result<[Vec<String>; 3], String> {
@@ -713,6 +658,10 @@ fn told(load: &Result<Content, String>) -> Result<[Vec<String>; 3], String> {
 
 /// The game `files` hold as a load has it for whoever has it `in_hand` as it was, or knows nothing of it.
 pub fn loaded(files: &MemoryFolder, in_hand: Option<&InHand>) -> Result<Content, String> {
+    load(files, in_hand).map_err(|report| report.to_string())
+}
+
+fn load(files: &MemoryFolder, in_hand: Option<&InHand>) -> Result<Content, LoadReport> {
     let files = files.clone();
     let folder: Arc<dyn ContentFolder> = match in_hand {
         Some(InHand { whole, .. }) => Arc::new(VouchedFolder {
@@ -729,25 +678,11 @@ pub fn loaded(files: &MemoryFolder, in_hand: Option<&InHand>) -> Result<Content,
     load_to(LoadPurpose::Check, folder, before)
 }
 
-/// The game `files` hold as an editor opens it, held to no rule that takes long, and as it is first judged
-/// then.
-pub fn opened_and_judged(files: &MemoryFolder) -> Result<[Content; 2], String> {
-    let folder = Arc::new(files.clone());
-    let opened = load_to(LoadPurpose::Play, folder.clone(), MadeBefore::default())?;
-    let before = MadeBefore {
-        loaded: Some(opened.clone()),
-        held: Some(opened.clone()),
-        ids: Some(ContentScope::of(&opened).paths_only()),
-    };
-    let judged = load_to(LoadPurpose::Check, folder, before)?;
-    Ok([opened, judged])
-}
-
 fn load_to(
     purpose: LoadPurpose,
     folder: Arc<dyn ContentFolder>,
     before: MadeBefore,
-) -> Result<Content, String> {
+) -> Result<Content, LoadReport> {
     load_making(
         folder,
         "it did not load",
@@ -756,20 +691,16 @@ fn load_to(
         |_| None,
         testkit::off(),
     )
-    .map_err(|report| report.to_string())
 }
 
 #[derive(Clone, Debug)]
-pub enum Edit {
-    /// The value at a place of a file, made another.
-    Change(String, String),
-    TakeOut(String, String),
-    /// An entry of a list, put first.
-    PutFirst(String, String),
-    /// A thing or a file of media, with its files, or one file of a thing.
-    Delete(String),
-    Copy(String),
-    Rename(String),
+enum Edit {
+    /// Every value a file states, made another.
+    Values(String),
+    /// The first of some things of one type that a load takes a copy of.
+    Copy(Vec<String>),
+    /// The first of some things of one type that a load takes called something else.
+    Rename(Vec<String>),
     /// A picture, made another.
     Repaint(String),
     /// A tile of an area's ground, values far apart on it made others it holds, as a stroke lays them.
@@ -779,18 +710,12 @@ pub enum Edit {
     ListAnother(String),
 }
 
-pub fn edits_of(folder: &MemoryFolder) -> Vec<Edit> {
+fn edits_of(folder: &MemoryFolder) -> Vec<Edit> {
     let mut edits = Vec::new();
-    let mut things = BTreeSet::new();
+    let mut of_type: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (file, bytes) in &folder.files {
-        if let Ok(fields) = serde_json::from_slice::<Value>(bytes) {
-            places(&fields, String::new(), &mut |pointer, listed| {
-                edits.push(Edit::Change(file.clone(), pointer.to_owned()));
-                edits.push(Edit::TakeOut(file.clone(), pointer.to_owned()));
-                if listed {
-                    edits.push(Edit::PutFirst(file.clone(), pointer.to_owned()));
-                }
-            });
+        if serde_json::from_slice::<Value>(bytes).is_ok() {
+            edits.push(Edit::Values(file.clone()));
         }
         if file.ends_with(".png") && table_of(file).is_none() {
             edits.push(Edit::Repaint(file.clone()));
@@ -801,25 +726,24 @@ pub fn edits_of(folder: &MemoryFolder) -> Vec<Edit> {
         if listed_by(file).is_some() {
             edits.push(Edit::ListAnother(file.clone()));
         }
-        let thing = thing_of(file);
-        if thing
-            .as_ref()
-            .is_none_or(|thing| thing != file && fields_file(thing) != *file)
+        if let Some(thing) = thing_of(file)
+            && let Some(table) = table_of(&thing)
         {
-            edits.push(Edit::Delete(file.clone()));
+            let things = of_type.entry(table.to_owned()).or_default();
+            if !things.contains(&thing) {
+                things.push(thing);
+            }
         }
-        things.extend(thing);
     }
-    for thing in things {
-        edits.push(Edit::Delete(thing.clone()));
-        edits.push(Edit::Copy(thing.clone()));
-        edits.push(Edit::Rename(thing));
+    for things in of_type.into_values() {
+        edits.push(Edit::Copy(things.clone()));
+        edits.push(Edit::Rename(things));
     }
     edits
 }
 
 /// Whether `file` is the part `part` of an area's bundle.
-pub fn is_part(part: &PartSpec, file: &str) -> bool {
+fn is_part(part: &PartSpec, file: &str) -> bool {
     let within = file.split_once(&format!(".{}/", AreaDef::TABLE));
     within.is_some_and(|(_, file)| part.matches(file))
 }
@@ -838,20 +762,19 @@ fn thing_of(file: &str) -> Option<String> {
     (!is_none).then(|| if whole { file } else { thing }.to_owned())
 }
 
-/// Calls `each` with every place in `value` and whether it is an entry of a list after its first.
-fn places(value: &Value, at: String, each: &mut impl FnMut(&str, bool)) {
+fn places(value: &Value, at: String, each: &mut impl FnMut(&str)) {
     match value {
         Value::Object(fields) => {
             for (key, value) in fields {
                 let at = format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
-                each(&at, false);
+                each(&at);
                 places(value, at, each);
             }
         }
         Value::Array(items) => {
             for (index, value) in items.iter().enumerate() {
                 let at = format!("{at}/{index}");
-                each(&at, index > 0);
+                each(&at);
                 places(value, at, each);
             }
         }
@@ -863,121 +786,150 @@ fn places(value: &Value, at: String, each: &mut impl FnMut(&str, bool)) {
 type Files = BTreeMap<String, Arc<[u8]>>;
 
 impl Edit {
-    /// The type the edit is of, where it is of one.
-    pub fn table(&self) -> Option<String> {
-        match self {
-            Edit::Change(file, pointer)
-            | Edit::TakeOut(file, pointer)
-            | Edit::PutFirst(file, pointer) => {
-                let list = pointer.split('/').nth(1).unwrap_or_default();
-                let listed = registry()
-                    .shape_of(list)
-                    .is_some_and(|shape| shape.is_row());
-                if listed {
-                    return Some(list.to_owned());
-                }
-                table_of(&thing_of(file).unwrap_or(file.clone())).map(str::to_owned)
-            }
-            Edit::Delete(thing) | Edit::Copy(thing) | Edit::Rename(thing) => {
-                table_of(&thing_of(thing).unwrap_or(thing.clone())).map(str::to_owned)
-            }
-            Edit::Repaint(_) => None,
-            Edit::Stroke(_) | Edit::ListAnother(_) => Some(AreaDef::TABLE.to_owned()),
-        }
+    /// What sort of edit it is, and of which type of thing.
+    fn kind(&self) -> String {
+        let (does, to) = match self {
+            Edit::Values(file) => ("values", file),
+            Edit::Copy(things) => ("copy", &things[0]),
+            Edit::Rename(things) => ("rename", &things[0]),
+            Edit::Repaint(file) => ("repaint", file),
+            Edit::Stroke(file) => ("stroke", file),
+            Edit::ListAnother(file) => ("list another", file),
+        };
+        format!("{does} {}", table_of(to).unwrap_or(to))
     }
 
-    /// The files after the edit, in each way it may be made of `folder` as it stands: none where
-    /// what it is of is gone.
-    pub fn ways(&self, folder: &MemoryFolder) -> Vec<MemoryFolder> {
-        let made = |edit: &dyn Fn(&mut Files)| {
+    /// `folder` with as much of the edit made as `load` takes, and what it makes of that: nothing where it
+    /// takes none of it.
+    fn taken(
+        &self,
+        folder: &MemoryFolder,
+        load: impl Fn(&MemoryFolder) -> Result<Content, LoadReport>,
+    ) -> Option<(MemoryFolder, Content)> {
+        let with = |edited: Files| {
             let mut now = folder.clone();
-            edit(&mut now.files);
+            now.files.extend(edited);
             now
         };
-        let rewritten = |file: &str, change: &dyn Fn(&mut Value) -> Option<()>| {
-            let mut fields = serde_json::from_slice(folder.files.get(file)?).ok()?;
-            change(&mut fields)?;
-            let bytes = serde_json::to_vec_pretty(&fields).expect("json");
-            Some(made(&|files| {
-                files.insert(file.to_owned(), bytes.clone().into());
-            }))
-        };
-        match self {
-            Edit::Change(file, pointer) => {
-                let fields = folder
-                    .files
-                    .get(file)
-                    .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
-                let was = fields.as_ref().and_then(|fields| fields.pointer(pointer));
-                let others = was.map_or_else(Vec::new, |was| others(was, folder));
-                let others = others.iter().filter_map(|to| {
-                    rewritten(file, &|fields| {
-                        *fields.pointer_mut(pointer)? = to.clone();
-                        Some(())
+        let now = match self {
+            Edit::Values(file) => return values_taken(folder, file, load),
+            Edit::Copy(things) => {
+                return first_taken(things, load, |thing| {
+                    moved(folder, thing, |files, file, copy| {
+                        let bytes = files[file].clone();
+                        files.insert(copy, bytes);
                     })
                 });
-                others.collect()
             }
-            Edit::TakeOut(file, pointer) => {
-                Vec::from_iter(rewritten(file, &|fields| taken(fields, pointer).map(drop)))
+            Edit::Rename(things) => {
+                return first_taken(things, load, |thing| renamed(folder, thing));
             }
-            Edit::PutFirst(file, pointer) => Vec::from_iter(rewritten(file, &|fields| {
-                let entry = taken(fields, pointer)?;
-                let (list, _) = pointer.rsplit_once('/')?;
-                fields.pointer_mut(list)?.as_array_mut()?.insert(0, entry);
-                Some(())
-            })),
-            Edit::Delete(thing) => {
-                let gone = made(&|files| files.retain(|file, _| !is_of(thing, file)));
-                Vec::from_iter((gone.files.len() < folder.files.len()).then_some(gone))
-            }
-            Edit::Copy(thing) => Vec::from_iter(self::moved(folder, thing, |files, file, copy| {
-                let bytes = files[file].clone();
-                files.insert(copy, bytes);
-            })),
-            Edit::Rename(thing) => {
-                let renamed = self::moved(folder, thing, |files, file, renamed| {
-                    let bytes = files.remove(file).expect("a file of it");
-                    files.insert(renamed, bytes);
-                });
-                let renamed = renamed.map(|mut folder| {
-                    for bytes in folder.files.values_mut() {
-                        if let Ok(text) = std::str::from_utf8(bytes)
-                            && text.contains(&**thing)
-                        {
-                            *bytes = text
-                                .replace(&**thing, &renamed_to(thing))
-                                .into_bytes()
-                                .into();
-                        }
-                    }
-                    folder
-                });
-                Vec::from_iter(renamed)
-            }
-            Edit::Repaint(file) => {
-                let is_there = folder.files.contains_key(file);
-                Vec::from_iter(is_there.then(|| {
-                    made(&|files| {
-                        files.insert(file.clone(), png(4, 2).into());
-                    })
-                }))
-            }
+            Edit::Repaint(file) => Some(with([(file.clone(), png(4, 2).into())].into())),
             Edit::Stroke(file) => {
-                let tile = folder.files.get(file);
-                let stroked = tile.and_then(|tile| stroked(tile, None));
-                Vec::from_iter(stroked.map(|tile| {
-                    made(&|files| {
-                        files.insert(file.clone(), tile.clone().into());
-                    })
-                }))
+                let tile = stroked(&folder.files[file], None);
+                tile.map(|tile| with([(file.clone(), tile.into())].into()))
             }
             Edit::ListAnother(file) => {
-                let edited = another_listed(folder, file);
-                Vec::from_iter(edited.map(|edited| made(&|files| files.extend(edited.clone()))))
+                another_listed(folder, file).map(|edited| with(edited.into()))
+            }
+        }?;
+        let loaded = load(&now).ok()?;
+        Some((now, loaded))
+    }
+}
+
+fn first_taken(
+    things: &[String],
+    load: impl Fn(&MemoryFolder) -> Result<Content, LoadReport>,
+    edited: impl Fn(&str) -> Option<MemoryFolder>,
+) -> Option<(MemoryFolder, Content)> {
+    things.iter().find_map(|thing| {
+        let now = edited(thing)?;
+        let loaded = load(&now).ok()?;
+        Some((now, loaded))
+    })
+}
+
+/// `folder` with every value `file` states made the first of what else it may be that `load` takes, or left
+/// as it is where that is none, and what it makes of that.
+fn values_taken(
+    folder: &MemoryFolder,
+    file: &str,
+    load: impl Fn(&MemoryFolder) -> Result<Content, LoadReport>,
+) -> Option<(MemoryFolder, Content)> {
+    let fields: Value = serde_json::from_slice(&folder.files[file]).ok()?;
+    let mut to_try: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    places(&fields, String::new(), &mut |pointer| {
+        let value = fields.pointer(pointer).expect("a value");
+        let mut others = others(value, folder);
+        others.reverse();
+        if !others.is_empty() {
+            to_try.insert(pointer.to_owned(), others);
+        }
+    });
+    let with = |made: &[(&String, &Vec<Value>)]| {
+        let mut edited = fields.clone();
+        for (pointer, others) in made {
+            *edited.pointer_mut(pointer)? = others.last()?.clone();
+        }
+        let mut now = folder.clone();
+        let bytes = edited.to_string().into_bytes();
+        now.files.insert(file.to_owned(), bytes.into());
+        Some(now)
+    };
+    while !to_try.is_empty() {
+        let now = with(&Vec::from_iter(&to_try))?;
+        let refused = match load(&now) {
+            Ok(loaded) => return Some((now, loaded)),
+            Err(refused) => refused,
+        };
+        let refused: Vec<String> = (refused.errors.iter())
+            .filter(|error| error.file == file)
+            .map(|error| error.at.pointer().to_owned())
+            .collect();
+        let is_refused = |pointer: &str| {
+            let within = |a: &str, b: &str| {
+                a == b || a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'))
+            };
+            refused
+                .iter()
+                .any(|at| within(at, pointer) || within(pointer, at))
+        };
+        let mut told = false;
+        for (_, others) in to_try.iter_mut().filter(|(at, _)| is_refused(at)) {
+            others.pop();
+            told = true;
+        }
+        // What another file is refused for tells of none of them, so each is tried by itself.
+        if !told {
+            for (pointer, others) in &mut to_try {
+                if load(&with(&[(pointer, others)])?).is_err() {
+                    others.pop();
+                    told = true;
+                }
             }
         }
+        if !told {
+            to_try.pop_last();
+        }
+        to_try.retain(|_, others| !others.is_empty());
     }
+    None
+}
+
+fn renamed(folder: &MemoryFolder, thing: &str) -> Option<MemoryFolder> {
+    let mut now = moved(folder, thing, |files, file, renamed| {
+        let bytes = files.remove(file).expect("a file of it");
+        files.insert(renamed, bytes);
+    })?;
+    for bytes in now.files.values_mut() {
+        if let Ok(text) = std::str::from_utf8(bytes)
+            && text.contains(thing)
+        {
+            *bytes = text.replace(thing, &renamed_to(thing)).into_bytes().into();
+        }
+    }
+    Some(now)
 }
 
 /// The list the numbers in `file`, a tile of an area's ground, are of, and the type of what it lists.
@@ -1081,7 +1033,7 @@ fn moved(
 }
 
 /// `thing` by its path without what tells its type.
-pub fn stem(thing: &str) -> &str {
+fn stem(thing: &str) -> &str {
     let folder = thing.rfind('/').map_or(0, |at| at + 1);
     let name = thing[folder..]
         .find('.')
@@ -1095,24 +1047,11 @@ fn renamed_to(thing: &str) -> String {
 }
 
 /// Whether `file` is of `thing`: the thing's own, or one in its folder or beside its media.
-pub fn is_of(thing: &str, file: &str) -> bool {
+fn is_of(thing: &str, file: &str) -> bool {
     let rest = file.strip_prefix(thing);
     rest.is_some_and(|rest| {
         rest.is_empty() || (rest.starts_with(['/', '.']) && table_of(thing).is_some())
     })
-}
-
-/// The value at `pointer`, taken out of `fields`.
-fn taken(fields: &mut Value, pointer: &str) -> Option<Value> {
-    let (holder, key) = pointer.rsplit_once('/')?;
-    match fields.pointer_mut(holder)? {
-        Value::Object(fields) => fields.remove(&key.replace("~1", "/").replace("~0", "~")),
-        Value::Array(items) => {
-            let index = key.parse().ok().filter(|index| *index < items.len())?;
-            Some(items.remove(index))
-        }
-        _ => None,
-    }
 }
 
 /// What else `was` may be: a load tells which of them it takes.

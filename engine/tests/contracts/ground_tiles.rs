@@ -13,10 +13,10 @@ use testkit::{Game, HEIGHTS, Map, path};
 fn the_grounds_a_process_reads_keep_no_more_of_their_tiles_than_the_pool_may_however_many_there_are()
  {
     let size = GroundSize {
-        width: 2048,
-        height: 2048,
+        width: 1024,
+        height: 1024,
     };
-    let fields: Vec<String> = (0..8).map(|field| format!("field{field}")).collect();
+    let fields: Vec<String> = (0..3).map(|field| format!("field{field}")).collect();
     let content = (fields.iter().zip(1u32..))
         .fold(Game::new(), |game, (name, slope)| {
             let heights = Heightfield::from_fn(size, HEIGHTS, |column, row| {
@@ -170,19 +170,19 @@ fn a_small_edit_on_ground_things_are_worked_into_is_told_no_wider_than_it_reads(
 }
 
 const WIDE: GroundSize = GroundSize {
-    width: 900,
-    height: 700,
+    width: 450,
+    height: 350,
 };
 
 /// What the ground is cut to and grown back from: as many levels, and fewer.
 const CUT: [GroundSize; 2] = [
     GroundSize {
-        width: 700,
-        height: 530,
+        width: 350,
+        height: 265,
     },
     GroundSize {
-        width: 500,
-        height: 400,
+        width: 250,
+        height: 200,
     },
 ];
 

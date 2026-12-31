@@ -591,12 +591,15 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
     let mut told = Vec::new();
     for (place, at) in of_one.into_iter().chain(of_two) {
         assert_eq!(refused(place, &seasoned), [], "{place}, asked of one");
-        for (no_condition, is) in [
+        let every = [
             (json!({ "type": "level" }), "an integer"),
             (json!(5), "an integer"),
             (json!(0.5), "a float"),
             (json!("night"), "a text"),
-        ] {
+        ];
+        // What a condition is not is judged alike wherever one is stated.
+        let tried = if place == "an item" { every.len() } else { 1 };
+        for (no_condition, is) in every.into_iter().take(tried) {
             let expected = format!("a boolean, not {is}");
             let found = refused(place, &no_condition);
             if found != [("wrong type", at.to_owned(), expected)] {

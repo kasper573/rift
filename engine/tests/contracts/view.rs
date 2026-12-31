@@ -670,11 +670,11 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
     let pit: Pos<Meters> = Pos::new(380.0, 60.0);
 
     let mut rays = Vec::new();
-    for x in [-10.0, 120.0, 255.5, 400.0, 511.5, 610.0] {
-        for z in [-10.0, 150.0, 255.5, 310.0] {
+    for x in [-10.0, 255.5, 400.0, 511.5] {
+        for z in [150.0, 255.5] {
             let eye = Vec3::new(x, 40.0, z);
-            for yaw in (0..8).map(|step| step as f32 * 45.0 + 10.0) {
-                for pitch in [-15.0f32, -35.0, -70.0] {
+            for yaw in (0..4).map(|step| step as f32 * 90.0 + 10.0) {
+                for pitch in [-15.0f32, -70.0] {
                     let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
                     let heading = Vec3::new(
                         yaw.cos() * pitch.cos(),

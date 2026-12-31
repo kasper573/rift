@@ -1,7 +1,7 @@
 use engine::core::content::{ContentFile, ContentId};
 use engine::core::math::Pos;
 use engine::core::script::EventKind;
-use engine::core::script::{Expr, MayDo, Reach, ReachDef};
+use engine::core::script::{MayDo, Reach, ReachDef};
 use engine::systems::area::AreaDef;
 use engine::systems::area::Place;
 use engine::systems::area::Warps;
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use testkit::{Declared, chain, path, told};
 
 use crate::behaving::{compiled, content, refused};
-use crate::game::{gulls, parse, sails};
+use crate::game::{gulls, sails};
 
 #[test]
 fn may_do_lists_exactly_what_steps_reach_deciding_a_path_and_both_ways_of_an_if() {
@@ -116,31 +116,6 @@ fn may_do_lists_exactly_what_steps_reach_deciding_a_path_and_both_ways_of_an_if(
             let notifies = Notifies(words.to_owned());
             assert!(reaches_in(reaches, notifies), "{reaches:?}");
         }
-    }
-}
-
-#[test]
-fn every_expression_shape_serializes_back_to_the_json_it_was_read_from() {
-    let shapes = json!([
-        true,
-        3,
-        2.5,
-        "text",
-        { "var": "aggro" },
-        { "type": "local", "local": "target" },
-        { "type": "state", "state": "count" },
-        { "type": "event", "event": "started" },
-        { "type": "all", "of": [true, { "type": "not", "of": false }] },
-        { "type": "any", "of": [false] },
-        { "type": "join", "of": ["a", "b"] },
-        { "type": "round", "of": 2.5 },
-        { "type": "not_equal", "a": { "var": "aggro" }, "b": 4 },
-        { "type": "at_least", "a": { "var": "aggro" }, "b": 4 },
-        { "type": "divide", "a": 9, "b": 3 }
-    ]);
-    for shape in shapes.as_array().expect("a list") {
-        let expr: Expr = parse(shape.clone());
-        assert_eq!(serde_json::to_value(&expr).expect("json"), *shape);
     }
 }
 

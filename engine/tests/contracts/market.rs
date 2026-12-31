@@ -428,9 +428,9 @@ impl Host {
         for _ in 0..5000 {
             self.server.step();
             let character = self.server.village.player(client);
-            let inbox = self.server.village.world.get::<InboxView>(character);
-            if let Some(inbox) = inbox.filter(|inbox| inbox.whole) {
-                return inbox.clone();
+            let inbox = self.server.village.inbox(character);
+            if inbox.whole {
+                return inbox;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }

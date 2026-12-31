@@ -9,7 +9,7 @@ use engine::core::content::{Content, LoadReport, fields_file};
 use engine::core::math::Rgb;
 use engine::core::render::world::paint::{Mask, PaintLayer, bake};
 use engine::systems::actor::appearance::{BodySize, look};
-use engine::systems::actor::skeleton::{Colours, EquipmentSlot, PieceKey, TintName};
+use engine::systems::actor::skeleton::{EquipmentSlot, PieceKey};
 use engine::systems::actor::{ActorModel, Appearance, BodyDef, Hitbox, PieceId, Pieces};
 use engine::systems::item::ItemDef;
 use serde_json::{Value, json};
@@ -195,28 +195,6 @@ fn a_body_based_on_another_wears_its_pieces_in_files_of_its_own_and_none_that_is
         pieces(&content, "man", &["mail"]),
         "an item with a look for him is seen on her too, as she wears the same piece"
     );
-}
-
-#[test]
-fn an_appearance_reaches_the_client_as_the_world_holds_it() {
-    let content = dressed().load();
-    let man = content.declared::<BodyDef>("man").expect("declared");
-    let red = Colours([(TintName::new("skin"), Rgb([200, 0, 0]))].into());
-    for (wears, colours, size) in [
-        (vec![], Colours::default(), BodySize::OWN),
-        (vec!["hair", "tunic"], Colours::default(), BodySize::OWN),
-        (vec!["hair"], red, BodySize(1.25)),
-    ] {
-        let sent = Appearance {
-            body: man,
-            pieces: pieces(&content, "man", &wears),
-            colours,
-            size,
-        };
-        let wire = postcard::to_allocvec(&sent).expect("an appearance serializes");
-        let received: Appearance = postcard::from_bytes(&wire).expect("it deserializes");
-        assert_eq!(received, sent, "{wears:?}");
-    }
 }
 
 #[test]

@@ -58,6 +58,7 @@ fn calling_the_gambler_a_cheat_sends_guards_after_you_alone() {
     let player = sim.join(1);
     sim.equip(player, "sword");
     let bystander = sim.join(2);
+    sim.equip(bystander, "sword");
     sim.give(player, "gold", 400);
 
     lose_at_dice(&mut sim, 1);
@@ -71,6 +72,10 @@ fn calling_the_gambler_a_cheat_sends_guards_after_you_alone() {
     }
     assert!(sim.remembers(player, "grudge"));
 
+    let guard = guards[0];
+    let unharmed = stat::effective(&sim.world, guard, StatKind::Health);
+    let conn = sim.conn(2);
+    sim.send(conn, AttackRequest { target: guard });
     let full = stat::effective(&sim.world, player, StatKind::Health);
     let calm = stat::effective(&sim.world, bystander, StatKind::Health);
     assert!(sim.run_until(15.0, |world| stat::effective(
@@ -82,6 +87,18 @@ fn calling_the_gambler_a_cheat_sends_guards_after_you_alone() {
         stat::effective(&sim.world, bystander, StatKind::Health),
         calm
     );
+    sim.run(4.0);
+    assert_eq!(
+        stat::effective(&sim.world, guard, StatKind::Health),
+        unharmed
+    );
+    let conn = sim.conn(1);
+    sim.send(conn, AttackRequest { target: guard });
+    assert!(sim.run_until(10.0, |world| stat::effective(
+        world,
+        guard,
+        StatKind::Health
+    ) < unharmed));
 
     assert_eq!(
         {
@@ -198,7 +215,11 @@ fn a_townsperson_turned_hostile_can_be_fought_until_they_return_friendly() {
     let player = sim.join(1);
     sim.equip(player, "sword");
     let baker = sim.npc("baker");
-    assert!(!combat::attackable(&sim.world, player, baker));
+    let full = stat::effective(&sim.world, baker, StatKind::Health);
+    let conn = sim.conn(1);
+    sim.send(conn, AttackRequest { target: baker });
+    sim.run(4.0);
+    assert_eq!(stat::effective(&sim.world, baker, StatKind::Health), full);
 
     sim.talk(1, "baker");
     sim.pick(1, "Your bread is stale.");

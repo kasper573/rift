@@ -1,10 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 
-use bevy::camera::primitives::{Aabb, CUBE_MAP_FACES, CubemapFrusta, Frustum, Sphere};
+use bevy::camera::primitives::{Aabb, CUBE_MAP_FACES, CubemapFrusta, Frustum};
 use bevy::camera::{CameraProjection, OrthographicProjection, PerspectiveProjection};
 use bevy::light::update_point_light_frusta;
-use bevy::math::Affine3A;
 use bevy::math::proj::perspective_infinite_reverse;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -15,17 +14,17 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::view::{ExtractedView, RetainedViewEntity};
 use bevy::shape::{HalfSpace, ViewFrustum};
 use engine::core::ground::GroundSize;
-use engine::core::math::{Pos, Rng};
+use engine::core::math::Pos;
 use engine::core::render::camera::Lens;
 use engine::core::render::world::gpu::arena::{
     ChunkPlaced, ColorVariety, GpuChunk, Housed, InstanceArena, InstanceChange, InstanceRecord,
     LevelRange, ModelKey, ModelSize, PartMaterial, PartRanges, PlacedModel, PropInChunk,
 };
-use engine::core::render::world::gpu::clearing::{self, BodySpan};
+use engine::core::render::world::gpu::clearing::BodySpan;
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
-    IMPOSTOR_PIXELS, ListedInstance, ShadowLight, ViewCull, anchors_buffer, lit_frustum,
-    seen_chunks,
+    IMPOSTOR_PIXELS, ListedInstance, SeenChunks, ShadowLight, ViewCull, anchors_buffer,
+    lit_frustum, seen_chunks,
 };
 use engine::core::render::world::gpu::impostor::{AtlasKey, ImpostorKeys, atlas_key};
 use engine::core::render::world::gpu::kept::KeptBuffer;
@@ -38,135 +37,393 @@ use engine::systems::area::{self, AreaDef};
 use serde_json::json;
 use testkit::{Game, Map, path};
 
-const PROPS: u32 = 8;
-/// The props past the last with a model, whose instances the arena holds but nothing draws.
-const MODELLED: u32 = 6;
-const CHUNKS: u32 = 48;
-/// Room for every chunk's instances, at the most 300 each.
 const ROOM: u32 = 16 * 1024;
 const FIELD: f32 = 1600.0;
 const PIXELS_AT_A_METER: f32 = 935.0;
-const GRAIN_PIXELS: f32 = 2.0;
-const FEWEST_PIXELS: f32 = 1.0;
-const STRAY_PIXELS: f32 = 1.0;
 const NEAR: f32 = 0.5;
 /// How far a lift moves in the frame culled.
 const STEP: f32 = 0.25;
 
-/// The GPU draws a scenery's props as a reference culler on the CPU would: every instance whose
-/// model's sphere reaches into the view's frustum, those smaller than the grain thinned by their
-/// seeds and grown to make up for the rest, down to none of those under a pixel, each part at
-/// the coarsest level straying by no more than a pixel, listed in that level's command once for
-/// each part, and nothing of a prop whose model isn't on the GPU. An instance of a prop that
-/// fades is drawn clearing where it hides the camera's subject; one whose box the eye stands in,
-/// which hides the whole picture, isn't drawn at all, unless it is part of a building, whose
-/// walls stand round an eye inside it; every other one is drawn whole, clearing nothing. A view
-/// framing its subject whole clears everything, whether its prop fades or not, but what holds the
-/// eye or the subject. Of the building the subject stands in, what lies over the subject's storey
-/// is drawn a step faded off. All of it holds the frame after the same view took in the whole
-/// field.
+/// How the GPU draws a prop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DrawnAs {
+    /// The level each of its parts is drawn at, the coarsest last.
+    levels: [u32; 2],
+    scale: f32,
+    /// How far it clears, in a view that clears the props that fade and in one that clears
+    /// everything.
+    clears: [f32; 2],
+    faded_in: [f32; 2],
+}
+
+const SPOT: Housed = Housed::NOWHERE;
+const TREE: u32 = 0;
+const STONE: u32 = 1;
+const NOT_ON_THE_GPU: u32 = 2;
+
+/// Props of a box two meters wide stand round a view that looks level at a subject a hundred meters
+/// ahead: a tree, which fades where it hides the subject, and a stone, which doesn't. Both are made of
+/// a part whose levels stray 0, 2 and 20 cm, and of one with a single level.
+///
+/// The view draws those it sees, each part at the coarsest level that strays less than a pixel. Those
+/// under two pixels wide are thinned by their seeds and grown to make up for the rest, down to none
+/// of those under one. A prop the eye stands in isn't drawn, unless it is part of a building. What
+/// lies over the storey the subject is on, in the building it is in, is drawn a step more
+/// faded off with each frame. All of it holds the frame after the same view took in the whole field.
 #[test]
 #[ignore = "needs a graphics card"]
 fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
-    let seed = testkit::drawn_seed();
-    let mut rng = Rng::new(seed);
+    let whole = |level: u32| DrawnAs {
+        levels: [level, 0],
+        scale: 1.0,
+        clears: [0.0, 0.0],
+        faded_in: [1.0, 1.0],
+    };
+    let clearing = |level: u32, clears: [f32; 2]| DrawnAs {
+        clears,
+        ..whole(level)
+    };
+    let lifted = DrawnAs {
+        faded_in: [1.0 - STEP, 1.0 - 2.0 * STEP],
+        ..whole(1)
+    };
+    // As wide as the square root of two pixels, half of them are kept, that much wider.
+    let half_are_kept = PIXELS_AT_A_METER * 2.0_f32.sqrt();
+    let grown = DrawnAs {
+        scale: 2.0_f32.sqrt(),
+        ..whole(2)
+    };
+    let far = |distance: f32| {
+        let [ahead, aside] = [0.96, 0.28].map(|share| share * distance);
+        [ahead, aside, 0.0]
+    };
+    let (few, many) = (0x4000_0000, 0xC000_0000);
+    let cases = [
+        (
+            "near",
+            STONE,
+            [10.0, 5.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            Some(whole(0)),
+        ),
+        (
+            "farther off",
+            STONE,
+            [40.0, 20.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            Some(whole(1)),
+        ),
+        (
+            "far off",
+            STONE,
+            [400.0, 100.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            Some(whole(2)),
+        ),
+        (
+            "behind the eye",
+            STONE,
+            [-20.0, 0.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            None,
+        ),
+        (
+            "past the picture's side",
+            STONE,
+            [40.0, 60.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            None,
+        ),
+        (
+            "reaching into the picture",
+            STONE,
+            [40.0, 42.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            Some(whole(1)),
+        ),
+        (
+            "thinned, and kept",
+            STONE,
+            far(half_are_kept),
+            1.0,
+            few,
+            SPOT,
+            Some(grown),
+        ),
+        (
+            "thinned away",
+            STONE,
+            far(half_are_kept),
+            1.0,
+            many,
+            SPOT,
+            None,
+        ),
+        (
+            "under a pixel",
+            STONE,
+            far(half_are_kept),
+            0.5,
+            0,
+            SPOT,
+            None,
+        ),
+        (
+            "with no model there",
+            NOT_ON_THE_GPU,
+            [10.0, -5.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            None,
+        ),
+        (
+            "a tree in the way",
+            TREE,
+            [50.0, 0.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            Some(clearing(1, [1.0, 1.0])),
+        ),
+        (
+            "a tree beside the way",
+            TREE,
+            [50.0, 5.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            Some(whole(1)),
+        ),
+        (
+            "a tree past the subject",
+            TREE,
+            [150.0, 0.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            Some(whole(1)),
+        ),
+        (
+            "a stone in the way",
+            STONE,
+            [60.0, 0.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            Some(clearing(1, [0.0, 1.0])),
+        ),
+        (
+            "a tree round the eye",
+            TREE,
+            [0.0, 0.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            None,
+        ),
+        (
+            "a stone round the eye",
+            STONE,
+            [0.0, 0.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            Some(whole(0)),
+        ),
+        (
+            "a wall round the eye",
+            TREE,
+            [0.0, 0.0, 0.0],
+            1.0,
+            0,
+            Housed::on(0, 0),
+            Some(clearing(0, [1.0, 1.0])),
+        ),
+        (
+            "a stone round the subject",
+            STONE,
+            [100.0, 0.0, 0.0],
+            1.0,
+            0,
+            SPOT,
+            Some(whole(1)),
+        ),
+        (
+            "over the subject's storey",
+            STONE,
+            [40.0, 10.0, 0.0],
+            1.0,
+            0,
+            Housed::on(1, 2),
+            Some(lifted),
+        ),
+        (
+            "on the subject's storey",
+            STONE,
+            [40.0, 15.0, 0.0],
+            1.0,
+            0,
+            Housed::on(1, 1),
+            Some(whole(1)),
+        ),
+        (
+            "as high in another building",
+            STONE,
+            [40.0, -15.0, 0.0],
+            1.0,
+            0,
+            Housed::on(2, 2),
+            Some(whole(1)),
+        ),
+    ];
+    let eye = frustum_eye();
+    let ahead = Vec3::new(1.0, 0.0, 1.0).normalize();
+    let aside = ahead.cross(Vec3::Y);
+    let subject = eye + ahead * 100.0;
+    let records: Vec<InstanceRecord> = (cases.iter())
+        .map(
+            |&(_, prop, [on, off, up], scale, seed, housed, _)| InstanceRecord {
+                position: (eye + ahead * on + aside * off + Vec3::Y * up).to_array(),
+                yaw: 0.0,
+                scale,
+                prop,
+                seed,
+                lean: [0.0, 0.0],
+                housed,
+            },
+        )
+        .collect();
+    let model = PlacedModel {
+        bounds: Aabb {
+            center: Vec3::ZERO.into(),
+            half_extents: Vec3::ONE.into(),
+        },
+        parts: [&[0.0, 0.02, 0.2][..], &[0.0]]
+            .map(|strays| PartRanges {
+                material: PartMaterial::Gltf(None),
+                first_vertex: 0,
+                vertices: 100,
+                levels: (strays.iter())
+                    .map(|&strays| LevelRange {
+                        first_index: 0,
+                        indices: 300,
+                        strays,
+                    })
+                    .collect(),
+            })
+            .into(),
+    };
+    let table = DrawTable::of([TREE, STONE].map(|prop| {
+        let drawn = DrawnProp {
+            model: model_id(prop),
+            placed: &model,
+            instances: records.iter().filter(|held| held.prop == prop).count() as u32,
+            dressed: true,
+            fades: prop == TREE,
+            overhang: 0.0,
+            translucency: 0.0,
+            impostor: None,
+            variety: ColorVariety::default(),
+        };
+        (prop, drawn)
+    }));
+    let drawn_at = |prop: u32, command: u32| {
+        let prop = table.props[prop as usize];
+        let parts =
+            table.parts[prop.first_part as usize..(prop.first_part + prop.parts) as usize].iter();
+        parts.enumerate().find_map(|(at, part)| {
+            let levels = part.first_level as usize..(part.first_level + part.levels) as usize;
+            let mut levels = table.levels[levels].iter();
+            let level = levels.position(|level| level.command == command)?;
+            Some((at, level as u32))
+        })
+    };
+
     let gpu = crate::gpu::exclusive();
     let (device, queue) = gpu.device();
-    let models: Vec<PlacedModel> = (0..MODELLED).map(|_| model(&mut rng)).collect();
-    let mut arena = InstanceArena::new(ROOM);
-    let mut slab = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
-    let mut chunks = HashMap::new();
-    let mut records = Vec::new();
-    for chunk in 0..CHUNKS {
-        let mut placed: Vec<InstanceRecord> = (0..rng.rand_range(0..300))
-            .map(|_| instance(&mut rng, chunk))
-            .collect();
-        if chunk == 0 {
-            placed.push(around_the_eye(&models));
-        }
-        let change = arena
-            .insert(
-                u64::from(chunk),
-                &placed,
-                model_id,
-                ChunkPlaced {
-                    anchor: ORIGIN,
-                    shown: true,
-                    strewn: false,
-                },
-            )
-            .expect("room for the chunk");
-        if let Some(InstanceChange::Placed {
-            anchor,
-            offset,
-            bytes,
-            instances,
-            capacity,
-            contents,
-            ..
-        }) = change
-        {
-            slab.fit(&device, &queue, capacity);
-            slab.write(&queue, offset, &bytes);
-            let first = (offset / InstanceRecord::BYTES) as usize;
-            records.resize(records.len().max(first + placed.len()), None);
-            for (at, record) in placed.iter().enumerate() {
-                records[first + at] = Some(*record);
-            }
-            chunks.insert(
-                u64::from(chunk),
-                GpuChunk {
-                    offset,
-                    instances,
-                    anchor,
-                    contents,
-                    shown: true,
-                },
-            );
-        }
-    }
-    let table = DrawTable::of(chunks.values().flat_map(|chunk| {
-        chunk
-            .contents
-            .props
-            .iter()
-            .filter(|held| held.prop < MODELLED)
-            .map(
-                |&PropInChunk {
-                     prop, instances, ..
-                 }| {
-                    (
-                        prop,
-                        DrawnProp {
-                            model: model_id(prop),
-                            placed: &models[prop as usize],
-                            instances,
-                            dressed: true,
-                            fades: fades(prop),
-                            overhang: 0.0,
-                            translucency: 0.0,
-                            impostor: None,
-                            variety: ColorVariety::default(),
-                        },
-                    )
-                },
-            )
-    }));
+    let stood = Stood::standing(&device, &queue, &records);
     let kernel = CullKernel::new(&device);
     let gpu_table = GpuDrawTable::new(&device, &queue, table.clone()).expect("a table to draw");
-    let field = Field {
-        device: &device,
-        queue: &queue,
-        kernel: &kernel,
-        gpu_table: &gpu_table,
-        table: &table,
-        models: &models,
-        records: &records,
-        chunks: &chunks,
-        slab: &slab,
+    let everywhere = everywhere();
+    let overview = CullView::new(&everywhere, eye, PIXELS_AT_A_METER, false, false);
+    let (frustum, view) = camera(subject);
+    let body = BodySpan {
+        foot: subject - Vec3::Y,
+        top: subject + Vec3::Y,
+        girth: 0.4,
     };
-    for clears in [Clears::Fading, Clears::Everything] {
-        culls_as_the_reference(seed, clears, &field);
+    let clearing = view.clearing(body).lifting(Housed::on(1, 1), STEP);
+    for (clears, view) in [clearing, clearing.clearing_everything()]
+        .into_iter()
+        .enumerate()
+    {
+        let mut culled = ViewCull::new(&device, &gpu_table);
+        for (frustum, view) in [(&everywhere, overview), (&frustum, view)] {
+            let seen = seen_chunks(&stood.chunks, &table, frustum, &view, ORIGIN);
+            stood.culls(
+                &mut culled,
+                (&kernel, &gpu_table),
+                seen,
+                view,
+                (&device, &queue),
+            );
+        }
+        let read = culled.read(&device, &queue);
+
+        let mut drawn: HashMap<u32, Vec<(u32, ListedInstance)>> = HashMap::new();
+        for (command, region) in (0..).zip(&read.commands) {
+            for listed in &read.listed[region.start as usize..region.end as usize] {
+                let by = drawn.entry(listed.record - stood.first).or_default();
+                by.push((command, *listed));
+            }
+        }
+        for (at, (case, prop, .., expected)) in (0..).zip(&cases) {
+            let got = drawn.remove(&at).unwrap_or_default();
+            let mut levels: Vec<_> = (got.iter())
+                .map(|(command, _)| drawn_at(*prop, *command).expect("a level of its own prop"))
+                .collect();
+            levels.sort_unstable();
+            let Some(expected) = expected else {
+                assert!(got.is_empty(), "{case} is drawn, at {levels:?}");
+                continue;
+            };
+            let asked: Vec<_> = (0..).zip(expected.levels).collect();
+            assert_eq!(levels, asked, "{case}: each part, and its level");
+            for (_, got) in got {
+                let is = [got.scale, got.in_the_way, got.faded_in];
+                let asked = [
+                    expected.scale,
+                    expected.clears[clears],
+                    expected.faded_in[clears],
+                ];
+                let strays = is.iter().zip(asked).map(|(is, asked)| (is - asked).abs());
+                assert!(
+                    strays.fold(0.0, f32::max) < 0.01,
+                    "{case}: its scale, how far it clears and how far it is there are {is:?}, not \
+                     {asked:?}, where everything clears: {}",
+                    clears == 1
+                );
+            }
+        }
+        assert!(drawn.is_empty(), "nothing else is drawn: {drawn:?}");
+        let expected = cases
+            .iter()
+            .filter(|(.., expected)| expected.is_some())
+            .count();
+        assert_eq!((read.drawn, read.missing), (expected as u32, 0));
     }
 }
 
@@ -341,46 +598,7 @@ fn culled_of(
             }],
         }],
     };
-    let mut arena = InstanceArena::new(ROOM);
-    let mut slab = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
-    let Some(InstanceChange::Placed {
-        anchor,
-        offset,
-        bytes,
-        instances,
-        capacity,
-        contents,
-        ..
-    }) = arena
-        .insert(
-            0,
-            records,
-            model_id,
-            ChunkPlaced {
-                anchor: ORIGIN,
-                shown: true,
-                strewn: false,
-            },
-        )
-        .expect("room for the props")
-    else {
-        panic!("the props placed");
-    };
-    slab.fit(device, queue, capacity);
-    slab.write(queue, offset, &bytes);
-    let first = (offset / InstanceRecord::BYTES) as usize;
-    let chunks: HashMap<u64, GpuChunk> = [(
-        0,
-        GpuChunk {
-            offset,
-            instances,
-            anchor,
-            contents,
-            shown: true,
-        },
-    )]
-    .into_iter()
-    .collect();
+    let stood = Stood::standing(device, queue, records);
     let table = DrawTable::of([(
         0,
         DrawnProp {
@@ -397,526 +615,111 @@ fn culled_of(
     )]);
     let kernel = CullKernel::new(device);
     let gpu_table = GpuDrawTable::new(device, queue, table.clone()).expect("a table to draw");
-    let everywhere = Frustum(ViewFrustum {
-        half_spaces: [
-            Vec3::X,
-            Vec3::NEG_X,
-            Vec3::Y,
-            Vec3::NEG_Y,
-            Vec3::Z,
-            Vec3::NEG_Z,
-        ]
-        .map(|normal| HalfSpace::new(normal.extend(1.0e5))),
-    });
+    let everywhere = everywhere();
     let view = CullView::new(&everywhere, eye, PIXELS_AT_A_METER, false, false).crowded(eye, most);
-    let anchors = anchors_buffer(None, (device, queue), &chunks, ORIGIN);
-    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
-    shown.fit(device, queue, (first + records.len()) as u64 * 4);
-    shown.write(
-        queue,
-        0,
-        &1.0f32.to_le_bytes().repeat(first + records.len()),
-    );
     let mut culled = ViewCull::new(device, &gpu_table);
-    let instances_buffer = slab.buffer().expect("the props written");
     for _ in 0..2 {
+        let seen = seen_chunks(&stood.chunks, &table, &everywhere, &view, ORIGIN);
+        stood.culls(
+            &mut culled,
+            (&kernel, &gpu_table),
+            seen,
+            view,
+            (device, queue),
+        );
+    }
+    (culled, stood.first as usize)
+}
+
+/// Props standing in one chunk of the arena, on the GPU.
+struct Stood {
+    records: Slab,
+    shown: Slab,
+    anchors: KeptBuffer,
+    chunks: HashMap<u64, GpuChunk>,
+    /// The place of the first of them among the arena's.
+    first: u32,
+}
+
+impl Stood {
+    fn standing(device: &RenderDevice, queue: &RenderQueue, props: &[InstanceRecord]) -> Stood {
+        let placed = ChunkPlaced {
+            anchor: ORIGIN,
+            shown: true,
+            strewn: false,
+        };
+        let change = InstanceArena::new(ROOM).insert(0, props, model_id, placed);
+        let Some(InstanceChange::Placed {
+            anchor,
+            offset,
+            bytes,
+            instances,
+            capacity,
+            contents,
+            ..
+        }) = change.expect("room for the props")
+        else {
+            panic!("the props placed");
+        };
+        let mut records = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
+        records.fit(device, queue, capacity);
+        records.write(queue, offset, &bytes);
+        let first = (offset / InstanceRecord::BYTES) as u32;
+        let chunk = GpuChunk {
+            offset,
+            instances,
+            anchor,
+            contents,
+            shown: true,
+        };
+        let chunks = HashMap::from([(0, chunk)]);
+        let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
+        let whole = 1.0f32.to_le_bytes().repeat(first as usize + props.len());
+        shown.fit(device, queue, whole.len() as u64);
+        shown.write(queue, 0, &whole);
+        Stood {
+            records,
+            shown,
+            anchors: anchors_buffer(None, (device, queue), &chunks, ORIGIN),
+            chunks,
+            first,
+        }
+    }
+
+    fn culls(
+        &self,
+        culled: &mut ViewCull,
+        (kernel, table): (&CullKernel, &GpuDrawTable),
+        seen: SeenChunks,
+        view: CullView,
+        (device, queue): (&RenderDevice, &RenderQueue),
+    ) {
         culled.update(
             device,
             queue,
-            &kernel,
-            &gpu_table,
-            instances_buffer,
-            shown.buffer().expect("the shares shown written"),
-            anchors.buffer(),
-            seen_chunks(&chunks, &table, &everywhere, &view, ORIGIN),
+            kernel,
+            table,
+            self.records.buffer().expect("the props written"),
+            self.shown.buffer().expect("the shares shown written"),
+            self.anchors.buffer(),
+            seen,
             view,
         );
         let mut encoder = device.create_command_encoder(&default());
-        ViewCull::encode([(&culled, &gpu_table)], &kernel, &mut encoder);
+        ViewCull::encode([(&*culled, table)], kernel, &mut encoder);
         queue.submit([encoder.finish()]);
     }
-    (culled, first)
 }
 
-/// The field of props the kernel culls, on the GPU and as the reference reads it.
-struct Field<'a> {
-    device: &'a RenderDevice,
-    queue: &'a RenderQueue,
-    kernel: &'a CullKernel,
-    gpu_table: &'a GpuDrawTable,
-    table: &'a DrawTable,
-    models: &'a [PlacedModel],
-    records: &'a [Option<InstanceRecord>],
-    chunks: &'a HashMap<u64, GpuChunk>,
-    slab: &'a Slab,
-}
-
-/// What a view that clears clears where it hides the camera's subject: the props that fade; or
-/// everything but what holds the eye or the subject, for a subject framed whole.
-#[derive(Clone, Copy, Debug)]
-enum Clears {
-    Fading,
-    Everything,
-}
-
-/// How far the subject reaches up and down from its middle, and out from its middle line.
-const SUBJECT_SPAN: Vec3 = Vec3::Y;
-const SUBJECT_GIRTH: f32 = 0.4;
-
-/// The subject standing with its middle at `middle`.
-fn subject_at(middle: Vec3) -> BodySpan {
-    BodySpan {
-        foot: middle - SUBJECT_SPAN,
-        top: middle + SUBJECT_SPAN,
-        girth: SUBJECT_GIRTH,
-    }
-}
-
-/// How far the kernel's share of an instance in the subject's way may stray from the reference's,
-/// for the GPU's rounding.
-const IN_THE_WAY_STRAYS: f32 = 0.01;
-
-/// The kernel's frame in a view that `clears`, after a frame over the whole field, against the
-/// reference's.
-fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
-    let Field {
-        device,
-        queue,
-        kernel,
-        gpu_table,
-        table,
-        models,
-        records,
-        chunks,
-        slab,
-    } = *field;
-    let mut hiders: Vec<(&InstanceRecord, Vec3)> = records
-        .iter()
-        .flatten()
-        .filter(|record| {
-            record.prop < MODELLED
-                && fades(record.prop) == matches!(clears, Clears::Fading)
-                && !lifted_off(record)
-        })
-        .map(|record| (record, &models[record.prop as usize]))
-        .filter(|&(record, model)| hides_level_across_the_field(record, model))
-        .map(|(record, model)| (record, middle_of(record, model)))
-        .collect();
-    hiders.sort_by(|(_, a), (_, b)| {
-        a.distance(frustum_eye())
-            .total_cmp(&b.distance(frustum_eye()))
-    });
-    let subject = hiders
+fn everywhere() -> Frustum {
+    let ways = [Vec3::X, Vec3::Y, Vec3::Z];
+    let half_spaces = [ways, ways.map(|way| -way)].concat();
+    let half_spaces = half_spaces
         .into_iter()
-        .find_map(|(record, middle)| {
-            let subject = frustum_eye() + (middle - frustum_eye()) * 2.0;
-            let (frustum, _) = camera(subject);
-            let drawn = reference(record, models, table, &frustum)
-                .is_some_and(|commands| !commands.is_empty());
-            let cleared = matches!(
-                shown_as(record, models, frustum_eye(), subject, clears),
-                Some(Shown::Drawn { clears, .. }) if clears > 0.0
-            );
-            (drawn && cleared).then_some(subject)
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "an instance the reference draws clearing, to hide the camera's subject \
-                 ({clears:?}, test seed {seed})"
-            )
-        });
-    let (frustum, view) = camera(subject);
-    let seen = seen_chunks(chunks, table, &frustum, &view, ORIGIN);
-    let mut culled = ViewCull::new(device, gpu_table);
-    let instances = slab.buffer().expect("the instances written");
-    let anchors = anchors_buffer(None, (device, queue), chunks, ORIGIN);
-    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
-    shown.fit(device, queue, records.len() as u64 * 4);
-    shown.write(queue, 0, &1.0f32.to_le_bytes().repeat(records.len()));
-    let everywhere = Frustum(ViewFrustum {
-        half_spaces: [
-            Vec3::X,
-            Vec3::NEG_X,
-            Vec3::Y,
-            Vec3::NEG_Y,
-            Vec3::Z,
-            Vec3::NEG_Z,
-        ]
-        .map(|normal| HalfSpace::new(normal.extend(4.0 * FIELD))),
-    });
-    let overview = CullView::new(&everywhere, frustum_eye(), PIXELS_AT_A_METER, false, false);
-    culled.update(
-        device,
-        queue,
-        kernel,
-        gpu_table,
-        instances,
-        shown.buffer().expect("the shares shown written"),
-        anchors.buffer(),
-        seen_chunks(chunks, table, &everywhere, &overview, ORIGIN),
-        overview,
-    );
-    let mut encoder = device.create_command_encoder(&default());
-    ViewCull::encode([(&culled, gpu_table)], kernel, &mut encoder);
-    queue.submit([encoder.finish()]);
-    culled.update(
-        device,
-        queue,
-        kernel,
-        gpu_table,
-        instances,
-        shown.buffer().expect("the shares shown written"),
-        anchors.buffer(),
-        seen,
-        {
-            let cleared = view.clearing(subject_at(subject));
-            match clears {
-                Clears::Fading => cleared,
-                Clears::Everything => cleared.clearing_everything(),
-            }
-        }
-        .lifting(Housed::on(INSIDE.0, INSIDE.1), STEP),
-    );
-    let mut encoder = device.create_command_encoder(&default());
-    ViewCull::encode([(&culled, gpu_table)], kernel, &mut encoder);
-    queue.submit([encoder.finish()]);
-    let read = culled.read(device, queue);
-
-    let mut drawn: HashMap<u32, Vec<(u32, ListedInstance)>> = HashMap::new();
-    for (command, region) in read.commands.iter().enumerate() {
-        for listed in &read.listed[region.start as usize..region.end as usize] {
-            drawn
-                .entry(listed.record)
-                .or_default()
-                .push((command as u32, *listed));
-        }
-    }
-    let mut cleared = 0;
-    let mut hidden = 0;
-    let mut lifted = 0;
-    let mut expected_drawn = 0;
-    let mut judged = 0;
-    for (index, record) in records.iter().enumerate() {
-        let Some(record) = record else {
-            continue;
-        };
-        let index = index as u32;
-        let mut got = drawn.remove(&index).unwrap_or_default();
-        got.sort_by_key(|(command, _)| *command);
-        let Some(expected) = reference(record, models, table, &frustum) else {
-            continue;
-        };
-        let (expected, expected_clears, faded_in) =
-            match shown_as(record, models, frustum_eye(), subject, clears) {
-                None => continue,
-                Some(Shown::Hidden) => {
-                    hidden += u32::from(!expected.is_empty());
-                    (Vec::new(), 0.0, 1.0)
-                }
-                Some(Shown::Drawn {
-                    clears,
-                    lifted: true,
-                }) => {
-                    lifted += u32::from(!expected.is_empty());
-                    (expected, clears, 1.0 - STEP)
-                }
-                Some(Shown::Drawn {
-                    clears,
-                    lifted: false,
-                }) => (expected, clears, 1.0),
-            };
-        judged += 1;
-        expected_drawn += u32::from(!expected.is_empty());
-        let commands = |listed: &[(u32, ListedInstance)]| -> Vec<u32> {
-            listed.iter().map(|(command, _)| *command).collect()
-        };
-        let commands_expected = |listed: &[(u32, f32)]| -> Vec<u32> {
-            listed.iter().map(|(command, _)| *command).collect()
-        };
-        assert_eq!(
-            commands(&got),
-            commands_expected(&expected),
-            "instance {index} ({record:?}) is drawn by the commands the reference draws it by \
-             ({clears:?}, test seed {seed})"
-        );
-        for ((_, got), (_, expected)) in got.iter().zip(&expected) {
-            assert!(
-                (got.scale - expected).abs() <= expected * 1e-4,
-                "instance {index} is drawn at scale {expected}, not {} ({clears:?}, test seed {seed})",
-                got.scale
-            );
-            assert!(
-                (got.in_the_way - expected_clears).abs() <= IN_THE_WAY_STRAYS
-                    && (got.faded_in - faded_in).abs() < 1e-3,
-                "instance {index} ({record:?}) clears and shows as the reference says, \
-                 {expected_clears} and {faded_in} by its model without an impostor, not {} and \
-                 {} ({clears:?}, test seed {seed})",
-                got.in_the_way,
-                got.faded_in
-            );
-        }
-        cleared += u32::from(!expected.is_empty() && expected_clears > 0.0);
-    }
-    assert!(
-        drawn.is_empty(),
-        "nothing but the arena's instances is drawn ({clears:?}, test seed {seed})"
-    );
-    // A random instance may hold the eye as well as the one placed round it.
-    assert!(
-        hidden >= 1,
-        "the instance the eye stands in is left out of the picture ({clears:?}, test seed {seed})"
-    );
-    assert!(
-        lifted >= 1,
-        "what of the building the subject stands in lies over it fades off the picture \
-         ({clears:?}, test seed {seed})"
-    );
-    assert_eq!(
-        read.missing, 0,
-        "every instance is drawn as its size asks, by its model ({clears:?}, test seed {seed})"
-    );
-    let ambiguous = records.iter().flatten().count() as u32 - judged;
-    assert!(
-        read.drawn.abs_diff(expected_drawn) <= ambiguous,
-        "the kernel counts the {expected_drawn} instances it draws, not {} ({clears:?}, test seed {seed})",
-        read.drawn
-    );
-    assert!(
-        expected_drawn > 100
-            && cleared > 0
-            && judged as usize > records.iter().flatten().count() * 99 / 100,
-        "the scene puts the kernel to the test: {expected_drawn} drawn, {cleared} cleared, \
-         {judged} judged ({clears:?}, test seed {seed})"
-    );
-}
-
-/// The commands the reference draws `record` by and the scale it draws it at, none where the
-/// instance lies too near a judgement's edge for the GPU's rounding to be sure to judge it alike.
-fn reference(
-    record: &InstanceRecord,
-    models: &[PlacedModel],
-    table: &DrawTable,
-    frustum: &Frustum,
-) -> Option<Vec<(u32, f32)>> {
-    let Some(model) = models.get(record.prop as usize) else {
-        return Some(Vec::new());
-    };
-    let turn = Quat::from_rotation_y(record.yaw);
-    let center =
-        Vec3::from_array(record.position) + turn * (Vec3::from(model.bounds.center) * record.scale);
-    let radius = model.bounds.half_extents.length() * record.scale;
-    let reach = frustum
-        .half_spaces
-        .iter()
-        .map(|half_space| half_space.normal_d().dot(center.extend(1.0)) + radius)
-        .fold(f32::INFINITY, f32::min);
-    let near = |a: f32, b: f32| (a - b).abs() <= 1e-3 * (1.0 + a.abs().max(b.abs()));
-    if reach.abs() <= 1e-2 {
-        return None;
-    }
-    debug_assert_eq!(
-        frustum.intersects_sphere(
-            &Sphere {
-                center: center.into(),
-                radius
-            },
-            true
-        ),
-        reach > 0.0
-    );
-    if reach <= 0.0 {
-        return Some(Vec::new());
-    }
-    let eye = frustum_eye();
-    let pixels_per_meter = PIXELS_AT_A_METER / center.distance(eye).max(NEAR);
-    let mut scale = record.scale;
-    let across = 2.0 * model.bounds.half_extents.max_element() * scale * pixels_per_meter;
-    if near(across, GRAIN_PIXELS) {
-        return None;
-    }
-    if across < GRAIN_PIXELS {
-        let spanned = (across / GRAIN_PIXELS).powi(2);
-        let kept = spanned.min(2.0 * (spanned - (FEWEST_PIXELS / GRAIN_PIXELS).powi(2)));
-        let share = (record.seed >> 16) as f32 / 65_536.0;
-        if near(share, kept) {
-            return None;
-        }
-        if share >= kept {
-            return Some(Vec::new());
-        }
-        scale *= GRAIN_PIXELS / across;
-    }
-    let allowed = STRAY_PIXELS / (pixels_per_meter * scale);
-    let prop = table.props[record.prop as usize];
-    let mut commands = Vec::new();
-    for part in &table.parts[prop.first_part as usize..(prop.first_part + prop.parts) as usize] {
-        let levels =
-            &table.levels[part.first_level as usize..(part.first_level + part.levels) as usize];
-        if levels[1..].iter().any(|level| near(level.strays, allowed)) {
-            return None;
-        }
-        let chosen = levels
-            .iter()
-            .rev()
-            .find(|level| level.strays <= allowed)
-            .unwrap_or(&levels[0]);
-        commands.push((chosen.command, scale));
-    }
-    Some(commands)
-}
-
-/// The middle of the box of `record`'s model, where the instance stands.
-fn middle_of(record: &InstanceRecord, model: &PlacedModel) -> Vec3 {
-    Vec3::from_array(record.position)
-        + Quat::from_rotation_y(record.yaw) * (Vec3::from(model.bounds.center) * record.scale)
-}
-
-/// Whether the instances of `prop` clear away where they hide the camera's subject.
-fn fades(prop: u32) -> bool {
-    prop.is_multiple_of(2)
-}
-
-/// How the reference shows an instance in a view that clears.
-enum Shown {
-    /// Left out, for holding the eye.
-    Hidden,
-    /// Drawn, clearing where it hides the camera's subject as far as it stands in their way, and
-    /// lifted off a step as what lies over the subject in the building it stands in or not.
-    Drawn { clears: f32, lifted: bool },
-}
-
-/// How the reference shows `record` after one frame of a view that `clears` from all of it shown:
-/// none where the eye or the subject lies too near the edge of its box for the GPU's rounding to
-/// be sure to judge it alike.
-fn shown_as(
-    record: &InstanceRecord,
-    models: &[PlacedModel],
-    eye: Vec3,
-    subject: Vec3,
-    clears: Clears,
-) -> Option<Shown> {
-    let fading = fades(record.prop);
-    let lifted = lifted_off(record);
-    let Some(model) = models
-        .get(record.prop as usize)
-        .filter(|_| fading || matches!(clears, Clears::Everything))
-    else {
-        return Some(Shown::Drawn {
-            clears: 0.0,
-            lifted,
-        });
-    };
-    let local_from_world = Transform::from_translation(Vec3::from_array(record.position))
-        .with_rotation(Quat::from_rotation_y(record.yaw))
-        .with_scale(Vec3::splat(record.scale))
-        .to_matrix()
-        .inverse();
-    let from = local_from_world.transform_point3(eye);
-    let to = [subject - SUBJECT_SPAN, subject, subject + SUBJECT_SPAN]
-        .map(|point| local_from_world.transform_point3(point));
-    let middle = Vec3::from(model.bounds.center);
-    let half = Vec3::from(model.bounds.half_extents);
-    let inside = |point: Vec3, grown: f32| {
-        point.cmpge(middle - half - grown).all() && point.cmple(middle + half + grown).all()
-    };
-    let holds_the_eye = |grown: f32| inside(from, grown);
-    let holds_the_subject = |grown: f32| to.iter().any(|&point| inside(point, grown));
-    let margin = 1e-3 * (1.0 + half.max_element());
-    let sure = |judged: &dyn Fn(f32) -> bool| judged(margin) == judged(-margin);
-    if !sure(&holds_the_eye) || (!fading && !sure(&holds_the_subject)) {
-        return None;
-    }
-    Some(
-        if fading && holds_the_eye(0.0) && record.housed == Housed::NOWHERE {
-            Shown::Hidden
-        } else {
-            Shown::Drawn {
-                clears: if fading || !(holds_the_eye(0.0) || holds_the_subject(0.0)) {
-                    clearing::in_the_way(
-                        middle - half,
-                        middle + half,
-                        from,
-                        subject_at(subject).in_frame(&Affine3A::from_mat4(local_from_world)),
-                    )
-                } else {
-                    0.0
-                },
-                lifted,
-            }
-        },
-    )
-}
-
-/// A model of one to three parts, each of one to four levels straying more and more.
-fn model(rng: &mut Rng) -> PlacedModel {
-    let half = Vec3::new(
-        0.1 + rng.rand_float() * 5.0,
-        0.1 + rng.rand_float() * 8.0,
-        0.1 + rng.rand_float() * 5.0,
-    );
-    let middle = Vec3::new(rng.rand_float() - 0.5, half.y, rng.rand_float() - 0.5);
-    let mut first_index = 0;
-    PlacedModel {
-        bounds: Aabb {
-            center: middle.into(),
-            half_extents: half.into(),
-        },
-        parts: (0..1 + rng.rand_range(0..3))
-            .map(|part| {
-                let mut strays = 0.0;
-                PartRanges {
-                    material: PartMaterial::Gltf(None),
-                    first_vertex: part * 1000,
-                    vertices: 1000,
-                    levels: (0..1 + rng.rand_range(0..4))
-                        .map(|level| {
-                            if level > 0 {
-                                strays += 0.002 + rng.rand_float() * 0.05 * level as f32;
-                            }
-                            let indices = 3 * (300 >> level);
-                            first_index += indices;
-                            LevelRange {
-                                first_index: first_index - indices,
-                                indices,
-                                strays,
-                            }
-                        })
-                        .collect(),
-                }
-            })
-            .collect(),
-    }
-}
-
-fn instance(rng: &mut Rng, chunk: u32) -> InstanceRecord {
-    let column = (chunk % 8) as f32;
-    let row = (chunk / 8) as f32;
-    let side = FIELD / 8.0;
-    InstanceRecord {
-        position: [
-            (column + rng.rand_float()) * side - FIELD / 2.0,
-            rng.rand_float() * 40.0 - 20.0,
-            (row + rng.rand_float()) * side - FIELD / 2.0,
-        ],
-        yaw: (rng.rand_float() - 0.5) * std::f32::consts::TAU,
-        scale: 0.5 + rng.rand_float() * 2.5,
-        prop: rng.rand_range(0..PROPS),
-        seed: rng.rand_range(0..u32::MAX),
-        lean: [0.0, 0.0],
-        housed: match rng.rand_range(0..4) {
-            0 => Housed::on(rng.rand_range(0..3), rng.rand_range(0..3) as u8),
-            _ => Housed::NOWHERE,
-        },
-    }
-}
-
-/// The part of a building the subject of the view that clears stands in.
-const INSIDE: (u32, u8) = (1, 1);
-
-/// Whether `record` is of the building the view's subject stands in, over the subject's storey:
-/// what the view lifts off.
-fn lifted_off(record: &InstanceRecord) -> bool {
-    (INSIDE.1 + 1..3).any(|storey| record.housed == Housed::on(INSIDE.0, storey))
+        .map(|way| HalfSpace::new(way.extend(1.0e5)));
+    Frustum(ViewFrustum {
+        half_spaces: half_spaces.collect::<Vec<_>>().try_into().expect("six"),
+    })
 }
 
 /// A camera at [`frustum_eye`] looking at `target` over the field, and how the kernel culls
@@ -952,41 +755,6 @@ fn world_from_view(target: Vec3) -> Mat4 {
     Transform::from_translation(frustum_eye())
         .looking_at(target, Vec3::Y)
         .to_matrix()
-}
-
-/// Whether `record` stands where a camera at [`frustum_eye`] looking through it looks out level
-/// over most of the field, taking in many of its instances, and is drawn there whole and never
-/// thinned away, so that whatever the seed it is shown and cleared.
-fn hides_level_across_the_field(record: &InstanceRecord, model: &PlacedModel) -> bool {
-    let eye = frustum_eye();
-    let way = middle_of(record, model) - eye;
-    let level = way.with_y(0.0);
-    let across_the_field = (Vec3::ZERO - eye).with_y(0.0).normalize();
-    let pixels_across = 2.0
-        * Vec3::from(model.bounds.half_extents).max_element()
-        * record.scale
-        * PIXELS_AT_A_METER
-        / way.length();
-    level.length() > 200.0
-        && level.normalize().dot(across_the_field) > 0.9
-        && pixels_across > 2.0 * GRAIN_PIXELS
-}
-
-/// An instance of a prop that fades, standing so its box's middle lies at the eye.
-fn around_the_eye(models: &[PlacedModel]) -> InstanceRecord {
-    let prop = (0..MODELLED)
-        .find(|&prop| fades(prop))
-        .expect("a modelled prop that fades");
-    let middle = Vec3::from(models[prop as usize].bounds.center);
-    InstanceRecord {
-        position: (frustum_eye() - middle).to_array(),
-        yaw: 0.0,
-        scale: 1.0,
-        prop,
-        seed: 0,
-        lean: [0.0, 0.0],
-        housed: Housed::NOWHERE,
-    }
 }
 
 fn frustum_eye() -> Vec3 {
@@ -1524,11 +1292,7 @@ struct Casters<'a> {
     kernel: CullKernel,
     table: DrawTable,
     gpu_table: GpuDrawTable,
-    chunks: HashMap<u64, GpuChunk>,
-    records: Slab,
-    shown: Slab,
-    anchors: KeptBuffer,
-    first: u32,
+    stood: Stood,
 }
 
 /// How high a caster's top stands over its spot.
@@ -1564,45 +1328,8 @@ impl<'a> Casters<'a> {
                 housed: Housed::NOWHERE,
             })
             .collect();
-        let mut arena = InstanceArena::new(ROOM);
-        let mut records = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
-        let Some(InstanceChange::Placed {
-            anchor,
-            offset,
-            bytes,
-            instances,
-            capacity,
-            contents,
-            ..
-        }) = arena
-            .insert(
-                0,
-                &casters,
-                model_id,
-                ChunkPlaced {
-                    anchor: ORIGIN,
-                    shown: true,
-                    strewn: false,
-                },
-            )
-            .expect("room for the casters")
-        else {
-            panic!("the casters placed");
-        };
-        records.fit(device, queue, capacity);
-        records.write(queue, offset, &bytes);
-        let first = (offset / InstanceRecord::BYTES) as u32;
-        let chunks = HashMap::from([(
-            0,
-            GpuChunk {
-                offset,
-                instances,
-                anchor,
-                contents,
-                shown: true,
-            },
-        )]);
-        let table = DrawTable::of(chunks.values().flat_map(|chunk| {
+        let stood = Stood::standing(device, queue, &casters);
+        let table = DrawTable::of(stood.chunks.values().flat_map(|chunk| {
             chunk.contents.props.iter().map(
                 |&PropInChunk {
                      prop, instances, ..
@@ -1625,47 +1352,28 @@ impl<'a> Casters<'a> {
             )
         }));
         let gpu_table = GpuDrawTable::new(device, queue, table.clone()).expect("a table to draw");
-        let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
-        shown.fit(device, queue, casters.len() as u64 * 4);
-        shown.write(queue, 0, &1.0f32.to_le_bytes().repeat(casters.len()));
         Casters {
             device,
             queue,
             kernel: CullKernel::new(device),
             table,
             gpu_table,
-            anchors: anchors_buffer(None, (device, queue), &chunks, ORIGIN),
-            chunks,
-            records,
-            shown,
-            first,
+            stood,
         }
     }
 
     /// The casters `view` lists through `frustum`, each by its place among the spots.
     fn listed(&self, frustum: &Frustum, view: CullView) -> Vec<u32> {
-        let seen = seen_chunks(&self.chunks, &self.table, frustum, &view, ORIGIN);
+        let seen = seen_chunks(&self.stood.chunks, &self.table, frustum, &view, ORIGIN);
         let mut culled = ViewCull::new(self.device, &self.gpu_table);
-        culled.update(
-            self.device,
-            self.queue,
-            &self.kernel,
-            &self.gpu_table,
-            self.records.buffer().expect("the instances written"),
-            self.shown.buffer().expect("the shares shown written"),
-            self.anchors.buffer(),
-            seen,
-            view,
-        );
-        let mut encoder = self.device.create_command_encoder(&default());
-        ViewCull::encode([(&culled, &self.gpu_table)], &self.kernel, &mut encoder);
-        self.queue.submit([encoder.finish()]);
+        let kernel = (&self.kernel, &self.gpu_table);
+        (self.stood).culls(&mut culled, kernel, seen, view, (self.device, self.queue));
         let read = culled.read(self.device, self.queue);
         let mut listed: Vec<u32> = read
             .commands
             .iter()
             .flat_map(|region| &read.listed[region.start as usize..region.end as usize])
-            .map(|listed| listed.record - self.first)
+            .map(|listed| listed.record - self.stood.first)
             .collect();
         listed.sort_unstable();
         listed.dedup();
@@ -1727,8 +1435,6 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
     let (frustum, view) = camera(Vec3::ZERO);
     let eye = frustum_eye();
     let way = (Vec3::ZERO - eye).normalize();
-    let mut arena = InstanceArena::new(ROOM);
-    let mut slab = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
     let standing_at = |distance: f32| InstanceRecord {
         position: (eye + way * distance - Vec3::Y).to_array(),
         yaw: 0.0,
@@ -1762,51 +1468,13 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
         standing_at(WALL),
         standing_at(WALL + radius + 1.0),
     ];
-    let Some(InstanceChange::Placed {
-        anchor,
-        offset,
-        bytes,
-        instances,
-        capacity,
-        contents,
-        ..
-    }) = arena
-        .insert(
-            0,
-            &records,
-            model_id,
-            ChunkPlaced {
-                anchor: ORIGIN,
-                shown: true,
-                strewn: false,
-            },
-        )
-        .expect("room for the chunk")
-    else {
-        panic!("the chunk placed");
-    };
-    slab.fit(&device, &queue, capacity);
-    slab.write(&queue, offset, &bytes);
-    let first = (offset / InstanceRecord::BYTES) as u32;
-    let chunks = HashMap::from([(
-        0,
-        GpuChunk {
-            offset,
-            instances,
-            anchor,
-            contents,
-            shown: true,
-        },
-    )]);
+    let stood = Stood::standing(&device, &queue, &records);
+    let first = stood.first;
     let table = table_of(&records);
     let kernel = CullKernel::new(&device);
     let gpu_table = GpuDrawTable::new(&device, &queue, table.clone()).expect("a table to draw");
-    let seen = seen_chunks(&chunks, &table, &frustum, &view, ORIGIN);
+    let seen = seen_chunks(&stood.chunks, &table, &frustum, &view, ORIGIN);
     let mut culled = ViewCull::new(&device, &gpu_table);
-    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
-    shown.fit(&device, &queue, records.len() as u64 * 4);
-    shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(records.len()));
-    let anchors = anchors_buffer(None, (&device, &queue), &chunks, ORIGIN);
     let depth_of = |distance: f32| {
         let clip = lens() * Vec4::new(0.0, 0.0, -distance, 1.0);
         clip.z / clip.w
@@ -1851,9 +1519,9 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
             &queue,
             &kernel,
             &gpu_table,
-            slab.buffer().expect("the instances written"),
-            shown.buffer().expect("the shares shown written"),
-            anchors.buffer(),
+            stood.records.buffer().expect("the instances written"),
+            stood.shown.buffer().expect("the shares shown written"),
+            stood.anchors.buffer(),
             seen.clone(),
             view,
         );

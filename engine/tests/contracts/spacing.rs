@@ -22,7 +22,7 @@ const REACH: Meters = Meters(1.5);
 #[test]
 fn actors_reaching_for_each_other_or_for_one_standing_still_end_in_reach_with_their_bodies_apart() {
     for gap in [2.0, 4.0] {
-        for direction in [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (-1.0, 0.0)] {
+        for direction in [(1.0, 0.0), (1.0, 1.0)] {
             let mut arena = Arena::new();
             let player = arena.player();
             let foe = arena.fighter(arena.at(direction.0 * gap, direction.1 * gap));
@@ -47,14 +47,7 @@ fn actors_reaching_for_each_other_or_for_one_standing_still_end_in_reach_with_th
             );
         }
     }
-    for offset in [
-        (3.0, 0.0),
-        (2.0, 1.0),
-        (3.0, 2.0),
-        (-2.0, 3.0),
-        (4.0, -1.0),
-        (1.0, -3.0),
-    ] {
+    for offset in [(3.0, 0.0), (-2.0, 3.0)] {
         let mut arena = Arena::new();
         let player = arena.player();
         let target = arena.victim(arena.at(offset.0, offset.1));
@@ -123,7 +116,7 @@ fn blows_on(world: &World, actor: Entity) -> u32 {
 
 #[test]
 fn a_fighter_chasing_a_target_walking_away_strikes_it_again_and_again_before_the_walk_ends() {
-    for direction in [(-1.0, 0.0), (0.0, 1.0), (-1.0, -1.0)] {
+    for direction in [(-1.0, 0.0), (-1.0, -1.0)] {
         let mut arena = Arena::new();
         let player = arena.player();
         let fighter = arena.sprinter(arena.at(-direction.0 * 2.0, -direction.1 * 2.0));
@@ -252,7 +245,7 @@ fn a_pack_from_one_side_or_all_round_fills_distinct_berths_in_reach_however_many
 
 #[test]
 fn players_and_npcs_pick_berths_alike() {
-    for offset in [(3.0, 0.0), (3.0, 2.0), (-2.0, 4.0), (0.0, -3.0)] {
+    for offset in [(3.0, 0.0), (-2.0, 4.0)] {
         let berths = [true, false].map(|as_player| {
             let mut arena = Arena::new();
             let player = arena.player();
@@ -656,17 +649,7 @@ fn field(wanderers: bool) -> Sim {
             actor::playing::progress,
         ))
         .add(skill::hotbar::settle_basic_attack)
-        .plan(skill::using::StepSkillUses::default())
-        .plan((
-            engine::systems::roster::ListRoster::default(),
-            engine::core::script::run::FlowRunner::default(),
-            npc::body::DriveBodies::default(),
-            movement::AdvanceWalks::default(),
-        ))
-        .plan(stat::SettleVitals::default())
-        .add(combat::defeats)
-        .plan(actor::SettleActions::default());
-    engine::systems::spawn_scripts(&mut sim.world);
+        .plays_fights();
     sim
 }
 

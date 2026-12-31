@@ -3,7 +3,7 @@ use engine::core::ground::{GroundSize, Heightfield, LiquidMap, PaintMap};
 use engine::core::units::Meters;
 use engine::systems::area;
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, Map, POND, ROCK, box_border, chain, path};
+use testkit::{Game, HEIGHTS, Map, POND, ROCK, box_border, box_footprint, chain, path, told};
 
 const YARD: &str = "yard";
 
@@ -224,6 +224,29 @@ fn what_a_place_says_wrong_is_told_where_it_says_it() {
     ];
     for (place, field, sentence) in cases {
         assert_node_told("place", place, field, sentence);
+    }
+}
+
+#[test]
+fn a_warp_that_covers_no_ground_to_walk_on_is_told() {
+    let warp = |outline: [f64; 4]| {
+        json!([
+            { "type": "thing", "prop": path("prop", "boulder"), "at": { "x": 5.0, "y": 5.0 } },
+            { "type": "place", "outlines": [box_border(outline)], "script": chain(
+                json!({ "when_entered": {} }),
+                json!([{ "send_to": {
+                    "to": { "area": path("area", YARD), "x": 1.0, "y": 1.0 },
+                    "who": told("visitor"),
+                } }]),
+            ) },
+        ])
+    };
+    for (outline, covers_none) in [([4.0, 4.0, 2.0, 2.0], true), ([2.0, 4.0, 4.0, 2.0], false)] {
+        let game = yard(warp(outline)).prop("boulder", box_footprint(3.0, 3.0));
+        let wrong = game.try_load().err().map(|report| report.errors);
+        let mut wrong = wrong.iter().flatten();
+        let told = wrong.any(|error| error.problem.rule == "warp object has no ground");
+        assert_eq!(told, covers_none, "{outline:?}");
     }
 }
 

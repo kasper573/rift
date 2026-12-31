@@ -24,11 +24,7 @@ pub fn content() -> &'static Content {
     &CONTENT
 }
 
-/// Reads a value as the loader would, with every row key resolved against the test game.
-pub fn parse<T: DeserializeOwned>(value: Value) -> T {
-    parse_in(content(), value)
-}
-
+/// Reads a value as the loader would, with every row key resolved against `content`.
 pub fn parse_in<T: DeserializeOwned>(content: &Content, value: Value) -> T {
     let (result, scope) = with_content(ContentScope::of(content), || {
         serde_json::from_value::<T>(value.clone())

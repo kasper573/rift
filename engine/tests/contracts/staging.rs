@@ -10,7 +10,7 @@ use engine::systems::movement::{self, MoveRequest, position};
 use engine::systems::npc::NpcDef;
 use engine::systems::player::{self, AreaDrawn};
 use engine::systems::staging::{Staging, stage};
-use engine::systems::{GameSettings, ServerClocks, actor, npc, reach, skill, start_clocks, stat};
+use engine::systems::{GameSettings, ServerClocks, actor, npc, reach, skill, start_clocks};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, chain, hunting, path, told};
 
@@ -303,18 +303,7 @@ fn sim() -> Sim {
             actor::playing::progress,
         ))
         .add(skill::hotbar::settle_basic_attack)
-        .plan(skill::using::StepSkillUses::default())
-        .plan((
-            engine::systems::roster::ListRoster::default(),
-            npc::ApproachWatchers::default(),
-            engine::core::script::run::FlowRunner::default(),
-            npc::body::DriveBodies::default(),
-            movement::AdvanceWalks::default(),
-        ))
-        .plan(stat::SettleVitals::default())
-        .add(combat::defeats)
-        .plan(actor::SettleActions::default());
-    engine::systems::spawn_scripts(&mut sim.world);
+        .plays_fights();
     held_ground::hold_whole(&mut sim.world);
     let raider = sim.id::<NpcDef>("raider");
     let area = sim.id::<AreaDef>("yard");

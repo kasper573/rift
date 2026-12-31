@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
 use engine::core::math::Pos;
+use engine::core::script::condition;
 use engine::systems::actor::skeleton::EquipmentSlot;
 use engine::systems::equipment::{self, EquipRequest, Equipment, EquipmentPlace, UnequipRequest};
 use engine::systems::item::{self, Inventory, ItemDef, ItemId};
 use engine::systems::stat::{self, StatKind, Stats, Vital};
 use engine::systems::status;
 use serde_json::json;
-use testkit::{Game, Map, Sim, chain};
+use testkit::{Declared, Game, Map, Sim, chain};
 
 #[test]
 fn a_lowered_maximum_pulls_health_and_mana_down_to_it() {
@@ -154,6 +155,30 @@ fn gear_raises_the_maximum_a_character_arrives_with_from_the_moment_it_arrives()
             "the crown's bonus holds on tick {tick} of the arrival"
         );
     }
+}
+
+#[test]
+fn a_world_that_serves_no_area_judges_an_items_requirements() {
+    let content = Game::new()
+        .stance("shield", "off_hand")
+        .equipment(
+            "shield",
+            json!({
+                "stance": "shield",
+                "requires": { "type": ">=", "a": { "type": "level" }, "b": 2 },
+            }),
+        )
+        .load();
+    let shield = content.declared::<ItemDef>("shield").expect("the shield");
+    let asks = shield.get(&content).requires.as_ref();
+    let requirement = asks.expect("the shield asks something of its wearer");
+    let mut world = World::new();
+    world.insert_resource(content.clone());
+    let viewer = world.spawn_empty().id();
+
+    let requirement = condition::lowered(&content, requirement);
+
+    assert!(!condition::holds(&world, viewer, &requirement));
 }
 
 fn wardrobe() -> (Sim, Entity) {

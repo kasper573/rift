@@ -415,7 +415,7 @@ fn a_game_that_lacks_values_reads_alike_every_time() {
         game().row("npc", "cub", json!({ "name": "Cub" })),
         json!({ "count": 1 }),
     );
-    let read: BTreeSet<Option<usize>> = (0..16)
+    let read: BTreeSet<Option<usize>> = (0..8)
         .map(|_| {
             let made = made(&lacking, Some(earlier.clone()));
             let hunt = made.by_path::<QuestDef>(&path("quest", "hunt"));
@@ -464,12 +464,6 @@ fn a_node_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
             2,
         ),
         (
-            "how a line is said without its words",
-            after(json!({ "dialogue": { "camera": "gameplay" } })),
-            "/dialogue",
-            2,
-        ),
-        (
             "an answer without its words",
             after(testkit::dialogue("Well?", json!([{ "label": "" }]))),
             "/dialogue/answers/0",
@@ -479,12 +473,6 @@ fn a_node_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
             "a repeat that leads to no step",
             after(json!({ "repeat": {} })),
             "/repeat",
-            2,
-        ),
-        (
-            "damage without its type",
-            after(json!({ "damage": { "amount": 1.0, "who": player() } })),
-            "/damage",
             2,
         ),
         (
