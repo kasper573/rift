@@ -1520,7 +1520,7 @@ fn widen_brush(driver: &mut EditorDriver, share: f64) -> Result<(), Failure> {
     let wanted = f64::from(stage.viewport.height()) * metres_per_pixel(&stage) * share;
     let mut width = brush_width(driver, 0.0)?;
     while width < wanted {
-        hands::key(driver, MORE)?;
+        hands::key(driver, LARGER_BRUSH)?;
         width = brush_width(driver, width)?;
     }
     driver.note(&format!("the brush is {width:.0} m wide"));
@@ -1642,7 +1642,7 @@ fn harness(why: &str) -> Failure {
 
 const SELECT: &str = "Escape";
 const SEARCH: &str = "slash";
-const MORE: &str = "equal";
+const LARGER_BRUSH: &str = "bracketright";
 const CTRL_SHIFT: KeyModifiers = KeyModifiers {
     ctrl: true,
     shift: true,
