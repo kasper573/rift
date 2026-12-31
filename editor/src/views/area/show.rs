@@ -1,4 +1,4 @@
-//! What *Show* paints over the stage: three ticks, any number of them on, and beside the button the
+//! What *Show* paints over the stage: its ticks, any number of them on, and beside the button the
 //! list of where the ground can't be walked. And *Listen*, which plays what is heard at the middle
 //! of the stage and lists it.
 
@@ -28,6 +28,8 @@ use crate::views::sound::{self, HeardScene, SourcePick};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, VariantArray)]
 #[serde(rename_all = "snake_case")]
 pub enum ShowTick {
+    /// The outlines of everything in the scene, rather than only of what is selected or hovered.
+    Outlines,
     /// The outline of walkable ground, what is too steep hatched, the footprints of things.
     Walk,
     /// Contour lines with their metres.
@@ -39,6 +41,7 @@ pub enum ShowTick {
 impl ShowTick {
     pub fn says(self) -> &'static str {
         match self {
+            ShowTick::Outlines => "Outlines",
             ShowTick::Walk => "Where anyone can walk",
             ShowTick::Heights => "Heights",
             ShowTick::Flow => "Flow",

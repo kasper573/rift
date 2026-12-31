@@ -28,6 +28,7 @@ use ui::egui::{Color32, Id, LayerId, Order, Pos2, Rect as ERect, Stroke as EStro
 use super::camera::{AreaCanvas, WorkedFloor};
 use super::scene_map::{Bent, Footing, SceneMap};
 use super::shapes::LineKind;
+use super::show::ShowTick;
 use super::sky_marks::SkyMarks;
 use super::{AreaFrame, Picked, draw, handles, shapes};
 use crate::app::Editor;
@@ -416,9 +417,9 @@ pub struct Outlines {
     seen_from: Option<Arc<Sight>>,
     scene: LaidSet,
     hovered: LaidSet,
-    unasked: LaidMarks<Same<Sight>>,
+    unasked: LaidMarks<(Same<Sight>, bool)>,
     shapes: ShapesInSight,
-    away: LaidMarks<(Same<Sight>, Same<SkyMarks>)>,
+    away: LaidMarks<(Same<Sight>, Same<SkyMarks>, bool)>,
     held: LaidMarks<(Same<Sight>, Asked)>,
     footprints: LaidMarks<(Same<Sight>, SameContent)>,
 }
@@ -517,6 +518,8 @@ struct Asked {
     picked: Same<Picked>,
     pointed: Option<String>,
     row: Option<String>,
+    /// Whether everything is outlined, rather than only what is selected or hovered.
+    everything: bool,
 }
 
 impl Asked {
@@ -929,6 +932,7 @@ pub(super) fn overlay_modules(
     let marks = super::sky_marks(editor, frame);
     let view = editor.views.area.view(view_key);
     let row = view.hovered_row().map(str::to_owned);
+    let everything = view.show.contains(&ShowTick::Outlines);
     if let Some((bounds, label)) = &picked.folder {
         ui::paint::dashed_line(
             painter,
@@ -955,6 +959,7 @@ pub(super) fn overlay_modules(
         picked: Same(picked),
         pointed,
         row,
+        everything,
     };
     let work = editor.work.clone();
     let outlines = &mut editor.views.area.view_mut(view_key).outlines;
@@ -968,11 +973,19 @@ pub(super) fn overlay_modules(
     });
     let by = (&work, painter);
     let shapes = &mut outlines.shapes;
-    (outlines.unasked).show(by, frame, sight.clone(), |laid| {
-        shapes.see(lay_unasked(laid, frame), canvas.floor());
+    (outlines.unasked).show(by, frame, (sight.clone(), everything), |laid| {
+        let shaped = if everything {
+            lay_unasked(laid, frame)
+        } else {
+            Vec::new()
+        };
+        shapes.see(shaped, canvas.floor());
     });
-    (outlines.away).show(by, frame, (sight, Same(marks.clone())), |laid| {
-        lay_away(laid, frame, &marks);
+    let away_for = (sight, Same(marks.clone()), everything);
+    (outlines.away).show(by, frame, away_for, |laid| {
+        if everything {
+            lay_away(laid, frame, &marks);
+        }
     });
     (outlines.held).show(by, frame, laid_for, |laid| lay_held(laid, frame, &asked));
 }
@@ -1047,7 +1060,7 @@ fn lay_held(laid: &mut MarksLaid, frame: &AreaFrame, asked: &Asked) {
         let color = washed(module, held.selected);
         let is_marked = || {
             let mark = frame.mark_of(node);
-            shown_unasked(module) && mark.is_some() && frame.shown(node)
+            asked.everything && shown_unasked(module) && mark.is_some() && frame.shown(node)
         };
         if !on_ground && (held.selected || !is_marked()) {
             let width = if held.selected { 2.0 } else { 1.0 };
@@ -1108,8 +1121,8 @@ fn loads(content: &Content, ids: &impl IdPaths, module: &AreaModule) -> bool {
     }
 }
 
-/// The outlines of the scene as the view holds it: of every module in sight the map outlines
-/// unasked, as the picture has it, and of what is selected.
+/// The outlines of the scene as the view holds it: of what is selected and, where everything is
+/// outlined, of every module in sight the map outlines unasked, as the picture has it.
 fn scene_outlines(frame: &AreaFrame, asked: &Asked) -> PickedOutlines {
     let mut picked = PickedOutlines::on(frame, module_color(AreaModuleKind::Thing));
     let selected: Vec<DocModule> = asked.selected(&frame.doc).collect();
@@ -1119,6 +1132,9 @@ fn scene_outlines(frame: &AreaFrame, asked: &Asked) -> PickedOutlines {
     let bold: HashSet<*const Footing> = (picked.outlined.iter())
         .map(|outlined| Arc::as_ptr(&outlined.footing))
         .collect();
+    if !asked.everything {
+        return picked;
+    }
     let map = &frame.map;
     let outlined = map.outlined_unasked(frame.drawn_ground());
     for id in frame.told_in_sight(outlined) {

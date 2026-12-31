@@ -395,6 +395,7 @@ impl AreaViewState {
     fn new(bundle: &str) -> AreaViewState {
         AreaViewState {
             bundle: bundle.to_owned(),
+            show: HashSet::from([ShowTick::Outlines]),
             ..AreaViewState::default()
         }
     }

@@ -84,7 +84,8 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
         "nothing selected has no handles: {:?}",
         stage.handles
     );
-    assert_eq!((stage.ticks.len(), stage.hour, stage.hidden), (0, None, 0));
+    assert_eq!(stage.ticks, ["Outlines"], "what Show paints from the start");
+    assert_eq!((stage.hour, stage.hidden), (None, 0));
 
     let (_, start) = (stage.pins.iter())
         .find(|(name, _)| name == "The game's start")
@@ -154,7 +155,7 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
         .insert(ShowTick::Heights);
     editor.views.area.day.show_at(HourOfDay(21.0));
     let stage = probed(&mut frames, &mut editor, Vec::new());
-    assert_eq!(stage.ticks, ["Heights"], "what Show paints");
+    assert_eq!(stage.ticks, ["Outlines", "Heights"], "what Show paints");
     assert_eq!(stage.hour, Some(21.0), "the hour looked at");
 
     let (thing, on_screen) = (stage.marks.iter())
