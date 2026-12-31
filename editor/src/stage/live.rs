@@ -631,16 +631,13 @@ pub struct Joined {
     pub actor: Entity,
 }
 
-/// Joins a character as a player would, placed at `start`, where all that belongs stands already.
+/// Joins a character as a player would, placed at `start`, with all that belongs there standing.
 pub fn join(
     world: &mut World,
     snapshot: CharacterSnapshot,
     start: Place,
     client: ClientId,
 ) -> Result<Joined, String> {
-    if !held_ground::ground_held(world, start.at) {
-        held_ground::hold_asked_at_once(world);
-    }
     let conn = world
         .spawn((
             client,
@@ -662,6 +659,9 @@ pub fn join(
     // Until its client has drawn the place, a character is held as arriving, whom nothing reaches.
     from_client(world, conn, AreaDrawn);
     tick(world);
+    if !held_ground::ground_held(world, start.at) {
+        held_ground::hold_asked_at_once(world);
+    }
     Ok(Joined { conn, actor })
 }
 
