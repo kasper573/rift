@@ -13,8 +13,8 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::winit::{WinitPlugin, WinitSettings};
 use editor::app::{Editor, EditorLaunch, EditorPlugin};
 use editor::project::watch::FolderChange;
-use editor::stage::Scenario;
 use editor::stage::live::{LiveShown, LiveWorld};
+use editor::stage::{PlayedAs, Scenario};
 use editor::tabs::EditorPage;
 use editor::views::rounds::Rounds;
 use engine::core::assets::SyncedAssetReader;
@@ -107,7 +107,8 @@ fn a_status_is_put_on_and_taken_off_over_and_over() {
     let body = content
         .by_path::<BodyDef>(&path("body", "hero"))
         .expect("a body");
-    let scenario = Scenario::Status { body, effect };
+    let bearer = PlayedAs::Body(path("body", "hero"));
+    let scenario = Scenario::Status { bearer, effect };
     let (shown, refused) = played(&content, scenario, SHOWN_TWICE);
     assert_eq!(refused, None);
     let holds = |shown: &LiveShown| shown.statuses.contains(&effect);
@@ -122,6 +123,33 @@ fn a_status_is_put_on_and_taken_off_over_and_over() {
     assert!(
         shown[put_on..].iter().any(|shown| !shown.pops.is_empty()),
         "told over its bearer"
+    );
+}
+
+/// A status that does something can be played too, and whoever is picked to bear it is who both
+/// its preview and that play are about: its page asks for them once.
+#[test]
+fn who_bears_a_status_is_asked_once() {
+    let harms =
+        json!([{ "damage": { "type": "none", "amount": 1.0, "who": { "type": "bearer" } } }]);
+    let burning = json!({
+        "name": "Burning", "icon": "icons/halo.png", "kind": "debuff",
+        "script": chain(json!({ "every": { "seconds": 0.5 } }), harms),
+    });
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game().status("burning", burning), &scratch);
+    let of = EditorPage::for_row(StatusEffectDef::TABLE, &path("status_effect", "burning"));
+    let mut page = TallPage::of(&mut editor, of);
+    let asked =
+        |page: &TallPage, name: &str| page.drawn.0.iter().filter(|(text, _)| text == name).count();
+    assert!(page.drawn.rect("Restart").is_some(), "it can be played");
+    assert_eq!(asked(&page, "a new character"), 1);
+    let hero = editor.name_of(&path("body", "hero"));
+    page.click_on(&mut editor, "a new character");
+    page.click(&mut editor, page.drawn.choice(&hero));
+    assert_eq!(
+        (asked(&page, "a new character"), asked(&page, &hero)),
+        (0, 1)
     );
 }
 

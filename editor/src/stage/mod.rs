@@ -16,16 +16,20 @@ use engine::core::render::WorldPlace;
 use engine::core::units::{HourOfDay, Meters, Seconds};
 use engine::core::vfx::render::{SiteExtent, VfxPreview};
 use engine::core::vfx::{VfxId, VfxParams};
+use engine::systems::GameSettings;
 use engine::systems::actor::plate::{self, PlateLabel};
-use engine::systems::actor::{ActorModel, Appearance, BodyId};
+use engine::systems::actor::{ActorModel, Appearance, BodyDef, BodyId, LookDef};
 use engine::systems::area::prop::PropId;
 use engine::systems::area::{Picture, Pictured};
+use engine::systems::player::snapshot::{CharacterSnapshot, SavedLook};
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::skill::SkillId;
 use engine::systems::status::{StatusEffectId, widget};
 use ui::egui::{self, Ui, Vec2 as EVec2};
 
 use self::live::{LiveShown, LiveWorld};
 use crate::app::Editor;
+use crate::names::title_of_file;
 use crate::project::Project;
 use crate::thumbs::ProjectImages;
 use crate::views::area::camera::{AreaCanvas, OrbitCamera};
@@ -101,13 +105,50 @@ pub struct PosedVfx {
 /// A scene the game's mechanics play out in a live world.
 #[derive(Clone, PartialEq)]
 pub enum Scenario {
-    /// `effect` put on a character of `body`, held a moment and taken off, over and over.
+    /// `effect` put on `bearer`, held a moment and taken off, over and over.
     Status {
-        body: BodyId,
+        bearer: PlayedAs,
         effect: StatusEffectId,
     },
     /// `skill` aimed and used, over and over, on whom it is for.
     Skill { skill: SkillId },
+}
+
+/// Who a scene or a play is about.
+#[derive(Clone, PartialEq, Default)]
+pub enum PlayedAs {
+    /// A new character of the game's first class.
+    #[default]
+    NewCharacter,
+    /// The test character of a file.
+    TestCharacter(String),
+    /// A new character in the body of a file.
+    Body(String),
+}
+
+impl PlayedAs {
+    pub fn snapshot(&self, content: &Content) -> Result<CharacterSnapshot, String> {
+        let anew = || {
+            CharacterSnapshot::of_def(content, "Tester", &content.built::<GameSettings>().player)
+        };
+        match self {
+            PlayedAs::NewCharacter => Ok(anew()),
+            PlayedAs::TestCharacter(path) => content
+                .by_path::<TestCharacterDef>(path)
+                .map(|character| character.get(content).snapshot(content))
+                .ok_or_else(|| format!("test character {} does not read", title_of_file(path))),
+            PlayedAs::Body(path) => {
+                let body = content
+                    .by_path::<BodyDef>(path)
+                    .ok_or_else(|| format!("body {} does not read", title_of_file(path)))?;
+                let look = LookDef::of(body).resolve(content);
+                Ok(CharacterSnapshot {
+                    appearance: SavedLook::of(content, &look),
+                    ..anew()
+                })
+            }
+        }
+    }
 }
 
 /// Where a stage was drawn, for a window to draw over it.

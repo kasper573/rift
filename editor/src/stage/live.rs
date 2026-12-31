@@ -29,9 +29,7 @@ use engine::systems::launch::{ServerDay, ServerWeather};
 use engine::systems::movement::Position;
 use engine::systems::notification::NotificationSent;
 use engine::systems::npc::{self, Npc, NpcDef, NpcSkill, Pack};
-use engine::systems::player::snapshot::{
-    CharacterSnapshot, JoinAs, JoinOrigin, SavedLook, SnapshotSkill,
-};
+use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, SnapshotSkill};
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::player::{
     self, AreaDrawn, ClientId, JoinRequest, Players, SpawnPolicy, SpawnRules,
@@ -304,17 +302,15 @@ impl LiveWorld {
         };
         let mut world = sandbox(content, spawn.area, SEED, clock, ServerDay::TURNING);
         let mut onlooker = None;
-        let (setup, client) = match *scenario {
-            Scenario::Status { body, effect } => {
-                let settings = content.built::<GameSettings>();
-                let mut snapshot = CharacterSnapshot::of_def(content, "Bearer", &settings.player);
-                let look = LookDef::of(body).resolve(content);
-                snapshot.appearance = SavedLook::of(content, &look);
-                let joined = join(&mut world, snapshot, spawn, ClientId(1))?;
+        let (setup, client) = match scenario {
+            Scenario::Status { bearer, effect } => {
+                let effect = *effect;
+                let joined = join(&mut world, bearer.snapshot(content)?, spawn, ClientId(1))?;
                 let bearer = joined.actor;
                 (Setup::Status { bearer, effect }, joined.conn)
             }
             Scenario::Skill { skill } => {
+                let skill = *skill;
                 let scene = use_scene(&mut world, content, skill, spawn)?;
                 onlooker = scene.onlooker;
                 let setup = Setup::Skill {

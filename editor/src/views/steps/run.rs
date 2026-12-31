@@ -5,9 +5,7 @@ use bevy::ecs::message::{MessageCursor, Messages};
 use bevy::prelude::{Entity, World};
 use bevy::time::TimeUpdateStrategy;
 use bevy_replication::ToClient;
-use engine::core::content::{
-    Content, ContentFile, ContentScope, FolderReader, LeafKind, fields_file,
-};
+use engine::core::content::{Content, ContentFile, LeafKind, fields_file};
 use engine::core::ground::HousedIn;
 use engine::core::math::Pos;
 use engine::core::script::compile::{Procedure, Step};
@@ -19,7 +17,7 @@ use engine::core::script::{
 use engine::core::text::{self, StyledLine, TextLook, Typesetting, Typing};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::{HourOfDay, MeterPos, Meters, Seconds};
-use engine::systems::actor::{BodyId, mirror};
+use engine::systems::actor::{BodyDef, BodyId, mirror};
 use engine::systems::area::{
     self, AREA_RUNNER, AreaDef, AreaId, AreaObject, AreaReads, LaidModule, OBJECT_RUNNER, Place,
     Started, spawned,
@@ -34,7 +32,6 @@ use engine::systems::memory::{self, MemoryDef, Remembers};
 use engine::systems::movement::Position;
 use engine::systems::notification::NotificationSent;
 use engine::systems::npc::{self, Attacked, Defeated, NPC_RUNNER, Npc, NpcId};
-use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::player::{AreaDrawn, ClientId};
 use engine::systems::quest::{
@@ -43,6 +40,7 @@ use engine::systems::quest::{
 use engine::systems::reach::ReachIntent;
 use engine::systems::skill::SKILL_RUNNER;
 use engine::systems::skill::using::{self, ReadyingSkill, SkillUseWay};
+use engine::systems::status::STATUS_EFFECT_RUNNER;
 use engine::systems::window::WindowStep;
 use engine::systems::{self, GameSettings, TICK_HZ};
 use ui::egui::{self, RichText, Ui};
@@ -61,6 +59,7 @@ use crate::project::files::content_holding;
 use crate::reaches::{item_reach, quest_reach};
 use crate::scene_graph;
 use crate::shown::{ShownConversation, ShownPlayerButton};
+use crate::stage::PlayedAs;
 use crate::stage::live::{self, Framed, LiveShown, SkillUsedFrom, SkillUserLevel, WorldMirror};
 use crate::thumbs::ProjectImages;
 use crate::views::character::QuestStanding;
@@ -81,7 +80,7 @@ const SHOWN_ROUND: Meters = Meters(14.0);
 #[derive(Clone)]
 pub(crate) struct RunSetup {
     pub event: String,
-    pub character: Option<String>,
+    pub played_as: PlayedAs,
     /// The hour of the game's day it plays at.
     pub game_hour: HourOfDay,
     /// Where whoever plays stands with quests, each by its file.
@@ -98,7 +97,7 @@ impl Default for RunSetup {
     fn default() -> RunSetup {
         RunSetup {
             event: EventKind::of::<Interacted>().name().to_owned(),
-            character: None,
+            played_as: PlayedAs::default(),
             game_hour: HourOfDay::NOON,
             quests: BTreeMap::new(),
             memories: BTreeMap::new(),
@@ -339,7 +338,14 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
     }
     conversation_box(editor, ui, owner);
     ui.add_enabled_ui(!playing, |ui| {
-        starts_from(editor, ui, owner, (&events, &procedures), &mut setup);
+        starts_from(
+            editor,
+            ui,
+            owner,
+            (&events, &procedures),
+            shared,
+            &mut setup,
+        );
     });
     editor.views.steps.set_setup(owner, setup);
 }
@@ -594,12 +600,52 @@ fn events_of(
 /// The body of whoever a play that starts from `setup` is played as.
 pub(crate) fn body_of(content: &Content, setup: &RunSetup) -> BodyId {
     let settings = content.built::<GameSettings>();
-    let character = setup.character.as_deref();
-    let look = match character.and_then(|key| content.by_path::<TestCharacterDef>(key)) {
-        Some(character) => character.get(content).look(content),
-        None => &settings.player.first_class().get(content).look,
+    let first_look = || &settings.player.first_class().get(content).look;
+    let look = match &setup.played_as {
+        PlayedAs::TestCharacter(path) => content
+            .by_path::<TestCharacterDef>(path)
+            .map(|character| character.get(content).look(content)),
+        PlayedAs::Body(path) => {
+            let body = content.by_path::<BodyDef>(path);
+            return body.unwrap_or_else(|| first_look().resolve(content).body);
+        }
+        PlayedAs::NewCharacter => None,
     };
-    look.resolve(content).body
+    look.unwrap_or_else(first_look).resolve(content).body
+}
+
+/// Picks who `owner` is played as: a new character, a test character, or for a status, which
+/// creatures bear too, a new character in any body.
+pub(crate) fn pick_whom(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    owner: &RunOwner,
+    content: &Content,
+    picked: &mut PlayedAs,
+) {
+    let characters = content.ids::<TestCharacterDef>().map(|id| {
+        let named = id.get(content).name.clone();
+        (PlayedAs::TestCharacter(id.path(content).to_owned()), named)
+    });
+    let bodies = content.table::<BodyDef>().paths().iter();
+    let bodies = bodies
+        .filter(|_| owner.row.kind == STATUS_EFFECT_RUNNER)
+        .map(|path| (PlayedAs::Body(path.clone()), editor.name_of(path)));
+    let offered: Vec<(PlayedAs, String)> =
+        std::iter::once((PlayedAs::NewCharacter, "a new character".to_owned()))
+            .chain(characters)
+            .chain(bodies)
+            .collect();
+    let named = offered.iter().find(|(whom, _)| whom == picked);
+    controls::combo(("play-character", &owner.label))
+        .selected_text(named.map_or("", |(_, name)| name.as_str()))
+        .width((ui.available_width() - 8.0).max(COUNT_WIDTH))
+        .truncate()
+        .show_ui(ui, |ui| {
+            for (whom, name) in &offered {
+                ui.selectable_value(picked, whom.clone(), name);
+            }
+        });
 }
 
 /// What a play starts from, a row each: the trigger played where the thing has several, who
@@ -609,6 +655,7 @@ fn starts_from(
     ui: &mut Ui,
     owner: &RunOwner,
     (events, procedures): (&[PlayedEvent], &[std::sync::Arc<Procedure>]),
+    shared: Option<&str>,
     setup: &mut RunSetup,
 ) {
     let Some(content) = editor.loaded() else {
@@ -630,30 +677,17 @@ fn starts_from(
                 });
         });
     }
-    // A skill is used by someone the scene makes for it: one who knows it.
-    let is_anybodys = owner.row.kind != SKILL_RUNNER;
-    let as_whom = |ui: &mut Ui| {
-        let characters: Vec<(String, String)> = content
-            .ids::<TestCharacterDef>()
-            .map(|id| (id.path(&content).to_owned(), id.get(&content).name.clone()))
-            .collect();
-        let named = setup.character.as_ref().and_then(|key| {
-            let found = characters.iter().find(|(path, _)| path == key);
-            found.map(|(_, name)| name.as_str())
-        });
-        controls::combo(("play-character", &owner.label))
-            .selected_text(named.unwrap_or("a new character"))
-            .width(wide(ui))
-            .truncate()
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut setup.character, None, "a new character");
-                for (key, name) in &characters {
-                    ui.selectable_value(&mut setup.character, Some(key.clone()), name);
-                }
-            });
+    // A skill is used by someone the scene makes for it: one who knows it. On a status's own page
+    // its bearer is picked with its preview.
+    let is_picked = match owner.row.kind {
+        SKILL_RUNNER => true,
+        STATUS_EFFECT_RUNNER => shared.is_none(),
+        _ => false,
     };
-    if is_anybodys {
-        form::kv(ui, "As", as_whom);
+    if !is_picked {
+        form::kv(ui, "As", |ui| {
+            pick_whom(editor, ui, owner, &content, &mut setup.played_as);
+        });
     }
     let cycle = content.built::<GameSettings>().daylight.as_ref();
     let hour_of_day = |ui: &mut Ui| {
@@ -1090,7 +1124,7 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         )?;
         (scene.user, Some(scene.aim))
     } else {
-        let mut snapshot = snapshot_for(&content, setup.character.as_deref(), &project.reader())?;
+        let mut snapshot = setup.played_as.snapshot(&content)?;
         if owner.row.kind == ITEM_RUNNER {
             live::carry(&mut snapshot, &content, owner.row.id());
         }
@@ -1285,25 +1319,6 @@ fn locate_owner(
         }
         kind => Owner::Row(kind, owner.row.row),
     })
-}
-
-fn snapshot_for(
-    content: &Content,
-    key: Option<&str>,
-    reader: &FolderReader,
-) -> Result<CharacterSnapshot, String> {
-    let Some(key) = key else {
-        let settings = content.built::<GameSettings>();
-        return Ok(CharacterSnapshot::of_def(
-            content,
-            "Tester",
-            &settings.player,
-        ));
-    };
-    reader
-        .read_in::<TestCharacterDef>(key, &ContentScope::of(content))
-        .map(|character| character.snapshot(content))
-        .map_err(|_| format!("test character {} does not read", title_of_file(key)))
 }
 
 impl StepsRun {

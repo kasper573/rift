@@ -29,10 +29,10 @@ use engine::systems::quest::{self, QuestDef};
 use engine::systems::skill::{self, SkillDef};
 use engine::systems::status::StatusEffectDef;
 use strum::VariantArray;
-use ui::controls;
 use ui::egui::{Ui, Vec2};
 use ui::glyph::{self, Mark};
 use ui::theme;
+use ui::{controls, form};
 
 use super::built;
 use super::grounds::{self, GroundPreview, PreviewLight};
@@ -41,10 +41,9 @@ use super::styles;
 use crate::app::Editor;
 use crate::does::run;
 use crate::forms::FormState;
-use crate::play;
 use crate::shell;
 use crate::stage::live::TARGET_REACH;
-use crate::stage::{self, Scenario, Scene};
+use crate::stage::{self, PlayedAs, Scenario, Scene};
 use crate::thumbs::ProjectImages;
 use crate::views::area::viewport::{StageClip, StandingActor};
 use crate::views::character;
@@ -52,6 +51,7 @@ use crate::views::not_shown;
 use crate::views::preview_face::PreviewFace;
 use crate::views::rounds::{Round, RoundTakes, Rounds};
 use crate::views::stage::{self as view_stage, StageState};
+use crate::views::steps::{self, run::StepsRun};
 use crate::views::world;
 
 pub struct RowPreviewState {
@@ -59,8 +59,6 @@ pub struct RowPreviewState {
     pub playing: bool,
     round: Round,
     takes: Option<RoundTakes>,
-    /// The body a status is shown on; whoever is played as until one is picked.
-    pub status_body: Option<String>,
     /// What the preview of a skill shows of it.
     pub skill_face: PreviewFace,
     /// The turntable of each actor row shown, by the row.
@@ -82,7 +80,6 @@ impl Default for RowPreviewState {
             playing: true,
             round: Round::default(),
             takes: None,
-            status_body: None,
             skill_face: PreviewFace::Model,
             stages: HashMap::new(),
             light: PreviewLight::default(),
@@ -138,6 +135,31 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     run::seen(editor, ui, (table, key), size, |editor, ui| {
         at_rest(editor, ui, table, key);
     });
+    if table == StatusEffectDef::TABLE {
+        pick_bearer(editor, ui, key);
+    }
+}
+
+/// Picks who bears the status at `key`, in its preview and where it is played.
+fn pick_bearer(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    let Some(content) = editor.loaded() else {
+        return;
+    };
+    let Some(owner) = steps::run::owner_row(&content, StatusEffectDef::TABLE, key, "") else {
+        return;
+    };
+    let mut setup = editor.views.steps.setup_of(&owner);
+    let playing = editor
+        .views
+        .steps
+        .run_of(&owner)
+        .is_some_and(StepsRun::plays);
+    ui.add_enabled_ui(!playing, |ui| {
+        form::kv(ui, "On", |ui| {
+            steps::run::pick_whom(editor, ui, &owner, &content, &mut setup.played_as);
+        });
+    });
+    editor.views.steps.set_setup(&owner, setup);
 }
 
 /// What players will read of the thing at `key`, where the game words any of it from what it does.
@@ -229,37 +251,16 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
         not_shown(editor, ui, key, size);
         return;
     };
-    let bodies = content.table::<BodyDef>().paths().iter();
-    let bodies: Vec<(String, String)> = bodies
-        .map(|path| (path.clone(), editor.name_of(path)))
-        .collect();
-    let played = play::played_body(editor, &content);
-    let picked = editor.views.preview.status_body.clone();
-    let mut chosen = picked.unwrap_or(played);
-    let called = bodies.iter().find(|(path, _)| *path == chosen);
-    let called = called.map_or("", |(_, name)| name.as_str()).to_owned();
-    if let Some(body) = content.by_path::<BodyDef>(&chosen) {
-        let setup = run::setup_of(editor, ui, StatusEffectDef::TABLE, key);
-        let hour = setup.map(|setup| setup.game_hour);
-        let scene = Scene::Live(Scenario::Status { body, effect }, hour);
-        stage::show(editor, ui, &format!("status_effect/{key}"), scene);
-        ui.horizontal(|ui| editor.views.toggles.rounds.options(ui));
-    } else {
-        ui.label(theme::warn("Pick a body to show the status on"));
-    }
-    ui.horizontal_wrapped(|ui| {
-        controls::combo("preview-status-body")
-            .selected_text(called)
-            .width(160.0)
-            .show_ui(ui, |ui| {
-                for (path, name) in &bodies {
-                    let picked = ui.selectable_value(&mut chosen, path.clone(), name);
-                    if picked.clicked() {
-                        editor.views.preview.status_body = Some(path.clone());
-                    }
-                }
-            });
-    });
+    let owner = steps::run::owner_row(&content, StatusEffectDef::TABLE, key, "");
+    let setup = owner.map(|owner| editor.views.steps.setup_of(&owner));
+    let setup = setup.unwrap_or_default();
+    let scenario = Scenario::Status {
+        bearer: setup.played_as,
+        effect,
+    };
+    let scene = Scene::Live(scenario, Some(setup.game_hour));
+    stage::show(editor, ui, &format!("status_effect/{key}"), scene);
+    ui.horizontal(|ui| editor.views.toggles.rounds.options(ui));
 }
 
 /// A skill as its card, or used on a loop by a character set up to use it, at whatever it targets,
@@ -343,8 +344,12 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         (!state.playing).then_some(Seconds(0.0))
     };
     let props = view_stage::props(&content, model, model.hands(), &dressed.hands);
-    let picked = setup.as_ref().and_then(|setup| setup.character.as_deref());
-    let beside = picked.and_then(|key| dressed_as(&content, TestCharacterDef::TABLE, key, true));
+    let beside = match setup.as_ref().map(|setup| &setup.played_as) {
+        Some(PlayedAs::TestCharacter(key)) => {
+            dressed_as(&content, TestCharacterDef::TABLE, key, true)
+        }
+        _ => None,
+    };
     let view_key = match beside {
         Some(_) => format!("preview:{table}/{key} with someone"),
         None => format!("preview:{table}/{key}"),
