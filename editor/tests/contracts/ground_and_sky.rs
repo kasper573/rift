@@ -17,7 +17,7 @@ use engine::systems::area::{TERRAIN_STAGE, rain};
 use engine::systems::liquid::{LiquidDef, RainOn, Underfoot};
 use serde_json::json;
 use testkit::{Game, Map, POND, ROCK, STEP, TURF, path};
-use ui::egui::{Key, Modifiers};
+use ui::egui::{self, Key, Modifiers};
 
 use crate::page::{Page, TallPage, file_of};
 use crate::support::{self, AREA};
@@ -155,6 +155,18 @@ fn a_spell_says_how_long_it_lasts_what_may_follow_it_and_where_it_comes() {
     let mut page = Page::of(&mut editor, "weather", AREA);
     let lasts = page.field("/spells/0/lasts").value.clone();
     assert_eq!(lasts.as_deref(), Some("10 to 20 min"));
+    let key = page.key().to_owned();
+    let narrow = Page::in_window(&mut editor, "weather", vec![key], egui::vec2(430.0, 3000.0));
+    let of_spell = ["wind", "lasts", "clouds", "water", "rain", "lightning"];
+    let stand = of_spell.map(|value| narrow.field(&format!("/spells/0/{value}")).rect);
+    for (at, one) in stand.iter().enumerate() {
+        let over = stand[..at].iter().any(|other| one.intersects(*other));
+        assert!(
+            !over,
+            "{} stands clear of the others: {stand:?}",
+            of_spell[at]
+        );
+    }
 
     page.type_over(&mut editor, "10", "5");
     let fair = read::<WeatherDef>(&mut editor, AREA).spells[0].clone();

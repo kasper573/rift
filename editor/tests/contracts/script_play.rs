@@ -9,8 +9,9 @@ use editor::shown::{self, ShownPlayer, ShownScript};
 use editor::views::npc;
 use engine::core::content::fields_file;
 use engine::systems::input::map::{InputAction, InputBinding, InputMap};
-use serde_json::json;
-use testkit::{Game, box_footprint, leads, path, script};
+use engine::systems::npc::{Npc, NpcDef};
+use serde_json::{Value, json};
+use testkit::{Game, Map, box_footprint, leads, path, script};
 use ui::egui::{self, Key, Modifiers};
 
 use crate::support::{self, Drawn, Frames};
@@ -297,4 +298,36 @@ fn a_talk_with_someone_hostile_is_told_to_be_one_nobody_has() {
     let why = "None of this is said: nobody can talk with someone hostile";
     assert!(played.drawn.rect(why).is_some(), "{:?}", played.drawn);
     assert_eq!(played.said(), None);
+}
+
+#[test]
+fn whoever_lives_in_a_crowded_place_is_played_as_the_one_who_stands_there() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let talks = json!({ "script": script(json!({
+        "when_talked_to": { "when_talked_to": {}, "to": { "next": "dialogue" } },
+        "dialogue": { "dialogue": { "text": "One." } },
+    })) });
+    let corner = |x: f32, y: f32| json!({ "x": x, "y": y });
+    let crates = (0..200).map(|at| {
+        let at = corner(2.0 + (at % 17) as f32, 2.0 + (at / 17) as f32);
+        json!({ "type": "thing", "prop": path("prop", "crate"), "at": at })
+    });
+    let who = json!([{ "what": path("npc", "bram") }]);
+    let lives = json!({ "type": "life", "who": who, "at": corner(10.5, 16.5) });
+    let square: Vec<Value> = crates.chain([lives]).collect();
+    let game = support::game_from(Game::new())
+        .npc("bram", 8.0, talks)
+        .prop("crate", box_footprint(0.2, 0.2))
+        .area("square", &Map::open(20, 20), json!(square));
+    let mut editor = support::open(game, &scratch);
+    let bram = support::content(&mut editor)
+        .by_path::<NpcDef>(&path("npc", "bram"))
+        .expect("the creature");
+    let mut played = Played::of(&mut editor, path("npc", "bram"));
+    played.show(&mut editor, TALKED_TO);
+    assert_eq!(played.said(), Some(("bram", "One.", vec![])));
+    let run = editor.views.steps.run.as_ref().expect("the play");
+    let everyone = run.world().iter_entities();
+    let stand = everyone.filter(|one| one.get::<Npc>().is_some_and(|npc| npc.def == bram));
+    assert_eq!(stand.count(), 1, "nobody stands there twice");
 }

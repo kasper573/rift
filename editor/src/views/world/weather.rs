@@ -69,8 +69,8 @@ fn show(ui: &mut Ui, cx: &mut FormCx, spells: &mut Vec<Spell>, at: &str) -> Form
 }
 
 /// A row of one of the chosen spell's values at `path`, `said` for a probe, with `control` beside
-/// its name: whether that changed the value. The rows stand two abreast, so each keeps to half
-/// the page.
+/// its name: whether that changed the value. Rows may stand two abreast, so each keeps to
+/// half the page.
 fn value_row(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -120,8 +120,9 @@ const SLIDER: f32 = 88.0;
 /// What the words of a unit take beside a number.
 const UNIT: f32 = 52.0;
 
-/// The values of the chosen spell, in two columns: the wind, the clouds and the rain on one side,
-/// how long it lasts, how heavy the clouds are and the lightning on the other.
+/// The values of the chosen spell, in two columns where the page has room for both: the wind, the
+/// clouds and the rain on one side, how long it lasts, how heavy the clouds are and the lightning on
+/// the other.
 fn values(ui: &mut Ui, cx: &mut FormCx, spell: &mut Spell, at: &str) -> FormChange {
     let mut changed = None;
     let mut touched = |at: String, did: bool| {
@@ -129,16 +130,19 @@ fn values(ui: &mut Ui, cx: &mut FormCx, spell: &mut Spell, at: &str) -> FormChan
             changed.get_or_insert(at);
         }
     };
-    ui.columns(2, |columns| {
-        let [left, right] = columns else {
-            return;
-        };
+    let abreast = if ui.available_width() < 2.0 * WIDEST_ROW {
+        1
+    } else {
+        2
+    };
+    ui.columns(abreast, |columns| {
+        let (left, right) = (0, abreast - 1);
         let path = format!("{at}{}", field!(Spell, wind));
         let said = format!(
             "{} ° · force {}",
             spell.wind.direction.0, spell.wind.strength
         );
-        let did = value_row(left, cx, "Wind", &path, said, |ui| {
+        let did = value_row(&mut columns[left], cx, "Wind", &path, said, |ui| {
             let turned = NumberField::new((&path, "direction"), &mut spell.wind.direction.0)
                 .range(0.0..=360.0)
                 .unit("°")
@@ -154,17 +158,17 @@ fn values(ui: &mut Ui, cx: &mut FormCx, spell: &mut Spell, at: &str) -> FormChan
         touched(path, did);
 
         let path = format!("{at}{}", field!(Spell, lasts));
-        let did = lasts_row(right, cx, &mut spell.lasts, &path);
+        let did = lasts_row(&mut columns[right], cx, &mut spell.lasts, &path);
         touched(path, did);
 
         let sliders: [(&str, &str, &mut f32); 2] = [
             ("Clouds", field!(Spell, clouds), &mut spell.clouds),
             ("Storm grey", field!(Spell, water), &mut spell.water),
         ];
-        for ((label, field, value), ui) in sliders.into_iter().zip([&mut *left, &mut *right]) {
+        for ((label, field, value), side) in sliders.into_iter().zip([left, right]) {
             let path = format!("{at}{field}");
             let said = value.to_string();
-            let did = value_row(ui, cx, label, &path, said, |ui| {
+            let did = value_row(&mut columns[side], cx, label, &path, said, |ui| {
                 SliderField::new(&path, value, 0.0..=1.0).show(ui)
             });
             touched(path, did);
@@ -180,14 +184,14 @@ fn values(ui: &mut Ui, cx: &mut FormCx, spell: &mut Spell, at: &str) -> FormChan
                 60.0,
             ),
         ];
-        for ((label, unit, field, value, most), ui) in numbers.into_iter().zip([left, right]) {
+        for ((label, unit, field, value, most), side) in numbers.into_iter().zip([left, right]) {
             let path = format!("{at}{field}");
             let said = if *value == 0.0 {
                 "none".to_owned()
             } else {
                 value.to_string()
             };
-            let did = value_row(ui, cx, label, &path, said, |ui| {
+            let did = value_row(&mut columns[side], cx, label, &path, said, |ui| {
                 let number = NumberField::new(&path, value).range(0.0..=most);
                 match unit {
                     Some(unit) => number.unit(unit).width(BOX + UNIT).show(ui),
@@ -204,6 +208,8 @@ fn values(ui: &mut Ui, cx: &mut FormCx, spell: &mut Spell, at: &str) -> FormChan
 }
 
 const BOX: f32 = 56.0;
+/// What the widest of the rows takes, which is how long a spell lasts.
+const WIDEST_ROW: f32 = 290.0;
 
 /// How long the spell lasts at the least and the most, in minutes on screen and seconds in its
 /// file; one that says nothing lasts for good.

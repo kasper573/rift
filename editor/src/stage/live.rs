@@ -25,6 +25,7 @@ use engine::systems::class::ClassDef;
 use engine::systems::combat::{self, Relation};
 use engine::systems::equipment::query::Equipped;
 use engine::systems::equipment::{self, Equipment, category};
+use engine::systems::held_ground;
 use engine::systems::item::query::Holding;
 use engine::systems::item::{Inventory, ItemDef, ItemId, ItemKind, ItemStack};
 use engine::systems::launch::{ServerDay, ServerDaylight, ServerWeather};
@@ -630,13 +631,16 @@ pub struct Joined {
     pub actor: Entity,
 }
 
-/// Joins a character as a player would, placed at `start`.
+/// Joins a character as a player would, placed at `start`, where all that belongs stands already.
 pub fn join(
     world: &mut World,
     snapshot: CharacterSnapshot,
     start: Place,
     client: ClientId,
 ) -> Result<Joined, String> {
+    if !held_ground::ground_held(world, start.at) {
+        held_ground::hold_asked_at_once(world);
+    }
     let conn = world
         .spawn((
             client,
