@@ -95,6 +95,7 @@ pub fn content(registry: &mut ContentRegistry) {
             let stances = stances.map(|(id, stance)| (id, stance.clone()));
             stances.collect::<Vec<_>>()
         })
+        .words(skeleton::PLAY, model::Declared::told)
         .builds(LoadStep::Files, model::build_all)
         .judges(LoadStep::Across, stance::check_all)
         .builds(LoadStep::Across, paints::find_shown)

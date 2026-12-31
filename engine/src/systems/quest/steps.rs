@@ -15,8 +15,8 @@ use crate::core::script::{
     REFUSED, RunnerKind, Says, ScriptEvent, ScriptOwner, StepDef, StepGroup, UnableReason,
     Vocabulary, Who, WhoAllAnywhere, WhoAnywhere, WordForm, WordSays,
 };
-use crate::systems::area_instance::GoalTask;
 use crate::systems::area_instance::effect::CompleteGoal;
+use crate::systems::area_instance::{GoalTask, read_task};
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
@@ -214,6 +214,7 @@ impl StepDef for HandInStep {
 #[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinishTaskStep {
+    #[serde(deserialize_with = "read_task")]
     pub task: String,
     pub quest: Option<QuestId>,
     pub who: Option<WhoAllAnywhere>,

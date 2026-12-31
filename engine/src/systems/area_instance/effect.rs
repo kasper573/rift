@@ -1,7 +1,9 @@
 //! What scripts do with instances: let someone into theirs, send someone out of the one they
 //! are in, and count a task of it as done.
 
-use crate::core::content::RowFact;
+use std::collections::BTreeMap;
+
+use crate::core::content::{Content, RowFact};
 use crate::core::script::Reach;
 use crate::core::script::ReachDef;
 use crate::systems::item::effects::PaysItems;
@@ -148,6 +150,15 @@ pub struct CompleteGoal {
 /// The tasks that are goals of an area.
 #[derive(PartialEq)]
 struct GoalTasks(Vec<GoalTask>);
+
+/// Each task that is a goal of some area.
+pub(in crate::systems) fn told_tasks(content: &Content) -> BTreeMap<String, ()> {
+    let tasks = content.facts::<GoalTasks>().into_iter();
+    tasks
+        .flat_map(|tasks| tasks.0)
+        .map(|task| (task.0, ()))
+        .collect()
+}
 
 impl RowFact for GoalTasks {
     type Row = AreaDef;

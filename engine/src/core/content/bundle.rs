@@ -445,7 +445,7 @@ impl<'a> Parts<'a> {
                             .collect()
                     },
                 ));
-                self.names.take_part(file.clone(), scope.leaves());
+                self.names.take_part(file.clone(), &scope);
                 self.whole &= !names_missing_files(scope.leaves());
                 Some(value)
             }

@@ -11,7 +11,7 @@ use super::Action;
 use super::stance::StanceId;
 use crate::core::audio::playback::SfxId;
 use crate::core::content::gltf::Misfit;
-use crate::core::content::{ContentProblem, GameText, SchemaMark};
+use crate::core::content::{ContentProblem, GameText, SchemaMark, read_word};
 use crate::core::math::{Rgb, Rng, smoothstep};
 use crate::core::render::ClipTurn;
 use crate::core::render::world::layers::Gait;
@@ -76,22 +76,40 @@ impl NameKind {
     }
 }
 
+/// The kind the words are of that a motion is asked for by, which means one only where a body plays it.
+pub(super) const PLAY: &str = "play";
+
+fn read_name<'de, D: serde::Deserializer<'de>>(
+    kind: Option<NameKind>,
+    from: D,
+) -> Result<String, D::Error> {
+    match kind {
+        Some(NameKind::Play | NameKind::Move | NameKind::Gesture) => read_word(PLAY, from),
+        _ => String::deserialize(from),
+    }
+}
+
 macro_rules! name_type {
     ($(#[$doc:meta])* $name:ident, $kind:expr) => {
-        name_type!(@named [$(#[$doc])*] [#[schemars(transform = |schema: &mut schemars::Schema| $kind.set_on(schema))]] $name);
+        name_type!(@named [$(#[$doc])*] [#[schemars(transform = |schema: &mut schemars::Schema| $kind.set_on(schema))]] $name, Some($kind));
     };
     ($(#[$doc:meta])* $name:ident) => {
-        name_type!(@named [$(#[$doc])*] [] $name);
+        name_type!(@named [$(#[$doc])*] [] $name, None);
     };
-    (@named [$(#[$doc:meta])*] [$(#[$marked:meta])*] $name:ident) => {
+    (@named [$(#[$doc:meta])*] [$(#[$marked:meta])*] $name:ident, $kind:expr) => {
         $(#[$doc])*
         #[derive(
-            JsonSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord,
-            Hash,
+            JsonSchema, Serialize, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash,
         )]
         #[serde(transparent)]
         $(#[$marked])*
         pub struct $name(pub String);
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<$name, D::Error> {
+                read_name($kind, from).map($name)
+            }
+        }
 
         impl $name {
             pub fn new(name: impl Into<String>) -> $name {

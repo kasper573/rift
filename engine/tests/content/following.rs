@@ -346,6 +346,92 @@ fn an_area_that_changed_otherwise_holds_the_scene_it_was_read_with() {
     }
 }
 
+/// Something can rest on what a row says without naming the row: a body stands as in a stance it has
+/// in each that is made of one, and a script completes whichever area's task. An edit there that says
+/// as much as before reaches it still.
+#[test]
+fn an_edit_reaches_what_rests_on_a_row_it_does_not_name() {
+    let stood = |parts: [&str; 2]| {
+        one_of_each()
+            .stance("lamp", "off_hand")
+            .stance("sling", "main_hand")
+            .stance_of("lamp_and_other", parts)
+            .edit("body", "hero", |hero| {
+                hero["stances"] = json!({ "lamp": { "talk": "talk" } });
+            })
+    };
+    let asked = |task: &str| {
+        let completes = json!({ "nodes": {
+            "when_used": { "when_used": {}, "to": { "next": "complete" } },
+            "complete": { "finish_task": { "task": "look" } },
+        } });
+        one_of_each()
+            .area("vault", &Map::open(8, 8), json!([]))
+            .edit("area", "vault", |vault| {
+                vault["private"] = json!({
+                    "players": [1, 2],
+                    "price": [{ "item": path("item", "lens") }],
+                    "says": { "empty": "Nothing.", "wrong": "{items}?", "right": "That." },
+                    "cooldown": 1.0,
+                    "empties_after": 1.0,
+                    "closes_after": 1.0,
+                    "goals": [{ "task": { "task": task, "label": "Look" } }],
+                });
+            })
+            .item(
+                "lens",
+                json!({ "category": "material", "script": completes }),
+            )
+    };
+    let timed = |name: &str| {
+        let waits = json!({ "nodes": {
+            "when_used": { "when_used": {}, "to": { "next": "if" } },
+            "if": { "if": { "holds": { "type": "during", "time": "Dusk" } } },
+        } });
+        one_of_each()
+            .edit_settings(|settings| {
+                let times = settings["daylight"]["times"].as_array_mut().expect("times");
+                times[0]["name"] = json!(name);
+            })
+            .item("lens", json!({ "category": "material", "script": waits }))
+    };
+    let plays = |name: &str| {
+        let bows = json!({ "nodes": {
+            "when_used": { "when_used": {}, "to": { "next": "bow" } },
+            "bow": { "animate": { "move": "bow" } },
+        } });
+        one_of_each()
+            .plays("hero", json!({ name: "attack" }))
+            .item("lens", json!({ "category": "material", "script": bows }))
+    };
+    let cases = [
+        (
+            "a stance is made of others",
+            stood(["gear", "sling"]),
+            stood(["lamp", "sling"]),
+        ),
+        ("a task is another", asked("look"), asked("leave")),
+        ("nobody plays it", plays("bow"), plays("nod")),
+        ("a time of day is another", timed("Dusk"), timed("Dawn")),
+    ];
+    for (case, was, now) in cases {
+        let [was, now] = [was, now].map(|game: Game| game.folder());
+        let before = loaded(&was, None).expect(case);
+        let anew = loaded(&now, None);
+        let judged = loaded(&now, Some(&InHand::opened(&before)));
+        assert_eq!(told(&judged), told(&anew), "{case}");
+        let Ok(anew) = anew else {
+            continue;
+        };
+        assert!(!held_otherwise(&before, &anew).is_empty(), "{case}");
+        let Followed { content, .. } = followed(&before, (&was, &now), true);
+        for held in [&content, judged.as_ref().expect(case).as_files_hold()] {
+            let differs = held_otherwise(&anew, held);
+            assert!(differs.is_empty(), "{case}: {differs:#?}");
+        }
+    }
+}
+
 /// What breaks a rule it is held to on its own, by its files or by what its type's default file
 /// states, stands as it did until a load refuses it: whatever draws or reads it counts on that rule.
 #[test]

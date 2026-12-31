@@ -102,6 +102,14 @@ impl Declared {
         Declared(declared)
     }
 
+    /// Each name some body of `content` plays something under, with a clip some body plays for it that
+    /// lands no hit.
+    pub(super) fn told(content: &Content) -> BTreeMap<String, Option<ClipName>> {
+        let declared = Declared::of(content.table::<BodyDef>().rows());
+        let told = declared.0.into_iter();
+        told.map(|(name, missed)| (name.0, missed)).collect()
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &PlayName> {
         self.0.keys()
     }

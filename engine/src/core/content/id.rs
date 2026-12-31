@@ -505,6 +505,8 @@ pub struct ContentScope {
     names: Option<Arc<ThingNames>>,
     sets_aside: bool,
     leaves: Vec<Leaf>,
+    /// Each word met that means something only for what the rest of the game says of it, by its kind.
+    words: BTreeSet<(&'static str, String)>,
     /// What is asked of a content that records it, where the scope is of one.
     record: Option<Arc<ContentRecord>>,
 }
@@ -548,6 +550,7 @@ impl ContentScope {
             names: None,
             sets_aside: false,
             leaves: Vec::new(),
+            words: BTreeSet::new(),
             record: None,
         }
     }
@@ -1170,6 +1173,10 @@ impl ContentScope {
         &self.leaves
     }
 
+    pub(super) fn words(&self) -> &BTreeSet<(&'static str, String)> {
+        &self.words
+    }
+
     /// Reads `path` as a folder of media, and with it every file of `kind` right in it, which it
     /// gives.
     pub fn folder(&mut self, path: &str, kind: AssetKind) -> Vec<String> {
@@ -1531,6 +1538,21 @@ pub fn rescoped<T: Serialize + serde::de::DeserializeOwned>(
 /// What `f` makes of the scope being read in, when there is one.
 pub fn in_scope<T>(f: impl FnOnce(&ContentScope) -> T) -> Option<T> {
     SCOPE.with(|slot| slot.borrow().as_ref().map(f))
+}
+
+/// Reads a word of `kind`, which means something only for what the rest of the game says of it: what
+/// is built of the row it is read in rests on that, as [`super::ContentRegistry::words`] tells it.
+pub fn read_word<'de, D: serde::Deserializer<'de>>(
+    kind: &'static str,
+    from: D,
+) -> Result<String, D::Error> {
+    let word = <String as serde::Deserialize>::deserialize(from)?;
+    SCOPE.with(|slot| {
+        if let Some(scope) = slot.borrow_mut().as_mut() {
+            scope.words.insert((kind, word.clone()));
+        }
+    });
+    Ok(word)
 }
 
 /// How many references the scope being read in has met so far.

@@ -23,7 +23,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentProblem, GameText, Loading, RowCheck, SchemaMark, serial,
+    Content, ContentProblem, GameText, Loading, RowCheck, SchemaMark, read_word, serial,
 };
 use crate::core::math::{Pos, Rng};
 use crate::core::script::{Answer, NEXT, REFUSED};
@@ -340,9 +340,23 @@ impl InstanceCooldowns {
 }
 
 /// What a script completes to count toward a task goal of the instance its world is.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct GoalTask(pub String);
+
+/// The kind its words are of.
+pub(super) const TASK: &str = "task";
+
+/// Reads the name of a task, which may be a goal of an instance: only the areas say which are.
+pub(super) fn read_task<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    read_word(TASK, from)
+}
+
+impl<'de> Deserialize<'de> for GoalTask {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<GoalTask, D::Error> {
+        read_task(from).map(GoalTask)
+    }
+}
 
 /// One thing an instance asks of those inside, counted for all of them together.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]

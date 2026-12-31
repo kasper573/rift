@@ -991,6 +991,7 @@ pub fn tables() -> ContentRegistry {
         .named::<class::ClassDef>()
         .file::<npc::NpcDef>()
         .named::<npc::NpcDef>()
+        .words(area_instance::TASK, area_instance::effect::told_tasks)
         .rests_on::<npc::NpcDef, _>(|content| content.try_built::<GameSettings>()?.absence_sign)
         .file::<player::test_character::TestCharacterDef>()
         .named::<player::test_character::TestCharacterDef>()

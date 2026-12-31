@@ -140,6 +140,8 @@ where
     }
 }
 
+type WordsOtherwise = Box<dyn Fn(&Content, &Content) -> Vec<FileKey> + Send + Sync>;
+
 /// Whether something reads otherwise in the content beside than it did in the other.
 type ReadsOtherwise = Box<dyn Fn(&Content, &Content) -> bool + Send + Sync>;
 
@@ -155,6 +157,8 @@ pub struct ContentRegistry {
     followers: Vec<Hook>,
     /// What the rows of a type rest on beside what they name, by the type's name.
     resting: Vec<(&'static str, ReadsOtherwise)>,
+    /// The words of each kind of which the rows and settings of two contents tell otherwise.
+    words: Vec<WordsOtherwise>,
     settings: Option<Box<dyn SettingsLoader>>,
     writers: Vec<FolderWriter>,
     named: Vec<(&'static str, &'static str, ShownNamesOf)>,
@@ -500,6 +504,26 @@ impl ContentRegistry {
     ) -> &mut ContentRegistry {
         let otherwise = move |was: &Content, now: &Content| read(was) != read(now);
         self.resting.push((Row::TABLE, Box::new(otherwise)));
+        self
+    }
+
+    /// Has what is built of every row that reads a word of `kind`, as [`read_word`] has it, rest on
+    /// what `told` tells of that word, which it reads of the content's rows and settings.
+    ///
+    /// [`read_word`]: super::read_word
+    pub fn words<T: PartialEq + 'static>(
+        &mut self,
+        kind: &'static str,
+        told: fn(&Content) -> BTreeMap<String, T>,
+    ) -> &mut ContentRegistry {
+        self.words.push(Box::new(move |was, now| {
+            let (was, now) = (told(was), told(now));
+            let words: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
+            let otherwise = words
+                .into_iter()
+                .filter(|word| was.get(*word) != now.get(*word));
+            otherwise.map(|word| (kind, word.clone())).collect()
+        }));
         self
     }
 
@@ -886,7 +910,7 @@ impl ContentRegistry {
     }
 
     /// The files of the rows `read_again`, and of every row that rests on something else that reads
-    /// otherwise in `now` than it did in `was`.
+    /// otherwise in `now` than it did in `was`, with every word of which `now` tells otherwise.
     fn resting_too(
         &self,
         (was, now): (&Content, &Content),
@@ -897,6 +921,9 @@ impl ContentRegistry {
             let files = now.table_named(table).map(|files| files.paths());
             let files = files.into_iter().flatten();
             read_again.extend(files.map(|path| (*table, path.clone())));
+        }
+        for otherwise in &self.words {
+            read_again.extend(otherwise(was, now));
         }
         read_again
     }
@@ -4452,7 +4479,7 @@ pub(super) fn parse_laid(
     match result {
         Ok(row) => {
             parsed.row = Some(row);
-            parsed.names.take_own(RowNames::of(read_scope.leaves()));
+            parsed.names.take_own(RowNames::of(&read_scope));
             parsed.whole = !names_missing_files(read_scope.leaves());
             let probe =
                 |pointers: &[&str]| reads_references(scope, &layers.value, pointers, &parse);
@@ -4659,7 +4686,7 @@ fn read_incomplete(
             .map(|error| laid_error(layers, error))
             .filter(|error| error.problem.rule != MISSING_FIELD),
     );
-    (RowNames::of(&leaves), errors)
+    (RowNames::of_incomplete(&leaves), errors)
 }
 
 /// Reads each of `pieces`, telling `met` each reference once with where it is stated, and gives
@@ -5733,7 +5760,7 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
     fn named_by(&self, row: &dyn Any, scope: &ContentScope) -> Option<RowNames> {
         let (fields, _) = with_content(scope.clone(), || self.to_json(row).ok());
         let (read, scope) = with_content(scope.clone(), || parse_value::<Row>(&fields?).ok());
-        read.map(|_| RowNames::of(scope.leaves()))
+        read.map(|_| RowNames::of(&scope))
     }
 }
 

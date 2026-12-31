@@ -160,6 +160,7 @@ pub fn content(registry: &mut ContentRegistry) {
         .named::<AreaDef>()
         .places::<AreaDef>(scene::named_places)
         .file::<WeatherDef>()
+        .words(weather::TIME_OF_DAY, sky::told_times)
         .json_part(scene::json_part(AreaDef::TABLE))
         .judges(LoadStep::Files, prop::check_taken_in)
         .judges(LoadStep::Across, terrain::check_all)

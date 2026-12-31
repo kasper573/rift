@@ -420,6 +420,13 @@ pub fn known_time(content: &Content, time: &TimeOfDayName) -> Result<TimeOfDayNa
 #[derive(Clone, PartialEq)]
 struct TimesOfDay(Option<Vec<TimeOfDayName>>);
 
+/// Each of the times of day of `content`.
+pub(super) fn told_times(content: &Content) -> BTreeMap<String, ()> {
+    let TimesOfDay(times) = content.fact();
+    let times = times.into_iter().flatten();
+    times.map(|time| (time.0, ())).collect()
+}
+
 impl GameFact for TimesOfDay {
     fn of(content: &Content) -> TimesOfDay {
         let settings = content.try_built::<GameSettings>();

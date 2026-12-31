@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use crate::core::audio::playback::SfxId;
 use crate::core::content::{
     AudioRef, Content, ContentFile, ContentId, ContentProblem, ImageRef, RowCheck, SchemaMark,
-    nearest, serial,
+    nearest, read_word, serial,
 };
 use crate::core::math::{Pos, Rect, Rgb, Rng, Within};
 use crate::core::render::world::clouds::{CloudCover, CloudDrift, Cover};
@@ -425,10 +425,19 @@ pub struct TimeOfDay {
 }
 
 /// One of the game's times of day, by its name.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 #[schemars(transform = SchemaMark::TimeOfDay.with(true))]
 pub struct TimeOfDayName(pub String);
+
+/// The kind its words are of.
+pub(super) const TIME_OF_DAY: &str = "time of day";
+
+impl<'de> Deserialize<'de> for TimeOfDayName {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<TimeOfDayName, D::Error> {
+        read_word(TIME_OF_DAY, from).map(TimeOfDayName)
+    }
+}
 
 impl DayCycle {
     /// How the day runs for a world starting `now` on a server running it as `day` says.

@@ -39,13 +39,24 @@ struct NamesRead {
     /// Each media file it names that isn't there, and each folder whose files it takes: a file that
     /// comes there is one it names.
     awaited: OrdSet<String>,
+    /// The words it reads that mean something only for what the rest of the game says of them, by
+    /// their kind.
+    words: OrdSet<FileKey>,
 }
 
 impl RowNames {
-    /// What a row whose fields were read with `leaves` names.
-    pub(super) fn of(leaves: &[Leaf]) -> RowNames {
+    /// What a row whose fields were read in `scope` names.
+    pub(super) fn of(scope: &ContentScope) -> RowNames {
         RowNames {
-            own: NamesRead::of(leaves),
+            own: NamesRead::of(scope),
+            ..RowNames::default()
+        }
+    }
+
+    /// What a row that lacks some value names, `leaves` being what the rest of it was read with.
+    pub(super) fn of_incomplete(leaves: &[Leaf]) -> RowNames {
+        RowNames {
+            own: NamesRead::of_leaves(leaves),
             ..RowNames::default()
         }
     }
@@ -70,7 +81,7 @@ impl RowNames {
         self.files().find(|(table, _)| *table == lists)
     }
 
-    /// Takes in what the fields of the row, read with `leaves`, name.
+    /// Takes in what the fields of the row name.
     pub(super) fn take_own(&mut self, own: RowNames) {
         self.own = own.own;
     }
@@ -80,9 +91,9 @@ impl RowNames {
         self.parts = parts.parts;
     }
 
-    /// Takes in what `file`, a part of the row's bundle read with `leaves`, names.
-    pub(super) fn take_part(&mut self, file: String, leaves: &[Leaf]) {
-        self.parts.insert(file, NamesRead::of(leaves));
+    /// Takes in what `file`, a part of the row's bundle read in `scope`, names.
+    pub(super) fn take_part(&mut self, file: String, scope: &ContentScope) {
+        self.parts.insert(file, NamesRead::of(scope));
     }
 
     /// Takes in what `file`, a part of the row's bundle, names as `before` tells, where it does.
@@ -106,7 +117,7 @@ impl RowNames {
     ) -> RowNames {
         let mut edited = self.clone();
         let part = edited.parts.entry(file.to_owned()).or_default();
-        let left = NamesRead::of(left.leaves());
+        let left = NamesRead::of(left);
         for named in left.files {
             if !names(LeafKind::Row(named.0), &named.1) {
                 part.files.remove(&named);
@@ -123,13 +134,20 @@ impl RowNames {
                 part.texts.remove(&thing);
             }
         }
-        part.take_in(NamesRead::of(put.leaves()));
+        part.take_in(NamesRead::of(put));
         edited
     }
 
     /// The content files it names, as far as there are such files.
     pub(super) fn files(&self) -> impl Iterator<Item = &FileKey> {
         self.read().flat_map(|read| &read.files)
+    }
+
+    /// Everything it rests on that a row can tell otherwise: the content files it names, and the words
+    /// it reads.
+    fn rests_on(&self) -> impl Iterator<Item = &FileKey> {
+        self.read()
+            .flat_map(|read| read.files.iter().chain(&read.words))
     }
 
     /// The media files it names, as far as there are such files.
@@ -184,7 +202,14 @@ impl RowNames {
 }
 
 impl NamesRead {
-    fn of(leaves: &[Leaf]) -> NamesRead {
+    fn of(scope: &ContentScope) -> NamesRead {
+        NamesRead {
+            words: scope.words().iter().cloned().collect(),
+            ..NamesRead::of_leaves(scope.leaves())
+        }
+    }
+
+    fn of_leaves(leaves: &[Leaf]) -> NamesRead {
         let mut names = NamesRead::default();
         for leaf in leaves {
             if let Some(LeafInText { thing, read }) = leaf.in_text.clone() {
@@ -225,6 +250,7 @@ impl NamesRead {
         self.files.extend(read.files);
         self.texts.extend(read.texts);
         self.awaited.extend(read.awaited);
+        self.words.extend(read.words);
     }
 }
 
@@ -253,7 +279,7 @@ impl BuiltOfRows for RowsRead {
     fn pieces(&self, _: &Content) -> BTreeMap<String, String> {
         let mut pieces = BTreeMap::new();
         for ((_, path), names) in self.rows() {
-            let files = names.files().map(|(_, named)| named);
+            let files = names.rests_on().map(|(_, named)| named);
             let named = files.chain(names.media()).chain(names.awaited());
             pieces.extend(named.map(|named| (format!("{path} names {named}"), String::new())));
             pieces.extend(names.texts().map(|(thing, read)| {
@@ -271,7 +297,7 @@ struct NamedByRows {
     naming: OnceLock<Naming>,
 }
 
-/// The content files that name each content file, and each media file.
+/// The content files that name each content file or read each word, and that name each media file.
 #[derive(Default)]
 struct Naming {
     files: HashMap<FileKey, Vec<FileKey>>,
@@ -422,7 +448,7 @@ impl RowsRead {
     fn naming_since(&self) -> HashMap<&FileKey, Vec<&FileKey>> {
         let mut naming: HashMap<&FileKey, Vec<&FileKey>> = HashMap::new();
         for (file, names) in &self.since {
-            for named in names.iter().flat_map(|names| names.files()) {
+            for named in names.iter().flat_map(|names| names.rests_on()) {
                 naming.entry(named).or_default().push(file);
             }
         }
@@ -448,7 +474,7 @@ impl NamedByRows {
         self.naming.get_or_init(|| {
             let mut naming = Naming::default();
             for (file, names) in &self.named {
-                for named in names.files() {
+                for named in names.rests_on() {
                     let of = naming.files.entry(named.clone()).or_default();
                     of.push(file.clone());
                 }
