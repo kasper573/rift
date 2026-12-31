@@ -326,6 +326,7 @@ would, through the program's own bindings, confirming each input through the pro
 | `journey` | The player put at each place of a journey across the home area in turn, each arrival timed until its scenery stands. |
 | `ride` | A ride over the land on the game's riding mount, from home some hundreds of metres off, and back. |
 | `fly` | A flight on the game's flying mount, looking out over the land, from home some hundreds of metres off, and back. |
+| `travel` | A long flight on that mount over new ground, stopping all along the way, each stop timed until its scenery stands. |
 | `walk` | A walk from home across open ground, and back. |
 | `crossings` | A warp out of the home area crossed, and back. |
 | `combat` | Fights staged at the game's crowd place. |
@@ -355,10 +356,11 @@ would, through the program's own bindings, confirming each input through the pro
 | `editor-switch` | The game's widest other area searched for and opened in a tab of its own, the first area's tab clicked again, and the other closed. |
 | `editor-overview` | The stage of the home area turned and panned, drawn back as far as it goes. |
 | `editor-spin` | The camera turned full circle where it stands, down to the ground and up to the sky over and over on the way round. |
+| `editor-travel` | The camera taken kilometres over new ground by the wheel, trip after trip from there, each timed until the scenery stands where it stops. |
 
 A scenario the game has nothing to play with is left out: `walk` without open ground to walk to,
 `crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
-`journey` without walkable ground, `ride` and `fly` without such a mount, `night` without a clock or
+`journey` without walkable ground, `ride`, `fly` and `travel` without such a mount, `night` without a clock or
 a light to walk past, `editor-paint` and `editor-liquid` without a terrain or a liquid,
 `editor-paint-new` without a terrain the area does not lay,
 `editor-pack` without a creature, `editor-strew` without a prop, `editor-draw` without a floor, a
@@ -396,7 +398,7 @@ optional:
 | `journey` | Places far apart, each new to the player, the journey visits in turn. | Walkable ground nearest each point of a four by four lattice over home's area. |
 | `ride` | The mount `ride` rides. | The game's first mount that rides the ground. |
 | `fly` | The mount `fly` flies. | The game's first mount that flies. |
-| `spin` | The view `editor-spin` starts from: the place it looks `at` (an `area`, `x` and `y`), the `distance` it stands off, and its `yaw` and `pitch` in degrees. | Home, from near the ground. |
+| `spin` | The view `editor-spin` and `editor-travel` start from: the place it looks `at` (an `area`, `x` and `y`), the `distance` it stands off, and its `yaw` and `pitch` in degrees. | Home, from near the ground. |
 
 #### What a scenario must meet
 

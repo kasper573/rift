@@ -320,23 +320,31 @@ impl Seen {
 
     /// The nearest any eye may come to what lies from `across.0` to `across.1` along the ground
     /// off the cell's middle, at the bearings of `arc` (none for any) and from `heights.0` to
-    /// `heights.1` high. Along the ground it is the gap to where the eyes stand round the middle,
-    /// less as far as the ground looked at may lie off the middle; an arc of bearings away from
-    /// the eyes' puts at least the nearest eye's distance times the sine of the angle between.
+    /// `heights.1` high: along the ground, less as far as the ground looked at may lie off the
+    /// middle.
     fn nearest(&self, across: (f64, f64), arc: Option<(f64, f64)>, heights: (f64, f64)) -> f64 {
-        let gap =
-            |(low, high): (f64, f64), (from, to): (f64, f64)| (from - high).max(low - to).max(0.0);
+        let (low, high) = heights;
+        let over = (low - self.heights.1).max(self.heights.0 - high).max(0.0);
         let turned = match (arc, self.arc) {
-            (Some(arc), Some(eyes)) => {
-                self.across.0 * apart(arc, eyes).min(std::f64::consts::FRAC_PI_2).sin()
-            }
+            (Some(arc), Some(eyes)) => apart(arc, eyes),
             _ => 0.0,
         };
-        let along = (gap(across, self.across).max(turned) - OFF_MIDDLE).max(0.0);
-        along
-            .hypot(gap(heights, self.heights))
-            .max(NEAREST_GROUND.0)
+        let along = (nearest_turned(across, self.across, turned) - OFF_MIDDLE).max(0.0);
+        along.hypot(over).max(NEAREST_GROUND.0)
     }
+}
+
+/// The nearest a point from `a.0` to `a.1` off a middle comes to one from `b.0` to `b.1` off it, as
+/// seen from there `turned` round from the first.
+fn nearest_turned(a: (f64, f64), b: (f64, f64), turned: f64) -> f64 {
+    let (sin, cos) = turned.sin_cos();
+    // Both nearer the middle by the same share are nearer each other, so one of them is as near it
+    // as it may come.
+    let from = |(near, _): (f64, f64), other: (f64, f64)| {
+        let ahead = (near * cos).clamp(other.0, other.1);
+        (near * sin).hypot(near * cos - ahead)
+    };
+    from(a, b).min(from(b, a))
 }
 
 /// The arc of bearings from `at` to the points of `bounds`, as its start and how far it turns:

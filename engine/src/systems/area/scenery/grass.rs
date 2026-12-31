@@ -188,6 +188,7 @@ pub(super) fn grow(world: &mut World, streaming: &mut Streaming, seen: &Seen) ->
     let mut shortfall = Shortfall::default();
     let mut coming = HashSet::default();
     let mut shared = None;
+    let mut waiting = 0;
     for at in wanted {
         let grass = &mut streaming.grass;
         if let Some(sown) = grass.sown.remove(&at) {
@@ -212,13 +213,17 @@ pub(super) fn grow(world: &mut World, streaming: &mut Streaming, seen: &Seen) ->
         } else {
             shortfall.missing += 1;
         }
-        if !begun && grass.sowing.len() < SOWING_AT_ONCE && ground_loaded(streaming, cell.bounds())
-        {
+        if begun || grass.sowing.len() + waiting >= SOWING_AT_ONCE {
+            continue;
+        }
+        if ground_loaded(streaming, cell.bounds()) {
             let ground = shared.get_or_insert_with(|| SharedGround::of(streaming));
             let sowing = sowing(streaming, ground, at);
             let task = streaming.work.spawn(&SOWING_GRASS, sowing);
             streaming.grass.stale.remove(&at);
             streaming.grass.sowing.insert(at, task);
+        } else {
+            waiting += 1;
         }
     }
     streaming.grass.came = coming;
@@ -295,8 +300,8 @@ fn wanted_cells(streaming: &Streaming, seen: &Seen, quality: GrassQuality) -> Wa
     }
 }
 
-/// The most cells sown at once: as many as the threads get through in a frame or two, so the cells
-/// a sight wants last are not sown before it moves on.
+/// The most cells sown, or waiting for their ground to be, at once: as many as the threads get
+/// through in a frame or two, so the cells a sight wants last are not sown before it moves on.
 const SOWING_AT_ONCE: usize = 256;
 
 /// The work of sowing the cell `at` of the ground, off the frame.

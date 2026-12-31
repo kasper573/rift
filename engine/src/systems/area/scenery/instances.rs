@@ -1285,7 +1285,7 @@ fn stand_lots(
             None => true,
         });
     instances.expanded.extend(finished);
-    send(world, streaming, root);
+    send(world, streaming, root, (&wanted_at, &plan.seen));
     dress(world, streaming, root);
     retire(world, streaming, root);
     swap(world, streaming, root, wanted);
@@ -1393,13 +1393,16 @@ fn stand_lots(
     // plan picked them.
     to_work_out.sort_by_key(|(_, in_view)| !in_view);
     let mut shared = None;
+    let mut next = 0;
     for (lot, _) in to_work_out {
-        if streaming.instances.expanding.len() >= EXPANDING_AT_ONCE {
+        if next >= NEXT_AT_ONCE {
             break;
         }
         let keys = lot.keys();
         let finest = !matches!(lot, Lot::Node(node) if node.ground_spacing().is_some());
-        if finest && !ground_loaded(streaming, lot.bounds(ground)) {
+        let ready = !finest || ground_loaded(streaming, lot.bounds(ground));
+        if !ready || streaming.instances.expanding.len() >= EXPANDING_AT_ONCE {
+            next += 1;
             continue;
         }
         let instances = &mut streaming.instances;
@@ -1678,6 +1681,10 @@ pub(super) fn drop_arena(world: &mut World, root: Entity) {
 
 /// The most lots being worked out at once.
 const EXPANDING_AT_ONCE: usize = 64;
+
+/// The most lots made ready at once to be worked out after those: as many again, so the threads
+/// never wait for the ground under the next.
+const NEXT_AT_ONCE: usize = EXPANDING_AT_ONCE;
 
 /// The lots picked for a plan, and how many times wider than the sight itself stands it a node
 /// must be for the sight to ask for its four, where the plan's count of nodes ran out.
@@ -2505,13 +2512,18 @@ fn paint_chunks(bounds: Rect<Meters>) -> impl Iterator<Item = PaintChunk> {
 
 /// Sends the lots worked out to the arena, nearest first as they were asked for, as many as the
 /// frame's budget and the arena's room hold, wanting the models of what they draw, each to take
-/// the place of what stands at its pair's other key once it is dressed. A lot the arena has no
-/// room for waits, and what stands at its place shows meanwhile. A node is sent unseen, to be
+/// the place of what stands at its pair's other key once it is dressed. What stands for a sight
+/// since left gives way to a lot the arena has no room for beside it. A node is sent unseen, to be
 /// shown once it may take the ground over.
-fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
+fn send(
+    world: &mut World,
+    streaming: &mut Streaming,
+    root: Entity,
+    (wanted, seen): (&HashMap<[u64; 2], Lot>, &Seen),
+) {
     while let Some((_, _, expanded)) = streaming.instances.expanded.front() {
         let records = expanded.records.len();
-        if !streaming.instances.arena.has_room_for(records) {
+        if !make_room(world, streaming, root, records, (wanted, seen)) {
             return;
         }
         if !upload::spend(world, records * InstanceRecord::BYTES as usize) {
@@ -2632,6 +2644,40 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         }
         changed(world, root, placed);
     }
+}
+
+/// Whether the arena has room for `records` more, once as many of the lots standing there that are
+/// no longer `wanted` as it takes have gone, those farthest from what is `seen` first. They would
+/// else stand until what replaces them does, which may itself be waiting for their room.
+fn make_room(
+    world: &mut World,
+    streaming: &mut Streaming,
+    root: Entity,
+    records: usize,
+    (wanted, seen): (&HashMap<[u64; 2], Lot>, &Seen),
+) -> bool {
+    let instances = &mut streaming.instances;
+    if instances.arena.has_room_for(records) {
+        return true;
+    }
+    let ground = streaming.area.size.bounds();
+    let mut left: Vec<(f64, u64)> = instances
+        .standing
+        .iter()
+        .filter(|(_, standing)| wanted.get(&standing.lot.keys()) != Some(&standing.lot))
+        .map(|(key, standing)| {
+            let off = distance_to(standing.lot.bounds(ground), seen.at());
+            (off, *key)
+        })
+        .collect();
+    left.sort_by(|a, b| a.0.total_cmp(&b.0));
+    while let Some((_, key)) = left.pop() {
+        take_away(world, instances, root, key);
+        if instances.arena.has_room_for(records) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Swings the leaf of every door a body of `bodies` comes to out of its way, and shut again

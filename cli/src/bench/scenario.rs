@@ -84,6 +84,8 @@ pub enum Step {
     /// left, and the walk gone on with. A player that neither rests nor moves on fails the
     /// harness.
     WalkTo(Pos<Meters>),
+    /// Stayed until everything the view takes in stands, timed as an arrival.
+    StayUntilStood,
     /// Walked into the nearest warp the client shows, into the area it leads to.
     CrossWarp,
     /// The open map zoomed out as far as it goes and dragged about, then zoomed in as far as it

@@ -220,6 +220,9 @@ pub struct Window {
     /// the area stood there: the view takes in what is still standing then, and is timed for it
     /// rather than faulted.
     arrivals: Vec<(u32, u32)>,
+    /// The frames through which the view crossed ground faster than any of it can be held to stand:
+    /// what it takes in then is told of once it stops.
+    crossings: Vec<(u32, u32)>,
     /// What the program measured of itself over the window, as it stood at its end.
     measures: Option<ProbeMeasures>,
 }
@@ -243,6 +246,26 @@ impl Window {
     /// `since`.
     pub fn arrived(&mut self, since: u32, stood: u32) {
         self.arrivals.push((since, stood));
+    }
+
+    /// Notes the view crossing ground too fast to be held to show it, from frame `since` to `until`.
+    pub fn crossed(&mut self, since: u32, until: u32) {
+        self.crossings.push((since, until));
+    }
+
+    /// How long into each arrival each part of the scenery was still missing.
+    fn arrival_parts(&self) -> Vec<ArrivalParts> {
+        let parts = self.arrivals.iter().map(|&(since, stood)| {
+            let mut passed = 0.0;
+            let mut last = ArrivalParts::default();
+            let within = |sample: &&FrameSample| sample.frame > since && sample.frame <= stood;
+            for sample in self.samples.iter().filter(within) {
+                passed += sample.dt_ms.0 / 1000.0;
+                last.missing_at(&sample.missing_parts, Seconds(passed));
+            }
+            last
+        });
+        parts.collect()
     }
 
     /// How long each arrival took, by the frames from the move until the area stood.
@@ -359,6 +382,11 @@ impl Window {
             .any(|&(since, stood)| (since..=stood).contains(&frame))
     }
 
+    fn crossing(&self, frame: u32) -> bool {
+        let mut crossings = self.crossings.iter();
+        crossings.any(|&(since, until)| (since..=until).contains(&frame))
+    }
+
     /// The slow frames the probe kept with their passes and the systems they waited on.
     pub fn note_slow(&mut self, slow: &[ProbeSlowFrame]) {
         for frame in slow {
@@ -416,6 +444,7 @@ impl Window {
             timed: self.timed.clone(),
             passes: self.passes.clone(),
             arrivals: self.arrivals.clone(),
+            crossings: self.crossings.clone(),
             measures: self.measures.clone(),
         }
     }
@@ -465,7 +494,7 @@ impl Window {
             if sample.dt_ms.0 > period.0 {
                 slow += sample.dt_ms.0;
             }
-            if sample.missing > 0 {
+            if sample.missing > 0 && !self.crossing(sample.frame) {
                 missing += sample.dt_ms.0;
             }
         }
@@ -543,12 +572,14 @@ impl Window {
             stalls: stalls as u32,
             slowest_arrival: arrivals.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)),
             arrivals,
+            arrival_parts: self.arrival_parts(),
             edits: self.edit_times(),
             dabs: self.dab_times(),
             missing_frames: self
                 .samples
                 .iter()
-                .filter(|sample| sample.missing > 0 && !self.arriving(sample.frame))
+                .filter(|sample| sample.missing > 0)
+                .filter(|sample| !self.arriving(sample.frame) && !self.crossing(sample.frame))
                 .count() as u32,
             stale_frames: self
                 .samples
@@ -603,6 +634,10 @@ pub struct FrameStats {
     /// from the program's start.
     pub arrivals: Vec<Seconds>,
     pub slowest_arrival: Option<Seconds>,
+    /// How long into each of the view's moves to a new place each part of the scenery there was
+    /// missing.
+    #[serde(default)]
+    pub arrival_parts: Vec<ArrivalParts>,
     /// How long each edit made in the editor took to be seen and to settle, in order.
     #[serde(default)]
     pub edits: Vec<EditTimes>,
@@ -671,6 +706,7 @@ impl FrameStats {
             stalls: 0,
             slowest_arrival: arrivals.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)),
             arrivals,
+            arrival_parts: Vec::new(),
             edits: Vec::new(),
             dabs: None,
             missing_frames: 0,
@@ -695,6 +731,70 @@ impl FrameStats {
             slow_systems: Vec::new(),
             trace: Vec::new(),
         }
+    }
+}
+
+/// How long into an arrival each part of the scenery the view takes in was last missing: nothing for
+/// one that stood throughout.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq)]
+pub struct ArrivalParts {
+    pub ground: Seconds,
+    pub props: Seconds,
+    pub copies: Seconds,
+    pub far: Seconds,
+    pub canopy: Seconds,
+    pub grass: Seconds,
+    pub drawn: Seconds,
+}
+
+impl ArrivalParts {
+    fn named(&mut self) -> [(&'static str, &mut Seconds); 7] {
+        [
+            ("ground", &mut self.ground),
+            ("props", &mut self.props),
+            ("copies", &mut self.copies),
+            ("far", &mut self.far),
+            ("canopy", &mut self.canopy),
+            ("grass", &mut self.grass),
+            ("drawn", &mut self.drawn),
+        ]
+    }
+
+    fn missing_at(&mut self, missing: &MissingParts, at: Seconds) {
+        let MissingParts {
+            ground,
+            props,
+            copies,
+            far,
+            canopy,
+            grass,
+            drawn,
+        } = *missing;
+        let counts = [ground, props, copies, far, canopy, grass, drawn];
+        for ((_, last), count) in self.named().into_iter().zip(counts) {
+            if count > 0 {
+                *last = at;
+            }
+        }
+    }
+
+    /// How long each of `arrivals` took, and each part of them, as lines of the log read them.
+    pub fn summary(arrivals: &[ArrivalParts], took: &[Seconds]) -> Option<String> {
+        let line = |name: &str, times: &mut dyn Iterator<Item = Seconds>| {
+            let times: Vec<String> = times.map(|time| format!("{:>5.2}", time.0)).collect();
+            format!("{name:<7}{} s", times.join(" "))
+        };
+        let mut lines = vec![line("stood", &mut took.iter().copied())];
+        for (nth, (name, _)) in (arrivals.first().copied()?.named().into_iter()).enumerate() {
+            let mut times = arrivals.iter().map(|parts| *{ *parts }.named()[nth].1);
+            if times.clone().any(|time| time.0 > 0.0) {
+                lines.push(line(name, &mut times));
+            }
+        }
+        Some(format!(
+            "arrivals, each after the last:\n    {}",
+            lines.join("\n    ")
+        ))
     }
 }
 

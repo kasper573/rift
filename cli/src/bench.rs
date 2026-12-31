@@ -32,7 +32,7 @@ use crate::loadtest::Pool;
 use crate::render::{VideoFilter, VideoPreset};
 use crate::search::{Search, budget_ms, verdict};
 use driver::Driver;
-use frames::{Class, Criteria, EditTimes, Fps, Window};
+use frames::{ArrivalParts, Class, Criteria, EditTimes, Fps, Window};
 use hands::Failure;
 use replay::Replay;
 use report::{
@@ -731,6 +731,11 @@ fn print_result(result: &ScenarioResult) {
     let edits = result.stats.as_ref().map(|stats| &stats.edits[..]);
     if let Some(edits) = edits.and_then(EditTimes::summary) {
         println!("[bench]   {edits}");
+    }
+    let arrivals = (result.stats.as_ref())
+        .and_then(|stats| ArrivalParts::summary(&stats.arrival_parts, &stats.arrivals));
+    if let Some(arrivals) = arrivals {
+        println!("[bench]   {arrivals}");
     }
     if let Some(dabs) = result.stats.as_ref().and_then(|stats| stats.dabs) {
         println!("[bench]   {}", dabs.summary());

@@ -1305,8 +1305,8 @@ struct Streaming {
     stood: Stood,
     /// How much of each part of what the plan takes in has yet to stand as it is now.
     shortfalls: Shortfalls,
-    /// The chunks of ground being worked out for what stands on them.
-    loading: HashMap<Chunk, WorkTask<()>>,
+    /// The chunks of ground being worked out for what is to stand on them.
+    loading: HashMap<Chunk, ChunkLoading>,
     /// The chunks of ground worked out since, the latest of them.
     worked_out: HashSet<Chunk>,
     /// The ground reads at hand found missing, being worked out.
@@ -1499,8 +1499,9 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
         streaming.worked_out.clear();
     }
     let worked_out = &mut streaming.worked_out;
-    streaming.loading.retain(|chunk, task| {
-        let done = check_ready(task).is_some();
+    streaming.loading.retain(|chunk, loading| {
+        loading.asked_for = false;
+        let done = check_ready(&mut loading.task).is_some();
         if done {
             worked_out.insert(*chunk);
         }
@@ -1517,6 +1518,8 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
     shortfalls.grass = grass::grow(world, streaming, &plan.seen);
     shortfalls.props += stream_lights(world, streaming, &plan, root);
     shortfalls.props += stream_acting(world, streaming, &plan, root);
+    // Ground the sight has left would hold up all that waits for a thread after it.
+    streaming.loading.retain(|_, loading| loading.asked_for);
     streaming.shortfalls = shortfalls;
     streaming.whole = !shortfalls.total().any() && !streaming.instances.outdated();
     if streaming.whole {
@@ -1547,10 +1550,19 @@ fn ground_shortfall(clipmap: &GroundClipmap) -> Shortfall {
 /// hand.
 const WORKED_OUT_KEPT: usize = 4096;
 
+/// A chunk of ground being worked out, and whether anything has asked for it since what stands was
+/// last gone over.
+struct ChunkLoading {
+    task: WorkTask<()>,
+    asked_for: bool,
+}
+
 /// Whether the finest ground under `bounds` has been worked out, each chunk of it not yet being
 /// worked out set to it on a task of its own, so as many are at it at once as the view's threads
 /// allow and none works out ground nothing stands on. What stands on the ground waits for it,
-/// so the frame that stands it reads ground already at hand.
+/// so the frame that stands it reads ground already at hand. Whoever stands many things asks for no
+/// more of them than are soon to stand, the nearest first: a sight looking out over the ground takes
+/// in far more of it than is worked out before the sight moves on.
 fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
     let (heights, paint, liquid) = (&streaming.heights, &streaming.paint, &streaming.liquid);
     let mut ready = true;
@@ -1559,7 +1571,8 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
             continue;
         }
         ready = false;
-        if streaming.loading.contains_key(&chunk) {
+        if let Some(loading) = streaming.loading.get_mut(&chunk) {
+            loading.asked_for = true;
             continue;
         }
         let (heights, paint, liquid) = (heights.clone(), paint.clone(), liquid.clone());
@@ -1569,7 +1582,11 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
             paint.warm(rect);
             liquid.warm(rect);
         });
-        streaming.loading.insert(chunk, task);
+        let loading = ChunkLoading {
+            task,
+            asked_for: true,
+        };
+        streaming.loading.insert(chunk, loading);
     }
     ready
 }

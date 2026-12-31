@@ -432,6 +432,11 @@ impl Driver {
                 _ => self.stage(staging)?,
             },
             Step::WalkTo(to) => self.walk_to(*to)?,
+            Step::StayUntilStood => {
+                let now = self.snapshot()?.frame;
+                self.arriving(now);
+                self.wait(&Cond::Stood)?;
+            }
             Step::BrowseMap => self.browse_map()?,
             Step::CrossWarp => {
                 let snapshot = self.snapshot()?;

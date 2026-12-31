@@ -403,7 +403,10 @@ pub fn overview_catalogue() -> Vec<EditorScenario> {
 
 /// The scenarios played from the view the game's spin starts from.
 pub fn spin_catalogue() -> Vec<EditorScenario> {
-    vec![scenario("editor-spin", Class::Typical, spin)]
+    vec![
+        scenario("editor-spin", Class::Typical, spin),
+        scenario("editor-travel", Class::Busy, travel),
+    ]
 }
 
 fn scenario(
@@ -626,6 +629,49 @@ fn spin(driver: &mut EditorDriver) -> Result<(), Failure> {
         hands::button_up(driver, Button::Right)?;
         from += grip.len() - 1;
     }
+    Ok(())
+}
+
+/// The camera taken far over new ground by the wheel, trip after trip: drawn back over the ground,
+/// turned up until it looks out over it, and wheeled ahead to where it looks, a few times over with
+/// no rest between, the scenery then waited for where the trip ends. It stands as soon after the last
+/// trip as after the first.
+fn travel(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let middle = driver.stage_at_rest()?.viewport.center();
+    for _ in 0..TRIPS {
+        let from = driver.stage()?.target;
+        driver.crosses(|driver| {
+            for _ in 0..HOPS {
+                tilt(driver, middle, HOP_FROM)?;
+                hands::wheel(driver, HOP_BACK)?;
+                tilt(driver, middle, HOP_TO)?;
+                hands::wheel(driver, -HOP_AHEAD)?;
+            }
+            Ok(())
+        })?;
+        let gone = Meters(driver.stage()?.target.distance_to(from));
+        driver.note(&format!("a trip of {:.0} m", gone.0));
+        if gone.0 < TRIP_LEAST.0 {
+            let told = format!("the wheel took the camera only {:.0} m", gone.0);
+            return Err(harness(&told));
+        }
+    }
+    Ok(())
+}
+
+/// Looks up or down from where the camera stands until it looks `down` so far.
+fn tilt(driver: &mut EditorDriver, middle: Pos<WindowPx>, down: Degrees) -> Result<(), Failure> {
+    let pitch = driver.stage()?.pitch.0.to_degrees();
+    let by = Offset::new(0.0, (down.0 - pitch) / LOOK_PER_PIXEL);
+    let steps = (by.length() / SPIN_STEP).ceil().max(1.0) as u32;
+    let path: Vec<Pos<WindowPx>> = (1..=steps)
+        .map(|step| middle + by * (step as f32 / steps as f32))
+        .collect();
+    hands::move_pointer(driver, middle)?;
+    hands::button_down(driver, Button::Right)?;
+    hands::sweep(driver, &path)?;
+    hands::button_up(driver, Button::Right)?;
+    hands::move_pointer(driver, middle)?;
     Ok(())
 }
 
@@ -1712,6 +1758,15 @@ const QUICK_STEPS: u32 = 16;
 const SPIN_TEETH: u32 = 8;
 const SPIN_GROUND: Degrees = Degrees(75.0);
 const SPIN_SKY: Degrees = Degrees(-45.0);
+const TRIPS: usize = 8;
+/// How often a trip draws the camera back and in again farther on, how it looks as it draws back and
+/// as it goes in, and by how many lines of the wheel.
+const HOPS: usize = 3;
+const HOP_FROM: Degrees = Degrees(25.0);
+const HOP_TO: Degrees = Degrees(3.0);
+const HOP_BACK: i32 = 16;
+const HOP_AHEAD: i32 = 17;
+const TRIP_LEAST: Meters = Meters(200.0);
 /// Pixels the hand goes between two reports of the mouse, some two thousand a second.
 const SPIN_STEP: f32 = 8.0;
 /// Pixels kept off the edge of the stage and of the screen.

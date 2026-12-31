@@ -21,15 +21,16 @@ use engine::core::render::camera::{self, Lens};
 use engine::core::render::video::{PropDetail, ShadowQuality, VideoPreferences};
 use engine::core::render::world::clouds::CloudSheet;
 use engine::core::render::world::cover::CoverMaterial;
+use engine::core::render::world::gpu::arena::{InstanceRecord, PROP_INSTANCES};
 use engine::core::render::world::gpu::clipmap::GroundClipmap;
 use engine::core::render::world::lights::{self, ShadowReach};
 use engine::core::render::world::lod::{self, GRAIN_PIXELS};
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::render::{RenderOrigin, View};
-use engine::core::units::{Degrees, MeterSize, Meters};
+use engine::core::units::{Bytes, Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
-use engine::core::work::{Work, wait_for};
+use engine::core::work::{Work, WorkKind, WorkUnderWay, wait_for};
 use engine::systems::area::scenery::{CloudShade, Eyes, Restood, ShapedGround, Sight};
 use engine::systems::area::{self, Area, PropDef, Weather, scenery};
 use serde_json::json;
@@ -839,6 +840,142 @@ fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
         before, from_afar,
         "back where it began, the view draws of the wood what it drew"
     );
+}
+
+/// A view that moves on leaves nothing to be waited for: wherever it has been, it comes to wait for
+/// hardly more ground than a view that was there from the start, though none of it has been worked
+/// out meanwhile.
+#[test]
+fn a_view_that_moves_on_waits_for_no_ground_it_has_left() {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let view = || {
+        let (mut app, area) = client(thickets([64.0, 1900.0]), folder.path());
+        let content = app.world().resource::<Content>().clone();
+        let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+        let work = app.world().resource::<Work>().clone();
+        let held = work.hold(|kind| std::ptr::eq(kind, &scenery::READING_TILES));
+        (app, stood, held)
+    };
+    let look = |app: &mut App, stood, east| {
+        scenery::view_from(app.world_mut(), stood, low_over(east));
+        // What a frame hands out may be done by its end, and is taken in the frame after: the plan,
+        // then what is picked for it, then the ground under that.
+        let picks = [&scenery::PLANNING, &scenery::PICKING];
+        let mut quiet = 0;
+        testkit::until(app, |app| {
+            let picking = picks.iter().any(|pick| under_way(app, pick) > 0);
+            quiet = if picking { 0 } else { quiet + 1 };
+            quiet > picks.len() + 1
+        });
+    };
+    let (mut alone, stood, _held) = view();
+    look(&mut alone, stood, 1900.0);
+    let there = under_way(&alone, &scenery::READING_TILES);
+    let (mut moved, stood, _held) = view();
+    for east in [64.0, 600.0, 1200.0, 1900.0] {
+        look(&mut moved, stood, east);
+    }
+    testkit::until(&mut moved, |app| {
+        under_way(app, &scenery::READING_TILES) < 2 * there
+    });
+}
+
+/// How much work of `kind` is under way.
+fn under_way(app: &App, kind: &WorkKind) -> u32 {
+    let under_way = app.world().resource::<WorkUnderWay>().0.iter();
+    let of_kind = under_way.filter(|working| std::ptr::eq(working.kind, kind));
+    of_kind.map(|working| working.count).sum()
+}
+
+/// A view that has moved on stands whole where what it left behind takes up the room it needs.
+#[test]
+#[ignore = "bounds what every scenery of the process may hold"]
+fn a_view_stands_where_what_it_left_fills_the_room_there_is() {
+    let _alone = crate::gpu::alone();
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let thickets = [64.0, 1900.0];
+    let (mut app, area) = client(self::thickets(thickets), folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let one_thicket = BUSHES_PER_SQUARE_METER * BUSHES_WIDE * BUSHES_DEEP;
+    let _room = RoomBound::of((one_thicket * 1.5) as u64);
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    for east in thickets {
+        scenery::view_from(app.world_mut(), stood, low_over(east));
+        settle(&mut app, |app| {
+            !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+        });
+    }
+    let near = scenery::props_standing_for(app.world(), stood, "/1");
+    assert_eq!(
+        near,
+        one_thicket.ceil() as usize,
+        "every bush near it stands"
+    );
+}
+
+const BUSHES_PER_SQUARE_METER: f64 = 0.08;
+const BUSHES_WIDE: f64 = 96.0;
+const BUSHES_DEEP: f64 = 63.0;
+
+/// A long field with a thicket round each of `middles` along it, and a tower that shows from end to
+/// end of it.
+fn thickets(middles: [f64; 2]) -> Game {
+    let leaf = [0.2, 0.6, 0.2, 1.0];
+    let thicket = |middle: f64| {
+        let border = [middle - BUSHES_WIDE / 2.0, 0.0, BUSHES_WIDE, BUSHES_DEEP];
+        json!({
+            "type": "place",
+            "outlines": [testkit::box_border(border)],
+            "scatter": {
+                "props": [path("prop", "bush")],
+                "per_square_meter": BUSHES_PER_SQUARE_METER,
+                "seed": 3,
+            },
+        })
+    };
+    let [first, second] = middles.map(thicket);
+    let tower = json!({
+        "type": "thing", "prop": path("prop", "tower"), "at": { "x": 1000.0, "y": 32.0 },
+    });
+    let prop = |size| testkit::box_glb(size, "leaf", leaf);
+    Game::new()
+        .prop_of("bush", prop(Vec3::ONE), json!({ "footprint": [] }))
+        .prop_of(
+            "tower",
+            prop(Vec3::new(4.0, 200.0, 4.0)),
+            json!({ "footprint": [] }),
+        )
+        .area("field", &Map::open(2048, 64), json!([first, second, tower]))
+        .hero("field", 1.0, 1.0)
+}
+
+/// The sight of an eye standing on the field `east` of its corner.
+fn low_over(east: f64) -> Sight {
+    let at = Pos::new(east, 32.0);
+    Sight {
+        at,
+        reach: Meters(64.0),
+        covered: Meters(1.0e6),
+        horizon: None,
+        lens: Lens::new(720.0, Degrees(60.0)),
+        eyes: Eyes::standing(bevy::math::DVec3::new(at.x, 2.0, at.y), at, Meters(0.0)),
+    }
+}
+
+/// What the sceneries of the process may hold bounded for as long as this lives.
+struct RoomBound;
+
+impl RoomBound {
+    fn of(instances: u64) -> RoomBound {
+        PROP_INSTANCES.bound(Bytes(instances * (InstanceRecord::BYTES + 4)));
+        RoomBound
+    }
+}
+
+impl Drop for RoomBound {
+    fn drop(&mut self) {
+        PROP_INSTANCES.bound(Bytes(0));
+    }
 }
 
 /// What a terrain grows follows the paint as strokes lay it: ground painted over loses what grew

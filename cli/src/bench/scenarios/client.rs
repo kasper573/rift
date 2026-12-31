@@ -122,6 +122,7 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
     let rides = [
         ("ride", slots.ride, &RIDES, settled()),
         ("fly", slots.fly, &FLIGHTS, horizon()),
+        ("travel", slots.fly, &TRAVELS, horizon()),
     ];
     for (name, mount, distances, setup) in rides {
         let (Some(mount), Some(to)) = (mount, places::walkable_toward(content, home, distances))
@@ -131,6 +132,9 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
         let mut script = vec![Step::Stage(Staging::Mount { mount })];
         for leg in places::legs(content, home, to) {
             script.push(Step::WalkTo(leg));
+            if name == "travel" {
+                script.push(Step::StayUntilStood);
+            }
         }
         script.push(Step::Stage(Staging::Dismount));
         script.push(Step::Stage(Staging::Place { place: home }));
@@ -364,4 +368,6 @@ const ZOOM_STEPS: i32 = 4;
 /// How far a ride over the land and a flight go: as far as the first that has ground there.
 const RIDES: [Meters; 3] = [Meters(400.0), Meters(300.0), Meters(200.0)];
 const FLIGHTS: [Meters; 3] = [Meters(500.0), Meters(350.0), Meters(200.0)];
+/// How far a player travels on a flight that stops all along the way.
+const TRAVELS: [Meters; 3] = [Meters(600.0), Meters(400.0), Meters(200.0)];
 const TYPED: &str = "hello";

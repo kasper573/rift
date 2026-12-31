@@ -623,6 +623,21 @@ impl EditorDriver {
         Ok(stood)
     }
 
+    /// Does `crosses`, through which the view crosses more ground than can stand on the way, and waits
+    /// for the scenery to stand whole where it stops.
+    pub fn crosses(
+        &mut self,
+        crosses: impl FnOnce(&mut EditorDriver) -> Result<(), Failure>,
+    ) -> Result<EditorStageGlance, Failure> {
+        let since = self.stage_glance()?.frame;
+        crosses(self)?;
+        let stopped = self.stage_glance()?.frame;
+        if let Some(measuring) = self.measuring.as_mut() {
+            measuring.window.crossed(since, stopped);
+        }
+        self.arrived(stopped)
+    }
+
     /// The stage in view.
     pub fn stage(&mut self) -> Result<EditorStage, Failure> {
         self.snapshot()?
