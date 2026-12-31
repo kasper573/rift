@@ -126,23 +126,24 @@ impl<T: Value> Block<T> {
         self.around
     }
 
-    /// The highest of the block's values from `low` to `high`, both included.
-    pub(super) fn highest(&self, low: (u32, u32), high: (u32, u32)) -> T {
+    /// The lowest and the highest of the block's values from `low` to `high`, both included.
+    pub(super) fn extremes_in(&self, low: (u32, u32), high: (u32, u32)) -> (T, T) {
         let last = Self::SIDE - 1;
         let high = (high.0.min(last), high.1.min(last));
         let low = (low.0.min(high.0), low.1.min(high.1));
         match &self.values {
-            Values::All(value) => *value,
-            Values::Each(_) if low == (0, 0) && high == (last, last) => self.extremes.1,
+            Values::All(value) => (*value, *value),
+            Values::Each(_) if low == (0, 0) && high == (last, last) => self.extremes,
             Values::Each(values) => {
-                let mut highest = values[(low.1 * Self::SIDE + low.0) as usize];
-                for row in low.1..=high.1 {
+                let first = values[(low.1 * Self::SIDE + low.0) as usize];
+                let rows = (low.1..=high.1).map(|row| {
                     let from = (row * Self::SIDE + low.0) as usize;
-                    for &value in &values[from..=from + (high.0 - low.0) as usize] {
-                        highest = highest.max(value);
-                    }
-                }
-                highest
+                    &values[from..=from + (high.0 - low.0) as usize]
+                });
+                rows.flatten()
+                    .fold((first, first), |(lowest, highest), &value| {
+                        (lowest.min(value), highest.max(value))
+                    })
             }
         }
     }

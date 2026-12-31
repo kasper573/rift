@@ -1,3 +1,4 @@
+use bevy::math::DVec3;
 use editor::app::Editor;
 use editor::shown::ShownStage;
 use editor::tabs::EditorPage;
@@ -230,11 +231,10 @@ fn the_camera_looks_around_flies_and_orbits_as_in_other_editors() {
     assert!(far(stage.eye(), flown) > 0.5, "an orbit goes round");
 }
 
-/// The arrows carry the camera level over the ground, up the way it faces and across it, wherever it
-/// looks: as fast looking down as at the horizon, and as fast over a hill as over the valley it
-/// left, for as long as they are held.
+/// The arrows fly the camera up the very way it looks, tilt and all, and level to either side: as
+/// fast looking down as at the horizon or up, for as long as they are held, and never into the ground.
 #[test]
-fn the_arrows_carry_the_camera_level_and_as_fast_wherever_it_looks() {
+fn the_arrows_fly_the_camera_the_way_it_looks_and_as_fast_wherever_that_is() {
     let size = GroundSize {
         width: 256,
         height: 256,
@@ -266,14 +266,12 @@ fn the_arrows_carry_the_camera_level_and_as_fast_wherever_it_looks() {
                 assert!((looks.yaw.0 - looked.yaw.0).abs() < 1e-4, "{told}");
                 assert!((looks.pitch.0 - looked.pitch.0).abs() < 1e-4, "{told}");
                 let (sin, cos) = f64::from(looks.yaw.0).sin_cos();
-                for [east, up, south] in steps {
-                    let length = east.hypot(south);
-                    paces.push(length);
-                    let wanted = f64::hypot(across, ahead);
-                    let went = [east * cos - south * sin, -east * sin - south * cos];
-                    assert!((went[0] / length - across / wanted).abs() < 1e-4, "{told}");
-                    assert!((went[1] / length - ahead / wanted).abs() < 1e-4, "{told}");
-                    assert!(up.abs() < 1e-4, "level: {told}");
+                let (sink, level) = f64::from(looks.pitch.0).sin_cos();
+                let forward = DVec3::new(-sin * level, -sink, -cos * level);
+                let wanted = (DVec3::new(cos, 0.0, -sin) * across + forward * ahead).normalize();
+                for step in steps.iter().copied().map(DVec3::from_array) {
+                    paces.push(step.length());
+                    assert!(step.normalize().distance(wanted) < 1e-3, "{told}");
                 }
             }
         }
@@ -283,20 +281,19 @@ fn the_arrows_carry_the_camera_level_and_as_fast_wherever_it_looks() {
     });
     assert!(least > 0.0 && most - least < 1e-4, "{least} to {most}");
 
-    stage.stands((from, Meters(1.0)), (Pos::new(128.0, 100.0), 5.0));
-    stage.key(Key::ArrowUp, true);
-    let over_hills = stage.goes(40);
-    stage.key(Key::ArrowUp, false);
-    let far: f64 = over_hills.iter().map(|step| step[0].hypot(step[2])).sum();
-    let even = far / over_hills.len() as f64;
-    for step in &over_hills {
-        assert!(
-            (step[0].hypot(step[2]) - even).abs() < 1e-4,
-            "{over_hills:?}"
-        );
+    for (over, looks) in [
+        (1.0, (Pos::new(128.0, 100.0), 5.0)),
+        (30.0, (Pos::new(128.0, 120.0), 80.0)),
+    ] {
+        stage.stands((from, Meters(over)), looks);
+        stage.key(Key::ArrowUp, true);
+        for _ in 0..60 {
+            stage.goes(4);
+            let (_, over) = stage.stood();
+            assert!(over.0 > 0.0, "flown into the ground: {over:?}");
+        }
+        stage.key(Key::ArrowUp, false);
     }
-    let (_, over) = stage.stood();
-    assert!(over.0 > 0.0, "clear of the hills it came over");
     let kept = stage
         .frames
         .focused()

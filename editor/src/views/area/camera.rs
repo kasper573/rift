@@ -42,7 +42,7 @@ const FARTHEST_UP: Degrees = Degrees(-89.0);
 const LOWEST_ORBIT: Degrees = Degrees(5.0);
 /// Degrees of turn and tilt a pixel of drag gives.
 const ORBIT_PER_PIXEL: f32 = 0.4;
-const LOOK_PER_PIXEL: f32 = 0.15;
+pub const LOOK_PER_PIXEL: f32 = 0.15;
 const ZOOM_PIXELS: f32 = 240.0;
 /// How much of the frame an area fills when the camera frames it.
 const FRAME_MARGIN: f64 = 1.15;
@@ -422,9 +422,9 @@ impl CameraHand {
         room: CameraRoom<'_>,
     ) -> bool {
         self.take_hold(ui, response, room.freedom);
-        let slid = self.slide_by_keys(ui, response, camera, room);
+        let went = self.go_by_keys(ui, response, camera, room);
         let pointer = self.move_by_pointer(ui, response, camera, room);
-        if !slid
+        if !went
             && !pointer.goes
             && let Some(way) = self.travel.take_if(|way| way.stage == response.id)
             && way.left == *camera
@@ -457,7 +457,7 @@ impl CameraHand {
         });
     }
 
-    fn slide_by_keys(
+    fn go_by_keys(
         &mut self,
         ui: &Ui,
         response: &Response,
@@ -486,7 +486,13 @@ impl CameraHand {
         let (pace, height) = self.way_on(response.id, camera, room);
         let step = self.speed.step(ui, pace);
         let by = DVec2::new(f64::from(x), -f64::from(y)).normalize() * step;
-        camera.slide(room.area.heights.at_hand(), by, height);
+        let heights = room.area.heights.at_hand();
+        let height = if room.freedom == CameraFreedom::FromAbove {
+            camera.slide(heights, by, height);
+            height
+        } else {
+            camera.fly(heights, DVec3::new(by.x, 0.0, by.y))
+        };
         self.went(response.id, camera, (pace, height));
         ui.ctx().request_repaint();
         true

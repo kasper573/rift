@@ -24,7 +24,7 @@ use engine::core::audio::playback::{Listener, PlaySfx, SfxDef, SfxId, SfxPlace};
 use engine::core::content::gltf::{self, PLACEHOLDER_LIFT};
 use engine::core::geometry::Capsule;
 use engine::core::ground::{
-    GroundHeight, GroundSize, Heightfield, LiquidSurface, Relief, SAMPLES_PER_METER,
+    GroundHeight, GroundSize, HeightReads, Heightfield, LiquidSurface, Relief, SAMPLES_PER_METER,
 };
 use engine::core::math::{Pos, Rect, Rgb};
 use engine::core::render::camera::{WorldCamera, ground_hit};
@@ -697,9 +697,9 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
         }
     }
 
-    let agree = |heights: &Heightfield, held: &str| {
+    let agree_reading = |heights: HeightReads<'_>, held: &str| {
         for ray in &rays {
-            let found = ground_hit(heights.whole(testkit::off()), bounds, ORIGIN.ray(*ray));
+            let found = ground_hit(heights, bounds, ORIGIN.ray(*ray));
             let marched = marched(heights, bounds, *ray);
             match (found, marched) {
                 (Some(found), Some(marched)) => assert!(
@@ -716,6 +716,9 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
                 ),
             }
         }
+    };
+    let agree = |heights: &Heightfield, held: &str| {
+        agree_reading(heights.whole(testkit::off()), held);
     };
     agree(&heights, "the ground as its files say it");
 
@@ -746,21 +749,30 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
         },
     );
     made.put_level(5, |_, _| Some(GroundHeight::of(Meters(3.0))));
+    agree_reading(
+        made.at_hand(),
+        "ground of which memory holds the coarse level alone",
+    );
+    made.whole(testkit::off()).height_at(mound);
+    agree_reading(
+        made.at_hand(),
+        "ground of which memory holds more in one place",
+    );
     agree(&made, "rough ground made finer from a flat coarse level");
 }
 
 /// Where a ray first comes down to the ground, marched a couple of centimetres at a time and the
 /// crossing then halved down to nothing; none once it has passed under the lowest ground there is.
-fn marched(heights: &Heightfield, bounds: Rect<Meters>, ray: Ray3d) -> Option<Pos<Meters>> {
+fn marched(heights: HeightReads<'_>, bounds: Rect<Meters>, ray: Ray3d) -> Option<Pos<Meters>> {
     const STEP: f32 = 0.02;
     let under = |t: f32| {
         let point = ray.get_point(t);
         let at = ORIGIN.ground_pos(point);
-        bounds.contains(at) && f64::from(point.y) <= heights.whole(testkit::off()).height_at(at).0
+        bounds.contains(at) && f64::from(point.y) <= heights.height_at(at).0
     };
     let mut t = 0.0;
     while t < 400.0 {
-        if f64::from(ray.get_point(t + STEP).y) < heights.relief().lowest.0 {
+        if f64::from(ray.get_point(t + STEP).y) < heights.grid().relief().lowest.0 {
             return None;
         }
         if under(t + STEP) {

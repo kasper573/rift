@@ -45,8 +45,8 @@ use crate::server::{LOCALHOST, resident};
 
 /// Every editor scenario whose name `args` asks for, at each of `videos`, on an editor of its own
 /// per preset, started over when one dies: the overviews on the area of the home place `slots`
-/// name, the rest on the area the game starts in. The opening is measured on every editor started
-/// for it, as it is what starting one does.
+/// name, the spin from the view they name, the rest on the area the game starts in. The opening is
+/// measured on every editor started for it, as it is what starting one does.
 pub fn run(
     game: &Path,
     content: &Content,
@@ -65,26 +65,49 @@ pub fn run(
         .into_iter()
         .filter(|scenario| wanted(scenario.name))
         .collect();
-    let overviews: Vec<EditorScenario> = super::scenarios::editor::overview_catalogue()
-        .into_iter()
-        .filter(|scenario| wanted(scenario.name))
-        .collect();
+    let home = slots.home.ok_or("the scenarios have no home place")?;
+    let spin = slots
+        .spin
+        .ok_or("the scenarios have no view to spin from")?;
+    let spun = SceneStep::Camera {
+        at: Some(spin.at.at),
+        distance: spin.distance,
+        yaw: Some(spin.yaw),
+        pitch: Some(spin.pitch),
+    };
+    let elsewhere: Vec<Elsewhere> = [
+        (
+            home.area,
+            vec![],
+            super::scenarios::editor::overview_catalogue(),
+        ),
+        (
+            spin.at.area,
+            vec![spun],
+            super::scenarios::editor::spin_catalogue(),
+        ),
+    ]
+    .into_iter()
+    .map(|(area, then, scenarios)| Elsewhere {
+        area: area.path(content).to_owned(),
+        then,
+        scenarios: (scenarios.into_iter())
+            .filter(|scenario| wanted(scenario.name))
+            .collect(),
+    })
+    .filter(|elsewhere| !elsewhere.scenarios.is_empty())
+    .collect();
     let opening = wanted(OPENING);
     let saving = wanted(SAVE) && !args.smoke;
-    if scenarios.is_empty() && overviews.is_empty() && !opening && !saving {
+    if scenarios.is_empty() && elsewhere.is_empty() && !opening && !saving {
         println!("[editor-bench] no scenario to run");
         return Ok(());
     }
     let spawn = content.built::<GameSettings>().start;
     let area = spawn.area.path(content).to_owned();
     let worked = worked_round(spawn.at);
-    let home = slots
-        .home
-        .map(|place| place.area.path(content).to_owned())
-        .ok_or("the scenarios have no home place")?;
     let start = |video| EditorDriver::start(game, &area, &worked, video, steps, args.systems);
-    let start_home = |video| EditorDriver::start(game, &home, &[], video, steps, args.systems);
-    let editing = opening || !scenarios.is_empty() || !overviews.is_empty();
+    let editing = opening || !scenarios.is_empty() || !elsewhere.is_empty();
     for &video in videos.iter().filter(|_| editing) {
         let mut openings = Vec::new();
         let mut driver = None;
@@ -130,17 +153,23 @@ pub fn run(
             &start,
             &mut peak,
         )?;
-        if !overviews.is_empty() {
+        for Elsewhere {
+            area,
+            then,
+            scenarios,
+        } in &elsewhere
+        {
+            let start = |video| EditorDriver::start(game, area, then, video, steps, args.systems);
             driver.end();
-            driver = start_home(video).map_err(|failure| failure_text(&failure))?;
+            driver = start(video).map_err(|failure| failure_text(&failure))?;
             driver.opened().map_err(|failure| failure_text(&failure))?;
             play(
                 &mut driver,
-                &overviews,
+                scenarios,
                 video,
                 args,
                 report,
-                &start_home,
+                &start,
                 &mut peak,
             )?;
         }
@@ -157,6 +186,13 @@ pub fn run(
         save(game, content, &area, &worked, steps, args, report)?;
     }
     Ok(())
+}
+
+/// Scenarios of an area of their own, and what is done as it opens before they are played.
+struct Elsewhere {
+    area: String,
+    then: Vec<SceneStep>,
+    scenarios: Vec<EditorScenario>,
 }
 
 /// How much ground round where the game starts the stage frames as the editor opens for the

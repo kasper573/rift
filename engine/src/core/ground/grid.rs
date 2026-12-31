@@ -21,7 +21,7 @@ use rayon::prelude::*;
 use super::blocks::{BLOCK_AGES, BLOCK_MARGIN, BLOCK_PIXELS, BLOCK_SHIFT, Block, BlockKey, Blocks};
 use super::cache::{Cache, DRAWN, SAID};
 use super::limits::{Beyond, Came, MadeHeights, Relieved, Watching};
-use super::reads::GroundReads;
+use super::reads::{GroundReads, wider};
 use super::tile::{Tile, next_revision};
 use super::values::{Level, MadePoint, Value};
 use super::worked::{
@@ -2662,6 +2662,49 @@ impl<T: Value> GroundGrid<T> {
                 .with(tile, value)
                 .filter(|said| *said != T::UNSAID)
         })
+    }
+
+    /// The lowest and the highest of the values from `low` to `high` of `level`, both included, that
+    /// [`GroundGrid::value_in_memory`] finds, and whether it finds every one of them.
+    pub(super) fn extremes_in_memory(
+        &self,
+        level: u8,
+        low: (u32, u32),
+        high: (u32, u32),
+    ) -> (Option<(T, T)>, bool) {
+        let (first, _, _) = self.locate(level, low.0, low.1);
+        let (last, _, _) = self.locate(level, high.0, high.1);
+        let (mut found, mut is_whole) = (None, true);
+        for row in first.row..=last.row {
+            for column in first.column..=last.column {
+                let tile = TileKey { level, column, row };
+                let along = |at: u32, tile: u32| {
+                    (at.max(tile << TILE_SHIFT) - (tile << TILE_SHIFT)).min(Tile::<T>::SIDE - 1)
+                };
+                let (left, right) = (along(low.0, column), along(high.0, column));
+                let (upper, lower) = (along(low.1, row), along(high.1, row));
+                let extremes = |tile: &Tile<T>| {
+                    (upper..=lower)
+                        .flat_map(|y| (left..=right).map(move |x| (x, y)))
+                        .map(|(x, y)| tile.at(x, y))
+                        .fold((None, true), |(found, is_whole), value| {
+                            if value == T::UNSAID {
+                                (found, false)
+                            } else {
+                                (wider(found, (value, value)), is_whole)
+                            }
+                        })
+                };
+                let told =
+                    (self.cache.with(tile, extremes)).or_else(|| self.said.with(tile, extremes));
+                let (told, is_told) = told.unwrap_or((None, false));
+                if let Some(told) = told {
+                    found = wider(found, told);
+                }
+                is_whole &= is_told;
+            }
+        }
+        (found, is_whole)
     }
 
     /// Whether a finer tile of a file or an edit lies under the tile at `key`.

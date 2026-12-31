@@ -10,7 +10,7 @@ use std::path::Path;
 use engine::core::content::id::Leaf;
 use engine::core::content::{Content, ContentId};
 use engine::core::math::Pos;
-use engine::core::units::Meters;
+use engine::core::units::{Degrees, Meters};
 use engine::systems::GameSettings;
 use engine::systems::actor::BodyId;
 use engine::systems::area::Place;
@@ -50,6 +50,18 @@ pub struct ScenarioSlots {
     pub ride: Option<BodyId>,
     /// The mount a flight over the land is made on, else the game's first that flies.
     pub fly: Option<BodyId>,
+    /// Where the editor's camera spins, else over home.
+    pub spin: Option<SpinView>,
+}
+
+/// What the editor's camera looks at before it spins, and where it stands off it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SpinView {
+    pub at: Place,
+    pub distance: Meters,
+    pub yaw: Degrees,
+    pub pitch: Degrees,
 }
 
 pub const SLOTS_FILE: &str = "bench/scenarios.json";
@@ -102,6 +114,12 @@ impl ScenarioSlots {
         if self.journey.is_empty() {
             self.journey = places::journey(content, home.area);
         }
+        self.spin.get_or_insert(SpinView {
+            at: home,
+            distance: SPIN_DISTANCE,
+            yaw: Degrees(0.0),
+            pitch: SPIN_PITCH,
+        });
         if self.ride.is_none() {
             self.ride =
                 places::mount_travelling(content, |travels| matches!(travels, Travels::Riding));
@@ -113,6 +131,10 @@ impl ScenarioSlots {
         }
     }
 }
+
+/// The view over home the spin starts from: near the ground, as a designer works on it.
+const SPIN_DISTANCE: Meters = Meters(15.0);
+const SPIN_PITCH: Degrees = Degrees(45.0);
 
 /// How far the walk goes: half a minute of walking at the most.
 const WALKS: [Meters; 3] = [Meters(120.0), Meters(90.0), Meters(60.0)];

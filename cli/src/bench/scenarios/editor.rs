@@ -4,7 +4,8 @@
 //! props placed, moved, strewn, copied and pasted, packs of creatures put to live in boxes, floors,
 //! ways and houses drawn, a house dragged across the ground, edits undone and done again, the
 //! scene's tree browsed and what it holds framed, and another area opened and left; and on the area
-//! of the game's home place, which may be far larger, the stage drawn back over all it takes in.
+//! of the game's home place, which may be far larger, the stage drawn back over all it takes in, and
+//! the camera spun round where the game says.
 //! Every target comes from what the editor's probe reports, and what a scenario arms from the game
 //! (a prop, a creature, a terrain, a liquid, a floor, a way, a building, another area) from the
 //! game's own content, so a scenario names nothing of any game.
@@ -13,11 +14,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use editor::views::area::camera::{LENS, OrbitCamera};
+use editor::views::area::camera::{LENS, LOOK_PER_PIXEL, OrbitCamera};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use engine::core::content::{Content, ContentFile, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
-use engine::core::units::{Meters, WindowPx};
+use engine::core::units::{Degrees, Meters, WindowPx};
 use engine::core::work::wait_for;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::{AreaDef, AreaId, TerrainDef};
@@ -32,6 +33,7 @@ use engine::systems::probe::{
 use engine::systems::way::WayDef;
 use engine::systems::{GameSettings, registry};
 
+use crate::bench::desktop::SCREEN;
 use crate::bench::editor::{CTRL, EditorDriver};
 use crate::bench::frames::Class;
 use crate::bench::hands::{self, BUDGET, Driven, Failure};
@@ -399,6 +401,11 @@ pub fn overview_catalogue() -> Vec<EditorScenario> {
     }]
 }
 
+/// The scenarios played from the view the game's spin starts from.
+pub fn spin_catalogue() -> Vec<EditorScenario> {
+    vec![scenario("editor-spin", Class::Typical, spin)]
+}
+
 fn scenario(
     name: &'static str,
     class: Class,
@@ -576,6 +583,48 @@ fn overview_camera(driver: &mut EditorDriver) -> Result<(), Failure> {
     turn(driver, middle, -ORBIT_DRAG)?;
     for dx in [QUICK_TURN, -QUICK_TURN, QUICK_TURN, -QUICK_TURN] {
         quick_turn(driver, middle, dx)?;
+    }
+    Ok(())
+}
+
+/// The camera turned full circle where it stands with the look button held, down to the ground and
+/// up to the sky over and over on the way round, back to the view it began at. The hand goes on
+/// past the stage's edge, and takes a new grip only where the screen ends.
+fn spin(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let stage = driver.stage_at_rest()?;
+    let pixels = |degrees: f32| degrees / LOOK_PER_PIXEL;
+    let began = stage.pitch.0.to_degrees();
+    let middle = stage.viewport.center().y - pixels((SPIN_GROUND.0 + SPIN_SKY.0) / 2.0 - began);
+    let height = |pitch: f32| middle + pixels(pitch - began);
+    let across = |turned: f32| pixels(360.0 * turned);
+    let mut corners = vec![(0.0, began)];
+    for tooth in 0..SPIN_TEETH {
+        let tooth = tooth as f32;
+        corners.push(((tooth + 0.25) / SPIN_TEETH as f32, SPIN_GROUND.0));
+        corners.push(((tooth + 0.75) / SPIN_TEETH as f32, SPIN_SKY.0));
+    }
+    corners.push((1.0, began));
+    let mut path: Vec<Offset<WindowPx>> = vec![Offset::new(0.0, height(began))];
+    for pair in corners.windows(2) {
+        let [from, to] = [pair[0], pair[1]]
+            .map(|(turned, pitch)| Offset::<WindowPx>::new(across(turned), height(pitch)));
+        let steps = ((to - from).length() / SPIN_STEP).ceil();
+        path.extend((1..=steps as u32).map(|step| from + (to - from) * (step as f32 / steps)));
+    }
+    let left = stage.viewport.min_x() + SPIN_EDGE;
+    let reach = SCREEN.0 as f32 - SPIN_EDGE - left;
+    let mut from = 0;
+    while from + 1 < path.len() {
+        let start = path[from];
+        let grip: Vec<Pos<WindowPx>> = (path[from..].iter())
+            .take_while(|at| at.x - start.x <= reach)
+            .map(|at| Pos::new(left + at.x - start.x, at.y))
+            .collect();
+        hands::move_pointer(driver, grip[0])?;
+        hands::button_down(driver, Button::Right)?;
+        hands::sweep(driver, &grip[1..])?;
+        hands::button_up(driver, Button::Right)?;
+        from += grip.len() - 1;
     }
     Ok(())
 }
@@ -1659,6 +1708,14 @@ const RISE: i32 = 6;
 const SCENE_TREE: &str = "scene";
 const QUICK_TURN: f32 = 480.0;
 const QUICK_STEPS: u32 = 16;
+/// How often a spin looks down and up again on its way round, and how far each way.
+const SPIN_TEETH: u32 = 8;
+const SPIN_GROUND: Degrees = Degrees(75.0);
+const SPIN_SKY: Degrees = Degrees(-45.0);
+/// Pixels the hand goes between two reports of the mouse, some two thousand a second.
+const SPIN_STEP: f32 = 8.0;
+/// Pixels kept off the edge of the stage and of the screen.
+const SPIN_EDGE: f32 = 12.0;
 const STROKE: f32 = 160.0;
 const WIDE_STROKE: f32 = 320.0;
 const STROKE_ROWS: [f32; 3] = [-80.0, 0.0, 80.0];

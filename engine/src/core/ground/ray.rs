@@ -66,7 +66,7 @@ impl<T: Level> GroundReads<'_, T> {
                     cell_hit(height, (0, last), &ray, node, (t, exit))
                 } else {
                     let height = |column, row| {
-                        f64::from(self.value_at(level as u8, column, row).millimeters()) / 1000.0
+                        f64::from(reader.value_at(level as u8, column, row).millimeters()) / 1000.0
                     };
                     cell_hit(
                         height,
@@ -79,7 +79,7 @@ impl<T: Level> GroundReads<'_, T> {
                 if hit.is_some() {
                     return hit;
                 }
-            } else if ray.lowest(t, exit) <= self.block_highest(&mut reader, node, level) {
+            } else if ray.lowest(t, exit) <= self.block_highest(&mut reader, node, level, met) {
                 level -= 1;
                 node = ray.child(t, level, node);
                 continue;
@@ -103,22 +103,24 @@ impl<T: Level> GroundReads<'_, T> {
         }
     }
 
-    /// At least as high as the samples of the block `node` at `level` reach, in metres: exactly,
-    /// as `reader` reads them, for a block no wider than a block of the finest level, and as the
-    /// coarser level whose block it is bounds it for a wider one.
-    fn block_highest(self, reader: &mut GroundReader<'_, T>, node: (i64, i64), level: u32) -> f64 {
-        if level > BLOCK_SHIFT {
+    /// At least as high as the ground of the block `node` at `level` stands, met with a ray at the
+    /// level `met`, in metres: exactly, as `reader` reads that level, for a block no wider than
+    /// one of its blocks, and as the coarser level whose block it is bounds it for a wider one.
+    fn block_highest(
+        self,
+        reader: &mut GroundReader<'_, T>,
+        node: (i64, i64),
+        level: u32,
+        met: u32,
+    ) -> f64 {
+        if level > met + BLOCK_SHIFT {
             return self.highest_over(level - BLOCK_SHIFT, node);
         }
-        let side = 1i64 << level;
-        let sample = |at: i64, count: u32| at.clamp(0, i64::from(count.saturating_sub(1))) as u32;
-        let (columns, rows) = self.grid().samples();
-        let low = (sample(node.0 * side, columns), sample(node.1 * side, rows));
-        let high = (
-            sample(node.0 * side + side, columns),
-            sample(node.1 * side + side, rows),
-        );
-        f64::from(reader.highest_in(low, high).millimeters()) / 1000.0
+        let side = 1i64 << (level - met);
+        let value = |at: i64| at.clamp(0, i64::from(u32::MAX)) as u32;
+        let low = (value(node.0 * side), value(node.1 * side));
+        let high = (value(node.0 * side + side), value(node.1 * side + side));
+        f64::from(reader.highest_in(met as u8, low, high).millimeters()) / 1000.0
     }
 }
 

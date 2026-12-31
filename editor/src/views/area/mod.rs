@@ -1967,9 +1967,7 @@ impl AreaSnapshot {
         standing.or_else(|| self.smallest_at(ground?, edge_reach(canvas.scale())))
     }
 
-    /// The nearest module the map shows and lets the pointer at whose standing body `ray` enters:
-    /// looked for along where the ray passes over the ground between the highest any body stands
-    /// and the lowest ground, a step at a time, nearest first.
+    /// The nearest module the map shows and lets the pointer at whose standing body `ray` enters.
     fn entered(&self, ray: WorldRay) -> Option<String> {
         self.bodies_along(ray, Bodies::Nearest)
             .into_iter()
@@ -1977,34 +1975,31 @@ impl AreaSnapshot {
             .map(|(_, node)| node)
     }
 
+    /// The modules whose standing bodies `ray` enters, with how far along it: looked for a step at a
+    /// time, nearest first, where the ray passes no higher over the ground than the tallest of them
+    /// stands, until it is under the ground, which hides what lies farther.
     fn bodies_along(&self, ray: WorldRay, wanted: Bodies) -> Vec<(f64, String)> {
         let bounds = self.size().bounds();
-        let relief = self.area().heights.relief();
-        let ceiling = relief.highest + self.map.tallest();
-        let span = slab_span(
-            ray,
-            DVec3::new(bounds.min_x(), relief.lowest.0, bounds.min_y()),
-            DVec3::new(bounds.max_x(), ceiling.0, bounds.max_y()),
-        );
-        let Some((from, to)) = span else {
+        let heights = self.picture.area.heights.at_hand();
+        let along = ray.direction.xz().length();
+        let step = PICK_STEP.0 / along.max(1e-3);
+        let Some((mut start, mut to)) = over_ground(ray, bounds) else {
             return Vec::new();
         };
-        let along = ray.direction.xz().length();
-        let step = if along < 1e-3 {
-            to - from
-        } else {
-            PICK_STEP.0 / along
+        // The ground and its bodies are told from the ray's start no finer than they are drawn from
+        // there, so a pick along a far ray makes no ground the view doesn't show.
+        let first_under = |lowered: Meters, span| {
+            let origin = ray.origin - DVec3::Y * lowered.0;
+            heights.first_under_as_told(origin, ray.direction, span, PICK_FINENESS)
         };
-        let ground_at = |t: f64| ray.landing(t);
-        let heights = self.picture.area.heights.at_hand();
+        if let Some(lands) = first_under(Meters(0.0), (start, to)) {
+            // What is set into a slope begins under the ground in front of it.
+            to = to.min(lands + step);
+        }
         let mut found: Vec<(f64, &str)> = Vec::new();
-        let mut start = from;
-        while start <= to {
-            let end = (start + step).min(to);
-            let (a, b) = (ground_at(start), ground_at(end));
-            let reach = Rect::from_points([a, b]);
-            // A body is told from the ray's start no finer than the ground under it is drawn
-            // from there, so a pick along a far ray makes no ground the view doesn't show.
+        while let Some(low) = first_under(self.map.tallest(), (start, to)) {
+            let end = (low + step).min(to);
+            let reach = Rect::from_points([ray.landing(low), ray.landing(end)]);
             let spacing = Meters(end / PICK_FINENESS);
             for (id, mark) in self.map.within(reach) {
                 if !mark.selectable || mark.stands.0 <= 0.0 || !self.map.shows(id) {
@@ -2215,22 +2210,32 @@ const EDGE_REACH: Meters = Meters(0.5);
 /// ground under a body: about what a pixel takes in from there.
 const PICK_FINENESS: f64 = 512.0;
 
-/// Where along `ray` it is within the box from `min` to `max`: from where it enters, or its start
-/// when it starts inside, to where it leaves.
-fn slab_span(ray: WorldRay, min: DVec3, max: DVec3) -> Option<(f64, f64)> {
+/// From where to where along `ray` it runs over `bounds`: none where it never does.
+fn over_ground(ray: WorldRay, bounds: Rect<Meters>) -> Option<(f64, f64)> {
     let (mut enter, mut exit) = (0.0f64, f64::INFINITY);
-    for axis in 0..3 {
-        let (origin, direction) = (ray.origin[axis], ray.direction[axis]);
+    for (origin, direction, min, max) in [
+        (
+            ray.origin.x,
+            ray.direction.x,
+            bounds.min_x(),
+            bounds.max_x(),
+        ),
+        (
+            ray.origin.z,
+            ray.direction.z,
+            bounds.min_y(),
+            bounds.max_y(),
+        ),
+    ] {
         if direction.abs() < 1e-6 {
-            if origin < min[axis] || origin > max[axis] {
+            if origin < min || origin > max {
                 return None;
             }
             continue;
         }
-        let t1 = (min[axis] - origin) / direction;
-        let t2 = (max[axis] - origin) / direction;
-        enter = enter.max(t1.min(t2));
-        exit = exit.min(t1.max(t2));
+        let (a, b) = ((min - origin) / direction, (max - origin) / direction);
+        enter = enter.max(a.min(b));
+        exit = exit.min(a.max(b));
     }
     (enter <= exit).then_some((enter, exit))
 }

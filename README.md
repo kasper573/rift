@@ -354,6 +354,7 @@ would, through the program's own bindings, confirming each input through the pro
 | `editor-drag-built` | A house dragged over the ground and back. |
 | `editor-switch` | The game's widest other area searched for and opened in a tab of its own, the first area's tab clicked again, and the other closed. |
 | `editor-overview` | The stage of the home area turned and panned, drawn back as far as it goes. |
+| `editor-spin` | The camera turned full circle where it stands, down to the ground and up to the sky over and over on the way round. |
 
 A scenario the game has nothing to play with is left out: `walk` without open ground to walk to,
 `crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
@@ -395,6 +396,7 @@ optional:
 | `journey` | Places far apart, each new to the player, the journey visits in turn. | Walkable ground nearest each point of a four by four lattice over home's area. |
 | `ride` | The mount `ride` rides. | The game's first mount that rides the ground. |
 | `fly` | The mount `fly` flies. | The game's first mount that flies. |
+| `spin` | The view `editor-spin` starts from: the place it looks `at` (an `area`, `x` and `y`), the `distance` it stands off, and its `yaw` and `pitch` in degrees. | Home, from near the ground. |
 
 #### What a scenario must meet
 

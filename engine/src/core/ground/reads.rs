@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::blocks::{BLOCK_SHIFT, Block, BlockKey};
+use super::blocks::{BLOCK_MARGIN, BLOCK_SHIFT, Block, BlockKey};
 use super::grid::Stretch;
 use super::values::{AirWarmth, GroundHeight, Level, LiquidLevel, RainShare, Value};
 use super::{GroundGrid, SAMPLES_PER_METER, TILE_SHIFT, TileKey};
@@ -287,7 +287,17 @@ impl<T: Level> GroundReads<'_, T> {
         }
         let (lowest, highest) = match self.block_of(key) {
             Some(block) => block.extremes_around(),
-            None => self.bounds_above(key),
+            None => {
+                let (column, row) = key.first();
+                let around = BLOCK_MARGIN;
+                let end = Block::<T>::SIDE - 1 + around;
+                let (low, high) = self.within(
+                    level,
+                    (column.saturating_sub(around), row.saturating_sub(around)),
+                    (column + end, row + end),
+                );
+                self.extremes_above(level, low, high)
+            }
         };
         let (lowest, highest) = (
             f64::from(lowest.millimeters()),
@@ -306,9 +316,12 @@ impl<T: Level> GroundReads<'_, T> {
         (highest + finer) / 1000.0
     }
 
-    /// The samples from `low` to `high` cut to the ground, `low` no further than `high`.
-    fn within(self, low: (u32, u32), high: (u32, u32)) -> ((u32, u32), (u32, u32)) {
-        let (last_column, last_row) = self.ground.last();
+    /// The values from `low` to `high` of `level` cut to the ground, `low` no further than `high`.
+    fn within(self, level: u8, low: (u32, u32), high: (u32, u32)) -> ((u32, u32), (u32, u32)) {
+        let (last_column, last_row) = match level {
+            0 => self.ground.last(),
+            _ => self.ground.last_at(level),
+        };
         let high = (high.0.min(last_column), high.1.min(last_row));
         ((low.0.min(high.0), low.1.min(high.1)), high)
     }
@@ -488,41 +501,23 @@ impl<T: Value> GroundReader<'_, T> {
 }
 
 impl<T: Level> GroundReader<'_, T> {
-    /// The highest any of the samples from `low` to `high` reach, both included.
-    pub(super) fn highest_in(&mut self, low: (u32, u32), high: (u32, u32)) -> T {
-        let (low, high) = self.ground.within(low, high);
-        let (across, down) = self.blocks;
-        let first = |low: u32, count: u32| (low >> BLOCK_SHIFT).min(count - 1);
-        let last = |low: u32, high: u32, count: u32| {
-            // A block holds the first sample of the next one too, so a span that ends on a
-            // seam ends in the block before it.
-            (high.saturating_sub(u32::from(high > low)) >> BLOCK_SHIFT).min(count - 1)
-        };
-        let mut highest = None;
-        for row in first(low.1, down)..=last(low.1, high.1, down) {
-            for column in first(low.0, across)..=last(low.0, high.0, across) {
-                let key = BlockKey {
-                    level: 0,
-                    column,
-                    row,
-                };
-                let from = key.first();
-                let within = |low: u32, high: u32, from: u32| {
-                    (
-                        low.max(from) - from,
-                        high.min(from + Block::<T>::SIDE - 1) - from,
-                    )
-                };
-                let (left, right) = within(low.0, high.0, from.0);
-                let (upper, lower) = within(low.1, high.1, from.1);
-                let value = match self.block(key) {
-                    Some(block) => block.highest((left, upper), (right, lower)),
-                    None => self.ground.bounds_above(key).1,
-                };
-                highest = highest.max(Some(value));
-            }
-        }
-        highest.unwrap_or(T::BLANK)
+    /// The highest of the values from `low` to `high` of `level`, both included, those past the
+    /// ground's edge at the edge.
+    pub(super) fn highest_in(&mut self, level: u8, low: (u32, u32), high: (u32, u32)) -> T {
+        let (low, high) = self.ground.within(level, low, high);
+        let blocks = self.ground.ground.blocks_at(level);
+        let highest =
+            blocks_holding::<T>(level, low, high, blocks).map(|(key, from, to)| {
+                match self.block(key) {
+                    Some(block) => block.extremes_in(from, to).1,
+                    None => {
+                        let first = key.first();
+                        let [low, high] = [from, to].map(|at| (first.0 + at.0, first.1 + at.1));
+                        self.ground.extremes_above(level, low, high).1
+                    }
+                }
+            });
+        highest.max().unwrap_or(T::BLANK)
     }
 }
 
@@ -624,23 +619,80 @@ impl<T: Value> GroundReads<'_, T> {
         }
     }
 
-    /// The lowest and the highest the nearest block in memory over the block at `key` holds in
-    /// it and around it, and those of ground nothing says anything of where none is.
-    fn bounds_above(self, key: BlockKey) -> (T, T) {
-        let mut key = key;
-        while key.level < self.ground.top() {
-            let (across, down) = self.ground.blocks_at(key.level + 1);
-            key = BlockKey {
-                level: key.level + 1,
-                column: (key.column >> 1).min(across - 1),
-                row: (key.row >> 1).min(down - 1),
-            };
-            if let Some(block) = self.block_over(key) {
-                return block.extremes_around();
+    /// The lowest and the highest of the values from `low` to `high` of `level`, both included,
+    /// where a block that holds them isn't in memory: of what [`GroundReads::value_above`] reads
+    /// for each, no level's extremes past the values read, since one that holds a mountain
+    /// anywhere would have flat land far from it stand as high.
+    fn extremes_above(self, level: u8, low: (u32, u32), high: (u32, u32)) -> (T, T) {
+        let (mut level, mut low, mut high) = (level, low, high);
+        let mut found = None;
+        loop {
+            let (told, is_whole) = self.ground.extremes_in_memory(level, low, high);
+            if let Some(told) = told {
+                found = wider(found, told);
+            }
+            if let Some(found) = found.filter(|_| is_whole) {
+                return found;
+            }
+            if level >= self.ground.top() {
+                return wider(found, (T::BLANK, T::BLANK)).unwrap_or((T::BLANK, T::BLANK));
+            }
+            level += 1;
+            low = (low.0 >> 1, low.1 >> 1);
+            high = (high.0 >> 1, high.1 >> 1);
+            let mut is_whole = true;
+            for (key, from, to) in
+                blocks_holding::<T>(level, low, high, self.ground.blocks_at(level))
+            {
+                match self.block_over(key) {
+                    Some(block) => found = wider(found, block.extremes_in(from, to)),
+                    None => is_whole = false,
+                }
+            }
+            if let Some(found) = found.filter(|_| is_whole) {
+                return found;
             }
         }
-        (T::BLANK, T::BLANK)
     }
+}
+
+/// The span from the lowest to the highest of `found` and `also`.
+pub(super) fn wider<T: Value>(found: Option<(T, T)>, also: (T, T)) -> Option<(T, T)> {
+    let (low, high) = found.unwrap_or(also);
+    Some((low.min(also.0), high.max(also.1)))
+}
+
+/// The blocks of `level`, `across` wide and `down` high, that between them hold its values from
+/// `low` to `high`, both included, each with where in it the first and the last of them lie.
+fn blocks_holding<T: Value>(
+    level: u8,
+    low: (u32, u32),
+    high: (u32, u32),
+    (across, down): (u32, u32),
+) -> impl Iterator<Item = (BlockKey, (u32, u32), (u32, u32))> {
+    let first = |low: u32, count: u32| (low >> BLOCK_SHIFT).min(count - 1);
+    let last = |low: u32, high: u32, count: u32| {
+        // A block of samples holds the first of the next one too, so a span that ends on a seam
+        // ends in the block before it.
+        let ends_before = u32::from(T::SAMPLED && high > low);
+        (high.saturating_sub(ends_before) >> BLOCK_SHIFT).min(count - 1)
+    };
+    let columns = first(low.0, across)..=last(low.0, high.0, across);
+    let rows = first(low.1, down)..=last(low.1, high.1, down);
+    rows.flat_map(move |row| {
+        columns
+            .clone()
+            .map(move |column| BlockKey { level, column, row })
+    })
+    .map(move |key| {
+        let from = key.first();
+        let along = |at: u32, from: u32| (at.max(from) - from).min(Block::<T>::SIDE - 1);
+        (
+            key,
+            (along(low.0, from.0), along(low.1, from.1)),
+            (along(high.0, from.0), along(high.1, from.1)),
+        )
+    })
 }
 
 /// How far over the highest of the values it lies between a level made from them may rise, in
